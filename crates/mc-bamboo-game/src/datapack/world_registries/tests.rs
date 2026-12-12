@@ -2582,3 +2582,94 @@ fn dimension_types_renumber_common_spawn_info_and_sync_visuals() {
         );
     }
 }
+
+#[test]
+fn placed_features_bind_new_features_and_named_providers_before_decoration() {
+    use crate::{
+        world_options::{LevelType, WorldGenConfig},
+        worldgen_features::game_features_with_mask,
+    };
+    use mc_bamboo_data::blocks;
+    use mc_bamboo_worldgen::feature::CENTER;
+
+    let packs = Packs::new("feature-chain");
+    packs.pack("rocks");
+    let placed = "rocks/data/minecraft/worldgen/placed_feature/ore_dirt.json";
+    let feature = "rocks/data/probe/worldgen/feature/marker.json";
+    let provider = "rocks/data/probe/worldgen/block_state_provider/blue.json";
+    let read = || load(&packs.resources(&["vanilla", "file/rocks"]));
+    let write = |count: i32| {
+        let placement = serde_json::json!({
+            "feature":"probe:marker",
+            "placement":[{"type":"count","count":count},{"type":"offset","x":3,"y":7,"z":5}]
+        });
+        packs.write(placed, &placement.to_string())
+    };
+    write(1);
+    assert!(read().unwrap_err().to_string().contains("probe:marker"));
+    packs.write(
+        feature,
+        r#"{"type":"simple_block","to_place":"probe:blue"}"#,
+    );
+    assert!(read().unwrap_err().to_string().contains("probe:blue"));
+    packs.write(provider, r#"{"id":"diamond_block"}"#);
+    for count in [1, 0] {
+        write(count);
+        let loaded = read().unwrap();
+        assert!(loaded.unsupported.is_empty(), "{:?}", loaded.unsupported);
+        let config = WorldGenConfig {
+            seed: 1234,
+            level_type: LevelType::Normal,
+            generate_structures: false,
+            generation: loaded.generation,
+            ..Default::default()
+        };
+        let result = game_features_with_mask(
+            &config,
+            0,
+            0,
+            Some(&["minecraft:ore_dirt".to_owned()]),
+            1 << 6,
+        )
+        .unwrap();
+        // 最低段原点 (0,-64,0) 加一次偏移，count=0 时没有候选。
+        // One offset from the lowest section's origin (0,-64,0). No candidates for zero count.
+        let center = &result.blocks[CENTER];
+        assert!(!result.unsupported);
+        assert_eq!(center[7][3 * 16 + 5] == blocks::DIAMOND_BLOCK, count == 1);
+        assert_eq!(
+            center
+                .iter()
+                .flatten()
+                .filter(|&&id| id == blocks::DIAMOND_BLOCK)
+                .count(),
+            count as usize
+        );
+    }
+    write(4097);
+    assert!(read().unwrap_err().to_string().contains("minecraft:count"));
+    write(1);
+    packs.write(
+        feature,
+        r#"{"type":"ore","targets":[],"size":65,"discard_chance_on_air_exposure":0.0}"#,
+    );
+    assert!(read().unwrap_err().to_string().contains("ore size"));
+    packs.write(
+        placed,
+        r#"{"feature":{"type":"no_op"},"placement":[{"type":"offset","x":-17,"y":0,"z":0}]}"#,
+    );
+    packs.write(feature, r#"{"type":"no_op"}"#);
+    assert!(read().unwrap_err().to_string().contains("minecraft:offset"));
+    let invalid_height = serde_json::json!({
+        "feature":"probe:marker",
+        "placement":[{"type":"height_range","height":{"type":"constant","value":{"absolute":2032}}}]
+    });
+    packs.write(placed, &invalid_height.to_string());
+    assert!(read().unwrap_err().to_string().contains("height_range"));
+    write(1);
+    packs.write(feature, r#"{"type":"sequence","features":["ore_dirt"]}"#);
+    let loaded = read().unwrap();
+    for key in ["probe:marker", "minecraft:ore_dirt"] {
+        assert!(loaded.unsupported.iter().any(|change| change.key == key));
+    }
+}

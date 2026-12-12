@@ -670,6 +670,8 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             | "minecraft:worldgen/carver"
             | "minecraft:worldgen/structure"
             | "minecraft:worldgen/multi_noise_biome_source_parameter_list"
+            | "minecraft:worldgen/feature"
+            | "minecraft:worldgen/placed_feature"
             | "minecraft:worldgen/structure_set"
             | "minecraft:worldgen/processor_list"
             | "minecraft:worldgen/template_pool" => {
@@ -938,7 +940,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             _ => unreachable!("every wired table has a decoder"),
         }
     }
-    let generation = generation.compile(&mut errors, !unsupported.is_empty());
+    let generation = generation.compile(&mut errors, &mut unsupported);
     if !errors.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

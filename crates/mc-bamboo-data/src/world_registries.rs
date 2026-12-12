@@ -84,6 +84,8 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:worldgen/carver",
     "minecraft:worldgen/structure",
     "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+    "minecraft:worldgen/feature",
+    "minecraft:worldgen/placed_feature",
     "minecraft:worldgen/structure_set",
     "minecraft:worldgen/flat_level_generator_preset",
     "minecraft:worldgen/world_preset",

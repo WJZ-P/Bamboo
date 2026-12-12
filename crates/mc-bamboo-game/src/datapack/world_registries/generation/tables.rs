@@ -18,6 +18,7 @@ use crate::{world_options::WorldGenConfig, worldgen::GenerationContext};
 #[derive(Default)]
 pub(crate) struct Tables {
     root: Option<Value>,
+    features: Vec<(Change, Value)>,
     spawn_overrides: Option<crate::structure_spawn::OwnedRules>,
     changed: Vec<(&'static str, String)>,
 }
@@ -135,6 +136,10 @@ impl Tables {
             } else {
                 qualify(&mut value, name);
             }
+            if matches!(name, "feature" | "placed_feature") {
+                self.features.push((change.clone(), value));
+                continue;
+            }
             // 要塞定位还绑定原有同心环。其他环配置暂交给存档保护。
             // Stronghold location still requires the original ring set. Guard other placements.
             if name == "structure_set"
@@ -170,9 +175,12 @@ impl Tables {
     pub(crate) fn compile(
         self,
         errors: &mut Vec<String>,
-        guard: bool,
+        unsupported: &mut Vec<Change>,
     ) -> Option<Arc<GenerationContext>> {
-        let root = self.root?;
+        let mut root = self.root?;
+        if errors.is_empty() {
+            super::features::bind(&mut root, self.features, errors, unsupported);
+        }
         if !errors.is_empty() {
             return None;
         }
@@ -190,7 +198,7 @@ impl Tables {
                 context.spawn_overrides = self.spawn_overrides;
                 // 只有同一组选包还包含未支持的改动时才追踪包里的新增引用。
                 // Track new edges only when the same selection has unsupported changes.
-                if guard {
+                if !unsupported.is_empty() {
                     for (registry, key) in self.changed {
                         let name = registry.trim_start_matches("minecraft:worldgen/");
                         let mut values = Vec::new();
@@ -305,6 +313,7 @@ fn qualify(value: &mut Value, field: &str) {
                         | "frequency_reduction_method"
                         | "spread_type"
                         | "bounding_box"
+                        | "heightmap"
                 ) =>
         {
             key.insert_str(usize::from(key.starts_with('#')), "minecraft:");
