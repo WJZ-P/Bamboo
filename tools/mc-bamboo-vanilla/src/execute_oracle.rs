@@ -662,6 +662,7 @@ const SCENARIOS: &[&str] = &[
     "rotate @s -90 -5 ;; execute if entity @s[y_rotation=250..,x_rotation=340..]",
     "#owner transfer example.invalid 65536",
     "#owner transfer example.invalid 65535 @s",
+    "summon pig 4 -60 6 {Tags:['a','b','c','d','e','f','g','h','i','j','k','l','m']} ;; data merge entity @e[type=pig,limit=1] {Tags:['a']} ;; tag @e[type=pig] add p ;; data get entity @e[type=pig,limit=1] Tags",
 ];
 
 /// 三个维度的题（Java 侧 `DimensionCommandCases.CASES`，两边同一份）：`/execute in`、跨维度和

@@ -671,6 +671,7 @@ public final class ExecuteOracle {
         "rotate @s -90 -5 ;; execute if entity @s[y_rotation=250..,x_rotation=340..]",
         "#owner transfer example.invalid 65536",
         "#owner transfer example.invalid 65535 @s",
+        "summon pig 4 -60 6 {Tags:['a','b','c','d','e','f','g','h','i','j','k','l','m']} ;; data merge entity @e[type=pig,limit=1] {Tags:['a']} ;; tag @e[type=pig] add p ;; data get entity @e[type=pig,limit=1] Tags",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */

@@ -1249,6 +1249,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         vehicle: None,
         boarding_cooldown: 0,
         tags: read_tags(tag),
+        tag_capacity: Default::default(),
         portal_cooldown: tag::int_or(tag, "PortalCooldown", 0),
         portal_process: None,
     };

@@ -275,6 +275,8 @@ pub(crate) struct Player {
     /// `Entity.tags`: used by `/tag` and the `tag=` selector, kept in official `HashSet`
     /// iteration order and saved with the player.
     pub(crate) tags: Vec<String>,
+    /// 标签集合扩容后保留的桶数。Bucket count retained after tag set growth.
+    pub(crate) tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     /// `ServerPlayer.camera`：旁观者附身的实体（玩家 ID 或实体 uid）；`None` 是自己。不存档。
     ///
     /// `ServerPlayer.camera`: the entity a spectator possesses (a player id or an entity
@@ -496,6 +498,7 @@ impl Player {
             carried_save: crate::player_save::CarriedSave::default(),
             warden_spawn_tracker: Default::default(),
             tags: Vec::new(),
+            tag_capacity: Default::default(),
             camera: None,
             recipe_book: crate::recipe_book::RecipeBook::default(),
             pending_exhaustion: 0.0,

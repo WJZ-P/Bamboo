@@ -308,6 +308,12 @@ pub(crate) fn write(
                     {
                         after.push_generation = before.push_generation;
                     }
+                    // 原地加载先清空标签，保留已经扩大的桶表。
+                    // Loading in place clears the tags but retains the enlarged table.
+                    let mut capacity = live.tag_capacity;
+                    capacity.observe(live.tags());
+                    capacity.order(rebuilt.tags_mut());
+                    rebuilt.tag_capacity = capacity;
                     *live = rebuilt;
                     live.vehicle = vehicle;
                     live.boarding_cooldown = cooldown;

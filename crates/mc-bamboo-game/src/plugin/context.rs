@@ -444,15 +444,18 @@ impl Context for Call<'_, '_> {
             return Err(Status::INVALID);
         }
         self.mutate_entity(entity, |e| {
+            let mut capacity = e.tag_capacity;
             let tags = e.tags_mut();
             if present == 0 {
+                capacity.observe(tags);
                 tags.retain(|s| s != name);
             } else if !tags.iter().any(|s| s == name) {
                 if !crate::command::tag::would_add(tags, name) {
                     return Err(Status::REFUSED);
                 }
-                crate::command::tag::insert(tags, name);
+                crate::command::tag::insert(tags, &mut capacity, name);
             }
+            e.tag_capacity = capacity;
             Ok(())
         })
     }

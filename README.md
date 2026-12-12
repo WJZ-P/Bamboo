@@ -2191,8 +2191,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `/spreadplayers` 读到没加载的区块当空气（官方会同步加载 / 生成），官方的随机种子来自 Netty 的
   `ThreadLocalRandom`（每次 `current()` 都按 `System.nanoTime()` 新建），对拍时两边固定同一个种子；`/swing`
   没有 `LivingEntity.swingState` 的节流（官方挥手动画播到一半前不重发包，玩家自己挥手的原有路径也没有）；
-  `/rotate` 和 `/tp` 一样，对非生物实体只改偏航；标签的 `HashSet` 顺序按当前元素数对应的容量重排，官方删除后
-  容量不缩，删到 12 个以下再加时极少数情况下顺序不同。
+  `/rotate` 和 `/tp` 一样，对非生物实体只改偏航；实体标签删除或用 `/data` 重载时保留扩容后的桶数，
+  重新读档时从空集合开始。极端哈希冲突下的树化顺序仍按链表处理。
 - `/item replace|fill|override` 可以把指定物品或来源槽的内容写入方块、玩家及生物的槽位，`/item modify` 对已有物品应用修饰器。支持盔甲架装备、玩家的 2×2 合成格和身体与鞍槽、掠夺者的五格背包、物品展示实体与大小火球的内容槽。`/item` 和 `/loot replace block` 写入雕纹书架、唱片机、饰纹陶罐和架子时走方块实体自己的写入逻辑。命令换装备会按穿戴者、槽位和物品组件播放装备声并发游戏事件。
 - `/data modify … string` 支持从实体、方块或命令存储取文本，按 UTF-16 下标切片，负下标从末尾算起。`compute` 来源支持整数和浮点数提供器。
 - 战利品表（`mc-bamboo-loot`）按官方 `LootTable` 算出方块掉落、实体死亡和箱子填充，随机源的取数次数和顺序跟官方对齐。生存和冒险挖方块、TNT 爆炸、`/loot` 和实体死亡（生物 `die` 走 `Command::DropMobLoot` → `Level::mob_loot_drops`）都已经调用。容器上的 `LootTable` / `LootTableSeed`（或物品上的 `container_loot` 组件放下后的方块实体）在官方 `unpackLootTable` 的调用点解包：玩家打开菜单、漏斗和投掷器读写、发射器取槽、饰纹陶罐读写、比较器读信号、破坏掉内容之前。填完就清表，旁观者打开不解包。随机源按 `LootContext.Builder.create` 选：种子非 0 用 `LegacyRandomSource(seed)`，种子为 0 且表有 `random_sequence` 用世界共用的序列缓存，都没有才用 `level.random`；结构模板放置带表容器时用结构随机源生成 `LootTableSeed`。未解包的表会原样写回中键物品的 `container_loot`。`/give @s chest[container_loot={loot_table:"minecraft:chests/simple_dungeon"}]` 可以给玩家带战利品表的箱子，放下时会带入方块实体。`/clone` 会复制已有箱子的 `LootTable` / `LootTableSeed`。也可以用 `/setblock ~ ~ ~ chest{LootTable:"minecraft:chests/simple_dungeon"}` 直接放置。首次读取容器时，战利品表及其引用的表从当前世界的数据包快照解析。再次对同一方块指定后缀会从整条数据重新加载方块实体。当前后缀继承区块存档保留未知字段的行为。例如把同格的 `chest{}` 改为 `chest{bamboo_unknown:1b}`，Bamboo 报方块已修改，后续方块谓词也能匹配这个键；官方丢弃该键，二次放置和匹配都失败。`/fill … replace`、`/clone … filtered` 和 `/execute if block` 可用 NBT 部分匹配筛选。玩家开箱会带入 `THIS_ENTITY` 和幸运属性；漏斗等非玩家读取以空开箱者和幸运值 0 解包。`loot-oracle` 的箱子题逐项比较 `fill`，另加了一道带 `BLOCK_ENTITY` 的潜影盒掉落题逐项比组件；`menu` oracle 加了一道「打开带战利品表的箱子」。序列缓存在世界里，种子是平坦世界的 0，不存档。

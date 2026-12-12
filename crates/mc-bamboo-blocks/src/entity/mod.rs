@@ -726,6 +726,8 @@ pub struct Entity {
     /// iteration order. A mob's tags live in [`mob::Mob::tags`]; this copy serves the
     /// other entities. Go through [`Entity::tags`] / [`Entity::tags_mut`].
     pub tags: Vec<String>,
+    /// 标签集合扩容后保留的桶数。Bucket count retained after tag set growth.
+    pub tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     /// 其余实体的基类自定义名。 / Base custom name for other entity kinds.
     pub base_name: Option<Box<mc_bamboo_nbt::Tag>>,
     /// `Entity.portalCooldown`，生物的在 [`mob::Mob::portal_cooldown`] 里，这一份只给别的实体用。
@@ -788,6 +790,7 @@ impl Entity {
             vehicle: None,
             boarding_cooldown: 0,
             tags: Vec::new(),
+            tag_capacity: Default::default(),
             base_name: None,
             portal_cooldown: 0,
             portal_process: None,

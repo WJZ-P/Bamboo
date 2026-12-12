@@ -655,6 +655,8 @@ pub struct EntityState {
     ///
     /// `Entity.tags` of a non-mob entity, see [`super::Entity::tags`].
     pub tags: Vec<String>,
+    /// 标签集合扩容后保留的桶数。Bucket count retained after tag set growth.
+    pub tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     /// 非生物实体的 `Entity.portalCooldown`，见 [`super::Entity::portal_cooldown`]。
     ///
     /// `Entity.portalCooldown` of a non-mob entity.
@@ -1027,6 +1029,7 @@ impl EntityRow {
             vehicle: public.vehicle,
             boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
+            tag_capacity: state.tag_capacity,
             base_name: public.base_name,
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
@@ -1211,6 +1214,7 @@ impl Entity {
             vehicle: public.vehicle,
             boarding_cooldown: public.boarding_cooldown,
             tags: state.tags,
+            tag_capacity: state.tag_capacity,
             base_name: public.base_name.clone(),
             portal_cooldown: state.portal_cooldown,
             portal_process: state.portal_process,
@@ -1448,6 +1452,7 @@ impl Entity {
                 final_movements: self.final_movements,
                 random: self.random,
                 tags: self.tags,
+                tag_capacity: self.tag_capacity,
                 portal_cooldown: self.portal_cooldown,
                 portal_process: self.portal_process,
             },

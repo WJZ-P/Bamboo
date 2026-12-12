@@ -234,6 +234,7 @@ impl Visitor {
             }
         } else {
             for (index, value) in values.iter().take(128).enumerate() {
+                self.push("", Style::Plain);
                 self.sub_tag(value);
                 if index != values.len() - 1 {
                     self.push(",", Style::Plain);
@@ -241,6 +242,7 @@ impl Visitor {
                 }
             }
             if values.len() > 128 {
+                self.push("", Style::Plain);
                 self.push("<...>", Style::Folded);
             }
         }

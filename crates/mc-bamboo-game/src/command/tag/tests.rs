@@ -234,12 +234,41 @@ fn tags_keep_the_official_hash_set_order_through_a_save() {
 }
 
 #[test]
+fn deleting_tags_keeps_the_expanded_buckets_until_reload() {
+    let mut scene = Scene::new(&[("Kitten", 2)]);
+    let cow = scene
+        .region
+        .entities
+        .spawn(Entity::cow(Vec3::new(9.5, -60.0, 9.5)));
+    for c in 'a'..='m' {
+        scene.run(&format!("tag @e add {c}"));
+    }
+    for c in 'b'..='m' {
+        scene.run(&format!("tag @e remove {c}"));
+    }
+    scene.run("data merge entity @e[type=cow,limit=1] {Silent:1b}");
+    scene.run("tag @e add p");
+    // a、p 在 32 桶时为 1、16，重新读档建 16 桶时为 1、0。
+    // a and p use buckets 1 and 16 at size 32, but 1 and 0 in a fresh table.
+    assert_eq!(tags(&scene, 0), ["a", "p"]);
+    let store = &scene.region.entities;
+    let row = store.row_at(store.row_of(cow).unwrap()).unwrap();
+    assert_eq!(row.tags(), ["a", "p"]);
+    let saved = mc_bamboo_blocks::archive::write_entity(row).unwrap();
+    let restored = mc_bamboo_blocks::archive::read_entity(&saved, cow)
+        .unwrap()
+        .unwrap();
+    assert_eq!(restored.tags(), ["p", "a"]);
+}
+
+#[test]
 fn an_entity_holds_at_most_1024_tags() {
+    let mut capacity = Default::default();
     let mut tags: Vec<String> = Vec::new();
     for index in 0..1024 {
         let name = format!("t{index}");
         assert!(super::would_add(&tags, &name));
-        super::insert(&mut tags, &name);
+        super::insert(&mut tags, &mut capacity, &name);
     }
     assert!(!super::would_add(&tags, "one_more"));
     let mut scene = Scene::new(&[("Kitten", 2)]);

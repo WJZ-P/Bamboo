@@ -55,6 +55,47 @@ pub fn hash_set_order(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+/// 实体标签集合的桶数只增不减，和存档里的字符串列表分开保存。
+/// Entity tag buckets survive removals and are separate from the saved strings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TagCapacity(u16);
+
+impl TagCapacity {
+    /// 记录从存档或另一份集合接手的标签。最多 1024 个标签。
+    /// Account for tags loaded from a save or another set. Entities hold up to 1024.
+    pub fn observe(&mut self, tags: &[String]) {
+        if tags.is_empty() {
+            return;
+        }
+        let mut size = usize::from(self.0).max(INITIAL_CAPACITY);
+        while size < 2048 && tags.len() > size * LOAD_NUMERATOR / LOAD_DENOMINATOR {
+            size *= 2;
+        }
+        // 桶满时先扩容，达到 64 个桶后才会树化。
+        // A crowded bucket grows the table first, up to 64 buckets.
+        while size < MIN_TREEIFY_CAPACITY && tags.len() > TREEIFY_THRESHOLD {
+            let mut counts = [0u8; MIN_TREEIFY_CAPACITY / 2];
+            if !tags.iter().any(|tag| {
+                let bin = &mut counts[spread(tag) as usize & (size - 1)];
+                *bin += 1;
+                usize::from(*bin) > TREEIFY_THRESHOLD
+            }) {
+                break;
+            }
+            size *= 2;
+        }
+        self.0 = size as u16;
+    }
+
+    /// 将已去重的标签按当前桶序排列，同桶保留原顺序。
+    /// Place unique tags in bucket order, preserving order within each bucket.
+    pub fn order(&mut self, tags: &mut [String]) {
+        self.observe(tags);
+        let mask = usize::from(self.0).saturating_sub(1);
+        tags.sort_by_key(|tag| spread(tag) as usize & mask);
+    }
+}
+
 /// 把复合标签的键按「当前顺序就是 `put` 顺序」重排成 `HashMap` 的遍历顺序。
 ///
 /// 嵌套的复合标签同样处理。列表保持原顺序，因为 `ListTag` 是 `ArrayList`。
