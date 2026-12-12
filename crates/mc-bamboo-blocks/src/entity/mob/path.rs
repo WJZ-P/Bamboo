@@ -254,7 +254,9 @@ pub struct Path {
     /// 寻路完成时的开放节点和目标。 / Open nodes and targets when the search finished.
     pub debug: Option<std::sync::Arc<PathDebug>>,
     pub nodes: Vec<Node>,
-    pub next_node_index: usize,
+    /// 搜索预算和线上索引均为 32 位，留出调试数据指针的位置。
+    /// Both the search budget and wire index are 32-bit, leaving room for the debug pointer.
+    pub next_node_index: u32,
     pub target: BlockPos,
     pub dist_to_target: f32,
     pub reached: bool,
@@ -299,11 +301,16 @@ impl Path {
     }
 
     pub fn advance(&mut self) {
-        self.next_node_index += 1;
+        self.next_node_index = self.next_node_index.saturating_add(1);
+    }
+
+    /// 节点表下标。 / Index into the node list.
+    pub const fn next_index(&self) -> usize {
+        self.next_node_index as usize
     }
 
     pub fn is_done(&self) -> bool {
-        self.next_node_index >= self.nodes.len()
+        self.next_index() >= self.nodes.len()
     }
 
     pub fn node_count(&self) -> usize {
@@ -311,11 +318,11 @@ impl Path {
     }
 
     pub fn next_node(&self) -> &Node {
-        &self.nodes[self.next_node_index]
+        &self.nodes[self.next_index()]
     }
 
     pub fn next_node_pos(&self) -> BlockPos {
-        self.nodes[self.next_node_index].pos()
+        self.nodes[self.next_index()].pos()
     }
 
     pub fn end_node(&self) -> Option<&Node> {
@@ -334,7 +341,7 @@ impl Path {
     }
 
     pub fn next_entity_pos(&self, width: f32) -> Vec3 {
-        self.entity_pos_at_node(width, self.next_node_index)
+        self.entity_pos_at_node(width, self.next_index())
     }
 
     /// `Path.sameAs`：节点表按 `Node.equals`（坐标）相等。

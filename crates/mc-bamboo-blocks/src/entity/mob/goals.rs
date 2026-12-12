@@ -5408,7 +5408,7 @@ pub(crate) fn door_interact_can_use(me: &Entity, mob: &mut Mob, view: &dyn Block
     if path.is_done() {
         return false;
     }
-    let end = (path.next_node_index + 2).min(path.node_count());
+    let end = (path.next_index() + 2).min(path.node_count());
     let mut found = None;
     for node in &path.nodes[..end] {
         let door = BlockPos::new(node.x, node.y + 1, node.z);

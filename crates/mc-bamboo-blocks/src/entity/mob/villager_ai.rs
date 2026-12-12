@@ -3788,7 +3788,7 @@ fn trigger_interact_with_door(state: &mut DoorState, cx: &mut Cx) -> bool {
         return false;
     }
     let next = path.next_node_pos();
-    let prev = path.nodes[path.next_node_index - 1].pos();
+    let prev = path.nodes[path.next_index() - 1].pos();
     if state.last_checked_node == Some(next) {
         state.remaining_cooldown = 20;
     } else {

@@ -6131,7 +6131,7 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
     let path = mob.navigation.path.as_ref()?;
     (!path.nodes.is_empty() && !path.is_done() && path.next_node_index > 0).then(|| {
         (
-            path.nodes[path.next_node_index - 1].pos(),
+            path.nodes[path.next_index() - 1].pos(),
             path.next_node_pos(),
         )
     })
