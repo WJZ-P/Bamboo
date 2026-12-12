@@ -1532,13 +1532,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （整列 quart 群系成批扫描 `couldValidBiomeExistOnTopOfChunkCenter`、
   `iterateNoiseColumn` 的四角 `getFirstOccupiedHeight` / `getLowestY` /
   `getMeanFirstOccupiedHeight`、单点 `createResolver` 的 `isValidBiome`）用官方
-  `Structure.GenerationContext` 逐字段对拍：6 种子 × 12 区块，比 52 个结构的合法群系名、
-  360 个高度字段（38 个不同值）、1584 个整列 / 起点群系判定字段、432 个加权序列、
-  288 个「起点 + 选中的结构 + 是否有效」组合字段，共 2716 个比较 0 不一致；反转整列判定、
-  反转起点群系判定两处故意改坏各被抓到并失败，还原后回 0。
-  已知限制：这里的「是否有效」是 `onTopOfChunkCenter` 基线路径的通用群系 / 高度判定，不是
-  `Structure.generate` 的最终有效，组合对拍只覆盖 6 个 `random_spread` 结构集、不含
-  `isStructureChunk` 命中过滤（那是已对拍的 `start_plans` 的职责）。
+  `Structure.GenerationContext` 逐字段对拍。6 种子 × 20 区块，比 52 个结构的合法群系名、
+  600 个高度字段（56 个不同值）、11280 个整列 / 起点群系判定字段、2040 个加权序列、
+  2040 个放置判定和 960 个组合字段，共 16972 个比较，0 不一致。
+  除了原来六个结构集的组合，还对主世界全部 17 个 `random_spread` 结构集用
+  `isStructureChunk` 过滤，15 次命中，10 个区块通过后续中心判定。反转放置判定能抓到差异。
+  中心判定使用 `onTopOfChunkCenter` 的通用群系和高度条件。实际结构起点另由生成流水线核对。
   这批对拍当时是纯函数；后来 `structure_starts` / `structure_references` 已按纯函数重算接进
   Director 流水线（`structure-pipeline` 用官方 `createStructures` / `createReferences` 对拍
   游戏里同一条路径），起点也经 `pipeline::WorldStructureStart` 带上完整结构件列表供放置阶段使用。
