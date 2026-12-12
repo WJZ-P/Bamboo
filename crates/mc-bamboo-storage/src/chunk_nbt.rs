@@ -10,7 +10,7 @@
 
 use mc_bamboo_core::{ChunkPos, sign::SignContent};
 use mc_bamboo_data::dimension::DimensionFacts;
-use mc_bamboo_data::{blocks, registries, version};
+use mc_bamboo_data::{blocks, keyed, registries, version};
 use mc_bamboo_nbt::{Accounter, FileError, Tag, read_named, write_named};
 use mc_bamboo_protocol::block_state_nbt;
 use mc_bamboo_world::{
@@ -341,10 +341,12 @@ fn missing_palette_key(registry: &'static str, name: &str) -> ChunkNbtError {
     }
 }
 
+const BIOME: &str = "minecraft:worldgen/biome";
+
 fn biome_palette_entry(id: u32) -> Result<Tag, ChunkNbtError> {
-    let name = registries::biome::name_of(id as i32)
+    let name = keyed::key(BIOME, id as i32)
         .ok_or_else(|| ChunkNbtError::Malformed(format!("unknown biome id {id}")))?;
-    Ok(Tag::String(name.to_owned()))
+    Ok(Tag::String(name.into_owned()))
 }
 
 fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
@@ -356,11 +358,12 @@ fn parse_biome_palette_entry(tag: &Tag) -> Result<u32, ChunkNbtError> {
             ));
         }
     };
-    let id = match registries::biome::by_name(name) {
+    let id = match keyed::id(BIOME, name) {
         Some(id) => id,
-        None => match missing_palette_key("minecraft:worldgen/biome", name) {
-            ChunkNbtError::MissingKey { registry, key } => registries::biome::by_name(&key)
-                .ok_or(ChunkNbtError::MissingKey { registry, key })?,
+        None => match missing_palette_key(BIOME, name) {
+            ChunkNbtError::MissingKey { registry, key } => {
+                keyed::id(BIOME, &key).ok_or(ChunkNbtError::MissingKey { registry, key })?
+            }
             error => return Err(error),
         },
     };
@@ -1033,12 +1036,14 @@ pub fn decode_in(
     let inhabited_time = as_long(field(root, "InhabitedTime"), "InhabitedTime")?;
     let light_on = matches!(field(root, "isLightOn"), Some(Tag::Byte(value)) if *value != 0);
 
+    let plains = keyed::from_core(BIOME, registries::biome::PLAINS)
+        .ok_or_else(|| missing_palette_key(BIOME, "minecraft:plains"))? as u32;
     let mut parts = ChunkColumnParts {
         sections: vec![
             SectionParts {
                 block_palette: vec![blocks::AIR],
                 block_data: Vec::new(),
-                biome_palette: vec![registries::biome::PLAINS as u32],
+                biome_palette: vec![plains],
                 biome_data: Vec::new(),
             };
             height.section_count()
@@ -1076,7 +1081,7 @@ pub fn decode_in(
             };
             let (biomes, biome_data) = match field(tag, "biomes") {
                 Some(tag) => read_container(tag, true)?,
-                None => (vec![registries::biome::PLAINS as u32], Vec::new()),
+                None => (vec![plains], Vec::new()),
             };
             parts.sections[index] = SectionParts {
                 block_palette: palette,
@@ -1218,8 +1223,8 @@ pub fn decode_in(
     // 这一柱上，不用再装第二遍。
     // `from_parts` installs this on-disk metadata on the column as is; no
     // second install is needed.
-    let column =
-        ChunkColumn::from_parts(parts).map_err(|error| ChunkNbtError::Column(error.to_string()))?;
+    let column = ChunkColumn::from_parts_with_biome_count(parts, keyed::count(BIOME) as u32)
+        .map_err(|error| ChunkNbtError::Column(error.to_string()))?;
 
     Ok(DecodedChunk {
         column: Box::new(column),
@@ -1438,6 +1443,53 @@ mod tests {
         for (x, y, z, content) in column.chunk().signs() {
             assert_eq!(decoded.column.chunk().sign(x, y, z), Some(content));
         }
+    }
+
+    #[test]
+    fn biome_palette_reopens_by_key_and_reports_removed_pack_entries() {
+        use mc_bamboo_data::{
+            WorldData,
+            keyed::{KeyedData, KeyedTable},
+            registries::biome,
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let options = extra(ChunkPos::new(0, 0));
+        let original = encode(&flat_column(), &options).unwrap();
+        let mut keys: Vec<_> = biome::NAMES.iter().map(|name| name.to_string()).collect();
+        keys.insert(0, "probe:aaa".into());
+        keys.extend((keys.len()..129).map(|id| format!("probe:zzz_{id}")));
+        let tables = WorldTables {
+            keyed: vec![KeyedTable::new(super::BIOME, keys, KeyedData::Keys)],
+            ..Default::default()
+        };
+        let world = WorldData {
+            registries: WorldRegistries::new(&tables).unwrap().map(Into::into),
+            ..Default::default()
+        };
+        let custom = {
+            let _bound = world.bind();
+            let old = decode(&original).unwrap();
+            let mut parts = ChunkColumnParts::read_from(&old.column);
+            assert_eq!(parts.sections[0].biome_palette, [biome::PLAINS as u32 + 1]);
+            let section = &mut parts.sections[0];
+            section.biome_palette = vec![0, 128, 4, 5, 6, 7, 8, 9, 10];
+            section.biome_data = vec![0x876543210, 0, 0, 0];
+            let column = ChunkColumn::from_parts_with_biome_count(parts, 129).unwrap();
+            let saved = encode(&column, &options).unwrap();
+            let reopened = decode(&saved).unwrap();
+            let palette = reopened.column.chunk().sections()[0].biomes();
+            assert_eq!(palette.bits(), 8);
+            assert_eq!((palette.get(0), palette.get(1)), (0, 128));
+            saved
+        };
+        assert!(matches!(decode(&custom),
+            Err(ChunkNbtError::MissingKey { registry: super::BIOME, key }) if key == "probe:aaa"));
+        assert_eq!(
+            decode(&original).unwrap().column.chunk().sections()[0]
+                .biomes()
+                .get(0),
+            biome::PLAINS as u32
+        );
     }
 
     /// 官方 `SerializableChunkData.write()` 生成的 NBT 能被读回来。
