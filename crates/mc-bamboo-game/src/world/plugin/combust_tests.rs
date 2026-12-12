@@ -73,6 +73,16 @@ fn refused_player_combust_preserves_the_hit_and_skips_ignition() {
     assert_eq!(player.health.health, 17.0);
     assert_eq!(player.environment.ticks_frozen, 12);
     assert!(player.environment.remaining_fire_ticks <= 0);
+    let mut small = DamageSource::environment(DamageKind::UnattributedFireball);
+    small.direct = Some(uid);
+    small.direct_type = Some(entity_type::SMALL_FIREBALL);
+    small.arrow_ignite_ticks = 100;
+    {
+        let (mut level, ticks) = region.entity_level();
+        let mut world = World::new(&mut level, ticks);
+        assert!(!world.hurt_player_from_mob(id.0, small, 1.0, None));
+    }
+    assert_eq!(region.players[&id].environment.ticks_frozen, 12);
     for lava in [false, true] {
         let player = region.players.get_mut(&id).unwrap();
         player.environment.remaining_fire_ticks = 0;
@@ -105,6 +115,11 @@ fn refused_player_combust_preserves_the_hit_and_skips_ignition() {
         [
             (
                 abi::COMBUST_ARROW,
+                100,
+                crate::plugin::handle(crate::inbound::PlayerId(uid))
+            ),
+            (
+                abi::COMBUST_FIREBALL,
                 100,
                 crate::plugin::handle(crate::inbound::PlayerId(uid))
             ),

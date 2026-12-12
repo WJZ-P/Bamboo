@@ -364,12 +364,7 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
     arrow.owner = Some(owner);
     arrow.owner_uuid = Some(owner_uuid);
     arrow.pierce = crate::entity::arrow::enchantment_level(&weapon, "minecraft:piercing") as i8;
-    // 火矢附魔（`getMobArrow`）和凋灵骷髅的 `getArrow` 都是 `igniteForSeconds(100)`。
-    // The flame enchantment (`getMobArrow`) and the wither skeleton's `getArrow` both
-    // call `igniteForSeconds(100)`.
-    if ignite || crate::entity::arrow::enchantment_level(&weapon, "minecraft:flame") > 0 {
-        entity.remaining_fire_ticks = 2000;
-    }
+    let flame = crate::entity::arrow::enchantment_level(&weapon, "minecraft:flame") > 0;
     arrow.weapon = Some(weapon);
     arrow.variant = crate::entity::arrow::ArrowVariant::of_ammo(&ammo);
     arrow.pickup_item = ammo;
@@ -382,6 +377,22 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
         + entity
             .random
             .triangle(f64::from(difficulty) * 0.11, 0.57425);
+    use crate::entity::hooks::{CombustCause, Subject};
+    for (enabled, cause) in [
+        (ignite, CombustCause::WitherSkeleton),
+        (flame, CombustCause::Enchantment),
+    ] {
+        if enabled
+            && !world.level().entity_hooks().rejects_combust(
+                || Some(Subject::of(&entity, entity.kind.entity_type())),
+                cause,
+                Some(owner),
+                2000,
+            )
+        {
+            entity.remaining_fire_ticks = 2000;
+        }
+    }
     entity.shoot_arrow(direction, 1.6, (14 - 4 * difficulty) as f32);
     world.add_prepared_entity(entity);
 }

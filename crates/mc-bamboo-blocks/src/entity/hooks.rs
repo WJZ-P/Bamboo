@@ -168,6 +168,12 @@ pub enum CombustCause {
     Zombie,
     /// 雷击 / Lightning strike.
     Lightning,
+    /// 火球自身持续燃烧 / A fireball sustaining its own flames.
+    Projectile,
+    /// 凋灵骷髅点燃新箭 / A wither skeleton igniting a new arrow.
+    WitherSkeleton,
+    /// 停栖中的末影龙点燃弹射物 / A sitting dragon igniting a projectile.
+    Dragon,
 }
 /// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
 pub trait BlockHooks: Send + Sync {
@@ -265,7 +271,7 @@ pub const ITEM_MERGE: u32 = 1 << 14;
 pub const FISH: u32 = 1 << 15;
 /// 致命伤害后复生 / Resurrection after lethal damage.
 pub const RESURRECT: u32 = 1 << 16;
-pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT;
+pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT | COMBUST;
 
 /// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
 /// 拒绝、这次不着火。`kind` 是实体类型。只有精确驱动绑定了监听位才会问，没人听时只测一位。

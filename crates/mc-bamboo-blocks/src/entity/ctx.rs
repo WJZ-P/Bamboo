@@ -3439,7 +3439,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DiscardDragonFlame { dragon } => {
             super::area_effect_cloud::discard_dragon_flame(world, dragon);
         }
-        Command::IgniteEntity { target, ticks } => world.ignite_entity(target, ticks),
+        Command::IgniteEntity { target, ticks } => world.ignite_by_dragon(target, ticks, me.id),
         Command::DragonFightUpdate {
             uuid,
             progress,

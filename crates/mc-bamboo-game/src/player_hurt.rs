@@ -718,14 +718,20 @@ pub(crate) fn start_hit(
     amount: f32,
     settle: impl FnOnce(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
 ) -> PlayerHit {
-    // 火矢先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
-    // Flaming arrows ignite before damage; rejection restores only the fire timer, not freezing.
+    // 火矢和小火球先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
+    // Flaming arrows and small fireballs ignite before damage; rejection restores only the fire timer, not freezing.
     let previous_fire = if source.arrow_ignite_ticks > 0 {
         parts.players.get_mut(&id).and_then(|player| {
             if crate::player_environment::rejects_combust(
                 &parts.entities.hooks,
                 player,
-                mc_bamboo_blocks::entity::hooks::CombustCause::Arrow,
+                if source.direct_type
+                    == Some(mc_bamboo_data::registries::entity_type::SMALL_FIREBALL)
+                {
+                    mc_bamboo_blocks::entity::hooks::CombustCause::Fireball
+                } else {
+                    mc_bamboo_blocks::entity::hooks::CombustCause::Arrow
+                },
                 source.direct,
                 source.arrow_ignite_ticks,
             ) {

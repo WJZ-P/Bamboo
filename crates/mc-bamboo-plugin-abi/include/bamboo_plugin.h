@@ -1495,6 +1495,9 @@ typedef struct BambooEntityCombust {
 #define BAMBOO_COMBUST_FIREBALL ((uint8_t)5)
 #define BAMBOO_COMBUST_ZOMBIE ((uint8_t)6)
 #define BAMBOO_COMBUST_LIGHTNING ((uint8_t)7)
+#define BAMBOO_COMBUST_PROJECTILE ((uint8_t)8)
+#define BAMBOO_COMBUST_WITHER_SKELETON ((uint8_t)9)
+#define BAMBOO_COMBUST_DRAGON ((uint8_t)10)
 #define BAMBOO_ITEM_DESPAWN ((uint16_t)112)
 typedef struct BambooItemDespawn {
     BambooEventHeader header;

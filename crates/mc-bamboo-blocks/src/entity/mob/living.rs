@@ -525,6 +525,33 @@ mod combust_tests {
     use crate::{BlockTicks, World, testing::TestLevel};
 
     #[test]
+    fn burning_unarmed_zombie_combust_can_be_refused_after_a_hit() {
+        use crate::entity::{JavaRandom, hooks::CombustCause, post_attack::Victim};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let cow = world.spawn_entity(Entity::cow(Vec3::default()));
+        let mut zombie = world.prepare_entity(Entity::zombie(Vec3::default()));
+        zombie.remaining_fire_ticks = 20;
+        zombie.random = JavaRandom::new(4096);
+        let hit = MeleeHit {
+            victim: Victim::Mob(cow),
+            source: DamageSource::environment(DamageKind::Generic),
+            amount: 1.0,
+            yaw: 0.0,
+            lift: None,
+            fall: 0.0,
+        };
+        zombie.with_mob(|me, mob| hit.after_species_hit(me, mob, &mut world));
+        assert_eq!(
+            *sink.ignitions.lock().unwrap(),
+            [(cow, CombustCause::Zombie, Some(zombie.id), 40)]
+        );
+        assert_eq!(world.entity(cow).unwrap().remaining_fire_ticks, 0);
+    }
+
+    #[test]
     fn sunlight_combust_can_be_vetoed_before_burning_or_thawing() {
         for refuse in [false, true] {
             let mut level = TestLevel::new();

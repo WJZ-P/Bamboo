@@ -1568,36 +1568,41 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             }));
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage as f32, owner.as_ref())
-    } else if is_hanging {
-        world.hurt_hanging(
-            hit.uid,
-            super::hanging::HangingHurt::from_damage_kind(
-                DamageKind::Arrow,
-                source.creative_player,
-                source.scale_when_non_player,
-            )
-            .with_source(source.attacker),
-        )
-    } else if is_vehicle {
-        // `AbstractArrow.onHitEntity`：燃烧的箭先 `igniteForSeconds(5)`，受伤被拒时把火刻还原。
-        // `AbstractArrow.onHitEntity`: a burning arrow ignites the target for five seconds
-        // first and restores its fire ticks when the hurt is rejected.
+    } else if is_hanging || is_vehicle {
         let on_fire = me.remaining_fire_ticks > 0;
-        let prev_fire = world.entity(hit.uid).map_or(0, |e| e.remaining_fire_ticks);
-        if on_fire {
+        let mut prev_fire = None;
+        if on_fire
+            && !world.rejects_combust_from(
+                hit.uid,
+                super::hooks::CombustCause::Arrow,
+                Some(me.id),
+                100,
+            )
+        {
             world.with_entity_mut(hit.uid, &mut |e| {
+                prev_fire = Some(e.remaining_fire_ticks);
                 e.remaining_fire_ticks = e.remaining_fire_ticks.max(100);
             });
         }
-        let projectile = crate::world::VehicleHitProjectile {
-            on_fire,
-            arrow_speed_sqr: Some(me.delta.length_sqr()),
+        let ok = if is_hanging {
+            world.hurt_hanging(
+                hit.uid,
+                super::hanging::HangingHurt::from_damage_kind(
+                    DamageKind::Arrow,
+                    source.creative_player,
+                    source.scale_when_non_player,
+                )
+                .with_source(source.attacker),
+            )
+        } else {
+            let projectile = crate::world::VehicleHitProjectile {
+                on_fire,
+                arrow_speed_sqr: Some(me.delta.length_sqr()),
+            };
+            world.hurt_vehicle(hit.uid, &source, damage as f32, Some(projectile))
         };
-        let ok = world.hurt_vehicle(hit.uid, &source, damage as f32, Some(projectile));
-        if !ok {
-            world.with_entity_mut(hit.uid, &mut |e| {
-                e.remaining_fire_ticks = prev_fire;
-            });
+        if !ok && let Some(previous) = prev_fire {
+            world.with_entity_mut(hit.uid, &mut |e| e.remaining_fire_ticks = previous);
         }
         ok
     } else {
@@ -2349,9 +2354,7 @@ fn hurt_mob(
     damage: f32,
 ) -> bool {
     let accepted = hurt_target(world, target, source, damage);
-    if let Some(ticks) = world.take_unlanded_ignite(me.id) {
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(ticks);
-    }
+    world.finish_dragon_ignition(me);
     accepted
 }
 
@@ -2908,6 +2911,131 @@ mod tests {
             unreachable!()
         };
         assert_eq!(arrow.pickup_item, ItemStack::new(item::ARROW, 1));
+    }
+
+    #[test]
+    fn combust_covers_shooter_enchantments_and_wither_skeleton_arrows() {
+        use crate::entity::{
+            hooks::{COMBUST, CombustCause, testing},
+            mob::skeleton,
+        };
+        for refuse in [true, false] {
+            let mut level = crate::testing::TestLevel::new();
+            let sink = testing::listen(&mut level, COMBUST, refuse);
+            let mut ticks = crate::BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let at = Vec3::new(1.5, 65.0, 0.5);
+            let mut weapon = enchanted_trident("minecraft:flame", 1);
+            weapon.item = item::BOW;
+            let direction = Vec3::new(1.0, 0.0, 0.0);
+            let uid = world.spawn_arrow_shot(ArrowShot {
+                position: at,
+                direction,
+                power: 1.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: Some(19),
+                owner_uuid: None,
+                ammo: ItemStack::new(item::ARROW, 1),
+                weapon: Some(weapon.clone()),
+                critical: false,
+                pickup: Pickup::Allowed,
+            });
+            let expected = if refuse { 0 } else { 2000 };
+            assert_eq!(world.entity(uid).unwrap().remaining_fire_ticks, expected);
+            assert_eq!(
+                *sink.ignitions.lock().unwrap(),
+                [(uid, CombustCause::Enchantment, Some(19), 2000)]
+            );
+            sink.ignitions.lock().unwrap().clear();
+            for (ignite, cause) in [
+                (true, CombustCause::WitherSkeleton),
+                (false, CombustCause::Enchantment),
+            ] {
+                skeleton::spawn_arrow(
+                    &mut world,
+                    20,
+                    skeleton::MobArrowShot {
+                        position: at,
+                        direction,
+                        owner_uuid: [1; 16],
+                        weapon: if ignite {
+                            ItemStack::new(item::BOW, 1)
+                        } else {
+                            weapon.clone()
+                        },
+                        ammo: ItemStack::new(item::ARROW, 1),
+                        difficulty: 2,
+                        effect: None,
+                        ignite,
+                    },
+                );
+                let arrow = world
+                    .live_entities()
+                    .into_iter()
+                    .max_by_key(|e| e.id)
+                    .unwrap();
+                assert_eq!(arrow.remaining_fire_ticks, expected);
+                let mut log = sink.ignitions.lock().unwrap();
+                assert_eq!(*log, [(arrow.id, cause, Some(20), 2000)]);
+                log.clear();
+            }
+            let cow = world.spawn_entity(Entity::cow(at));
+            let held = enchanted_trident("minecraft:fire_aspect", 2);
+            crate::entity::weapon::post_attack_effects(
+                &mut world,
+                cow,
+                &held,
+                mc_bamboo_data::registries::entity_type::COW,
+                false,
+                Some(19),
+            );
+            assert_eq!(
+                world.entity(cow).unwrap().remaining_fire_ticks,
+                if refuse { 0 } else { 160 }
+            );
+            assert_eq!(
+                *sink.ignitions.lock().unwrap(),
+                [(cow, CombustCause::Enchantment, Some(19), 160)]
+            );
+        }
+    }
+
+    #[test]
+    fn combust_veto_covers_burning_arrows_hitting_carts_and_attached_entities() {
+        use crate::entity::{
+            hooks::{COMBUST, CombustCause, testing},
+            minecart::MinecartKind,
+        };
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(1.5, 65.0, 0.5);
+        for target in [
+            Entity::minecart(MinecartKind::Rideable, at),
+            Entity::cushion(at, 4),
+        ] {
+            let uid = world.spawn_entity(target);
+            let mut arrow = world.prepare_entity(Entity::arrow(at));
+            arrow.delta = Vec3::new(0.5, 0.0, 0.0);
+            arrow.remaining_fire_ticks = 40;
+            on_hit_entity(
+                &mut arrow,
+                &mut world,
+                ArrowEntityHit {
+                    uid,
+                    contact: at,
+                    player: false,
+                },
+            );
+            let mut log = sink.ignitions.lock().unwrap();
+            assert_eq!(*log, [(uid, CombustCause::Arrow, Some(arrow.id), 100)]);
+            log.clear();
+            if let Some(target) = world.entity(uid) {
+                assert!(target.remaining_fire_ticks <= 0);
+            }
+        }
     }
 
     #[test]

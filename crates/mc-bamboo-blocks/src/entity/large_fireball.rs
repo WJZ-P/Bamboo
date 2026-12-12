@@ -283,6 +283,37 @@ mod tests {
         }
     }
 
+    #[test]
+    fn combust_can_stop_large_and_small_fireballs_from_reigniting_each_tick() {
+        use crate::entity::hooks::{COMBUST, CombustCause, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let shot = shot(Vec3::new(0.5, 100.0, 0.5), Vec3::new(0.0, 0.0, 2.0));
+        let large = world.spawn_large_fireball(&shot, 3);
+        let small = world.spawn_small_fireball(&FireballShot {
+            position: Vec3::new(10.5, 100.0, 0.5),
+            ..shot
+        });
+        let hooks = world.level().entity_hooks().clone();
+        for _ in 0..2 {
+            hooks.scope(|| world.tick_entities());
+            let mut log = sink.ignitions.lock().unwrap();
+            assert_eq!(
+                *log,
+                [
+                    (large, CombustCause::Projectile, None, 20),
+                    (small, CombustCause::Projectile, None, 20)
+                ]
+            );
+            log.clear();
+            for uid in [large, small] {
+                assert!(world.entity(uid).unwrap().remaining_fire_ticks <= 0);
+            }
+        }
+    }
+
     /// 飞行照 `AbstractHurtingProjectile.tick`：构造时 0.1，每刻先加 0.1 再乘 0.95。
     ///
     /// Flight follows `AbstractHurtingProjectile.tick`: 0.1 at construction, then +0.1 and

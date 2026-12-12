@@ -367,13 +367,22 @@ fn fluid_inside(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     if !bounding_box(me.position).collided_along_vector(Vec3::default(), &[fluid_box]) {
         return false;
     }
+    let lava = fluid.is_tagged(fluid_tags::LAVA);
+    let ignite = lava
+        && !super::hooks::rejects_combust(
+            me,
+            me.kind.entity_type(),
+            super::hooks::CombustCause::Lava,
+            300,
+        );
     let EntityKind::Cushion(cushion) = &mut me.kind else {
         return false;
     };
-    if fluid.is_tagged(fluid_tags::LAVA) {
-        cushion.base.ticks_frozen = 0;
-        // `igniteForSeconds(15)`。
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
+    if lava {
+        if ignite {
+            cushion.base.ticks_frozen = 0;
+            me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
+        }
         // `BlockAttachedEntity.hurtServer`：`Invulnerable` 挡住岩浆；没有来源实体，两道玩家门
         // 和 `mobGriefing` 都不管。
         // `BlockAttachedEntity.hurtServer`: `Invulnerable` blocks lava; there is no

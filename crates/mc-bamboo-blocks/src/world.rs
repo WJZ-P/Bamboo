@@ -573,11 +573,11 @@ pub struct World<'a> {
     /// 鸡骑士第一支找到的已有载具。
     existing_jockey_vehicle: Option<EntityUid>,
     /// 点不着的着火：目标不在表里（正在 tick 的那个实体，比如打中坐着的末影龙的箭），由它自己
-    /// 在 `hurt` 返回以后取走（[`Self::take_unlanded_ignite`]）。
+    /// 在 `hurt` 返回以后取走（[`Self::finish_dragon_ignition`]）。
     ///
     /// Ignitions whose target is not in the table (the entity ticking now,
     /// such as an arrow hitting a sitting dragon); it collects them itself.
-    unlanded_ignites: Vec<(EntityUid, i32)>,
+    unlanded_ignites: Vec<(EntityUid, i32, EntityUid)>,
     /// `Husk.finalizeSpawn` 排队的「尸壳 + 焦骸骑尸壳骆驼」三人组。
     husk_jockey: bool,
     /// `Creeper.droppedSkulls`：这一次操作里已经掉过头颅的闪电苦力怕。苦力怕炸完就被移除，
@@ -3209,34 +3209,44 @@ impl<'a> World<'a> {
         });
     }
 
-    /// `entity.igniteForSeconds(seconds)`：剩余着火刻数取大的那个。生物和非生物实体都走
-    /// `remainingFireTicks`。
-    ///
-    /// `entity.igniteForSeconds(seconds)`.
-    pub fn ignite_entity(&mut self, target: EntityUid, ticks: i32) {
+    /// 箭和风弹在自己的命中处理中暂时离表，回到弹射物一侧才有完整身份。
+    /// During impact the projectile is detached. Defer the decision until its identity is available.
+    pub(crate) fn ignite_by_dragon(&mut self, target: EntityUid, ticks: i32, dragon: EntityUid) {
+        use crate::entity::hooks::{self, CombustCause};
         let landed = self.with_entity_mut(target, &mut |entity| {
-            entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+            if !hooks::rejects_ignition(
+                || Subject::of(entity, entity.kind.entity_type()),
+                CombustCause::Dragon,
+                Some(dragon),
+                ticks,
+            ) {
+                entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+            }
         });
         if !landed {
-            self.unlanded_ignites.push((target, ticks));
+            self.unlanded_ignites.push((target, ticks, dragon));
         }
     }
 
-    /// 取走给 `uid` 的、没点着的着火（取大的那个）：正在 tick 的实体（打中坐着的末影龙的箭、
-    /// 三叉戟）在 `hurt` 返回以后自己落地。
-    ///
-    /// Take the ignitions aimed at `uid` that found no target (the largest).
-    pub fn take_unlanded_ignite(&mut self, uid: EntityUid) -> Option<i32> {
-        let mut ticks = None;
-        self.unlanded_ignites.retain(|&(target, value)| {
-            if target == uid {
-                ticks = Some(ticks.map_or(value, |old: i32| old.max(value)));
-                false
-            } else {
-                true
+    pub(crate) fn finish_dragon_ignition(&mut self, entity: &mut Entity) {
+        if self.unlanded_ignites.is_empty() {
+            return;
+        }
+        let hooks = self.level.entity_hooks();
+        self.unlanded_ignites.retain(|&(target, ticks, dragon)| {
+            if target != entity.id {
+                return true;
             }
+            if !hooks.rejects_combust(
+                || Some(Subject::of(entity, entity.kind.entity_type())),
+                crate::entity::hooks::CombustCause::Dragon,
+                Some(dragon),
+                ticks,
+            ) {
+                entity.remaining_fire_ticks = entity.remaining_fire_ticks.max(ticks);
+            }
+            false
         });
-        ticks
     }
 
     /// 给一只已经进表的鸡设上 `Chicken.isChickenJockey`（Bamboo 里用它避免自然消失），
@@ -5130,6 +5140,16 @@ impl<'a> World<'a> {
     /// official constructor), then the spread of `Projectile.shoot`.
     pub fn spawn_arrow_shot(&mut self, shot: crate::entity::arrow::ArrowShot) -> i32 {
         let mut entity = self.prepare_entity(Entity::configured_arrow(&shot));
+        if entity.remaining_fire_ticks > 0
+            && self.level.entity_hooks().rejects_combust(
+                || Some(Subject::of(&entity, entity.kind.entity_type())),
+                crate::entity::hooks::CombustCause::Enchantment,
+                shot.owner,
+                entity.remaining_fire_ticks,
+            )
+        {
+            entity.remaining_fire_ticks = 0;
+        }
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,

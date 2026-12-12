@@ -579,8 +579,13 @@ pub fn hurt_server(
     if damage_in_tag(source.kind, "minecraft:ignites_armor_stands") {
         if me.remaining_fire_ticks > 0 {
             cause_damage(me, mob, ctx, &source, 0.15);
-        } else {
-            me.remaining_fire_ticks = 100; // `igniteForSeconds(5)`。
+        } else if !crate::entity::hooks::rejects_combust(
+            me,
+            mob.mob_type.entity_type(),
+            crate::entity::hooks::CombustCause::Fire,
+            100,
+        ) {
+            super::motion::ignite_for_seconds(me, mob, 5.0);
         }
         return false;
     }
@@ -957,6 +962,31 @@ mod tests {
 
     fn armour_stand() -> Entity {
         Entity::by_mob_type(MobType::ArmorStand, Vec3::default())
+    }
+
+    #[test]
+    fn armour_stand_combust_only_checks_the_initial_fire_hit() {
+        use crate::entity::hooks::{COMBUST, CombustCause, testing};
+        for refuse in [true, false] {
+            let mut level = crate::testing::TestLevel::new();
+            let sink = testing::listen(&mut level, COMBUST, refuse);
+            let mut ticks = crate::BlockTicks::new();
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            let stand = world.spawn_entity(armour_stand());
+            let source = DamageSource::environment(DamageKind::InFire);
+            assert!(!world.hurt_mob(stand, source, 1.0));
+            assert_eq!(
+                world.entity(stand).unwrap().remaining_fire_ticks,
+                if refuse { 0 } else { 100 }
+            );
+            if !refuse {
+                assert!(!world.hurt_mob(stand, source, 1.0));
+            }
+            assert_eq!(
+                *sink.ignitions.lock().unwrap(),
+                [(stand, CombustCause::Fire, None, 100)]
+            );
+        }
     }
 
     #[test]

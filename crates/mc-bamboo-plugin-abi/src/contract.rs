@@ -2816,7 +2816,7 @@ macro_rules! records {
             COMBUST_LAVA: u8 = 2);
         number!(/// 着火的箭 / Burning arrow.
             COMBUST_ARROW: u8 = 3);
-        number!(/// 火焰附加 / Fire Aspect.
+        number!(/// 火焰附加或火矢 / Fire Aspect or Flame.
             COMBUST_ENCHANTMENT: u8 = 4);
         number!(/// 小火球 / Small fireball.
             COMBUST_FIREBALL: u8 = 5);
@@ -2824,6 +2824,12 @@ macro_rules! records {
             COMBUST_ZOMBIE: u8 = 6);
         number!(/// 雷击 / Lightning strike.
             COMBUST_LIGHTNING: u8 = 7);
+        number!(/// 火球自身燃烧 / A fireball sustaining its own flames.
+            COMBUST_PROJECTILE: u8 = 8);
+        number!(/// 凋灵骷髅点燃新箭 / A wither skeleton igniting an arrow.
+            COMBUST_WITHER_SKELETON: u8 = 9);
+        number!(/// 停栖中的末影龙点燃弹射物 / A sitting dragon igniting a projectile.
+            COMBUST_DRAGON: u8 = 10);
         number!(/// 掉落物到期 / Item expiry.
             ITEM_DESPAWN: u16 = 112);
         record!(/// 掉落物因年龄将被移除，拒绝时年龄归零 / Refusing age-based removal resets the age to zero.
