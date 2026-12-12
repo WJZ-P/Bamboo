@@ -1377,6 +1377,192 @@ fn resave_load_cases() -> Vec<(String, &'static str, &'static str, Tag)> {
             ("is_waxed".to_owned(), Tag::Byte(1)),
         ],
     );
+    // 带样式、点击事件的行和过滤后的文字：官方 `SignText.DIRECT_CODEC` 原样留下组件。
+    // Styled lines with click events and filtered text: vanilla `SignText.DIRECT_CODEC`
+    // keeps the components.
+    let styled_line = || {
+        Tag::Compound(vec![
+            ("text".to_owned(), Tag::String("Warp".to_owned())),
+            ("color".to_owned(), Tag::String("gold".to_owned())),
+            ("bold".to_owned(), Tag::Byte(1)),
+            (
+                "click_event".to_owned(),
+                Tag::Compound(vec![
+                    ("action".to_owned(), Tag::String("run_command".to_owned())),
+                    ("command".to_owned(), Tag::String("tp @s 0 64 0".to_owned())),
+                ]),
+            ),
+        ])
+    };
+    let sign_lines = |first: Tag, rest: [&str; 3]| {
+        let mut lines = vec![first];
+        lines.extend(rest.iter().map(|text| Tag::String((*text).to_owned())));
+        Tag::List(lines)
+    };
+    full(
+        "sign-styled",
+        "minecraft:oak_sign",
+        "minecraft:sign",
+        vec![
+            ("allow_op_features".to_owned(), Tag::Byte(1)),
+            (
+                "front_text".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "messages".to_owned(),
+                        sign_lines(styled_line(), ["", "plain", ""]),
+                    ),
+                    (
+                        "filtered_messages".to_owned(),
+                        sign_lines(Tag::String("Warp".to_owned()), ["", "plain", ""]),
+                    ),
+                    ("color".to_owned(), Tag::String("blue".to_owned())),
+                    ("has_glowing_text".to_owned(), Tag::Int(1)),
+                ]),
+            ),
+            (
+                "back_text".to_owned(),
+                Tag::Compound(vec![(
+                    "messages".to_owned(),
+                    sign_lines(
+                        Tag::List(vec![
+                            Tag::String("a".to_owned()),
+                            Tag::Compound(vec![
+                                (
+                                    "translate".to_owned(),
+                                    Tag::String("block.minecraft.stone".to_owned()),
+                                ),
+                                ("italic".to_owned(), Tag::Byte(1)),
+                            ]),
+                        ]),
+                        ["", "", ""],
+                    ),
+                )]),
+            ),
+        ],
+    );
+    // `filtered_messages` 和原文相同时不写回；行数不对时宽松地当没有。
+    // `filtered_messages` equal to the raw lines is not written back; with the wrong line
+    // count it leniently counts as absent.
+    full(
+        "hanging_sign-filtered-equal-and-bad",
+        "minecraft:oak_hanging_sign",
+        "minecraft:hanging_sign",
+        vec![
+            (
+                "front_text".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "messages".to_owned(),
+                        sign_lines(Tag::String("x".to_owned()), ["", "", ""]),
+                    ),
+                    (
+                        "filtered_messages".to_owned(),
+                        sign_lines(Tag::String("x".to_owned()), ["", "", ""]),
+                    ),
+                ]),
+            ),
+            (
+                "back_text".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "messages".to_owned(),
+                        sign_lines(Tag::String("y".to_owned()), ["", "", ""]),
+                    ),
+                    (
+                        "filtered_messages".to_owned(),
+                        Tag::List(vec![Tag::String("short".to_owned())]),
+                    ),
+                ]),
+            ),
+        ],
+    );
+    // 颜色认不出、发光不是数字时整面解不开，换成空白；另一面照常。
+    // An unknown colour or a non-numeric glow fails the side, which becomes blank; the other
+    // side loads as usual.
+    full(
+        "sign-bad-color-and-glow",
+        "minecraft:oak_sign",
+        "minecraft:sign",
+        vec![
+            (
+                "front_text".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "messages".to_owned(),
+                        sign_lines(Tag::String("lost".to_owned()), ["", "", ""]),
+                    ),
+                    ("color".to_owned(), Tag::String("rainbow".to_owned())),
+                ]),
+            ),
+            (
+                "back_text".to_owned(),
+                Tag::Compound(vec![
+                    (
+                        "messages".to_owned(),
+                        sign_lines(Tag::String("gone".to_owned()), ["", "", ""]),
+                    ),
+                    ("has_glowing_text".to_owned(), Tag::String("yes".to_owned())),
+                ]),
+            ),
+            ("is_waxed".to_owned(), Tag::Int(2)),
+        ],
+    );
+    // `messages` 只有三行、有一行不是文本组件、或者根本不是列表时，官方怎么处理。
+    // How vanilla handles `messages` with three lines, a line that is not a component, or
+    // no list at all.
+    full(
+        "sign-short-messages",
+        "minecraft:oak_sign",
+        "minecraft:sign",
+        vec![(
+            "front_text".to_owned(),
+            Tag::Compound(vec![
+                (
+                    "messages".to_owned(),
+                    Tag::List(vec![
+                        Tag::String("a".to_owned()),
+                        Tag::String("b".to_owned()),
+                        Tag::String("c".to_owned()),
+                    ]),
+                ),
+                ("color".to_owned(), Tag::String("red".to_owned())),
+            ]),
+        )],
+    );
+    full(
+        "sign-bad-line",
+        "minecraft:oak_sign",
+        "minecraft:sign",
+        vec![(
+            "front_text".to_owned(),
+            Tag::Compound(vec![
+                (
+                    "messages".to_owned(),
+                    Tag::List(vec![
+                        Tag::Compound(vec![("color".to_owned(), Tag::String("red".to_owned()))]),
+                        Tag::String("b".to_owned()),
+                        Tag::String("c".to_owned()),
+                        Tag::String("d".to_owned()),
+                    ]),
+                ),
+                ("color".to_owned(), Tag::String("red".to_owned())),
+            ]),
+        )],
+    );
+    full(
+        "sign-messages-not-a-list",
+        "minecraft:oak_sign",
+        "minecraft:sign",
+        vec![(
+            "front_text".to_owned(),
+            Tag::Compound(vec![
+                ("messages".to_owned(), Tag::String("oops".to_owned())),
+                ("color".to_owned(), Tag::String("red".to_owned())),
+                ("has_glowing_text".to_owned(), Tag::Byte(1)),
+            ]),
+        )],
+    );
     full(
         "command_block-rich",
         "minecraft:command_block",

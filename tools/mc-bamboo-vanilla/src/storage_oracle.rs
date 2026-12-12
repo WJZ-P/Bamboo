@@ -1414,7 +1414,7 @@ fn rich_column(seed: u64) -> Box<mc_bamboo_world::column::ChunkColumn> {
     store.set_block(BlockPos::new(3, -60, 5), blocks::CHEST);
     store.set_block(BlockPos::new(7, -60, 9), blocks::OAK_SIGN);
     let mut content = SignContent::BLANK;
-    content.front.messages[0] = "竹 hello".to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("竹 hello".to_owned());
     content.waxed = true;
     store.set_sign(BlockPos::new(7, -60, 9), content);
     store.finish_light_updates();

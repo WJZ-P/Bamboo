@@ -882,7 +882,7 @@ fn runtime_edits_win_over_the_disk_entry() {
     let written = resave_after(|parts| {
         // 告示牌：游戏里写了字、换颜色、上蜡，存盘写运行时内容而不是读盘的空告示牌。
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
         content.front.color = DyeColor::Red;
         content.waxed = true;
         parts.column.chunk_mut().set_sign(
@@ -1324,7 +1324,7 @@ fn runtime_edits_keep_or_replace_rich_content() {
         );
         // 告示牌：写新字。
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "new".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("new".to_owned());
         content.front.color = DyeColor::Blue;
         parts.column.chunk_mut().set_sign(
             position_of("minecraft:sign").0 as usize,

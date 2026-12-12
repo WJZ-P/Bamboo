@@ -1558,6 +1558,7 @@ fn creative_breaks_only_drop_non_empty_shulker_boxes() {
             may_build: true,
             prevents_block_drops: true,
             can_use_game_master_blocks: false,
+            text_filtering: false,
             respawn: None,
         };
         let (mut level, ticks) = fixture.region.block_level();

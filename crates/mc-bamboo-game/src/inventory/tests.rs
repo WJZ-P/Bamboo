@@ -935,7 +935,7 @@ fn picking_a_sign_with_data_keeps_the_text() {
     let (mut server, client) = settled();
     set_block(&mut server, ABOVE, blocks::OAK_SIGN);
     let mut content = mc_bamboo_core::sign::SignContent::BLANK;
-    content.front.messages[0] = "hello".to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
     assert!(server.region().chunks.set_sign(ABOVE, content));
 
     pick_with_data(&server, &client, ABOVE);

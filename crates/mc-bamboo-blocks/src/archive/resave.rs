@@ -278,86 +278,15 @@ fn items(value: Option<&Tag>, size: usize) -> Tag {
 // SignBlockEntity / HangingSignBlockEntity
 // ---------------------------------------------------------------------------
 
-fn blank_sign_text() -> Tag {
-    Tag::Compound(vec![
-        (
-            "messages".to_owned(),
-            Tag::List(vec![Tag::String(String::new()); 4]),
-        ),
-        ("color".to_owned(), Tag::String("black".to_owned())),
-        ("has_glowing_text".to_owned(), Tag::Byte(0)),
-    ])
-}
-
-fn sign_text(input: Option<&Tag>) -> Tag {
-    let Some(Tag::Compound(_)) = input else {
-        return blank_sign_text();
-    };
-    let tag = input.unwrap();
-    let mut messages = Vec::new();
-    if let Some(Tag::List(lines)) = entry(tag, "messages") {
-        for line in lines.iter().take(4) {
-            messages.push(match line {
-                Tag::String(text) => text.clone(),
-                _ => String::new(),
-            });
-        }
-    }
-    while messages.len() < 4 {
-        messages.push(String::new());
-    }
-    Tag::Compound(vec![
-        (
-            "messages".to_owned(),
-            Tag::List(messages.into_iter().map(Tag::String).collect()),
-        ),
-        (
-            "color".to_owned(),
-            Tag::String(
-                tag::string_or(tag, "color")
-                    .filter(|color| {
-                        matches!(
-                            *color,
-                            "white"
-                                | "orange"
-                                | "magenta"
-                                | "light_blue"
-                                | "yellow"
-                                | "lime"
-                                | "pink"
-                                | "gray"
-                                | "light_gray"
-                                | "cyan"
-                                | "purple"
-                                | "blue"
-                                | "brown"
-                                | "green"
-                                | "red"
-                                | "black"
-                        )
-                    })
-                    .unwrap_or("black")
-                    .to_owned(),
-            ),
-        ),
-        (
-            "has_glowing_text".to_owned(),
-            bool_tag(tag, "has_glowing_text", false),
-        ),
-    ])
-}
-
+/// `SignBlockEntity.loadAdditional` 再 `saveAdditional`：和运行时、区块包共用
+/// `mc_bamboo_protocol::sign_nbt`，每行是文本组件，解不开的那一面是空白的。
+///
+/// `SignBlockEntity.loadAdditional` then `saveAdditional`, sharing
+/// `mc_bamboo_protocol::sign_nbt` with the runtime and chunk packets: every line is a text
+/// component and a side that fails to decode is blank.
 fn sign(raw: &Tag) -> Vec<(String, Tag)> {
-    let mut out = Vec::new();
-    // `allow_op_features` 只在真时写。
-    // `allow_op_features` is written only when true.
-    if tag::bool_or(raw, "allow_op_features", false) {
-        put(&mut out, "allow_op_features", Tag::Byte(1));
-    }
-    put(&mut out, "front_text", sign_text(entry(raw, "front_text")));
-    put(&mut out, "back_text", sign_text(entry(raw, "back_text")));
-    put(&mut out, "is_waxed", bool_tag(raw, "is_waxed", false));
-    out
+    use mc_bamboo_protocol::sign_nbt::{decode_sign_content, sign_content_fields};
+    sign_content_fields(&decode_sign_content(raw))
 }
 
 // ---------------------------------------------------------------------------

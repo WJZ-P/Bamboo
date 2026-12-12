@@ -1069,26 +1069,18 @@ fn write_component_fields(
     }
 }
 
-/// 官方 `SignText.CODEC` 的三个字段；离线模式没有过滤后的文字。
-fn sign_text_tag(text: &mc_bamboo_core::sign::SignText) -> Tag {
-    Tag::Compound(vec![
-        (
-            "messages".to_owned(),
-            Tag::List(text.messages.iter().cloned().map(Tag::String).collect()),
-        ),
-        (
-            "color".to_owned(),
-            Tag::String(text.color.name().to_owned()),
-        ),
-        (
-            "has_glowing_text".to_owned(),
-            Tag::Byte(i8::from(text.glowing)),
-        ),
-    ])
-}
-
-/// 用运行时告示牌内容覆盖读盘条目里的 `front_text` / `back_text` / `is_waxed`。
+/// 用运行时告示牌内容覆盖读盘条目里的 `allow_op_features` / `front_text` / `back_text` /
+/// `is_waxed`。
+///
+/// Overwrite the loaded entry's `allow_op_features`, `front_text`, `back_text` and `is_waxed`
+/// with the runtime sign content.
 fn write_sign_text(entry: &mut ModeledBlockEntity, content: &mc_bamboo_core::sign::SignContent) {
+    use mc_bamboo_storage::chunk_nbt::sign_text_tag;
+    if content.allow_op_features {
+        entry.put("allow_op_features", Tag::Byte(1));
+    } else {
+        entry.omit.push("allow_op_features".to_owned());
+    }
     entry.put("front_text", sign_text_tag(&content.front));
     entry.put("back_text", sign_text_tag(&content.back));
     entry.put("is_waxed", Tag::Byte(i8::from(content.waxed)));

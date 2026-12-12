@@ -1,7 +1,14 @@
 //! 告示牌的内容，对应官方的 `SignText`、`SignTextSlot` 和 `DyeColor`。
 //!
-//! 离线模式不做聊天过滤，所有文字都是明文，所以这里只存字符串，不存 `Component`。
-//! 编辑器的默认样式是 `Style.EMPTY`，`sign_update` 传来的文字也只保留纯文本。
+//! 每一行是一段文本组件，存的是官方 `ComponentSerialization.CODEC` 编出来的 NBT：纯文本就是
+//! 字符串标签，带样式、点击事件的是复合标签。玩家编辑后的行是纯文本组件，样式沿用原来那一行。
+//!
+//! The content of a sign, matching vanilla `SignText`, `SignTextSlot` and `DyeColor`.
+//! Every line is a text component stored as the NBT vanilla `ComponentSerialization.CODEC`
+//! produces: plain text is a string tag, styled lines and click events are compounds. A line
+//! a player edits becomes a plain text component that keeps the old line's style.
+
+use mc_bamboo_nbt::Tag;
 
 /// 一面告示牌的行数，官方 `SignText.LINES`。
 pub const LINES: usize = 4;
@@ -9,10 +16,24 @@ pub const LINES: usize = 4;
 /// 一行的最大字符数，官方 `SignText` 的 `MAX_STRING_LENGTH`。
 pub const MAX_LINE_CHARS: usize = 384;
 
+/// 空行，官方 `CommonComponents.EMPTY`（`Component.empty()`）编出来是空字符串。
+///
+/// An empty line: vanilla `CommonComponents.EMPTY` (`Component.empty()`) encodes as an empty
+/// string.
+pub const EMPTY_LINE: Tag = Tag::String(String::new());
+
 /// 一面告示牌，官方的 `SignText`。
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `filtered` 是聊天过滤后的四行，`None` 表示和原文相同；官方
+/// `filteredMessagesForSerialization` 也只在两份不同时才写。
+///
+/// One side of a sign, vanilla `SignText`. `filtered` holds the four chat-filtered lines;
+/// `None` means they equal the raw lines, which is also when vanilla
+/// `filteredMessagesForSerialization` leaves them out.
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignText {
-    pub messages: [String; LINES],
+    pub messages: [Tag; LINES],
+    pub filtered: Option<Box<[Tag; LINES]>>,
     pub color: DyeColor,
     pub glowing: bool,
 }
@@ -20,21 +41,65 @@ pub struct SignText {
 impl SignText {
     /// 刚放下的告示牌，官方 `SignText.EMPTY`。
     pub const EMPTY: Self = Self {
-        messages: [String::new(), String::new(), String::new(), String::new()],
+        messages: [EMPTY_LINE, EMPTY_LINE, EMPTY_LINE, EMPTY_LINE],
+        filtered: None,
         color: DyeColor::Black,
         glowing: false,
     };
 
-    /// `SignText.hasMessage`。
-    pub fn has_message(&self) -> bool {
-        self.messages.iter().any(|line| !line.is_empty())
+    /// 四行纯文本。 / Four plain text lines.
+    pub fn plain(lines: [&str; LINES]) -> Self {
+        Self {
+            messages: lines.map(|line| Tag::String(line.to_owned())),
+            ..Self::EMPTY
+        }
     }
 
-    /// `SignText.hasEditableText`：每一行都是纯文本。
+    /// `SignText.getMessages`：开了聊天过滤的玩家看过滤后的四行。
     ///
-    /// 这里存的一直是纯文本，所以总是可以编辑。官方还要检查聊天过滤后的那一份。
-    pub const fn has_editable_text(&self) -> bool {
-        true
+    /// `SignText.getMessages`: a player with chat filtering sees the filtered lines.
+    pub fn messages(&self, filtered: bool) -> &[Tag; LINES] {
+        match &self.filtered {
+            Some(lines) if filtered => lines,
+            _ => &self.messages,
+        }
+    }
+
+    /// `SignText.Mutable.setLine(index, raw, filtered)`：两份都写，相同时不另存过滤的那份。
+    ///
+    /// `SignText.Mutable.setLine(index, raw, filtered)`: write both, and drop the filtered copy
+    /// when the two end up equal.
+    pub fn set_line(&mut self, index: usize, raw: Tag, filtered: Tag) {
+        if self.filtered.is_none() && raw == filtered {
+            self.messages[index] = raw;
+            return;
+        }
+        let mut lines = self
+            .filtered
+            .take()
+            .unwrap_or_else(|| Box::new(self.messages.clone()));
+        lines[index] = filtered;
+        self.messages[index] = raw;
+        if *lines != self.messages {
+            self.filtered = Some(lines);
+        }
+    }
+
+    /// 读盘时的过滤行：和原文一样就不另存。
+    ///
+    /// Filtered lines read from disk: not kept separately when they equal the raw lines.
+    pub fn with_filtered(mut self, lines: [Tag; LINES]) -> Self {
+        self.filtered = (lines != self.messages).then(|| Box::new(lines));
+        self
+    }
+
+    /// `SignText.hasEditableText`：每一行都是空组件或者纯文本内容（`PlainTextContents`），
+    /// 只看根节点的内容，样式和子节点不管。
+    ///
+    /// `SignText.hasEditableText`: every line is the empty component or has plain text contents
+    /// (`PlainTextContents`); only the root contents count, not the style or siblings.
+    pub fn has_editable_text(&self, filtered: bool) -> bool {
+        self.messages(filtered).iter().all(is_plain_text)
     }
 
     /// `SignText.withColor`：颜色没变时原样返回。
@@ -62,6 +127,113 @@ impl Default for SignText {
     }
 }
 
+/// 根节点的内容是不是纯文本：字符串标签，带 `text` 键（或者 `type` 是 `text`）的复合标签；
+/// 列表看第一项（官方 `createFromList` 拿第一项当根）。
+///
+/// Whether the root contents are plain text: a string tag, a compound with a `text` key (or
+/// `type` set to `text`); a list looks at its first entry (vanilla `createFromList` makes it the
+/// root).
+pub fn is_plain_text(line: &Tag) -> bool {
+    match line {
+        Tag::String(_) => true,
+        Tag::List(items) => items.first().is_some_and(is_plain_text),
+        Tag::Compound(entries) => {
+            match entries
+                .iter()
+                .find(|(key, _)| key == "type")
+                .map(|(_, value)| value)
+            {
+                Some(Tag::String(kind)) => kind == "text",
+                Some(_) => false,
+                None => entries.iter().any(|(key, _)| key == "text"),
+            }
+        }
+        _ => false,
+    }
+}
+
+/// 一行的样式：复合标签里除了内容和 `extra` 以外的键（官方 `Component.getStyle`）。
+/// 字符串标签和列表的根没有样式时是空的。
+///
+/// A line's style: the keys of a compound other than its contents and `extra` (vanilla
+/// `Component.getStyle`). Empty for a string tag or a list whose root has none.
+pub fn line_style(line: &Tag) -> Vec<(String, Tag)> {
+    match line {
+        Tag::List(items) => items.first().map(line_style).unwrap_or_default(),
+        Tag::Compound(entries) => entries
+            .iter()
+            .filter(|(key, _)| STYLE_KEYS.contains(&key.as_str()))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// 官方 `Style.Serializer.MAP_CODEC` 的键。 / The keys of vanilla `Style.Serializer.MAP_CODEC`.
+const STYLE_KEYS: [&str; 11] = [
+    "color",
+    "shadow_color",
+    "bold",
+    "italic",
+    "underlined",
+    "strikethrough",
+    "obfuscated",
+    "click_event",
+    "hover_event",
+    "insertion",
+    "font",
+];
+
+/// `Component.literal(text).setStyle(style)` 编出来的 NBT：没有样式时是字符串标签，
+/// 否则是先 `text` 再样式键的复合标签（官方编码器的字段顺序）。
+///
+/// The NBT of `Component.literal(text).setStyle(style)`: a string tag without a style,
+/// otherwise a compound with `text` first and then the style keys (vanilla encoder order).
+pub fn styled_literal(text: String, style: Vec<(String, Tag)>) -> Tag {
+    if style.is_empty() {
+        return Tag::String(text);
+    }
+    let mut entries = Vec::with_capacity(style.len() + 1);
+    entries.push(("text".to_owned(), Tag::String(text)));
+    entries.extend(style);
+    Tag::Compound(entries)
+}
+
+/// 这一行根节点样式里的点击事件（官方 `Style.getClickEvent()`）。
+///
+/// The click event in this line's root style (vanilla `Style.getClickEvent()`).
+pub fn click_event(line: &Tag) -> Option<&[(String, Tag)]> {
+    let style_owner = match line {
+        Tag::List(items) => items.first()?,
+        other => other,
+    };
+    let Tag::Compound(entries) = style_owner else {
+        return None;
+    };
+    match entries
+        .iter()
+        .find(|(key, _)| key == "click_event")
+        .map(|(_, value)| value)?
+    {
+        Tag::Compound(event) => Some(event),
+        _ => None,
+    }
+}
+
+/// 点击事件的动作名（官方 `ClickEvent.action()`）。
+///
+/// The click event's action name (vanilla `ClickEvent.action()`).
+pub fn click_action(line: &Tag) -> Option<&str> {
+    match click_event(line)?
+        .iter()
+        .find(|(key, _)| key == "action")
+        .map(|(_, value)| value)?
+    {
+        Tag::String(action) => Some(action),
+        _ => None,
+    }
+}
+
 /// 告示牌的哪一面，枚举值就是网络上的 ID。官方 `SignTextSlot`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignTextSlot {
@@ -85,11 +257,16 @@ impl SignTextSlot {
 }
 
 /// 告示牌的一面加上两面共用的状态，对应官方 `SignBlockEntity` 存下来的字段。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SignContent {
     pub front: SignText,
     pub back: SignText,
     pub waxed: bool,
+    /// 官方 `allow_op_features`：为真时点击事件才真的执行，读进来的行按告示牌来源展开。
+    ///
+    /// Vanilla `allow_op_features`: only then do click events run, and loaded lines resolve
+    /// against the sign as a source.
+    pub allow_op_features: bool,
     /// 正在编辑的玩家的 UUID，官方 `playerWhoMayEdit`。离线模式用不到账号，只比较字节。
     pub editor: Option<[u8; 16]>,
 }
@@ -100,6 +277,7 @@ impl SignContent {
         front: SignText::EMPTY,
         back: SignText::EMPTY,
         waxed: false,
+        allow_op_features: false,
         editor: None,
     };
 
@@ -284,10 +462,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blank_text_has_no_message_and_is_editable() {
+    fn blank_text_is_editable() {
         let empty = SignText::EMPTY;
-        assert!(!empty.has_message());
-        assert!(empty.has_editable_text());
+        assert!(empty.has_editable_text(false));
         assert_eq!(empty.color, DyeColor::Black);
         assert!(!empty.glowing);
         assert_eq!(
@@ -296,11 +473,109 @@ mod tests {
         );
     }
 
+    fn compound(entries: &[(&str, Tag)]) -> Tag {
+        Tag::Compound(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        )
+    }
+
+    /// `hasEditableText`：只看根节点的内容是不是 `PlainTextContents`。
+    ///
+    /// `hasEditableText` only checks whether the root contents are `PlainTextContents`.
     #[test]
-    fn any_line_makes_the_sign_written() {
+    fn only_plain_text_roots_are_editable() {
+        let styled = compound(&[
+            ("text", Tag::String("hi".to_owned())),
+            ("color", Tag::String("red".to_owned())),
+        ]);
+        let translated =
+            compound(&[("translate", Tag::String("block.minecraft.stone".to_owned()))]);
         let mut text = SignText::EMPTY;
-        text.messages[2] = "hi".to_owned();
-        assert!(text.has_message());
+        text.messages[0] = styled;
+        assert!(text.has_editable_text(false));
+        text.messages[1] = translated.clone();
+        assert!(!text.has_editable_text(false));
+        // 过滤后的那一份才是开了过滤的玩家看的。
+        // The filtered copy is what a filtering player checks.
+        let mut filtered = SignText::EMPTY;
+        filtered.messages[1] = translated;
+        let filtered = SignText::EMPTY.with_filtered(filtered.messages);
+        assert!(filtered.has_editable_text(false));
+        assert!(!filtered.has_editable_text(true));
+        assert!(is_plain_text(&Tag::List(vec![Tag::String("a".to_owned())])));
+        assert!(!is_plain_text(&compound(&[
+            ("type", Tag::String("keybind".to_owned())),
+            ("text", Tag::String("a".to_owned())),
+        ])));
+    }
+
+    /// `setLine` 两份都写；相同时不另存过滤的那份。
+    ///
+    /// `setLine` writes both copies and drops the filtered one once they are equal.
+    #[test]
+    fn set_line_keeps_the_filtered_copy_only_while_it_differs() {
+        let mut text = SignText::EMPTY;
+        text.set_line(
+            0,
+            Tag::String("raw".to_owned()),
+            Tag::String("raw".to_owned()),
+        );
+        assert_eq!(text.filtered, None);
+        text.set_line(
+            1,
+            Tag::String("bad".to_owned()),
+            Tag::String("***".to_owned()),
+        );
+        assert_eq!(text.messages(true)[1], Tag::String("***".to_owned()));
+        assert_eq!(text.messages(false)[1], Tag::String("bad".to_owned()));
+        text.set_line(
+            1,
+            Tag::String("ok".to_owned()),
+            Tag::String("ok".to_owned()),
+        );
+        assert_eq!(text.filtered, None);
+    }
+
+    /// 编辑后的行是带原来样式的纯文本组件，没有样式时是字符串标签。
+    ///
+    /// An edited line is a plain text component with the old style; a string tag without one.
+    #[test]
+    fn edited_lines_keep_the_old_style() {
+        let old = compound(&[
+            ("text", Tag::String("old".to_owned())),
+            ("extra", Tag::List(vec![Tag::String("x".to_owned())])),
+            ("bold", Tag::Byte(1)),
+        ]);
+        assert_eq!(
+            styled_literal("new".to_owned(), line_style(&old)),
+            compound(&[
+                ("text", Tag::String("new".to_owned())),
+                ("bold", Tag::Byte(1)),
+            ])
+        );
+        assert_eq!(
+            styled_literal("new".to_owned(), line_style(&Tag::String("old".to_owned()))),
+            Tag::String("new".to_owned())
+        );
+    }
+
+    #[test]
+    fn click_actions_are_read_from_the_root_style() {
+        let line = compound(&[
+            ("text", Tag::String("go".to_owned())),
+            (
+                "click_event",
+                compound(&[
+                    ("action", Tag::String("run_command".to_owned())),
+                    ("command", Tag::String("say hi".to_owned())),
+                ]),
+            ),
+        ]);
+        assert_eq!(click_action(&line), Some("run_command"));
+        assert_eq!(click_action(&Tag::String("go".to_owned())), None);
     }
 
     #[test]
@@ -315,10 +590,10 @@ mod tests {
     #[test]
     fn slots_read_back_the_side_they_name() {
         let mut content = SignContent::BLANK;
-        content.text_mut(SignTextSlot::Front).messages[0] = "front".to_owned();
-        content.text_mut(SignTextSlot::Back).messages[0] = "back".to_owned();
-        assert_eq!(content.front.messages[0], "front");
-        assert_eq!(content.back.messages[0], "back");
+        content.text_mut(SignTextSlot::Front).messages[0] = Tag::String("front".to_owned());
+        content.text_mut(SignTextSlot::Back).messages[0] = Tag::String("back".to_owned());
+        assert_eq!(content.front.messages[0], Tag::String("front".to_owned()));
+        assert_eq!(content.back.messages[0], Tag::String("back".to_owned()));
     }
 
     #[test]

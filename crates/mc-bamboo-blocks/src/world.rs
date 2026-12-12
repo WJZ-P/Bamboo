@@ -8169,6 +8169,7 @@ mod tests {
                 | Effect::SignChanged { .. }
                 | Effect::SignWaxed { .. }
                 | Effect::OpenSignEditor { .. }
+                | Effect::SignClickCommands { .. }
                 | Effect::Sound { .. }
                 | Effect::LevelEvent { .. }
                 | Effect::GlobalLevelEvent { .. }

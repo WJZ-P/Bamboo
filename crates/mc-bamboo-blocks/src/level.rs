@@ -4039,6 +4039,17 @@ pub enum Effect {
     SignWaxed { pos: BlockPos },
     /// `SignBlock.openTextEdit`：给这名玩家打开编辑器，`player.openTextEdit(sign, slot)`。
     OpenSignEditor { pos: BlockPos, slot: SignTextSlot },
+    /// `SignBlockEntity.executeClickCommandsIfPresent`：这一面（按玩家的过滤设置）有点击事件。
+    /// 游戏层以告示牌为来源跑 `run_command`、打开对话框，或者提示点击动作被禁用。
+    ///
+    /// `SignBlockEntity.executeClickCommandsIfPresent`: this side (as the player's filtering
+    /// setting reads it) has click events. The game layer runs `run_command` with the sign as
+    /// the source, opens dialogs, or tells the player click actions are disabled.
+    SignClickCommands {
+        pos: BlockPos,
+        slot: SignTextSlot,
+        filtering: bool,
+    },
     /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。
     Sound {
         /// `sound_event` 注册表 ID。

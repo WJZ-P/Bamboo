@@ -1137,6 +1137,7 @@ fn actor_of(action: &Action, names: &Names) -> Result<Actor, String> {
         //
         // The fake player is creative and has no permissions, so `canUseGameMasterBlocks` is false.
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     })
 }
@@ -1505,6 +1506,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::SignChanged { .. }
             | Effect::SignWaxed { .. }
             | Effect::OpenSignEditor { .. }
+            | Effect::SignClickCommands { .. }
             | Effect::Sound { .. }
             | Effect::LevelEvent { .. }
             | Effect::GlobalLevelEvent { .. }
@@ -1725,6 +1727,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EmptiedBucket { .. }
             | Effect::SignChanged { .. }
             | Effect::OpenSignEditor { .. }
+            | Effect::SignClickCommands { .. }
             | Effect::BlockEvent { .. }
             // 讲台翻页是菜单里的 `levelEvent(1043)`，方块题不比较。游戏层会把它发出去。
             // A lectern page turn is menu `levelEvent(1043)`. Block cases do not compare it.

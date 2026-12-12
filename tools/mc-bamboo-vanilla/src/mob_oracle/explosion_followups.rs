@@ -579,6 +579,7 @@ impl Report {
                         block_interaction_range: 4.5,
                         may_build: true,
                         can_use_game_master_blocks: false,
+                        text_filtering: false,
                         prevents_block_drops: false,
                         respawn: None,
                     };

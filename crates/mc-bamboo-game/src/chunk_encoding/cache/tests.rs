@@ -101,10 +101,10 @@ fn random_content(rng: &mut Rng) -> SignContent {
     let mut content = SignContent::default();
     for message in &mut content.front.messages {
         if rng.chance(50) {
-            *message = format!("line {}", rng.below(1000));
+            *message = mc_bamboo_nbt::Tag::String(format!("line {}", rng.below(1000)));
         }
     }
-    content.back.messages[0] = format!("back {}", rng.below(10));
+    content.back.messages[0] = mc_bamboo_nbt::Tag::String(format!("back {}", rng.below(10)));
     content.front.color = rng.pick(&COLORS);
     content.back.glowing = rng.chance(50);
     content.waxed = rng.chance(20);
@@ -240,7 +240,7 @@ fn sign_text_reaches_the_cached_chunk() {
     let blank = cache.body(&store, pos.chunk()).into_owned();
 
     let mut content = SignContent::default();
-    content.front.messages[0] = "hello".to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
     store.set_sign(pos, content);
 
     let written = cache.body(&store, pos.chunk()).into_owned();

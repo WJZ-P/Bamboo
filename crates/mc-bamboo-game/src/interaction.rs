@@ -726,6 +726,7 @@ pub(crate) fn actor_of(player: &Player, id: PlayerId) -> Actor {
         // or command blocks either.
         can_use_game_master_blocks: matches!(player.game_mode, GameMode::Creative)
             && player.permission_level >= permission::GAMEMASTERS,
+        text_filtering: player.client.text_filtering_enabled,
         respawn: player.respawn.map(|spawn| (spawn.dim, spawn.pos)),
     }
 }
@@ -1027,6 +1028,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::OpenSignEditor { pos, slot } => {
                 if let Some(id) = initiator {
                     region.links.send(id, &OpenSignEditor { pos, slot });
+                }
+            }
+            Effect::SignClickCommands {
+                pos,
+                slot,
+                filtering,
+            } => {
+                if let Some(id) = initiator {
+                    crate::sign::run_click_commands(region, id, pos, slot, filtering);
                 }
             }
             Effect::Sound {

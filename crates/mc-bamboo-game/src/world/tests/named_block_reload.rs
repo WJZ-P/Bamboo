@@ -245,6 +245,7 @@ fn break_and_collect(server: &mut Harness) -> Vec<ItemStack> {
         may_build: true,
         prevents_block_drops: false,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     };
     let region = server.region();

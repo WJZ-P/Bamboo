@@ -516,72 +516,7 @@ fn read_light(tag: &Tag, key: &str) -> Result<DataLayer, ChunkNbtError> {
     Ok(DataLayer::Data(Box::new(array)))
 }
 
-/// 告示牌一面文字的 NBT，和官方 `SignText.CODEC` 一致。
-fn sign_text_tag(text: &mc_bamboo_core::sign::SignText) -> Tag {
-    compound(vec![
-        (
-            "messages".to_owned(),
-            Tag::List(text.messages.iter().cloned().map(Tag::String).collect()),
-        ),
-        (
-            "color".to_owned(),
-            Tag::String(text.color.name().to_owned()),
-        ),
-        ("has_glowing_text".to_owned(), Tag::Byte(text.glowing as i8)),
-    ])
-}
-
-fn find_color(name: &str) -> mc_bamboo_core::sign::DyeColor {
-    mc_bamboo_core::sign::DyeColor::ALL
-        .iter()
-        .copied()
-        .find(|color| color.name() == name)
-        .unwrap_or(mc_bamboo_core::sign::DyeColor::Black)
-}
-
-/// 一条告示牌方块实体条目里的文字：读盘和 `/data block` 的写回共用。
-///
-/// The text of one sign block entity entry, shared by disk loads and `/data block` writes.
-pub fn decode_sign_content(tag: &Tag) -> SignContent {
-    let mut content = SignContent::BLANK;
-    if let Some(front) = field(tag, "front_text") {
-        content.front = parse_sign_text(front);
-    }
-    if let Some(back) = field(tag, "back_text") {
-        content.back = parse_sign_text(back);
-    }
-    if let Some(Tag::Byte(waxed)) = field(tag, "is_waxed") {
-        content.waxed = *waxed != 0;
-    }
-    content
-}
-
-fn parse_sign_text(tag: &Tag) -> mc_bamboo_core::sign::SignText {
-    let mut text = mc_bamboo_core::sign::SignText::EMPTY;
-    // `SignText.DIRECT_CODEC`：`messages` 是必填的四行（`listOf(4, 4)`），缺了或行数不对
-    // 整面都解不出来，`SignBlockEntity` 换成空白的那一面，颜色和发光也不留。
-    // `SignText.DIRECT_CODEC`: `messages` is a required list of four lines
-    // (`listOf(4, 4)`); without it, or with another length, the whole side fails and
-    // `SignBlockEntity` falls back to a blank side, colour and glow included.
-    let Some(Tag::List(lines)) = field(tag, "messages") else {
-        return text;
-    };
-    if lines.len() != 4 {
-        return text;
-    }
-    for (index, line) in lines.iter().enumerate() {
-        if let Tag::String(value) = line {
-            text.messages[index] = value.clone();
-        }
-    }
-    if let Some(Tag::String(color)) = field(tag, "color") {
-        text.color = find_color(color);
-    }
-    if let Some(Tag::Byte(glowing)) = field(tag, "has_glowing_text") {
-        text.glowing = *glowing != 0;
-    }
-    text
-}
+pub use mc_bamboo_protocol::sign_nbt::{decode_sign_content, sign_text_tag};
 
 fn tag_position(tag: &Tag) -> Option<(i32, i32, i32)> {
     let x = match field(tag, "x")? {
@@ -672,6 +607,11 @@ fn write_block_entity(
             .sign(entity.x, entity.y, entity.z)
             .cloned()
             .unwrap_or(SignContent::BLANK);
+        // `SignBlockEntity.saveAdditional`：`allow_op_features` 只在为真时写。
+        // `SignBlockEntity.saveAdditional` writes `allow_op_features` only when true.
+        if content.allow_op_features {
+            put(&mut entries, "allow_op_features", Tag::Byte(1));
+        }
         put(&mut entries, "front_text", sign_text_tag(&content.front));
         put(&mut entries, "back_text", sign_text_tag(&content.back));
         put(&mut entries, "is_waxed", Tag::Byte(content.waxed as i8));
@@ -1339,10 +1279,10 @@ mod tests {
         store.set_block(BlockPos::new(3, -60, 5), blocks::CHEST);
         store.set_block(BlockPos::new(7, -60, 9), blocks::OAK_SIGN);
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "竹 hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("竹 hello".to_owned());
         content.front.color = DyeColor::Red;
         content.front.glowing = true;
-        content.back.messages[1] = "back".to_owned();
+        content.back.messages[1] = mc_bamboo_nbt::Tag::String("back".to_owned());
         content.waxed = true;
         store.set_sign(BlockPos::new(7, -60, 9), content);
         store.finish_light_updates();

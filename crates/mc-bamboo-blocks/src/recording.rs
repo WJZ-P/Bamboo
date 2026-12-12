@@ -869,6 +869,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::SignChanged { .. } => 6,
         Effect::SignWaxed { .. } => 7,
         Effect::OpenSignEditor { .. } => 8,
+        Effect::SignClickCommands { .. } => 73,
         Effect::Sound { .. } => 9,
         Effect::LevelEvent { .. } => 10,
         Effect::GlobalLevelEvent { .. } => 39,
@@ -992,6 +993,15 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::OpenSignEditor { pos, slot } => {
             pos.hash(&mut hasher);
             (slot as u8).hash(&mut hasher);
+        }
+        Effect::SignClickCommands {
+            pos,
+            slot,
+            filtering,
+        } => {
+            pos.hash(&mut hasher);
+            (slot as u8).hash(&mut hasher);
+            filtering.hash(&mut hasher);
         }
         Effect::Sound {
             sound,
@@ -1540,8 +1550,17 @@ pub fn entity_time_facts(entity: &dyn BlockEntity, _now: i64) -> u64 {
 
 fn hash_sign(content: &SignContent) -> u64 {
     let mut hasher = StableHasher::new();
-    content.front.messages.hash(&mut hasher);
-    content.back.messages.hash(&mut hasher);
+    // 行是 NBT，按网络字节算。 / Lines are NBT; hash their network bytes.
+    let mut bytes = Vec::new();
+    for text in [&content.front, &content.back] {
+        for filtered in [false, true] {
+            for line in text.messages(filtered) {
+                line.write_network(&mut bytes);
+            }
+        }
+    }
+    bytes.hash(&mut hasher);
+    content.allow_op_features.hash(&mut hasher);
     (content.front.color as u8).hash(&mut hasher);
     (content.back.color as u8).hash(&mut hasher);
     content.front.glowing.hash(&mut hasher);

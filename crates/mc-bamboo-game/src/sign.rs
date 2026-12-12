@@ -4,9 +4,10 @@
 
 use mc_bamboo_core::{
     BlockPos,
-    sign::{LINES, SignContent, SignText, SignTextSlot, strip_formatting},
+    sign::{LINES, SignContent, SignTextSlot, line_style, strip_formatting, styled_literal},
 };
 use mc_bamboo_nbt::Tag;
+use mc_bamboo_storage::chunk_nbt::sign_text_tag;
 use tracing::warn;
 
 use crate::{inbound::PlayerId, interaction, region::Region};
@@ -14,36 +15,20 @@ use crate::{inbound::PlayerId, interaction, region::Region};
 /// `SignBlockEntity.playerIsTooFarAwayToEdit` 传给 `isWithinBlockInteractionRange` 的余量。
 const EDIT_BUFFER: f64 = 4.0;
 
-/// 一面文字，官方 `SignText.CODEC` 的字段和顺序。
+/// 告示牌的 `getUpdateTag`（`saveCustomOnly`）：`allow_op_features`（只在为真时写）、两面文字和
+/// 上蜡标志，没有 id、坐标这些元数据。
 ///
-/// 离线模式不做过滤，`filtered_messages` 和 `messages` 相同，
-/// 所以序列化时省略，官方 `SignText.filteredMessagesForSerialization`。
-fn text_tag(text: &SignText) -> Tag {
-    let messages = text
-        .messages
-        .iter()
-        .cloned()
-        .map(Tag::String)
-        .collect::<Vec<_>>();
-    Tag::Compound(vec![
-        ("messages".to_owned(), Tag::List(messages)),
-        (
-            "color".to_owned(),
-            Tag::String(text.color.name().to_owned()),
-        ),
-        ("has_glowing_text".to_owned(), Tag::Byte(text.glowing as i8)),
-    ])
-}
-
-/// 告示牌的 `getUpdateTag`：两面文字和上蜡标志，没有 id、坐标这些元数据。
-///
-/// `allow_op_features` 只在为真时写，官方的默认值是假。
+/// The sign's `getUpdateTag` (`saveCustomOnly`): `allow_op_features` (only when true), both
+/// sides and the waxed flag, without metadata such as the id or position.
 pub fn update_tag_value(content: &SignContent) -> Tag {
-    Tag::Compound(vec![
-        ("front_text".to_owned(), text_tag(&content.front)),
-        ("back_text".to_owned(), text_tag(&content.back)),
-        ("is_waxed".to_owned(), Tag::Byte(content.waxed as i8)),
-    ])
+    let mut entries = Vec::with_capacity(4);
+    if content.allow_op_features {
+        entries.push(("allow_op_features".to_owned(), Tag::Byte(1)));
+    }
+    entries.push(("front_text".to_owned(), sign_text_tag(&content.front)));
+    entries.push(("back_text".to_owned(), sign_text_tag(&content.back)));
+    entries.push(("is_waxed".to_owned(), Tag::Byte(content.waxed as i8)));
+    Tag::Compound(entries)
 }
 
 /// [`update_tag_value`] 的网络字节。
@@ -56,8 +41,16 @@ pub fn update_tag(content: &SignContent) -> Vec<u8> {
 /// `sign_update`：官方 `ServerGamePacketListenerImpl.handleSignUpdate` 和
 /// `SignBlockEntity.updateSignText`。
 ///
-/// 离线模式不做聊天过滤，每一行去掉格式码就是明文。只有没上蜡、而且编辑器登记的正是这名玩家时
-/// 才写得进去。写完清空编辑器，并按 `markUpdated` 的结果让这一格重新广播。
+/// 离线模式不做聊天过滤，每一行去掉格式码就是明文，过滤后的文字和明文相同。只有没上蜡、而且
+/// 编辑器登记的正是这名玩家时才写得进去。官方 `updateMessages`：每行变成
+/// `Component.literal(text)`，样式沿用原来那一行（点击事件也留着；开了文字过滤的玩家取过滤后
+/// 那一行的样式）。写完清空编辑器，并按 `markUpdated` 的结果让这一格重新广播。
+///
+/// `sign_update`: vanilla `handleSignUpdate` and `SignBlockEntity.updateSignText`. Without a
+/// chat filter each line is its plain text with format codes stripped, and the filtered text
+/// equals it. Vanilla `updateMessages` makes each line `Component.literal(text)` with the old
+/// line's style (click events included; a player with text filtering takes the style of the
+/// filtered line).
 pub(crate) fn on_sign_update(
     region: &mut Region,
     player: PlayerId,
@@ -101,15 +94,171 @@ pub(crate) fn on_sign_update(
         false
     };
     if !cancelled {
+        let filtering = region
+            .players
+            .get(&player)
+            .is_some_and(|player| player.client.text_filtering_enabled);
         let text = content.text_mut(slot);
-        for (line, new) in text.messages.iter_mut().zip(lines) {
-            *line = strip_formatting(&new);
+        // `asMutable()` 先把原文抄成过滤后的那份；样式取自原来这一面按玩家设置看到的那几行。
+        // 没有文字过滤器时 `FilteredText` 的原文和过滤后的相同，所以两份都写成同一行。
+        // `asMutable()` first copies the raw lines over the filtered ones; the styles come from
+        // the lines this player saw before. Without a text filter `FilteredText` has equal raw
+        // and filtered strings, so both copies get the same line.
+        let styles: Vec<_> = text.messages(filtering).iter().map(line_style).collect();
+        let raw = text.messages.clone();
+        *text = text.clone().with_filtered(raw);
+        for ((index, new), style) in lines.iter().enumerate().zip(styles) {
+            let line = styled_literal(strip_formatting(new), style);
+            text.set_line(index, line.clone(), line);
         }
     }
     content.editor = None;
     // `updateSignText` 末尾总会 `sendBlockUpdated`，方块本身没变，但要重发方块实体数据。
     if region.chunks.set_sign(pos, content) {
         region.block_changes.changed.push(pos);
+    }
+}
+
+/// 官方 `SignBlockEntity.executeClickCommandsIfPresent`：逐行看（开了文字过滤的玩家看过滤后的
+/// 那一份）根样式里的点击事件。`run_command`、`show_dialog`、`custom` 三种都算处理过，但只有
+/// `allow_op_features` 为真时才真的执行；不允许、又有处理过的行时，给玩家发红字的
+/// `sign.click_actions_disabled`（快捷栏上方）。
+///
+/// 命令照 `createCommandSourceStack`：执行者是这名玩家，位置是告示牌中心，朝向为零，权限是游戏
+/// 管理员（2），输出是 `CommandSource.NULL`（不回反馈、不通知 OP）。`custom` 在专用服上只打一条
+/// 调试日志（`MinecraftServer.handleCustomClickAction`）。
+///
+/// Vanilla `SignBlockEntity.executeClickCommandsIfPresent`: look at each line's root click event
+/// (the filtered copy for a player with text filtering). `run_command`, `show_dialog` and
+/// `custom` all count as handled but only run while `allow_op_features` is true; when they may
+/// not, a handled line earns the player the red `sign.click_actions_disabled` overlay.
+///
+/// Commands follow `createCommandSourceStack`: the player is the executor, the position is the
+/// sign's centre, the rotation zero, the permission gamemaster (2), and the output
+/// `CommandSource.NULL` (no feedback, no operator broadcast). On a dedicated server `custom`
+/// only logs at debug level (`MinecraftServer.handleCustomClickAction`).
+pub(crate) fn run_click_commands(
+    region: &mut Region,
+    player: PlayerId,
+    pos: BlockPos,
+    slot: SignTextSlot,
+    filtering: bool,
+) {
+    let Some(content) = region.chunks.sign(pos) else {
+        return;
+    };
+    let allowed = content.allow_op_features;
+    let mut handled = false;
+    for line in content.text(slot).messages(filtering) {
+        let Some(event) = mc_bamboo_core::sign::click_event(line) else {
+            continue;
+        };
+        let field = |key: &str| {
+            event
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value)
+        };
+        let Some(Tag::String(action)) = field("action") else {
+            continue;
+        };
+        match action.as_str() {
+            "run_command" => {
+                handled = true;
+                if let (true, Some(Tag::String(command))) = (allowed, field("command")) {
+                    run_sign_command(region, player, pos, command);
+                }
+            }
+            "show_dialog" => {
+                handled = true;
+                if let (true, Some(dialog)) = (allowed, field("dialog")) {
+                    show_dialog(region, player, dialog);
+                }
+            }
+            "custom" => {
+                handled = true;
+                if allowed {
+                    tracing::debug!(
+                        "Received custom click action {:?} with payload {:?}",
+                        field("id"),
+                        field("payload")
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    if !allowed && handled {
+        let message =
+            mc_bamboo_protocol::text::Component::translate("sign.click_actions_disabled", [])
+                .color(mc_bamboo_protocol::text::Color::Red);
+        crate::chat::send_system_message(region, player, &message, true);
+    }
+}
+
+/// 以告示牌为来源跑一条命令（`Commands.performPrefixedCommand`）。全局类命令和命令方块一样排给
+/// 主控，带着这个来源、权限和静默输出。
+///
+/// Run one command with the sign as the source (`Commands.performPrefixedCommand`). Global
+/// commands are queued for the master like a command block's, carrying this source, the
+/// permission and the silent output.
+fn run_sign_command(region: &mut Region, player: PlayerId, pos: BlockPos, command: &str) {
+    let source = crate::command::source::Source {
+        position: mc_bamboo_core::Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        yaw: 0.0,
+        pitch: 0.0,
+        anchor: mc_bamboo_command::EntityAnchor::Feet,
+        eye_height: 0.0,
+        entity: Some(crate::command::source::Entity::Player(player)),
+        island_bound: true,
+        dim: None,
+    };
+    let bound = crate::datapack::exec::Bound {
+        id: player,
+        source,
+        silent: true,
+        traced: false,
+        permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+    };
+    let mut pending = std::mem::take(&mut region.riding_global_effects);
+    bound.enter(|| {
+        crate::command::run_block_command(
+            &mut crate::global_port::GlobalPort::Queued(&mut pending),
+            &mut crate::command::CommandWorld::single(region),
+            player,
+            command,
+        );
+    });
+    region.riding_global_effects = pending;
+}
+
+/// `Player.openDialog(holder)`：注册表里的对话框按编号发，内联的按官方 codec 整理后发。
+/// 不认识的编号和整理不了的内联对话框不发。
+///
+/// `Player.openDialog(holder)`: a registered dialog goes by its id, an inline one after the
+/// official codec normalises it. Unknown ids and inline dialogs that fail are not sent.
+fn show_dialog(region: &mut Region, player: PlayerId, dialog: &Tag) {
+    use mc_bamboo_protocol::packet::dialog::{ShowDialog, builtin_id, inline_definition};
+    match dialog {
+        Tag::String(name) => {
+            let name = if name.contains(':') {
+                name.clone()
+            } else {
+                format!("minecraft:{name}")
+            };
+            if let Some(index) = builtin_id(&name) {
+                region.links.send(player, &ShowDialog::Builtin(index));
+            }
+        }
+        inline => {
+            if let Ok(tag) = inline_definition(inline) {
+                region.links.send(player, &ShowDialog::Inline(&tag));
+            }
+        }
     }
 }
 
@@ -204,7 +353,7 @@ mod tests {
     #[test]
     fn lines_colour_glow_and_wax_all_reach_the_tag() {
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "hi".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hi".to_owned());
         content.front.color = DyeColor::Red;
         content.front.glowing = true;
         content.waxed = true;
@@ -224,8 +373,8 @@ mod tests {
     #[test]
     fn the_two_sides_keep_their_own_text() {
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = "front".to_owned();
-        content.back.messages[0] = "back".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("front".to_owned());
+        content.back.messages[0] = mc_bamboo_nbt::Tag::String("back".to_owned());
 
         let bytes = update_tag(&content);
         // 先出现正面的那一行，背面在 `back_text` 后面。
@@ -299,8 +448,8 @@ mod tests {
 
         // 离线模式没有聊天过滤，格式码去掉以后就是明文。
         let content = server.region().chunks.sign(SIGN).expect("告示牌");
-        assert_eq!(content.front.messages[0], "Hello");
-        assert_eq!(content.front.messages[2], "");
+        assert_eq!(content.front.messages[0], Tag::String("Hello".to_owned()));
+        assert_eq!(content.front.messages[2], Tag::String(String::new()));
         assert_eq!(content.editor, None);
 
         // 方块本身没变也要重发，后面跟着 `getUpdateTag` 的内容。
@@ -462,7 +611,148 @@ mod tests {
                 .expect("告示牌")
                 .front
                 .messages[0],
-            "done"
+            Tag::String("done".to_owned())
         );
+    }
+
+    /// 一行带样式和点击事件的文字，两面都放这一行，不管玩家看的是哪一面。
+    ///
+    /// One styled line with a click event, on both sides whichever the player faces.
+    fn clickable(text: &str, command: &str) -> Tag {
+        Tag::Compound(vec![
+            ("text".to_owned(), Tag::String(text.to_owned())),
+            ("color".to_owned(), Tag::String("gold".to_owned())),
+            (
+                "click_event".to_owned(),
+                Tag::Compound(vec![
+                    ("action".to_owned(), Tag::String("run_command".to_owned())),
+                    ("command".to_owned(), Tag::String(command.to_owned())),
+                ]),
+            ),
+        ])
+    }
+
+    fn clickable_sign(allow_op_features: bool, command: &str) -> SignContent {
+        let mut content = SignContent::BLANK;
+        content.allow_op_features = allow_op_features;
+        content.front.messages[0] = clickable("Go", command);
+        content.back.messages[0] = clickable("Go", command);
+        content
+    }
+
+    fn right_click(server: &mut Harness, client: &crate::world::tests::Client, pos: BlockPos) {
+        server.request(
+            client,
+            PlayRequest::UseItemOn {
+                hand: Hand::Main,
+                pos,
+                face: Direction::Up,
+                cursor: (0.5, 0.5, 0.5),
+                inside: false,
+                world_border_hit: false,
+                sequence: 1,
+            },
+        );
+        server.tick();
+    }
+
+    /// 官方 `updateMessages`：新文字变成 `Component.literal`，样式（含点击事件）沿用原来那一行。
+    ///
+    /// Vanilla `updateMessages`: the new text becomes `Component.literal` with the old line's
+    /// style, click event included.
+    #[test]
+    fn editing_keeps_the_style_and_click_event_of_each_line() {
+        let (mut server, writer, _) = two_players_at_a_sign();
+        server.region().chunks.set_block(SIGN, blocks::OAK_SIGN);
+        let mut content = clickable_sign(false, "say hi");
+        content.editor = Some(*writer.uuid.as_bytes());
+        assert!(server.region().chunks.set_sign(SIGN, content));
+
+        server.request(
+            &writer,
+            PlayRequest::SignUpdate {
+                pos: SIGN,
+                lines: [
+                    "§cNew".to_owned(),
+                    "two".to_owned(),
+                    String::new(),
+                    String::new(),
+                ],
+                slot: SignTextSlot::Front,
+            },
+        );
+        server.tick();
+
+        let content = server.region().chunks.sign(SIGN).expect("告示牌");
+        assert_eq!(content.front.messages[0], clickable("New", "say hi"));
+        assert_eq!(content.front.messages[1], Tag::String("two".to_owned()));
+        assert!(content.front.filtered.is_none());
+        // 背面没动。 / The back is untouched.
+        assert_eq!(content.back.messages[0], clickable("Go", "say hi"));
+    }
+
+    /// `executeClickCommandsIfPresent`：`allow_op_features` 时以告示牌为来源、游戏管理员权限
+    /// 跑 `run_command`，等级 0 的玩家也行，输出不回给玩家；编辑器不打开。
+    ///
+    /// `executeClickCommandsIfPresent`: with `allow_op_features` the `run_command` runs with the
+    /// sign as the source at gamemaster level, even for a level 0 player, and the output does not
+    /// reach the player; the editor does not open.
+    #[test]
+    fn a_click_event_runs_its_command_from_the_sign() {
+        let (mut server, clicker, _) = two_players_at_a_sign();
+        server.region().chunks.set_block(SIGN, blocks::OAK_SIGN);
+        assert!(server.region().chunks.set_sign(
+            SIGN,
+            clickable_sign(true, "setblock ~ ~1 ~ minecraft:stone")
+        ));
+
+        right_click(&mut server, &clicker, SIGN);
+
+        assert_eq!(
+            server.region().chunks.block(SIGN.above()),
+            Some(blocks::STONE)
+        );
+        let frames = clicker.take_frames();
+        assert!(frames_with_id(&frames, clientbound::OPEN_SIGN_EDITOR).is_empty());
+        assert!(frames_with_id(&frames, clientbound::SYSTEM_CHAT).is_empty());
+        assert_eq!(
+            server.region().chunks.sign(SIGN).expect("告示牌").editor,
+            None
+        );
+    }
+
+    /// 没有 `allow_op_features` 时命令不跑，玩家收到红字的 `sign.click_actions_disabled`，
+    /// 编辑器同样不打开。
+    ///
+    /// Without `allow_op_features` the command does not run, the player gets the red
+    /// `sign.click_actions_disabled`, and the editor still does not open.
+    #[test]
+    fn click_events_are_disabled_without_op_features() {
+        let (mut server, clicker, _) = two_players_at_a_sign();
+        server.region().chunks.set_block(SIGN, blocks::OAK_SIGN);
+        assert!(server.region().chunks.set_sign(
+            SIGN,
+            clickable_sign(false, "setblock ~ ~1 ~ minecraft:stone")
+        ));
+
+        right_click(&mut server, &clicker, SIGN);
+
+        assert_eq!(
+            server.region().chunks.block(SIGN.above()),
+            Some(blocks::AIR)
+        );
+        let frames = clicker.take_frames();
+        assert!(frames_with_id(&frames, clientbound::OPEN_SIGN_EDITOR).is_empty());
+        let chat = frames_with_id(&frames, clientbound::SYSTEM_CHAT);
+        assert_eq!(chat.len(), 1);
+        let body = &chat[0].body;
+        assert!(find_opt(body, b"sign.click_actions_disabled"));
+        assert!(find_opt(body, b"red"));
+        // 最后一个字节是 `overlay`。 / The last byte is `overlay`.
+        assert_eq!(body.last(), Some(&1));
+    }
+
+    fn find_opt(haystack: &[u8], needle: &[u8]) -> bool {
+        haystack.windows(needle.len()).any(|part| part == needle)
     }
 }

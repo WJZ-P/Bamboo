@@ -116,7 +116,7 @@ fn rich_column(seed: u64) -> Box<ChunkColumn> {
     }
     store.set_block(BlockPos::new(7, -60, 9), blocks::OAK_SIGN);
     let mut content = SignContent::BLANK;
-    content.front.messages[0] = "竹 bamboo".to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("竹 bamboo".to_owned());
     store.set_sign(BlockPos::new(7, -60, 9), content);
     store.finish_light_updates();
     store.take_column(ChunkPos::new(0, 0)).expect("光照算完了")
