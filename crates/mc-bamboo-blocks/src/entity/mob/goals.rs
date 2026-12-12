@@ -2851,7 +2851,18 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             };
             *owner_last_hurt_by = last_hurt_by;
             stamp != *timestamp
-                && last_hurt_by.is_some_and(|uid| target_by_uid(me, mob, ctx, uid).is_some())
+                && last_hurt_by
+                    .and_then(|uid| target_by_uid(me, mob, ctx, uid))
+                    .is_some_and(|target| {
+                        within_home(mob, BlockPos::containing(target.position))
+                            && living::has_line_of_sight(
+                                me,
+                                mob,
+                                ctx.blocks(),
+                                target.uid,
+                                target.eye_position(),
+                            )
+                    })
         }
         // `RangedAttackGoal.canUse`：`getTarget()` 不为空且活着，记进自己的字段。
         // `RangedAttackGoal.canUse`: a living `getTarget()`, remembered in the goal.
@@ -4359,12 +4370,8 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         // `TargetGoal.stop`：`setTarget(null)`，`targetMob = null`。
         Goal::HurtByTarget { .. }
         | Goal::LlamaHurtByTarget { .. }
+        | Goal::TraderLlamaDefendWanderingTrader { .. }
         | Goal::DefendVillageTarget { .. } => super::enderman::set_target(me, mob, None),
-        // `TraderLlamaDefendWanderingTraderGoal` 不覆写 `stop`：`TargetGoal.stop` 只
-        // `setAggressive(false)`，羊驼不用这个标志。
-        // The defend goal does not override `stop`; `TargetGoal.stop` only calls
-        // `setAggressive(false)`, which llamas do not use.
-        Goal::TraderLlamaDefendWanderingTrader { .. } => {}
         // `UseItemGoal.stop`：清主手，播喝完音效（音高 `0.9 + nextFloat * 0.2`）。
         // 饮水状态在 `updatingUsingItem` 完成时已经清空。
         // `UseItemGoal.stop`: clear the main hand and play the finish sound (pitch

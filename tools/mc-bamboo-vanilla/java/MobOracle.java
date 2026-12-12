@@ -23816,9 +23816,10 @@ public final class MobOracle {
      *  交易一笔、despawnDelay 到时三只一起消失。每刻比位置、效果、饮水、
      *  目标、实体随机源、倒计时、存在与否和交易表摘要。 */
     private static int playWanderingTraderScenes(Official official, Writer out, String only) throws Exception {
-        // 六个场景都开着 AI 跑官方整张目标表，逐刻比位置、效果、饮水、目标名、
+        // 场景都开着 AI 跑官方整张目标表，逐刻比位置、效果、饮水、目标名、
         // 实体随机源、倒计时、存在与否和两只拴着的羊驼。
-        String[] names = {"wt_drink_night", "wt_drink_day", "wt_wander", "wt_avoid_zombie", "wt_despawn", "wt_trade"};
+        String[] names = {"wt_drink_night", "wt_drink_day", "wt_wander", "wt_avoid_zombie", "wt_despawn", "wt_trade",
+                "wt_defend", "wt_releash"};
         int cases = 0;
         for (String name : names) {
             if (only != null && !name.startsWith(only)) continue;
@@ -23839,7 +23840,9 @@ public final class MobOracle {
         boolean drinkDay = name.equals("wt_drink_day");
         boolean wander = name.equals("wt_wander");
         boolean avoid = name.equals("wt_avoid_zombie");
-        boolean despawn = name.equals("wt_despawn");
+        boolean defend = name.equals("wt_defend");
+        boolean releash = name.equals("wt_releash");
+        boolean despawn = name.equals("wt_despawn") || releash;
         boolean trade = name.equals("wt_trade");
         // 饮水场景只需要一个完整的 32 刻饮水周期 + 一天亮切换；
         // 更往后官方的闲逛 / 看玩家目标会启动，Bamboo 的那几项是占位。
@@ -23866,7 +23869,7 @@ public final class MobOracle {
         }
         trader.setDespawnDelay(despawn ? 40 : 48000);
         if (wander) trader.setWanderTarget(new BlockPos(8, 64, 0));
-        // 六个场景都开 AI，跑官方整张目标表。
+        // 场景都开 AI，跑官方整张目标表。
         trader.setNoAi(false);
         world.tracked.add(trader);
 
@@ -23914,17 +23917,18 @@ public final class MobOracle {
 
         // 交易场景：玩家在第 10 刻打开交易并完成一笔（直接调 notifyTrade）。
         ServerPlayer player = null;
-        if (trade) {
+        if (trade || defend || releash) {
             player = new ServerPlayer(official.server, world,
                     new GameProfile(new UUID(1L, 2L), "TradeOracle"), ClientInformation.createDefault());
             player.setId(FIRST_ID + 1024);
-            player.setPos(1.5, 64.0, 0.5);
+            player.setPos(1.5, 64.0, defend ? 5.5 : 0.5);
             world.playersList().add(player);
             world.tracked.add(player);
-            put(net.minecraft.world.entity.npc.villager.AbstractVillager.class, trader, "offers",
+            if (trade) put(net.minecraft.world.entity.npc.villager.AbstractVillager.class, trader, "offers",
                     tradeOffers(0, 0));
         }
 
+        boolean defended = false;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -23935,6 +23939,19 @@ public final class MobOracle {
                 if (avoid && tick == 10) {
                     world.tracked.add(zombie);
                 }
+                if (defend && tick == 10) trader.setLastHurtByMob(player);
+                if (defend && tick == 18) player.setPos(1.5, 64.0, 3.5);
+                if (defend && (tick == 18 || tick == 26)) {
+                    for (int x = 0; x <= 4; x++) {
+                        for (int y = 64; y <= 66; y++) {
+                            long pos = BlockPos.asLong(x, y, 2);
+                            if (tick == 18) world.blocks.put(pos, Blocks.STONE.defaultBlockState());
+                            else world.blocks.remove(pos);
+                        }
+                    }
+                }
+                if (defend && tick == 65) player.setPos(1.5, 64.0, 64.5);
+                if (releash && tick == 10) llamas[0].setLeashedTo(player, true);
                 if (trade && tick == 10) {
                     trader.setTradingPlayer(player);
                 }
@@ -23993,11 +24010,35 @@ public final class MobOracle {
                         .append(",\"llama").append(i).append("Delay\":")
                         .append(llamaGone ? 0 : getInt(TraderLlama.class, llamas[i], "despawnDelay"));
             }
+            if (defend || releash) {
+                frames.append(",\"llamaLinks\":[");
+                for (int i = 0; i < 2; i++) {
+                    TraderLlama llama = llamas[i];
+                    boolean alive = !llama.isRemoved();
+                    var selector = (net.minecraft.world.entity.ai.goal.GoalSelector)
+                            readField(Mob.class, llama, "targetSelector");
+                    boolean guarding = alive && runningGoals(selector).contains("TraderLlamaDefendWanderingTraderGoal");
+                    if (defend && tick < 26 && guarding) throw new IllegalStateException(name + " outside home or behind wall");
+                    defended |= guarding && llama.getTarget() == player;
+                    if (i > 0) frames.append(',');
+                    frames.append('[').append(alive && llama.getLeashHolder() != null ? llama.getLeashHolder().getId() : 0)
+                            .append(',').append(alive && llama.getTarget() != null ? llama.getTarget().getId() : 0)
+                            .append(',').append(guarding ? 1 : 0).append(']');
+                }
+                frames.append(']');
+            }
             if (avoid) {
                 frames.append(",\"zombie\":").append(zombie == null || !world.tracked.contains(zombie)
                         ? "null" : wanderingEntityFrame(zombie));
             }
             frames.append('}');
+        }
+        if (defend && (!defended || llamas[0].getTarget() != null || llamas[1].getTarget() != null)) {
+            throw new IllegalStateException(name + " expected a defence followed by loss of target");
+        }
+        if (releash && (!trader.isRemoved() || !llamas[1].isRemoved()
+                || llamas[0].isRemoved() || llamas[0].getLeashHolder() != player)) {
+            throw new IllegalStateException(name + " did not retain only the player's llama");
         }
         frames.append(']');
         if (System.getenv("WT_ORACLE_DUMP") != null) {

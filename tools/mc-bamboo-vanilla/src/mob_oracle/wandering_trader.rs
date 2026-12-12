@@ -262,6 +262,10 @@ struct SceneFrame {
     llama1: Option<EntityFrame>,
     llama1_gone: bool,
     llama1_delay: i32,
+    /// 每只羊驼的牵引者、攻击目标和保护商人目标是否运行。
+    ///
+    /// Each llama's holder, attack target and active defence goal.
+    llama_links: Option<[[i32; 3]; 2]>,
     #[serde(default)]
     zombie: Option<EntityFrame>,
 }
@@ -314,8 +318,11 @@ impl SceneCase {
                 );
             }
         }
-        let players = if self.name == "wt_trade" {
+        let players = if matches!(self.name.as_str(), "wt_trade" | "wt_defend" | "wt_releash") {
             let mut player = super::bat::player_view(self.trader_id + 1024, [1.5, 64.0, 0.5]);
+            if self.name == "wt_defend" {
+                player.position.z = 5.5;
+            }
             player.uuid = Some(((1_u128 << 64) | 2_u128).to_be_bytes());
             vec![player]
         } else {
@@ -371,7 +378,11 @@ impl SceneCase {
             e.set_uuid(1_u128.to_be_bytes());
             if let Some(mob) = e.kind.mob_mut() {
                 mob.wandering_trader.despawn_delay =
-                    if self.name == "wt_despawn" { 40 } else { 48000 };
+                    if matches!(self.name.as_str(), "wt_despawn" | "wt_releash") {
+                        40
+                    } else {
+                        48000
+                    };
                 if self.name == "wt_wander" {
                     mob.wandering_trader.wander_target = Some(BlockPos::new(8, 64, 0));
                 }
@@ -447,6 +458,7 @@ fn add_invisibility(mob: &mut mc_bamboo_blocks::entity::mob::Mob) {
 impl Report {
     pub(super) fn replay_wandering_trader_scene(&mut self, case: &SceneCase) {
         self.cases += 1;
+        let before = self.mismatches.len();
         // 改坏确认走生产代码的 `set_oracle_tamper`，不是改对拍输出。
         wandering_trader::set_oracle_tamper(self.break_test.as_deref().unwrap_or(""));
         let mut level = case.level();
@@ -461,6 +473,25 @@ impl Report {
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
                 // 夜里 / 白天切换：`MobLevel` 的注入天色。
+                if case.name == "wt_defend" {
+                    if tick == 18 || tick == 26 {
+                        level.players[0].position.z = 3.5;
+                        for x in 0..=4 {
+                            for y in 64..=66 {
+                                let pos = BlockPos::new(x, y, 2);
+                                if tick == 18 {
+                                    level
+                                        .blocks
+                                        .insert(pos, BlockState(mc_bamboo_data::blocks::STONE));
+                                } else {
+                                    level.blocks.remove(&pos);
+                                }
+                            }
+                        }
+                    } else if tick == 65 {
+                        level.players[0].position.z = 64.5;
+                    }
+                }
                 if case.name == "wt_drink_night" && tick == 1 {
                     level.facts.bright_outside = false;
                 }
@@ -484,6 +515,25 @@ impl Report {
                             mob.no_ai = true;
                         }
                     });
+                }
+                if tick == 10 && self.break_test.as_deref() != Some(case.name.as_str()) {
+                    let player = case.trader_id + 1024;
+                    if case.name == "wt_defend" {
+                        world.with_entity_mut(case.trader_id, &mut |e| {
+                            let mob = e.kind.mob_mut().unwrap();
+                            mob.last_hurt_by_mob = Some(player);
+                            mob.last_hurt_by_mob_timestamp = e.tick_count;
+                        });
+                    } else if case.name == "wt_releash" {
+                        use mc_bamboo_blocks::entity::mob::leash;
+                        world.with_entity_mut(llamas[0], &mut |e| {
+                            leash::set_leashed_to(
+                                e.kind.mob_mut().unwrap(),
+                                player,
+                                leash::LeashDelayed::Entity(((1_u128 << 64) | 2).to_be_bytes()),
+                            );
+                        });
+                    }
                 }
                 // 交易场景：第 10 刻打开交易，第 20 刻完成一笔，第 30 刻关闭交易。
                 if case.name == "wt_trade" && tick == 10 {
@@ -557,6 +607,23 @@ impl Report {
                 offers,
                 main_hand,
                 events,
+                llama_links: matches!(case.name.as_str(), "wt_defend" | "wt_releash").then(|| {
+                    llamas.map(|uid| {
+                        let Some(e) = level.entities.get(uid).filter(|e| !e.removed) else {
+                            return [0; 3];
+                        };
+                        let mob = e.kind.mob().unwrap();
+                        [
+                            mc_bamboo_blocks::entity::mob::leash::leash_holder(mob).unwrap_or(0),
+                            mob.target.unwrap_or(0),
+                            i32::from(
+                                mob.target_goals
+                                    .running_names_of(mob)
+                                    .contains(&"TraderLlamaDefendWanderingTraderGoal"),
+                            ),
+                        ]
+                    })
+                }),
                 llama0: llama_frames[0].0.clone(),
                 llama0_gone: llama_frames[0].1,
                 llama0_delay: llama_frames[0].2,
@@ -576,6 +643,11 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[("wt_defend", "wt_defend"), ("wt_releash", "wt_releash")],
+            &case.name,
+        );
         println!(
             "{}: {} ticks (case ticks {})",
             case.name,
