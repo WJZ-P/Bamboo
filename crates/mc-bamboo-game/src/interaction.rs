@@ -1576,12 +1576,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     crate::sleep::on_respawn_anchor_set_spawn(region, id, pos);
                 }
             }
-            Effect::RaiderDied {
-                uid,
-                position,
-                killer,
-            } => {
-                crate::raid::raider_died(region, uid, position, killer);
+            Effect::RaiderDied { uid, killer, .. } => {
+                crate::raid::raider_died(region, uid, killer);
             }
             Effect::RaidSetLeader { id, wave, leader } => {
                 crate::raid::set_leader(region, id, wave, leader);

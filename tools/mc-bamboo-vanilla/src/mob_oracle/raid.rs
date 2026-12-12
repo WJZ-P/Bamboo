@@ -19,6 +19,7 @@ pub(super) struct Case {
     difficulty: i32,
     omen_level: i32,
     raids_rule: bool,
+    created: bool,
     seed: i64,
     ticks: i32,
     spawn_x: i32,
@@ -28,6 +29,8 @@ pub(super) struct Case {
     start_wave: i32,
     #[serde(default)]
     start_cooldown: Option<i32>,
+    #[serde(default)]
+    omens: Vec<[i64; 5]>,
     steps: Vec<Step>,
 }
 
@@ -36,7 +39,11 @@ pub(super) struct Case {
 struct Step {
     tick: i32,
     raids: State,
-    spawned: Vec<[i32; 5]>,
+    #[serde(rename = "heroTicks")]
+    hero_ticks: i32,
+    #[serde(rename = "heroAmplifier")]
+    hero_amplifier: i32,
+    spawned: Vec<[i32; 6]>,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -99,10 +106,37 @@ impl Report {
             spawn_y: case.spawn_y,
             spawn_z: case.spawn_z,
             victory: case.name.starts_with("raid_victory"),
+            flow: case.name.starts_with("raid_flow_"),
+            loss: case.name.ends_with("_loss"),
+            reload: case.name.ends_with("_reload"),
             start_wave: case.start_wave,
             start_cooldown: case.start_cooldown,
         };
-        let mut ours = mc_bamboo_game::raid::replay_raid(&scene);
+        let run = mc_bamboo_game::raid::replay_raid(&scene);
+        if run.created != case.created {
+            self.mismatch(format!(
+                "{} created: official {}, Bamboo {}",
+                case.name, case.created, run.created
+            ));
+        }
+        if case.omens.len() != run.omens.len() {
+            self.mismatch(format!(
+                "{} omen ticks: official {}, Bamboo {}",
+                case.name,
+                case.omens.len(),
+                run.omens.len()
+            ));
+        }
+        self.steps += run.omens.len();
+        for (tick, (expected, actual)) in case.omens.iter().zip(&run.omens).enumerate() {
+            if expected != actual {
+                self.mismatch(format!(
+                    "{} omen tick {tick}: official {expected:?}, Bamboo {actual:?}",
+                    case.name
+                ));
+            }
+        }
+        let mut ours = run.steps;
         // 改坏确认：故意把冷却的初值改错、把首波刷出的数量改错、把胜利状态改错、
         // 把英雄数改错。每一处都应该被逐刻比较抓到。
         let break_test = self.break_test.as_deref();
@@ -131,10 +165,17 @@ impl Report {
             }
             _ => {}
         }
+        let label = match break_test {
+            Some(
+                test
+                @ ("raid_no_cooldown" | "raid_no_spawn" | "raid_no_victory" | "raid_fake_hero"),
+            ) => format!("{test}: {}", case.name),
+            _ => case.name.clone(),
+        };
         if ours.len() != case.steps.len() {
             self.mismatch(format!(
                 "{}: official has {} ticks, Bamboo has {}",
-                case.name,
+                label,
                 case.steps.len(),
                 ours.len()
             ));
@@ -144,17 +185,24 @@ impl Report {
             if expected.tick != index as i32 {
                 self.mismatch(format!(
                     "{} tick {index}: official tick {}, out of order",
-                    case.name, expected.tick
+                    label, expected.tick
                 ));
             }
             let ours_row = row(&actual.state);
             if ours_row != expected.raids {
                 self.mismatch(format!(
                     "{} tick {index}: official {:?}, Bamboo {ours_row:?}",
-                    case.name, expected.raids
+                    label, expected.raids
                 ));
             }
-            let spawned: Vec<[i32; 5]> = actual
+            let hero = (expected.hero_ticks, expected.hero_amplifier);
+            if hero != actual.hero {
+                self.mismatch(format!(
+                    "{} tick {index} hero: official {hero:?}, Bamboo {:?}",
+                    label, actual.hero
+                ));
+            }
+            let spawned: Vec<[i32; 6]> = actual
                 .spawned
                 .iter()
                 .map(|member| {
@@ -164,13 +212,14 @@ impl Report {
                         member.y,
                         member.z2,
                         member.vehicle_type,
+                        i32::from(member.leader),
                     ]
                 })
                 .collect();
             if spawned != expected.spawned {
                 self.mismatch(format!(
                     "{} tick {index} spawned: official {:?}, Bamboo {spawned:?}",
-                    case.name, expected.spawned
+                    label, expected.spawned
                 ));
             }
         }

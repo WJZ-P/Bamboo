@@ -9,6 +9,7 @@
 
 use mc_bamboo_blocks::entity::raid::{RaidStatus, Raids};
 use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_data::registries::mob_effect;
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
 use uuid::Uuid;
 
@@ -28,6 +29,12 @@ pub struct ReplayRaidScene {
     pub spawn_y: i32,
     pub spawn_z: i32,
     pub victory: bool,
+    /// 由玩家身上的不祥之兆触发，并在真实平地上选择波次位置。
+    pub flow: bool,
+    /// 首波后失去最后一个村庄兴趣点。
+    pub loss: bool,
+    /// 第二波前读回维度袭击存档。
+    pub reload: bool,
     /// 起始已刷波数（`raid_wave7_hard` 设为 6，测困难第 7 波骑手）；0 表示首波开始。
     pub start_wave: i32,
     /// 起始波间冷却覆盖；空表示用默认 300 刻。
@@ -44,6 +51,8 @@ pub struct ReplayRaidSpawn {
     pub y: i32,
     pub z2: i32,
     pub vehicle_type: i32,
+    /// 是否登记为本波队长。
+    pub leader: bool,
 }
 
 /// 官方 `Raid` / `Raids` 的逐刻快照，字段名和 Java 侧 `raidStateJson` 对齐。
@@ -79,6 +88,19 @@ pub struct ReplayRaidState {
 pub struct ReplayRaidStep {
     pub state: ReplayRaidState,
     pub spawned: Vec<ReplayRaidSpawn>,
+    /// 村庄英雄效果的持续时间和等级。
+    pub hero: (i32, i32),
+}
+
+/// 玩家效果阶段和袭击阶段的逐刻结果。
+#[derive(Default)]
+pub struct ReplayRaidRun {
+    /// 是否实际建表。
+    pub created: bool,
+    /// 不祥之兆时长、袭击之兆时长和等级、触发位置、袭击表长度。
+    pub omens: Vec<[i64; 5]>,
+    /// 袭击表和生成事件。
+    pub steps: Vec<ReplayRaidStep>,
 }
 
 fn status_name(status: RaidStatus) -> &'static str {
@@ -115,10 +137,9 @@ fn snapshot(raids: &Raids, id: i32, omen_level: i32) -> ReplayRaidState {
     };
     ReplayRaidState {
         started: raid.started,
-        // FakeLevel 的 hasChunkAt 恒为真；这里按官方场景恒真。
-        active: true,
+        active: raid.active,
         ticks_active: raid.ticks_active,
-        raid_omen_level: omen_level,
+        raid_omen_level: raid.raid_omen_level,
         groups_spawned: raid.groups_spawned,
         cooldown_ticks: raid.cooldown_ticks,
         post_raid_ticks: raid.post_raid_ticks,
@@ -139,7 +160,7 @@ fn snapshot(raids: &Raids, id: i32, omen_level: i32) -> ReplayRaidState {
 /// 跑一个场景，逐刻返回状态快照和这一刻刷出的袭击者。
 ///
 /// Runs one scene, returning the state snapshot and raiders spawned each tick.
-pub fn replay_raid(scene: &ReplayRaidScene) -> Vec<ReplayRaidStep> {
+pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
     let mut region = Region::new(2, 20, false);
     let mut global = crate::global::Global::default();
     global.state_mut().difficulty = match scene.difficulty {
@@ -156,7 +177,7 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> Vec<ReplayRaidStep> {
     let id = PlayerId(1);
     let player = Player::new(
         id,
-        Uuid::from_u128(1),
+        Uuid::from_u64_pair(1, 2),
         "RaidOracle".to_owned(),
         GameMode::Survival,
         ClientInformation::default(),
@@ -168,31 +189,91 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> Vec<ReplayRaidStep> {
     region.poi.add(bell, meeting);
     let _ = region.poi.take(|_| true, |_, _| true, bell, 8);
 
-    let mut raids = Raids::new();
-    let raid_id = raids.unique_id();
-    let mut raid = mc_bamboo_blocks::entity::raid::Raid::new(bell, scene.difficulty);
-    raid.rng_state = (scene.seed as u64 ^ 0x5DEE_CE66D) & ((1u64 << 48) - 1);
-    raid.raid_omen_level = scene.omen_level;
-    raid.started = scene.victory || scene.start_wave > 0;
-    raid.groups_spawned = if scene.victory {
-        raid.group_count
-    } else {
-        scene.start_wave
-    };
-    if let Some(cd) = scene.start_cooldown {
-        raid.cooldown_ticks = cd;
-    }
+    let mut out = ReplayRaidRun::default();
     let spawn_at = BlockPos::new(scene.spawn_x, scene.spawn_y, scene.spawn_z);
-    raid.wave_spawn_pos = Some(spawn_at);
-    raids.raids.insert(raid_id, raid);
-    region.raids = raids;
+    let rng_state = (scene.seed as u64 ^ 0x5DEE_CE66D) & ((1u64 << 48) - 1);
+    let raid_id = if scene.flow {
+        let mut flat = mc_bamboo_world::chunk::Chunk::empty(0);
+        for x in 0..16 {
+            for z in 0..16 {
+                flat.set_block(x, -63, z, mc_bamboo_data::blocks::GRASS_BLOCK);
+            }
+        }
+        region.chunks = mc_bamboo_world::store::ChunkStore::new(flat);
+        region.chunks.set_block(bell, mc_bamboo_data::blocks::BELL);
+        crate::player_effects::give(
+            &mut region,
+            id,
+            super::EffectInstance::with_amplifier(
+                mob_effect::BAD_OMEN,
+                120000,
+                scene.omen_level - 1,
+            ),
+        );
+        for _ in 0..=600 {
+            crate::player_effects::tick(&mut region);
+            let player = &region.players[&id];
+            let effect = player.effects.get(mob_effect::RAID_OMEN);
+            out.omens.push([
+                player
+                    .effects
+                    .get(mob_effect::BAD_OMEN)
+                    .map_or(0, |e| i64::from(e.duration)),
+                effect.map_or(-1, |e| i64::from(e.duration)),
+                effect.map_or(-1, |e| i64::from(e.amplifier)),
+                player.raid_omen_position.map_or(-1, BlockPos::pack),
+                region.raids.raids.len() as i64,
+            ]);
+        }
+        let Some((&key, raid)) = region.raids.raids.iter_mut().next() else {
+            return out;
+        };
+        raid.rng_state = rng_state;
+        key
+    } else {
+        if !scene.raids_rule {
+            out.created =
+                super::create_or_extend_raid(&mut region, id, bell, scene.omen_level - 1).is_some();
+            return out;
+        }
+        let key = region.raids.unique_id();
+        let mut raid = mc_bamboo_blocks::entity::raid::Raid::new(bell, scene.difficulty);
+        raid.rng_state = rng_state;
+        raid.raid_omen_level = scene.omen_level;
+        raid.started = scene.victory || scene.start_wave > 0;
+        raid.groups_spawned = if scene.victory {
+            raid.group_count
+        } else {
+            scene.start_wave
+        };
+        if let Some(cd) = scene.start_cooldown {
+            raid.cooldown_ticks = cd;
+        }
+        region.raids.raids.insert(key, raid);
+        key
+    };
 
-    let mut out = Vec::with_capacity(scene.ticks.max(0) as usize);
-    for _ in 0..scene.ticks.max(0) {
-        // 和 Java 夹具一样：每刻把 waveSpawnPos 重新预设，绕开
-        // findRandomSpawnPos 的地形 / 高度图差异。
-        if let Some(raid) = region.raids.raids.get_mut(&raid_id) {
-            raid.wave_spawn_pos = Some(spawn_at);
+    out.created = region.raids.raids.contains_key(&raid_id);
+    let mut last_wave = Vec::new();
+    for tick in 0..scene.ticks {
+        if !scene.flow {
+            if let Some(raid) = region.raids.raids.get_mut(&raid_id) {
+                raid.wave_spawn_pos = Some(spawn_at);
+            }
+        } else if scene.loss && tick == 300 {
+            region.poi.release(bell);
+        } else if !scene.loss {
+            let killer = *region.players[&id].uuid.as_bytes();
+            for uid in last_wave.drain(..) {
+                super::raider_died(&mut region, uid, Some(killer));
+            }
+        }
+        if scene.reload && tick == 301 {
+            let saved = crate::save_data::raids_tag(&[(0, std::mem::take(&mut region.raids))]);
+            region.raids = Raids::from_tag(&saved);
+            if let Some(raid) = region.raids.raids.get_mut(&raid_id) {
+                raid.rng_state = rng_state;
+            }
         }
         let before: std::collections::BTreeSet<i32> = region
             .entities
@@ -216,7 +297,11 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> Vec<ReplayRaidStep> {
                         _ => None,
                     })
                     .unwrap_or(-1);
+                last_wave.push(public.uid);
                 spawned.push(ReplayRaidSpawn {
+                    leader: region.raids.raids.get(&raid_id).is_some_and(|raid| {
+                        raid.leaders.get(&raid.groups_spawned) == Some(&public.uid)
+                    }),
                     entity_type: mob.mob_type.entity_type(),
                     x2: (public.position.x * 2.0) as i32,
                     y: public.position.y as i32,
@@ -225,7 +310,11 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> Vec<ReplayRaidStep> {
                 });
             }
         }
-        out.push(ReplayRaidStep {
+        let hero = region.players[&id]
+            .effects
+            .get(mob_effect::HERO_OF_THE_VILLAGE);
+        out.steps.push(ReplayRaidStep {
+            hero: hero.map_or((0, -1), |e| (e.duration, e.amplifier)),
             state: snapshot(&region.raids, raid_id, scene.omen_level),
             spawned,
         });

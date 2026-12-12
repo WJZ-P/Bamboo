@@ -225,8 +225,8 @@ fn stop_bar(raid: &mut Raid, out: &mut Vec<(PlayerId, Vec<u8>)>) {
     raid.status = RaidStatus::Stopped;
 }
 
-/// 首波刷出时的号角：`ClientboundSoundPacket(RAID_HORN, NEUTRAL, 64, 1, seed)`。
-fn raid_horn(region: &Region, pos: BlockPos) -> Vec<u8> {
+/// 每波刷出时的号角：`ClientboundSoundPacket(RAID_HORN, NEUTRAL, 64, 1, seed)`。
+fn raid_horn(pos: BlockPos, seed: i64) -> Vec<u8> {
     let sound = Sound {
         sound: i32::from(sounds::sound_event("minecraft:event.raid.horn")),
         inline: None,
@@ -236,34 +236,34 @@ fn raid_horn(region: &Region, pos: BlockPos) -> Vec<u8> {
         z: f64::from(pos.z),
         volume: 64.0,
         pitch: 1.0,
-        seed: region.sound_seed_generator.source().next_long(),
+        seed,
     };
     encode_frames(&sound)
 }
 
 /// `BadOmenMobEffect.applyEffectTick`：玩家带不祥之兆时每刻调用。进村、非和平、
 /// 非旁观、且附近袭击没到不祥等级上限时，转成 600 刻的袭击之兆并记下村庄坐标，
-/// 移除不祥之兆。`amplifier` 是当前 BAD_OMEN 的等级，转换后沿用。
+/// 返回是否因新增效果而中断本刻的迭代。
 ///
 /// Vanilla `BadOmenMobEffect.applyEffectTick`: called every tick while BAD_OMEN
 /// is active. On village entry (non-peaceful, non-spectator, and no nearby raid
 /// at the max omen level) convert to a 600-tick RAID_OMEN, record the village
-/// position and remove BAD_OMEN. `amplifier` is carried over.
-pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) {
+/// position and report whether insertion interrupted the current iteration.
+pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) -> bool {
     let Some((spectator, pos)) = region.players.get(&id).map(|player| {
         (
             player.game_mode == GameMode::Spectator,
             BlockPos::containing(player.position()),
         )
     }) else {
-        return;
+        return false;
     };
     if spectator || region.global.difficulty as i32 == DIFFICULTY_PEACEFUL {
-        return;
+        return false;
     }
     // `ServerLevel.isVillage(pos)` = `sectionsToVillage <= 1`。
     if !region.poi.is_close_to_village(pos, 1) {
-        return;
+        return false;
     }
     // `ServerLevel.getRaidAt(pos)`；已有且满级的袭击不再吸收不祥之兆。
     if let Some(raid_id) = region
@@ -272,15 +272,22 @@ pub(crate) fn bad_omen_check(region: &mut Region, id: PlayerId, amplifier: i32) 
         && let Some(raid) = region.raids.raids.get(&raid_id)
         && raid.raid_omen_level >= MAX_RAID_OMEN_LEVEL
     {
-        return;
+        return false;
     }
+    let inserted = !region.players[&id].effects.has(mob_effect::RAID_OMEN);
     let converted = EffectInstance::with_amplifier(mob_effect::RAID_OMEN, 600, amplifier);
     crate::player_effects::give(region, id, converted);
-    // `applyEffectTick` 返回 false 会立刻移除本效果。
-    crate::player_effects::clear(region, id, Some(mob_effect::BAD_OMEN));
+    // 首次插入使 tickEffects 的迭代器失效，remove 抛出的异常被捕获。
+    // 下一刻更新已有条目才会成功移除不祥之兆。
+    // The first insertion invalidates the iterator. tickEffects catches the failed
+    // remove, which succeeds on the next tick when the entry already exists.
+    if !inserted {
+        crate::player_effects::clear(region, id, Some(mob_effect::BAD_OMEN));
+    }
     if let Some(player) = region.players.get_mut(&id) {
         player.raid_omen_position = Some(pos);
     }
+    inserted
 }
 
 /// `RaidOmenMobEffect.applyEffectTick`：袭击之兆倒计时最后一刻调用。用记下的
@@ -405,7 +412,7 @@ pub(crate) fn tick(region: &mut Region) {
     let mut plans = Vec::new();
     let mut rewards: Vec<([u8; 16], i32)> = Vec::new();
     let mut frames: Vec<(PlayerId, Vec<u8>)> = Vec::new();
-    let mut horns: Vec<(BlockPos, i32)> = Vec::new();
+    let mut horns: Vec<(BlockPos, i64)> = Vec::new();
     let active: Vec<(i32, BlockPos)> = raids
         .raids
         .iter()
@@ -467,9 +474,9 @@ pub(crate) fn tick(region: &mut Region) {
     raids.raids.retain(|_, raid| !raid.is_stopped());
     region.raids = raids;
     crate::interaction::send_effects(region, None, &effects);
-    // 首波号角：按官方 `playSound` 对附近玩家发一份 seed 相同的包。
-    for (pos, _) in horns {
-        let frame = raid_horn(region, pos);
+    // 每波号角：按官方 `playSound` 对附近玩家发一份 seed 相同的包。
+    for (pos, seed) in horns {
+        let frame = raid_horn(pos, seed);
         for id in region.players.keys() {
             if region.links.is_open(*id) {
                 region.links.send_frames(*id, &frame);
@@ -497,7 +504,7 @@ fn step_one(
     plans: &mut Vec<SpawnPlan>,
     rewards: &mut Vec<([u8; 16], i32)>,
     frames: &mut Vec<(PlayerId, Vec<u8>)>,
-    horns: &mut Vec<(BlockPos, i32)>,
+    horns: &mut Vec<(BlockPos, i64)>,
 ) {
     if raid.status == RaidStatus::Ongoing {
         let was_active = raid.active;
@@ -593,7 +600,11 @@ fn step_one(
                     riders,
                 });
                 if !first_sound {
-                    horns.push((pos, raid_id));
+                    // playSound 从袭击随机源取 nextLong，会影响下一波的位置和人数。
+                    // The horn draws nextLong from the raid RNG before the next wave.
+                    let high = i64::from(raid.next_bits(32)) << 32;
+                    let seed = high.wrapping_add(i64::from(raid.next_bits(32)));
+                    horns.push((pos, seed));
                     first_sound = true;
                 }
             } else {
@@ -988,21 +999,17 @@ pub(crate) fn rejoin_loaded_raider(
     }
 }
 
-/// `Raider.die`：找到死者所在位置的活跃袭击，记英雄、从名册移除、清队长
-/// 旗帜的登记（`removeFromRaid(..., false)` 不扣总血量），再刷新血条进度。
+/// `Raider.die` 按当前袭击归属记英雄。波次生成点可能已在村庄查找半径之外。
 ///
-/// `Raider.die`: find the active raid at the death position, credit the killer
-/// as a hero, remove the raider from the roster / leader map (without
-/// subtracting `totalHealth`) and refresh the bar's progress.
-pub(crate) fn raider_died(region: &mut Region, uid: i32, position: Vec3, killer: Option<[u8; 16]>) {
-    let pos = BlockPos::containing(position);
-    let Some(raid_id) = region
-        .raids
-        .nearby_raid(pos, f64::from(VALID_RAID_RADIUS_SQR))
-    else {
-        return;
-    };
-    let Some(raid) = region.raids.raids.get_mut(&raid_id) else {
+/// Credit the raider's own raid. A wave can spawn outside the village lookup radius.
+pub(crate) fn raider_died(region: &mut Region, uid: i32, killer: Option<[u8; 16]>) {
+    let Some((raid, wave)) = region.raids.raids.values_mut().find_map(|raid| {
+        let wave = raid
+            .raiders
+            .iter()
+            .find_map(|(&wave, members)| members.contains(&uid).then_some(wave))?;
+        Some((raid, wave))
+    }) else {
         return;
     };
     if let Some(uuid) = killer {
@@ -1013,13 +1020,9 @@ pub(crate) fn raider_died(region: &mut Region, uid: i32, position: Vec3, killer:
     //
     // Official `Raider.die` calls `removeFromRaid(level, raider, false)`:
     // `totalHealth` stays, and the bar's numerator falls with the survivors.
-    for &wave in raid.raiders.clone().keys() {
-        if raid.remove_raider(wave, uid, 0.0, false) {
-            break;
-        }
-    }
-    if raid.leaders.values().any(|&leader| leader == uid) {
-        raid.leaders.retain(|_, leader| *leader != uid);
+    raid.remove_raider(wave, uid, 0.0, false);
+    if raid.leaders.get(&wave) == Some(&uid) {
+        raid.leaders.remove(&wave);
     }
     let living: f32 = raid
         .raiders
@@ -1133,7 +1136,16 @@ mod tests {
         let (mut region, id, _) = region_with_player();
         make_village(&mut region);
         give_bad_omen(&mut region, id, 2);
-        bad_omen_check(&mut region, id, 2);
+        assert!(bad_omen_check(&mut region, id, 2));
+        assert_eq!(
+            region.players[&id]
+                .effects
+                .get(mob_effect::BAD_OMEN)
+                .unwrap()
+                .duration,
+            120000
+        );
+        assert!(!bad_omen_check(&mut region, id, 2));
         let player = &region.players[&id];
         assert!(player.effects.has(mob_effect::RAID_OMEN));
         assert!(!player.effects.has(mob_effect::BAD_OMEN));
@@ -1615,8 +1627,13 @@ mod tests {
         raid.add_wave_mob(1, 42, 24.0, true);
         raid.leaders.insert(1, 42);
         region.raids.raids.insert(raid_id, raid);
-        // 死亡位置要落在袭击中心的半径内。
-        raider_died(&mut region, 42, Vec3::new(0.5, 64.0, 0.5), Some(uuid));
+        raider_died(&mut region, 43, Some(uuid));
+        assert!(
+            region.raids.raids[&raid_id]
+                .heroes_of_the_village
+                .is_empty()
+        );
+        raider_died(&mut region, 42, Some(uuid));
         let raid = &region.raids.raids[&raid_id];
         assert_eq!(raid.heroes_of_the_village, vec![uuid]);
         assert!(raid.raiders.values().all(|members| members.is_empty()));

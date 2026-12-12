@@ -11376,7 +11376,8 @@ public final class MobOracle {
         List<String> names = List.of(
                 "raid_trigger_normal", "raid_trigger_easy",
                 "raid_bonus_wave", "raid_victory", "raid_gamerule_off",
-                "raid_wave7_hard");
+                "raid_wave7_hard", "raid_flow_easy", "raid_flow_normal_reload",
+                "raid_flow_hard_bonus", "raid_flow_loss");
         int count = 0;
         for (String name : names) {
             if (!selected(out, only, name)) continue;
@@ -11398,9 +11399,22 @@ public final class MobOracle {
 
     private static String raidSceneCase(Official official, String name) throws Exception {
         FakeLevel level = FakeLevel.create(official);
+        try {
+            return runRaid(official, name, level);
+        } finally {
+            level.closeRealPoi();
+        }
+    }
+
+    private static String runRaid(Official official, String name, FakeLevel level) throws Exception {
+        boolean flow = name.startsWith("raid_flow_");
+        boolean loss = name.endsWith("_loss");
+        boolean reload = name.endsWith("_reload");
+        int radius = flow ? 112 : 80;
+        level.raidSurface = flow;
         // 平地 + 一个被占用的钟（#village POI）：isVillage / createOrExtendRaid 都能走真路径。
-        for (int x = -80; x <= 80; x++) {
-            for (int z = -80; z <= 80; z++) {
+        for (int x = -radius; x <= radius; x++) {
+            for (int z = -radius; z <= radius; z++) {
                 level.blocks.put(BlockPos.asLong(x, -63, z), Blocks.GRASS_BLOCK.defaultBlockState());
             }
         }
@@ -11437,13 +11451,36 @@ public final class MobOracle {
         put(ServerLevel.class, level, "raids", raids);
         // createOrExtendRaid 用玩家的 RAID_OMEN 效果等级，没效果时只建表，等级后面按场景注入。
         int omenLevel = name.contains("bonus") ? 3 : 1;
-        omenLevelForScene = omenLevel;
-        net.minecraft.world.entity.raid.Raid raid =
-                raids.createOrExtendRaid(player, player.blockPosition());
+        Raid raid;
+        JsonArray omens = new JsonArray();
+        if (flow) {
+            level.tracked.add(player);
+            player.addEffect(new MobEffectInstance(MobEffects.BAD_OMEN, 120000, omenLevel - 1));
+            Method effects = LivingEntity.class.getDeclaredMethod("tickEffects");
+            effects.setAccessible(true);
+            for (int tick = 0; tick <= 600; tick++) {
+                effects.invoke(player);
+                var current = player.getEffect(MobEffects.RAID_OMEN);
+                var pos = player.getRaidOmenPosition();
+                var event = new JsonArray();
+                event.add(player.hasEffect(MobEffects.BAD_OMEN) ? player.getEffect(MobEffects.BAD_OMEN).getDuration() : 0);
+                event.add(current == null ? -1 : current.getDuration());
+                event.add(current == null ? -1 : current.getAmplifier());
+                event.add(pos == null ? -1L : pos.asLong());
+                event.add(raids.getNearbyRaid(bell, Raid.VALID_RAID_RADIUS_SQR) == null ? 0 : 1);
+                omens.add(event);
+            }
+            raid = raids.getNearbyRaid(bell, Raid.VALID_RAID_RADIUS_SQR);
+            if (raid == null || raid.getRaidOmenLevel() != omenLevel) throw new AssertionError(name);
+            level.setRaid(raid);
+        } else {
+            raid = raids.createOrExtendRaid(player, player.blockPosition());
+        }
         if (raid == null) {
             // `/gamerule doRaids false` 的官方行为就是不建袭击；报一份空表场景。
             var empty = new JsonObject();
             empty.addProperty("type", "raidScene");
+            empty.addProperty("created", false);
             empty.addProperty("name", name);
             empty.addProperty("difficulty", difficulty);
             empty.addProperty("omenLevel", omenLevel);
@@ -11458,7 +11495,7 @@ public final class MobOracle {
         }
         boolean wave7 = name.equals("raid_wave7_hard");
         put(net.minecraft.world.entity.raid.Raid.class, raid, "random", RandomSource.create(raidSeed));
-        put(net.minecraft.world.entity.raid.Raid.class, raid, "raidOmenLevel", omenLevel);
+        if (!flow) put(Raid.class, raid, "raidOmenLevel", omenLevel);
         put(net.minecraft.world.entity.raid.Raid.class, raid, "started", name.startsWith("raid_victory") || wave7);
         if (name.startsWith("raid_victory")) {
             put(net.minecraft.world.entity.raid.Raid.class, raid, "groupsSpawned",
@@ -11467,25 +11504,48 @@ public final class MobOracle {
             put(net.minecraft.world.entity.raid.Raid.class, raid, "groupsSpawned", 6);
             put(net.minecraft.world.entity.raid.Raid.class, raid, "raidCooldownTicks", 2);
         }
-        // 每刻都把 waveSpawnPos 预设成固定点，让 shouldSpawnGroup 的刷怪分支可复现。
+        // 旧场景固定出怪点，流程场景让袭击自己找点。
+        // Use a fixed spot in the isolated cases and real selection in the full raids.
         BlockPos spawnAt = new BlockPos(3, -61, 4);
-        put(net.minecraft.world.entity.raid.Raid.class, raid, "waveSpawnPos",
-                java.util.Optional.of(spawnAt));
-
         JsonArray steps = new JsonArray();
-        int ticks = wave7 ? 10 : name.startsWith("raid_victory") ? 60 : 340;
+        int ticks = flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
+                + (omenLevel > 1 ? 1 : 0)) + 50) : wave7 ? 10 : name.startsWith("raid_victory") ? 60 : 340;
         int wave7Ravagers = 0;
         int wave7EvokerRiders = 0;
         int wave7VindicatorRiders = 0;
         for (int tick = 0; tick < ticks; tick++) {
             level.gameTime = tick;
             level.spawned.clear();
-            put(net.minecraft.world.entity.raid.Raid.class, raid, "waveSpawnPos",
-                    java.util.Optional.of(spawnAt));
+            if (!flow) {
+                put(Raid.class, raid, "waveSpawnPos", java.util.Optional.of(spawnAt));
+            } else if (loss && tick == 300) {
+                level.getPoiManager().release(bell);
+                level.getPoiManager().tick(() -> true);
+            } else if (!loss && raid.getTotalRaidersAlive() > 0) {
+                // 波次结束由夹具发出击杀事件，避开伤害和实体刻。
+                // End the wave with kill events, independent of damage and entity ticks.
+                raid.addHeroOfTheVillage(player);
+                raid.removeLeader(raid.getGroupsSpawned());
+                for (var member : List.copyOf(raid.getAllRaiders())) raid.removeFromRaid(level, member, false);
+            }
+            if (reload && tick == 301) {
+                int id = raids.getId(raid).orElseThrow();
+                var saved = Raids.CODEC.encodeStart(net.minecraft.nbt.NbtOps.INSTANCE, raids).getOrThrow();
+                raids = Raids.load((net.minecraft.nbt.CompoundTag) saved);
+                raid = raids.get(id);
+                put(ServerLevel.class, level, "raids", raids);
+                level.setRaid(raid);
+                // 随机源不入档，读回后两边从同一种子继续。
+                // The random source is transient. Resume with the same seed after loading.
+                put(Raid.class, raid, "random", RandomSource.create(raidSeed));
+            }
             raids.tick(level);
             var row = new JsonObject();
             row.addProperty("tick", tick);
             row.add("raids", raidStateJson(raids, raid));
+            var hero = player.getEffect(MobEffects.HERO_OF_THE_VILLAGE);
+            row.addProperty("heroTicks", hero == null ? 0 : hero.getDuration());
+            row.addProperty("heroAmplifier", hero == null ? -1 : hero.getAmplifier());
             JsonArray spawned = new JsonArray();
             for (Entity entity : level.spawned) {
                 var one = new JsonArray();
@@ -11497,6 +11557,7 @@ public final class MobOracle {
                 one.add((int) entity.getY());
                 one.add((int) (entity.getZ() * 2));
                 one.add(vehicleId);
+                one.add(raid.getLeader(raid.getGroupsSpawned()) == entity ? 1 : 0);
                 spawned.add(one);
                 if (wave7) {
                     if (entity.getType() == EntityTypes.RAVAGER) wave7Ravagers++;
@@ -11518,8 +11579,13 @@ public final class MobOracle {
                     + wave7Ravagers + " evokerRiders=" + wave7EvokerRiders
                     + " vindicatorRiders=" + wave7VindicatorRiders);
         }
+        if (flow && (loss ? !raid.isLoss() : !raid.isVictory() || !player.hasEffect(MobEffects.HERO_OF_THE_VILLAGE))) {
+            throw new AssertionError(name + " " + raidStateJson(raids, raid));
+        }
         var scene = new JsonObject();
+        scene.add("omens", omens);
         scene.addProperty("type", "raidScene");
+        scene.addProperty("created", true);
         scene.addProperty("name", name);
         scene.addProperty("difficulty", difficulty);
         scene.addProperty("omenLevel", omenLevel);
@@ -11538,16 +11604,14 @@ public final class MobOracle {
     }
 
     /** 官方 `Raid` 的存档字段 + 名册数，逐刻比。 */
-    private static int omenLevelForScene;
-
     private static JsonObject raidStateJson(Raids raids,
             net.minecraft.world.entity.raid.Raid raid) throws Exception {
         var state = new JsonObject();
         state.addProperty("started", raid.isStarted());
-        state.addProperty("active", true);
+        state.addProperty("active", raid.isActive());
         state.addProperty("ticksActive", (Long) readField(
                 net.minecraft.world.entity.raid.Raid.class, raid, "ticksActive"));
-        state.addProperty("raidOmenLevel", omenLevelForScene);
+        state.addProperty("raidOmenLevel", raid.getRaidOmenLevel());
         state.addProperty("groupsSpawned", raid.getGroupsSpawned());
         state.addProperty("cooldownTicks", getInt(net.minecraft.world.entity.raid.Raid.class, raid, "raidCooldownTicks"));
         state.addProperty("postRaidTicks", getInt(net.minecraft.world.entity.raid.Raid.class, raid, "postRaidTicks"));
@@ -47979,6 +48043,7 @@ public final class MobOracle {
             return waypoints;
         }
 
+        private boolean raidSurface;
         private ChunkPos nonTickingChunk;
 
         @Override
@@ -48025,6 +48090,7 @@ public final class MobOracle {
             // sections with vanilla's `primeHeightmaps`. The other maps stay untouched so
             // no other scene changes.
             Heightmap.primeHeightmaps(chunk, java.util.EnumSet.of(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES));
+            if (raidSurface) Heightmap.primeHeightmaps(chunk, java.util.EnumSet.of(Heightmap.Types.WORLD_SURFACE));
             chunkCache.put(key, chunk);
             // `setBlock` 会清掉区块缓存，新建的 `LevelChunk` 没有监听者登记表。
             // 这里把持久登记的监听者重新挂回新区块，保证 `GameEventDispatcher.post`
