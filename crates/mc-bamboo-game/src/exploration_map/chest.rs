@@ -359,7 +359,13 @@ impl World {
                 .map(|io| io.structure_reader());
             let (done, receiver) = mpsc::channel();
             if searches.submit(Job {
-                search: Search::new(config, loaded, reader, claims.claims_sender()),
+                search: Search::new(
+                    &self.generation_caches,
+                    config,
+                    loaded,
+                    reader,
+                    claims.claims_sender(),
+                ),
                 query,
                 done,
             }) {

@@ -91,6 +91,7 @@ struct Generated {
 }
 
 pub(super) struct Search {
+    _caches: Arc<crate::worldgen_structures::CacheOwner>,
     config: WorldGenConfig,
     loaded: BTreeMap<ChunkPos, Option<Tag>>,
     reader: Option<StructureReader>,
@@ -105,12 +106,14 @@ pub(super) struct Search {
 
 impl Search {
     pub(super) fn new(
+        caches: &crate::worldgen_structures::WorldCaches,
         config: WorldGenConfig,
         loaded: BTreeMap<ChunkPos, Option<Tag>>,
         reader: Option<StructureReader>,
         claims: Sender<Claim>,
     ) -> Self {
         Self {
+            _caches: caches.background(),
             config,
             loaded,
             reader,
@@ -791,6 +794,7 @@ impl World {
         let (done, result) = mpsc::channel();
         let worker = Worker {
             search: Search::new(
+                &self.generation_caches,
                 region.global.world_gen.for_dimension(request.dim),
                 loaded,
                 self.master

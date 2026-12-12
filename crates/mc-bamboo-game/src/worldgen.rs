@@ -154,6 +154,12 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
+/// 世界关闭时释放宿主线程保留的生成器引用。
+/// Release the host thread's generator reference on world close.
+pub(crate) fn release_thread_generator(key: (i64, &'static str)) {
+    GENERATORS.with_borrow_mut(|cache| cache.remove(&key));
+}
+
 /// 在按 `config` 建好的 `Generator` 上跑一段计算。
 ///
 /// `settings_id` 由世界类型决定；三种噪声世界共用 `minecraft:overworld` 群系预设

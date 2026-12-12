@@ -15,6 +15,9 @@
 //! on-disk `structures` tag, while `structure_references` recomputes the radius-8
 //! neighborhood from the same cache without widening the Director's neighbor view.
 
+mod lifetime;
+pub(crate) use lifetime::{CacheOwner, WorldCaches};
+
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
@@ -364,9 +367,11 @@ fn shared_structure(
 /// ready without waiting ([`shared_structure_if_ready`]).
 type SharedStructureCell = Arc<OnceLock<Result<SharedStructure, String>>>;
 
+static SHARED_STRUCTURES: OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>> =
+    OnceLock::new();
+
 fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell, String> {
-    static CACHE: OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>> = OnceLock::new();
-    let mut cache = CACHE
+    let mut cache = SHARED_STRUCTURES
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .map_err(|_| "structure state cache poisoned".to_owned())?;
@@ -379,7 +384,13 @@ fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell,
 /// The shared structure state of this config if it is already built; `None`
 /// while it is missing or being built on another thread. Never waits.
 fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure> {
-    shared_structure_cell(config).ok()?.get()?.clone().ok()
+    let cell = SHARED_STRUCTURES
+        .get()?
+        .lock()
+        .ok()?
+        .get(&thread_key(config))?
+        .clone();
+    cell.get()?.clone().ok()
 }
 
 /// 真正建一份共享结构状态：解析结构集和结构定义、过滤可能的结构集、算要塞环位置、
@@ -511,10 +522,17 @@ pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
 /// generation waits for it (as before, but nothing is computed twice) and tick
 /// threads do not wait (see [`structure_starts_if_ready`]).
 pub fn warm_up_in_background(config: &WorldGenConfig) {
+    start_warm_up(config, None);
+}
+
+/// 后台工作持有引用，停服不必等待它。
+/// Keep the cache alive during warm-up without waiting at shutdown.
+pub(crate) fn start_warm_up(config: &WorldGenConfig, owner: Option<Arc<CacheOwner>>) {
     let config = config.clone();
     let spawned = std::thread::Builder::new()
         .name("bamboo-worldgen-warm-up".to_owned())
         .spawn(move || {
+            let _owner = owner;
             #[cfg(test)]
             if warm_up_gate::pass() {
                 return;

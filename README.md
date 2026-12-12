@@ -1359,8 +1359,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `lastResult` 仍是线程本地。结果逐字节不变：`structures`、`structure-rings`、
   `chunkgen --through features` 全 0 不一致；同口径重测气候树 6.85 → 1.71 MB、结构状态类
   15.74 → 10.56 MB，约 −10.9 MB 常驻，`plain` 离开后工作集 157 → 145 MB，见
-  `docs/profiling.md` §20.2。**已知限制**：共享缓存按 `(seed, settings, flat)` 常驻不回收，
-  进程内换种子 / 平坦设置会累积多份（改动前每线程缓存同样不回收，只是每份副本更多）。
+  `docs/profiling.md` §20.2。开世界时按存档最终配置登记三个维度，最后一个匹配的世界及其后台预热、
+  探险地图查询结束后，释放对应结构状态与群系表。换种子、换平坦参数和同进程重开均可回收。
 - **`Worldgen` 只留启服后还会读的注册表**（`op-memprof` 续，2026-11-22）：`Worldgen::raw` 原先
   克隆整份 `worldgen.json`。启服后只有 10 张顶层表会被读（噪声设置、密度函数、地表规则 / 条件、
   雕刻器、结构集 / 结构、模板池、处理阀），多噪声预设、地物三张表、`features_per_step`、
@@ -1407,8 +1407,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `left` 快照「template pools and structure state」7.84 → 1.54 MB、「generators」
   1.16 → 0 MB，合计约 **−7 MB 常驻**；进程级读数在忙机器噪声里看不出来。结果逐字节不变：
   `chunkgen --through features` 3545088 项、`structures`、`structure-rings` 全 0 不一致，
-  见 `docs/profiling.md` §20.6。**已知限制**：共享生成器按 `(设置, 种子)` 常驻不回收；
-  `SeededRouter` 自身仍有每线程一份采样器（约 146 KB），可以再共享但收益小。
+  见 `docs/profiling.md` §20.6。共享生成器随最后一个使用相同种子和设置的世界及其后台任务释放。
+  只在世界开关时登记、回收，逐柱生成不查引用表。独立调用生成接口的程序没有世界关闭事件。
+  `SeededRouter` 仍有每线程一份采样器（约 146 KB）。
 - **游戏里的群系查询**：方块层的 `Level::biome_id` 就是官方 `Level.getBiome(pos)`，没有缺省实现
   （测试夹具显式返回自己的固定群系）。游戏层 `biome_lookup::LevelBiomes` 照字节码走
   `BiomeManager.getBiome`：种子是 `BiomeManager.obfuscateSeed(世界种子)`，八角插值选 quart，再走
