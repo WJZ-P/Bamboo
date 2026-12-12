@@ -43,6 +43,22 @@ pub enum RegionCompression {
     None = 3,
 }
 
+/// 从区域文件脱离的压缩流，保留原缓冲区以免移动载荷。
+/// Owned compressed bytes detached from the file, keeping the original payload in place.
+pub(crate) struct CompressedCell {
+    compression: RegionCompression,
+    bytes: Vec<u8>,
+    start: usize,
+}
+
+impl CompressedCell {
+    /// 对内联和外置流应用相同的解压上限。 / Apply the same limit to inline and external streams.
+    pub(crate) fn decompress(self, limit: usize) -> Result<Vec<u8>, AnvilError> {
+        self.compression
+            .decompress(&self.bytes[self.start..], limit)
+    }
+}
+
 impl RegionCompression {
     pub const ALL: [Self; 3] = [Self::Gzip, Self::Zlib, Self::None];
 
@@ -343,6 +359,17 @@ impl RegionFile {
 
     /// 读一个区块的**未压缩** NBT 字节，区块不存在时返回 `None`。
     pub fn read(&mut self, pos: ChunkPos, limit: usize) -> Result<Option<Vec<u8>>, AnvilError> {
+        self.read_compressed(pos)?
+            .map(|cell| cell.decompress(limit))
+            .transpose()
+    }
+
+    /// 只读记录和检查边界，解压不需要再访问文件。
+    /// Read and validate the record. No file access is needed for decompression.
+    pub(crate) fn read_compressed(
+        &mut self,
+        pos: ChunkPos,
+    ) -> Result<Option<CompressedCell>, AnvilError> {
         let index = offset_index(pos)?;
         let offset = self.offsets[index];
         if offset == 0 {
@@ -379,15 +406,23 @@ impl RegionFile {
             if body.is_empty() {
                 return Err(AnvilError::Truncated);
             }
-            return compression.decompress(body, limit).map(Some);
+            return Ok(Some(CompressedCell {
+                compression,
+                start: external.len() - body.len(),
+                bytes: external,
+            }));
         }
         let compression = RegionCompression::from_id(id)?;
         let length = usize::try_from(raw_length - 1).map_err(|_| AnvilError::Truncated)?;
         if length > payload.len() - CHUNK_HEADER {
             return Err(AnvilError::Truncated);
         }
-        let body = &payload[CHUNK_HEADER..CHUNK_HEADER + length];
-        compression.decompress(body, limit).map(Some)
+        payload.truncate(CHUNK_HEADER + length);
+        Ok(Some(CompressedCell {
+            compression,
+            bytes: payload,
+            start: CHUNK_HEADER,
+        }))
     }
 
     /// 写一个区块的未压缩 NBT 字节。`None` 等于删除这个区块。
