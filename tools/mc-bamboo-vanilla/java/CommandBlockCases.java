@@ -191,6 +191,18 @@ final class CommandBlockCases {
                         + " ;; @6 setblock 2 -60 11 air"
                         + " ;; @7 setblock 2 -60 11 redstone_block",
                 new int[][] {{2, -60, 12}}, new int[][] {{3, -60, 12}}, new int[][] {{3, -60, 12}}),
+        // 每个成功分支立即更新命令方块，第二次读取会看见第一次的回调。
+        // The second branch observes the first branch's callback on the block.
+        new Case("read_own_success", 3,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {SuccessCount:7,Command:\"execute as @e[type=cow] store result score #total result run data get block 2 -60 12 SuccessCount\"}"
+                        + " ;; @1 setblock 1 -60 12 redstone_block",
+                new int[][] {{2, -60, 12}}, NONE, NONE),
+        new Case("read_own_output", 3,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"execute as @e[type=cow] run data merge block 2 -60 12 {LastOutput:'seed'}\"}"
+                        + " ;; @1 setblock 1 -60 12 redstone_block",
+                new int[][] {{2, -60, 12}}, NONE, NONE),
         // 同一刻到期的两个命令方块：前一个把后一个拆了，后一个就不跑（命令当场执行）。
         new Case("same_tick_removal", 2,
                 "setblock 2 -60 12 command_block[facing=east]"

@@ -928,7 +928,7 @@ fn run_action(
         false
     } else {
         if leaf {
-            crate::base_command_block::record_success(context.source);
+            crate::base_command_block::branch_succeeded(region, context.source);
         }
         true
     }

@@ -30,6 +30,8 @@ pub(crate) const CASES: &[&str] = &[
     "chain_fresh_is_automatic",
     "chain_needs_power",
     "failed_command_comparator",
+    "read_own_success",
+    "read_own_output",
     "same_tick_removal",
     "same_tick_later_tick_sees_command",
     "searge",
