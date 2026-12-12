@@ -114,6 +114,17 @@ pub(crate) fn tracks_output(id: PlayerId) -> Option<bool> {
     })
 }
 
+/// 来源经 execute 改过位置，结果仍写回最初的方块。
+/// Execution can move the source while its output still belongs to the original block.
+pub(crate) fn block_origin() -> Option<mc_bamboo_core::BlockPos> {
+    OUTPUT.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|out| out.id == BLOCK_SOURCE)
+            .map(|out| out.origin)
+    })
+}
+
 /// 延迟完成的命令仍将输出交给发起它的方块或矿车。
 /// Keep the output receiver of a block or cart command that will finish later.
 pub(crate) fn output_receiver(id: PlayerId) -> Option<(Owner, bool)> {

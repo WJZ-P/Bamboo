@@ -323,6 +323,11 @@ pub(crate) fn success(region: &mut Region, source: PlayerId, message: Component,
     if send_own {
         send_system(region, source, &message);
     }
+    // 岛的快照只预演，管理员广播和日志等主控执行时再发。
+    // A shadow run previews the result. Only the master broadcasts and logs it.
+    if source == crate::base_command_block::BLOCK_SOURCE && region.links.muted() {
+        return;
+    }
     let command_cart = crate::base_command_block::tracks_output(source);
     let should_broadcast = broadcast
         && if source == console::RCON {

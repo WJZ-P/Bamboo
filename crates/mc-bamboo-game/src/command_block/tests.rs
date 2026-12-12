@@ -645,6 +645,97 @@ fn a_global_command_is_queued_under_the_queued_port() {
     );
 }
 
+#[test]
+fn queued_output_follows_the_block_even_when_the_source_moves() {
+    for (command, expected, key) in [
+        (
+            "execute positioned 9 -60 9 run difficulty hard",
+            1,
+            "commands.difficulty.success",
+        ),
+        ("difficulty easy", 0, "commands.difficulty.failure"),
+        (
+            "scoreboard players add #total result 1",
+            1,
+            "commands.scoreboard.players.add.success.single",
+        ),
+    ] {
+        let mut scene = scene();
+        let pos = at(2, 2);
+        scene.run("setblock 2 -60 2 command_block[facing=east]");
+        edit(&mut scene, pos, command, CommandBlockMode::Redstone, false);
+        scene.run("setblock 1 -60 2 redstone_block");
+        scene.region.links.flush();
+        scene.players[0].1.take_frames();
+        scene.region.advance_tick();
+        let mut effects = Vec::new();
+        crate::interaction::run_block_ticks(
+            &mut GlobalPort::Queued(&mut effects),
+            &mut scene.region,
+        );
+        assert_eq!(record(&scene, pos).success_count, 1);
+        let mut rest = Vec::new();
+        let effects = effects
+            .into_iter()
+            .filter_map(|e| crate::global_port::FunctionWrite::take(e, &mut rest))
+            .map(crate::global_port::FunctionWrite::into_effect)
+            .collect();
+        crate::global_port::apply_all(
+            &mut scene.global,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
+            effects,
+        );
+        assert_eq!(record(&scene, pos).success_count, expected, "{command}");
+        scene.region.links.flush();
+        let system_chat = <mc_bamboo_protocol::packet::play::SystemChat<'_> as
+            mc_bamboo_protocol::packet::ClientboundPacket>::ID;
+        let messages = scene.players[0]
+            .1
+            .take_frames()
+            .into_iter()
+            .filter(|(id, _)| *id == system_chat)
+            .count();
+        assert_eq!(messages, expected as usize, "{command}");
+        let actual = last_output(&scene, pos);
+        assert!(
+            actual.as_ref().is_some_and(|s| s.contains(key)),
+            "{command}: {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn queued_output_does_not_overwrite_a_later_edit() {
+    let mut scene = scene();
+    let pos = at(2, 2);
+    scene.run("setblock 2 -60 2 command_block[facing=east]");
+    edit(
+        &mut scene,
+        pos,
+        "difficulty easy",
+        CommandBlockMode::Redstone,
+        false,
+    );
+    scene.run("setblock 1 -60 2 redstone_block");
+    scene.region.advance_tick();
+    let mut effects = Vec::new();
+    crate::interaction::run_block_ticks(&mut GlobalPort::Queued(&mut effects), &mut scene.region);
+    edit(
+        &mut scene,
+        pos,
+        "say next",
+        CommandBlockMode::Redstone,
+        false,
+    );
+    crate::global_port::apply_all(
+        &mut scene.global,
+        &mut crate::command::CommandWorld::single(&mut scene.region),
+        effects,
+    );
+    assert_eq!(record(&scene, pos).success_count, 0);
+    assert_eq!(last_output(&scene, pos), None);
+}
+
 /// 同一刻里命令方块的改动后面的计划刻看得到：两个命令方块同一刻到期，前一个把后一个
 /// 拆了，后一个就不跑。
 ///

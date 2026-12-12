@@ -614,6 +614,7 @@ fn run_chain(
     };
     let custom = library::kind_of(tail) == EntryKind::Custom;
     let mode = TailMode {
+        forked,
         returning,
         wants_result: branches.iter().any(|branch| !branch.stores.is_empty()),
     };
@@ -747,6 +748,7 @@ fn defer_across(
             bound: Bound::current(region, source_id),
             command: exec::share(parsed),
             action: crate::command::run_resolved,
+            receiver: crate::command_block::QueuedOutput::bind(region, source_id, false),
             token,
         });
     }

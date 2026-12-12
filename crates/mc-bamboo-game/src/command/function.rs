@@ -428,7 +428,7 @@ pub(crate) fn return_run(
     let action = commands().actions.get(tail.action).copied().flatten();
     let mode = TailMode {
         returning: true,
-        wants_result: exec::tail_mode().wants_result,
+        ..exec::tail_mode()
     };
     if !custom {
         exec::increment_cost();

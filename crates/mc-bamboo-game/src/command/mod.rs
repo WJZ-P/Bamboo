@@ -680,6 +680,7 @@ fn run_queued(
         queue.push(GlobalEffect::Deferred {
             bound: crate::datapack::exec::Bound::current(region, source),
             command: crate::datapack::exec::share(parsed),
+            receiver: crate::command_block::QueuedOutput::bind(region, source, true),
             action,
             token,
         });

@@ -97,6 +97,7 @@ pub(crate) enum GlobalEffect {
         /// command: the master records the real result after running it, for the
         /// following [`GlobalEffect::Store`] with the same `pending`.
         token: Option<u64>,
+        receiver: Option<crate::command_block::QueuedOutput>,
     },
     /// 岛上跑的 `/execute store` 的写回：命令、是它链上第几步、链尾的结果。
     ///
@@ -261,6 +262,7 @@ pub(crate) enum FunctionWrite {
         command: crate::datapack::exec::SharedCommand,
         action: CommandFn,
         token: Option<u64>,
+        receiver: Option<crate::command_block::QueuedOutput>,
     },
     Store {
         bound: crate::datapack::exec::Bound,
@@ -289,11 +291,13 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             } => Some(Self::Deferred {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             }),
             GlobalEffect::Store {
@@ -320,11 +324,13 @@ impl FunctionWrite {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             } => GlobalEffect::Deferred {
                 bound,
                 command,
                 action,
+                receiver,
                 token,
             },
             Self::Store {
@@ -564,6 +570,7 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             bound,
             command,
             action,
+            receiver,
             token,
         } => {
             let parsed = command.parsed();
@@ -575,17 +582,23 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             // Run in the dimension the source was queued in (`/execute in … run <global
             // command>`).
             let dim = bound.source.dim.unwrap_or(region.current());
-            let ran = bound.enter(|| {
-                region.with_dim(dim, |region| {
-                    apply_global_action(action, global, region, bound.id, parsed)
+            let mut run = |region: &mut CommandWorld<'_>| {
+                bound.enter(|| {
+                    let result = region.with_dim(dim, |region| {
+                        apply_global_action(action, global, region, bound.id, parsed)
+                    });
+                    if let Err(failure) = result {
+                        if !receiver.is_some_and(|r| r.forked) {
+                            feedback::report(region, bound.id, &parsed.input, &failure);
+                        }
+                        return false;
+                    }
+                    true
                 })
-            });
-            let success = match ran {
-                Ok(()) => true,
-                Err(failure) => {
-                    bound.enter(|| feedback::report(region, bound.id, &parsed.input, &failure));
-                    false
-                }
+            };
+            let success = match receiver {
+                Some(receiver) => receiver.run(region, bound.source, run),
+                None => run(region),
             };
             // 岛上的 `store` 在等这条命令的真实结果（`execute::Outcome::pending`）。
             // An island `store` is waiting for this command's real result

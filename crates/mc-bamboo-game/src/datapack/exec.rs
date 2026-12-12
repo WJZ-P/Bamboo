@@ -277,7 +277,7 @@ impl Context {
 
 thread_local! {
     static CONTEXT: RefCell<Context> = const { RefCell::new(Context::new()) };
-    static MODE: Cell<TailMode> = const { Cell::new(TailMode { returning: false, wants_result: false }) };
+    static MODE: Cell<TailMode> = const { Cell::new(TailMode { returning: false, wants_result: false, forked: false }) };
     static RESULT: Cell<TailResult> = const { Cell::new(TailResult::Plain) };
     static PRIMARY: Cell<bool> = const { Cell::new(true) };
     static BATCH: Cell<Batch> = const { Cell::new(Batch::Off) };
@@ -431,6 +431,8 @@ pub(crate) struct TailMode {
     /// A `store` follows the tail: `function` must run in place and hand its return
     /// value back.
     pub wants_result: bool,
+    /// 分叉后的失败不反馈。Forked failures do not report to the source.
+    pub forked: bool,
 }
 
 pub(crate) fn tail_mode() -> TailMode {

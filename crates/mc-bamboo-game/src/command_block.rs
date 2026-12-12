@@ -68,6 +68,9 @@ pub struct CommandBlockData {
     update_last_execution: bool,
     last_output: Option<Component>,
     last_execution: i64,
+    // 同一格重跑、换方块或改命令后，旧的异步结果不能覆盖新记录。
+    // Invalidate late results on another run, replacement or edit.
+    pending_run: u64,
 }
 
 impl CommandBlockData {
@@ -86,6 +89,7 @@ impl CommandBlockData {
             condition_met: data.condition_met,
             update_last_execution: data.update_last_execution,
             last_output: data.last_output.filter(|_| data.track_output),
+            pending_run: 0,
             last_execution: if data.update_last_execution {
                 data.last_execution
             } else {
@@ -126,6 +130,7 @@ impl CommandBlockData {
             condition_met: false,
             update_last_execution: true,
             last_output: None,
+            pending_run: 0,
             last_execution: NO_LAST_EXECUTION,
         }
     }
@@ -401,6 +406,7 @@ pub(crate) fn on_set(region: &mut Region, id: PlayerId, edit: CommandBlockEdit) 
     if let Some(record) = region.command_blocks.get_mut(&pos) {
         // `setCommand` 把 `successCount` 清零。
         // `setCommand` resets `successCount`.
+        record.pending_run = 0;
         record.command.clone_from(&command);
         record.success_count = 0;
     }
@@ -706,6 +712,7 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
     if record.last_execution == now {
         return false;
     }
+    record.pending_run = 0;
     if base_command_block::is_searge(&record.command) {
         record.last_output = Some(Component::text("#itzlipofutzli"));
         record.success_count = 1;
@@ -765,6 +772,76 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
     true
 }
 
+/// 岛交回后恢复这次命令的输出接收者。只在确实排队时分配执行编号。
+/// Restore the output receiver at hand-back. Assign a run number only when queueing.
+#[derive(Clone, Copy)]
+pub(crate) struct QueuedOutput {
+    pos: BlockPos,
+    run: u64,
+    pub(crate) forked: bool,
+    counted: bool,
+}
+
+impl QueuedOutput {
+    pub(crate) fn bind(region: &mut Region, id: PlayerId, counted: bool) -> Option<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if id != BLOCK_SOURCE || command::feedback::is_silent() {
+            return None;
+        }
+        let pos = base_command_block::block_origin()?;
+        let record = region.command_blocks.get_mut(&pos)?;
+        if record.pending_run == 0 {
+            record.pending_run = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        Some(Self {
+            pos,
+            run: record.pending_run,
+            forked: crate::datapack::exec::tail_mode().forked,
+            counted,
+        })
+    }
+
+    pub(crate) fn run(
+        self,
+        world: &mut command::CommandWorld<'_>,
+        source: source::Source,
+        run: impl FnOnce(&mut command::CommandWorld<'_>) -> bool,
+    ) -> bool {
+        let Some(record) = world
+            .command_blocks
+            .get(&self.pos)
+            .filter(|r| r.pending_run == self.run)
+        else {
+            return run(world);
+        };
+        let track = record.track_output;
+        let name = crate::block_items::custom_name(world, self.pos)
+            .cloned()
+            .unwrap_or_else(|| Component::text("@"));
+        let mut success = false;
+        let mut output =
+            base_command_block::capture(BLOCK_SOURCE, Owner::Block(name), track, source, || {
+                success = run(world);
+            });
+        if world
+            .command_blocks
+            .get(&self.pos)
+            .is_some_and(|r| r.pending_run == self.run)
+        {
+            // 同岛链尾预先按成功计数，跨维度链尾还未计数。
+            // Same-island tails already counted a provisional success, foreign ones did not.
+            output.successes = i32::from(success) - i32::from(self.counted);
+            let changed = output.successes != 0;
+            finish_output(world, self.pos, output);
+            if changed {
+                crate::region::block_entity_cell::set_changed(world, self.pos);
+            }
+        }
+        success
+    }
+}
+
 pub(crate) fn finish_output(
     region: &mut Region,
     pos: BlockPos,
@@ -782,6 +859,7 @@ pub(crate) fn finish_output(
 
 fn set_success_count(region: &mut Region, pos: BlockPos, count: i32) {
     if let Some(record) = region.command_blocks.get_mut(&pos) {
+        record.pending_run = 0;
         record.success_count = count;
         region.dirty.mark(pos.chunk());
     }
