@@ -55,6 +55,8 @@ mod brain;
 mod breeze;
 mod catalyst_followups;
 mod combat;
+#[cfg(test)]
+mod combat_items;
 mod copper_golem;
 mod creaking;
 mod death_loot;

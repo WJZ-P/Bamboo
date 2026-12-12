@@ -273,7 +273,9 @@ public final class MobOracle {
         try {
             String only = null;
             for (int i = 0; i < args.length; i++) {
-                if ("--only".equals(args[i]) && i + 1 < args.length) {
+                if ("--list-scenes".equals(args[i])) {
+                    only = "--list-scenes";
+                } else if ("--only".equals(args[i]) && i + 1 < args.length) {
                     only = args[++i];
                 } else {
                     throw new IllegalArgumentException(args[i]);
@@ -300,6 +302,11 @@ public final class MobOracle {
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), 1 << 20)) {
             Official official = Official.load(resources);
             installPlayerList(official);
+            if ("--list-scenes".equals(only)) {
+                for (Scene scene : Scenes.all()) out.write(scene.name + "\n");
+                for (PlayerEvents.Sc scene : PlayerEvents.scenes(official)) out.write(scene.name + "\n");
+                return;
+            }
             out.write("{\"type\":\"header\",\"version\":\"");
             out.write(SharedConstants.getCurrentVersion().id());
             out.write("\",\"protocol\":");
