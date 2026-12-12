@@ -1618,6 +1618,41 @@ fn sulfur_cube_packs_stack_in_registry_order_and_reapply_on_load() {
         assert_eq!(mob.attributes.value(attribute::BOUNCINESS), 0.25);
     })
     .unwrap();
+    {
+        use crate::{inbound::PlayerId, player::Player, region::Region};
+        use mc_bamboo_blocks::entity::mob::{DamageSource, MobEvent};
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(324);
+        let at = Vec3::new(0.0, 0.0, -2.0);
+        region.insert_player(Player::new(
+            id,
+            uuid::Uuid::nil(),
+            "Aim".into(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            at,
+        ));
+        let before = me.kind.mob().unwrap().health;
+        let target = region.entities.spawn(me.clone());
+        let (mut level, ticks) = region.entity_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        assert!(world.hurt_mob(target, DamageSource::player(id.0, at, false), 4.0));
+        let actual = world.entity(target).unwrap();
+        let mob = actual.kind.mob().unwrap();
+        assert_eq!(mob.health, before);
+        assert!(mob.knockback_sync);
+        assert_eq!(actual.delta.z, f64::from(3.0_f32 * 2.0 * 0.4));
+        assert_eq!(
+            actual.delta.y,
+            f64::from(4.0_f32 * 0.5 * (1.0 / 1.5) * 2.0) * 1.2
+        );
+        assert!(mob.events.iter().any(|event|matches!(event,MobEvent::InlineSound{sound,range:Some(6.0),..} if sound=="probe:pop")));
+        assert!(world.knockback_mob_from(target, 0.5, (0.0, -1.0), Some(id.0), 4.0, true));
+        let after = world.entity(target).unwrap();
+        assert_eq!(after.delta.z, actual.delta.z + actual.delta.z / 8.0);
+    }
     let saved = nbt::write_mob(&me.split()).unwrap();
     let mut loaded = Entity::by_mob_type(MobType::SulfurCube, Default::default());
     nbt::load_into(&mut loaded, &saved).unwrap();

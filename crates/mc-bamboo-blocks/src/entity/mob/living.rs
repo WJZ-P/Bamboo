@@ -4268,6 +4268,17 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    hurt_server_with_actor(me, mob, ctx, source, amount, None)
+}
+
+pub(crate) fn hurt_server_with_actor(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: DamageSource,
+    amount: f32,
+    actor: Option<(&Entity, &Mob)>,
+) -> bool {
     use crate::entity::hooks::{self, EntityEvent, Subject};
     if hooks::active(hooks::HURT)
         && hooks::detached(
@@ -4330,6 +4341,16 @@ pub(crate) fn hurt_server(
                 },
                 me,
             );
+        }
+        if super::sulfur_cube::has_body_item(mob)
+            && source
+                .kind
+                .in_tag("minecraft:sulfur_cube_with_block_immune_to")
+        {
+            if !source.kind.no_knockback() {
+                default_knockback(me, mob, ctx, &source, amount, actor);
+            }
+            return true;
         }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
@@ -4416,7 +4437,7 @@ pub(crate) fn hurt_server(
         }
         return hurt;
     }
-    let hurt = living_hurt_server(me, mob, ctx, source, amount);
+    let hurt = living_hurt_server_with_actor(me, mob, ctx, source, amount, actor);
     if hurt
         && mob.mob_type.is_zombie()
         && ctx.blocks().difficulty() == 3
@@ -4511,6 +4532,17 @@ pub(super) fn living_hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    living_hurt_server_with_actor(me, mob, ctx, source, amount, None)
+}
+
+pub(crate) fn living_hurt_server_with_actor(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: DamageSource,
+    amount: f32,
+    actor: Option<(&Entity, &Mob)>,
+) -> bool {
     if is_invulnerable_to(me, mob, &source) {
         return false;
     }
@@ -4530,15 +4562,15 @@ pub(super) fn living_hurt_server(
         // `Enderman.hurtServer`: a thrown potion as the direct entity goes through
         // `hurtWithCleanWater` (only water hurts), then up to 64 teleport attempts.
         if let Some(water) = source.thrown_potion {
-            let hurt = water && hurt_living(me, mob, ctx, source, amount);
+            let hurt = water && hurt_living(me, mob, ctx, source, amount, actor);
             super::enderman::dodge_projectile(me, mob, ctx);
             return hurt;
         }
-        let result = hurt_living(me, mob, ctx, source, amount);
+        let result = hurt_living(me, mob, ctx, source, amount, actor);
         super::enderman::after_hurt(me, mob, ctx, source);
         return result;
     }
-    hurt_living(me, mob, ctx, source, amount)
+    hurt_living(me, mob, ctx, source, amount, actor)
 }
 
 fn hurt_living(
@@ -4547,6 +4579,7 @@ fn hurt_living(
     ctx: &mut dyn EntityCtx,
     source: DamageSource,
     amount: f32,
+    actor: Option<(&Entity, &Mob)>,
 ) -> bool {
     // 抗火在受伤冷却、音效及攻击者归因之前拒绝火焰伤害。
     // Fire Resistance rejects fire damage before cooldowns, sounds, or attacker bookkeeping.
@@ -4607,10 +4640,7 @@ fn hurt_living(
             mob.hurt_marked = true;
         }
         if !source.kind.no_knockback() {
-            let (dx, dz) = source
-                .knockback_direction(me.position)
-                .unwrap_or((0.0, 0.0));
-            knockback(me, mob, f64::from(0.4_f32), dx, dz);
+            default_knockback(me, mob, ctx, &source, amount, actor);
         }
     }
     if mob.is_dead_or_dying() {
@@ -5064,6 +5094,30 @@ pub(crate) fn registered_sound_name(
     }
 }
 
+fn default_knockback(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &dyn EntityCtx,
+    source: &DamageSource,
+    amount: f32,
+    actor: Option<(&Entity, &Mob)>,
+) {
+    let (dx, dz) = source.knockback_direction(me.position).unwrap_or_default();
+    if mob.mob_type == MobType::SulfurCube
+        && super::sulfur_cube::has_body_item(mob)
+        && let Some(view) = source.attacker.and_then(|id| {
+            actor
+                .filter(|(me, _)| me.id == id)
+                .map(|(me, mob)| super::sulfur_cube::HitView::held(me, mob))
+                .or_else(|| super::sulfur_cube::HitView::attacker(ctx, id))
+        })
+    {
+        super::sulfur_cube::knockback(me, mob, view, (dx, dz), amount, None);
+        return;
+    }
+    knockback(me, mob, f64::from(0.4_f32), dx, dz);
+}
+
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
@@ -5235,7 +5289,7 @@ impl MeleeHit {
                         self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
                     }
                 }
-                world.hurt_mob(target, self.source, self.amount)
+                world.hurt_mob_with_actor(target, self.source, self.amount, Some((me, mob)))
             }
         };
         let mut ctx = PreciseCtx::new(world, me.id);
@@ -5270,16 +5324,32 @@ impl MeleeHit {
             let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
             if knockback > 0.0 {
                 let angle = f64::from(self.yaw * 0.017_453_292_f32);
-                ctx.emit(
-                    Command::ExtraKnockback {
-                        target,
-                        player,
-                        strength: f64::from(knockback),
-                        dx: f64::from(mth::sin(angle)),
-                        dz: -f64::from(mth::cos(angle)),
-                    },
-                    me,
-                );
+                let dx = f64::from(mth::sin(angle));
+                let dz = -f64::from(mth::cos(angle));
+                let strength = f64::from(knockback);
+                if player
+                    || !ctx.with_world(&mut |world| {
+                        world.knockback_mob_with(
+                            target,
+                            strength,
+                            (dx, dz),
+                            self.amount,
+                            true,
+                            |_| Some(super::sulfur_cube::HitView::held(me, mob)),
+                        );
+                    })
+                {
+                    ctx.emit(
+                        Command::ExtraKnockback {
+                            target,
+                            player,
+                            strength,
+                            dx,
+                            dz,
+                        },
+                        me,
+                    );
+                }
                 me.delta.x *= 0.6;
                 me.delta.z *= 0.6;
             }

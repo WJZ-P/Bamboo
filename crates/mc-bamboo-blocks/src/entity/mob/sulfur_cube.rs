@@ -1285,6 +1285,144 @@ pub fn prime_on_hurt(
     false
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct HitView {
+    position: Vec3,
+    eye: Vec3,
+    look: Vec3,
+}
+
+impl HitView {
+    pub(crate) fn held(me: &Entity, mob: &Mob) -> Self {
+        Self {
+            position: me.position,
+            eye: me
+                .position
+                .add(Vec3::new(0.0, f64::from(mob.eye_height), 0.0)),
+            look: Vec3::view_vector(me.y_rot, mob.x_rot).normalize(),
+        }
+    }
+
+    pub(crate) fn attacker(
+        ctx: &dyn crate::entity::ctx::EntityCtx,
+        id: crate::entity::EntityUid,
+    ) -> Option<Self> {
+        if let Some(player) = ctx.player(id) {
+            return Some(Self {
+                position: player.position,
+                eye: player.eye_position(),
+                look: Vec3::view_vector(player.yaw, player.pitch).normalize(),
+            });
+        }
+        let mut view = None;
+        ctx.with_other(id, &mut |other| {
+            let (pitch, height) = match &other.kind {
+                crate::entity::KindPublic::Mob(mob) => (mob.x_rot, mob.eye_height),
+                _ => (
+                    0.0,
+                    entity_types::FACTS
+                        .get(other.kind.entity_type() as usize)
+                        .map_or(other.kind.dimensions().1 * 0.85, |facts| facts.eye_height),
+                ),
+            };
+            view = Some(Self {
+                position: other.position,
+                eye: other.position.add(Vec3::new(0.0, f64::from(height), 0.0)),
+                look: Vec3::view_vector(other.yaw, pitch).normalize(),
+            });
+        });
+        view
+    }
+}
+
+fn rotate((x, y): (f32, f32), angle: f32) -> (f32, f32) {
+    let c = mc_bamboo_core::mth::cos(f64::from(angle));
+    let s = mc_bamboo_core::mth::sin(f64::from(angle));
+    (x * c - y * s, y * c + x * s)
+}
+
+// 水平偏角改变方向。视线瞄准的位置决定水平和竖直力度的分配，脚底高差再旋转力度。
+// Horizontal aim steers the impulse. Vertical aim redistributes power before rotation by elevation.
+fn aimed_impulse(
+    me: &Entity,
+    view: HitView,
+    modifiers: KnockbackModifiers,
+    direction: (f64, f64),
+    scale: f32,
+    resistance: f64,
+) -> Vec3 {
+    let half = 0.5 * me.dimensions.1;
+    let center = me.bounding_box().center();
+    let toward = center.subtract(view.eye).normalize();
+    let yaw = (view.look.x * toward.z - view.look.z * toward.x)
+        .atan2(view.look.x * toward.x + view.look.z * toward.z) as f32;
+    let (x, z) = rotate((direction.0 as f32, direction.1 as f32), yaw * 1.6);
+    let aim_y = |offset: f32| {
+        center
+            .add(Vec3::new(0.0, f64::from(offset), 0.0))
+            .subtract(view.eye)
+            .normalize()
+            .y
+    };
+    let top = aim_y(half);
+    let bottom = aim_y(-half);
+    let progress = if top == bottom {
+        0.5
+    } else {
+        ((view.look.y - top) / (bottom - top)).clamp(0.0, 1.0)
+    };
+    let transfer = (-1.0 + progress * 2.0) as f32 * 0.5;
+    let h = modifiers.horizontal_power;
+    let v = modifiers.vertical_power;
+    let delta = me.position.subtract(view.position);
+    let elevation = (-delta.y).atan2((delta.x * delta.x + delta.z * delta.z).sqrt()) as f32;
+    let (mut horizontal, mut vertical) = rotate(
+        (h * (1.0 - transfer), v * (1.0 + transfer)),
+        -elevation * 0.8,
+    );
+    let ratio = |power: f32, base: f32| if base > 0.0 { power.abs() / base } else { 0.0 };
+    let limit = ratio(horizontal, h).max(ratio(vertical, v));
+    if limit > 1.0 {
+        let factor = 1.0 / limit;
+        horizontal *= factor;
+        vertical *= factor;
+    }
+    let response = (1.0 - resistance) as f32;
+    let horizontal = (horizontal * scale * response * 0.4).clamp(-128.0, 128.0);
+    let vertical = (vertical * scale * response).clamp(-128.0, 128.0);
+    let push = Vec3::new(f64::from(x), 0.0, f64::from(z))
+        .normalize()
+        .scale(f64::from(horizontal));
+    Vec3::new(-push.x, f64::from(vertical) * 1.2, -push.z)
+}
+
+pub(crate) fn knockback(
+    me: &mut Entity,
+    mob: &mut Mob,
+    view: HitView,
+    direction: (f64, f64),
+    damage: f32,
+    extra: Option<f64>,
+) {
+    let scale = damage.max(0.0).sqrt() * extra.map_or(1.0, |strength| strength as f32 * 0.25);
+    let impulse = aimed_impulse(
+        me,
+        view,
+        mob.sulfur_cube.knockback_modifiers,
+        direction,
+        scale,
+        mob.attributes.value(attribute::KNOCKBACK_RESISTANCE),
+    );
+    if impulse.length_sqr().is_finite() {
+        mob.knockback_sync = true;
+        me.delta = me.delta.add(impulse);
+    }
+    let sound = mob
+        .sulfur_cube
+        .with_sound_settings(|settings| settings.hit_sound.clone());
+    archetype_sound(me, mob, sound);
+}
+
 fn archetype_sound(me: &Entity, mob: &mut Mob, sound: SoundRef) {
     if mob.silent {
         return;
@@ -1444,6 +1582,67 @@ pub fn contact_player_touch(
 mod tests {
     use super::*;
     use mc_bamboo_data::items;
+
+    #[test]
+    fn a_detached_melee_attacker_still_supplies_the_hit_angle() {
+        use crate::entity::mob::{DamageKind, DamageSource};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let mut target = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        target
+            .with_mob(|me, mob| equip_item(me, mob, &ItemStack::new(items::DIRT, 1)))
+            .unwrap()
+            .unwrap();
+        let id = world.spawn_entity(target);
+        let mut actor = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.0, 0.0, -3.0));
+        actor.id = 9001;
+        let mut source = DamageSource::environment(DamageKind::MobAttack);
+        source.position = Some(actor.position);
+        source.attacker = Some(actor.id);
+        actor
+            .with_mob(|me, mob| {
+                assert!(world.hurt_mob_with_actor(id, source, 9.0, Some((me, mob))));
+            })
+            .unwrap();
+        let target = world.entity(id).unwrap();
+        assert_eq!(target.delta.z, f64::from(0.4125_f32 * 3.0 * 2.0 * 0.4));
+        assert!(target.kind.mob().unwrap().knockback_sync);
+    }
+
+    #[test]
+    fn aimed_knockback_preserves_motion_and_scales_extra_hits() {
+        let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        let mut mob = Mob::new(MobType::SulfurCube);
+        equip_item(&mut me, &mut mob, &ItemStack::new(items::DIRT, 1)).unwrap();
+        mob.events.clear();
+        let view = HitView {
+            position: Vec3::new(0.0, 0.0, -2.0),
+            eye: Vec3::new(0.0, me.bounding_box().center().y, -2.0),
+            look: Vec3::new(0.0, 0.0, 1.0),
+        };
+        me.delta = Vec3::new(1.0, 0.5, -0.25);
+        knockback(&mut me, &mut mob, view, (0.0, -2.0), 4.0, None);
+        let up = f64::from(0.09_f32 * 2.0 * 2.0) * 1.2;
+        let forward = f64::from(0.4125_f32 * 2.0 * 2.0 * 0.4);
+        assert_eq!(me.delta, Vec3::new(1.0, 0.5 + up, -0.25 + forward));
+        assert!(mob.knockback_sync);
+        assert!(matches!(
+            mob.events.as_slice(),
+            [super::super::MobEvent::Sound {
+                sound: "minecraft:entity.sulfur_cube.regular.hit",
+                ..
+            }]
+        ));
+        let previous = me.delta;
+        mob.silent = true;
+        knockback(&mut me, &mut mob, view, (0.0, -2.0), 4.0, Some(0.5));
+        assert_eq!(
+            me.delta,
+            previous.add(Vec3::new(0.0, up / 8.0, forward / 8.0))
+        );
+        assert_eq!(mob.events.len(), 1);
+    }
 
     #[test]
     fn player_push_applies_the_distance_gate_speed_cap_and_sound_cooldown() {

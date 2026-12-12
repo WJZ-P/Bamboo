@@ -5490,15 +5490,27 @@ impl<'a> World<'a> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
+        self.hurt_mob_with_actor(id, source, amount, None)
+    }
+
+    // 近战落地期间攻击者还没放回实体表，临时借用它的视线，不扩大每个伤害源。
+    // During melee commit the attacker is out of the store. Borrow its aim for this call only.
+    pub(crate) fn hurt_mob_with_actor(
+        &mut self,
+        id: i32,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        actor: Option<(&Entity, &crate::entity::mob::Mob)>,
+    ) -> bool {
         use crate::entity::hooks::{DEATH, HURT};
         if self.level.entity_hooks().mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
             return self
                 .level
                 .entity_hooks()
                 .clone()
-                .scope(|| self.hurt_mob_inner(id, source, amount));
+                .scope(|| self.hurt_mob_inner(id, source, amount, actor));
         }
-        self.hurt_mob_inner(id, source, amount)
+        self.hurt_mob_inner(id, source, amount, actor)
     }
 
     fn hurt_mob_inner(
@@ -5506,6 +5518,7 @@ impl<'a> World<'a> {
         id: i32,
         mut source: crate::entity::mob::DamageSource,
         amount: f32,
+        actor: Option<(&Entity, &crate::entity::mob::Mob)>,
     ) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
             return self.hurt_dragon_part(id, source, amount);
@@ -5588,7 +5601,9 @@ impl<'a> World<'a> {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
             entity
                 .with_mob(|me, mob| {
-                    crate::entity::mob::living::hurt_server(me, mob, &mut ctx, source, amount)
+                    crate::entity::mob::living::hurt_server_with_actor(
+                        me, mob, &mut ctx, source, amount, actor,
+                    )
                 })
                 .unwrap_or(false)
         };
@@ -6474,12 +6489,64 @@ impl<'a> World<'a> {
     /// mob target, with the attacker's direction and strength. This is the second
     /// knockback, on top of the default one inside `hurtServer`.
     pub fn knockback_mob(&mut self, id: i32, strength: f64, dx: f64, dz: f64) -> bool {
+        self.knockback_mob_from(id, strength, (dx, dz), None, 0.0, false)
+    }
+
+    /// 保留攻击者视线和伤害，供带方块的硫磺立方体计算受击方向和力度。
+    /// Retain the attacker's aim and damage for the impulse on a loaded sulfur cube.
+    pub fn knockback_mob_from(
+        &mut self,
+        id: i32,
+        strength: f64,
+        direction: (f64, f64),
+        attacker: Option<i32>,
+        damage: f32,
+        extra: bool,
+    ) -> bool {
+        self.knockback_mob_with(id, strength, direction, damage, extra, |world| {
+            crate::entity::mob::sulfur_cube::HitView::attacker(
+                &crate::entity::ctx::PreciseCtx::new(world, id),
+                attacker?,
+            )
+        })
+    }
+
+    pub(crate) fn knockback_mob_with(
+        &mut self,
+        id: i32,
+        strength: f64,
+        direction: (f64, f64),
+        damage: f32,
+        extra: bool,
+        aim: impl FnOnce(&mut Self) -> Option<crate::entity::mob::sulfur_cube::HitView>,
+    ) -> bool {
+        use crate::entity::mob::{MobType, sulfur_cube};
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
         let found = entity
             .with_mob(|me, mob| {
-                crate::entity::mob::living::knockback(me, mob, strength, dx, dz);
+                if mob.mob_type == MobType::SulfurCube
+                    && sulfur_cube::has_body_item(mob)
+                    && let Some(view) = aim(self)
+                {
+                    sulfur_cube::knockback(
+                        me,
+                        mob,
+                        view,
+                        direction,
+                        damage,
+                        extra.then_some(strength),
+                    );
+                } else {
+                    crate::entity::mob::living::knockback(
+                        me,
+                        mob,
+                        strength,
+                        direction.0,
+                        direction.1,
+                    );
+                }
             })
             .is_some();
         self.level.put_entity(entity);

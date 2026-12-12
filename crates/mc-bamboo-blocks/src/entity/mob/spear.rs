@@ -575,6 +575,8 @@ impl Hits {
     ) -> bool {
         let mut feedback = false;
         for hit in self.hits {
+            let held = attacker.as_ref().map(|(me, mob)| (&**me, &**mob));
+            let mut damage = hit.amount;
             let hurt = if hit.damage {
                 let random = world.random();
                 let amount = hit.amount
@@ -583,6 +585,7 @@ impl Hits {
                         hit.kind,
                         &mut crate::enchantment::attack::level_draw(random),
                     );
+                damage = amount;
                 if hit.player {
                     world.hurt_player_from_mob(
                         hit.uid,
@@ -591,7 +594,7 @@ impl Hits {
                         self.attacker.as_deref(),
                     )
                 } else if hit.living {
-                    world.hurt_mob(hit.uid, self.source, amount)
+                    world.hurt_mob_with_actor(hit.uid, self.source, amount, held)
                 } else {
                     world.hurt_spear_nonliving(hit.uid, self.source, amount)
                 }
@@ -599,7 +602,7 @@ impl Hits {
                 false
             };
             if hit.knockback && hit.living {
-                for amount in [0.4, self.knockback] {
+                for (amount, extra) in [(0.4, false), (self.knockback, true)] {
                     if amount <= 0.0 {
                         continue;
                     }
@@ -607,7 +610,22 @@ impl Hits {
                     if hit.player {
                         world.knock_back_player(hit.uid, strength, self.direction);
                     } else {
-                        world.knockback_mob(hit.uid, strength, self.direction.0, self.direction.1);
+                        world.knockback_mob_with(
+                            hit.uid,
+                            strength,
+                            self.direction,
+                            damage,
+                            extra,
+                            |world| {
+                                held.map(|(me, mob)| super::sulfur_cube::HitView::held(me, mob))
+                                    .or_else(|| {
+                                        super::sulfur_cube::HitView::attacker(
+                                            &crate::entity::ctx::PreciseCtx::new(world, hit.uid),
+                                            self.source.attacker?,
+                                        )
+                                    })
+                            },
+                        );
                     }
                 }
             }

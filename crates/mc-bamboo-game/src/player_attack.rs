@@ -1917,6 +1917,7 @@ fn land_attack(
                     plan.extra_knockback,
                     plan.yaw,
                     hits_player,
+                    (plan.source.attacker, plan.total_damage, true),
                 );
             } else {
                 push_non_living(&mut world, entity_id, plan.extra_knockback, plan.yaw);
@@ -2331,6 +2332,7 @@ fn apply_extra_knockback(
     amount: f32,
     yaw: f32,
     is_player: bool,
+    (attacker, damage, extra): (Option<i32>, f32, bool),
 ) {
     if amount <= 0.0 {
         return;
@@ -2341,7 +2343,14 @@ fn apply_extra_knockback(
     if is_player {
         world.knock_back_player(entity_id, f64::from(amount), (f64::from(dx), f64::from(dz)));
     } else {
-        world.knockback_mob(entity_id, f64::from(amount), f64::from(dx), f64::from(dz));
+        world.knockback_mob_from(
+            entity_id,
+            f64::from(amount),
+            (f64::from(dx), f64::from(dz)),
+            attacker,
+            damage,
+            extra,
+        );
     }
 }
 
@@ -2511,7 +2520,14 @@ fn do_sweep(
                     (f64::from(dx), f64::from(dz)),
                 );
             } else {
-                world.knockback_mob(target.id, f64::from(0.4_f32), f64::from(dx), f64::from(dz));
+                world.knockback_mob_from(
+                    target.id,
+                    f64::from(0.4_f32),
+                    (f64::from(dx), f64::from(dz)),
+                    source.attacker,
+                    enchanted,
+                    false,
+                );
             }
             // 官方 `doSweepAttack` 对每个打中的 nearby 也调一次 `doPostAttackEffects`。
             // Vanilla `doSweepAttack` also calls `doPostAttackEffects` on each hurt nearby.
@@ -3184,13 +3200,21 @@ fn stab_hit(
     };
     if setup.spec.deals_knockback {
         // `causeExtraKnockback(0.4)` 再 `causeExtraKnockback(getKnockback)`。
-        apply_extra_knockback(world, target.id, 0.4, setup.yaw, target.is_player);
+        apply_extra_knockback(
+            world,
+            target.id,
+            0.4,
+            setup.yaw,
+            target.is_player,
+            (source.attacker, total, false),
+        );
         apply_extra_knockback(
             world,
             target.id,
             setup.knockback,
             setup.yaw,
             target.is_player,
+            (source.attacker, total, true),
         );
     }
     if hit {
@@ -4167,13 +4191,21 @@ fn kinetic_stab_hit(
         world.hurt_mob(target.id, source, total)
     };
     if plan.knockback {
-        apply_extra_knockback(world, target.id, 0.4, setup.yaw, target.is_player);
+        apply_extra_knockback(
+            world,
+            target.id,
+            0.4,
+            setup.yaw,
+            target.is_player,
+            (source.attacker, total, false),
+        );
         apply_extra_knockback(
             world,
             target.id,
             setup.knockback,
             setup.yaw,
             target.is_player,
+            (source.attacker, total, true),
         );
     }
     if hurt || plan.knockback {
