@@ -118,7 +118,12 @@ pub const FISH: u64 = 1 << 49;
 /// Bits dispatched only from player actions. Scheduled ticks, block events and block
 /// entity ticks never reach their event points, so the redstone cache stays usable when
 /// only these are registered.
-pub const PLAYER_ONLY: u64 = DAMAGE | DAMAGE_ABORT | HARVEST | PLAYER_SHEAR | FISH;
+pub const PLAYER_ONLY: u64 =
+    DAMAGE | DAMAGE_ABORT | HARVEST | PLAYER_SHEAR | FISH | BED_ENTER | BED_LEAVE;
+/// 玩家上床。 / Players getting into bed.
+pub const BED_ENTER: u64 = 1 << 50;
+/// 玩家下床。 / Players leaving bed.
+pub const BED_LEAVE: u64 = 1 << 51;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -705,6 +710,31 @@ pub enum BlockChange<'a> {
         /// 钓到的东西 / Caught items.
         items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     },
+    /// 玩家右键床、官方算完能不能睡之后（Paper 的 `PlayerBedEnterEvent`）。`sleeps` 是 0 或 1，
+    /// 监听方可以改；`problem` 是官方的失败原因。
+    ///
+    /// After a bed click computes whether the player may sleep; listeners may edit `sleeps`
+    /// (0 or 1). `problem` is vanilla's reason.
+    BedEnter {
+        /// 上床的玩家 / Player.
+        player: EntityUid,
+        /// 床头 / Bed head.
+        pos: BlockPos,
+        /// 官方结果，`None` 是能睡 / Vanilla result, `None` when sleep is possible.
+        problem: Option<crate::level::BedProblem>,
+        /// 能不能睡 / Whether the player sleeps.
+        sleeps: &'a mut i32,
+    },
+    /// 睡着的玩家离开床之前（Paper 的 `PlayerBedLeaveEvent`），只通知。
+    /// Before a sleeping player leaves the bed; notice only.
+    BedLeave {
+        /// 下床的玩家 / Player.
+        player: EntityUid,
+        /// 床头 / Bed head.
+        pos: BlockPos,
+        /// 强制叫醒 / Forced wake.
+        forced: bool,
+    },
     /// 玩家剪实体之前（Paper 的 `PlayerShearEntityEvent`）。监听方可以改或清空 `drops`。
     /// Before a player shears an entity; listeners may edit or clear `drops`.
     PlayerShear {
@@ -939,6 +969,8 @@ impl BlockChange<'_> {
             Self::Shear { .. } => SHEAR,
             Self::PlayerShear { .. } => PLAYER_SHEAR,
             Self::Fish { .. } => FISH,
+            Self::BedEnter { .. } => BED_ENTER,
+            Self::BedLeave { .. } => BED_LEAVE,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -990,7 +1022,9 @@ impl BlockChange<'_> {
             | Self::CanBuild { pos, .. }
             | Self::Harvest { pos, .. }
             | Self::DamageAbort { pos, .. }
-            | Self::Shear { pos, .. } => *pos,
+            | Self::Shear { pos, .. }
+            | Self::BedEnter { pos, .. }
+            | Self::BedLeave { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
@@ -1202,6 +1236,49 @@ impl crate::world::World<'_> {
             hand,
             items,
         })
+    }
+
+    /// 玩家上床前问监听方：返回 `None` 表示拒绝（什么都不发生），否则是改过的失败原因。
+    /// 监听方只能把「不是时候」「不安全」改成能睡，或把能睡改成不睡（不提示）。
+    /// 没人听时原样返回，只测一位。
+    ///
+    /// Ask before a player gets into bed: `None` refuses (nothing happens), otherwise the
+    /// possibly edited problem. Listeners may only turn "not now" or "not safe" into sleep,
+    /// or sleep into a silent refusal. Unheard it returns as is after one bit test.
+    pub(crate) fn bed_enter(
+        &self,
+        player: EntityUid,
+        pos: BlockPos,
+        problem: Option<crate::level::BedProblem>,
+    ) -> Option<Option<crate::level::BedProblem>> {
+        use crate::level::BedProblem;
+        if !self.watches(BED_ENTER) {
+            return Some(problem);
+        }
+        let mut sleeps = i32::from(problem.is_none());
+        if self.vetoes(BlockChange::BedEnter {
+            player,
+            pos,
+            problem,
+            sleeps: &mut sleeps,
+        }) {
+            return None;
+        }
+        match (problem, sleeps != 0) {
+            (None, false) => None,
+            (Some(BedProblem::NotPossibleNow | BedProblem::NotSafe), true) => Some(None),
+            _ => Some(problem),
+        }
+    }
+
+    /// 玩家下床前通知监听方。游戏层先测 [`BED_LEAVE`] 位再调。
+    /// Tell listeners a player leaves the bed. The game layer tests [`BED_LEAVE`] first.
+    pub fn bed_leave(&self, player: EntityUid, pos: BlockPos, forced: bool) {
+        let _ = self.vetoes(BlockChange::BedLeave {
+            player,
+            pos,
+            forced,
+        });
     }
 
     pub(crate) fn vetoes_player_shear(
@@ -1865,6 +1942,16 @@ pub(crate) mod tests {
         /// 掉落事件的 (原因, 实体)。 / (cause, entity) of drop events.
         drop_causes: Mutex<Vec<(DropCause, Option<EntityUid>)>>,
     }
+    impl Veto {
+        /// 改数值事件不拒绝、把数值改成 `value`；`None` 时一律拒绝。
+        /// Rewrites amount events to `value` instead of vetoing; `None` vetoes everything.
+        pub(crate) fn with_amount(value: Option<i32>) -> Self {
+            Self {
+                burn: value,
+                ..Self::default()
+            }
+        }
+    }
     impl BlockHooks for Veto {
         fn entity_event(&self, _: Subject, _: EntityEvent<'_>) -> bool {
             false
@@ -1911,6 +1998,7 @@ pub(crate) mod tests {
                 )
                 | (BlockChange::BrewFuel { uses: value, .. }, _)
                 | (BlockChange::Compost { layers: value, .. }, _)
+                | (BlockChange::BedEnter { sleeps: value, .. }, _)
                 | (
                     BlockChange::CanBuild {
                         buildable: value, ..

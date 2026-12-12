@@ -337,6 +337,14 @@ impl Behaviour for Bed {
         let set_spawn = rule_holds(world, rule.can_set_spawn);
         let can_sleep = rule_holds(world, rule.can_sleep);
         let problem = sleep_problem(world, ctx, head, facing, set_spawn, can_sleep);
+        // 世界方块事件（Paper 的 `PlayerBedEnterEvent`）：拒绝时什么都不发生；监听方可以让
+        // 「不是时候」「不安全」照样睡下。没人听时只测一位。
+        //
+        // The world block event: a refusal does nothing; listeners may let "not now" and
+        // "not safe" sleep anyway. Unheard it costs one bit test.
+        let Some(problem) = world.bed_enter(ctx.actor.uid, head, problem) else {
+            return InteractionResult::SuccessServer;
+        };
         if problem.is_none() {
             // `LivingEntity.startSleeping`：`Level.setBlockAndUpdate(pos, state.setValue(OCCUPIED, true))`。
             // 形状更新会把 `occupied` 传给另一半，也会让旁边多余的床脚变空气。
@@ -486,6 +494,56 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// 上床事件：拒绝时床不占用、不发睡觉结果；白天被放行时照样睡下；夜里被改成不睡时
+    /// 什么都不发生。
+    ///
+    /// The bed enter event: a refusal occupies nothing and reports nothing; a daytime
+    /// override sleeps anyway; a night turned down does nothing.
+    #[test]
+    fn listeners_refuse_or_force_sleep() {
+        use crate::block_hooks::{BED_ENTER, tests::Veto};
+        use crate::entity::hooks::EntityHooks;
+        use crate::level::LevelEntities;
+        use std::sync::Arc;
+        let enter = |darken, value: Option<i32>| {
+            let mut level = placed_bed();
+            level.sky_darken = darken;
+            let sink = Arc::new(Veto::with_amount(value));
+            level.entities_table_mut().hooks =
+                EntityHooks::new(0, sink.clone()).with_blocks(BED_ENTER);
+            let outcome = use_item(&mut level, &sleeper(), top_of(FOOT));
+            let report = outcome.effects.iter().find_map(|effect| match effect {
+                Effect::SleepInBed { problem, .. } => Some(*problem),
+                _ => None,
+            });
+            (outcome.result, level.get(FOOT).get(OCCUPIED), report)
+        };
+        // 拒绝：什么都不发生。 / Refused: nothing happens.
+        assert_eq!(
+            enter(11, None),
+            (InteractionResult::SuccessServer, false, None)
+        );
+        // 白天放行：睡下。 / Daytime forced: sleeps.
+        assert_eq!(
+            enter(0, Some(1)),
+            (InteractionResult::SuccessServer, true, Some(None))
+        );
+        // 白天不改：官方的「不是时候」。 / Daytime untouched: vanilla's "not now".
+        assert_eq!(
+            enter(0, Some(0)),
+            (
+                InteractionResult::SuccessServer,
+                false,
+                Some(Some(BedProblem::NotPossibleNow))
+            )
+        );
+        // 夜里改成不睡：没有提示。 / Night turned down: no message.
+        assert_eq!(
+            enter(11, Some(0)),
+            (InteractionResult::SuccessServer, false, None)
+        );
     }
 
     /// 夜里能睡：床尾和床头的 `occupied` 都置位。

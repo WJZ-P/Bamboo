@@ -876,6 +876,46 @@ impl EntityBridge {
                     primary: u8::from(primary),
                 },
             ),
+            BlockChange::BedEnter {
+                player,
+                pos,
+                problem,
+                sleeps,
+            } => {
+                use mc_bamboo_blocks::level::BedProblem;
+                let result = match problem {
+                    None => abi::BED_OK,
+                    Some(BedProblem::NotPossibleNow) => abi::BED_NOT_POSSIBLE_NOW,
+                    Some(BedProblem::NotSafe) => abi::BED_NOT_SAFE,
+                    Some(BedProblem::TooFarAway) => abi::BED_TOO_FAR_AWAY,
+                    Some(BedProblem::Obstructed) => abi::BED_OBSTRUCTED,
+                    Some(BedProblem::OtherProblem) => abi::BED_OTHER_PROBLEM,
+                };
+                let e = abi::PlayerBedEnter {
+                    header: header::<abi::PlayerBedEnter>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    result,
+                };
+                self.amount(owner, world, dim, (sleeps, 0..=1), e)
+            }
+            BlockChange::BedLeave {
+                player,
+                pos,
+                forced,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::PlayerBedLeave {
+                    header: header::<abi::PlayerBedLeave>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    forced: u8::from(forced),
+                },
+            ),
             BlockChange::Fish {
                 player,
                 hook,

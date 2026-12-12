@@ -1379,6 +1379,28 @@ typedef struct BambooPlayerFish {
 #define BAMBOO_FISH_CAUGHT_ENTITY ((uint8_t)2)
 #define BAMBOO_FISH_IN_GROUND ((uint8_t)3)
 #define BAMBOO_FISH_REEL_IN ((uint8_t)4)
+#define BAMBOO_PLAYER_BED_ENTER ((uint16_t)101)
+typedef struct BambooPlayerBedEnter {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t result;
+} BambooPlayerBedEnter;
+#define BAMBOO_BED_OK ((uint8_t)0)
+#define BAMBOO_BED_NOT_POSSIBLE_NOW ((uint8_t)1)
+#define BAMBOO_BED_NOT_SAFE ((uint8_t)2)
+#define BAMBOO_BED_TOO_FAR_AWAY ((uint8_t)3)
+#define BAMBOO_BED_OBSTRUCTED ((uint8_t)4)
+#define BAMBOO_BED_OTHER_PROBLEM ((uint8_t)5)
+#define BAMBOO_PLAYER_BED_LEAVE ((uint16_t)102)
+typedef struct BambooPlayerBedLeave {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t forced;
+} BambooPlayerBedLeave;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

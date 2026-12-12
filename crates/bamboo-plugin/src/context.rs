@@ -764,6 +764,10 @@ pub enum EventData<'a> {
     PlayerShearEntity(abi::PlayerShearEntity),
     /// 玩家抛竿或收竿前 / PlayerFish.
     PlayerFish(abi::PlayerFish),
+    /// 玩家上床前 / PlayerBedEnter.
+    PlayerBedEnter(abi::PlayerBedEnter),
+    /// 玩家下床时 / PlayerBedLeave.
+    PlayerBedLeave(abi::PlayerBedLeave),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1184,6 +1188,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_FISH => {
             let e = record!(abi::PlayerFish);
             (e.player, EventData::PlayerFish(e))
+        }
+        abi::PLAYER_BED_ENTER => {
+            let e = record!(abi::PlayerBedEnter);
+            (e.player, EventData::PlayerBedEnter(e))
+        }
+        abi::PLAYER_BED_LEAVE => {
+            let e = record!(abi::PlayerBedLeave);
+            (e.player, EventData::PlayerBedLeave(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

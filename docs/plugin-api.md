@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖和能否放置事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），新增方块事件 51–99 和走同一条边界的玩家事件 100 起，见[世界发起的方块事件](#世界发起的方块事件)。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置和上床事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），新增方块事件 51–99 和走同一条边界的玩家事件 100 起，见[世界发起的方块事件](#世界发起的方块事件)。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -183,10 +183,12 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 98 | `PlayerHarvestBlock` | 玩家右键收获，算出收获物之后、掉出来之前（Paper 的 `PlayerHarvestBlockEvent`）：空手摘熟透或半熟的甜浆果（`harvest/sweet_berry_bush`）、摘洞穴藤蔓的发光浆果（`harvest/cave_vine`）、用剪刀从满蜜的蜂巢或蜂箱剪下蜜脾。`hand` 是用的手，`state` 是收获前的状态。普通监听器用 `Api::event_items` 读收获物、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样。玻璃瓶装蜂蜜换的是手里的物品，不经过本事件 | 什么都不发生：不掉东西、不出声、方块不变、剪刀不掉耐久，这次右键仍算成功，和 Paper 一样 |
 | 99 | `PlayerShearEntity` | 玩家拿剪刀右键能剪的羊、哞菇、沼骸、雪傀儡或硫磺立方（拴着的先剪拴绳，不经过本事件），算好要掉的东西之后、剪之前（Paper 的 `PlayerShearEntityEvent`）。`hand` 是用的手，`tool` 是剪刀物品编号。掉落的读写和 87 一样。犰狳用刷子刷鳞甲不经过本事件 | 什么都不发生：不出声、不掉东西、剪刀不掉耐久，这次右键算 `PASS`，和 Paper 一样 |
 | 100 | `PlayerFish` | 玩家拿钓鱼竿抛出浮漂之前（`state` 为 `FISH_CAST`，`hook` 为零），或收竿结算之前按 Paper 的先后只问一次：钩住实体 `FISH_CAUGHT_ENTITY`（`caught` 是那只实体）、咬钩时钓到东西 `FISH_CAUGHT_FISH`、浮漂在地上 `FISH_IN_GROUND`、空收 `FISH_REEL_IN`（Paper 的 `PlayerFishEvent`）。钓到东西时战利品已经算好，普通监听器用 `Api::event_items` 读、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样；清空时不生成物品也不生成经验球。Paper 的 `BITE`、`FAILED_ATTEMPT`、`LURED` 是浮漂自己的刻，在实体并行段里，不做 | 抛竿：不出声、不生成浮漂、不记统计。收竿：浮漂放回、仍挂在玩家身上，不拉实体、不掉东西、钓竿不掉耐久，收竿声照放，和 Paper 一样 |
+| 101 | `PlayerBedEnter` | 玩家右键床、官方算完能不能睡（`result` 是 `BED_*`：能睡、不是时候、不安全、太远、被挡住、已经睡着或不在人世）之后，躺下、占床和设重生点之前（Paper 的 `PlayerBedEnterEvent`）。普通监听器用 `Api::event_amount` 读能不能睡（0 或 1），用 `Api::set_event_amount` 改：「不是时候」「不安全」改成 1 就照样睡下（Paper 的 `ALLOW`），能睡改成 0 就不睡也不提示（`DENY`），其余结果改了不起作用。床被别人占着、床在下界和末地爆炸都在问之前就结束，不触发 | 什么都不发生：不躺下、不占床、不设重生点、没有提示 |
+| 102 | `PlayerBedLeave` | 睡着的玩家离开床、床的占用解除之前（Paper 的 `PlayerBedLeaveEvent`）。`forced` 是官方的 `wakeImmediately`：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 | 只通知，不能取消 |
 
-除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、钓鱼（100）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段。
+除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、钓鱼（100）、上床下床（101、102）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段。
 
-没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记方块逻辑里分发的方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。只由玩家动作分发的事件（95、96、98、99、100 和后面的玩家事件）碰不到缓存重放，只登记它们时缓存照常可用。
+没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记方块逻辑里分发的方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。只由玩家动作分发的事件（95、96、98–102 和后面的玩家事件）碰不到缓存重放，只登记它们时缓存照常可用。
 
 回调可以用 `read_block` 读本岛已加载的方块，看到的是变化发生之前的世界。写方块、需要完整玩家或岛的函数返回 `UNAVAILABLE`，可以排 `run_at` 任务在下一刻处理。`BlockExplode`、`BlockFertilize`、`SpongeAbsorb` 和 `StructureGrow` 的普通监听器用 `Api::event_blocks` 读当前格列表，用 `Api::set_event_blocks` 或 `Api::retain_event_blocks` 把它收窄成其中一部分：每格必须仍在列表里且不重复，否则返回 `INVALID`，空列表等于一格都不改。修改在该监听器正常返回后才生效，后面的监听器读到的是收窄后的列表；观察监听器和失败返回的修改都被丢弃。别的事件里这两个函数返回 `UNAVAILABLE`。`FurnaceBurn`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`CompostItem` 和 `BlockExp` 的普通监听器用 `Api::event_amount` 读当前燃烧刻数、总刻数、经验或燃料次数，用 `Api::set_event_amount` 改写，规则同上：正常返回才提交，越界返回 `INVALID`，别的事件返回 `UNAVAILABLE`。`BlockDropItem` 和 `CrafterCraft` 的普通监听器用 `Api::event_items` 读当前掉落或成品（物品编号和数量），用 `Api::set_event_items` 换成新的列表：不能比原列表长，编号必须是有效物品、数量 1 到 99，空列表等于清空；第 `i` 项和原来第 `i` 项编号相同时保留原来的组件（附魔、名字等），否则是不带组件的新物品。提交规则同上。爆炸列表里也有空气格，和官方射线的结果一样。
 
@@ -206,9 +208,9 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 61–70 | `EntityChangeBlock`、`BlockFertilize`、`MoistureChange`、`SpongeAbsorb`、`CauldronLevelChange`、`BlockTeleport`、`BlockIgnite`、`TntPrime`、`StructureGrow`、`FluidLevelChange` |
 | 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
 | 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
-| 91–100 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish` |
+| 91–102 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave` |
 
-不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`；其余方块事件都可取消。
+不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`；其余方块事件都可取消。
 
 #### Paper 方块类事件覆盖对照
 

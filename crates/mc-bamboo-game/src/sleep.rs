@@ -417,7 +417,7 @@ pub(crate) fn wake(region: &mut Region, id: PlayerId, forced: bool) -> bool {
     else {
         return false;
     };
-    finish_wake(region, id, bed);
+    finish_wake_as(region, id, bed, forced);
     true
 }
 
@@ -453,9 +453,22 @@ pub(crate) fn begin_wake(
 /// 解除床的占用，并同步下床后的站位。
 /// Vacate the bed and synchronize the standing position.
 pub(crate) fn finish_wake(region: &mut Region, id: PlayerId, bed: BlockPos) {
+    finish_wake_as(region, id, bed, true);
+}
+
+/// 同 [`finish_wake`]，`forced` 只给下床事件用。
+/// Like [`finish_wake`]; `forced` only feeds the bed leave event.
+pub(crate) fn finish_wake_as(region: &mut Region, id: PlayerId, bed: BlockPos, forced: bool) {
     let Some(yaw) = region.players.get(&id).map(|p| p.yaw) else {
         return;
     };
+    // 世界方块事件（Paper 的 `PlayerBedLeaveEvent`），只通知；没人听时只测一位。
+    // The world block event, a notice only; unheard it costs one bit test.
+    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::BED_LEAVE != 0 {
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.bed_leave(id.0, bed, forced);
+    }
     let spot = leave_bed(region, bed, yaw);
     let player = region.players.get_mut(&id).expect("玩家还在");
     dismount(

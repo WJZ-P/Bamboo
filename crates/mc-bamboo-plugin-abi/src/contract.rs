@@ -2603,6 +2603,48 @@ macro_rules! records {
             FISH_IN_GROUND: u8 = 3);
         number!(/// 空收 / Reeled in empty.
             FISH_REEL_IN: u8 = 4);
+        number!(/// 玩家上床前 / Player about to get into bed.
+            PLAYER_BED_ENTER: u16 = 101);
+        record!(/// 玩家右键床、官方算完能不能睡（时间、怪物、距离、遮挡）之后、躺下和设重生点之前（Paper 的 PlayerBedEnterEvent）；能不能睡用 event_amount 读写，0 或 1 / After a player's bed click computes whether sleep is possible and before lying down or setting spawn; the verdict via event_amount, 0 or 1.
+            PlayerBedEnter {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 上床的玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 床头 / Bed head.
+                pos: BlockPos,
+                /// 官方结果 BED_* / Vanilla result BED_*.
+                result: u8,
+            });
+        number!(/// 能睡 / Sleep possible.
+            BED_OK: u8 = 0);
+        number!(/// 不是夜里也没有雷暴 / Not night nor thunder.
+            BED_NOT_POSSIBLE_NOW: u8 = 1);
+        number!(/// 附近有怪物 / Monsters nearby.
+            BED_NOT_SAFE: u8 = 2);
+        number!(/// 床太远 / Too far away.
+            BED_TOO_FAR_AWAY: u8 = 3);
+        number!(/// 床上方被挡住 / Obstructed.
+            BED_OBSTRUCTED: u8 = 4);
+        number!(/// 已经睡着或者不在人世 / Already asleep or dead.
+            BED_OTHER_PROBLEM: u8 = 5);
+        number!(/// 玩家下床时 / Player leaving bed.
+            PLAYER_BED_LEAVE: u16 = 102);
+        record!(/// 睡着的玩家起床、被叫醒或被强制叫醒、离开床之前（Paper 的 PlayerBedLeaveEvent），只通知 / Before a sleeping player leaves the bed, woken or forced; notice only.
+            PlayerBedLeave {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 下床的玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 床头 / Bed head.
+                pos: BlockPos,
+                /// 官方 wakeImmediately：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 / Vanilla wakeImmediately: 1 when hurt, teleported, changing dimension or quitting, 0 on getting up or morning.
+                forced: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

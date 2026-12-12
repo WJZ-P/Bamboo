@@ -368,6 +368,10 @@ mod dig_tests;
 mod fish_tests;
 
 #[cfg(test)]
+#[path = "plugin/bed_tests.rs"]
+mod bed_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 
