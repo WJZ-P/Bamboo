@@ -82,7 +82,9 @@ pub struct PlayerEventTick {
     pub healths: Vec<f32>,
     /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位、上次伤害位、格挡、盾牌冷却、减伤后的伤害位。
     /// Each player's health bits, hurt time, damage cooldown, velocity bits, last hit bits, blocking, shield cooldown and damage bits after mitigation.
-    pub melee_states: Vec<[i64; 10]>,
+    /// 最后五项为造成、受到、格挡、抵抗和对方抵抗的伤害统计。
+    /// The final fields track damage dealt, taken, blocked, resisted and resisted by the target.
+    pub melee_states: Vec<[i64; 15]>,
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
@@ -1432,6 +1434,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         let mut melee_states = Vec::new();
         let mut motion_packets = Vec::new();
         if melee_trace {
+            use mc_bamboo_data::registries::custom_stat;
             for (index, (id, _)) in senders.iter().enumerate() {
                 let player = &region.players[id];
                 let (delta, _) = crate::player_move::melee_motion(&region.chunks, player);
@@ -1454,6 +1457,19 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                             .combat_entries
                             .last()
                             .map_or(0, |entry| entry.damage.to_bits()),
+                    ),
+                    i64::from(player.item_use_stats.custom(custom_stat::DAMAGE_DEALT)),
+                    i64::from(player.item_use_stats.custom(custom_stat::DAMAGE_TAKEN)),
+                    i64::from(
+                        player
+                            .item_use_stats
+                            .custom(custom_stat::DAMAGE_BLOCKED_BY_SHIELD),
+                    ),
+                    i64::from(player.item_use_stats.custom(custom_stat::DAMAGE_RESISTED)),
+                    i64::from(
+                        player
+                            .item_use_stats
+                            .custom(custom_stat::DAMAGE_DEALT_RESISTED),
                     ),
                 ]);
                 collect_player_motion(&mut motion_packets, &frames[index], &senders, index)?;

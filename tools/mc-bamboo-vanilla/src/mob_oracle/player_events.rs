@@ -52,7 +52,7 @@ pub(super) struct PlayerEventsCase {
     #[serde(default)]
     healths: Vec<Vec<f32>>,
     #[serde(default, rename = "meleeStates")]
-    melee_states: Vec<Vec<[i64; 10]>>,
+    melee_states: Vec<Vec<[i64; 15]>>,
     #[serde(default, rename = "motionPackets")]
     motion_packets: Vec<Vec<Vec<u8>>>,
     #[serde(default, rename = "freezePackets")]

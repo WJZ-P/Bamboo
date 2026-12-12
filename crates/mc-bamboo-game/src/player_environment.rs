@@ -344,10 +344,13 @@ fn can_freeze(player: &Player) -> bool {
         )
 }
 
-/// 在方块效果之前，判断本刻需要等冻结结算再推进 `FoodData`。
-///
-/// Before block effects, checks if `FoodData` needs to wait for possible freezing damage.
-pub(crate) fn may_take_freeze_damage(player: &Player) -> bool {
+/// 燃烧或冻伤都可能在本刻让饱食回血计时重新开始。
+/// Burning or freezing can restart the food regeneration timer on the same tick.
+pub(crate) fn defer_food_for_damage(player: &Player) -> bool {
+    let fire = player.environment.remaining_fire_ticks;
+    if fire > 0 && fire % FIRE_TICKS_PER_SECOND == 0 {
+        return true;
+    }
     player.entity_ticks % FREEZE_DAMAGE_INTERVAL == 0
         && !matches!(player.game_mode, GameMode::Creative | GameMode::Spectator)
         && player_move::max_freeze_gain(player)

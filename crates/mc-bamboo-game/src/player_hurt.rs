@@ -79,7 +79,7 @@ pub(crate) fn tick(region: &mut Region) {
 /// Advances health and hurt cooldowns, returning players whose `FoodData.tick` must follow
 /// the freeze damage check.
 pub(crate) fn tick_before_freeze(region: &mut Region) -> Vec<PlayerId> {
-    tick_inner::<true>(region, crate::player_environment::may_take_freeze_damage)
+    tick_inner::<true>(region, crate::player_environment::defer_food_for_damage)
 }
 
 fn tick_inner<const AFTER_ENTITIES: bool>(

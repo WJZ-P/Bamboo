@@ -72,6 +72,7 @@ import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.stats.ServerStatsCounter;
+import net.minecraft.stats.Stats;
 import net.minecraft.tags.TagLoader;
 import net.minecraft.util.AbortableIterationConsumer;
 import net.minecraft.util.Mth;
@@ -38127,15 +38128,21 @@ public final class MobOracle {
             crit.attackPlayer(21, 0, 1);
             all.add(crit);
 
-            Sc sweep = new Sc("hurt_pvp_sweep", 34);
-            sweep.meleeTrace = true;
-            sweep.trace = true;
-            give(sweep.player(), "main", Items.DIAMOND_SWORD, 1);
-            sweep.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
-            sweep.player(4.5, 64.0, 1.5, 90.0F, 0.0F);
-            sweep.player(6.5, 64.0, 2.5, 90.0F, 0.0F);
-            sweep.move(15, 0, 2.5, 64.0, 0.5, true).attackPlayer(20, 0, 1);
-            all.add(sweep);
+            for (boolean fire : new boolean[] {false, true}) {
+                Sc sweep = new Sc(fire ? "hurt_pvp_sweep_fire" : "hurt_pvp_sweep", fire ? 65 : 34);
+                sweep.meleeTrace = true;
+                sweep.trace = true;
+                JsonObject sword = give(sweep.player(), "main", Items.DIAMOND_SWORD, 1);
+                if (fire) {
+                    enchant(sword, "fire_aspect", 1);
+                    sweep.watch(4, 63, 0);
+                }
+                sweep.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+                sweep.player(4.5, 64.0, 1.5, 90.0F, 0.0F);
+                sweep.player(6.5, 64.0, 2.5, 90.0F, 0.0F);
+                sweep.move(15, 0, 2.5, 64.0, 0.5, true).attackPlayer(20, 0, 1);
+                all.add(sweep);
+            }
         }
 
         private static void combatFooting(List<Sc> all) {
@@ -38891,6 +38898,12 @@ public final class MobOracle {
                 ServerPlayer player = new LifePlayer(official.server, world,
                         new GameProfile(new UUID(7L, i + 1L), "PlayerEvent" + i), ClientInformation.createDefault(),
                         world);
+                if (scene.meleeTrace) {
+                    // 假世界默认共用统计表，互打时给每个玩家独立计数。
+                    // Keep separate counters instead of the fake world's shared statistics.
+                    put(ServerPlayer.class, player, "stats",
+                            new ServerStatsCounter(official.server, Path.of("player-event-stats-" + i + ".json")));
+                }
                 player.setId(FIRST_ID + 1024 + i);
                 setRandom(player, ENTITY_RANDOM_SEED + i);
                 player.snapTo(spec.get("x").getAsDouble(), spec.get("y").getAsDouble(), spec.get("z").getAsDouble(),
@@ -39384,6 +39397,12 @@ public final class MobOracle {
                         float taken = entries.isEmpty() ? 0.0F
                                 : ((net.minecraft.world.damagesource.CombatEntry) entries.getLast()).damage();
                         state.add(Float.floatToRawIntBits(taken));
+                        var counter = player.getStats();
+                        state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_DEALT)));
+                        state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_TAKEN)));
+                        state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_BLOCKED_BY_SHIELD)));
+                        state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_RESISTED)));
+                        state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_DEALT_RESISTED)));
                         states.add(state);
                         for (byte[] raw : connections.get(i).bytes.takeRaw()) {
                             // 两侧实体编号不同，按收件人和目标下标比较速度包原始字节。
@@ -39420,7 +39439,12 @@ public final class MobOracle {
                     }
                     if (scene.name.equals("player_event_hurt_pvp_critical") && tick == 21
                             && players.get(1).getHealth() != 9.5F) throw new IllegalStateException(scene.name);
-                    if (scene.name.equals("player_event_hurt_pvp_sweep") && tick == 20
+                    if (scene.name.equals("player_event_hurt_pvp_sweep_fire") && tick == 20
+                            && (!players.get(1).isOnFire() || !players.get(2).isOnFire() || players.get(3).isOnFire()
+                                    || players.get(0).getStats().getValue(Stats.CUSTOM.get(Stats.DAMAGE_DEALT)) == 0)) {
+                        throw new IllegalStateException(scene.name);
+                    }
+                    if (scene.name.startsWith("player_event_hurt_pvp_sweep") && tick == 20
                             && (players.get(1).getHealth() != 13.0F || players.get(2).getHealth() != 19.0F
                                     || players.get(3).getHealth() != 20.0F)) throw new IllegalStateException(scene.name);
                     meleeStates.add(states);
