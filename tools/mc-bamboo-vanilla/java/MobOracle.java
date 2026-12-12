@@ -5744,6 +5744,13 @@ public final class MobOracle {
                 scenes.add(idle);
             }
             {
+                Scene hover = new Scene("parrot_hover").ticks(400).packets();
+                ground(hover, 24);
+                hover.mob(23, 0.5, 64.0, 0.5, 0.0F, 906L, 0);
+                hover.player(10.5, 64.0, 0.5, Items.AIR);
+                scenes.add(hover);
+            }
+            {
                 // 扑腾：从 8 格高处放下，脚下是空气时 `processFlappingMovement` 按飞行距离放翅膀声、
                 // 发 `FLAP`。逐刻比全部游戏事件和包。
                 // Flapping: dropped from eight blocks up; above air `processFlappingMovement` plays

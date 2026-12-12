@@ -621,16 +621,9 @@ pub(super) fn flying_wander_position(
     mob: &Mob,
     view: &dyn BlockView,
 ) -> Option<Vec3> {
-    // `Vec3.directionFromRotation(xRot, yRot)`，全程 f32。
-    // `Vec3.directionFromRotation(xRot, yRot)`, all in f32.
-    let scale = std::f32::consts::PI / 180.0;
-    let yaw = -mob.y_rot_o * scale - std::f32::consts::PI;
-    let pitch = -mob.x_rot_o * scale;
-    let f = mth::cos(f64::from(yaw));
-    let f1 = mth::sin(f64::from(yaw));
-    let f2 = -mth::cos(f64::from(pitch));
-    let f3 = mth::sin(f64::from(pitch));
-    let dir = Vec3::new(f64::from(f1 * f2), f64::from(f3), f64::from(f * f2));
+    // `getViewVector(0)` 取上刻头部朝向。停下来看玩家时，头和身体能相差很大。
+    // `getViewVector(0)` uses the previous head yaw, which can differ while watching a player.
+    let dir = Vec3::view_vector(mob.y_head_rot_o, mob.x_rot_o);
     let hover_only = hover_random_pos(
         me,
         mob,

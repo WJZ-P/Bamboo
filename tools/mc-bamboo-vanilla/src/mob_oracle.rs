@@ -3654,6 +3654,7 @@ impl Report {
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
                 ("drowned_night", "drowned_day_"),
                 ("chicken_empty", "chicken_lay_empty"),
+                ("parrot_view", "parrot_hover"),
                 ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
@@ -5137,6 +5138,14 @@ impl Report {
                             &vehicle_public,
                             None,
                         );
+                    });
+                }
+                if self.break_test.as_deref() == Some("parrot_view")
+                    && case.name == "parrot_hover"
+                    && index == 297
+                {
+                    world.with_entity_mut(ids[0], &mut |entity| {
+                        entity.with_mob(|me, mob| mob.y_head_rot = me.y_rot);
                     });
                 }
                 world.tick_entities();

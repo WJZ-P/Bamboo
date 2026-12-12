@@ -53,7 +53,7 @@
 | `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | `activity_farm_mule_parent` | — | `activity_mount_mule_chest` |
 | `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `activity_farm_wolf_fire` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
 | `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `activity_farm_cat_owner` | `cat_hunt_rabbit` | `cat_sit_furnace` |
-| `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | `activity_farm_parrot_fire` | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
+| `parrot` | `parrot_idle`、`parrot_hover` | — | `parrot_tame` | `parrot_shoulder_jump` | — | `activity_farm_parrot_fire` | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
 | `villager` | `villager_life_meet_walk` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |
 | `iron_golem` | `golem_iron_idle` | — | — | — | — | `activity_hostile_iron_golem_hurt` | — | — | `golem_iron_attack` | `golem_offer_flower_` |
 | `bee` | `bee_full_hive_cycle` | `activity_breed_bee` | — | — | `bee_full_pollinate_crop` | `bee_full_anger_swarm` | `bee_full_night` | `activity_bee_parent` | `bee_full_anger_swarm` | `bee_full_switch_hive` |
