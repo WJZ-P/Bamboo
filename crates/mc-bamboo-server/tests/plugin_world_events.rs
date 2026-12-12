@@ -429,6 +429,10 @@ async fn native_world_callbacks_and_cancellations() {
                 abi::HORSE_JUMP,
                 abi::ENTITY_ENTER_LOVE_MODE,
                 abi::ENTITY_SPELL_CAST,
+                abi::PLAYER_CHANGED_MAIN_HAND,
+                abi::PLAYER_READY_ARROW,
+                abi::PLAYER_VELOCITY,
+                abi::PLAYER_FLOWER_POT_MANIPULATE,
             ] {
                 assert!(dir.join(format!("received-{kind}")).exists(), "{kind}");
                 let bit = fs::read(dir.join(format!("observed-{kind}"))).unwrap();
@@ -438,6 +442,7 @@ async fn native_world_callbacks_and_cancellations() {
                         | abi::ADVANCEMENT_DONE
                         | abi::ENTITY_UNLEASH
                         | abi::PLAYER_ARMOR_CHANGE
+                        | abi::PLAYER_CHANGED_MAIN_HAND
                         | abi::PLAYER_STOP_USING_ITEM
                 );
                 let retried = matches!(
@@ -553,6 +558,65 @@ async fn active_events(player: &mut Player, guarded: bool) {
         !guarded
     );
 
+    player
+        .send(&wire::play_client_information(
+            2,
+            common::ALL_MODEL_PARTS,
+            wire::ARM_LEFT,
+        ))
+        .await;
+    command(player, "setblock 9 -60 10 flower_pot").await;
+    let pot = Pos::new(9, -60, 10);
+    let empty = player.block_at(pot);
+    assert_eq!(empty, Some(blocks::FLOWER_POT));
+    hold(player, "poppy").await;
+    let seq = player.click(pot, UP).await;
+    player.expect_ack(seq).await;
+    player.settle().await;
+    assert_eq!(
+        player.block_at(pot),
+        if guarded {
+            empty
+        } else {
+            Some(blocks::POTTED_POPPY)
+        }
+    );
+    if guarded {
+        hold(player, "diamond_spear[enchantments={lunge:1}]").await;
+        for _ in 0..24 {
+            player.settle().await;
+        }
+        let seq = player.next_sequence();
+        const STAB: i32 = 8;
+        player
+            .send(&player_action(STAB, Pos::new(0, 0, 0), wire::DOWN, seq))
+            .await;
+        player.settle().await;
+        command(player, "item replace entity @s weapon.offhand with arrow 3").await;
+        hold(player, "bow").await;
+        let mark = player.mark();
+        use_down(player).await;
+        for _ in 0..12 {
+            player.settle().await;
+        }
+        let seq = player.next_sequence();
+        player
+            .send(&player_action(
+                RELEASE_USE_ITEM,
+                Pos::new(0, 0, 0),
+                wire::DOWN,
+                seq,
+            ))
+            .await;
+        player.settle().await;
+        assert!(
+            !player
+                .since::<AddEntity>(mark)
+                .iter()
+                .any(|e| e.kind == entity_type::ARROW)
+        );
+        command(player, "item replace entity @s weapon.offhand with air").await;
+    }
     hold(player, "firework_rocket").await;
     let seq = player.click(Pos::new(10, -61, 7), UP).await;
     player.expect_ack(seq).await;

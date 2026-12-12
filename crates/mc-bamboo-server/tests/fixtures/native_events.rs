@@ -55,6 +55,10 @@ impl Plugin for Guard {
             abi::HORSE_JUMP,
             abi::ENTITY_ENTER_LOVE_MODE,
             abi::ENTITY_SPELL_CAST,
+            abi::PLAYER_CHANGED_MAIN_HAND,
+            abi::PLAYER_READY_ARROW,
+            abi::PLAYER_VELOCITY,
+            abi::PLAYER_FLOWER_POT_MANIPULATE,
         ] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
             reg.monitor(kind, false, u64::from(kind))?;
@@ -139,6 +143,16 @@ impl Plugin for Guard {
                 .map_err(|_| Status::INVALID)?;
                 false
             }
+            EventData::PlayerChangedMainHand(e) => {
+                if (e.previous, e.current) != (1, 0) || event.set_cancelled(true) != Status::INVALID
+                {
+                    return Err(Status::INVALID);
+                }
+                false
+            }
+            EventData::PlayerReadyArrow(e) => e.hand == 0 && e.count == 3,
+            EventData::PlayerVelocity(e) => e.y == 0. && (e.x != 0. || e.z != 0.),
+            EventData::PlayerFlowerPotManipulate(e) => e.planting == 1 && e.previous != e.current,
             EventData::PlayerArmorChange(_) => {
                 if event.set_cancelled(true) != Status::INVALID {
                     return Err(Status::INVALID);
