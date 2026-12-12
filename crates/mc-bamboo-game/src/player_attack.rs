@@ -2203,6 +2203,7 @@ fn finish_hit(
         && target.enemy.is_some()
         && let Some(player) = region.players.get_mut(&id)
     {
+        player.carried_save.start_impulse(player.position(), true);
         player.motion.delta.y = SMASH_IMPULSE_Y;
         player.motion.travel_active = true;
         player.motion.fall_distance = 0.0;

@@ -38216,13 +38216,26 @@ public final class MobOracle {
                 shoot.setAccessible(true);
                 shoot.invoke(Items.CROSSBOW, player, shot, 0, 3.15F, 1.0F, 0.0F, null);
             } else {
-                float power = name.endsWith("_bow") ? BowItem.getPowerForTime(17) * 3.0F : 2.5F;
+                float power = name.endsWith("_bow") ? BowItem.getPowerForTime(17) * 3.0F
+                        : name.endsWith("_trident") ? 2.5F : 1.5F;
                 shot.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0F, power, 1.0F);
             }
         }
 
         private static void rangedAttacks(List<Sc> all) {
-            for (String weapon : new String[] {"bow", "crossbow", "trident"}) {
+            Sc jump = new Sc("hurt_pvp_shot_wind_jump", 45);
+            jump.meleeTrace = true;
+            jump.trace = true;
+            give(jump.player(2.5, 64.0, 0.5, -90.0F, 90.0F), "main", Items.WIND_CHARGE, 1);
+            jump.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            jump.useItem(15, 0, MAIN);
+            double[] heights = {0.84, 1.59, 2.24, 2.80, 3.27, 3.65, 3.94, 4.15, 4.27, 4.31, 4.27,
+                    4.15, 3.95, 3.68, 3.33, 2.91, 2.42, 1.86, 1.23, 0.54, 0.0};
+            for (int i = 0; i < heights.length; i++) {
+                jump.move(17 + i, 0, 2.5, 64.0 + heights[i], 0.5, heights[i] == 0.0);
+            }
+            all.add(jump);
+            for (String weapon : new String[] {"bow", "crossbow", "trident", "wind_charge"}) {
                 Sc sc = new Sc("hurt_pvp_shot_" + weapon, 46);
                 sc.trace = true;
                 sc.meleeTrace = true;
@@ -38238,6 +38251,10 @@ public final class MobOracle {
                         give(shooter, "main", Items.CROSSBOW, 1);
                         give(shooter, "off", Items.ARROW, 1);
                         sc.useItem(1, 0, MAIN).release(30, 0).useItem(32, 0, MAIN);
+                    }
+                    case "wind_charge" -> {
+                        give(shooter, "main", Items.WIND_CHARGE, 1);
+                        sc.useItem(15, 0, MAIN);
                     }
                     case "trident" -> {
                         give(shooter, "main", Items.TRIDENT, 1);
@@ -39302,8 +39319,11 @@ public final class MobOracle {
                             }
                         }
                     }
-                    if (scene.name.startsWith("player_event_hurt_pvp_shot_") && tick == scene.ticks
-                            && players.get(1).getHealth() == 20.0F) throw new IllegalStateException(scene.name);
+                    if (scene.name.equals("player_event_hurt_pvp_shot_wind_jump")) {
+                        if ((tick == 16 && players.get(0).getDeltaMovement().y <= 0.0)
+                                || players.get(0).getHealth() != 20.0F) throw new IllegalStateException(scene.name);
+                    } else if (scene.name.startsWith("player_event_hurt_pvp_shot_") && tick == scene.ticks
+                            && getFloat(LivingEntity.class, players.get(1), "lastHurt") <= 0.0F) throw new IllegalStateException(scene.name);
                     if (scene.name.equals("player_event_hurt_pvp_mace_smash") && tick == 24
                             && (players.get(1).getHealth() >= 10.0F || players.get(2).getDeltaMovement().y <= 0.5)) {
                         throw new IllegalStateException(scene.name);

@@ -869,10 +869,20 @@ pub(crate) fn cause_fall_damage(
             .item_use_stats
             .award_custom(custom_stat::FALL_ONE_CM, centimeters);
     }
+    // 统计仍用完整落差。冲量只保护起点以上的部分。
+    // Statistics retain the full fall. Only the distance above the impulse origin is protected.
+    let mut distance = distance;
+    if let Some(origin) = player.carried_save.impulse_impact {
+        distance = distance.min(origin.y - player.position().y);
+        if distance <= 0.0 || player.carried_save.impulse_grace == 0 {
+            player.carried_save.reset_impulse_context();
+        }
+    }
     let amount = calculate_fall_damage(player, distance, multiplier);
     if amount == 0 {
         return false;
     }
+    player.carried_save.reset_impulse_context();
     let pos = landing::fall_sound_pos(player.position());
     let state = BlockState(region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     play_player_fall_sound(region, id, amount > 4);

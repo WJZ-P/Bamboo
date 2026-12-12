@@ -1076,7 +1076,23 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             } => {
                 // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
                 // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
-                for &(uid, _) in hit_players {
+                for &(uid, impulse) in hit_players {
+                    // 爆炸包携带本次增量，追踪器读的是叠加之后的速度。
+                    // The explosion packet carries the impulse. Tracking reads the resulting velocity.
+                    if let Some(player) = region.players.get_mut(&PlayerId(uid)) {
+                        let (velocity, grounded) =
+                            crate::player_move::melee_motion(&region.chunks, player);
+                        player.motion.delta = velocity.add(impulse);
+                        player.on_ground = grounded;
+                        player.motion.travel_active = true;
+                        player.sync.needs_sync = true;
+                        if source_type == Some(mc_bamboo_data::registries::entity_type::WIND_CHARGE)
+                        {
+                            player.carried_save.start_impulse(player.position(), false);
+                        } else {
+                            player.carried_save.impulse_grace = 0;
+                        }
+                    }
                     crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
                 }
                 send_explode(
