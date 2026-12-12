@@ -1314,6 +1314,21 @@ impl<'a> World<'a> {
         target: crate::entity::EntityUid,
         instance: crate::entity::mob::effects::EffectInstance,
     ) {
+        let hooks = self.level.entity_hooks();
+        if hooks.mask & crate::entity::hooks::POTION != 0 {
+            hooks
+                .clone()
+                .scope(|| self.give_mob_effect_inner(target, instance));
+        } else {
+            self.give_mob_effect_inner(target, instance);
+        }
+    }
+
+    fn give_mob_effect_inner(
+        &mut self,
+        target: crate::entity::EntityUid,
+        instance: crate::entity::mob::effects::EffectInstance,
+    ) {
         self.with_entity_mut(target, &mut |entity| {
             entity.with_mob(|_, mob| {
                 crate::entity::mob::living::add_effect(mob, instance.clone());
@@ -6081,7 +6096,9 @@ impl<'a> World<'a> {
         request: &crate::entity::mob::interact::MobInteractRequest,
     ) -> crate::entity::mob::interact::MobInteraction {
         if self.level.entity_hooks().mask
-            & (crate::entity::hooks::TAME | crate::entity::hooks::TARGET)
+            & (crate::entity::hooks::TAME
+                | crate::entity::hooks::TARGET
+                | crate::entity::hooks::POTION)
             != 0
         {
             return self
@@ -6551,9 +6568,17 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
-        let found = entity
-            .with_mob(|_, mob| crate::entity::mob::living::add_effect(mob, instance))
-            .unwrap_or(false);
+        let apply = || {
+            entity
+                .with_mob(|_, mob| crate::entity::mob::living::add_effect(mob, instance))
+                .unwrap_or(false)
+        };
+        let hooks = self.level.entity_hooks();
+        let found = if hooks.mask & crate::entity::hooks::POTION != 0 {
+            hooks.scope(apply)
+        } else {
+            apply()
+        };
         self.level.put_entity(entity);
         found
     }
@@ -6697,12 +6722,20 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
-        let found = entity
-            .with_mob(|_, mob| match effect {
-                Some(effect) => crate::entity::mob::living::remove_effect(mob, effect),
-                None => crate::entity::mob::living::clear_effects(mob),
-            })
-            .unwrap_or(false);
+        let mut apply = || {
+            entity
+                .with_mob(|_, mob| match effect {
+                    Some(effect) => crate::entity::mob::living::remove_effect(mob, effect),
+                    None => crate::entity::mob::living::clear_effects(mob),
+                })
+                .unwrap_or(false)
+        };
+        let hooks = self.level.entity_hooks();
+        let found = if hooks.mask & crate::entity::hooks::POTION != 0 {
+            hooks.scope(apply)
+        } else {
+            apply()
+        };
         self.level.put_entity(entity);
         found
     }

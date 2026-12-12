@@ -3392,6 +3392,33 @@ macro_rules! records {
             UNLEASH_INVALID: u8 = 1);
         number!(/// 未能恢复牵引者 / Holder restoration timed out.
             UNLEASH_TIMEOUT: u8 = 2);
+        number!(/// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
+            ENTITY_POTION_EFFECT: u16 = 144);
+        record!(/// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
+            EntityPotionEffect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 受影响的实体 / Affected entity.
+                subject: EntitySubject,
+                /// 旧效果，缺失时编号为 -1 / Old effect or id -1.
+                previous: MobEffect,
+                /// 传入效果，移除时编号为 -1 / Incoming effect or id -1 on removal.
+                proposed: MobEffect,
+                /// 变化类型 / Transition kind.
+                action: u8,
+            });
+        number!(/// 首次施加 / First application.
+            POTION_ADD: u8 = 0);
+        number!(/// 尝试合并 / Attempted merge.
+            POTION_UPDATE: u8 = 1);
+        number!(/// 单项移除 / Explicit removal.
+            POTION_REMOVE: u8 = 2);
+        number!(/// 批量清除 / Bulk removal.
+            POTION_CLEAR: u8 = 3);
+        number!(/// 自然失效 / Expiration.
+            POTION_EXPIRE: u8 = 4);
+        number!(/// 恢复隐藏层 / Restore a hidden effect.
+            POTION_RESTORE: u8 = 5);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

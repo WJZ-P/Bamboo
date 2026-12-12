@@ -14,7 +14,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     ctx::{BlockView, Command, EntityCtx},
-    mob::{DamageKind, DamageSource, effects::EffectInstance, living},
+    mob::{DamageKind, DamageSource, effects::EffectInstance},
 };
 use crate::{Effect, World};
 
@@ -955,11 +955,7 @@ pub(super) fn apply_to_mob(
         effect.ambient,
         effect.visible,
     );
-    world.with_entity_mut(uid, &mut |entity| {
-        if let Some(mob) = entity.kind.mob_mut() {
-            living::add_effect(mob, instance.clone());
-        }
-    });
+    world.give_mob_effect(uid, instance);
 }
 
 /// 玩家身上的同一套结算：瞬时治疗走 `heal_player`，瞬时伤害按 `indirectMagic` 走

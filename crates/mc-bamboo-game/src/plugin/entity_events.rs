@@ -200,6 +200,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
         (abi::ENTITY_UNLEASH, hooks::UNLEASH),
+        (abi::ENTITY_POTION_EFFECT, hooks::POTION),
         (abi::ENTITY_COMBUST, hooks::COMBUST),
         (abi::ITEM_DESPAWN, hooks::ITEM_DESPAWN),
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
@@ -305,6 +306,18 @@ pub(super) fn subject(dim: DimId, event: Subject) -> abi::EntitySubject {
             y: pos.y,
             z: pos.z,
         },
+    }
+}
+pub(super) fn mob_effect(
+    e: &mc_bamboo_blocks::entity::mob::effects::EffectInstance,
+) -> abi::MobEffect {
+    abi::MobEffect {
+        id: e.effect,
+        duration: e.duration,
+        amplifier: e.amplifier as u8,
+        ambient: e.ambient.into(),
+        particles: e.visible.into(),
+        icon: e.show_icon.into(),
     }
 }
 fn attacker_uuid(id: Option<[u8; 16]>) -> abi::Uuid {
@@ -479,6 +492,43 @@ impl BlockHooks for Bound {
                     count: stack.count,
                 },
             ),
+            EntityEvent::Potion(change) => {
+                use hooks::PotionChange;
+                let (action, previous, proposed) = match change {
+                    PotionChange::Apply(old, new) => (
+                        if old.is_some() {
+                            abi::POTION_UPDATE
+                        } else {
+                            abi::POTION_ADD
+                        },
+                        old,
+                        Some(new),
+                    ),
+                    PotionChange::Remove(old) => (abi::POTION_REMOVE, Some(old), None),
+                    PotionChange::Clear(old) => (abi::POTION_CLEAR, Some(old), None),
+                    PotionChange::Expire(old) => (abi::POTION_EXPIRE, Some(old), None),
+                    PotionChange::Restore(old, new) => (abi::POTION_RESTORE, Some(old), Some(new)),
+                };
+                let absent = abi::MobEffect {
+                    id: -1,
+                    duration: 0,
+                    amplifier: 0,
+                    ambient: 0,
+                    particles: 0,
+                    icon: 0,
+                };
+                hooks.dispatch(
+                    owner,
+                    subject,
+                    abi::EntityPotionEffect {
+                        header: header::<abi::EntityPotionEffect>(),
+                        subject,
+                        action,
+                        previous: previous.map_or(absent, mob_effect),
+                        proposed: proposed.map_or(absent, mob_effect),
+                    },
+                )
+            }
             EntityEvent::Unleash(holder, reason) => hooks.dispatch(
                 owner,
                 subject,

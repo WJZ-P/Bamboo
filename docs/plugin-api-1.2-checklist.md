@@ -118,6 +118,7 @@
 | 141 | `PLAYER_LEASH_ENTITY` | `PlayerLeashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
 | 142 | `PLAYER_UNLEASH_ENTITY` | `PlayerUnleashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
 | 143 | `ENTITY_UNLEASH` | `EntityUnleash` | 88 / 8 | `subject@8 EntitySubject` `holder@72 Handle` `reason@80 u8` | 只读 |
+| 144 | `ENTITY_POTION_EFFECT` | `EntityPotionEffect` | 104 / 8 | `subject@8 EntitySubject` `previous@72 MobEffect` `proposed@84 MobEffect` `action@96 u8` | 可取消 |
 
 ## 监听位
 

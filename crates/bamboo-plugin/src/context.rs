@@ -880,6 +880,8 @@ pub enum EventData<'a> {
     PlayerUnleashEntity(abi::PlayerUnleashEntity),
     /// 实体刻中牵引关系即将失效，只读 / Read only before a leash breaks during a tick.
     EntityUnleash(abi::EntityUnleash),
+    /// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
+    EntityPotionEffect(abi::EntityPotionEffect),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1498,6 +1500,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (e.player, EventData::PlayerUnleashEntity(e))
         }
         abi::ENTITY_UNLEASH => (0, EventData::EntityUnleash(record!(abi::EntityUnleash))),
+        abi::ENTITY_POTION_EFFECT => (
+            0,
+            EventData::EntityPotionEffect(record!(abi::EntityPotionEffect)),
+        ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

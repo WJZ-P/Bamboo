@@ -134,8 +134,12 @@ pub(crate) fn check(
 fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect) {
     match effect {
         ConsumeEffect::ClearAllEffects => {
-            if crate::player_effects::clear_all_in(parts.players, parts.links, id)
-                && let Some(events) = parts.pending_triggers.as_deref_mut()
+            if crate::player_effects::clear_all_in(
+                &parts.entities.hooks,
+                parts.players,
+                parts.links,
+                id,
+            ) && let Some(events) = parts.pending_triggers.as_deref_mut()
             {
                 events.push(effects_changed(id));
             }
@@ -163,8 +167,13 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
                     instance.details.show_particles,
                 );
                 added.show_icon = instance.details.show_icon;
-                if crate::player_effects::give_in(parts.players, parts.links, id, added)
-                    && let Some(events) = parts.pending_triggers.as_deref_mut()
+                if crate::player_effects::give_in(
+                    &parts.entities.hooks,
+                    parts.players,
+                    parts.links,
+                    id,
+                    added,
+                ) && let Some(events) = parts.pending_triggers.as_deref_mut()
                 {
                     events.push(effects_changed(id));
                 }

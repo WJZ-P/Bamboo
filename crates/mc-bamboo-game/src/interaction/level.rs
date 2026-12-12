@@ -1840,6 +1840,7 @@ impl Level for RegionLevel<'_> {
             return false;
         }
         crate::player_effects::give_in(
+            &self.entities.hooks,
             self.players.players_mut(),
             side.links,
             PlayerId(target),

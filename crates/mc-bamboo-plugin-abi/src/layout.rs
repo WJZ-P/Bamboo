@@ -237,3 +237,4 @@ record_layout!(PlayerItemCooldown; header: EventHeader, player: Handle, item: i3
 record_layout!(PlayerLeashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);
 record_layout!(PlayerUnleashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);
 record_layout!(EntityUnleash; header: EventHeader, subject: EntitySubject, holder: Handle, reason: u8);
+record_layout!(EntityPotionEffect; header: EventHeader, subject: EntitySubject, previous: MobEffect, proposed: MobEffect, action: u8);

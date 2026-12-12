@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–143 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–144 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -163,7 +163,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 | 已登记的监听 | 本岛的实体阶段 |
 | --- | --- |
-| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114、自然断绳 143，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
+| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114、自然断绳 143、状态效果 144，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
 | 仅登记其余事件，含玩家攻击 31、手持格 38、消耗 39、拖拽 40、合成 41 | 保留配置的实体并行度 |
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
@@ -274,6 +274,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 140 | `PlayerItemCooldown` |
 | 141–142 | `PlayerLeashEntity`、`PlayerUnleashEntity` |
 | 143 | `EntityUnleash` |
+| 144 | `EntityPotionEffect` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -422,7 +423,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `EntityTeleportEvent` | 110 `EntityTeleport`，实体自己的传送；命令传送实体没接 |
 | `EntityCombustEvent`、`EntityCombustByBlockEvent`、`EntityCombustByEntityEvent` | 111 `EntityCombust`，覆盖来源见实体事件表 |
 | `EntityResurrectEvent` | 114 `EntityResurrect`，含无物品时解除取消 |
-| `EntityPotionEffectEvent`、`EntityToggleGlideEvent`、`EntityToggleSwimEvent`、`EntityKnockbackEvent`、`EntityDropItemEvent` | 还没有：这些都发生在并行实体刻里，接法和 29、30 一样，有人监听时退回精确驱动；按常用程度往后排 |
+| `EntityPotionEffectEvent` | 144 `EntityPotionEffect` |
+| `EntityToggleGlideEvent`、`EntityToggleSwimEvent`、`EntityKnockbackEvent`、`EntityDropItemEvent` | 还没有：这些都发生在并行实体刻里，接法和 29、30 一样，有人监听时退回精确驱动；按常用程度往后排 |
 | `EntityRegainHealthEvent`、`EntityAirChangeEvent`、`EntityExhaustionEvent`、`EntityPortalEnterEvent`、`EntityInsideBlockEvent` | 不接：每刻每个实体都要过，是热路径 |
 | `EntityInteractEvent`（踩压力板、绊线） | 还没有；踩坏耕地是 61 |
 | `SheepDyeWoolEvent`、`SheepRegrowWoolEvent`、`SlimeSplitEvent`、`CreeperPowerEvent`、`PigZapEvent`、`PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`StriderTemperatureChangeEvent`、`BatToggleSleepEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent`、`ArrowBodyCountChangeEvent` | 还没有。羊吃草长毛是 61；史莱姆分裂、闪电转化的新实体可以用 27 拦 |
@@ -466,6 +468,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 141 `PlayerLeashEntity` 在玩家用绳、转拴到其他实体、栅栏或取回绳子前触发，`holder` 为新牵引者。替换旧绳只问 141。142 `PlayerUnleashEntity` 在玩家直接解开或剪断前触发，`holder` 为旧牵引者。两者按每根绳子独立决定，取消保留旧关系，不消耗也不掉落该绳。全部拒绝时不反向转移或继续空手解绳。监听使用方块回调，停用红石求值缓存，无需切换实体驱动。
 
 143 `EntityUnleash` 只读，限实体刻中距离过远（`UNLEASH_DISTANCE`）、任一端不可交互（`UNLEASH_INVALID`）、加载后找不到原实体超过 100 刻（`UNLEASH_TIMEOUT`，牵引者为零）。不包括玩家操作、烟花或发射器剪绳。登记后整岛实体阶段使用精确驱动，岛内失去实体并行。
+
+144 `EntityPotionEffect` 在玩家或生物状态变化前提供只读 `subject`、`previous` 和 `proposed`。缺失的效果用编号 -1 表示。首次施加 `POTION_ADD`、同种合并尝试 `POTION_UPDATE` 在免疫检查后，后者提供传入值，允许后仍按原规则决定是否覆盖或隐藏。`POTION_REMOVE` 是单项移除，`POTION_CLEAR` 按每个清除目标独立裁定。`POTION_EXPIRE` 和 `POTION_RESTORE` 在倒数后、移除或恢复隐藏层之前触发。取消保留原效果，已归零的当前层回到 1 刻，下刻再问，已发生的本刻效果不回滚。瞬时结算、加载存档和周期同步不触发。使用实体事件访问范围。登记后整岛实体阶段退回精确驱动，岛内失去实体并行。
 
 137 `AdvancementCriterion` 在自然触发和命令授予尚未取得的判据前触发。取消只阻止这一条，保留后续触发机会，不计入命令成功数。138 `AdvancementDone` 是完成后、发奖励和公告前的只读通知，撤销后重新完成会再通知。没有判据的自动奖励只经过 138。进度键和判据名仅在回调中借用，玩家视图只读，无需切换实体驱动。
 

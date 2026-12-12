@@ -737,14 +737,7 @@ impl Context for Call<'_, '_> {
             .effects
             .get(effect)
             .ok_or(Status::NOT_FOUND)?;
-        Ok(abi::MobEffect {
-            id: effect,
-            duration: e.duration,
-            amplifier: e.amplifier as u8,
-            ambient: e.ambient.into(),
-            particles: e.visible.into(),
-            icon: e.show_icon.into(),
-        })
+        Ok(super::entity_events::mob_effect(e))
     }
     fn add_effect(&mut self, player: Handle, value: abi::MobEffect) -> Result<(), Status> {
         let (r, id) = self.owned_region(player)?;

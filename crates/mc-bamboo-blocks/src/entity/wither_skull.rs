@@ -22,7 +22,7 @@ use super::{
     Entity, EntityKind, EntityUid, KindPublic,
     arrow::{clip_entity, clip_including_border, player_box},
     ctx::{Command, EntityCtx, PlayerView},
-    mob::{DamageKind, DamageSource, effects::EffectInstance, living},
+    mob::{DamageKind, DamageSource, effects::EffectInstance},
 };
 use crate::World;
 
@@ -529,14 +529,10 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 _ => 0,
             };
             if ticks > 0 && !player && !non_living {
-                world.with_entity_mut(target, &mut |entity| {
-                    entity.with_mob(|_, mob| {
-                        living::add_effect(
-                            mob,
-                            EffectInstance::with_amplifier(mob_effect::WITHER, ticks, 1),
-                        );
-                    });
-                });
+                world.give_mob_effect(
+                    target,
+                    EffectInstance::with_amplifier(mob_effect::WITHER, ticks, 1),
+                );
             }
         }
         super::throwable_hit::land_on_entity(me, world, hit.location, owner);

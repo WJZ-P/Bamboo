@@ -1037,6 +1037,7 @@ pub(super) fn wither_rose(parts: &mut crate::player_hurt::HurtParts<'_>, id: Pla
         return;
     }
     crate::player_effects::give_in(
+        &parts.entities.hooks,
         parts.players,
         parts.links,
         id,

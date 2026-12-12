@@ -4270,14 +4270,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => {
             if world.hurt_mob(target, source, amount) {
                 let poison = mc_bamboo_data::registries::mob_effect::POISON;
-                world.with_entity_mut(target, &mut |entity| {
-                    entity.with_mob(|_, mob| {
-                        super::mob::living::add_effect(
-                            mob,
-                            super::mob::effects::EffectInstance::new(poison, seconds),
-                        )
-                    });
-                });
+                world.give_mob_effect(
+                    target,
+                    super::mob::effects::EffectInstance::new(poison, seconds),
+                );
                 world.play_sound(
                     position,
                     mc_bamboo_data::sound_event("minecraft:entity.puffer_fish.sting"),

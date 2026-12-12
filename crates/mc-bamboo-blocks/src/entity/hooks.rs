@@ -1,4 +1,5 @@
 //! 实体实际加入、受伤和离场时由世界所有者裁定。 / Admission and lifecycle decisions at the owning world.
+use super::mob::effects::EffectInstance;
 use super::{Entity, EntityPublic, EntityUid, mob::DamageSource};
 use mc_bamboo_core::Vec3;
 use std::{
@@ -133,6 +134,8 @@ pub enum EntityEvent<'a> {
     Pickup(EntityUid, &'a mc_bamboo_protocol::item::ItemStack),
     /// 实体自己传送之前：落点 / Before an entity teleports itself: the landing.
     Teleport(Vec3),
+    /// 状态效果变更 / Status effect transition.
+    Potion(PotionChange<'a>),
     /// 牵引关系失效 / Leash invalidated.
     Unleash(Option<EntityUid>, UnleashReason),
     /// 实体着火之前的原因、来源和刻数 / Cause, source and duration before ignition.
@@ -286,7 +289,29 @@ pub enum UnleashReason {
     Timeout,
 }
 
-pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT | COMBUST;
+/// 玩家和生物的状态效果 / Player and mob status effects.
+pub const POTION: u32 = 1 << 18;
+pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION;
+/// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.
+pub enum PotionChange<'a> {
+    /// 施加或合并 / Apply or merge.
+    Apply(Option<&'a EffectInstance>, &'a EffectInstance),
+    /// 单独移除 / Explicit removal.
+    Remove(&'a EffectInstance),
+    /// 批量清除 / Bulk removal.
+    Clear(&'a EffectInstance),
+    /// 自然结束 / Expiry.
+    Expire(&'a EffectInstance),
+    /// 提升隐藏层 / Promote a hidden layer.
+    Restore(&'a EffectInstance, &'a EffectInstance),
+}
+
+#[cold]
+pub(crate) fn rejects_potion(change: PotionChange<'_>) -> bool {
+    ACTOR
+        .get()
+        .is_some_and(|actor| actor.uid != 0 && detached(actor, EntityEvent::Potion(change)))
+}
 
 /// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
 /// 拒绝、这次不着火。`kind` 是实体类型。只有精确驱动绑定了监听位才会问，没人听时只测一位。
@@ -393,6 +418,14 @@ pub(crate) fn rejects_target(previous: Option<EntityUid>, proposed: Option<Entit
 }
 
 impl EntityHooks {
+    /// 玩家不在实体表内，绑定本次操作的主体，返回时恢复原主体。
+    /// Bind the player outside the entity table and restore the previous actor on return.
+    #[cold]
+    pub fn player_effect_scope<R>(&self, subject: Subject, run: impl FnOnce() -> R) -> R {
+        let _guard = ActorGuard(ACTOR.replace(Some(subject)));
+        self.scope(run)
+    }
+
     /// 收到点火请求时在持岛线程问一次。 / Check ignition on the owning island thread.
     #[inline]
     pub fn rejects_combust(
@@ -576,6 +609,7 @@ pub(crate) mod testing {
                 EntityEvent::Death(_) => "death",
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
                 EntityEvent::Pickup(..) => "pickup",
+                EntityEvent::Potion(_) => "potion",
                 EntityEvent::Teleport(_) => "teleport",
                 EntityEvent::Unleash(..) => "unleash",
                 EntityEvent::Combust(cause, source, ticks) => {

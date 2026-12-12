@@ -1795,6 +1795,20 @@ typedef struct BambooEntityUnleash {
 #define BAMBOO_UNLEASH_DISTANCE ((uint8_t)0)
 #define BAMBOO_UNLEASH_INVALID ((uint8_t)1)
 #define BAMBOO_UNLEASH_TIMEOUT ((uint8_t)2)
+#define BAMBOO_ENTITY_POTION_EFFECT ((uint16_t)144)
+typedef struct BambooEntityPotionEffect {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooMobEffect previous;
+    BambooMobEffect proposed;
+    uint8_t action;
+} BambooEntityPotionEffect;
+#define BAMBOO_POTION_ADD ((uint8_t)0)
+#define BAMBOO_POTION_UPDATE ((uint8_t)1)
+#define BAMBOO_POTION_REMOVE ((uint8_t)2)
+#define BAMBOO_POTION_CLEAR ((uint8_t)3)
+#define BAMBOO_POTION_EXPIRE ((uint8_t)4)
+#define BAMBOO_POTION_RESTORE ((uint8_t)5)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
