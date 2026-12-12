@@ -7424,6 +7424,19 @@ public final class MobOracle {
                     s.attackSetup(charge, false, 0.0, false).attack(1, 0);
                     scenes.add(s);
                 }
+                // 满充能剑连打两下：第二下落在牛的无敌帧里、伤害不比上一下大，
+                // `hurtOrSimulate` 拒绝，只放 `player.attack.nodamage`。
+                // Two full-charge sword hits in a row: the second lands inside the cow's
+                // invulnerability with no more damage than the last, `hurtOrSimulate` refuses it
+                // and only `player.attack.nodamage` plays.
+                Scene nodamage = new Scene("player_attack_nodamage").ticks(6)
+                        .playerPackets().packets();
+                ground(nodamage, 4);
+                nodamage.player(0.5, 64.0, 0.5, Items.DIAMOND_SWORD);
+                nodamage.cow(2.5, 64.0, 0.5, 0.0F, 209L);
+                nodamage.equipment(new int[] {0, 0, 0, 0, sword}, new int[] {0, 0, 0, 0});
+                nodamage.attackSetup(20, false, 0.0, true).attack(1, 0).attack(3, 0);
+                scenes.add(nodamage);
                 // 满充能剑 + 下落：暴击 ×1.5。
                 Scene crit = new Scene("player_attack_critical").ticks(6)
                         .playerPackets().packets();

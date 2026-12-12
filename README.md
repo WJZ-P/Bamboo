@@ -612,7 +612,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `a_weapon_attack_range_component_overrides_the_default` 逐字段比武器
   `attack_range` 组件，`a_crouching_player_target_keeps_its_real_collision_box`
   锁住蹲下玩家目标的 1.5 高碰撞盒。每一条都做过改坏自检。
-  `nodamage` 音效只有单测、仍没有对拍场景覆盖。
+  `nodamage` 音效由 `mob-oracle --only player_attack_nodamage`（满充能剑连打牛两下，第二下落在无敌帧里）
+  和 `vehicle_melee_tnt` 等非生物目标场景逐包对拍。
 - **重锤下砸**按官方 `MaceItem`：`canSmashAttack`（摔落 > 1.5 格且没有滑翔）、分段加伤 `fall≤3 → 4·fall`、`3<fall≤8 → 12 + 2·(fall−3)`、`fall>8 → 22 + fall − 8`
   在暴击前加（不乘充能），致密 `smash_damage_per_fallen_block`（每级 0.5）乘摔落距离叠加；
   下砸时伤害源换成 `minecraft:mace_smash`，范围击退取主目标碰撞盒 `inflate(3.5)` 里的其它
