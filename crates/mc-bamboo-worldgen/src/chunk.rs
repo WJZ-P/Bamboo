@@ -26,7 +26,7 @@ use crate::{
     beardifier::Beardifier,
     biome::BiomeSource,
     biome_manager::BiomeManager,
-    biome_region::{BiomeGetter, ChunkBiomes, RegionBiomes},
+    biome_region::{BiomeGetter, BiomeSections, ChunkBiomes, RegionBiomes},
     carver::Carvers,
     climate::TargetPoint,
     density::{self, FunctionRegistry, NoiseRegistry, Ref},
@@ -358,8 +358,8 @@ impl<'a> Generator<'a> {
     /// Build one chunk's quart biome cells (the `ChunkStatus.BIOMES` output), for
     /// assembling the 3×3 region.
     pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Result<ChunkBiomes, String> {
-        let sections = self.biomes(chunk_x, chunk_z)?;
-        Ok(ChunkBiomes::new(
+        let sections = self.biome_sections(chunk_x, chunk_z)?;
+        Ok(ChunkBiomes::from_sections(
             chunk_x,
             chunk_z,
             self.level_min_y,
@@ -412,19 +412,29 @@ impl<'a> Generator<'a> {
     /// multi-noise source has computed stay in [`crate::biome_cache`]: both the
     /// result and the R-tree's last hit afterwards equal a from-scratch run.
     pub fn biomes(&self, chunk_x: i32, chunk_z: i32) -> Result<Vec<Vec<u32>>, String> {
+        self.biome_sections(chunk_x, chunk_z)
+            .map(|sections| match sections {
+                BiomeSections::Shared(sections) => std::sync::Arc::unwrap_or_clone(sections),
+                BiomeSections::Owned(sections) => sections,
+            })
+    }
+
+    fn biome_sections(&self, chunk_x: i32, chunk_z: i32) -> Result<BiomeSections, String> {
         crate::perf::mark(crate::perf::Phase::Biomes);
         // 群系格填满整个区块（`DimensionType` 的高度），不是噪声设置那一截。
         // Biome cells cover the whole chunk (`DimensionType` height), not just the noise.
         let sections = (self.level_height / 16) as usize;
         let quart_y = java_floor_div(self.level_min_y, 4);
         let result = match self.biomes {
-            BiomeSource::MultiNoise(source) => {
-                self.biome_cache
-                    .get_or_compute(source.parameters(), chunk_x, chunk_z, || {
-                        self.multi_noise_biomes(source, chunk_x, chunk_z)
-                    })
-            }
-            BiomeSource::TheEnd(end) => self.end_biomes(end, chunk_x, chunk_z, quart_y, sections),
+            BiomeSource::MultiNoise(source) => self
+                .biome_cache
+                .get_or_compute(source.parameters(), chunk_x, chunk_z, || {
+                    self.multi_noise_biomes(source, chunk_x, chunk_z)
+                })
+                .map(BiomeSections::Shared),
+            BiomeSource::TheEnd(end) => self
+                .end_biomes(end, chunk_x, chunk_z, quart_y, sections)
+                .map(BiomeSections::Owned),
         };
         crate::perf::pause();
         result
@@ -520,7 +530,7 @@ impl<'a> Generator<'a> {
         Ok(crate::biome_cache::Computed {
             first_target,
             first_leaf,
-            sections: result,
+            sections: std::sync::Arc::new(result),
         })
     }
 
@@ -1595,6 +1605,16 @@ mod tests {
     }
 
     #[test]
+    fn biome_views_share_cells_on_a_matching_cache_hit() {
+        let generator = Generator::new(Worldgen::shared().unwrap(), 42).unwrap();
+        generator.reset_biome_state();
+        let first = generator.chunk_biomes(1, -2).unwrap();
+        generator.reset_biome_state();
+        let second = generator.chunk_biomes(1, -2).unwrap();
+        assert!(std::ptr::eq(first.sections(), second.sections()));
+    }
+
+    #[test]
     fn overworld_biomes_are_a_whole_chunk() {
         let worldgen = Worldgen::load().expect("能读数据");
         let generator = Generator::new(&worldgen, 1).expect("能建生成器");
@@ -1644,7 +1664,7 @@ mod tests {
                 let expected_last = parameters.last_leaf();
                 parameters.set_last_leaf(entering);
                 let cached = generator.biomes(x, z).expect("能生成群系");
-                assert!(cached == expected.sections, "区块 {x},{z} 的群系格不同");
+                assert!(cached == *expected.sections, "区块 {x},{z} 的群系格不同");
                 assert_eq!(parameters.last_leaf(), expected_last, "区块 {x},{z}");
                 entering = expected_last;
             }

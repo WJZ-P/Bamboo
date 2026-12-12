@@ -31,7 +31,10 @@
 //! The cells use the same layout as [`crate::chunk::Generator::biomes`]: 64 per
 //! section, indexed `x*16 + y*4 + z`.
 
+use std::sync::Arc;
+
 use crate::{
+    biome_cache::Sections,
     biome_manager::{BiomeManager, ClimateCache, fiddled_corner},
     math::java_floor_div,
     settings::Samplers,
@@ -44,6 +47,14 @@ const SIDE: i32 = RADIUS * 2 + 1;
 /// 中心区块在 3×3 视图里的下标。
 pub const CENTER: usize = (SIDE * SIDE / 2) as usize;
 
+/// 直接借用缓存的群系格，末地没有多噪声缓存，保留原来的数组。
+/// Share cached biome cells. The End has no multi-noise cache and keeps its owned arrays.
+#[derive(Debug, Clone)]
+pub(crate) enum BiomeSections {
+    Shared(Arc<Sections>),
+    Owned(Sections),
+}
+
 /// 一个区块在 `ChunkStatus.BIOMES` 之后填好的 quart 群系格。
 ///
 /// The quart biome cells one chunk has after `ChunkStatus.BIOMES`.
@@ -52,7 +63,7 @@ pub struct ChunkBiomes {
     chunk_x: i32,
     chunk_z: i32,
     min_quart_y: i32,
-    sections: Vec<Vec<u32>>,
+    sections: BiomeSections,
 }
 
 impl ChunkBiomes {
@@ -61,6 +72,15 @@ impl ChunkBiomes {
     /// Build one from `Generator::biomes`' output; `min_y` is the dimension's
     /// lowest block height.
     pub fn new(chunk_x: i32, chunk_z: i32, min_y: i32, sections: Vec<Vec<u32>>) -> Self {
+        Self::from_sections(chunk_x, chunk_z, min_y, BiomeSections::Owned(sections))
+    }
+
+    pub(crate) fn from_sections(
+        chunk_x: i32,
+        chunk_z: i32,
+        min_y: i32,
+        sections: BiomeSections,
+    ) -> Self {
         Self {
             chunk_x,
             chunk_z,
@@ -75,20 +95,23 @@ impl ChunkBiomes {
 
     /// 每个 section 的 64 个 quart 格，下标 `x*16 + y*4 + z`。
     pub fn sections(&self) -> &[Vec<u32>] {
-        &self.sections
+        match &self.sections {
+            BiomeSections::Shared(sections) => sections,
+            BiomeSections::Owned(sections) => sections,
+        }
     }
 
     /// `ChunkAccess.getNoiseBiome`：quartY 夹到区块范围内再读格子。
     ///
     /// `ChunkAccess.getNoiseBiome`: clamp quartY into the chunk and read the cell.
     fn get(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
-        let last_quart_y = self.min_quart_y + self.sections.len() as i32 * 4 - 1;
+        let last_quart_y = self.min_quart_y + self.sections().len() as i32 * 4 - 1;
         let clamped = quart_y.clamp(self.min_quart_y, last_quart_y);
         let section = java_floor_div(clamped - self.min_quart_y, 4) as usize;
         let local_x = (quart_x & 3) as usize;
         let local_y = (clamped & 3) as usize;
         let local_z = (quart_z & 3) as usize;
-        self.sections[section][local_x * 16 + local_y * 4 + local_z]
+        self.sections()[section][local_x * 16 + local_y * 4 + local_z]
     }
 }
 
@@ -175,7 +198,7 @@ impl RegionBiomes {
     pub fn possible_biomes(&self) -> Vec<u32> {
         let mut out: Vec<u32> = Vec::new();
         for chunk in &self.chunks {
-            for section in &chunk.sections {
+            for section in chunk.sections() {
                 for &id in section {
                     if !out.contains(&id) {
                         out.push(id);

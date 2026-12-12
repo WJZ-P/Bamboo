@@ -55,7 +55,7 @@ pub(crate) struct Computed {
     /// 第一格命中的叶子。
     /// The leaf the first cell hit.
     pub(crate) first_leaf: usize,
-    pub(crate) sections: Sections,
+    pub(crate) sections: Arc<Sections>,
 }
 
 struct Variant {
@@ -114,7 +114,7 @@ impl BiomeCache {
         chunk_x: i32,
         chunk_z: i32,
         compute: impl FnOnce() -> Result<Computed, String>,
-    ) -> Result<Sections, String> {
+    ) -> Result<Arc<Sections>, String> {
         let key = (chunk_x, chunk_z);
         let entering = parameters.last_leaf();
         // 锁内只拷第一格的目标点；R 树查询在锁外做。
@@ -136,7 +136,7 @@ impl BiomeCache {
             });
             if let Some((sections, final_leaf)) = stored {
                 parameters.set_last_leaf(Some(final_leaf));
-                return Ok(sections.as_ref().clone());
+                return Ok(sections);
             }
             // 这片叶子开头的还没算过：把「上一次」拨回进来时的样子，从头算。
             // No result for this first leaf yet: restore the entering last hit
@@ -194,7 +194,7 @@ impl Table {
             entry.variants.push(Variant {
                 first_leaf: computed.first_leaf,
                 final_leaf,
-                sections: Arc::new(computed.sections.clone()),
+                sections: Arc::clone(&computed.sections),
             });
         }
     }
@@ -276,7 +276,7 @@ mod tests {
         Computed {
             first_target: targets[0],
             first_leaf: first_leaf.unwrap(),
-            sections: cells.chunks(4).map(<[u32]>::to_vec).collect(),
+            sections: Arc::new(cells.chunks(4).map(<[u32]>::to_vec).collect()),
         }
     }
 
