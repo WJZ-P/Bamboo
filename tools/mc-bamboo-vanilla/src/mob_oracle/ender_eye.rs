@@ -540,3 +540,101 @@ impl Report {
         println!("{}: {} uses", case.name, case.frames.len());
     }
 }
+
+/// 右键收获：结果、掉落物（物品、数量、坐标原始位）、收获后的方块状态和世界随机源。
+/// A harvest: result, drops (item, count, raw coordinate bits), the state after and the seed.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct HarvestCase {
+    pub(super) name: String,
+    consumes: i64,
+    after: u32,
+    seed: i64,
+    drops: Vec<[i64; 5]>,
+}
+
+impl Report {
+    /// 生存玩家空手右键熟透和半熟的甜浆果丛、带果的洞穴藤蔓，走整条 `use_item_on`。
+    /// A survival player's bare hand on bushes and vines, through the whole `use_item_on`.
+    pub(super) fn replay_harvest(&mut self, case: &HarvestCase) {
+        use mc_bamboo_blocks::state::{AGE_3, BERRIES};
+        self.cases += 1;
+        let mut level = make_level(BONE_MEAL_FIRST_ID, -2, 5);
+        let pos = BlockPos::new(2, 64, 2);
+        let state = match case.name.as_str() {
+            "harvest_ripe_bush" => BlockState(blocks::SWEET_BERRY_BUSH).with(AGE_3, 3),
+            "harvest_half_bush" => BlockState(blocks::SWEET_BERRY_BUSH).with(AGE_3, 2),
+            _ => BlockState(blocks::CAVE_VINES).with(BERRIES, true),
+        };
+        level.blocks.insert(pos, state);
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(1000);
+        let actor = Actor {
+            uid: BONE_MEAL_FIRST_ID + 100,
+            uuid: ((1_u128 << 64) | 9).to_be_bytes(),
+            position: Vec3::new(2.5, 64.0, 4.5),
+            yaw: 180.0,
+            head_yaw: 180.0,
+            pitch: 0.0,
+            secondary_use: false,
+            main_hand: 0,
+            off_hand: 0,
+            eye_height: 1.62,
+            block_interaction_range: 4.5,
+            may_build: true,
+            prevents_block_drops: false,
+            can_use_game_master_blocks: false,
+            respawn: None,
+        };
+        let hit = BlockHit {
+            pos,
+            face: Direction::South,
+            location: Vec3::new(2.5, 64.5, 2.5),
+            inside: false,
+        };
+        let outcome = use_item_on_with_stack(
+            &mut level,
+            &mut ticks,
+            &actor,
+            Hand::Main,
+            &hit,
+            &ItemStack::empty(),
+        );
+        let drops: Vec<[i64; 5]> = level
+            .entities
+            .iter()
+            .filter_map(|e| match &e.kind {
+                mc_bamboo_blocks::entity::EntityKind::Item(item) => Some([
+                    i64::from(item.stack.item),
+                    i64::from(item.stack.count),
+                    e.position.x.to_bits() as i64,
+                    e.position.y.to_bits() as i64,
+                    e.position.z.to_bits() as i64,
+                ]),
+                _ => None,
+            })
+            .collect();
+        let after = level
+            .blocks
+            .get(&pos)
+            .copied()
+            .unwrap_or(BlockState(blocks::AIR))
+            .0;
+        let consumes = i64::from(outcome.result.consumes_action());
+        let seed = level.random.source().seed();
+        if consumes != case.consumes || after != case.after || seed != case.seed {
+            self.mismatch(format!(
+                "{}: official [{}, {}, {}], bamboo [{consumes}, {after}, {seed}]",
+                case.name, case.consumes, case.after, case.seed
+            ));
+        }
+        if drops != case.drops {
+            self.mismatch(format!(
+                "{} drops: official {:?}, bamboo {drops:?}",
+                case.name, case.drops
+            ));
+        }
+        self.steps += 1;
+        println!("{}: {} drops", case.name, drops.len());
+    }
+}

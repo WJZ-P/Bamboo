@@ -928,6 +928,9 @@ public final class MobOracle {
             if (only == null || only.startsWith("bone_meal")) {
                 cases += playBoneMeal(official, out, only);
             }
+            if (only == null || only.startsWith("harvest")) {
+                cases += playHarvest(official, out, only);
+            }
             if ("skeleton_spawn".equals(only)
                     || (only == null && !net.minecraft.util.SpecialDates.isHalloween())) {
                 cases += playSkeletonSpawns(official, out, false);
@@ -19582,6 +19585,83 @@ public final class MobOracle {
             out.write("{\"type\":\"enderEyeSave\",\"nbt\":"
                     + jsonString(output.buildResult().toString())
                     + ",\"reloaded\":" + jsonString(again.buildResult().toString()) + "}\n");
+            cases++;
+        }
+        return cases;
+    }
+
+    /**
+     * 右键收获对拍：生存玩家空手对熟透的甜浆果丛（age 3）、半熟的（age 2）和带果的洞穴藤蔓
+     * 调 `useWithoutItem`。比结果、掉落物（物品、数量、坐标原始位）、收获后的方块状态和世界随机源。
+     *
+     * Harvest parity: a survival player's bare hand runs `useWithoutItem` on a ripe sweet berry
+     * bush (age 3), a half-grown one (age 2) and cave vines with berries; compares the result,
+     * the drops (item, count, raw coordinate bits), the state after and the level random.
+     */
+    private static int playHarvest(Official official, Writer out, String only) throws Exception {
+        String[] names = {"harvest_ripe_bush", "harvest_half_bush", "harvest_cave_vines"};
+        int cases = 0;
+        for (int index = 0; index < names.length; index++) {
+            if (only != null && !names[index].startsWith(only)) continue;
+            // 每个场景从新的随机序列起步，和 Bamboo 侧每个场景新建的世界一致。
+            // Each scene starts fresh random sequences, like Bamboo's fresh level per scene.
+            official.server.sequences = new RandomSequences();
+            FakeLevel level = FakeLevel.create(official);
+            ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+            level.nextId = FIRST_ID;
+            level.entitySeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            level.spawned = new ArrayList<>();
+            level.tracked = new ArrayList<>();
+            level.levelEvents = new ArrayList<>();
+            level.getRandom().setSeed(1L);
+            level.gameTime = START_TIME;
+            for (int x = -2; x <= 5; x++) {
+                for (int z = -2; z <= 5; z++) {
+                    level.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                }
+            }
+            BlockPos pos = new BlockPos(2, 64, 2);
+            BlockState state = switch (index) {
+                case 0 -> Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 3);
+                case 1 -> Blocks.SWEET_BERRY_BUSH.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SweetBerryBushBlock.AGE, 2);
+                default -> Blocks.CAVE_VINES.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.CaveVines.BERRIES, true);
+            };
+            level.blocks.put(pos.asLong(), state);
+            ServerPlayer player = new ServerPlayer(
+                    official.server,
+                    level,
+                    new GameProfile(new UUID(1L, 9L), "HarvestOracle"),
+                    ClientInformation.createDefault());
+            player.setId(FIRST_ID + 100);
+            player.setPos(2.5, 64.0, 4.5);
+            player.getAbilities().instabuild = false;
+            player.getAbilities().mayBuild = true;
+            var hit = new net.minecraft.world.phys.BlockHitResult(
+                    Vec3.atCenterOf(pos), Direction.SOUTH, pos, false);
+            var result = state.useWithoutItem(level, player, hit);
+            StringBuilder drops = new StringBuilder("[");
+            boolean first = true;
+            for (Entity e : level.spawned) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity ie) {
+                    if (!first) drops.append(',');
+                    first = false;
+                    drops.append('[').append(BuiltInRegistries.ITEM.getId(ie.getItem().getItem()))
+                            .append(',').append(ie.getItem().getCount())
+                            .append(',').append(Double.doubleToRawLongBits(ie.getX()))
+                            .append(',').append(Double.doubleToRawLongBits(ie.getY()))
+                            .append(',').append(Double.doubleToRawLongBits(ie.getZ()))
+                            .append(']');
+                }
+            }
+            drops.append(']');
+            out.write("{\"type\":\"harvest\",\"name\":\"" + names[index] + "\",\"consumes\":"
+                    + (result.consumesAction() ? 1 : 0)
+                    + ",\"after\":" + Block.getId(level.getBlockState(pos))
+                    + ",\"seed\":" + levelSeed(level)
+                    + ",\"drops\":" + drops + "}\n");
             cases++;
         }
         return cases;

@@ -5428,3 +5428,52 @@ fn composting_spends_one_item_in_survival_only() {
         );
     }
 }
+
+/// `SweetBerryBushBlock.useWithoutItem` / `CaveVines.use`：玩家空手右键先按
+/// `harvest/sweet_berry_bush`（熟透的先掉一个，再掉 1 到 2 个，两堆）或 `harvest/cave_vine`（一个）掉
+/// 果子，再把方块改成摘过的样子。
+///
+/// A player's bare-handed harvest drops the berries from the `block_interact` tables first —
+/// one extra for a ripe bush plus 1–2, or one glow berry — then marks the block picked.
+#[test]
+fn harvesting_berries_drops_them_from_the_interact_tables() {
+    let harvest = |state: u32| {
+        let (mut server, client) = settled();
+        player_mut(&mut server, &client).game_mode = GameMode::Survival;
+        set_block(&mut server, ABOVE, state);
+        server.request(&client, use_item_on(Hand::Main, ABOVE, Direction::Up, 1));
+        server.tick();
+        let dropped: Vec<(i32, i32)> = server
+            .region()
+            .entities
+            .iter()
+            .filter_map(|entity| entity.ground().map(|g| (g.stack.item, g.stack.count)))
+            .collect();
+        (block_at(&mut server, ABOVE), dropped)
+    };
+    let ripe = mc_bamboo_blocks::BlockState(blocks::SWEET_BERRY_BUSH)
+        .with(mc_bamboo_blocks::state::AGE_3, 3);
+    let picked = ripe.with(mc_bamboo_blocks::state::AGE_3, 1);
+    // 两个池各掉一堆，不合并：熟透的那一个，再加 1 到 2 个。
+    // Each pool drops its own stack, unmerged: the ripe one, then 1–2.
+    let (bush, berries) = harvest(ripe.0);
+    assert_eq!(bush, Some(picked.0));
+    assert_eq!(berries.len(), 2, "{berries:?}");
+    assert_eq!(berries[0], (items::SWEET_BERRIES, 1));
+    assert_eq!(berries[1].0, items::SWEET_BERRIES);
+    assert!((1..=2).contains(&berries[1].1), "{berries:?}");
+
+    let half = ripe.with(mc_bamboo_blocks::state::AGE_3, 2);
+    let (_, berries) = harvest(half.0);
+    assert_eq!(berries.len(), 1, "{berries:?}");
+    assert!((1..=2).contains(&berries[0].1), "{berries:?}");
+
+    let vines = mc_bamboo_blocks::BlockState(blocks::CAVE_VINES)
+        .with(mc_bamboo_blocks::state::BERRIES, true);
+    let (vine, glow) = harvest(vines.0);
+    assert_eq!(
+        vine,
+        Some(vines.with(mc_bamboo_blocks::state::BERRIES, false).0)
+    );
+    assert_eq!(glow, vec![(items::GLOW_BERRIES, 1)]);
+}

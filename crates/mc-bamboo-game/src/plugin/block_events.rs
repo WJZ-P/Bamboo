@@ -891,6 +891,23 @@ impl EntityBridge {
                 };
                 self.amount(owner, world, dim, (buildable, 0..=1), e)
             }
+            BlockChange::Harvest {
+                player,
+                pos,
+                state: block,
+                hand,
+                items,
+            } => {
+                let e = abi::PlayerHarvestBlock {
+                    header: header::<abi::PlayerHarvestBlock>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                    hand: hand as u8,
+                };
+                self.items(owner, world, dim, items, e)
+            }
             BlockChange::DamageAbort {
                 player,
                 pos,

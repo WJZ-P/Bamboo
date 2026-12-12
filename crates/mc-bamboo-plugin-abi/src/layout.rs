@@ -191,3 +191,4 @@ record_layout!(EntityReceiveGameEvent; header: EventHeader, entity: Handle, dime
 record_layout!(BlockDamage; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, face: u8, item: i32, insta_break: u8);
 record_layout!(BlockDamageAbort; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, item: i32);
 record_layout!(BlockCanBuild; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, buildable: u8);
+record_layout!(PlayerHarvestBlock; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, hand: u8);

@@ -663,6 +663,21 @@ impl Behaviour for SweetBerryBush {
         if state.get(AGE_3) <= PICKED_BUSH_AGE {
             return Plain.use_without_item(state, world, ctx);
         }
+        // `dropFromBlockInteractLootTable(harvest/sweet_berry_bush)`：先掉果子，每堆
+        // `popResource` 取三个位置 double。世界方块事件（Paper 的 `PlayerHarvestBlockEvent`）
+        // 拒绝时照 Paper 什么都不做，仍算这次右键成功。
+        //
+        // Drop the berries first; each stack's `popResource` draws three position doubles. A
+        // refusing listener leaves everything as is, still a successful click as in Paper.
+        if !world.harvest(
+            "minecraft:harvest/sweet_berry_bush",
+            state,
+            ctx.clicked_pos(),
+            ctx.actor.uid,
+            ctx.hand,
+        ) {
+            return InteractionResult::Success;
+        }
         // `useWithoutItem` 放摘果子的声音，音高随机；不出声也要取这个数，后面的计划刻才不错开。
         let pitch = 0.8 + world.random().next_float() * 0.4;
         world.play_block_sound(

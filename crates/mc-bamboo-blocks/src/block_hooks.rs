@@ -106,6 +106,8 @@ pub const DAMAGE: u64 = 1 << 44;
 pub const DAMAGE_ABORT: u64 = 1 << 45;
 /// 放方块前的能否放置判断。 / Placeability checks.
 pub const CAN_BUILD: u64 = 1 << 46;
+/// 玩家右键收获方块。 / Players harvesting blocks.
+pub const HARVEST: u64 = 1 << 47;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -706,6 +708,23 @@ pub enum BlockChange<'a> {
         /// 能否放置，0 或 1 / Placeability, 0 or 1.
         buildable: &'a mut i32,
     },
+    /// 玩家右键收获（甜浆果、发光浆果、剪蜂巢的蜜脾），算出收获物之后、掉出来之前
+    /// （Paper 的 `PlayerHarvestBlockEvent`）。监听方可以改或清空 `items`，也可以拒绝。
+    ///
+    /// A player's harvest after the items are computed and before they drop; listeners may
+    /// edit or clear `items`, or refuse.
+    Harvest {
+        /// 收获的玩家 / Harvesting player.
+        player: EntityUid,
+        /// 被收获的格 / Harvested cell.
+        pos: BlockPos,
+        /// 收获前的状态 / State before the harvest.
+        state: BlockState,
+        /// 用的手 / Hand used.
+        hand: mc_bamboo_core::Hand,
+        /// 收获物 / Harvested items.
+        items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    },
     /// 玩家挖到一半放弃（Paper 的 `BlockDamageAbortEvent`），不能拒绝。
     /// A player aborted digging; not vetoable.
     DamageAbort {
@@ -845,6 +864,7 @@ impl BlockChange<'_> {
             Self::EntityGameEvent { .. } => ENTITY_RECEIVE,
             Self::Damage { .. } => DAMAGE,
             Self::CanBuild { .. } => CAN_BUILD,
+            Self::Harvest { .. } => HARVEST,
             Self::DamageAbort { .. } => DAMAGE_ABORT,
             Self::BeaconEffect { .. } => BEACON,
             Self::Loot { .. } => LOOT,
@@ -899,6 +919,7 @@ impl BlockChange<'_> {
             | Self::Vault { pos, .. }
             | Self::Damage { pos, .. }
             | Self::CanBuild { pos, .. }
+            | Self::Harvest { pos, .. }
             | Self::DamageAbort { pos, .. }
             | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
@@ -1156,6 +1177,27 @@ impl crate::world::World<'_> {
             buildable: &mut value,
         });
         value != 0
+    }
+
+    /// 玩家右键收获、收获物掉出来之前问监听方，返回真表示拒绝；监听方可以改 `items`。
+    /// Ask before a player's harvest drops; true vetoes, and listeners may edit `items`.
+    #[inline]
+    pub(crate) fn vetoes_harvest(
+        &self,
+        player: EntityUid,
+        pos: BlockPos,
+        state: BlockState,
+        hand: mc_bamboo_core::Hand,
+        items: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> bool {
+        self.watches(HARVEST)
+            && self.vetoes(BlockChange::Harvest {
+                player,
+                pos,
+                state,
+                hand,
+                items,
+            })
     }
 
     /// 玩家放弃挖一格之后告诉监听方。游戏层先测 [`DAMAGE_ABORT`] 位。
@@ -1760,6 +1802,12 @@ pub(crate) mod tests {
                         *items = drops.clone();
                     }
                     true
+                }
+                (BlockChange::Harvest { items, .. }, _) if self.drops.is_some() => {
+                    if let Some(drops) = &self.drops {
+                        *items = drops.clone();
+                    }
+                    false
                 }
                 (BlockChange::Craft { result, .. }, _) if self.drops.is_some() => {
                     if let Some(drops) = &self.drops {
@@ -3477,6 +3525,48 @@ pub(crate) mod tests {
         };
         assert_eq!(receive(0), (true, true, vec![]));
         assert_eq!(receive(RECEIVE), (false, false, vec![RECEIVE]));
+    }
+
+    /// 剪刀剪满蜜的蜂巢：没人听时掉 3 个蜜脾、蜜清零；改成一颗钻石就只掉钻石；拒绝时什么都
+    /// 不掉、蜜还是满的。
+    ///
+    /// Shearing a full beehive: unheard three honeycomb drop and the honey clears; rewritten
+    /// to a diamond only that drops; refused nothing drops and the honey stays full.
+    #[test]
+    fn a_harvest_can_be_rewritten_or_refused() {
+        use crate::testing::{actor_holding, use_item};
+        use crate::{context::BlockHit, state::LEVEL_HONEY};
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        let shear = |bits, drops: Option<Vec<ItemStack>>| {
+            let mut level = TestLevel::new();
+            let full = BlockState(blocks::BEEHIVE).with(LEVEL_HONEY, 5);
+            level.set(POS, full);
+            let sink = Arc::new(Veto {
+                drops,
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(bits);
+            let hit = BlockHit {
+                pos: POS,
+                face: Direction::South,
+                location: Vec3::new(0.5, 64.5, 1.0),
+                inside: false,
+            };
+            use_item(&mut level, &actor_holding(items::SHEARS), hit);
+            let ground: Vec<(i32, i32)> = level
+                .entities_table()
+                .iter()
+                .filter_map(|e| e.ground().map(|g| (g.stack.item, g.stack.count)))
+                .collect();
+            (ground, level.get(POS).get(LEVEL_HONEY), seen(&sink))
+        };
+        assert_eq!(shear(0, None), (vec![(items::HONEYCOMB, 3)], 0, vec![]));
+        assert_eq!(
+            shear(HARVEST, Some(vec![ItemStack::new(items::DIAMOND, 1)])),
+            (vec![(items::DIAMOND, 1)], 0, vec![HARVEST])
+        );
+        assert_eq!(shear(HARVEST, None), (vec![], 5, vec![HARVEST]));
     }
 
     /// 方块物品放置：监听方可以让空着的格放不下去，也可以让被实体挡着的格照样放。

@@ -975,6 +975,58 @@ impl Level for RegionLevel<'_> {
         stacks.iter().map(crate::loot_stacks::loot_stack).collect()
     }
 
+    /// `Block.dropFromBlockInteractLootTable`：`block_interact` 参数集，没有工具，
+    /// `getRandomItems(params)` 走表自己的随机序列。
+    ///
+    /// The `block_interact` parameter set without a tool; the table's own random sequence.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
+            return Vec::new();
+        };
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
+        let interacting = interacting
+            .and_then(|uid| self.players.get(&PlayerId(uid)))
+            .map(|p| player_loot_view(&self.chunks, self.block_entities, p));
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            block_state: Some(state),
+            block_entity,
+            interacting_entity: interacting,
+            ..Default::default()
+        };
+        match table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(self.loot_sequences),
+            self.random.source(),
+        ) {
+            Ok(stacks) => stacks.iter().map(crate::loot_stacks::loot_stack).collect(),
+            Err(error) => {
+                tracing::debug!(%error, "skipping block interact loot");
+                Vec::new()
+            }
+        }
+    }
+
     fn brush_loot(
         &mut self,
         pos: BlockPos,

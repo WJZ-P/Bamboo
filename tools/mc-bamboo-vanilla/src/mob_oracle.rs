@@ -381,6 +381,7 @@ enum Line {
     EnderEyeFramePush(Box<ender_eye::EnderEyeFramePushCase>),
     EnderEyeSave(ender_eye::EnderEyeSaveCase),
     BoneMeal(ender_eye::BoneMealCase),
+    Harvest(ender_eye::HarvestCase),
     FireworkElytra(Box<firework::FireworkElytraCase>),
     ArrowDeflect(Box<arrow_deflect::ArrowDeflectCase>),
     ProjectileContact(Box<projectile_contact::Case>),
@@ -2240,6 +2241,45 @@ impl Level for MobLevel {
         self.facts.halloween
     }
 
+    /// `Block.dropFromBlockInteractLootTable`：收获表不读交互实体，这里不给。
+    /// The harvest tables never read the interacting entity, so none is given.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        _interacting: Option<i32>,
+    ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let Ok(table) = mc_bamboo_loot::LootData::built_in().table(table) else {
+            return Vec::new();
+        };
+        let view = LootBlocks(&self.blocks);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            block_state: Some(state),
+            ..Default::default()
+        };
+        table
+            .get_random_items_with_seed(
+                &params,
+                0,
+                Some(&self.loot_sequences),
+                self.random.source(),
+            )
+            .map(|stacks| {
+                stacks
+                    .iter()
+                    .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// `Block.getDrops`：破门时门的下半被形状更新拆掉，掉一扇门（官方 `dropResources`）；
     /// 凋灵破方块时凋灵是 `THIS_ENTITY`。
     fn block_loot_drops(
@@ -3066,6 +3106,7 @@ impl Report {
                 Line::EnderEyeFramePush(case) => self.replay_ender_eye_frame_push(&case),
                 Line::EnderEyeSave(case) => self.replay_ender_eye_save(&case),
                 Line::BoneMeal(case) => self.replay_bone_meal(&case),
+                Line::Harvest(case) => self.replay_harvest(&case),
                 Line::FireworkElytra(case) => self.replay_firework_elytra(&case),
                 Line::BulletContact(case) => self.bullet_contact(&case),
                 Line::MeleeDeflect(case) => self.melee_deflect(&case),

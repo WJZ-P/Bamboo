@@ -1346,6 +1346,15 @@ typedef struct BambooBlockCanBuild {
     BambooHandle state;
     uint8_t buildable;
 } BambooBlockCanBuild;
+#define BAMBOO_PLAYER_HARVEST_BLOCK ((uint16_t)98)
+typedef struct BambooPlayerHarvestBlock {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+    uint8_t hand;
+} BambooPlayerHarvestBlock;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

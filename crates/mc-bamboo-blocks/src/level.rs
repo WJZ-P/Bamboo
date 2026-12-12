@@ -1791,6 +1791,24 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// `Block.dropFromBlockInteractLootTable` 的求值部分：按 `block_interact` 参数集（方块中心、
+    /// 状态、可选的方块实体和交互实体，没有工具）求一张表，走表自己的随机序列。缺省没有
+    /// 收获物，和对拍里清空的表一致。
+    ///
+    /// The evaluation part of `Block.dropFromBlockInteractLootTable` with the `block_interact`
+    /// parameters (centre, state, optional block entity and interacting entity, no tool), using
+    /// the table's random sequence. No items by default, matching the oracle's emptied tables.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        let _ = (table, state, pos, interacting);
+        Vec::new()
+    }
+
     /// 求值一张考古战利品表，返回第一个物品堆。
     /// Evaluate an archaeology loot table and return its first stack.
     fn brush_loot(

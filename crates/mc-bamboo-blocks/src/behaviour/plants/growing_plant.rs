@@ -221,6 +221,20 @@ fn pick_berries(
     if state.try_get(BERRIES) != Some(true) {
         return InteractionResult::Pass;
     }
+    // `dropFromBlockInteractLootTable(harvest/cave_vine)`：先掉发光浆果。这里只有玩家来摘
+    // （狐狸走自己的命令），世界方块事件拒绝时照 Paper 什么都不做，仍算成功。
+    //
+    // Drop the glow berries first. Only players reach here (foxes use their own command); a
+    // refusing listener leaves everything as is, still a success as in Paper.
+    if !world.harvest(
+        "minecraft:harvest/cave_vine",
+        state,
+        pos,
+        source,
+        mc_bamboo_core::Hand::Main,
+    ) {
+        return InteractionResult::Success;
+    }
     // `CaveVines.use` 摘果子前取一个音高，`Mth.randomBetween` 只用一个 `nextFloat`。
     // 它乘的是 `max - min`，和手写的 0.4 差最后一位。
     let pitch = world.random().next_float() * (1.2 - 0.8) + 0.8;

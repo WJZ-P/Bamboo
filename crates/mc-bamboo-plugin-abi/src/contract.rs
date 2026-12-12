@@ -2540,6 +2540,23 @@ macro_rules! records {
                 /// 官方判定能否放置 / Vanilla's placeability.
                 buildable: u8,
             });
+        number!(/// 玩家右键收获方块前 / Player about to harvest a block.
+            PLAYER_HARVEST_BLOCK: u16 = 98);
+        record!(/// 玩家右键摘甜浆果、摘发光浆果或用剪刀从满蜜的蜂巢剪下蜜脾，算出收获物之后、掉出来之前（Paper 的 PlayerHarvestBlockEvent）；收获物用 event_items 读写 / After a player's harvest of sweet berries, glow berries or honeycomb computes the items and before they drop; the items via event_items.
+            PlayerHarvestBlock {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 收获的玩家 / Harvesting player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被收获的格 / Harvested cell.
+                pos: BlockPos,
+                /// 收获前的方块状态 / Block state before the harvest.
+                state: Handle,
+                /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

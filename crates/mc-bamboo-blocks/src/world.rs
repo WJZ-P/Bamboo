@@ -3791,6 +3791,33 @@ impl<'a> World<'a> {
         self.level.mob_loot_drops(loot, origin)
     }
 
+    /// 玩家右键收获：`Block.dropFromBlockInteractLootTable` 求表，世界方块事件（Paper 的
+    /// `PlayerHarvestBlockEvent`）可以改或清空收获物，再逐个 `popResource`。监听方拒绝时
+    /// 返回假，什么都不掉。
+    ///
+    /// A player's harvest: evaluate the block-interact table, let the world block event edit
+    /// or clear the items, then pop each. Returns false when a listener refuses.
+    pub(crate) fn harvest(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        player: crate::entity::EntityUid,
+        hand: mc_bamboo_core::Hand,
+    ) -> bool {
+        self.note_access(pos, true);
+        let mut items = self
+            .level
+            .block_interact_loot(table, state, pos, Some(player));
+        if self.vetoes_harvest(player, pos, state, hand, &mut items) {
+            return false;
+        }
+        for stack in items {
+            self.pop_resource(pos, stack);
+        }
+        true
+    }
+
     /// `Block.getDrops`，见 [`Level::block_loot_drops`]。
     pub(crate) fn block_loot_drops(
         &mut self,

@@ -2703,6 +2703,18 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level
+            .block_interact_loot(table, state, pos, interacting)
+    }
+
     fn brush_loot(
         &mut self,
         pos: BlockPos,
