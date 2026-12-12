@@ -574,8 +574,15 @@ impl PackState {
                 Some(new_world.level_type.id()),
             ),
         };
-        let conflicts =
-            world_registries::generation::conflicts(&self.data.startup_changes, &settings, preset);
+        let conflicts = world_registries::generation::conflicts(
+            &self.data.startup_changes,
+            &settings,
+            preset,
+            self.data
+                .generation
+                .as_ref()
+                .map(|context| &context.pack_links),
+        );
         if conflicts.is_empty() {
             return Ok(());
         }

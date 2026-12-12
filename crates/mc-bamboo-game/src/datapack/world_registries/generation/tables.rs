@@ -18,6 +18,7 @@ use crate::{world_options::WorldGenConfig, worldgen::GenerationContext};
 #[derive(Default)]
 pub(crate) struct Tables {
     root: Option<Value>,
+    changed: Vec<(&'static str, String)>,
 }
 
 impl Tables {
@@ -123,10 +124,20 @@ impl Tables {
         {
             bind_providers(root, &changes, unsupported);
         }
+        self.changed.extend(
+            changes
+                .into_iter()
+                .filter(|change| change.kind != ChangeKind::Filtered)
+                .map(|change| (registry, change.key)),
+        );
         warn_unsupported(registry, &unsupported[start..]);
     }
 
-    pub(crate) fn compile(self, errors: &mut Vec<String>) -> Option<Arc<GenerationContext>> {
+    pub(crate) fn compile(
+        self,
+        errors: &mut Vec<String>,
+        guard: bool,
+    ) -> Option<Arc<GenerationContext>> {
         let root = self.root?;
         if !errors.is_empty() {
             return None;
@@ -140,7 +151,24 @@ impl Tables {
             .ok_or_else(|| "invalid generation tables".to_owned())
             .and_then(Worldgen::from_root);
         match result {
-            Ok(tables) => Some(Arc::new(GenerationContext::new(tables))),
+            Ok(tables) => {
+                let mut context = GenerationContext::new(tables);
+                // 只有同一组选包还包含未支持的改动时才追踪包里的新增引用。
+                // Track new edges only when the same selection has unsupported changes.
+                if guard {
+                    for (registry, key) in self.changed {
+                        let name = registry.trim_start_matches("minecraft:worldgen/");
+                        let mut values = Vec::new();
+                        super::json_strings(&root[name][&key], &mut values);
+                        context
+                            .pack_links
+                            .entry(registry)
+                            .or_default()
+                            .insert(key, values.into_iter().map(str::to_owned).collect());
+                    }
+                }
+                Some(Arc::new(context))
+            }
             Err(error) => {
                 errors.push(error);
                 None

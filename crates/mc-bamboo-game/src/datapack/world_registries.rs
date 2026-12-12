@@ -898,7 +898,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             _ => unreachable!("every wired table has a decoder"),
         }
     }
-    let generation = generation.compile(&mut errors);
+    let generation = generation.compile(&mut errors, !unsupported.is_empty());
     if !errors.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

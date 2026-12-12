@@ -1629,6 +1629,43 @@ mod missing_enabled_pack {
         assert_eq!(snapshot(dir.root()), before);
     }
 
+    #[test]
+    fn save_guard_follows_pack_links_before_writing() {
+        use crate::world_options::{LevelType, WorldGenConfig};
+
+        let tmp = D6TempDir::new("generation-pack-links");
+        let dir = WorldDir::new(&tmp.0);
+        let config = WorldGenConfig {
+            level_type: LevelType::Normal,
+            ..Default::default()
+        };
+        write_pack(
+            &dir,
+            "surface",
+            &[
+                (
+                    "data/minecraft/worldgen/material_rule/overworld.json",
+                    r#"{"type":"sequence","sequence":["probe:extra"]}"#,
+                ),
+                (
+                    "data/probe/worldgen/material_rule/extra.json",
+                    r#"{"type":"sequence","sequence":["overworld_caves"]}"#,
+                ),
+            ],
+        );
+        fs::write(dir.root().join("datapacks/surface/pack.mcmeta"), r#"{
+            "pack":{"description":"surface","min_format":121,"max_format":121},
+            "filter":{"block":[{"namespace":"minecraft","path":"worldgen/material_rule/overworld_caves.json"}]}
+        }"#).unwrap();
+        let before = snapshot(dir.root());
+        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2, &config, None)
+        });
+        let error = opened.err().unwrap().to_string();
+        assert!(error.contains("file/surface filters out minecraft:worldgen/material_rule minecraft:overworld_caves (used by dimension minecraft:overworld)"), "{error}");
+        assert_eq!(snapshot(dir.root()), before);
+    }
+
     /// 海平面可以改，连噪声高度一起改出维度范围仍拒开。新旧世界都不得写盘。
     /// A sea level change is supported, but noise taller than the dimension still fails before writes.
     #[test]

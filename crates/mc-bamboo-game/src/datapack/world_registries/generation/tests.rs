@@ -5,6 +5,10 @@ use crate::{
     world_options::{LevelType, WorldGenConfig},
 };
 
+fn conflicts(changes: &[Change], settings: &Tag, preset: Option<&str>) -> Vec<String> {
+    super::conflicts(changes, settings, preset, None)
+}
+
 fn change(registry: &'static str, key: &str, kind: ChangeKind) -> Change {
     Change {
         registry,
