@@ -59,6 +59,10 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    TrackingStream {
+        name: String,
+        steps: Vec<Vec<String>>,
+    },
     PistonTracking {
         reentered: bool,
         packets: Vec<String>,
@@ -804,6 +808,24 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::TrackingStream { name, steps } => {
+                    self.cases += 1;
+                    let ours =
+                        mc_bamboo_game::entity_tracking::merge::replay_tracking_stream(&name);
+                    self.field(&name, "stream length", steps.len(), ours.len());
+                    for (i, (expected, actual)) in steps.iter().zip(ours).enumerate() {
+                        self.compare_packets(
+                            &format!("tracking {name} step {}", i + 1),
+                            expected,
+                            &actual,
+                        );
+                    }
+                    println!(
+                        "tracking {name}: {} steps, {} packets",
+                        steps.len(),
+                        steps.iter().map(Vec::len).sum::<usize>()
+                    );
                 }
                 Line::PistonTracking { reentered, packets } => {
                     self.cases += 1;

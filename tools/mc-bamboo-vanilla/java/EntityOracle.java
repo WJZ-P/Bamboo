@@ -210,6 +210,9 @@ public final class EntityOracle {
                 cases += fallingPortal(official, out);
             }
             cases += fallingBlockTracking(official, out);
+            for (String name : List.of("sand", "item", "tnt", "boat")) {
+                cases += trackingStream(official, out, name);
+            }
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
             cases += bundleDestroyed(official, out);
@@ -1859,6 +1862,60 @@ public final class EntityOracle {
             }
             if (entity instanceof ItemEntity && !entity.isRemoved()) player.aiStep();
             out.write("{\"y\":" + y + ",\"reach\":" + reach + ",\"packets\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 直接改变同步点的位置或乘客，不夹进物理更新。第 3 步从新观察者一侧逐实体收配对包。
+     * Feed identical positions or passenger changes without physics. Pair a new observer on boat step three. */
+    private static int trackingStream(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var pos = new BlockPos(2, -28, 0);
+        var packets = new DecorPackets(official.registries);
+        Entity base = switch (name) {
+            case "sand" -> FallingBlockEntity.fall(level, pos, Blocks.SAND.defaultBlockState());
+            case "tnt" -> new PrimedTnt(level, 2.5, -28, 0.5, null);
+            case "boat" -> new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+            default -> new ItemEntity(level, 2.5, -28, 0.5, new ItemStack(Items.GRAVEL));
+        };
+        List<Entity> rows = new ArrayList<>();
+        rows.add(base);
+        boolean boat = name.equals("boat");
+        if (boat) {
+            rows.add(new ItemEntity(level, 2.5, -28, 0.5, new ItemStack(Items.STONE)));
+            rows.add(new ItemEntity(level, 2.5, -28, 0.5, new ItemStack(Items.GRAVEL)));
+        }
+        var trackers = new ArrayList<net.minecraft.server.level.ServerEntity>();
+        for (var row : rows) {
+            row.setId(FIRST_ITEM_ID + trackers.size());
+            row.setUUID(new UUID(0, row.getId()));
+            row.snapTo(2.5, -28, 0.5, 0, 0);
+            row.setDeltaMovement(Vec3.ZERO);
+            var tracker = watch(level, row, packets);
+            tracker.sendChanges();
+            trackers.add(tracker);
+        }
+        packets.take();
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        for (int step = 1; step <= (boat ? 6 : 40); step++) {
+            if (step > 1) out.write(",");
+            if (boat) {
+                if (step <= 2 && !rows.get(3 - step).startRiding(base, true, false)) {
+                    throw new AssertionError("passenger " + step);
+                }
+                if (step == 4 || step == 5) rows.get(6 - step).stopRiding();
+            } else {
+                if (step == 20) base.setPos(2.5, -29, 0.5);
+                if (step == 40) base.setPos(2.5, -39, 0.5);
+            }
+            if (boat && step == 3) {
+                var viewer = allocate(ServerPlayer.class);
+                for (var tracker : trackers) tracker.sendPairingData(viewer, packets::add);
+            } else {
+                trackers.forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+            }
+            out.write(jsonStrings(packets.take()));
         }
         out.write("]}\n");
         return 1;

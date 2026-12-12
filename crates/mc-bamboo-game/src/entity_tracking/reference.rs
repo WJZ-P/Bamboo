@@ -237,7 +237,7 @@ impl TrackedEntity {
         }
         // `SteppedInterpolationTracker.updateTracking` 每刻都加一，`getPositionPath`
         // 在发位置包时把攒下的刻数记成一步，然后清空。
-        if !snapshot.data.is_projectile() {
+        if !snapshot.data.has_linear_path() {
             self.ticks_since_step += 1;
         }
         if snapshot.sync_position {

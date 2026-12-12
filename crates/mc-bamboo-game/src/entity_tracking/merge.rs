@@ -138,6 +138,87 @@ pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
     packets
 }
 
+/// 同步点之间只改变位置或乘客。船的第 3 步是新观察者收到的三个配对包组。
+/// Change only positions or riders between syncs. Boat step three pairs all three entities to a new viewer.
+pub fn replay_tracking_stream(name: &str) -> Vec<Vec<Vec<u8>>> {
+    use mc_bamboo_blocks::{World, entity::hooks::RideReason};
+    use mc_bamboo_data::{blocks, registries::entity_type};
+
+    let (mut region, capture) = scene();
+    let pos = BlockPos::new(2, -28, 0);
+    let at = Vec3::new(2.5, -28.0, 0.5);
+    let item = |kind| Entity::ground_item(at, ItemStack::new(kind, 1));
+    let mut rows = vec![match name {
+        "sand" => Entity::falling_block(pos, BlockState(blocks::SAND)),
+        "tnt" => Entity::primed_tnt(at, 0.0),
+        "boat" => Entity::boat(entity_type::OAK_BOAT, at),
+        _ => item(items::GRAVEL),
+    }];
+    let boat = name == "boat";
+    if boat {
+        rows.extend([item(items::STONE), item(items::GRAVEL)]);
+    }
+    let ids: Vec<_> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, mut row)| {
+            row.set_uuid(((FIRST_ENTITY_ID + i as i32) as u128).to_be_bytes());
+            row.position = at;
+            row.delta = Vec3::default();
+            region.entities.spawn_row(row.split())
+        })
+        .collect();
+    sync(&mut region);
+    capture.take(&mut region);
+    let mut steps = Vec::new();
+    for step in 1..=if boat { 6 } else { 40 } {
+        if boat {
+            match step {
+                1 | 2 => {
+                    let (mut level, ticks) = region.block_level();
+                    assert!(World::new(&mut level, ticks).start_riding_with_limit(
+                        ids[3 - step],
+                        ids[0],
+                        2
+                    ));
+                }
+                3 => {
+                    let snapshots = ids
+                        .iter()
+                        .map(|&id| Snapshot::of(region.entities.public_at(id).unwrap()))
+                        .collect::<Vec<_>>();
+                    let index = PassengerIndex::of(&snapshots);
+                    steps.push(
+                        snapshots
+                            .iter()
+                            .flat_map(|s| {
+                                region.entity_tracking.tracked[&s.id].pairing_packets_in(s, &index)
+                            })
+                            .collect(),
+                    );
+                    continue;
+                }
+                4 | 5 => crate::riding::entity_remove_vehicle(
+                    &mut region,
+                    ids[6 - step],
+                    RideReason::Voluntary,
+                ),
+                _ => {}
+            }
+        } else if step == 20 || step == 40 {
+            region
+                .entities
+                .with_mut(ids[0], |e| {
+                    e.position.y = if step == 20 { -29.0 } else { -39.0 }
+                })
+                .unwrap();
+        }
+        sync(&mut region);
+        steps.push(capture.take(&mut region));
+    }
+    steps
+}
+
 /// 同一推动面撞到两个展示框，记录方块实体阶段的移除次序。
 /// Capture the removal order of two frames struck by one moving face during the block entity phase.
 pub fn replay_piston_removals(threads: usize, reentered: bool) -> Vec<Vec<u8>> {
@@ -323,6 +404,56 @@ pub fn replay_boundaries(name: &str, threads: usize, ticks: usize) -> Vec<Bounda
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_interpolation_uses_linear_relative_and_absolute_paths() {
+        let relative = packet_body(&MoveEntityPos {
+            entity_id: FIRST_ENTITY_ID,
+            delta: VecDelta::Linear(PositionDelta {
+                x: 0,
+                y: -4096,
+                z: 0,
+            }),
+            on_ground: false,
+        });
+        let absolute = packet_body(&EntityPositionSync {
+            entity_id: FIRST_ENTITY_ID,
+            path: PositionPath::Linear(Vec3::new(2.5, -39.0, 0.5)),
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: false,
+        });
+        for name in ["item", "sand", "tnt"] {
+            let packets = replay_tracking_stream(name);
+            assert_eq!(packets[19], std::slice::from_ref(&relative), "{name}");
+            assert_eq!(packets[39], std::slice::from_ref(&absolute), "{name}");
+            assert_eq!(packets.iter().map(Vec::len).sum::<usize>(), 2);
+        }
+    }
+
+    #[test]
+    fn new_observer_gets_the_ordered_list_with_the_boat_and_each_passenger() {
+        let packets = replay_tracking_stream("boat");
+        let vehicle = FIRST_ENTITY_ID;
+        let first = vehicle + 2;
+        let second = vehicle + 1;
+        let list = |passengers: &[i32]| {
+            packet_body(&SetPassengers {
+                vehicle,
+                passengers,
+            })
+        };
+        assert_eq!(packets[0], [list(&[first])]);
+        let both = list(&[first, second]);
+        assert_eq!(packets[1], std::slice::from_ref(&both));
+        assert_eq!(packets[2].len(), 8);
+        for index in [1, 4, 7] {
+            assert_eq!(packets[2][index], both);
+        }
+        assert_eq!(packets[3], [list(&[second])]);
+        assert_eq!(packets[4], [list(&[])]);
+        assert!(packets[5].is_empty());
+    }
 
     #[test]
     fn piston_removes_both_frames_during_the_push() {

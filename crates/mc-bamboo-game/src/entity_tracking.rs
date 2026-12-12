@@ -601,7 +601,8 @@ impl TrackedEntity {
         // Vanilla skips empty metadata in `sendPairingData`; keep existing empty-packet behaviour for legacy kinds.
         if !matches!(
             snapshot.data,
-            KindData::Arrow(_)
+            KindData::Boat(_)
+                | KindData::Arrow(_)
                 | KindData::LlamaSpit(_)
                 | KindData::Painting(_)
                 | KindData::ItemFrame(_)
@@ -771,7 +772,7 @@ impl TrackedEntity {
         }
         // `SteppedInterpolationTracker.updateTracking` 每刻都加一，`getPositionPath`
         // 在发位置包时把攒下的刻数记成一步，然后清空。
-        if !snapshot.data.is_projectile() {
+        if !snapshot.data.has_linear_path() {
             self.ticks_since_step += 1;
         }
         if snapshot.sync_position {
@@ -1444,13 +1445,15 @@ impl<'a> KindData<'a> {
         }
     }
 
-    /// `InterpolationHandler.NO_OP` 的弹射物：位置包不带攒下的步数。
-    ///
-    /// Projectiles with a no-op interpolation handler: no stepped position paths.
-    fn is_projectile(&self) -> bool {
+    /// 沿用 `Entity.createInterpolationHandler` 的实体发线性路径，不累计插值步数。
+    /// Entities using the default no-op handler send linear paths without accumulating steps.
+    fn has_linear_path(&self) -> bool {
         matches!(
             self,
-            Self::Arrow(_)
+            Self::FallingBlock { .. }
+                | Self::Item { .. }
+                | Self::Tnt { .. }
+                | Self::Arrow(_)
                 | Self::Egg(_)
                 | Self::LlamaSpit(_)
                 | Self::SplashPotion(_)
