@@ -595,6 +595,10 @@ impl Level for TestLevel {
         }
     }
 
+    fn known_container(&self, pos: BlockPos) -> bool {
+        self.containers.contains_key(&pos)
+    }
+
     fn with_container(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
         let Some(slots) = self.containers.get_mut(&pos) else {
             return false;
