@@ -38484,13 +38484,14 @@ public final class MobOracle {
             if (packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket) return 3;
             if (packet instanceof net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket) return 4;
             if (packet instanceof net.minecraft.network.protocol.game.ClientboundPlayerCombatEnterPacket) return 5;
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundExplodePacket) return 6;
             return -1;
         }
 
         private static void recordHitPacket(JsonArray hits, int kind, int recipient, PlayerTrackers trackers,
                 int attacker, net.minecraft.network.FriendlyByteBuf buf) {
             JsonArray row = spawnInts(recipient, kind);
-            if (kind != 5) {
+            if (kind < 5) {
                 int index = trackers.playerIndex(buf.readVarInt());
                 if (index < 0) return;
                 row.add(index);
@@ -38520,6 +38521,15 @@ public final class MobOracle {
         }
 
         private static void mobAttacks(List<Sc> all) {
+            for (boolean blast : new boolean[] {false, true}) {
+                Sc sc = incomingHit("creeper_" + (blast ? "protected" : "armor"), "creeper", 2, 54);
+                sc.entities.getFirst().addProperty("x", 6.0);
+                sc.noGrief = true;
+                JsonObject chest = give(sc.players.getFirst(), "chest", Items.DIAMOND_CHESTPLATE, 1);
+                if (blast) enchant(chest, "blast_protection", 4);
+                sc.act(15, "mobAttack", 0);
+                all.add(sc);
+            }
             for (String kind : new String[] {"skeleton", "stray"}) {
                 Sc sc = incomingHit("arrow_" + kind, kind, 2, 36);
                 sc.block(6, 67, 0, Blocks.STONE.defaultBlockState());
@@ -39361,7 +39371,9 @@ public final class MobOracle {
                         case "mobAttack" -> {
                             Mob attacker = (Mob) entities.getFirst();
                             setRandom(attacker, 7351L);
-                            if (attacker instanceof net.minecraft.world.entity.monster.skeleton.AbstractSkeleton archer
+                            if (attacker instanceof net.minecraft.world.entity.monster.Creeper creeper) {
+                                creeper.ignite();
+                            } else if (attacker instanceof net.minecraft.world.entity.monster.skeleton.AbstractSkeleton archer
                                     && archer.getMainHandItem().is(Items.BOW)) {
                                 // 岛的第一个实体种子给了射手。The first entity seed belongs to the archer.
                                 world.entitySeeds.nextLong();

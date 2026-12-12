@@ -92,7 +92,8 @@ pub struct PlayerEventTick {
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
-    /// 玩家收到的伤害、受击动画、效果和进入战斗包。 / Damage, hurt animation, effect and combat entry packets to players.
+    /// 玩家收到的伤害、受击动画、效果、进入战斗和爆炸包。
+    /// Damage, hurt animation, effect, combat entry and explosion packets to players.
     pub hit_packets: Vec<Vec<i32>>,
     /// 饥饿、缓慢、凋零的剩余时间和等级。 / Remaining duration and amplifier of hunger, slowness and wither.
     pub hit_effects: Vec<[i32; 6]>,
@@ -217,10 +218,11 @@ fn collect_player_motion(
                 clientbound::UPDATE_MOB_EFFECT => 3,
                 clientbound::REMOVE_MOB_EFFECT => 4,
                 clientbound::PLAYER_COMBAT_ENTER => 5,
+                clientbound::EXPLODE => 6,
                 _ => continue,
             };
             let mut hit = vec![recipient as i32, kind];
-            if packet_id != clientbound::PLAYER_COMBAT_ENTER {
+            if kind < 5 {
                 let id = packet.varint().map_err(|e| e.to_string())?;
                 let Some(index) = players.iter().position(|(player, _)| player.0 == id) else {
                     continue;

@@ -5387,6 +5387,7 @@ pub fn attack_for_oracle(me: &mut Entity, ctx: &mut dyn EntityCtx, target: i32) 
         };
         let victim = super::goals::CombatTarget::player(player, true);
         match mob.mob_type {
+            MobType::Creeper => mob.creeper.ignited = true,
             MobType::IronGolem => super::iron_golem::do_hurt_target(me, mob, ctx, victim),
             MobType::Skeleton | MobType::Stray => {
                 if let Some(slot) = super::skeleton::bow_slot(mob) {
