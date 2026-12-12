@@ -56,6 +56,7 @@ public final class PathOracle {
                 var oracle = new PathOracle(official, out, args.length == 0 ? "" : args[0]);
                 oracle.ground();
                 oracle.water();
+                oracle.walls();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -220,6 +221,22 @@ public final class PathOracle {
                 check(name + "_kelp", type, pool().fill(14, 60, 1, 15, 62, 4, Blocks.KELP_PLANT.defaultBlockState()),
                         submerged, false, far, 20, 0, 320, 1);
             }
+        }
+    }
+
+    private void walls() throws Exception {
+        for (var type : List.of(EntityTypes.SPIDER, EntityTypes.CAVE_SPIDER)) {
+            String name = "climb_" + BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath();
+            Terrain tower = new Terrain().fill(15, 60, 0, 18, 65, 4, Blocks.STONE.defaultBlockState());
+            check(name + "_top", type, tower, START, true, new int[]{16, 66, 2}, 20, 0, 192, 1);
+            check(name + "_detour", type, tower, START, true, END, 20, 0, 192, 1);
+            check(name + "_limit", type, tower, START, true, END, 20, 0, 6, 1);
+            check(name + "_ledge", type, tower, new int[]{16, 66, 2}, true, END, 20, 0, 192, 1);
+            check(name + "_gap", type, new Terrain().door(Blocks.OAK_DOOR, true), START, true, END, 20, 0, 192, 1);
+            check(name + "_fence", type, new Terrain().barrier(Blocks.OAK_FENCE.defaultBlockState()),
+                    START, true, END, 20, 0, 192, 1);
+            tower.missing = new int[]{1, 0};
+            check(name + "_unloaded", type, tower, START, true, END, 20, 0, 192, 1);
         }
     }
 }
