@@ -139,4 +139,5 @@ fn hot_dispatch_bench() {
     measure!(LocaleChange,previous:abi::Str::borrowed("en_us"),language:abi::Str::borrowed("zh_cn"));
     measure!(ResourcePackStatus);
     measure!(PlayerInput);
+    measure!(PlayerJump);
 }

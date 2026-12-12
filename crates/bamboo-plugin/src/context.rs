@@ -862,6 +862,8 @@ pub enum EventData<'a> {
     ResourcePackStatus(abi::ResourcePackStatus),
     /// 客户端输入变化，只读 / Changed client input, read only.
     PlayerInput(abi::PlayerInput),
+    /// 地面起跳前可取消 / Cancellable before a ground jump.
+    PlayerJump(abi::PlayerJump),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1425,6 +1427,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_INPUT => {
             let e = record!(abi::PlayerInput);
             (e.player, EventData::PlayerInput(e))
+        }
+        abi::PLAYER_JUMP => {
+            let e = record!(abi::PlayerJump);
+            (e.player, EventData::PlayerJump(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

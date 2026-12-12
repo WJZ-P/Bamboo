@@ -34,6 +34,24 @@ fn hot_path_allocations() {
     });
     assert_eq!(r.players[&id].position(), start);
     assert_eq!(r.players[&id].yaw, 151.0);
+    let up = Vec3::new(start.x, start.y + 0.42, start.z);
+    let (_, jumps) = allocations(|| {
+        for _ in 0..N {
+            movement::on_move_player(r, id, Some(up), None, false, false);
+            movement::on_client_tick_end(r, id);
+            movement::on_move_player(r, id, Some(start), None, true, false);
+            movement::on_client_tick_end(r, id);
+        }
+    });
+    assert_eq!(
+        r.players[&id]
+            .item_use_stats
+            .counter
+            .get(crate::stats::Stat::custom(
+                mc_bamboo_data::registries::custom_stat::JUMP
+            )),
+        N as i32
+    );
     let (_, teleport) = allocations(|| {
         for _ in 0..N {
             assert!(!plugin::refuses_teleport(
@@ -159,6 +177,6 @@ fn hot_path_allocations() {
     };
     assert_eq!(data.items[0].count, 1);
     println!(
-        "rounds={N} motion={motion} teleport_pair={teleport} input={input} options={options} hopper={push_pull} dropper={dispense} cart={suction}"
+        "rounds={N} motion={motion} jumps={jumps} teleport_pair={teleport} input={input} options={options} hopper={push_pull} dropper={dispense} cart={suction}"
     );
 }

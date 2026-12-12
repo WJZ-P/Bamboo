@@ -109,6 +109,7 @@
 | 132 | `LOCALE_CHANGE` | `LocaleChange` | 48 / 8 | `player@8 Handle` `previous@16 Str` `language@32 Str` | 只读 |
 | 133 | `RESOURCE_PACK_STATUS` | `ResourcePackStatus` | 40 / 8 | `player@8 Handle` `pack@16 Uuid` `action@32 u8` | 只读 |
 | 134 | `PLAYER_INPUT` | `PlayerInput` | 24 / 8 | `player@8 Handle` `previous@16 u8` `flags@17 u8` | 只读 |
+| 135 | `PLAYER_JUMP` | `PlayerJump` | 80 / 8 | `player@8 Handle` `from@16 Location` `to@48 Location` | 可取消 |
 
 ## 监听位
 

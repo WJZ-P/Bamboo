@@ -99,3 +99,70 @@ fn validated_motion_coalesces_duplicates_and_restores_the_entire_pose() {
         1
     );
 }
+
+#[test]
+fn jump_veto_precedes_impulse_statistics_and_movement() {
+    use mc_bamboo_data::registries::custom_stat;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Jump;
+    static JUMPS: AtomicUsize = AtomicUsize::new(0);
+    impl Plugin for Jump {
+        fn on_load(reg: &Registrar) -> Result<Self, Status> {
+            reg.event(abi::PLAYER_JUMP, abi::NORMAL, false, 0)?;
+            Ok(Self)
+        }
+        fn on_enable(&self) -> Status {
+            Status::OK
+        }
+        fn on_disable(&self) -> Status {
+            Status::OK
+        }
+        fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
+            let EventData::PlayerJump(e) = event.data else {
+                unreachable!()
+            };
+            assert_eq!(e.to.y, e.from.y + 0.42);
+            if JUMPS.fetch_add(1, Ordering::Relaxed) == 0 {
+                assert_eq!(event.set_cancelled(true), Status::OK);
+            }
+            Ok(())
+        }
+    }
+    bamboo_plugin::export_plugin!(Jump, static_when = test);
+    let mut h = Harness::new(2);
+    if let Some(session) = h.world.plugins.take() {
+        session.hooks.disable();
+        h.world.master.global.plugin_timers = Default::default();
+    }
+    let mut loader = mc_bamboo_plugin::Loader::default();
+    unsafe {
+        loader
+            .register("jump", Path::new("."), bamboo_plugin_v1())
+            .unwrap()
+    }
+    h.world.install_plugins(loader.freeze().unwrap(), false);
+    let id = h.join_and_settle("Maple").id;
+    let r = h.region();
+    let start = r.players[&id].position();
+    let up = Vec3::new(start.x, start.y + 0.42, start.z);
+    let stat = crate::stats::Stat::custom(custom_stat::JUMP);
+    movement::on_move_player(r, id, Some(start), None, true, false);
+    movement::on_client_tick_end(r, id);
+    let velocity = r.players[&id].motion.delta;
+    movement::on_move_player(r, id, Some(up), None, false, false);
+    let p = &r.players[&id];
+    assert_eq!(p.position(), start);
+    assert_eq!(p.motion.delta, velocity);
+    assert_eq!(p.item_use_stats.counter.get(stat), 0);
+    assert_eq!(p.teleport.awaiting_position, Some(start));
+    let ack = p.teleport.latest_id;
+    movement::on_accept_teleportation(r, id, ack, start, (0.0, 0.0));
+    movement::on_client_tick_end(r, id);
+    movement::on_move_player(r, id, Some(start), None, true, false);
+    movement::on_client_tick_end(r, id);
+    movement::on_move_player(r, id, Some(up), None, false, false);
+    assert_eq!(r.players[&id].position(), up);
+    assert_eq!(r.players[&id].item_use_stats.counter.get(stat), 1);
+    assert_eq!(JUMPS.load(Ordering::Relaxed), 2);
+    h.world.plugins.as_ref().unwrap().hooks.disable();
+}

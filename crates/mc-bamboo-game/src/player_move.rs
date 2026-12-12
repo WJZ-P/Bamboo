@@ -1309,6 +1309,26 @@ fn apply_change<const CONFIRM: bool>(
     let from_last = change.target.subtract(player.motion.last_good);
     let moved_up = from_last.y > 0.0;
     if player.on_ground && !change.on_ground && moved_up {
+        if !CONFIRM
+            && region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_JUMP)
+            && crate::plugin::player_jump(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                change.target,
+            )
+        {
+            movement::teleport(
+                player,
+                &mut region.links,
+                &mut region.player_grid,
+                region.tick,
+                start,
+            );
+            return None;
+        }
         jump_from_ground(player);
     }
     let stands = player.motion.vertical_collision_below;

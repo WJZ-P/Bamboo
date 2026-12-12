@@ -3265,6 +3265,19 @@ macro_rules! records {
                 /// 新输入位 / New input bits.
                 flags: u8,
             });
+        number!(/// 地面起跳前可取消 / Cancellable before a ground jump.
+            PLAYER_JUMP: u16 = 135);
+        record!(/// 地面起跳前可取消 / Cancellable before a ground jump.
+            PlayerJump {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 起跳前位置 / Position before the jump.
+                from: Location,
+                /// 客户端请求位置 / Requested position.
+                to: Location,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

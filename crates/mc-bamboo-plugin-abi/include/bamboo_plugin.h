@@ -1727,6 +1727,13 @@ typedef struct BambooPlayerInput {
     uint8_t previous;
     uint8_t flags;
 } BambooPlayerInput;
+#define BAMBOO_PLAYER_JUMP ((uint16_t)135)
+typedef struct BambooPlayerJump {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooLocation from;
+    BambooLocation to;
+} BambooPlayerJump;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

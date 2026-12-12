@@ -718,3 +718,24 @@ pub(crate) fn player_input(
         );
     }
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn player_jump(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    to: Vec3,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerJump {
+            header: header::<abi::PlayerJump>(),
+            player: handle(p.id),
+            from: location(p.dim, p.position()),
+            to: location(p.dim, to),
+        },
+    )
+}

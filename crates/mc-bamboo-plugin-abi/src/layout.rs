@@ -228,3 +228,4 @@ record_layout!(ClientOptions; header: EventHeader, player: Handle, language: Str
 record_layout!(LocaleChange; header: EventHeader, player: Handle, previous: Str, language: Str);
 record_layout!(ResourcePackStatus; header: EventHeader, player: Handle, pack: Uuid, action: u8);
 record_layout!(PlayerInput; header: EventHeader, player: Handle, previous: u8, flags: u8);
+record_layout!(PlayerJump; header: EventHeader, player: Handle, from: Location, to: Location);
