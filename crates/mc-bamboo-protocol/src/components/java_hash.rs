@@ -11,7 +11,10 @@
 //! into a fresh map and then writes bucket order. This table reproduces that
 //! so a re-encoded compound matches the official bytes.
 
+mod tree;
+
 use mc_bamboo_nbt::Tag;
+use tree::Tree;
 
 /// `HashMap` 第一次 `put` 时的容量。
 const INITIAL_CAPACITY: usize = 16;
@@ -26,13 +29,13 @@ const MIN_TREEIFY_CAPACITY: usize = 64;
 /// 按插入顺序放进 Java `HashMap` 之后的遍历下标。
 ///
 /// 键已经在表里时只换值，位置不动。容量至少 64 且某个桶超过 8 个结点时，
-/// 官方会改成红黑树；组件表凑不出那种情况，这里仍按链表顺序走。
+/// 按红黑树选插入位置，树根排在桶首。
 ///
 /// Indexes in Java `HashMap` iteration order after inserting `keys` in order.
 ///
 /// An existing key only replaces the value and stays put. A bin that grows past
-/// eight nodes at capacity 64 or more becomes a red-black tree. Component maps
-/// do not reach that, so this still walks the linked list.
+/// eight nodes at capacity 64 or more uses a red-black tree for insertion and
+/// moves its root to the front.
 pub fn iteration_order(keys: &[String]) -> Vec<usize> {
     let mut map = StringMap::default();
     for (index, key) in keys.iter().enumerate() {
@@ -168,6 +171,7 @@ pub fn hash_order(tag: Tag) -> Tag {
 #[derive(Default)]
 struct StringMap {
     buckets: Vec<Vec<Node>>,
+    trees: std::collections::BTreeMap<usize, Tree>,
     len: usize,
 }
 
@@ -198,8 +202,15 @@ impl StringMap {
             });
             existing
         };
-        if existing >= TREEIFY_THRESHOLD && self.buckets.len() < MIN_TREEIFY_CAPACITY {
-            self.resize();
+        if let Some(tree) = self.trees.get_mut(&bucket_index) {
+            tree.insert(&self.buckets[bucket_index]);
+        } else if existing >= TREEIFY_THRESHOLD {
+            if self.buckets.len() < MIN_TREEIFY_CAPACITY {
+                self.resize();
+            } else {
+                self.trees
+                    .insert(bucket_index, Tree::build(&self.buckets[bucket_index]));
+            }
         }
         self.len += 1;
         if self.len * LOAD_DENOMINATOR > self.buckets.len() * LOAD_NUMERATOR {
@@ -208,23 +219,52 @@ impl StringMap {
     }
 
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.buckets.iter().flatten().map(|node| node.index)
+        self.buckets.iter().enumerate().flat_map(|(bin, bucket)| {
+            let tree = self.trees.get(&bin);
+            (0..bucket.len()).map(move |at| bucket[tree.map_or(at, |t| t.index(at))].index)
+        })
     }
 
     fn resize(&mut self) {
         let old_capacity = self.buckets.len();
-        let new_capacity = old_capacity * 2;
-        let old = std::mem::take(&mut self.buckets);
-        self.buckets = (0..new_capacity).map(|_| Vec::new()).collect();
-        for bucket in old {
-            for node in bucket {
-                let low = node.hash as usize & (old_capacity - 1);
-                let index = if node.hash as usize & old_capacity == 0 {
-                    low
-                } else {
-                    low + old_capacity
-                };
-                self.buckets[index].push(node);
+        self.buckets.resize_with(2 * old_capacity, Vec::new);
+        for low in 0..old_capacity {
+            let high = low + old_capacity;
+            let bucket = &mut self.buckets[low];
+            if bucket.is_empty() {
+                continue;
+            }
+            let upper = |node: &Node| (node.hash as usize & old_capacity) != 0;
+            if bucket.iter().all(|node| upper(node) == upper(&bucket[0])) {
+                let to = if upper(&bucket[0]) { high } else { low };
+                if let Some(tree) = self.trees.remove(&low)
+                    && bucket.len() > 6
+                {
+                    self.trees.insert(to, tree);
+                }
+                self.buckets.swap(low, to);
+                continue;
+            }
+            // 只有分到两边时才按原链顺序重建，短的一边退回普通桶。
+            // Only split trees rebuild from linked order. Short sides revert to lists.
+            let tree = self.trees.remove(&low);
+            let old = std::mem::take(bucket);
+            if let Some(tree) = tree {
+                let mut nodes: Vec<_> = old.into_iter().map(Some).collect();
+                for pos in 0..nodes.len() {
+                    if let Some(node) = nodes[tree.index(pos)].take() {
+                        self.buckets[if upper(&node) { high } else { low }].push(node);
+                    }
+                }
+                for bin in [low, high] {
+                    if self.buckets[bin].len() > 6 {
+                        self.trees.insert(bin, Tree::build(&self.buckets[bin]));
+                    }
+                }
+            } else {
+                for node in old {
+                    self.buckets[if upper(&node) { high } else { low }].push(node);
+                }
             }
         }
     }
@@ -245,6 +285,22 @@ fn spread(key: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::hash_set_order;
+
+    #[test]
+    fn a_tree_bin_moves_the_root_and_inserts_after_the_parent() {
+        let keys: Vec<String> = (0..16)
+            .map(|i| {
+                (0..4)
+                    .rev()
+                    .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            iteration_order(&keys),
+            [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        );
+    }
 
     #[test]
     fn hash_set_order_drops_duplicates_and_follows_buckets() {

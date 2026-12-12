@@ -696,6 +696,7 @@ pub fn run(
     let text = String::from_utf8(output.stdout)
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut stats = Stats::default();
+    let mut seen_compounds = 0;
     let mut seen_arguments = Vec::new();
     let mut seen_selectors = Vec::new();
     let mut seen_advancements = Vec::new();
@@ -712,6 +713,23 @@ pub fn run(
                 {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
+            }
+            Some("compound") => {
+                let input = line_string(&value, "input")?;
+                let expected = line_string(&value, "result")?;
+                let keys: Vec<_> = input.split(',').map(str::to_owned).collect();
+                let order = mc_bamboo_protocol::components::java_hash::iteration_order(&keys);
+                let ours = order
+                    .into_iter()
+                    .map(|i| keys[i].as_str())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if ours != expected {
+                    stats.mismatches.push(format!(
+                        "compound {seen_compounds}: java {expected}, rust {ours}"
+                    ));
+                }
+                seen_compounds += 1;
             }
             Some("selector") => {
                 let input = line_string(&value, "input")?;
@@ -790,6 +808,11 @@ pub fn run(
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
+    }
+    if seen_compounds != 3 * 96 {
+        return Err(format!(
+            "expected 288 compound orders, got {seen_compounds}"
+        ));
     }
     if seen_arguments != ARGUMENT_CASES {
         return Err("missing or unexpected argument cases".into());

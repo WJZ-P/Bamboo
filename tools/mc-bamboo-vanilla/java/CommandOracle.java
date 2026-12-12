@@ -92,6 +92,33 @@ public final class CommandOracle {
         System.exit(0);
     }
 
+    // 相同散列和只在扩容后分开的桶。逐次读取官方集合的实际遍历顺序。
+    // Equal hashes and bins that split on growth. Read actual iteration after each edit.
+    private static void emitCollisions(Writer out) throws Exception {
+        for (int pattern = 0; pattern < 3; pattern++) {
+            var compound = new net.minecraft.nbt.CompoundTag();
+            var keys = new ArrayList<String>();
+            int serial = 0;
+            for (int step = 0; step < 96; step++) {
+                int value = pattern == 0 ? step : (step * 51 + 29) & 127;
+                StringBuilder text = new StringBuilder();
+                for (int bit = 6; bit >= 0; bit--) {
+                    text.append((value & (1 << bit)) == 0 ? "Aa" : "BB");
+                }
+                String key = text.toString();
+                if (pattern == 2) {
+                    do {
+                        key = "bin" + serial++;
+                    } while (((key.hashCode() ^ (key.hashCode() >>> 16)) & 63) != 3);
+                }
+                compound.putInt(key, step);
+                keys.add(key);
+                out.write("{\"type\":\"compound\",\"input\":" + quote(String.join(",", keys))
+                        + ",\"result\":" + quote(String.join(",", compound.keySet())) + "}\n");
+            }
+        }
+    }
+
     private static void run(String[] args, PrintStream log) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
@@ -104,6 +131,7 @@ public final class CommandOracle {
             out.write("\",\"protocol\":");
             out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
             out.write("}\n");
+            emitCollisions(out);
             for (String input : SELECTORS) {
                 emit(out, input);
             }
