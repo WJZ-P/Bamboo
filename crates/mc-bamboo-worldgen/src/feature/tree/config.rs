@@ -8,15 +8,9 @@
 
 use serde_json::Value;
 
-use crate::{
-    feature::{state::parse_state, state_provider::StateProvider},
-    random::WorldgenRandom,
-};
+use crate::feature::state_provider::StateProvider;
 
-use super::{
-    Pos, TreePlace, cannot_replace_below_trunk, decorator::Decorator, foliage::FoliagePlacer,
-    root::RootPlacer, trunk::TrunkPlacer,
-};
+use super::{decorator::Decorator, foliage::FoliagePlacer, root::RootPlacer, trunk::TrunkPlacer};
 
 /// 一棵树的全部已解析配置。
 ///
@@ -27,35 +21,48 @@ pub struct TreeConfig {
     pub root: Option<RootPlacer>,
     pub trunk_provider: StateProvider,
     pub foliage_provider: StateProvider,
-    pub below_trunk: BelowTrunk,
+    pub below_trunk: StateProvider,
     pub size: FeatureSize,
     pub decorators: Vec<Decorator>,
     pub ignore_vines: bool,
 }
 
 impl TreeConfig {
+    /// 用共享注册表解析树木配置。
+    ///
+    /// Parse the tree configuration with the shared registry.
     pub fn parse(config: &Value) -> Option<Self> {
+        Self::parse_with(config, &super::shared_provider)
+    }
+
+    /// 按当前世界的注册表解析方块状态提供器。
+    ///
+    /// Resolve block state providers against the current world's registry.
+    pub(super) fn parse_with<'a>(
+        config: &Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         if object.get("type").and_then(Value::as_str) != Some("minecraft:tree") {
             return None;
         }
         let root = match object.get("root_placer") {
-            Some(root) => Some(RootPlacer::parse(root)?),
+            Some(root) => Some(RootPlacer::parse_with(root, lookup)?),
             None => None,
         };
         let decorators = object
             .get("decorators")?
             .as_array()?
             .iter()
-            .map(Decorator::parse)
+            .map(|entry| Decorator::parse_with(entry, lookup))
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             trunk: TrunkPlacer::parse(object.get("trunk_placer")?)?,
             foliage: FoliagePlacer::parse(object.get("foliage_placer")?)?,
             root,
-            trunk_provider: StateProvider::parse(object.get("trunk_provider")?)?,
-            foliage_provider: StateProvider::parse(object.get("foliage_provider")?)?,
-            below_trunk: BelowTrunk::parse(object.get("below_trunk_provider")?)?,
+            trunk_provider: StateProvider::parse_with(object.get("trunk_provider")?, lookup)?,
+            foliage_provider: StateProvider::parse_with(object.get("foliage_provider")?, lookup)?,
+            below_trunk: StateProvider::parse_with(object.get("below_trunk_provider")?, lookup)?,
             size: FeatureSize::parse(object.get("minimum_size")?)?,
             decorators,
             ignore_vines: object
@@ -63,55 +70,6 @@ impl TreeConfig {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
         })
-    }
-}
-
-/// `below_trunk_provider`：树干正下方那一格放什么。
-///
-/// `below_trunk_provider`: what goes directly below the trunk.
-pub enum BelowTrunk {
-    /// 注册表引用 `minecraft:soil_beneath_tree`：一条规则的 `RuleBasedStateProvider`，
-    /// 当前方块不在 `cannot_replace_below_tree_trunk` 标签里就给泥土，否则不放。
-    ///
-    /// The registry reference `minecraft:soil_beneath_tree`: a one-rule
-    /// `RuleBasedStateProvider` giving dirt unless the current block is in the
-    /// `cannot_replace_below_tree_trunk` tag, in which case nothing is placed.
-    SoilBeneathTree { dirt: u32 },
-    /// 内联的 `BlockStateProvider`，总是给出状态。
-    ///
-    /// An inline `BlockStateProvider`, which always yields a state.
-    Provider(StateProvider),
-}
-
-impl BelowTrunk {
-    fn parse(value: &Value) -> Option<Self> {
-        match value {
-            Value::String(name) if name == "minecraft:soil_beneath_tree" => {
-                let dirt = parse_state(&Value::String("minecraft:dirt".to_owned())).ok()?;
-                Some(Self::SoilBeneathTree { dirt })
-            }
-            Value::String(_) => None,
-            _ => Some(Self::Provider(StateProvider::parse(value)?)),
-        }
-    }
-
-    /// 官方 `TrunkPlacer.placeBelowTrunkBlock`。
-    ///
-    /// Official `TrunkPlacer.placeBelowTrunkBlock`.
-    pub(crate) fn place(&self, place: &mut TreePlace<'_, '_>, random: &WorldgenRandom, pos: Pos) {
-        let state = match self {
-            Self::SoilBeneathTree { dirt } => {
-                if cannot_replace_below_trunk(place.get_block(pos)) {
-                    return;
-                }
-                *dirt
-            }
-            Self::Provider(provider) => match provider.get_state(random) {
-                Some(state) => state,
-                None => return,
-            },
-        };
-        place.set_trunk(pos, state);
     }
 }
 
@@ -190,6 +148,64 @@ mod tests {
         // pale_oak 带 pale_moss 装饰器，递归放 pale_moss_patch 的路径已移植。
         // pale_oak has the pale_moss decorator, whose recursive patch is ported.
         assert!(TreeConfig::parse(&features["minecraft:pale_oak"]).is_some());
+    }
+
+    #[test]
+    fn tree_providers_use_the_supplied_registry_including_vanilla_keys() {
+        use crate::feature::dispatch::parse_leaf;
+        use mc_bamboo_data::blocks::CLAY;
+        use serde_json::json;
+
+        let registry = crate::Worldgen::shared().unwrap().features();
+        let feature = |name| {
+            &registry
+                .feature(registry.feature_id(name).unwrap())
+                .unwrap()
+                .config
+        };
+        let clay = json!({"id":"minecraft:clay"});
+        let lookup = |name: &str| match name {
+            "test:provider"
+            | "minecraft:soil_beneath_tree"
+            | "minecraft:podzol_beneath_tree"
+            | "minecraft:mangrove_propagule" => Some(&clay),
+            _ => None,
+        };
+        let spruce = TreeConfig::parse_with(feature("minecraft:mega_spruce"), &lookup).unwrap();
+        assert_eq!(spruce.below_trunk.possible_states(), [CLAY]);
+        let Decorator::AlterGround { provider } = &spruce.decorators[0] else {
+            panic!()
+        };
+        assert_eq!(provider.possible_states(), [CLAY]);
+        let mut tree = feature("minecraft:mangrove").clone();
+        for path in [
+            "/trunk_provider",
+            "/foliage_provider",
+            "/root_placer/root_provider",
+            "/root_placer/above_root_placement/above_root_provider",
+            "/root_placer/mangrove_root_placement/muddy_roots_provider",
+        ] {
+            *tree.pointer_mut(path).unwrap() = json!("test:provider");
+        }
+        let parsed = TreeConfig::parse_with(&tree, &lookup).unwrap();
+        assert_eq!(parsed.trunk_provider.possible_states(), [CLAY]);
+        assert_eq!(parsed.foliage_provider.possible_states(), [CLAY]);
+        let Decorator::AttachedToLeaves { provider, .. } = &parsed.decorators[1] else {
+            panic!()
+        };
+        assert_eq!(provider.possible_states(), [CLAY]);
+        assert!(parse_leaf("minecraft:tree", &tree, &lookup).is_some());
+        let mut tree = tree.clone();
+        tree["root_placer"]["root_provider"] = json!("test:missing");
+        assert!(parse_leaf("minecraft:tree", &tree, &lookup).is_none());
+
+        let mut fallen = feature("minecraft:fallen_birch_tree").clone();
+        fallen["trunk_provider"] = json!("test:provider");
+        fallen["log_decorators"][0]["block_provider"] = json!("test:provider");
+        assert!(parse_leaf("minecraft:fallen_tree", &fallen, &lookup).is_some());
+        let mut fallen = fallen.clone();
+        fallen["log_decorators"][0]["block_provider"] = json!("test:missing");
+        assert!(parse_leaf("minecraft:fallen_tree", &fallen, &lookup).is_none());
     }
 
     #[test]

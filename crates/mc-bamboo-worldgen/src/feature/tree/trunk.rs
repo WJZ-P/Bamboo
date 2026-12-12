@@ -184,7 +184,7 @@ impl TrunkPlacer {
         if !self.valid_tree_pos(place.world, pos) {
             return false;
         }
-        let Some(mut state) = config.trunk_provider.get_state(random) else {
+        let Some(mut state) = config.trunk_provider.get_state_at(place.world, random, pos) else {
             return false;
         };
         if let LogAxis::Set(axis) = axis {
@@ -312,7 +312,13 @@ impl Run<'_, '_, '_> {
     }
 
     fn below_trunk(&mut self, pos: Pos) {
-        self.config.below_trunk.place(self.place, self.random, pos);
+        if let Some(state) =
+            self.config
+                .below_trunk
+                .get_optional_state(self.place.world, self.random, pos)
+        {
+            self.place.set_trunk(pos, state);
+        }
     }
 
     fn at(&self, dx: i32, dy: i32, dz: i32) -> Pos {

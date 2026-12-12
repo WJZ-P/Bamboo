@@ -147,7 +147,9 @@ pub fn parse_leaf<'a>(
         "minecraft:block_column" => Leaf::BlockColumn(BlockColumnFeature::parse(config, lookup)?),
         "minecraft:blue_ice" => Leaf::BlueIce(BlueIceFeature::parse(config).ok()?),
         "minecraft:disk" => Leaf::Disk(DiskFeature::parse_with(config, lookup).ok()?),
-        "minecraft:fallen_tree" => Leaf::FallenTree(Box::new(FallenTreeFeature::parse(config)?)),
+        "minecraft:fallen_tree" => {
+            Leaf::FallenTree(Box::new(FallenTreeFeature::parse_with(config, lookup)?))
+        }
         "minecraft:fossil" => Leaf::Fossil(Box::new(FossilFeature::parse(config)?)),
         "minecraft:geode" => Leaf::Geode(Box::new(GeodeFeature::parse_with(config, lookup).ok()?)),
         "minecraft:huge_brown_mushroom" | "minecraft:huge_red_mushroom" => Leaf::HugeMushroom(
@@ -178,7 +180,7 @@ pub fn parse_leaf<'a>(
         // `TemplateFeature` ports only the processor subset `desert_well` uses; any other
         // processor kind makes `supported()` false so the placed feature stays unsupported.
         "minecraft:template" => Leaf::Template(Box::new(TemplateFeature::parse(config).ok()?)),
-        "minecraft:tree" => Leaf::Tree(Box::new(TreeFeature::parse(config)?)),
+        "minecraft:tree" => Leaf::Tree(Box::new(TreeFeature::parse_with(config, lookup)?)),
         "minecraft:underwater_magma" => {
             Leaf::UnderwaterMagma(UnderwaterMagmaFeature::parse(config).ok()?)
         }

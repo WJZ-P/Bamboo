@@ -86,7 +86,7 @@ impl StateProvider {
     /// Parse with a registry lookup: the string form is a `Holder<BlockStateProvider>`,
     /// resolved by name against the `block_state_provider` registry and parsed recursively.
     pub fn parse_with<'a>(
-        value: &'a Value,
+        value: &Value,
         lookup: &dyn Fn(&str) -> Option<&'a Value>,
     ) -> Option<Self> {
         let object = match value {
