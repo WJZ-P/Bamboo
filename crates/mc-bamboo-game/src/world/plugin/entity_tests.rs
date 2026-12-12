@@ -14,8 +14,11 @@ fn entity_listener_mask_selects_the_world_random_stream() {
         if let Some(hooks) = hooks {
             server.world.install_plugins(hooks, false);
         } else {
-            server.region().hook_mask = 0;
-            server.region().plugins = None;
+            let region = server.region();
+            region.hook_mask = 0;
+            region.extended_hooks = Default::default();
+            region.entities.hooks = Default::default();
+            region.plugins = None;
         }
         server.ensure_loaded(&[ChunkPos::new(0, 0)]);
         let region = server.region();
