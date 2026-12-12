@@ -292,8 +292,8 @@ pub fn clear_disk_structures() {
 /// 全进程按 `(seed, settings, flat)` 共享的结构阶段只读数据。
 ///
 /// Process-wide read-only structure-stage data keyed by `(seed, settings, flat)`.
-#[derive(Clone)]
 struct SharedStructure {
+    router: SeededRouter,
     state: Arc<WorldStructureState>,
     preset: Arc<StructureBiomes>,
 }
@@ -345,15 +345,15 @@ fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
 }
 
 /// 取（必要时先建）给定配置的共享结构状态。首个调用者建好后，其余线程直接克隆 `Arc`；
-/// 建的时候用一条临时 `SeededRouter`，与改动前「每线程建一份」的输入完全相同。
+/// 保留预热时编译的 `SeededRouter`，与改动前「每线程建一份」的输入完全相同。
 ///
 /// Get (building once if needed) the shared structure state for a config. The first caller
-/// builds it with a temporary `SeededRouter`; later threads clone the `Arc`. The inputs are
+/// keeps the initial `SeededRouter`; later threads clone the `Arc`. The inputs are
 /// exactly those the old per-thread builder used.
 fn shared_structure(
     config: &WorldGenConfig,
     settings: &'static mc_bamboo_worldgen::settings::Settings,
-) -> Result<SharedStructure, String> {
+) -> Result<Arc<SharedStructure>, String> {
     shared_structure_cell(config)?
         .get_or_init(|| build_shared_structure(config, settings))
         .clone()
@@ -365,7 +365,7 @@ fn shared_structure(
 /// One config's shared structure state, immutable once built. Building holds
 /// only this cell, not the map lock, so other threads can ask whether it is
 /// ready without waiting ([`shared_structure_if_ready`]).
-type SharedStructureCell = Arc<OnceLock<Result<SharedStructure, String>>>;
+type SharedStructureCell = Arc<OnceLock<Result<Arc<SharedStructure>, String>>>;
 
 static SHARED_STRUCTURES: OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>> =
     OnceLock::new();
@@ -383,7 +383,7 @@ fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell,
 ///
 /// The shared structure state of this config if it is already built; `None`
 /// while it is missing or being built on another thread. Never waits.
-fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure> {
+fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<Arc<SharedStructure>> {
     let cell = SHARED_STRUCTURES
         .get()?
         .lock()
@@ -406,7 +406,7 @@ fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure>
 fn build_shared_structure(
     config: &WorldGenConfig,
     settings: &'static mc_bamboo_worldgen::settings::Settings,
-) -> Result<SharedStructure, String> {
+) -> Result<Arc<SharedStructure>, String> {
     let worldgen = Worldgen::shared()?;
     let fixed = flat_biome(config)?;
     let dimension = config.worldgen_dimension();
@@ -475,10 +475,11 @@ fn build_shared_structure(
             WorldStructureState::for_dimension(worldgen, dimension, config.seed, &mut resolver)?
         }
     };
-    Ok(SharedStructure {
+    Ok(Arc::new(SharedStructure {
+        router,
         state: Arc::new(state),
         preset: Arc::new(preset),
-    })
+    }))
 }
 
 /// 把这份配置要用的全进程一次性状态先建好：解析世界生成数据、共享结构状态、共享的
@@ -677,9 +678,9 @@ fn with_thread<T>(
                 shared_terrain_generator(config, settings_id)?
             };
             entry.insert(StructureThread {
-                state: shared.state,
-                router: SeededRouter::new(settings, config.seed),
-                preset: shared.preset,
+                state: Arc::clone(&shared.state),
+                router: shared.router.fork(),
+                preset: Arc::clone(&shared.preset),
                 settings,
                 generator,
                 starts: HashMap::new(),

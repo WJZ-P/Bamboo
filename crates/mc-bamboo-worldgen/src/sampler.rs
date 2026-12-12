@@ -1812,7 +1812,7 @@ fn end_island_height(noise: &SimplexNoise, section_x: i32, section_z: i32) -> f3
 }
 
 /// 官方 `RandomState` 加 `DensityFunctionCompiler`：给一个种子把密度函数编译成采样器。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Compiler {
     seed: i64,
     use_legacy_random: bool,

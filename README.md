@@ -1409,7 +1409,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `chunkgen --through features` 3545088 项、`structures`、`structure-rings` 全 0 不一致，
   见 `docs/profiling.md` §20.6。共享生成器随最后一个使用相同种子和设置的世界及其后台任务释放。
   只在世界开关时登记、回收，逐柱生成不查引用表。独立调用生成接口的程序没有世界关闭事件。
-  `SeededRouter` 仍有每线程一份采样器（约 146 KB）。
+  结构线程的 `SeededRouter` 共用预热时编译的噪声和缓存子树，各自保留求值上下文与其余分支。
+  同一主世界八线程连同共享状态，实测存活申请从 2040126 降到 1114980 字节，见
+  [第六轮测量](docs/worldgen-instructions.md#第六轮世界关闭时回收共享缓存)。
 - **游戏里的群系查询**：方块层的 `Level::biome_id` 就是官方 `Level.getBiome(pos)`，没有缺省实现
   （测试夹具显式返回自己的固定群系）。游戏层 `biome_lookup::LevelBiomes` 照字节码走
   `BiomeManager.getBiome`：种子是 `BiomeManager.obfuscateSeed(世界种子)`，八角插值选 quart，再走

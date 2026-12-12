@@ -168,7 +168,7 @@ fn int_field(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32,
 }
 
 /// 编译好的八个采样器。字段分开放，这样借 `context` 和借采样器不冲突。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Samplers {
     pub temperature: Sampler,
     pub vegetation: Sampler,
@@ -232,6 +232,16 @@ impl SeededRouter {
             compiler,
             samplers,
             context,
+        }
+    }
+
+    /// 结构线程沿用预热时编译的噪声和缓存子树，求值上下文始终独立。
+    /// Structure workers reuse compiled noise and cached subtrees with their own evaluator.
+    pub fn fork(&self) -> Self {
+        Self {
+            compiler: self.compiler.clone(),
+            samplers: self.samplers.clone(),
+            context: Context::uncached(),
         }
     }
 
@@ -304,5 +314,38 @@ impl SeededRouter {
             weirdness: &self.samplers.ridges,
         };
         sampler.sample(&mut self.context, quart_x, quart_y, quart_z)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn forked_router_shares_noise_and_matches_independent_outputs() {
+        let data = crate::Worldgen::shared().unwrap();
+        for id in ["minecraft:overworld", "minecraft:nether", "minecraft:end"] {
+            let settings = data.settings(id).unwrap();
+            let mut original = SeededRouter::new(settings, 1234567);
+            let mut independent = SeededRouter::new(settings, 1234567);
+            let name = "minecraft:temperature";
+            let parameters = data.noises().get(name).unwrap();
+            let noise = original.noise(name, parameters);
+            original.climate(1, -2, 3);
+            let mut fork = original.fork();
+            assert!(Arc::ptr_eq(&noise, &fork.noise(name, parameters)));
+            for (x, y, z) in [(-17, -41, 52), (13, 93, -5), (1, 0, 0)] {
+                for output in RouterOutput::ALL {
+                    for path in [Path::Point, Path::Volume] {
+                        assert_eq!(
+                            fork.sample_router(output, path, x, y, z).to_bits(),
+                            independent.sample_router(output, path, x, y, z).to_bits(),
+                        );
+                    }
+                }
+                fork.reset_context();
+            }
+        }
     }
 }
