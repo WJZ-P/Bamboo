@@ -29,11 +29,7 @@ use mc_bamboo_data::tags::{block_tags, fluid_tags};
 use super::timing::record_structure_query;
 use super::{MobType, spawn};
 use crate::{
-    entity::{
-        Entity,
-        ctx::{BlockView, PlayerView},
-        store::KindPublic,
-    },
+    entity::{Entity, ctx::BlockView, store::KindPublic},
     shape::{Aabb, CollisionContext},
     state::{BlockState, LIT},
     world::World,
@@ -105,8 +101,9 @@ pub struct SpawnState {
     /// 每名玩家每类的计数，`LocalMobCapCalculator.playerMobCounts`；下标和 `players` 对齐。
     /// Per-player per-category counts, indexed like `players`.
     player_counts: Vec<[i32; 8]>,
-    /// 这一刻的玩家快照，`ChunkMap.getPlayersCloseForSpawning` 用它。
-    players: Vec<PlayerView>,
+    /// 附近玩家和最近距离只读坐标，按原顺序紧排非旁观者的位置。
+    /// Both searches need only positions, in the original non-spectator order.
+    players: Vec<Vec3>,
     /// `LocalMobCapCalculator.playersNearChunk`：区块附近的玩家（`players` 的下标），
     /// 一刻之内第一次问到时算、之后照抄（官方同样 `computeIfAbsent`）。
     /// The players near each chunk (indices into `players`), computed on first
@@ -141,7 +138,7 @@ impl SpawnState {
         };
         world.for_each_player(&mut |player| {
             if !player.spectator {
-                state.players.push(*player);
+                state.players.push(player.position);
             }
         });
         state.player_counts = vec![[0; 8]; state.players.len()];
@@ -287,11 +284,11 @@ fn chunk_at(pos: BlockPos) -> ChunkPos {
 
 /// 区块附近的玩家（`ChunkMap.getPlayersCloseForSpawning`），返回 `players` 的下标。
 /// The players near a chunk (`ChunkMap.getPlayersCloseForSpawning`), as indices into `players`.
-fn players_close_to(players: &[PlayerView], chunk: ChunkPos) -> Vec<u32> {
+fn players_close_to(players: &[Vec3], chunk: ChunkPos) -> Vec<u32> {
     players
         .iter()
         .enumerate()
-        .filter(|(_, player)| is_close_to_spawn_chunk(player.position, chunk))
+        .filter(|(_, player)| is_close_to_spawn_chunk(**player, chunk))
         .map(|(index, _)| index as u32)
         .collect()
 }
@@ -1451,22 +1448,22 @@ pub fn is_close_to_spawn_chunk(position: Vec3, chunk: ChunkPos) -> bool {
 }
 
 /// `Level.getNearestPlayer(x, y, z, -1.0, false)` 的距离平方：只排除旁观者，
-/// 创造模式玩家照官方一样算数。[`SpawnState`] 在这一刻开头已经滤掉旁观者存好了视图，
+/// 创造模式玩家照官方一样算数。[`SpawnState`] 在这一刻开头已经滤掉旁观者存好了位置，
 /// 直接遍历切片，不在每个候选步上重新经虚调用构造玩家视图。
 ///
 /// The squared distance of `Level.getNearestPlayer(x, y, z, -1.0, false)`: only
 /// spectators are skipped, creative players count as in vanilla. [`SpawnState`]
-/// already holds the non-spectator player views for this tick.
-fn nearest_player_distance_sqr(players: &[PlayerView], x: f64, y: f64, z: f64) -> Option<f64> {
-    let mut best: Option<f64> = None;
-    for player in players {
-        let dx = player.position.x - x;
-        let dy = player.position.y - y;
-        let dz = player.position.z - z;
-        let distance = dx * dx + dy * dy + dz * dz;
-        best = Some(best.map_or(distance, |current| current.min(distance)));
-    }
-    best
+/// already holds the non-spectator positions for this tick.
+fn nearest_player_distance_sqr(players: &[Vec3], x: f64, y: f64, z: f64) -> Option<f64> {
+    players
+        .iter()
+        .map(|pos| {
+            let dx = pos.x - x;
+            let dy = pos.y - y;
+            let dz = pos.z - z;
+            dx * dx + dy * dy + dz * dz
+        })
+        .reduce(f64::min)
 }
 
 /// 群系标签查询，只有刷怪相关的两个标签用得到。
@@ -1485,7 +1482,11 @@ mod tests {
     use mc_bamboo_data::blocks;
     use mc_bamboo_data::registries::entity_type as types;
 
-    use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
+    use crate::{
+        BlockState, BlockTicks,
+        entity::{Entity, ctx::PlayerView},
+        testing::TestLevel,
+    };
 
     /// `Monster.isDarkEnoughToSpawn` 读维度的 `MonsterSettings`：主世界一点方块光都不行；
     /// 下界不看方块光上限，亮度到 7 都行；末地方块光上限 0，测试是常数 15。
@@ -1551,6 +1552,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn nearest_player_matches_scalar_distances_bit_for_bit() {
+        let mut positions: Vec<Vec3> = Vec::new();
+        for i in 0..=129 {
+            for (x, y, z) in [(0.5, -64.0, -1.5), (-92.5, 190.0, 580.5), (23.5, 0.0, 0.5)] {
+                let mut expected = None;
+                for pos in &positions {
+                    let dx = pos.x - x;
+                    let dy = pos.y - y;
+                    let dz = pos.z - z;
+                    let d = dx * dx + dy * dy + dz * dz;
+                    expected = Some(expected.map_or(d, |old: f64| old.min(d)));
+                }
+                assert_eq!(
+                    nearest_player_distance_sqr(&positions, x, y, z).map(f64::to_bits),
+                    expected.map(f64::to_bits),
+                    "count={i}"
+                );
+            }
+            positions.push(Vec3::new(
+                f64::from(i) * 0.3 - 10.0,
+                f64::from(i % 14) * 4.7,
+                60.0 - f64::from(i),
+            ));
+        }
+    }
+
     /// 按区块缓存的附近玩家名单和每次现算的相同，按它加的计数也相同。
     /// The cached near-chunk player lists equal a fresh filter, and so do the
     /// counts added through them.
@@ -1581,18 +1609,26 @@ mod tests {
                 counts: [0; 8],
                 potential: Vec::new(),
                 player_counts: vec![[0; 8]; players.len()],
-                players: players.clone(),
+                players: players.iter().map(|player| player.position).collect(),
                 players_near: HashMap::new(),
                 last_checked_pos: None,
                 last_checked_type: None,
                 last_charge: 0.0,
+            };
+            let fresh = |chunk| {
+                players
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, player)| is_close_to_spawn_chunk(player.position, chunk))
+                    .map(|(index, _)| index as u32)
+                    .collect::<Vec<_>>()
             };
             let mut expected_total = 0;
             for _ in 0..2000 {
                 let x = next(spread * 1.5) - spread * 0.75;
                 let z = next(spread * 1.5) - spread * 0.75;
                 let chunk = ChunkPos::new((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
-                let near = players_close_to(&players, chunk);
+                let near = fresh(chunk);
                 let max = MobCategory::Monster.facts().max_instances;
                 let expected = near
                     .iter()
@@ -1606,7 +1642,7 @@ mod tests {
             }
             // 缓存过的附近玩家名单和现算的一样，计数也照它加。
             for (chunk, near) in &state.players_near {
-                assert_eq!(near, &players_close_to(&players, *chunk));
+                assert_eq!(near, &fresh(*chunk));
             }
             let total: i32 = state.player_counts.iter().map(|counts| counts[0]).sum();
             assert_eq!(total as usize, expected_total);
