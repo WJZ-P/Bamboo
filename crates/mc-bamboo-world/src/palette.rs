@@ -831,23 +831,34 @@ impl PalettedContainer {
 
     /// 换成新的位数，并重写所有位置。
     fn repack(&mut self, new_bits: u8) {
-        let values: Vec<u32> = (0..self.rules.entries)
-            .map(|index| self.get(index))
-            .collect();
+        let entries = self.rules.entries;
         let becoming_global = self.rules.is_global(new_bits);
-
-        let mut data = vec![0; packed_len(self.rules.entries, new_bits)];
-        for (index, &value) in values.iter().enumerate() {
-            let stored = if becoming_global {
-                value
-            } else {
-                self.palette
+        let data = if self.bits == 0 {
+            // 单值段扩位后旧值全在第 0 项。
+            // The previous state occupies slot zero when a uniform section grows.
+            vec![0; packed_len(entries, new_bits)]
+        } else if becoming_global {
+            let mut data = vec![0; packed_len(entries, new_bits)];
+            for index in 0..entries {
+                write_packed(&mut data, new_bits, index, self.get(index));
+            }
+            data
+        } else {
+            // 局部调色板至多 256 项。遇到重复值时仍写首次出现的下标。
+            // Local palettes have at most 256 slots. Duplicate entries still map to the first.
+            let mut first = [0u8; 256];
+            for (index, &value) in self.palette.iter().enumerate() {
+                first[index] = self.palette[..index]
                     .iter()
-                    .position(|&entry| entry == value)
-                    .expect("调色板里应该已有这个值") as u32
-            };
-            write_packed(&mut data, new_bits, index, stored);
-        }
+                    .position(|&v| v == value)
+                    .unwrap_or(index) as u8;
+            }
+            let mut packer = Packer::new(entries, new_bits);
+            for_each_packed(&self.data, self.bits, entries, |stored| {
+                packer.push(u32::from(first[stored as usize]));
+            });
+            packer.finish()
+        };
 
         self.bits = new_bits;
         self.data = data;
@@ -919,6 +930,31 @@ mod tests {
             assert_eq!(container.get(value as usize * 3), value);
         }
         assert_eq!(container.get(1), 0);
+    }
+
+    #[test]
+    fn repacking_matches_cell_writes_with_duplicate_palette_entries() {
+        for rules in [&BLOCK_RULES, &BIOME_RULES] {
+            for bits in rules.min_indirect_bits..=rules.max_indirect_bits {
+                let palette: Vec<u32> = (0..1 << bits).map(|i| 1 + i / 2).collect();
+                let words =
+                    pack_values((0..rules.entries).map(|i| (i % palette.len()) as u32), bits);
+                let mut container = PalettedContainer::from_disk(rules, palette, words).unwrap();
+                let new_bits = rules.bits_for_palette(container.palette.len() + 1);
+                let mut expected = vec![0; packed_len(rules.entries, new_bits)];
+                for i in 0..rules.entries {
+                    let value = container.get(i);
+                    let stored = if rules.is_global(new_bits) {
+                        value
+                    } else {
+                        container.palette.iter().position(|&v| v == value).unwrap() as u32
+                    };
+                    write_packed(&mut expected, new_bits, i, stored);
+                }
+                container.repack(new_bits);
+                assert_eq!(container.data, expected);
+            }
+        }
     }
 
     #[test]
