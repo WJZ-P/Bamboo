@@ -533,9 +533,15 @@ fn step_one(
         let alive = raid.total_raiders();
         if alive == 0 && raid.has_more_waves() {
             if raid.cooldown_ticks > 0 {
-                // 官方：波次位置缺失且 cooldown%5==0，或已有位置但不再实体 tick，
-                // 都重新找一次位置。这里只判前者（后者的区块档位还没建模）。
-                if raid.wave_spawn_pos.is_none() && raid.cooldown_ticks % 5 == 0 {
+                // 官方：波次位置缺失且 cooldown%5==0，或已有位置但不再实体 tick
+                // （`isPositionEntityTicking`），都重新找一次位置。
+                // Vanilla re-finds the spot when it is missing and cooldown%5==0, or when
+                // the stored one is no longer entity-ticking (`isPositionEntityTicking`).
+                let refind = match raid.wave_spawn_pos {
+                    None => raid.cooldown_ticks % 5 == 0,
+                    Some(pos) => !position_entity_ticking(view, pos),
+                };
+                if refind {
                     raid.wave_spawn_pos = find_random_spawn_pos(view, raid);
                 }
                 if raid.cooldown_ticks == DEFAULT_PRE_RAID_TICKS || raid.cooldown_ticks % 20 == 0 {
@@ -873,12 +879,37 @@ fn find_random_spawn_pos(view: &Region, raid: &mut Raid) -> Option<BlockPos> {
                 }
             }
         }
-        if !loaded {
+        if !loaded || !position_entity_ticking(view, pos) {
+            continue;
+        }
+        // 劫掠兽的 `ON_GROUND` 落点，或者雪层上的空气。
+        // The ravager's `ON_GROUND` spot, or air on snow layers.
+        let state =
+            |pos: BlockPos| mc_bamboo_blocks::BlockState(view.chunks.block(pos).unwrap_or(0));
+        let within_border = view.global.world_border.is_within_bounds_pos(pos);
+        if !mc_bamboo_blocks::entity::mob::natural::raid_spawn_position_ok(
+            within_border,
+            state(pos.below()),
+            state(pos),
+            state(pos.above()),
+        ) {
             continue;
         }
         return Some(pos);
     }
     None
+}
+
+/// `ServerLevel.isPositionEntityTicking`：实体分区能 tick（区块到了 `ENTITY_TICKING`），
+/// 且在模拟距离里（`inEntityTickingRange`）。
+///
+/// `ServerLevel.isPositionEntityTicking`: the entity section can tick (the chunk reached
+/// `ENTITY_TICKING`) and it is within the simulation distance (`inEntityTickingRange`).
+fn position_entity_ticking(view: &Region, pos: BlockPos) -> bool {
+    let chunk = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+    view.chunks.is_loaded(chunk)
+        && view.tick_levels.has_entity_ticking_status(chunk)
+        && view.tick_levels.chunk_ticks_entities(chunk)
 }
 
 /// 胜利分支：给英雄（按 UUID 找在线玩家）加 HERO_OF_THE_VILLAGE。
@@ -1594,6 +1625,51 @@ mod tests {
             raid.total_health, 24.0,
             "官方 removeFromRaid(..., false) 不扣总血量"
         );
+    }
+
+    /// `Raid.tick` 冷却期里存着的波次位置不再 `isPositionEntityTicking`（区块不在实体 tick
+    /// 档位）就重新找；还在实体 tick 的位置不动。模板区块是空气，重找的结果是「没找到」。
+    ///
+    /// During the cooldown of `Raid.tick` a stored wave spot that is no longer
+    /// `isPositionEntityTicking` (its chunk is out of the entity-ticking tier) is searched
+    /// again; one still entity-ticking stays. The template chunks are air, so the new search
+    /// finds nothing.
+    #[test]
+    fn a_wave_spot_that_stops_entity_ticking_is_searched_again() {
+        use mc_bamboo_world::director::Desired;
+        let template = mc_bamboo_world::column::ChunkColumn::from_template();
+        for (spot, kept) in [
+            (BlockPos::new(8, 64, 8), true),
+            (BlockPos::new(8 + 16 * 8, 64, 8), false),
+        ] {
+            let (mut region, _id, _) = region_with_player();
+            let mut store = mc_bamboo_world::store::ChunkStore::loaded();
+            let mut delivered = Vec::new();
+            for x in -6..=12 {
+                for z in -6..=6 {
+                    let pos = ChunkPos::new(x, z);
+                    store.load(pos, Box::new(template.clone()));
+                    let level = if x <= 3 { 31 } else { 33 };
+                    delivered.push((pos, Desired::new(level, level)));
+                }
+            }
+            region.chunks = store;
+            region.tick_levels = crate::tick_levels::TickLevels::new(true);
+            region.tick_levels.deliver(delivered);
+            assert_eq!(position_entity_ticking(&region, spot), kept, "{spot:?}");
+            make_village(&mut region);
+            let raid_id = region.raids.unique_id();
+            let mut raid = Raid::new(BlockPos::new(0, 64, 0), 2);
+            raid.wave_spawn_pos = Some(spot);
+            region.raids.raids.insert(raid_id, raid);
+            tick(&mut region);
+            let raid = &region.raids.raids[&raid_id];
+            assert!(
+                raid.cooldown_ticks < DEFAULT_PRE_RAID_TICKS,
+                "在冷却里走了一刻"
+            );
+            assert_eq!(raid.wave_spawn_pos == Some(spot), kept, "{spot:?}");
+        }
     }
 
     /// 袭击之兆到期建袭击并清掉坐标。
