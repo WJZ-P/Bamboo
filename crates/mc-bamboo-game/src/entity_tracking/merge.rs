@@ -138,6 +138,37 @@ pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
     packets
 }
 
+/// 穿过末地门并在同一刻落地，记录原处方块、发往末地的沙子数和原观察者收到的包。
+/// Sweep through an end portal onto stone. Return the landing state, outgoing sand count and source packets.
+pub fn replay_falling_portal(threads: usize) -> (u32, usize, Vec<Vec<u8>>) {
+    use mc_bamboo_data::blocks;
+
+    let (mut region, capture) = scene();
+    let pos = BlockPos::new(2, -60, 0);
+    region.chunks.set_block(pos.below(), blocks::STONE);
+    region.chunks.set_block(pos.above(), blocks::END_PORTAL);
+    let mut sand = Entity::falling_block(pos.offset(0, 3, 0), BlockState(blocks::SAND));
+    sand.delta.y = -3.0;
+    let id = region.entities.spawn_row(sand.split());
+    sync(&mut region);
+    assert!(!capture.take(&mut region).is_empty());
+    interaction::run_entity_ticks(threads, &mut region, None);
+    assert!(region.entities.public_at(id).is_none());
+    let packets = capture.take(&mut region);
+    sync(&mut region);
+    assert!(capture.take(&mut region).is_empty());
+    if threads != 0 {
+        interaction::release_local_entity_pool();
+    }
+    let copies = region.dimension_departures.iter()
+        .filter(|trip| trip.to == mc_bamboo_core::DimId::End)
+        .flat_map(|trip| &trip.rows)
+        .filter(|row| row.public.uid == id && !row.public.removed &&
+            matches!(&row.public.kind, KindPublic::FallingBlock { state, .. } if state.is(blocks::SAND)))
+        .count();
+    (region.chunks.block(pos).unwrap(), copies, packets)
+}
+
 /// 从入站到刷出队列的一刻。 / One tick from inbound to flushing the queue.
 #[derive(Debug, PartialEq, Eq)]
 pub struct BoundaryStep {
@@ -239,6 +270,17 @@ pub fn replay_boundaries(name: &str, threads: usize, ticks: usize) -> Vec<Bounda
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn falling_portal_keeps_source_landing_and_removes_once_with_both_drivers() {
+        let result = replay_falling_portal(0);
+        assert_eq!(result, replay_falling_portal(2));
+        assert_eq!(result.0, mc_bamboo_data::blocks::SAND);
+        let removal = packet_body(&RemoveEntities {
+            entity_ids: &[FIRST_ENTITY_ID],
+        });
+        assert_eq!(result.2.iter().filter(|p| **p == removal).count(), 1);
+    }
 
     #[test]
     fn tick_boundaries_cover_motion_reach_and_pickup_with_both_drivers() {

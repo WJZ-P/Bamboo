@@ -206,6 +206,9 @@ public final class EntityOracle {
                     cases += tickBoundaries(official, out, name);
                 }
             }
+            if (options.contains("--include-falling-portal")) {
+                cases += fallingPortal(official, out);
+            }
             cases += fallingBlockTracking(official, out);
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
@@ -1800,6 +1803,7 @@ public final class EntityOracle {
         entity.setLevelCallback(new net.minecraft.world.level.entity.EntityInLevelCallback() {
             public void onMove() {}
             public void onRemove(Entity.RemovalReason reason) {
+                entity.setLevelCallback(net.minecraft.world.level.entity.EntityInLevelCallback.NULL);
                 map.remove(entity.getId());
                 tracker.removePairing(viewer);
             }
@@ -1856,6 +1860,53 @@ public final class EntityOracle {
         }
         out.write("]}\n");
         return 1;
+    }
+
+    private static final class PortalChunkCache extends ServerChunkCache {
+        private PortalChunkCache() {
+            super(null, null, null, null, null, null, 0, 0, false, null);
+        }
+
+        @Override
+        public void addTicketWithRadius(net.minecraft.server.level.TicketType type, ChunkPos pos, int radius) {}
+    }
+
+    /** 穿过门后同刻接地，分别看原身、跨维副本和原身观察者。
+     * Land after crossing a portal in one movement. Check both bodies and the source viewer. */
+    private static int fallingPortal(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var end = FakeLevel.create(official, 2);
+        set(Level.class, end, "dimension", Level.END);
+        end.chunkSource = allocate(PortalChunkCache.class);
+        set(ServerLevel.class, end, "chunkSource", end.chunkSource);
+        var owner = net.minecraft.server.MinecraftServer.class;
+        var old = getField(owner, official.server, "levels");
+        set(owner, official.server, "levels", java.util.Map.of(Level.END, end, Level.OVERWORLD, level));
+        try {
+            var pos = new BlockPos(2, -60, 0);
+            level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+            level.blocks.put(pos.above().asLong(), Blocks.END_PORTAL.defaultBlockState());
+            var sand = FallingBlockEntity.fall(level, pos.above(3), Blocks.SAND.defaultBlockState());
+            sand.setId(FIRST_ITEM_ID);
+            sand.setDeltaMovement(0, -3, 0);
+            var packets = new DecorPackets(official.registries);
+            watch(level, sand, packets);
+            packets.take();
+            sand.commonTick();
+            sand.tick();
+            var sent = packets.take();
+            if (sand.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION
+                    || !level.getBlockState(pos).is(Blocks.SAND) || end.fresh.size() != 1
+                    || !(end.fresh.getFirst() instanceof FallingBlockEntity copy)
+                    || !copy.getBlockState().is(Blocks.SAND) || copy.isRemoved() || sent.size() != 1) {
+                throw new AssertionError("falling portal " + sand.getRemovalReason() + " " + end.fresh.size() + " " + sent);
+            }
+            out.write("{\"type\":\"fallingPortal\",\"state\":" + Block.getId(level.getBlockState(pos))
+                    + ",\"copies\":" + end.fresh.size() + ",\"packets\":" + jsonStrings(sent) + "}\n");
+            return 1;
+        } finally {
+            set(owner, official.server, "levels", old);
+        }
     }
 
     /** 真实的下落方块和跟踪者走同一条连接，按发送顺序收下落地包和移除包。 */
@@ -4833,6 +4884,16 @@ public final class EntityOracle {
                 state.updateIndirectNeighbourShapes(this, pos, neighbourFlags, limit - 1);
             }
             return true;
+        }
+
+        @Override
+        public LevelData.RespawnData getRespawnData() {
+            return LevelData.RespawnData.DEFAULT;
+        }
+
+        @Override
+        public void addDuringTeleport(Entity entity) {
+            fresh.add(entity);
         }
 
         @Override

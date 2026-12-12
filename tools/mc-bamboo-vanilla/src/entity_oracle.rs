@@ -59,6 +59,11 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    FallingPortal {
+        state: u32,
+        copies: usize,
+        packets: Vec<String>,
+    },
     FallingBlockTracking {
         packets: Vec<String>,
     },
@@ -795,6 +800,21 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::FallingPortal {
+                    state,
+                    copies,
+                    packets,
+                } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let (landed, sent, stream) =
+                            mc_bamboo_game::entity_tracking::merge::replay_falling_portal(threads);
+                        let label = format!("falling_portal threads={threads}");
+                        self.field(&label, "landing", state, landed);
+                        self.field(&label, "end copies", copies, sent);
+                        self.compare_packets(&label, &packets, &stream);
+                    }
                 }
                 Line::FallingBlockTracking { packets } => {
                     self.cases += 1;
