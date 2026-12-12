@@ -22,8 +22,8 @@
 
 use std::cell::{Cell, RefCell};
 
-use mc_bamboo_core::BlockPos;
-use mc_bamboo_world::store::ChunkStore;
+use mc_bamboo_core::{BlockPos, ChunkPos};
+use mc_bamboo_world::{palette::PaletteView, store::ChunkStore};
 use mc_bamboo_worldgen::{biome::MultiNoiseBiomeSource, biome_manager};
 
 use crate::world_options::{LevelType, WorldGenConfig};
@@ -125,11 +125,37 @@ impl<'a> LevelBiomes<'a> {
                 trace.push(pos);
             }
         });
-        let (quart_x, quart_y, quart_z) = CORNERS.with(|corners| match corners.try_borrow_mut() {
-            Ok(mut corners) => corners.fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
-            Err(_) => biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
-        });
-        self.noise_biome(quart_x, quart_y, quart_z)
+        let corner = || {
+            CORNERS.with(|corners| match corners.try_borrow_mut() {
+                Ok(mut corners) => corners.fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
+                Err(_) => biome_manager::fiddled_corner(self.zoom_seed, pos.x, pos.y, pos.z),
+            })
+        };
+        // 八角都落在已加载的单色段才能跳过插值。跨柱或缺柱时仍按选中的角
+        // 查询，未加载处的群系源还要按原顺序更新 lastResult。
+        // Skip interpolation only for eight corners in one uniform loaded section.
+        // Across columns or on a miss, the selected corner still drives lastResult.
+        let x = pos.x.wrapping_sub(2) >> 2;
+        let z = pos.z.wrapping_sub(2) >> 2;
+        if x & 3 != 3
+            && z & 3 != 3
+            && let Some(chunk) = self.chunks.edited(ChunkPos::new(x >> 2, z >> 2))
+        {
+            let y = pos.y.wrapping_sub(2) >> 2;
+            let min = chunk.height().min_y() >> 2;
+            let max = min + (chunk.height().height() >> 2) - 1;
+            let section = |qy: i32| ((qy.clamp(min, max) - min) >> 2) as usize;
+            let index = section(y);
+            if index == section(y + 1)
+                && let PaletteView::Single(id) = chunk.sections()[index].biomes().palette()
+            {
+                return id;
+            }
+            let (qx, qy, qz) = corner();
+            return chunk.noise_biome(qx, qy, qz);
+        }
+        let (qx, qy, qz) = corner();
+        self.noise_biome(qx, qy, qz)
     }
 
     /// `LevelReader.getNoiseBiome(quartX, quartY, quartZ)`。
@@ -231,7 +257,6 @@ pub fn generated_biome_store(
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_core::ChunkPos;
     use mc_bamboo_data::registries::biome;
 
     use super::*;
@@ -250,6 +275,50 @@ mod tests {
             assert_eq!(zoom_seed(seed), biome_manager::obfuscate_seed(seed));
             // 第二次读缓存，答案不变。 / The cached second read agrees.
             assert_eq!(zoom_seed(seed), biome_manager::obfuscate_seed(seed));
+        }
+    }
+
+    #[test]
+    fn uniform_sections_and_boundaries_match_the_selected_corner() {
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let config = WorldGenConfig::default();
+        let mut store = ChunkStore::loaded();
+        let pos = ChunkPos::new(-1, -1);
+        store.load(pos, Box::new(ChunkColumn::from_template()));
+        store.resolve_biomes(pos, |cell, _| {
+            if cell.y < 0 || (cell.x == -8 && cell.y == 4) {
+                biome::PLAINS as u32
+            } else {
+                biome::DESERT as u32
+            }
+        });
+        let biomes = LevelBiomes::new(&store, &config);
+        for y in [
+            i32::MIN,
+            -65,
+            -63,
+            -32,
+            -2,
+            -1,
+            0,
+            1,
+            4,
+            6,
+            15,
+            16,
+            18,
+            319,
+            322,
+            i32::MAX,
+        ] {
+            for x in -18..=2 {
+                for z in -18..=2 {
+                    let (qx, qy, qz) = biome_manager::fiddled_corner(biomes.zoom_seed, x, y, z);
+                    let pos = BlockPos::new(x, y, z);
+                    assert_eq!(biomes.biome(pos), biomes.noise_biome(qx, qy, qz), "{pos:?}");
+                }
+            }
         }
     }
 
