@@ -1047,8 +1047,10 @@ fn registry_has(registry: &str, name: &str) -> bool {
     {
         return set.get(name).is_some();
     }
-    if mc_bamboo_data::keyed::KEYED_TABLES.contains(&registry) {
-        return mc_bamboo_data::keyed::id(registry, name).is_some();
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return keys.iter().any(|key| key == name);
     }
     registry_entries(registry).is_some_and(|entries| entries.contains(&name))
 }
@@ -1066,11 +1068,11 @@ fn for_each_registry_entry(registry: &str, mut visit: impl FnMut(&str)) {
         }
         return;
     }
-    if mc_bamboo_data::keyed::KEYED_TABLES.contains(&registry) {
-        for id in 0..mc_bamboo_data::keyed::count(registry) {
-            if let Some(entry) = mc_bamboo_data::keyed::key(registry, id as i32) {
-                visit(&entry);
-            }
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && let Some(keys) = world.keys(registry)
+    {
+        for entry in keys {
+            visit(entry);
         }
         return;
     }
@@ -1295,6 +1297,43 @@ mod tests {
             })
         );
         assert_eq!(reader.remaining(), " run");
+    }
+
+    #[test]
+    fn biome_arguments_use_the_bound_table_for_names_and_suggestions() {
+        use mc_bamboo_data::{
+            WorldData,
+            keyed::{BIOME, KeyedData, KeyedTable},
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let mut tables = WorldTables::default();
+        tables.keyed.push(KeyedTable::new(
+            BIOME,
+            vec!["probe:aaa".into(), "minecraft:plains".into()],
+            KeyedData::Keys,
+        ));
+        let data = WorldData {
+            tags: mc_bamboo_data::TagSet::built_in().clone(),
+            registries: WorldRegistries::new(&tables)
+                .unwrap()
+                .map(std::sync::Arc::new),
+        };
+        let argument = ArgumentType::ResourceOrTag { registry: BIOME };
+        let parse = |key: &str| argument.parse(&mut StringReader::new(key));
+        assert!(parse("probe:aaa").is_err());
+        {
+            let _bound = data.bind();
+            assert_eq!(
+                parse("probe:aaa").unwrap(),
+                Value::String("probe:aaa".into())
+            );
+            assert!(parse("plains").is_ok());
+            assert!(parse("badlands").is_err());
+            let mut suggestions = Vec::new();
+            argument.suggest("probe:", &[], &mut suggestions);
+            assert_eq!(suggestions, ["probe:aaa"]);
+        }
+        assert!(parse("probe:aaa").is_err());
     }
 
     /// 官方三个在解析期查注册表的参数：错误键、参数和错误位置（标识符后面）。
