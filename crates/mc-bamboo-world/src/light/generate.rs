@@ -27,7 +27,7 @@ use mc_bamboo_core::{ChunkPos, LightLayer};
 
 use crate::{LevelHeight, chunk::Chunk, store::ChunkMap};
 
-use super::{Chunks, DataLayer, Engines, LightColumn, LightStorage};
+use super::{Chunks, DataLayer, Engines, LightStorage};
 
 /// 生成期算出的一柱光照：天空光、方块光各 [`LevelHeight::light_section_count`] 段
 /// （主世界 26 段），`None` 表示官方不存这一段（`DataLayer::Filled(0)` 和它是两回事）。
@@ -240,7 +240,7 @@ fn light_of(
     }
     let view = Chunks::new(&air, &edited);
 
-    let empty = |layer| LightStorage::new(layer, LightColumn::empty(), i32::MAX, height);
+    let empty = |layer| LightStorage::for_generation(layer, height);
     let mut engines = Engines::new(
         has_skylight.then(|| empty(LightLayer::Sky)),
         empty(LightLayer::Block),
