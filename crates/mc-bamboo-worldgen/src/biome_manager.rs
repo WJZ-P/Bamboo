@@ -70,11 +70,11 @@ impl ClimateCache {
             .then_some((min_x, min_y, min_z, size_x, size_y, size_z));
         Self {
             shape,
-            cells: vec![None; if shape.is_some() { len } else { 0 }],
+            cells: Vec::new(),
         }
     }
 
-    fn index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+    fn cell(&mut self, x: i32, y: i32, z: i32) -> Option<&mut Option<TargetPoint>> {
         let (min_x, min_y, min_z, size_x, size_y, size_z) = self.shape?;
         let dx = x.wrapping_sub(min_x);
         let dy = y.wrapping_sub(min_y);
@@ -82,7 +82,14 @@ impl ClimateCache {
         if dx < 0 || dy < 0 || dz < 0 || dx >= size_x || dy >= size_y || dz >= size_z {
             return None;
         }
-        Some((dx as usize * size_y as usize + dy as usize) * size_z as usize + dz as usize)
+        // 地表通常直接读邻区的群系格，只有回到气候采样时才需要分配。
+        // Surface scans normally read region biomes. Allocate only for actual climate lookups.
+        if self.cells.is_empty() {
+            self.cells
+                .resize(size_x as usize * size_y as usize * size_z as usize, None);
+        }
+        let index = (dx as usize * size_y as usize + dy as usize) * size_z as usize + dz as usize;
+        self.cells.get_mut(index)
     }
 
     /// 命中就用记下的气候参数，没命中就按原顺序算一次。
@@ -94,15 +101,10 @@ impl ClimateCache {
         y: i32,
         z: i32,
     ) -> TargetPoint {
-        let Some(slot) = self.index(x, y, z) else {
+        let Some(slot) = self.cell(x, y, z) else {
             return climate_at(samplers, context, x, y, z);
         };
-        if let Some(value) = self.cells[slot] {
-            return value;
-        }
-        let value = climate_at(samplers, context, x, y, z);
-        self.cells[slot] = Some(value);
-        value
+        *slot.get_or_insert_with(|| climate_at(samplers, context, x, y, z))
     }
 }
 
@@ -598,6 +600,22 @@ type _DensitySampler = DensitySampler;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn climate_storage_waits_for_an_in_bounds_lookup() {
+        let mut cache = ClimateCache::new(-3, -2, 1, 8, 100, 8);
+        assert!(cache.cell(-4, 0, 1).is_none());
+        assert_eq!(cache.cells.capacity(), 0);
+        let point = TargetPoint::of([1.0; 6]);
+        *cache.cell(4, 97, 8).unwrap() = Some(point);
+        assert_eq!(*cache.cell(-3, -2, 1).unwrap(), None);
+        assert_eq!(*cache.cell(4, 97, 8).unwrap(), Some(point));
+        assert!(
+            ClimateCache::new(0, 0, 0, i32::MAX, 2, 2)
+                .cell(0, 0, 0)
+                .is_none()
+        );
+    }
 
     #[test]
     fn overlapping_carver_scans_reuse_only_matching_cells() {
