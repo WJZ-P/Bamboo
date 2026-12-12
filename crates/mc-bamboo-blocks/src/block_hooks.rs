@@ -145,6 +145,10 @@ pub const ITEM_BREAK: u64 = 1 << 55;
 pub const SEARCH: u64 = 1 << 56;
 /// 打开告示牌编辑器 / Open a sign editor.
 pub const OPEN_SIGN: u64 = 1 << 57;
+/// 玩家系绳 / Player attaches a lead.
+pub const LEASH: u64 = 1 << 58;
+/// 玩家解绳 / Player removes a lead.
+pub const UNLEASH: u64 = 1 << 59;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -570,6 +574,19 @@ pub enum BlockChange<'a> {
     },
     /// 漏斗或投掷器在容器间搬一件物品之前。 / Before an item moves between containers.
     Move(ItemMove),
+    /// 牵引关系变更 / Leash change.
+    Leash {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 被牵引实体 / Leashed entity.
+        entity: EntityUid,
+        /// 系上时为新牵引者，解开时为原牵引者 / New holder on attach, old on detach.
+        holder: EntityUid,
+        /// 交互位置 / Interaction position.
+        at: Vec3,
+        /// 系上或转移 / Attach or transfer.
+        attach: bool,
+    },
     /// 登记告示牌编辑者之前 / Before authorizing a sign editor.
     OpenSign {
         /// 玩家 / Player.
@@ -1054,6 +1071,8 @@ impl BlockChange<'_> {
             Self::FurnaceBurn { .. } => FUEL,
             Self::Cook { .. } => COOK,
             Self::Brew { .. } => BREW,
+            Self::Leash { attach: true, .. } => LEASH,
+            Self::Leash { attach: false, .. } => UNLEASH,
             Self::Move(_) => MOVE,
             Self::OpenSign { .. } => OPEN_SIGN,
             Self::Search { .. } => SEARCH,
@@ -1148,7 +1167,8 @@ impl BlockChange<'_> {
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
             Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
-            Self::EntityPortal { at, .. }
+            Self::Leash { at, .. }
+            | Self::EntityPortal { at, .. }
             | Self::ItemDamage { at, .. }
             | Self::ItemBreak { at, .. } => BlockPos::containing(*at),
         }
@@ -1156,6 +1176,25 @@ impl BlockChange<'_> {
 }
 
 impl crate::world::World<'_> {
+    #[inline]
+    pub(crate) fn vetoes_leash(
+        &self,
+        player: EntityUid,
+        entity: EntityUid,
+        holder: EntityUid,
+        at: Vec3,
+        attach: bool,
+    ) -> bool {
+        self.watches(if attach { LEASH } else { UNLEASH })
+            && self.vetoes(BlockChange::Leash {
+                player,
+                entity,
+                holder,
+                at,
+                attach,
+            })
+    }
+
     /// 音符盒奏响之前问监听方，返回真表示拒绝。 / Ask before a note plays; true vetoes.
     #[inline]
     pub(crate) fn vetoes_note(

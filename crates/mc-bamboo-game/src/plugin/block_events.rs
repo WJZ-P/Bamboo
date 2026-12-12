@@ -449,6 +449,42 @@ impl EntityBridge {
                     proposed: state(proposed),
                 },
             ),
+            BlockChange::Leash {
+                player,
+                entity,
+                holder,
+                attach: true,
+                ..
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::PlayerLeashEntity {
+                    header: header::<abi::PlayerLeashEntity>(),
+                    player: entity_handle(player),
+                    entity: entity_handle(entity),
+                    holder: entity_handle(holder),
+                    dimension: d,
+                },
+            ),
+            BlockChange::Leash {
+                player,
+                entity,
+                holder,
+                attach: false,
+                ..
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::PlayerUnleashEntity {
+                    header: header::<abi::PlayerUnleashEntity>(),
+                    player: entity_handle(player),
+                    entity: entity_handle(entity),
+                    holder: entity_handle(holder),
+                    dimension: d,
+                },
+            ),
             BlockChange::OpenSign { player, pos, front } => self.event(
                 owner,
                 world,

@@ -434,7 +434,20 @@ pub fn leash_interact(
             req.player_uid,
         );
         let mut tied = false;
+        let mut refused = false;
         for uid in transfers {
+            if world.watches(crate::block_hooks::LEASH)
+                && crate::entity::leash_knot::can_attach_to(
+                    world,
+                    uid,
+                    me.position,
+                    me.dimensions.1,
+                )
+                && world.vetoes_leash(req.player_uid, uid, me.id, me.position, true)
+            {
+                refused = true;
+                continue;
+            }
             let mut attached = false;
             world.with_entity_mut(uid, &mut |other| {
                 let position = other.position;
@@ -489,14 +502,23 @@ pub fn leash_interact(
                 ..MobInteraction::pass()
             });
         }
+        if refused {
+            return Some(MobInteraction::pass());
+        }
     }
     // 分支 2：剪刀 → 剪断自己牵着的和牵着自己的所有拴绳。
-    if req.held.item == items::SHEARS && shear_off_all(world, me, mob, Some(req)) {
-        return Some(MobInteraction {
-            result: InteractionResult::Success,
-            damage_held: true,
-            ..MobInteraction::pass()
-        });
+    if req.held.item == items::SHEARS {
+        match shear_off_all(world, me, mob, Some(req)) {
+            Some(true) => {
+                return Some(MobInteraction {
+                    result: InteractionResult::Success,
+                    damage_held: true,
+                    ..MobInteraction::pass()
+                });
+            }
+            None => return Some(MobInteraction::pass()),
+            Some(false) => {}
+        }
     }
     // `Mob.attemptToShearEquipment`：可剪下的 BODY 装备（挽具）。官方在
     // `Entity.interact` 的拴绳剪断之后、`mobInteract` 之前处理。
@@ -531,6 +553,9 @@ pub fn leash_interact(
     }
     // 分支 4a：已经拴在自己身上 → 解开。创造模式 `removeLeash()`，生存 `dropLeash()`。
     if super::leash::leash_holder(mob) == Some(req.player_uid) {
+        if world.vetoes_leash(req.player_uid, me.id, req.player_uid, me.position, false) {
+            return Some(MobInteraction::pass());
+        }
         if req.creative {
             super::leash::remove_leash(mob);
         } else {
@@ -569,6 +594,9 @@ pub fn leash_interact(
             now,
         ) {
             return None;
+        }
+        if world.vetoes_leash(req.player_uid, me.id, req.player_uid, me.position, true) {
+            return Some(MobInteraction::pass());
         }
         if super::leash::is_leashed(mob) {
             // 官方 `setLeashedTo` 前对旧绳子调 `dropLeash()`：掉一根拴绳、通知旧 holder。
@@ -632,15 +660,24 @@ pub(crate) fn shear_off_all(
     me: &mut Entity,
     mob: &mut dyn super::leash::Leashable,
     req: Option<&MobInteractRequest>,
-) -> bool {
+) -> Option<bool> {
+    // None 表示全被拒绝，不能再走空手解绳。 / A full veto must not fall through to untying.
+    let mut refused = false;
     let others = world.nearby_leashed_to(me);
     let mut drops = Vec::new();
-    if super::leash::is_leashed(mob)
-        && let Some(drop) = super::leash::begin_drop_leash(me, mob)
-    {
-        drops.push(drop);
+    if let Some(holder) = super::leash::leash_holder(mob) {
+        if req.is_some_and(|r| world.vetoes_leash(r.player_uid, me.id, holder, me.position, false))
+        {
+            refused = true;
+        } else if let Some(drop) = super::leash::begin_drop_leash(me, mob) {
+            drops.push(drop);
+        }
     }
     for uid in others {
+        if req.is_some_and(|r| world.vetoes_leash(r.player_uid, uid, me.id, me.position, false)) {
+            refused = true;
+            continue;
+        }
         let mut drop = None;
         world.with_entity_mut(uid, &mut |other| {
             other.with_leashable(|other_me, other_mob| {
@@ -678,7 +715,7 @@ pub(crate) fn shear_off_all(
                 1.0,
                 false,
             );
-            return true;
+            return Some(true);
         }
         // `shearOffAllLeashConnections`：`ServerLevel.playSound(null, blockPosition,
         // SHEARS_SNIP, player.getSoundSource())`。Bamboo 的音源按玩家的处理，这里记实体事件。
@@ -691,7 +728,7 @@ pub(crate) fn shear_off_all(
             seed: None,
         });
     }
-    dropped
+    (dropped || !refused).then_some(dropped)
 }
 
 /// `AgeableMob.mobInteract` 的金蒲公英一支（`canUseGoldenDandelion` + `setAgeLocked`）：只看

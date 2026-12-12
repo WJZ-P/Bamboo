@@ -3343,6 +3343,36 @@ macro_rules! records {
                 /// 生效的冷却组键 / Effective cooldown group key.
                 group: Str,
             });
+        number!(/// 玩家系绳或转移牵引者前 / Before attaching or transferring a lead.
+            PLAYER_LEASH_ENTITY: u16 = 141);
+        record!(/// 玩家系绳或转移牵引者前 / Before attaching or transferring a lead.
+            PlayerLeashEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 被牵引实体 / Leashed entity.
+                entity: Handle,
+                /// 新牵引者 / New holder.
+                holder: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+            });
+        number!(/// 玩家解开或剪断绳子前 / Before a player unties or cuts a lead.
+            PLAYER_UNLEASH_ENTITY: u16 = 142);
+        record!(/// 玩家解开或剪断绳子前 / Before a player unties or cuts a lead.
+            PlayerUnleashEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 被牵引实体 / Leashed entity.
+                entity: Handle,
+                /// 原牵引者 / Previous holder.
+                holder: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

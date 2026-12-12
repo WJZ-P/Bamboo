@@ -3100,6 +3100,7 @@ impl<'a> World<'a> {
             };
             let snipped = entity
                 .with_leashable(|me, leash| mob::interact::shear_off_all(self, me, leash, None))
+                .flatten()
                 .unwrap_or(false);
             let mut shear = !snipped
                 && entity
@@ -6413,25 +6414,33 @@ impl<'a> World<'a> {
         self.level.put_entity(entity);
 
         // 剪刀分支：`shearOffAllLeashConnections` → `dropAllLeashConnections(player)`。
-        if held.item == mc_bamboo_data::items::SHEARS
-            && crate::entity::leash_knot::drop_all_leashed_to(self, id)
-        {
-            crate::entity::leash_knot::shear_game_event(
+        if held.item == mc_bamboo_data::items::SHEARS {
+            match crate::entity::leash_knot::cut_leads(
                 self,
-                crate::entity::leash_knot::knot_position(pos),
-                Some(player_uid),
-                sneaking,
-            );
-            crate::durability::hurt_hand(self, hand, 1);
-            self.play_sound(
-                crate::entity::leash_knot::knot_position(pos),
-                mc_bamboo_data::sound_event("minecraft:item.shears.snip"),
-                sounds::PLAYERS,
-                1.0,
-                1.0,
-                false,
-            );
-            return InteractionResult::Success;
+                id,
+                Some((player_uid, crate::entity::leash_knot::knot_position(pos))),
+            ) {
+                None => return InteractionResult::Pass,
+                Some(false) => {}
+                Some(true) => {
+                    crate::entity::leash_knot::shear_game_event(
+                        self,
+                        crate::entity::leash_knot::knot_position(pos),
+                        Some(player_uid),
+                        sneaking,
+                    );
+                    crate::durability::hurt_hand(self, hand, 1);
+                    self.play_sound(
+                        crate::entity::leash_knot::knot_position(pos),
+                        mc_bamboo_data::sound_event("minecraft:item.shears.snip"),
+                        sounds::PLAYERS,
+                        1.0,
+                        1.0,
+                        false,
+                    );
+                    return InteractionResult::Success;
+                }
+            }
         }
         crate::entity::leash_knot::interact(self, id, pos, player_uid, player_uuid, sneaking)
     }

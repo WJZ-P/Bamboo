@@ -874,6 +874,10 @@ pub enum EventData<'a> {
     PlayerOpenSign(abi::PlayerOpenSign),
     /// 写入冷却前可取消 / Cancellable before setting a cooldown.
     PlayerItemCooldown(i32, i32, &'a str),
+    /// 玩家系绳或转移牵引者前 / Before attaching or transferring a lead.
+    PlayerLeashEntity(abi::PlayerLeashEntity),
+    /// 玩家解开或剪断绳子前 / Before a player unties or cuts a lead.
+    PlayerUnleashEntity(abi::PlayerUnleashEntity),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1482,6 +1486,14 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
                     unsafe { e.group.as_str() }.ok_or(Status::INVALID)?,
                 ),
             )
+        }
+        abi::PLAYER_LEASH_ENTITY => {
+            let e = record!(abi::PlayerLeashEntity);
+            (e.player, EventData::PlayerLeashEntity(e))
+        }
+        abi::PLAYER_UNLEASH_ENTITY => {
+            let e = record!(abi::PlayerUnleashEntity);
+            (e.player, EventData::PlayerUnleashEntity(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

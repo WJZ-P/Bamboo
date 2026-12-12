@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–140 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–142 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -272,6 +272,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 137–138 | `AdvancementCriterion`、`AdvancementDone` |
 | 139 | `PlayerOpenSign` |
 | 140 | `PlayerItemCooldown` |
+| 141–142 | `PlayerLeashEntity`、`PlayerUnleashEntity` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -389,7 +390,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerEditBookEvent` | 128 `BookEdit` |
 | `PlayerOpenSignEvent` | 139 `PlayerOpenSign` |
 | `PlayerItemFrameChangeEvent`、`PlayerFlowerPotManipulateEvent`、`PlayerNameEntityEvent` | 还没有。改物品展示框和花盆可以先用 8 `UseBlock` / 10 `UseEntity` 拦 |
-| `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent`、`EntityUnleashEvent` | 还没有；拴绳交互可以先用 10 `UseEntity` 拦 |
+| `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent` | 141 `PlayerLeashEntity`、142 `PlayerUnleashEntity` |
+| `EntityUnleashEvent` | 暂缺自然断绳 |
 | `PlayerItemCooldownEvent` | 140 `PlayerItemCooldown` |
 | `PlayerRiptideEvent`、`PlayerElytraBoostEvent`、`PlayerStopUsingItemEvent`、`PlayerReadyArrowEvent`、`PlayerArmorChangeEvent`、`PlayerChangedMainHandEvent`、`PlayerVelocityEvent`、`PlayerSetSpawnEvent` | 还没有。烟花助推是 27 `EntitySpawn`（`SPAWN_PROJECTILE`） |
 | `PlayerStatisticIncrementEvent` | 不接：走路、游泳这类统计每刻都在加，是热路径 |
@@ -460,6 +462,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 140 `PlayerItemCooldown` 覆盖使用组件、吹角、破盾启动或替换的计时，含物品编号、刻数和最终生效的组键。取消只保留旧计时，原本发送冷却包的入口改发剩余时间，没有旧计时则为零。消耗、投掷、停止格挡等照常。每刻倒数和到期不触发。玩家视图只读，无需切换实体驱动。
 
+141 `PlayerLeashEntity` 在玩家用绳、转拴到其他实体、栅栏或取回绳子前触发，`holder` 为新牵引者。替换旧绳只问 141。142 `PlayerUnleashEntity` 在玩家直接解开或剪断前触发，`holder` 为旧牵引者。两者按每根绳子独立决定，取消保留旧关系，不消耗也不掉落该绳。全部拒绝时不反向转移或继续空手解绳。监听使用方块回调，停用红石求值缓存，无需切换实体驱动。
+
 137 `AdvancementCriterion` 在自然触发和命令授予尚未取得的判据前触发。取消只阻止这一条，保留后续触发机会，不计入命令成功数。138 `AdvancementDone` 是完成后、发奖励和公告前的只读通知，撤销后重新完成会再通知。没有判据的自动奖励只经过 138。进度键和判据名仅在回调中借用，玩家视图只读，无需切换实体驱动。
 
 136 `PlayerKick` 在已入服玩家收到世界侧踢出决定后、清理链路前，只读通知一次，先于 `PlayerQuit`。注册在进服时生效。只有监听者需要保留断开包的文本组件，`reason` 是原始网络 NBT 字节，不含帧长或包号，回调结束即失效。重复踢出、普通断线、登录拒绝、连接层自行断开和不经离服处理的停服不触发。该通知不能撤销踢出。
@@ -518,7 +522,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `AdvancementCriterion`、`AdvancementDone`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–99、130、139 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–99、130、139、141–142 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。

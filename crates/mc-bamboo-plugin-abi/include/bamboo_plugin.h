@@ -1769,6 +1769,22 @@ typedef struct BambooPlayerItemCooldown {
     int32_t ticks;
     BambooStr group;
 } BambooPlayerItemCooldown;
+#define BAMBOO_PLAYER_LEASH_ENTITY ((uint16_t)141)
+typedef struct BambooPlayerLeashEntity {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle entity;
+    BambooHandle holder;
+    BambooHandle dimension;
+} BambooPlayerLeashEntity;
+#define BAMBOO_PLAYER_UNLEASH_ENTITY ((uint16_t)142)
+typedef struct BambooPlayerUnleashEntity {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle entity;
+    BambooHandle holder;
+    BambooHandle dimension;
+} BambooPlayerUnleashEntity;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

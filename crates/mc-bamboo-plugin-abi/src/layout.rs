@@ -234,3 +234,5 @@ record_layout!(AdvancementCriterion; header: EventHeader, player: Handle, advanc
 record_layout!(AdvancementDone; header: EventHeader, player: Handle, advancement: Str);
 record_layout!(PlayerOpenSign; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, side: u8);
 record_layout!(PlayerItemCooldown; header: EventHeader, player: Handle, item: i32, ticks: i32, group: Str);
+record_layout!(PlayerLeashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);
+record_layout!(PlayerUnleashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);

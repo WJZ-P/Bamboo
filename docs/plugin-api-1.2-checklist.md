@@ -115,6 +115,8 @@
 | 138 | `ADVANCEMENT_DONE` | `AdvancementDone` | 32 / 8 | `player@8 Handle` `advancement@16 Str` | 只读 |
 | 139 | `PLAYER_OPEN_SIGN` | `PlayerOpenSign` | 40 / 8 | `player@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `side@36 u8` | 可取消 |
 | 140 | `PLAYER_ITEM_COOLDOWN` | `PlayerItemCooldown` | 40 / 8 | `player@8 Handle` `item@16 i32` `ticks@20 i32` `group@24 Str` | 可取消 |
+| 141 | `PLAYER_LEASH_ENTITY` | `PlayerLeashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
+| 142 | `PLAYER_UNLEASH_ENTITY` | `PlayerUnleashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
 
 ## 监听位
 
