@@ -2243,6 +2243,16 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        self.level.with_block_reader(&mut |read| {
+            run(&|pos| {
+                let state = read(pos);
+                self.read(Some(pos), K_BLOCK, state.0);
+                state
+            });
+        });
+    }
+
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
         let old = self.level.block_state(pos);
         let applied = self.level.write_block(pos, state, flags);
@@ -4046,6 +4056,33 @@ mod tests {
         assert_eq!(plain.get(pos), recorded.get(pos));
         assert_eq!(plain.redstone_table().comparator_output(pos), 7);
         assert_eq!(recorded.redstone_table().comparator_output(pos), 7);
+    }
+
+    #[test]
+    fn collision_reader_records_the_same_cells_in_order() {
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(-1, 64, 0);
+        level.set(pos, BlockState(mc_bamboo_data::blocks::STONE));
+        let mut recorder = Recording::new(&mut level);
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut recorder, &mut ticks);
+        for batch in [false, true] {
+            world.begin_trigger(Trigger::ScheduledTick { pos, kind: 0 });
+            let mut scan = |read: &dyn Fn(BlockPos) -> BlockState| {
+                for at in [pos, pos.east(), pos.above(), pos] {
+                    read(at);
+                }
+            };
+            if batch {
+                world.with_block_reader(&mut scan);
+            } else {
+                scan(&|at| world.block_state(at));
+            }
+            world.end_trigger();
+        }
+        let records = recorder.take_records();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].reads, records[1].reads);
     }
 
     /// 录制层把维度事实表转发给里面的世界。

@@ -676,6 +676,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.block_state(pos)
     }
 
+    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        self.inner.with_block_reader(run);
+    }
+
     /// 这个适配器本身就架在一批任务的视图上，不再往下要一份：`inner` 给的视图没有
     /// 按实体派生的世界随机数，答案会和 `self` 不一样。不调 `run`，调用方就用 `self`。
     ///
