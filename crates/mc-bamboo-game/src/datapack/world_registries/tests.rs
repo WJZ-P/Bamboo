@@ -2423,3 +2423,42 @@ fn swapped_multi_noise_lists_drive_climate_and_feature_order_per_world() {
     write("nether", "other");
     assert!(read().unwrap_err().to_string().contains("unknown preset"));
 }
+
+#[test]
+fn flat_generator_presets_validate_all_layers_and_stay_server_side() {
+    let packs = Packs::new("flat-display");
+    packs.pack("flat");
+    let load_pack = || load(&packs.resources(&["vanilla", "file/flat"]));
+    let write = |display: &str, top: i32| {
+        packs.write("flat/data/probe/worldgen/flat_level_generator_preset/aaa.json",
+        &serde_json::json!({"display":display,"settings":{"layers":[{"block":"stone","height":4064},{"block":"air","height":top}]}}).to_string())
+    };
+    write("stone", 0);
+    let loaded = load_pack().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    assert!(loaded.generation.is_none());
+    let world = loaded.world.unwrap();
+    assert_eq!(world.frames.frames(true), world_registries::CORE_CONFIRMED);
+    assert_eq!(world.frames.frames(false), world_registries::CORE_FULL);
+    let table = &world.tables.keyed[0];
+    assert_eq!(table.keys.len(), 10);
+    assert_eq!(table.keys[0], "probe:aaa");
+    let KeyedData::FlatPresets(values) = &table.data else {
+        panic!("expected flat presets")
+    };
+    assert_eq!(values.len(), 10);
+    let value: Value = serde_json::from_str(&values[0]).unwrap();
+    assert_eq!(value["settings"]["layers"][0]["height"], 4064);
+    for (display, height, error) in [
+        ("probe:nothing", 0, "display"),
+        ("stone", -1, "height"),
+        ("stone", 1, "height"),
+    ] {
+        write(display, height);
+        let message = load_pack().unwrap_err().to_string();
+        assert!(
+            message.contains("probe:aaa") && message.contains(error),
+            "{message}"
+        );
+    }
+}

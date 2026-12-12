@@ -159,6 +159,9 @@ pub enum KeyedData {
     /// 试炼刷怪笼配置的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
     /// The JSON text of trial spawner configs (checked with the official `DIRECT_CODEC`).
     TrialSpawners(Vec<String>),
+    /// 只在启动时校验的平坦生成器展示预设，保留按注册顺序排列的完整定义。
+    /// Complete flat generator display presets in registry order, validated at startup.
+    FlatPresets(Vec<String>),
     /// 按注册顺序匹配的硫磺方块怪原型。 / Sulfur cube archetypes in registry order.
     SulfurCubes(Vec<crate::sulfur::Archetype>),
     /// 方块转换规则。 / Block transformation rules.

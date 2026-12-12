@@ -771,6 +771,17 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
                 changed.push((table.name, decoded.entries));
             }
+            "minecraft:worldgen/flat_level_generator_preset" => {
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    flat::preset(value).map(|text| (text, Tag::Byte(0)))
+                });
+                let (keys, texts) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::FlatPresets(texts),
+                ));
+            }
             mc_bamboo_data::keyed::TRIAL_SPAWNER => {
                 // 只在服务端用：不进配置帧。
                 // Server only: nothing goes into the configuration frames.
@@ -956,6 +967,7 @@ fn dialog_tags(resources: &ResourceManager) -> Vec<String> {
 }
 
 mod enchantment;
+mod flat;
 pub(crate) mod generation;
 mod keyed;
 mod providers;
