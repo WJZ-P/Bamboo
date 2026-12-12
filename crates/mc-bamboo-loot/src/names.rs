@@ -53,7 +53,7 @@ impl Registry {
             Registry::EntityType => id_in(registries::entity_type::NAMES, name),
             Registry::Enchantment => enchantment_id(name),
             Registry::DamageType => mc_bamboo_data::damage_type_id(name),
-            Registry::Biome => id_in(registries::biome::NAMES, name),
+            Registry::Biome => biome_id(name),
             Registry::MobEffect => id_in(registries::mob_effect::NAMES, name),
             Registry::Potion => id_in(registries::potion::NAMES, name),
             Registry::Instrument => {
@@ -167,8 +167,10 @@ pub fn instrument_name(id: i32) -> Option<std::borrow::Cow<'static, str>> {
     mc_bamboo_data::keyed::key(mc_bamboo_data::keyed::INSTRUMENT, id)
 }
 
+/// 绑定世界里位置谓词和命令用的群系编号。
+/// Biome id for location predicates and commands in the bound world.
 pub fn biome_id(name: &str) -> Option<i32> {
-    id_in(registries::biome::NAMES, name)
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::BIOME, name)
 }
 
 pub fn entity_type_id(name: &str) -> Option<i32> {
@@ -421,6 +423,40 @@ pub fn process_block_experience(tool: &mc_bamboo_protocol::item::ItemStack, amou
         None,
         amount as f32,
     ) as i32
+}
+
+#[cfg(test)]
+mod biome_tests {
+    use super::*;
+
+    #[test]
+    fn biome_holders_match_the_bound_world() {
+        use mc_bamboo_data::{
+            keyed::{BIOME, KeyedData, KeyedTable},
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let tables = WorldTables {
+            keyed: vec![KeyedTable::new(
+                BIOME,
+                vec!["probe:aaa".into(), "minecraft:badlands".into()],
+                KeyedData::Keys,
+            )],
+            ..Default::default()
+        };
+        let world = mc_bamboo_data::WorldData {
+            registries: WorldRegistries::new(&tables).unwrap().map(Into::into),
+            ..Default::default()
+        };
+        let holders = serde_json::json!(["badlands", "probe:aaa"]);
+        let read = || holder_set(&holders, Registry::Biome, "location");
+        assert!(read().is_err());
+        {
+            let _bound = world.bind();
+            assert_eq!(read().unwrap(), [1, 0]);
+            assert_eq!(biome_id("minecraft:badlands"), Some(1));
+        }
+        assert!(read().is_err());
+    }
 }
 
 #[cfg(test)]
