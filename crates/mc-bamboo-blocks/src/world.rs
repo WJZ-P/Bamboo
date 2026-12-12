@@ -6853,15 +6853,13 @@ impl<'a> World<'a> {
             // before the range check. A mob that will not tick this time (outside the
             // range, or a passenger whose root is) gets that one check here; ticking
             // ones are checked at the start of `tick_mob` or in `ride_tick_passengers`.
-            let despawn_only = |world: &Self, riding_root_ticks: bool| {
-                mob && !removed
-                    && !riding_root_ticks
-                    && world.level.chunk_has_entity_ticking_status(chunk)
+            let listed_mob = |world: &Self| {
+                mob && !removed && world.level.chunk_has_entity_ticking_status(chunk)
             };
             // 乘客由根实体递归 tick，不再出现在 uid 升序的独立循环里。
             // Passengers tick from their root, not in the uid loop.
             if riding {
-                if despawn_only(self, self.riding_root_ticks(id)) {
+                if mob && !self.riding_path_ticks(id) && listed_mob(self) {
                     self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
                     self.level
@@ -6879,7 +6877,7 @@ impl<'a> World<'a> {
             // It stays in the table, visible to others, and is not even taken out.
             let ticks = !removed && self.level.chunk_ticks_entities(chunk);
             if !ticks && !removed {
-                if despawn_only(self, false) {
+                if listed_mob(self) {
                     self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
                     self.level
@@ -6936,11 +6934,9 @@ impl<'a> World<'a> {
         crate::entity::mob::timing::imp::flush_counters();
     }
 
-    /// 乘客 `id` 的根载具这一刻会不会 tick（根不在表里时按会处理，和以前一样什么都不补）。
-    ///
-    /// Whether the root vehicle of passenger `id` ticks this time (a missing root
-    /// counts as ticking, so nothing extra happens, as before).
-    fn riding_root_ticks(&self, id: EntityUid) -> bool {
+    /// 根载具要在模拟距离内，沿路的每个实体乘客还要在 tick 名单中。
+    /// The root must be simulated and every rider along the path must be listed.
+    fn riding_path_ticks(&self, id: EntityUid) -> bool {
         let mut uid = id;
         for _ in 0..64 {
             let mut step = None;
@@ -6950,15 +6946,14 @@ impl<'a> World<'a> {
             let Some((vehicle, removed, position)) = step else {
                 return true;
             };
-            match vehicle {
-                Some(vehicle) => uid = vehicle,
-                None => {
-                    return !removed
-                        && self
-                            .level
-                            .chunk_ticks_entities(ChunkPos::containing(position.x, position.z));
-                }
+            let chunk = ChunkPos::containing(position.x, position.z);
+            let Some(parent) = vehicle else {
+                return !removed && self.level.chunk_ticks_entities(chunk);
+            };
+            if uid != id && (removed || !self.passenger_listed(chunk)) {
+                return false;
             }
+            uid = parent;
         }
         true
     }
@@ -6994,6 +6989,12 @@ impl<'a> World<'a> {
         }
         self.level.keep_departed_mob_events(&entity);
         self.eject_passengers_of(&entity);
+    }
+
+    // 能模拟的区块一定已入表，只有模拟距离外才需要再查加载档。
+    // Simulated chunks are always listed. Only check loading status outside that set.
+    fn passenger_listed(&self, chunk: ChunkPos) -> bool {
+        self.level.chunk_ticks_entities(chunk) || self.level.chunk_has_entity_ticking_status(chunk)
     }
 
     /// `ServerLevel.tickPassenger`：载具这一刻的位置定了以后，按乘客表顺序递归。
@@ -7037,6 +7038,12 @@ impl<'a> World<'a> {
                 } else {
                     self.level.put_entity(passenger);
                 }
+                continue;
+            }
+            // `tickPassenger` 在复位速度和递归之前检查名单。
+            // `tickPassenger` checks membership before clearing motion or recursing.
+            if !self.passenger_listed(passenger.block_position().chunk()) {
+                self.level.put_entity(passenger);
                 continue;
             }
             // `Mob.getNavigation` / `getMoveControl` 在骑手控制载具时转给载具：

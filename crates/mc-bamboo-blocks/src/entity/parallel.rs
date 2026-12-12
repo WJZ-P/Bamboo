@@ -1527,6 +1527,7 @@ struct TreeRow {
     plan: ThrottlePlan,
     vehicle_slot: Option<usize>,
     passenger_index: usize,
+    skipped: bool,
     result: RowResult,
 }
 
@@ -1570,6 +1571,7 @@ fn build_tree_rows(
             plan: plans.get(index).copied().unwrap_or(ThrottlePlan::FULL),
             vehicle_slot,
             passenger_index,
+            skipped: false,
             result: RowResult::default(),
         });
     }
@@ -1699,12 +1701,6 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
         run_single_entity(row.index, state, row.plan, shared, blocks, &mut row.result);
         return;
     }
-    // 根实体不在实体 tick 范围（也没被丢掉）时，官方 `tickNonPassenger` 整个不跑，乘客
-    // 跟着载具一起不动；和精确驱动同一个判断。
-    // When the root is outside the entity-ticking range (and not discarded),
-    // vanilla never runs `tickNonPassenger`, so the passengers stay put with
-    // their vehicle; the same rule as the precise driver.
-    let mut root_frozen = false;
     for within in 0..tree.len() {
         let Some(state) = tree[within].state.take() else {
             continue;
@@ -1717,24 +1713,20 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             .public;
         let mut me = Entity::from_public_ref_and_state(public, state);
         let is_root = within == 0;
-        if is_root {
-            root_frozen = !me.removed
-                && !blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z));
-        }
-        // 已经离场却还在刻初名单里的行不再 tick：根是 `forEach` 回调的
-        // `isRemoved` 检查，乘客是 `tickPassenger` 开头的同一检查。落地时离表。
-        // 和冻结的树共用一条路。
-        // A row already removed but still on the tick-start list does not tick:
-        // the `isRemoved` check of the `forEach` callback for a root, the same
-        // check at the top of `tickPassenger` for a passenger. Commit drops it.
-        // It shares the path of a frozen tree.
-        if root_frozen || me.removed {
-            if !me.removed
-                && blocks.chunk_has_entity_ticking_status(ChunkPos::containing(
-                    me.position.x,
-                    me.position.z,
-                ))
-            {
+        // 根实体看模拟距离，中间任一乘客不在名单上就停掉它下面的整支。
+        // The root needs simulation range. An unlisted passenger stops its whole branch.
+        let vehicle_slot = tree[within].vehicle_slot;
+        let chunk = ChunkPos::containing(me.position.x, me.position.z);
+        let simulated = blocks.chunk_ticks_entities(chunk);
+        let listed = simulated || blocks.chunk_has_entity_ticking_status(chunk);
+        let skip = if is_root {
+            !simulated
+        } else {
+            !listed || vehicle_slot.is_some_and(|slot| tree[slot].skipped)
+        };
+        if skip || me.removed {
+            tree[within].skipped = true;
+            if listed && !me.removed {
                 let uid = shared.uids[index];
                 let plan = tree[within].plan;
                 let result = &mut tree[within].result;
@@ -1753,7 +1745,6 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
             tree[within].result.entity = Some(me);
             continue;
         }
-        let vehicle_slot = tree[within].vehicle_slot;
         if !is_root {
             // `Entity.rideTick` 先把速度清零，再跑自己的 tick。
             me.delta = mc_bamboo_core::Vec3::default();
@@ -1781,9 +1772,7 @@ fn run_tree(tree: &mut [TreeRow], shared: &Shared<'_>, blocks: &dyn BlockView) {
                     commands: &mut result.commands,
                     plan,
                 };
-                if blocks.chunk_ticks_entities(ChunkPos::containing(me.position.x, me.position.z)) {
-                    me.tick(&mut ctx);
-                }
+                me.tick(&mut ctx);
             }
             if borrowing
                 && let Some((navigation, mover)) = crate::entity::riding::end_nav_borrow(&mut me)

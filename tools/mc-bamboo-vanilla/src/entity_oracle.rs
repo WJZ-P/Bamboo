@@ -61,6 +61,11 @@ enum Line {
     Decor(Box<decor::DecorCase>),
     CushionScene(Box<decor::CushionScene>),
     BlockPush(Box<block_push::PushCase>),
+    PassengerTicks {
+        missing: i32,
+        ticks: [i32; 3],
+        chunks: [i32; 3],
+    },
     PushOrder {
         #[serde(default)]
         reentered: bool,
@@ -534,7 +539,31 @@ struct Report {
     boat_facts: bool,
 }
 
+#[derive(Clone, Copy)]
+struct RidingChunks {
+    missing: i32,
+}
+
+impl mc_bamboo_blocks::entity::view::BlockSource for RidingChunks {
+    fn block_state(&self, _pos: BlockPos) -> BlockState {
+        BlockState::AIR
+    }
+
+    fn facts(&self) -> mc_bamboo_blocks::entity::view::ViewFacts {
+        Default::default()
+    }
+
+    fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
+        chunk.x != 1 && chunk.x != self.missing
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        chunk.x != self.missing
+    }
+}
+
 struct PhysicsLevel {
+    riding: Option<RidingChunks>,
     blocks: HashMap<BlockPos, BlockState>,
     random: LevelRandom,
     rules: mc_bamboo_blocks::BlockGameRules,
@@ -550,6 +579,7 @@ impl PhysicsLevel {
     fn new(seed: i64) -> Self {
         Self {
             blocks: HashMap::new(),
+            riding: None,
             random: LevelRandom::new(seed),
             rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
             redstone: mc_bamboo_blocks::RedstoneMemory::default(),
@@ -606,6 +636,18 @@ impl EntityTables for PhysicsLevel {
 }
 
 impl Level for PhysicsLevel {
+    fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
+        use mc_bamboo_blocks::entity::view::BlockSource;
+        self.riding
+            .is_none_or(|view| view.chunk_ticks_entities(chunk))
+    }
+
+    fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
+        use mc_bamboo_blocks::entity::view::BlockSource;
+        self.riding
+            .is_none_or(|view| view.chunk_has_entity_ticking_status(chunk))
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         if !(MIN_Y..=MAX_Y).contains(&pos.y) {
             return BlockState(mc_bamboo_data::blocks::VOID_AIR);
@@ -761,6 +803,11 @@ impl Report {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Contact(case) => self.replay_contact(&case)?,
                 Line::Case(case) => self.replay(&case),
+                Line::PassengerTicks {
+                    missing,
+                    ticks,
+                    chunks,
+                } => self.replay_passenger_ticks(missing, ticks, chunks),
                 Line::PushOrder {
                     feet,
                     order,
@@ -829,6 +876,61 @@ impl Report {
             ));
         }
         Ok(())
+    }
+
+    fn replay_passenger_ticks(&mut self, missing: i32, ticks: [i32; 3], chunks: [i32; 3]) {
+        use mc_bamboo_blocks::entity::{
+            parallel::{InlineExecutor, tick_entities_parallel},
+            view::SourceView,
+        };
+
+        self.cases += 1;
+        for parallel in [false, true] {
+            let mut level = PhysicsLevel::new(1);
+            level.riding = Some(RidingChunks { missing });
+            let mut queue = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut queue);
+            let mut ids = [0; 3];
+            for (i, id) in ids.iter_mut().enumerate() {
+                let mut item = world.prepare_entity(Entity::ground_item(
+                    Vec3::new(i as f64 * 16.0 + 0.5, 64.0, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::STONE, 1),
+                ));
+                *id = item.id;
+                item.delta = Vec3::default();
+                if i != 0 {
+                    item.vehicle = Some(item.id - 1);
+                }
+                if i != 2 {
+                    item.passengers.push(item.id + 1);
+                }
+                world.add_prepared_entity(item);
+            }
+            if parallel {
+                tick_entities_parallel(
+                    &SourceView::new(RidingChunks { missing }),
+                    &mut world,
+                    &InlineExecutor,
+                );
+            } else {
+                world.tick_entities();
+            }
+            let place = format!("riding missing={missing} parallel={parallel}");
+            let tree = ids.map(|id| world.entity(id).expect("riding item"));
+            self.field(
+                &place,
+                "ticks",
+                ticks,
+                tree.each_ref().map(|e| e.tick_count),
+            );
+            self.field(
+                &place,
+                "chunks",
+                chunks,
+                tree.map(|e| e.block_position().chunk().x),
+            );
+        }
+        self.steps += 1;
     }
 
     fn replay(&mut self, case: &Case) {

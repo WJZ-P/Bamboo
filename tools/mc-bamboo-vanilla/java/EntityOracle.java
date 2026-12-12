@@ -176,6 +176,7 @@ public final class EntityOracle {
             out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
             out.write("}\n");
             int cases = 0;
+            cases += passengerTicks(official, out);
             cases += contactScenes(official, out);
             cases += sandOnStone(official, out);
             cases += sandOnTorch(official, out);
@@ -249,6 +250,35 @@ public final class EntityOracle {
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
+    }
+
+    /** 中间乘客在模拟距离之外，只有在名单里时才带着自己的乘客一起动。
+     * A rider outside simulation distance only carries its subtree along while listed. */
+    private static int passengerTicks(Official official, Writer out) throws Exception {
+        for (int missing : new int[] {-1, 1, 2}) {
+            FakeLevel level = FakeLevel.create(official, 1L);
+            var list = new net.minecraft.world.level.entity.EntityTickList();
+            put(level, ServerLevel.class, "entityTickList", list);
+            ItemEntity[] tree = new ItemEntity[3];
+            for (int i = 0; i < tree.length; i++) {
+                ItemEntity item = new ItemEntity(level, 0.5, 64.0, 0.5, new ItemStack(Items.STONE));
+                item.setId(FIRST_ITEM_ID + i);
+                if (i > 0 && !item.startRiding(tree[i - 1], true, false)) {
+                    throw new IllegalStateException("cannot mount passenger " + i);
+                }
+                item.setPos(i * 16 + 0.5, 64.0, 0.5);
+                item.setDeltaMovement(Vec3.ZERO);
+                if (i != missing) list.add(item);
+                tree[i] = item;
+            }
+            level.tickNonPassenger(tree[0]);
+            int[] ticks = Arrays.stream(tree).mapToInt(e -> e.tickCount).toArray();
+            int[] chunks = Arrays.stream(tree).mapToInt(e -> e.chunkPosition().x()).toArray();
+            out.write("{\"type\":\"passengerTicks\",\"missing\":" + missing
+                    + ",\"ticks\":" + Arrays.toString(ticks)
+                    + ",\"chunks\":" + Arrays.toString(chunks) + "}\n");
+        }
+        return 3;
     }
 
     private static int contactScenes(Official official, Writer out) throws Exception {

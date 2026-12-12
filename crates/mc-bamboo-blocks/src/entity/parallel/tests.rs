@@ -1228,6 +1228,62 @@ fn a_frozen_vehicle_keeps_its_passengers_still_in_both_drivers() {
     );
 }
 
+/// `tickPassenger` 只截断未入表的那一支，恢复后仍能按原有骑乘关系继续。
+/// `tickPassenger` skips only the unlisted branch and keeps its links for resumption.
+#[test]
+fn an_unlisted_rider_keeps_motion_and_does_not_freeze_siblings() {
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let motion = Vec3::new(0.1, 0.2, 0.3);
+        let [root, missing, child, sibling] = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut tree = [0.5, 16.5, 32.5, 0.5].map(|x| {
+                world.prepare_entity(Entity::ground_item_with_delta(
+                    Vec3::new(x, 64.0, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::STONE, 64),
+                    motion,
+                ))
+            });
+            for (parent, rider) in [(0, 1), (1, 2), (0, 3)] {
+                tree[parent].passengers.push(tree[rider].id);
+                tree[rider].vehicle = Some(tree[parent].id);
+            }
+            tree.map(|item| world.add_prepared_entity(item))
+        };
+        for paused in [true, false] {
+            let chunk = ChunkPos::new(1, 0);
+            level.set_frozen(chunk, paused);
+            let mut world = World::new(&mut level, &mut ticks);
+            if parallel {
+                let view = SourceView::new(GatedSource {
+                    floor_y: 63,
+                    frozen: if paused { chunk } else { ChunkPos::new(99, 99) },
+                });
+                tick_entities_parallel(&view, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            for id in [root, sibling] {
+                assert_eq!(
+                    world.entity(id).unwrap().tick_count,
+                    if paused { 1 } else { 2 }
+                );
+            }
+            for (id, vehicle) in [(missing, root), (child, missing)] {
+                let rider = world.entity(id).unwrap();
+                assert_eq!(rider.vehicle, Some(vehicle));
+                assert_eq!(rider.tick_count, i32::from(!paused));
+                if paused {
+                    assert_eq!(rider.delta, motion);
+                } else {
+                    assert_eq!(rider.block_position().chunk(), ChunkPos::new(0, 0));
+                }
+            }
+        }
+    }
+}
+
 /// 官方 `ServerLevel.tick` 对 `EntityTickList` 里的每个实体先跑 `checkDespawn`，再看
 /// `inEntityTickingRange`：模拟距离外、视距内的区块（名单里，但不 tick）里 128 格外的
 /// 敌对生物当刻就被移除，骑在上面的乘客也一样；牛（`removeWhenFarAway` 为假）、凋灵
