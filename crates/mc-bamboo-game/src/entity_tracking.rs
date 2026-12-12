@@ -1400,6 +1400,15 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+/// 传送包与跟踪包使用相同的朝向。
+/// Use the tracked rotation for teleport packets too.
+pub(crate) fn entity_rotation(public: &EntityPublic) -> (f32, f32) {
+    (
+        public.yaw,
+        KindData::of(&public.kind).mob_x_rot().unwrap_or(0.0),
+    )
+}
+
 impl<'a> KindData<'a> {
     fn of(kind: &'a KindPublic) -> Self {
         match kind {

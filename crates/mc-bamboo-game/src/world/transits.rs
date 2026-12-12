@@ -248,6 +248,7 @@ impl World {
         self.collect_pearl_events();
         self.restore_saved_pearls();
         self.check_pearl_end_returns();
+        self.land_entity_pearl_hits();
         self.collect_dimension_requests();
         self.release_pending_pois();
         self.land_end_credits();

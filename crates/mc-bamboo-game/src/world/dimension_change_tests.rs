@@ -3012,3 +3012,129 @@ fn a_pearl_impact_follows_the_owners_earlier_dimension_request() {
         (pos, 61.0, 12.0)
     );
 }
+
+fn hit_with_entity_pearl(region: &mut Region, owner: [u8; 16], position: Vec3) {
+    use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
+    region.entities.pearl_events.push(PearlEvent::Impact {
+        owner,
+        landing: PearlLanding {
+            position,
+            portal_cooldown: true,
+            endermite: true,
+        },
+    });
+}
+
+#[test]
+fn entity_pearl_moves_the_boat_and_sends_an_absolute_transition_to_its_rider() {
+    use mc_bamboo_data::registries::entity_type;
+    use mc_bamboo_protocol::packet::{ClientboundPacket, play::TeleportEntity};
+
+    let (mut server, client) = precise_world();
+    let region = region_of(&mut server, client.id);
+    let start = Vec3::new(1.5, -60.0, 1.5);
+    let pos = Vec3::new(6.5, -58.0, 5.25);
+    let mut vehicle = Entity::boat(entity_type::OAK_BOAT, start);
+    vehicle.y_rot = 45.0;
+    vehicle.delta = Vec3::new(1.0, -2.0, 3.0);
+    vehicle.on_ground = true;
+    vehicle.fall_distance = 12.5;
+    let boat = region.entities.spawn(vehicle);
+    crate::riding::mount(region, client.id, boat);
+    let rider = region.players[&client.id].position();
+    let uuid = region.entities.public_at(boat).unwrap().uuid;
+    hit_with_entity_pearl(region, uuid, pos);
+    server.world.process_transits();
+
+    let region = region_of(&mut server, client.id);
+    let owner = region.entities.get(boat).unwrap();
+    assert_eq!((owner.position, owner.old_position), (pos, pos));
+    assert_eq!(
+        (owner.delta, owner.fall_distance, owner.portal_cooldown),
+        (Vec3::default(), 0.0, 0)
+    );
+    assert!(owner.on_ground);
+    assert_eq!(
+        region.players[&client.id].position(),
+        pos.add(rider.subtract(start))
+    );
+    assert!(
+        region
+            .entities
+            .uids_of_type(entity_type::ENDERMITE)
+            .next()
+            .is_none()
+    );
+    region.links.flush();
+    let frames = client.take_frames();
+    let packets = frames_with_id(&frames, clientbound::TELEPORT_ENTITY);
+    let mut expected = Vec::new();
+    TeleportEntity {
+        entity_id: boat,
+        position: pos,
+        delta: Vec3::default(),
+        y_rot: 45.0,
+        x_rot: 0.0,
+        relatives: 0,
+        on_ground: true,
+    }
+    .write_body(&mut expected);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].body, expected);
+    assert_eq!(frames_with_id(&frames, clientbound::SOUND).len(), 1);
+}
+
+#[test]
+fn entity_pearl_checks_sleep_and_portal_rules_and_resets_living_impulse() {
+    let (mut server, client) = precise_world();
+    let chunk = ChunkPos::new(0, 0);
+    load_in(&mut server, DimId::Nether, chunk);
+    let region = region_of(&mut server, client.id);
+    let start = Vec3::new(1.5, -60.0, 1.5);
+    let pos = Vec3::new(6.5, 70.0, 5.25);
+    let mut villager = region
+        .entities
+        .prepare(Entity::by_mob_type(MobType::Villager, start));
+    villager.y_rot = 60.0;
+    villager.fall_distance = 10.0;
+    let mob = villager.kind.mob_mut().unwrap();
+    mob.x_rot = 12.0;
+    mob.impulse_impact = Some(start);
+    mob.impulse_grace_time = 23;
+    mob.villager.sleeping_pos = Some(BlockPos::containing(start));
+    mob.villager.sleeping = true;
+    let health = mob.health;
+    let uid = region.entities.add(villager);
+    let uuid = region.entities.public_at(uid).unwrap().uuid;
+    hit_with_entity_pearl(region, uuid, pos);
+    server.world.process_transits();
+    let region = region_of(&mut server, client.id);
+    assert_eq!(region.entities.public_at(uid).unwrap().position, start);
+    region.entities.with_mut(uid, |entity| {
+        let mob = entity.kind.mob_mut().unwrap();
+        mob.villager.sleeping_pos = None;
+        mob.villager.sleeping = false;
+    });
+    let boss = region
+        .entities
+        .spawn(Entity::by_mob_type(MobType::Wither, start));
+    let boss_uuid = region.entities.public_at(boss).unwrap().uuid;
+    let target = region_holding(&mut server, DimId::Nether, chunk);
+    hit_with_entity_pearl(target, boss_uuid, pos);
+    hit_with_entity_pearl(target, uuid, pos);
+    server.world.process_transits();
+    let region = region_of(&mut server, client.id);
+    assert_eq!(region.entities.public_at(boss).unwrap().position, start);
+    assert!(region.entities.public_at(uid).is_none());
+    let owner = region_holding(&mut server, DimId::Nether, chunk)
+        .entities
+        .get(uid)
+        .unwrap();
+    let mob = owner.kind.mob().unwrap();
+    assert_eq!((owner.position, owner.y_rot, mob.x_rot), (pos, 60.0, 12.0));
+    assert_eq!(
+        (owner.delta, owner.fall_distance, mob.health),
+        (Vec3::default(), 0.0, health)
+    );
+    assert_eq!((mob.impulse_impact, mob.impulse_grace_time), (None, 0));
+}

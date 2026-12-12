@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use mc_bamboo_blocks::entity::thrown_egg::{PearlEvent, PearlLanding};
 use mc_bamboo_blocks::entity::{EntityRow, KindState};
-use mc_bamboo_core::{ChunkPos, DimId, PerDim};
+use mc_bamboo_core::{ChunkPos, DimId, PerDim, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::{
     director::{RegionId, TicketOp},
@@ -89,6 +89,7 @@ pub(super) struct PearlTickets {
     dead_owner_pearls: BTreeMap<i32, PlayerId>,
     end_returns: BTreeMap<i32, ([u8; 16], RegionId)>,
     hits: Vec<(PlayerId, DimId, PearlLanding)>,
+    entity_hits: Vec<([u8; 16], DimId, Vec3)>,
     registered: BTreeMap<i32, RegisteredPearl>,
     deadlines: BTreeSet<(u64, i32)>,
 }
@@ -151,6 +152,11 @@ impl World {
                         .player_with_uuid(uuid::Uuid::from_bytes(owner))
                     {
                         self.master.pearl_tickets.hits.push((id, dim, landing));
+                    } else {
+                        self.master
+                            .pearl_tickets
+                            .entity_hits
+                            .push((owner, dim, landing.position));
                     }
                 }
                 PearlEvent::Remove(uid) => {
@@ -403,6 +409,125 @@ impl World {
         }
     }
 
+    /// 非玩家主人需要跨维时，赶在本刻收集离境实体之前把整棵骑乘树送出。
+    /// Send a non-player owner's riding tree before collecting this tick's departures.
+    pub(super) fn land_entity_pearl_hits(&mut self) {
+        if self.master.pearl_tickets.entity_hits.is_empty() {
+            return;
+        }
+        let mut hits = std::mem::take(&mut self.master.pearl_tickets.entity_hits);
+        hits.retain(|&(owner, dim, pos)| !self.land_entity_pearl_hit(owner, dim, pos));
+        self.master.pearl_tickets.entity_hits = hits;
+    }
+
+    fn land_entity_pearl_hit(&mut self, owner: [u8; 16], dim: DimId, pos: Vec3) -> bool {
+        use crate::dimension_change::{DimensionTransition, TransitTarget};
+        use mc_bamboo_blocks::entity::{
+            KindPublic,
+            mob::{MobType, fox},
+        };
+
+        let Some((from, uid)) = std::iter::once(dim)
+            .chain(DimId::ALL.into_iter().filter(|&d| d != dim))
+            .find_map(|d| {
+                self.master
+                    .entity_ids
+                    .registered_uid(d, &owner)
+                    .map(|uid| (d, uid))
+            })
+        else {
+            return !self
+                .master
+                .dim_transits
+                .departures
+                .iter()
+                .any(|trip| trip.rows.iter().any(|row| row.public.uuid == owner));
+        };
+        if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            return true;
+        }
+        let Some(source) = self
+            .islands
+            .parked()
+            .find(|i| {
+                i.region.dim == from
+                    && i.region
+                        .entities
+                        .public_at(uid)
+                        .is_some_and(|e| e.uuid == owner)
+            })
+            .map(|i| i.id)
+        else {
+            // UUID 仍登记着，主人所在的岛尚未交回，或正在移交区块。
+            // The UUID is still claimed by an away island or a chunk in transit.
+            return false;
+        };
+        if !self.islands.acks_handed_back(source) {
+            return false;
+        }
+        let chunk = ChunkPos::containing(pos.x, pos.z);
+        if self.usable_island_for(dim, chunk).is_none() {
+            return false;
+        }
+        let region = &mut self
+            .islands
+            .get_mut(source)
+            .expect("主人所在岛已交回")
+            .region;
+        let Some(entity) = region.entities.public_at(uid) else {
+            return true;
+        };
+        let cross = from != dim;
+        if entity.removed
+            || match &entity.kind {
+                KindPublic::Mob(mob) => {
+                    mob.health <= 0.0
+                        || mob.sleeping_pos.is_some()
+                        || (mob.mob_type == MobType::Fox && mob.fox_flags & fox::FLAG_SLEEPING != 0)
+                        || (cross
+                            && (matches!(mob.mob_type, MobType::Wither | MobType::EnderDragon)
+                                || mob.creaking.home_pos.is_some()))
+                }
+                KindPublic::FishingHook(_) => cross,
+                _ => false,
+            }
+        {
+            return true;
+        }
+        let on_ground = entity.on_ground;
+        let (yaw, pitch) = crate::entity_tracking::entity_rotation(entity);
+        if !cross
+            && !crate::command::teleport_keeping_rotation(
+                region,
+                crate::command::select::Target::World(uid),
+                pos,
+            )
+        {
+            return true;
+        }
+        region.entities.with_mut(uid, |entity| {
+            entity.fall_distance = 0.0;
+            entity.on_ground = on_ground;
+            if !cross {
+                entity.teleport_preserving_motion(pos);
+            }
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.impulse_grace_time = 0;
+                mob.impulse_impact = None;
+            }
+        });
+        if cross {
+            crate::dimension_change::send_entity(
+                region,
+                uid,
+                dim,
+                TransitTarget::Exact(DimensionTransition::absolute(pos, yaw, pitch)),
+            );
+        }
+        self.pearl_sound(dim, pos, source);
+        true
+    }
+
     /// 处理命中；主人或落点未交回时保留请求。 / Keep impacts pending while the owner or destination is away.
     pub(super) fn land_pearl_hits(&mut self) {
         let mut waiting = Vec::new();
@@ -495,14 +620,20 @@ impl World {
             5.0,
             &mut None,
         );
+        self.pearl_sound(dim, hit.position, island);
+        true
+    }
+
+    fn pearl_sound(&mut self, dim: DimId, pos: Vec3, fallback: RegionId) {
+        let chunk = ChunkPos::containing(pos.x, pos.z);
         let source = self
             .islands
             .island_of_chunk_in(dim, chunk)
-            .unwrap_or(island);
+            .unwrap_or(fallback);
         let seed = self
             .islands
             .get(source)
-            .expect("珍珠所在岛已交回")
+            .expect("珍珠或主人所在岛已交回")
             .region
             .sound_seed_generator
             .source()
@@ -513,9 +644,9 @@ impl World {
             )),
             inline: None,
             source: mc_bamboo_data::sounds::PLAYERS,
-            x: hit.position.x,
-            y: hit.position.y,
-            z: hit.position.z,
+            x: pos.x,
+            y: pos.y,
+            z: pos.z,
             volume: 1.0,
             pitch: 1.0,
             seed,
@@ -537,7 +668,6 @@ impl World {
                 }))],
             );
         }
-        true
     }
 }
 

@@ -18,6 +18,7 @@ use crate::{
         select::{self, Target},
         source,
     },
+    entity_tracking::entity_rotation,
     global_port::GlobalPort,
     inbound::PlayerId,
     movement::{self, CommandTeleport},
@@ -376,11 +377,11 @@ fn move_to(world: &mut CommandWorld<'_>, target: Target, absolute: Vec3, plan: R
 /// first (`Player.removeVehicle` for players, `stopRiding` for entities),
 /// then, as `teleportSameDimension` does, carry each passenger over before
 /// placing the entity itself.
-fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
+fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) -> bool {
     match target {
         Target::Player(id) => {
             if crate::plugin::refuses_teleport(region, id, region.dim, absolute) {
-                return;
+                return false;
             }
 
             // `ServerPlayer.teleportTo(..., setCamera = true)`：被传送的旁观者先回到自己的镜头。
@@ -405,7 +406,7 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
                     0,
                 )
             {
-                return;
+                return false;
             }
             crate::riding::entity_remove_vehicle(
                 region,
@@ -426,6 +427,7 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
             }
         }
     }
+    true
 }
 
 /// 官方 `Entity.sendTeleportTransitionToPlayers`：根实体放好以后，每个（含间接）玩家乘客收到
@@ -766,16 +768,6 @@ impl Turn {
     }
 }
 
-/// 非玩家实体的（偏航, 俯仰）；没有俯仰的实体按 0。
-///
-/// A non-player entity's (yaw, pitch); entities without a pitch use 0.
-fn entity_rotation(public: &mc_bamboo_blocks::entity::EntityPublic) -> (f32, f32) {
-    match &public.kind {
-        mc_bamboo_blocks::entity::KindPublic::Mob(mob) => (public.yaw, mob.x_rot),
-        _ => (public.yaw, 0.0),
-    }
-}
-
 /// 官方 `teleportSameDimension` 的前半段：载具 `vehicle` 要落到 `destination`，它的每个乘客
 /// （按名单顺序）作为乘客传送到「目的地 + 乘客相对载具的偏移」，乘客自己的乘客同样递归；
 /// 不下车。玩家乘客收到一次 `player_position`（`ServerPlayer.teleport` 的同维度分支）。
@@ -921,7 +913,11 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, absolute: Vec3) {
 /// Official `Entity.teleportTo(level, x, y, z, Set.of(), getYRot(), getXRot(), true)`:
 /// absolute coordinates keeping the target's own rotation (a player first gets its own
 /// camera back and dismounts). `/spreadplayers` uses it.
-pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, absolute: Vec3) {
+pub(crate) fn teleport_keeping_rotation(
+    region: &mut Region,
+    target: Target,
+    absolute: Vec3,
+) -> bool {
     let plan = match target {
         Target::Player(id) => match region.players.get(&id) {
             Some(player) => RotationPlan::Exact {
@@ -931,7 +927,7 @@ pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, abs
                 stored_yaw: player.yaw,
                 stored_pitch: player.pitch,
             },
-            None => return,
+            None => return false,
         },
         // 实体走绝对朝向那条路，乘客照 `teleportSameDimension` 一起带过去。
         // Entities take the absolute-rotation path so passengers come along as
@@ -941,10 +937,10 @@ pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, abs
                 let (yaw, pitch) = entity_rotation(public);
                 RotationPlan::Absolute { yaw, pitch }
             }
-            None => return,
+            None => return false,
         },
     };
-    move_target(region, target, absolute, plan);
+    move_target(region, target, absolute, plan)
 }
 
 /// 同 [`teleport_keeping_rotation`]，送到当前维度：目标在别的维度时走跨维度那一支（官方
