@@ -8787,3 +8787,45 @@ fn behavior_matrix_covers_every_mob_once() {
     }
     assert!(missing.is_empty(), "missing {missing:?}");
 }
+
+#[test]
+fn behavior_matrix_names_match_registered_scenes() {
+    use std::collections::BTreeSet;
+
+    let output = crate::official_program("java", crate::MOB_ORACLE_SOURCE)
+        .expect("prepare scene list")
+        .arg("--list-behaviors")
+        .output()
+        .expect("list behavior scenes");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let names = String::from_utf8(output.stdout).expect("UTF-8 scene names");
+    let registered: BTreeSet<_> = names.lines().collect();
+    let mut missing = BTreeSet::new();
+    // 矩阵跳过实体名，边界说明表只取第二列。
+    // Skip the type column and use only the scene column in the examples table.
+    for row in include_str!("../../../docs/mob-behavior-coverage.md")
+        .lines()
+        .filter(|row| row.starts_with("| "))
+    {
+        let columns = if row.starts_with("| `") { 10 } else { 1 };
+        for cell in row.split('|').skip(2).take(columns) {
+            for prefix in cell.split('`').skip(1).step_by(2) {
+                if !registered
+                    .range(prefix..)
+                    .next()
+                    .is_some_and(|name| name.starts_with(prefix))
+                {
+                    missing.insert(prefix);
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "unregistered scene prefixes: {missing:?}"
+    );
+}

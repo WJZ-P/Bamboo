@@ -269,12 +269,30 @@ public final class MobOracle {
         return accessor.id();
     }
 
+    private static final String LIST_BEHAVIORS = "--list-behaviors";
+
+    private static boolean behaviorGroup(String only, String prefix) {
+        return only == null || LIST_BEHAVIORS.equals(only) || prefix.startsWith(only) || only.startsWith(prefix);
+    }
+
+    // 枚举时走同一张场景表，在创建世界或推进实体前返回。
+    // List the same registered cases and skip world setup and entity ticks.
+    private static boolean selected(Writer out, String only, String name) throws java.io.IOException {
+        if (LIST_BEHAVIORS.equals(only)) {
+            out.write(name + "\n");
+            return false;
+        }
+        return only == null || name.startsWith(only);
+    }
+
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
             String only = null;
             for (int i = 0; i < args.length; i++) {
-                if ("--only".equals(args[i]) && i + 1 < args.length) {
+                if ("--list-behaviors".equals(args[i])) {
+                    only = LIST_BEHAVIORS;
+                } else if ("--only".equals(args[i]) && i + 1 < args.length) {
                     only = args[++i];
                 } else {
                     throw new IllegalArgumentException(args[i]);
@@ -301,23 +319,25 @@ public final class MobOracle {
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), 1 << 20)) {
             Official official = Official.load(resources);
             installPlayerList(official);
-            out.write("{\"type\":\"header\",\"version\":\"");
-            out.write(SharedConstants.getCurrentVersion().id());
-            out.write("\",\"protocol\":");
-            out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
-            out.write(",\"tables\":" + tableHashes());
-            out.write("}\n");
-            if ("warden_probe".equals(only)) {
-                playWardenProbe(official, log);
-                return;
+            if (!LIST_BEHAVIORS.equals(only)) {
+                out.write("{\"type\":\"header\",\"version\":\"");
+                out.write(SharedConstants.getCurrentVersion().id());
+                out.write("\",\"protocol\":");
+                out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
+                out.write(",\"tables\":" + tableHashes());
+                out.write("}\n");
+                if ("warden_probe".equals(only)) {
+                    playWardenProbe(official, log);
+                    return;
+                }
+                // 实测核对三叉戟的两个元数据索引，不靠类层级推导。
+                // Cross-check the trident metadata indices against the official jar.
+                out.write(tridentMetadataIds());
+                out.write(zombieVillagerMetadataIds());
             }
-            // 实测核对三叉戟的两个元数据索引，不靠类层级推导。
-            // Cross-check the trident metadata indices against the official jar.
-            out.write(tridentMetadataIds());
-            out.write(zombieVillagerMetadataIds());
             int cases = 0;
             for (Scene scene : Scenes.all()) {
-                if (only != null && !scene.name.startsWith(only)) {
+                if (!selected(out, only, scene.name)) {
                     continue;
                 }
                 play(official, out, scene);
@@ -351,7 +371,7 @@ public final class MobOracle {
                     "trident_owner_dead", "trident_spectator",
                     "trident_channeling_mob", "trident_channeling_rod",
                     "trident_channeling_covered", "trident_drowned", "trident_drowned_hard")) {
-                if (only != null && !only.equals("projectile") && !name.startsWith(only)) continue;
+                if (only != null && !only.equals("projectile") && !selected(out, only, name)) continue;
                 playProjectile(official, out, name);
                 cases++;
             }
@@ -364,10 +384,10 @@ public final class MobOracle {
                 playRiptide(official, out, name);
                 cases++;
             }
-            if (only == null || "strider_ride".startsWith(only)) {
+            if (selected(out, only, "strider_ride")) {
                 cases += playStriderRide(official, out);
             }
-            if (only == null || "pig_ride".startsWith(only)) {
+            if (selected(out, only, "pig_ride")) {
                 cases += playPigRide(official, out);
             }
             if (only == null || "equine".startsWith(only)) {
@@ -375,22 +395,22 @@ public final class MobOracle {
             }
             if (only == null || "parrot_shoulder".startsWith(only)) {
                 cases += playParrotShoulder(official, out, null);
-            } else if (only.startsWith("parrot_shoulder_")) {
+            } else if (LIST_BEHAVIORS.equals(only) || only.startsWith("parrot_shoulder_")) {
                 cases += playParrotShoulder(official, out, only);
             }
             if (only == null || "panda".startsWith(only)) {
                 cases += playPandaGenes(official, out);
             }
-            if (only == null || "axolotl_breed".startsWith(only)) {
+            if (selected(out, only, "axolotl_breed")) {
                 cases += playAxolotlBreeds(official, out);
             }
-            if (only == null || "llama_spit".startsWith(only)) {
+            if (selected(out, only, "llama_spit")) {
                 OracleLlama.checkAim(official);
                 playLlamaSpit(official, out, "llama_spit_far", 9.5, 61L);
                 playLlamaSpit(official, out, "llama_spit_near", 3.5, 4207L);
                 cases += 2;
             }
-            if (only == null || "happy_ghast".startsWith(only) || only.startsWith("happy_ghast")) {
+            if (behaviorGroup(only, "happy_ghast")) {
                 cases += playHappyGhast(official, out, only);
                 cases += playHappyGhastAi(official, out, only);
             }
@@ -461,7 +481,7 @@ public final class MobOracle {
             if (only == null || "vehicle_container".startsWith(only) || only.startsWith("vehicle_container")) {
                 cases += playVehicleContainer(official, out, only);
             }
-            if (only == null || "player_event".startsWith(only) || only.startsWith("player_event")) {
+            if (behaviorGroup(only, "player_event")) {
                 cases += PlayerEvents.play(official, out, only);
             }
             if (only == null || "vehicle_dismount".startsWith(only) || only.startsWith("vehicle_dismount")) {
@@ -498,12 +518,20 @@ public final class MobOracle {
             if (only == null || "vehicle_melee".startsWith(only) || only.startsWith("vehicle_melee")) {
                 cases += playVehicleMelee(official, out, only);
             }
-            if (only == null || "witch_throw".startsWith(only)) {
-                OracleWitch.checkAim(official);
-                playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
-                playWitchThrow(official, out, "witch_throw_near", 2.5, 7.0F, 419L, 220, false);
-                playWitchThrow(official, out, "witch_throw_undead", 6.5, 7.0F, 911L, 110, true);
-                cases += 3;
+            if (behaviorGroup(only, "witch_throw")) {
+                if (!LIST_BEHAVIORS.equals(only)) OracleWitch.checkAim(official);
+                if (selected(out, only, "witch_throw_far")) {
+                    playWitchThrow(official, out, "witch_throw_far", 9.5, 20.0F, 73L, 220, false);
+                    cases++;
+                }
+                if (selected(out, only, "witch_throw_near")) {
+                    playWitchThrow(official, out, "witch_throw_near", 2.5, 7.0F, 419L, 220, false);
+                    cases++;
+                }
+                if (selected(out, only, "witch_throw_undead")) {
+                    playWitchThrow(official, out, "witch_throw_undead", 6.5, 7.0F, 911L, 110, true);
+                    cases++;
+                }
             }
             for (String name : List.of("shot_bow_short_draw", "shot_bow_half_draw", "shot_bow_full_draw",
                     "shot_bow_moving", "shot_bow_enchanted",
@@ -564,7 +592,7 @@ public final class MobOracle {
             }
             for (String name : List.of("squid_egg_baby", "glow_squid_egg_baby", "squid_egg_other", "squid_egg_glow",
                     "squid_egg_named", "squid_egg_creative", "squid_egg_leashed")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playSquidEgg(official, out, name);
                 cases++;
             }
@@ -589,7 +617,7 @@ public final class MobOracle {
             }
             for (String name : List.of("squid_swim", "squid_hurt", "squid_beached", "squid_swim_baby",
                     "glow_squid_swim", "glow_squid_hurt")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playSquid(official, out, name);
                 cases++;
             }
@@ -597,7 +625,7 @@ public final class MobOracle {
                     "endermite_life", "endermite_persistent", "endermite_melee", "endermite_target",
                     "silverfish_powder_snow", "silverfish_powder_snow_roof",
                     "endermite_powder_snow", "endermite_powder_snow_roof")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playSmallMob(official, out, name);
                 cases++;
             }
@@ -610,14 +638,14 @@ public final class MobOracle {
             if (only == null || only.startsWith("spawner") || "spawner".startsWith(only)) {
                 cases += playSpawner(official, out, only);
             }
-            if (only == null || only.startsWith("sulfur_cube_") || "sulfur_cube_".startsWith(only)) {
+            if (behaviorGroup(only, "sulfur_cube_")) {
                 cases += playSulfurCube(official, out, only);
-                cases += playSulfurCubeSave(official, out);
+                if (!LIST_BEHAVIORS.equals(only)) cases += playSulfurCubeSave(official, out);
             }
             if (only == null || only.startsWith("combat") || "combat".startsWith(only)) {
                 cases += playCombat(official, out, only);
             }
-            if (only == null || "wandering_trader".startsWith(only) || only.startsWith("wt_")) {
+            if (only == null || LIST_BEHAVIORS.equals(only) || "wandering_trader".startsWith(only) || only.startsWith("wt_")) {
                 cases += playWanderingTrader(official, out, only);
             }
             if (only == null || "villager".startsWith(only)) {
@@ -625,29 +653,29 @@ public final class MobOracle {
                 cases += playVillagerSave(official, out);
                 cases += playVillagerDeath(official, out);
             }
-            if (only == null || only.startsWith("zombie_villager") || "zombie_villager".startsWith(only)) {
+            if (behaviorGroup(only, "zombie_villager")) {
                 cases += playZombieVillager(official, out, only);
             }
             if (only == null || "zombie_villager_save".startsWith(only)) {
                 cases += playZombieVillagerSave(official, out);
             }
-            if (only == null || "villager_brain".startsWith(only) || only.startsWith("villager_brain")) {
+            if (behaviorGroup(only, "villager_brain")) {
                 cases += playVillagerBrain(official, out, only);
             }
             if (only == null || "villager_poi_acquire".startsWith(only) || only.startsWith("villager_poi")) {
                 cases += playVillagerPoi(official, out, only);
             }
-            if (only == null || "villager_p4".startsWith(only) || only.startsWith("villager_p4")) {
+            if (behaviorGroup(only, "villager_p4")) {
                 cases += playVillagerPhase4(official, out, only);
             }
-            if (only == null || "villager_trade".startsWith(only) || only.startsWith("villager_trade")) {
+            if (behaviorGroup(only, "villager_trade")) {
                 cases += playVillagerTrade(official, out, only);
             }
-            if (only == null || "villager_life".startsWith(only) || only.startsWith("villager_life")) {
+            if (behaviorGroup(only, "villager_life")) {
                 cases += playVillagerLife(official, out, only);
             }
             for (String name : List.of("bat_open", "bat_wake", "bat_hurt", "bat_low")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playBat(official, out, name);
                 cases++;
             }
@@ -657,7 +685,7 @@ public final class MobOracle {
             if (only == null || "golem_save".startsWith(only)) {
                 cases += playGolemSaves(official, out);
             }
-            if (only == null || only.startsWith("copper_golem") || "copper_golem".startsWith(only)) {
+            if (behaviorGroup(only, "copper_golem")) {
                 cases += playCopperGolem(official, out, only);
             }
             for (String name : List.of("golem_pattern_snow", "golem_pattern_snow_incomplete", "golem_pattern_iron", "golem_pattern_iron_obstructed")) {
@@ -669,13 +697,13 @@ public final class MobOracle {
                     "golem_iron_death", "golem_iron_player_created", "golem_snow_idle",
                     "golem_snow_no_grief", "golem_snow_shear", "golem_snow_wet",
                     "golem_snow_hot", "golem_snow_shoot", "golem_snow_attack")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playGolem(official, out, name);
                 cases++;
             }
             for (String name : List.of("cod_swim", "cod_beached", "salmon_swim",
                     "tropical_fish_swim", "pufferfish_puff", "cod_avoid_player", "cod_avoid_player_far")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playFish(official, out, name);
                 cases++;
             }
@@ -686,14 +714,14 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("phantom_hunt", "phantom_burn", "phantom_cat")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playPhantom(official, out, name);
                 cases++;
             }
             for (String name : List.of("dolphin_water", "dolphin_land", "dolphin_baby",
                     "dolphin_goals",
                     "axolotl_water", "axolotl_land", "axolotl_variant", "axolotl_baby")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playWaterMob(official, out, name);
                 cases++;
             }
@@ -703,14 +731,14 @@ public final class MobOracle {
             }
             for (String name : List.of("dolphin_grace_swimming", "dolphin_grace_walking",
                     "dolphin_treasure_swim", "dolphin_treasure_near", "dolphin_treasure_missing")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playDolphinGrace(official, out, name);
                 cases++;
             }
             for (String name : List.of("nautilus_swim", "nautilus_brain",
                     "nautilus_tame", "nautilus_saddle",
                     "nautilus_jockey")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playNautilus(official, out, name);
                 cases++;
             }
@@ -779,7 +807,7 @@ public final class MobOracle {
                         "creaking_heart_blast_wind_charge",
                         "creaking_heart_blast_tnt_player_near_protector",
                         "creaking_heart_blast_tnt_no_owner_near_protector")) {
-                    if (only != null && !name.startsWith(only)) continue;
+                    if (!selected(out, only, name)) continue;
                     playCreakingHeartBlast(official, out, name);
                     cases++;
                 }
@@ -840,7 +868,7 @@ public final class MobOracle {
                     cases++;
                 }
             }
-            if (only == null || only.startsWith("bee_full") || "bee_full".startsWith(only)) {
+            if (behaviorGroup(only, "bee_full")) {
                 for (String name : List.of(
                         "bee_full_hive_cycle",
                         "bee_full_pollinate_crop",
@@ -848,7 +876,7 @@ public final class MobOracle {
                         "bee_full_anger_swarm",
                         "bee_full_night",
                         "bee_full_rain")) {
-                    if (only != null && !name.startsWith(only)) continue;
+                    if (!selected(out, only, name)) continue;
                     playBeeFull(official, out, name);
                     cases++;
                 }
@@ -980,10 +1008,10 @@ public final class MobOracle {
                     || "thunder_entity".startsWith(only) || only.startsWith("thunder_entity")) {
                 cases += playThunder(official, out, only);
             }
-            if (only == null || only.startsWith("undead_horse") || "undead_horse".startsWith(only)) {
+            if (behaviorGroup(only, "undead_horse")) {
                 cases += playUndeadHorse(official, out, only);
             }
-            if (only == null || "husk_jockey".startsWith(only)) {
+            if (only == null || LIST_BEHAVIORS.equals(only) || "husk_jockey".startsWith(only)) {
                 cases += playHuskJockey(official, out, only);
             }
             if (only == null || "strider_spawn".startsWith(only) || only.startsWith("strider_spawn")) {
@@ -1022,7 +1050,7 @@ public final class MobOracle {
                     "elder_fatigue_existing_1200", "elder_fatigue_higher",
                     "elder_fatigue_silent",
                     "elder_home_far")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playGuardian(official, out, name);
                 cases++;
             }
@@ -1030,7 +1058,7 @@ public final class MobOracle {
                     "creaking_hurt", "creaking_hurt_unowned", "creaking_heart_broken", "creaking_chase",
                     "creaking_heart_removed", "creaking_heart_other", "creaking_heart_reload",
                     "creaking_free_command", "creaking_free_egg")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playCreaking(official, out, name);
                 cases++;
             }
@@ -1064,7 +1092,7 @@ public final class MobOracle {
             if (only == null || only.startsWith("sculk_catalyst") || "sculk_catalyst".startsWith(only)) {
                 cases += playSculkCatalystSave(official, out);
             }
-            if (only == null || only.startsWith("warden") || "warden".startsWith(only)) {
+            if (behaviorGroup(only, "warden")) {
                 cases += playWarden(official, out, only);
             }
             if (only == null || only.startsWith("warden") || "warden".startsWith(only)) {
@@ -1076,37 +1104,37 @@ public final class MobOracle {
             if (only == null || only.startsWith("wither") || "wither".startsWith(only)) {
                 cases += playWitherSave(official, out);
             }
-            if (only == null || only.startsWith("wither_invul") || "wither_invul".startsWith(only)) {
+            if (behaviorGroup(only, "wither_invul")) {
                 cases += playWitherInvul(official, out, only);
             }
-            if (only == null || only.startsWith("wither_explode") || "wither_explode".startsWith(only)) {
+            if (behaviorGroup(only, "wither_explode")) {
                 cases += playWitherExplode(official, out, only);
             }
-            if (only == null || only.startsWith("wither_skull") || "wither_skull".startsWith(only)) {
+            if (behaviorGroup(only, "wither_skull")) {
                 cases += playWitherSkull(official, out, only);
             }
-            if (only == null || only.startsWith("wither_arrow") || "wither_arrow".startsWith(only)) {
+            if (behaviorGroup(only, "wither_arrow")) {
                 cases += playWitherArrow(official, out, only);
             }
             if (only == null || only.startsWith("wither_destroy") || "wither_destroy".startsWith(only)) {
                 cases += playWitherDestroy(official, out, only);
             }
-            if (only == null || only.startsWith("breeze") || "breeze".startsWith(only)) {
+            if (behaviorGroup(only, "breeze")) {
                 cases += playBreeze(official, out, only);
             }
-            if (only == null || only.startsWith("nether_") || "nether_".startsWith(only)) {
+            if (behaviorGroup(only, "nether_")) {
                 cases += playNetherMobs(official, out, only);
             }
-            if (only == null || only.startsWith("shulker_") || "shulker_".startsWith(only)) {
+            if (behaviorGroup(only, "shulker_")) {
                 cases += playShulkerScenes(official, out, only);
             }
-            if (only == null || only.startsWith("allay") || "allay".startsWith(only)) {
+            if (behaviorGroup(only, "allay")) {
                 cases += playAllay(official, out, only);
             }
             if (only == null || only.startsWith("allay_save") || "allay_save".startsWith(only)) {
                 cases += playAllaySave(official, out);
             }
-            if (only == null || only.startsWith("armor_stand") || "armor_stand".startsWith(only)) {
+            if (behaviorGroup(only, "armor_stand")) {
                 cases += playArmorStand(official, out, only);
             }
             if (only == null || only.startsWith("spellcaster_save")
@@ -1114,7 +1142,7 @@ public final class MobOracle {
                     || only.startsWith("illusioner")) {
                 cases += playSpellcasterSave(official, out);
             }
-            out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
+            if (!LIST_BEHAVIORS.equals(only)) out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
     }
@@ -12939,7 +12967,7 @@ public final class MobOracle {
                 "parrot_shoulder_flying"};
         int written = 0;
         for (int scene = 0; scene < names.length; scene++) {
-            if (only != null && !names[scene].startsWith(only) && !"parrot_shoulder".startsWith(only)) {
+            if (only != null && !selected(out, only, names[scene]) && !"parrot_shoulder".startsWith(only)) {
                 continue;
             }
             FakeLevel world = FakeLevel.create(official);
@@ -23849,7 +23877,7 @@ public final class MobOracle {
         for (long seed : new long[] {0L, 1L, 2L, 7L, 42L, 12345L, -1L}) {
             for (String suffix : new String[] {"", "_blocked", "_group"}) {
                 String name = "husk_jockey_" + seed + suffix;
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 FakeLevel world = FakeLevel.create(official);
                 world.getRandom().setSeed(seed);
                 world.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
@@ -23932,7 +23960,7 @@ public final class MobOracle {
                 "zombie_villager_sunburn");
         int cases = 0;
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             out.write(zombieVillagerCase(official, name));
             cases++;
         }
@@ -24181,7 +24209,7 @@ public final class MobOracle {
                 "wt_defend", "wt_releash"};
         int cases = 0;
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             out.write(wanderingSceneCase(official, name) + "\n");
             cases++;
         }
@@ -24474,7 +24502,7 @@ public final class MobOracle {
                 }
             }
         }
-        if (only == null || "wt_".startsWith(only) || only != null && only.startsWith("wt_")) {
+        if (behaviorGroup(only, "wt_")) {
             cases += playWanderingTraderScenes(official, out, only);
         }
         if (only == null || "wandering_trader_save".startsWith(only)) {
@@ -24778,7 +24806,7 @@ public final class MobOracle {
                         new int[] {140, 5, 64, 0, 0, 1}, new int[] {160, 5, 64, 0, 0, 1}, false, false));
         int cases = 0;
         for (WScene s : scenes) {
-            if (only != null && !s.name().startsWith(only)) continue;
+            if (!selected(out, only, s.name())) continue;
             FakeLevel world = FakeLevel.create(official);
             java.util.Map<ResourceKey<Level>, ServerLevel> levels =
                     java.util.Map.of(Level.OVERWORLD, world);
@@ -24967,7 +24995,7 @@ public final class MobOracle {
         );
         int cases = 0;
         for (AScene scene : scenes) {
-            if (only != null && !scene.name().startsWith(only)) continue;
+            if (!selected(out, only, scene.name())) continue;
             FakeLevel world = FakeLevel.create(official);
             java.util.Map<ResourceKey<Level>, ServerLevel> levels =
                     java.util.Map.of(Level.OVERWORLD, world);
@@ -25230,16 +25258,16 @@ public final class MobOracle {
     private static int playArmorStandScenes(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of("armor_stand_fall", "armor_stand_cart_near", "armor_stand_cart_far", "armor_stand_cart_chest")) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             playArmorStandFall(official, out, name);
             cases++;
         }
         for (String name : List.of("armor_stand_equip", "armor_stand_equip_events")) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             playArmorStandEquip(official, out, name);
             cases++;
         }
-        if (only == null || "armor_stand_break".startsWith(only)) {
+        if (selected(out, only, "armor_stand_break")) {
             playArmorStandBreak(official, out);
             cases++;
         }
@@ -25863,7 +25891,7 @@ public final class MobOracle {
                 new WiScene("wither_invul_mid", 20, 100));
         int cases = 0;
         for (WiScene s : scenes) {
-            if (only != null && !s.name().startsWith(only)) continue;
+            if (!selected(out, only, s.name())) continue;
             FakeLevel world = FakeLevel.create(official);
             java.util.Map<ResourceKey<Level>, ServerLevel> levels =
                     java.util.Map.of(Level.OVERWORLD, world);
@@ -25940,7 +25968,7 @@ public final class MobOracle {
                 new WxScene("wither_explode_long", 6));
         int cases = 0;
         for (WxScene s : scenes) {
-            if (only != null && !s.name().startsWith(only)) continue;
+            if (!selected(out, only, s.name())) continue;
             FakeLevel world = FakeLevel.create(official);
             java.util.Map<ResourceKey<Level>, ServerLevel> levels =
                     java.util.Map.of(Level.OVERWORLD, world);
@@ -26049,7 +26077,7 @@ public final class MobOracle {
 
     private static int playWitherSkull(Official official, Writer out, String only, String name,
             double hx, double hy, double hz, double cx, double cy, double cz, boolean passenger) throws Exception {
-        if (only != null && !name.startsWith(only)) return 0;
+        if (!selected(out, only, name)) return 0;
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.nextId = FIRST_ID;
@@ -26156,7 +26184,7 @@ public final class MobOracle {
     /** 半血凋灵弹箭：逐刻比箭的轨迹、凋灵血量（不减）、两种随机源。 */
     private static int playWitherArrow(Official official, Writer out, String only) throws Exception {
         String name = "wither_arrow_deflect";
-        if (only != null && !name.startsWith(only)) return 0;
+        if (!selected(out, only, name)) return 0;
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.nextId = FIRST_ID;
@@ -26325,7 +26353,7 @@ public final class MobOracle {
                 new BScene("breeze_slide", 120, 6.5, 64.0, 0.5));
         int cases = 0;
         for (BScene s : scenes) {
-            if (only != null && !s.name().startsWith(only)) continue;
+            if (!selected(out, only, s.name())) continue;
             FakeLevel world = FakeLevel.create(official);
             java.util.Map<ResourceKey<Level>, ServerLevel> levels =
                     java.util.Map.of(Level.OVERWORLD, world);
@@ -26430,7 +26458,7 @@ public final class MobOracle {
     private static int playNetherMobs(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : NETHER_SCENES) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             playNetherMob(official, out, name);
             cases++;
         }
@@ -27031,7 +27059,7 @@ public final class MobOracle {
     private static int playShulkerScenes(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : SHULKER_SCENES) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             playShulkerScene(official, out, name);
             cases++;
         }
@@ -27557,7 +27585,7 @@ public final class MobOracle {
         );
         int cases = 0;
         for (VScene scene : scenes) {
-            if (only != null && !scene.name().startsWith(only)) continue;
+            if (!selected(out, only, scene.name())) continue;
             FakeLevel world = FakeLevel.create(official);
             java.util.Map<ResourceKey<Level>, ServerLevel> levels = java.util.Map.of(
                     net.minecraft.world.level.Level.OVERWORLD, world);
@@ -27888,7 +27916,7 @@ public final class MobOracle {
         };
         int count = 0;
         for (String name : scenes) {
-            if (only != null && !name.startsWith(only)) {
+            if (!selected(out, only, name)) {
                 continue;
             }
             playVillagerPhase4One(official, out, name);
@@ -28313,7 +28341,7 @@ public final class MobOracle {
         };
         int count = 0;
         for (String name : scenes) {
-            if (only != null && !name.startsWith(only) && !only.startsWith(name)) {
+            if (only != null && !selected(out, only, name) && !only.startsWith(name)) {
                 continue;
             }
             playVillagerLifeOne(official, out, name);
@@ -28872,7 +28900,7 @@ public final class MobOracle {
         String[] scenes = {"villager_trade_follow", "villager_trade_restock", "villager_trade_levelup"};
         int count = 0;
         for (String name : scenes) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             playVillagerTradeOne(official, out, name);
             count++;
         }
@@ -29979,7 +30007,7 @@ public final class MobOracle {
         };
         int cases = 0;
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             playCopperGolemOne(official, out, name);
             cases++;
         }
@@ -31084,7 +31112,7 @@ public final class MobOracle {
                 "happy_ghast_ride", "happy_ghast_quad", "happy_ghast_boat", "happy_ghast_save"};
         int cases = 0;
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             FakeLevel world = FakeLevel.create(official);
             world.nextId = FIRST_ID;
             world.gameTime = START_TIME;
@@ -31378,7 +31406,7 @@ public final class MobOracle {
         int snowball = BuiltInRegistries.ITEM.getId(Items.SNOWBALL);
         int harness = BuiltInRegistries.ITEM.getId(Items.HARNESS.red());
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             FakeLevel world = FakeLevel.create(official);
             world.nextId = FIRST_ID;
             world.gameTime = START_TIME;
@@ -38383,7 +38411,7 @@ public final class MobOracle {
             }
             int written = 0;
             for (Sc scene : scenes(official)) {
-                if (only != null && !scene.name.startsWith(only) && !"player_event".startsWith(only)) continue;
+                if (only != null && !selected(out, only, scene.name) && !"player_event".startsWith(only)) continue;
                 if (scene.noGrief) setRule(official, GameRules.MOB_GRIEFING, false);
                 out.write(run(official, scene));
                 if (scene.noGrief) setRule(official, GameRules.MOB_GRIEFING, true);
@@ -44065,7 +44093,7 @@ public final class MobOracle {
                 "sulfur_cube_tempt", "sulfur_cube_tempt_baby"};
         int cases = 0;
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             if (name.equals("sulfur_cube_grow_water")) {
                 // 长大那一刻在水里 `nextInt(20)` 要掷中 0：换种子直到官方真的溅水。
                 // The `nextInt(20)` when it grows up in water must roll 0: try seeds until the
@@ -45494,8 +45522,8 @@ public final class MobOracle {
     private static int playUndeadHorse(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         boolean all = only == null || only.equals("undead_horse");
-        if (all || only.startsWith("undead_horse_tick")) {
-            cases += playUndeadHorseTick(official, out);
+        if (all || LIST_BEHAVIORS.equals(only) || only.startsWith("undead_horse_tick")) {
+            cases += playUndeadHorseTick(official, out, only);
         }
         if (all || only.startsWith("undead_horse_save")) {
             cases += playUndeadHorseSave(official, out);
@@ -45520,10 +45548,12 @@ public final class MobOracle {
         return horse;
     }
 
-    private static int playUndeadHorseTick(Official official, Writer out) throws Exception {
+    private static int playUndeadHorseTick(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (boolean skeleton : new boolean[] {true, false}) {
             for (int variant = 0; variant < 3; variant++) {
+                String name = "undead_horse_tick_" + (skeleton ? "skeleton" : "zombie") + "_" + variant;
+                if (!selected(out, only, name)) continue;
                 FakeLevel level = FakeLevel.create(official);
                 ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
                 level.nextId = FIRST_ID;
@@ -45599,7 +45629,6 @@ public final class MobOracle {
                             .append(levelSeed(level)).append(']');
                 }
                 frames.append(']');
-                String name = "undead_horse_tick_" + (skeleton ? "skeleton" : "zombie") + "_" + variant;
                 out.write("{\"type\":\"undeadHorse\",\"name\":" + jsonString(name)
                         + ",\"firstId\":" + FIRST_ID + ",\"seed\":7,\"skeleton\":" + skeleton
                         + ",\"blocks\":" + blockJson + ",\"tamed\":" + tamed

@@ -43,7 +43,7 @@
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `armadillo` | `armadillo_wander_` | `activity_wild_armadillo_breed` | — | — | — | `armadillo_hurt` | — | `armadillo_tempt` | — | `armadillo_brush` |
-| `camel` | `camel_wander_` | `activity_wild_camel_breed` | — | `ride_camel_two_players` | — | `camel_hurt` | — | `camel_tempt` | — | `camel_sit_stand` |
+| `camel` | `camel_wander_` | `activity_wild_camel_breed` | — | `player_event_ride_camel_two_players` | — | `camel_hurt` | — | `camel_tempt` | — | `camel_sit_stand` |
 | `fox` | `fox_day_` | `activity_wild_fox_breed` | — | — | — | `fox_flee_player` | `fox_sleep_roof` | `activity_wild_fox_parent` | `fox_hunt_chicken` | `fox_berries` |
 | `goat` | `goat_wander_` | `goat_breed` | — | — | — | `activity_wild_goat_panic` | — | `goat_tempt` | `goat_ram_cow` | `goat_long_jump` |
 | `llama` | `zombie_equine_graze_9_` | `activity_breed_llama` | `zombie_equine_tame_9` | `zombie_equine_buck_9` | — | `activity_farm_llama_panic` | — | `zombie_caravan_leashed` | `zombie_equine_llama_wolf_near` | `llama_spit` |
