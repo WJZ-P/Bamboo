@@ -139,6 +139,15 @@ fn open_text_edit(world: &mut World, pos: BlockPos, slot: SignTextSlot, actor: &
     let Some(mut sign) = world.sign(pos) else {
         return;
     };
+    if world.watches(crate::block_hooks::OPEN_SIGN)
+        && world.vetoes(crate::block_hooks::BlockChange::OpenSign {
+            player: actor.uid,
+            pos,
+            front: slot == SignTextSlot::Front,
+        })
+    {
+        return;
+    }
     sign.editor = Some(actor.uuid);
     if world.set_sign(pos, sign) {
         world.push_effect(Effect::OpenSignEditor { pos, slot });

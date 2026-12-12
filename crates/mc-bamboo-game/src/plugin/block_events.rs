@@ -449,6 +449,18 @@ impl EntityBridge {
                     proposed: state(proposed),
                 },
             ),
+            BlockChange::OpenSign { player, pos, front } => self.event(
+                owner,
+                world,
+                dim,
+                abi::PlayerOpenSign {
+                    header: header::<abi::PlayerOpenSign>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    side: u8::from(front),
+                },
+            ),
             BlockChange::Fertilize { player, pos, cells } => {
                 let e = abi::BlockFertilize {
                     header: header::<abi::BlockFertilize>(),

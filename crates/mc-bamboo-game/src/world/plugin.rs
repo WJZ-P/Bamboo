@@ -457,6 +457,9 @@ mod recipe_tests;
 #[path = "plugin/selection_tests.rs"]
 mod selection_tests;
 #[cfg(test)]
+#[path = "plugin/sign_tests.rs"]
+mod sign_tests;
+#[cfg(test)]
 #[path = "plugin/trade_tests.rs"]
 mod trade_tests;
 

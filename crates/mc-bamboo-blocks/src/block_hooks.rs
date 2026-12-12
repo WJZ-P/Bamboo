@@ -143,6 +143,8 @@ pub const ITEM_DAMAGE: u64 = 1 << 54;
 pub const ITEM_BREAK: u64 = 1 << 55;
 /// 漏斗或投掷器查找容器 / Hopper or dropper container search.
 pub const SEARCH: u64 = 1 << 56;
+/// 打开告示牌编辑器 / Open a sign editor.
+pub const OPEN_SIGN: u64 = 1 << 57;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -568,6 +570,15 @@ pub enum BlockChange<'a> {
     },
     /// 漏斗或投掷器在容器间搬一件物品之前。 / Before an item moves between containers.
     Move(ItemMove),
+    /// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+    OpenSign {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 告示牌坐标 / Sign position.
+        pos: BlockPos,
+        /// 是否为正面 / Whether editing the front.
+        front: bool,
+    },
     /// 查找容器后，开始搬运前。 / After lookup, before transfer.
     Search {
         /// 发起格 / Initiator cell.
@@ -1044,6 +1055,7 @@ impl BlockChange<'_> {
             Self::Cook { .. } => COOK,
             Self::Brew { .. } => BREW,
             Self::Move(_) => MOVE,
+            Self::OpenSign { .. } => OPEN_SIGN,
             Self::Search { .. } => SEARCH,
             Self::NotePlay { .. } => NOTE,
             Self::BellRing { .. } => BELL,
@@ -1131,6 +1143,7 @@ impl BlockChange<'_> {
             | Self::BedLeave { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
+            Self::OpenSign { pos, .. } => *pos,
             Self::Search { origin, .. } => *origin,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),

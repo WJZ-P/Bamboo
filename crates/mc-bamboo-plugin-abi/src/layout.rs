@@ -232,3 +232,4 @@ record_layout!(PlayerJump; header: EventHeader, player: Handle, from: Location, 
 record_layout!(PlayerKick; header: EventHeader, player: Handle, reason: Bytes);
 record_layout!(AdvancementCriterion; header: EventHeader, player: Handle, advancement: Str, criterion: Str);
 record_layout!(AdvancementDone; header: EventHeader, player: Handle, advancement: Str);
+record_layout!(PlayerOpenSign; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, side: u8);

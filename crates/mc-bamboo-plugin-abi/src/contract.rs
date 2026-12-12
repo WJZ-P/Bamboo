@@ -3313,6 +3313,21 @@ macro_rules! records {
                 /// 进度键 / Advancement key.
                 advancement: Str,
             });
+        number!(/// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+            PLAYER_OPEN_SIGN: u16 = 139);
+        record!(/// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+            PlayerOpenSign {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 告示牌坐标 / Sign position.
+                pos: BlockPos,
+                /// 背面为零，正面为一 / Back is zero and front is one.
+                side: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

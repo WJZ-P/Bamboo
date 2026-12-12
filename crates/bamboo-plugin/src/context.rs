@@ -870,6 +870,8 @@ pub enum EventData<'a> {
     AdvancementCriterion(&'a str, &'a str),
     /// 完成进度后发奖励前只读 / Read only after completion before rewards.
     AdvancementDone(&'a str),
+    /// 登记告示牌编辑者之前 / Before authorizing a sign editor.
+    PlayerOpenSign(abi::PlayerOpenSign),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1463,6 +1465,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
                     unsafe { e.advancement.as_str() }.ok_or(Status::INVALID)?,
                 ),
             )
+        }
+        abi::PLAYER_OPEN_SIGN => {
+            let e = record!(abi::PlayerOpenSign);
+            (e.player, EventData::PlayerOpenSign(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

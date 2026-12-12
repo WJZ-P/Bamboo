@@ -237,6 +237,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BREW, block_hooks::BREW),
         (abi::INVENTORY_MOVE_ITEM, block_hooks::MOVE),
         (abi::INVENTORY_SEARCH, block_hooks::SEARCH),
+        (abi::PLAYER_OPEN_SIGN, block_hooks::OPEN_SIGN),
         (abi::NOTE_PLAY, block_hooks::NOTE),
         (abi::BELL_RING, block_hooks::BELL),
         (abi::BLOCK_RECEIVE_GAME_EVENT, block_hooks::RECEIVE),

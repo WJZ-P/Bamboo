@@ -1753,6 +1753,14 @@ typedef struct BambooAdvancementDone {
     BambooHandle player;
     BambooStr advancement;
 } BambooAdvancementDone;
+#define BAMBOO_PLAYER_OPEN_SIGN ((uint16_t)139)
+typedef struct BambooPlayerOpenSign {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    uint8_t side;
+} BambooPlayerOpenSign;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

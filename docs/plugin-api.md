@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–138 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–139 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -270,6 +270,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 129–130 | `PlayerMove`、`InventorySearch` |
 | 131–136 | `ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerKick` |
 | 137–138 | `AdvancementCriterion`、`AdvancementDone` |
+| 139 | `PlayerOpenSign` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -385,7 +386,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerRecipeDiscoverEvent` | 124 `RecipeDiscover` |
 | `PlayerTakeLecternBookEvent` | 127 `LecternTake` |
 | `PlayerEditBookEvent` | 128 `BookEdit` |
-| `PlayerOpenSignEvent`、`PlayerItemFrameChangeEvent`、`PlayerFlowerPotManipulateEvent`、`PlayerNameEntityEvent` | 还没有。改物品展示框和花盆可以先用 8 `UseBlock` / 10 `UseEntity` 拦 |
+| `PlayerOpenSignEvent` | 139 `PlayerOpenSign` |
+| `PlayerItemFrameChangeEvent`、`PlayerFlowerPotManipulateEvent`、`PlayerNameEntityEvent` | 还没有。改物品展示框和花盆可以先用 8 `UseBlock` / 10 `UseEntity` 拦 |
 | `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent`、`EntityUnleashEvent` | 还没有；拴绳交互可以先用 10 `UseEntity` 拦 |
 | `PlayerRiptideEvent`、`PlayerElytraBoostEvent`、`PlayerItemCooldownEvent`、`PlayerStopUsingItemEvent`、`PlayerReadyArrowEvent`、`PlayerArmorChangeEvent`、`PlayerChangedMainHandEvent`、`PlayerVelocityEvent`、`PlayerSetSpawnEvent` | 还没有。烟花助推是 27 `EntitySpawn`（`SPAWN_PROJECTILE`） |
 | `PlayerStatisticIncrementEvent` | 不接：走路、游泳这类统计每刻都在加，是热路径 |
@@ -451,6 +453,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 ### 玩家状态事件
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
+
+139 `PlayerOpenSign` 在放置或右键打开编辑器、登记编辑者前触发。`side` 和 11 相同。取消保留原有方块和编辑权记录，不发送打开界面包。提交文字仍走 11。监听使用方块回调，停用红石求值缓存，无需切换实体驱动。
 
 137 `AdvancementCriterion` 在自然触发和命令授予尚未取得的判据前触发。取消只阻止这一条，保留后续触发机会，不计入命令成功数。138 `AdvancementDone` 是完成后、发奖励和公告前的只读通知，撤销后重新完成会再通知。没有判据的自动奖励只经过 138。进度键和判据名仅在回调中借用，玩家视图只读，无需切换实体驱动。
 
