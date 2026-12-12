@@ -37974,6 +37974,17 @@ public final class MobOracle {
             boat.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
             all.add(boat);
 
+            for (boolean spectator : new boolean[] {false, true}) {
+                Sc sc = new Sc(spectator ? "raid_omen_spectator" : "raid_omen_position", 4);
+                var player = sc.player();
+                player.addProperty("effect", "raid_omen");
+                player.addProperty("amplifier", 2);
+                player.addProperty("duration", 4);
+                player.addProperty("raidX", 11);
+                if (spectator) player.addProperty("mode", 3);
+                all.add(sc);
+            }
+
             for (boolean destroyed : new boolean[] {false, true}) {
                 Sc sc = new Sc(destroyed ? "rider_pickup_destroyed" : "rider_pickup_dismount", 9);
                 sc.trace = true;
@@ -39485,6 +39496,10 @@ public final class MobOracle {
                         player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.byName(slot), stack(official, item));
                     }
                 }
+                if (spec.has("raidX")) {
+                    put(ServerLevel.class, world, "raids", new Raids());
+                    player.setRaidOmenPosition(new BlockPos(spec.get("raidX").getAsInt(), 67, -3));
+                }
                 if (spec.has("bounciness")) {
                     player.getAttribute(Attributes.BOUNCINESS).setBaseValue(spec.get("bounciness").getAsDouble());
                 }
@@ -39561,6 +39576,7 @@ public final class MobOracle {
             JsonArray shots = new JsonArray();
             JsonArray pickups = new JsonArray();
             JsonArray itemSteps = new JsonArray();
+            JsonArray raidSteps = new JsonArray();
             JsonArray gearSteps = new JsonArray();
             List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
             if (scene.meleeTrace) {
@@ -40026,6 +40042,17 @@ public final class MobOracle {
                         throw new IllegalStateException(scene.name);
                     }
                 }
+                if (scene.name.startsWith("player_event_raid_omen_")) {
+                    var player = players.getFirst();
+                    var effect = player.getEffect(MobEffects.RAID_OMEN);
+                    BlockPos pos = player.getRaidOmenPosition();
+                    var raids = (java.util.Map<?, ?>) readField(Raids.class, world.getRaids(), "raidMap");
+                    var raid = raids.isEmpty() ? null : (net.minecraft.world.entity.raid.Raid) raids.values().iterator().next();
+                    var center = raid == null ? BlockPos.ZERO : raid.getCenter();
+                    raidSteps.add(spawnInts(effect == null ? 0 : effect.getDuration(),
+                            pos == null ? 0 : pos.getX(), raids.size(), center.getX(), center.getY(),
+                            center.getZ(), raid == null ? 0 : raid.getRaidOmenLevel()));
+                }
                 if (scene.name.startsWith("player_event_items_")) itemSteps.add(itemStep(players.getFirst()));
                 if (scene.name.startsWith("player_event_gear_")) gearSteps.add(gearStep(players.getFirst()));
                 if (scene.mobHits) {
@@ -40291,6 +40318,10 @@ public final class MobOracle {
             if (!pickups.isEmpty()) {
                 row.addProperty("tracePickup", true);
                 row.add("pickups", pickups);
+            }
+            if (!raidSteps.isEmpty()) {
+                row.addProperty("traceRaid", true);
+                row.add("raidSteps", raidSteps);
             }
             if (!itemSteps.isEmpty()) {
                 row.addProperty("traceItems", true);
@@ -48038,6 +48069,14 @@ public final class MobOracle {
     private static final class EmptyPoi extends net.minecraft.world.entity.ai.village.poi.PoiManager {
         @SuppressWarnings("unused")
         EmptyPoi() { super(null, null, null, false, null, null, null); }
+
+        @Override
+        public java.util.stream.Stream<net.minecraft.world.entity.ai.village.poi.PoiRecord> getInRange(
+                java.util.function.Predicate<Holder<net.minecraft.world.entity.ai.village.poi.PoiType>> type,
+                BlockPos center, int radius,
+                net.minecraft.world.entity.ai.village.poi.PoiManager.Occupancy occupancy) {
+            return java.util.stream.Stream.empty();
+        }
 
         @Override
         public java.util.Optional<BlockPos> findClosest(

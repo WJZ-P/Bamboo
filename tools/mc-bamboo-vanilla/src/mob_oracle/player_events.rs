@@ -47,6 +47,8 @@ pub(super) struct PlayerEventsCase {
     item_steps: Vec<[i32; 10]>,
     #[serde(default)]
     pickups: Vec<[i32; 5]>,
+    #[serde(default, rename = "raidSteps")]
+    raid_steps: Vec<[i32; 7]>,
     #[serde(default)]
     shots: Vec<Vec<i64>>,
     /// 场景有 `watch` 时每刻每名玩家的着火刻数。
@@ -378,6 +380,16 @@ impl Report {
                         "{name} tick {}: official pickup {expected:?}, bamboo {:?}",
                         index + 1,
                         tick.pickup
+                    ));
+                }
+            }
+            if name.starts_with("player_event_raid_omen_") {
+                let expected = case.raid_steps.get(index);
+                if expected.is_none() || expected != tick.raid.as_ref() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official raid {expected:?}, bamboo {:?}",
+                        index + 1,
+                        tick.raid
                     ));
                 }
             }

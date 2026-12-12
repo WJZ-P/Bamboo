@@ -90,7 +90,7 @@
 | `hero_of_the_village` | `effect_catalog_hero_of_the_village` | 村庄英雄的到期与清除包，折扣另测 |
 | `darkness` | `sculk_shrieker_warn` | 幽匿尖啸体施加黑暗 |
 | `trial_omen` | `trial_spawner_ominous` | 试炼之兆和不祥试炼刷怪笼 |
-| `raid_omen` | `effect_catalog_raid_omen` | 无袭击位置时的倒计时、移除和音效包 |
+| `raid_omen` | `effect_catalog_raid_omen`、`player_event_raid_omen_position`、`player_event_raid_omen_spectator` | 倒计时、移除、袭击坐标清理、中心、等级及旁观者例外 |
 | `wind_charged` | `combat_wind_charged` | 蓄风死亡爆炸和包 |
 | `weaving` | `combat_weaving` | 盘丝死亡生成蜘蛛网 |
 | `oozing` | `combat_oozing` | 渗浆死亡生成史莱姆 |

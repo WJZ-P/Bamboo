@@ -73,6 +73,9 @@ pub struct PlayerEventTick {
     /// 乘客标记、钻石、总经验、钻石矿石和工具损伤。
     /// Passenger flag, diamonds, total experience, diamond ore and tool damage.
     pub pickup: Option<[i32; 5]>,
+    /// 袭击之兆剩余刻、记录的 X、袭击数、中心和等级。
+    /// Raid omen ticks, stored X, raid count, center and level.
+    pub raid: Option<[i32; 7]>,
     /// 拉弓刻、装填量、弹药、损伤，随后每支箭的属性、坐标和速度。
     /// Draw ticks, load, ammo and wear followed by each arrow's flags, position and velocity.
     pub shot: Vec<i64>,
@@ -1032,6 +1035,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     *slot = stack(item)?;
                 }
             }
+            if spec.get("raidX").is_some() {
+                player.raid_omen_position = Some(BlockPos::new(int(spec, "raidX")?, 67, -3));
+            }
             if let Some(value) = spec.get("bounciness").and_then(Value::as_f64) {
                 player
                     .attributes
@@ -1857,6 +1863,25 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
             }
         }
+        let raid = if scene.get("traceRaid").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing raid player")?.0];
+            let active = region.raids.raids.values().next();
+            let center = active.map_or(BlockPos::new(0, 0, 0), |raid| raid.center);
+            Some([
+                player
+                    .effects
+                    .get(mc_bamboo_data::registries::mob_effect::RAID_OMEN)
+                    .map_or(0, |e| e.duration),
+                player.raid_omen_position.map_or(0, |pos| pos.x),
+                region.raids.raids.len() as i32,
+                center.x,
+                center.y,
+                center.z,
+                active.map_or(0, |raid| raid.raid_omen_level),
+            ])
+        } else {
+            None
+        };
         let pickup = if scene.get("tracePickup").and_then(Value::as_bool) == Some(true) {
             let player = &region.players[&senders.first().ok_or("missing rider")?.0];
             let count = |item| {
@@ -1940,6 +1965,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             trace,
             gear,
             item_step,
+            raid,
             pickup,
             shot,
             awarded,
