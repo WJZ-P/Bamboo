@@ -384,6 +384,10 @@ mod toggle_tests;
 mod combust_tests;
 
 #[cfg(test)]
+#[path = "plugin/ground_item_tests.rs"]
+mod ground_item_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

@@ -26,6 +26,7 @@ use crate::{
     entity::{
         Entity, EntityKind, EntityUid, GroundItem,
         ctx::{BlockView, Command, EntityCtx},
+        hooks::{self, EntityEvent, Subject},
         mob::{DamageKind, DamageSource, motion::Splash},
     },
     fluid::Fluid,
@@ -275,9 +276,22 @@ impl Entity {
         if let Some(splash) = splash {
             me.play_splash(ctx, splash);
         }
-        let expired = me.ground().is_some_and(|item| item.age >= LIFETIME);
-        if expired {
-            me.discard_with_reason(crate::entity::hooks::RemoveReason::Despawn);
+        if let Some(item) = me.ground()
+            && item.age >= LIFETIME
+        {
+            if hooks::active(hooks::ITEM_DESPAWN)
+                && !me.removed
+                && hooks::detached(
+                    Subject::of(me, registries::entity_type::ITEM),
+                    EntityEvent::ItemDespawn(&item.stack),
+                )
+            {
+                if let Some(item) = me.ground_mut() {
+                    item.age = 0;
+                }
+            } else {
+                me.discard_with_reason(hooks::RemoveReason::Despawn);
+            }
         }
     }
 
@@ -478,6 +492,19 @@ impl Entity {
             return;
         }
         let merge_into_other = theirs.stack.count >= mine.stack.count;
+        if hooks::active(hooks::ITEM_MERGE) {
+            let (from, to, stack, target_count) = if merge_into_other {
+                (&*me, other_id, &mine.stack, theirs.stack.count)
+            } else {
+                (&other, me.id, &theirs.stack, mine.stack.count)
+            };
+            if hooks::detached(
+                Subject::of(from, registries::entity_type::ITEM),
+                EntityEvent::ItemMerge(to, stack, target_count),
+            ) {
+                return;
+            }
+        }
         if merge_into_other {
             let mut to_stack = theirs.stack.clone();
             let mut from_stack = mine.stack.clone();

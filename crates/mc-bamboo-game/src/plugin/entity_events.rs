@@ -200,6 +200,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
         (abi::ENTITY_COMBUST, hooks::COMBUST),
+        (abi::ITEM_DESPAWN, hooks::ITEM_DESPAWN),
+        (abi::ITEM_MERGE, hooks::ITEM_MERGE),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             mask |= bit;
@@ -501,6 +503,28 @@ impl BlockHooks for Bound {
                         hooks::CombustCause::Fireball => abi::COMBUST_FIREBALL,
                         hooks::CombustCause::Zombie => abi::COMBUST_ZOMBIE,
                     },
+                },
+            ),
+            EntityEvent::ItemDespawn(stack) => hooks.dispatch(
+                owner,
+                subject,
+                abi::ItemDespawn {
+                    header: header::<abi::ItemDespawn>(),
+                    subject,
+                    item_id: stack.item,
+                    count: stack.count,
+                },
+            ),
+            EntityEvent::ItemMerge(target, stack, target_count) => hooks.dispatch(
+                owner,
+                subject,
+                abi::ItemMerge {
+                    header: header::<abi::ItemMerge>(),
+                    subject,
+                    target: handle(PlayerId(target)),
+                    item_id: stack.item,
+                    count: stack.count,
+                    target_count,
                 },
             ),
             EntityEvent::Death(s) => {

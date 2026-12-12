@@ -2804,6 +2804,36 @@ macro_rules! records {
             COMBUST_FIREBALL: u8 = 5);
         number!(/// 着火的僵尸空手攻击 / An unarmed burning zombie.
             COMBUST_ZOMBIE: u8 = 6);
+        number!(/// 掉落物到期 / Item expiry.
+            ITEM_DESPAWN: u16 = 112);
+        record!(/// 掉落物因年龄将被移除，拒绝时年龄归零 / Refusing age-based removal resets the age to zero.
+            ItemDespawn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 将消失的掉落物 / Expiring item.
+                subject: EntitySubject,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 数量 / Count.
+                count: i32,
+            });
+        number!(/// 掉落物合并 / Ground item merge.
+            ITEM_MERGE: u16 = 113);
+        record!(/// 两个可堆叠的掉落物合并前，拒绝时两堆不变 / Before combining compatible ground items. Refusal leaves both intact.
+            ItemMerge {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 并入另一堆的掉落物 / Source item.
+                subject: EntitySubject,
+                /// 接收的掉落物 / Destination item.
+                target: Handle,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 来源堆数量 / Source count.
+                count: i32,
+                /// 目标堆数量 / Destination count.
+                target_count: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

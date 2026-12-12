@@ -786,6 +786,10 @@ pub enum EventData<'a> {
     EntityTeleport(abi::EntityTeleport),
     /// 玩家或实体着火前 / EntityCombust.
     EntityCombust(abi::EntityCombust),
+    /// 掉落物到期前 / Before a ground item expires.
+    ItemDespawn(abi::ItemDespawn),
+    /// 掉落物合并前 / Before two ground items merge.
+    ItemMerge(abi::ItemMerge),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1239,6 +1243,8 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         ),
         abi::ENTITY_TELEPORT => (0, EventData::EntityTeleport(record!(abi::EntityTeleport))),
         abi::ENTITY_COMBUST => (0, EventData::EntityCombust(record!(abi::EntityCombust))),
+        abi::ITEM_DESPAWN => (0, EventData::ItemDespawn(record!(abi::ItemDespawn))),
+        abi::ITEM_MERGE => (0, EventData::ItemMerge(record!(abi::ItemMerge))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

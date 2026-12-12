@@ -1485,6 +1485,22 @@ typedef struct BambooEntityCombust {
 #define BAMBOO_COMBUST_ENCHANTMENT ((uint8_t)4)
 #define BAMBOO_COMBUST_FIREBALL ((uint8_t)5)
 #define BAMBOO_COMBUST_ZOMBIE ((uint8_t)6)
+#define BAMBOO_ITEM_DESPAWN ((uint16_t)112)
+typedef struct BambooItemDespawn {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t item_id;
+    int32_t count;
+} BambooItemDespawn;
+#define BAMBOO_ITEM_MERGE ((uint16_t)113)
+typedef struct BambooItemMerge {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle target;
+    int32_t item_id;
+    int32_t count;
+    int32_t target_count;
+} BambooItemMerge;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = ENTITY_COMBUST as usize + 1;
+pub const EVENT_COUNT: usize = ITEM_MERGE as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -177,4 +177,6 @@ pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_HURT)
     | (1 << EXPLOSION_PRIME)
     | (1 << ENTITY_PICKUP_ITEM)
     | (1 << ENTITY_TELEPORT)
-    | (1 << ENTITY_COMBUST);
+    | (1 << ENTITY_COMBUST)
+    | (1 << ITEM_DESPAWN)
+    | (1 << ITEM_MERGE);
