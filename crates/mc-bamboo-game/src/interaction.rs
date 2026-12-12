@@ -5,6 +5,8 @@
 //! 客户端在本地预测这些操作，结果靠 `block_update` 和 `block_changed_ack` 收敛到服务端。
 
 pub(crate) mod adventure;
+#[cfg(test)]
+pub(crate) mod damage_study;
 pub(crate) mod level;
 pub(crate) mod mining;
 pub(crate) mod rules;
@@ -218,6 +220,24 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
+    #[cfg(test)]
+    if damage_study::ordered() {
+        assert_eq!(
+            region.hook_mask,
+            (1 << mc_bamboo_plugin::abi::ENTITY_HURT) | (1 << mc_bamboo_plugin::abi::ENTITY_DEATH)
+        );
+        assert!(
+            region
+                .players
+                .values()
+                .all(|p| p.game_mode == GameMode::Creative)
+        );
+        let hooks = region.entities.hooks.clone();
+        return (
+            hooks.scope(|| run_owned_entity_ticks(entity_threads, region, pool)),
+            false,
+        );
+    }
     if region.hook_mask
         & mc_bamboo_plugin::HookMask::from(mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS)
         != 0
@@ -432,7 +452,15 @@ pub(crate) fn parallel_entity_ticks(
         .expect("上面二选一必有执行器");
 
     region.entities.begin_tick();
-    let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
+    let computed = with_entity_view(region, |view, entities| {
+        #[cfg(test)]
+        if damage_study::enabled() {
+            return damage_study::compute_timed(executor, entities.hooks.clone(), |timed| {
+                compute(view, entities, timed)
+            });
+        }
+        compute(view, entities, executor)
+    });
     region.profiler.lap(crate::profiler::Phase::EntityCompute);
     let (effects, deferred_paths) = {
         let (mut level, ticks) = region.entity_level();
