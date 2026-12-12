@@ -65,6 +65,7 @@ pub(crate) const COMBAT_IDLE_OUT: i32 = 100;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CombatEntry {
     pub kind: DamageKind,
+    pub attacker_id: Option<i32>,
     pub attacker: Option<Component>,
     pub weapon: Option<Component>,
     /// `CombatEntry.damage()`，用于 `getMostSignificantFall` 的第二判据。
@@ -98,6 +99,7 @@ pub(crate) enum KillCredit {
     /// `lastHurtByMob`; `age` grows by 1 per tick and clears past 100. `entity_type`
     /// is its entity type, for `Stats.ENTITY_KILLED_BY`.
     Mob {
+        id: i32,
         display: Component,
         age: i32,
         entity_type: i32,
@@ -105,10 +107,12 @@ pub(crate) enum KillCredit {
 }
 
 impl KillCredit {
-    pub(crate) fn display(&self) -> &Component {
-        match self {
-            Self::Player { display, .. } | Self::Mob { display, .. } => display,
-        }
+    fn display(&self, parts: &HurtParts<'_>) -> Component {
+        let (uid, recorded) = match self {
+            Self::Player { display, id, .. } => (id.0, display),
+            Self::Mob { display, id, .. } => (*id, display),
+        };
+        current_attacker_name(parts, uid).unwrap_or_else(|| recorded.clone())
     }
 
     /// 官方 `LivingEntity.baseTick`：
@@ -141,6 +145,7 @@ pub(crate) fn death_message(
     entries: &[CombatEntry],
     name: &Component,
     kill_credit: Option<&Component>,
+    parts: Option<&HurtParts<'_>>,
 ) -> Component {
     let name = || name.clone();
     // 官方 `entries.isEmpty()` → `death.attack.generic` 单参数。
@@ -151,7 +156,7 @@ pub(crate) fn death_message(
     match last.kind.death_message_type() {
         DeathMessageType::FallVariants => {
             if let Some(fall) = most_significant_fall(entries) {
-                return fall_message(fall, last, &name());
+                return fall_message(fall, last, &name(), parts);
             }
         }
         DeathMessageType::IntentionalGameDesign => {
@@ -228,6 +233,7 @@ pub(crate) fn owned_death_message(
                 .map(crate::command::stack_display_name);
             CombatEntry {
                 kind: hit.kind,
+                attacker_id: hit.attacker.or(hit.direct),
                 attacker,
                 weapon,
                 damage: hit.damage,
@@ -246,7 +252,7 @@ pub(crate) fn owned_death_message(
                 .map(|p| player_display_name(board, &p.name, uuid))
         })
         .or_else(|| death.kill_credit.and_then(display));
-    let message = death_message(&entries, &name, credit.as_ref());
+    let message = death_message(&entries, &name, credit.as_ref(), None);
     mc_bamboo_protocol::components::text::checked_component(message.tag()).unwrap_or(message)
 }
 
@@ -327,7 +333,12 @@ fn most_significant_fall(entries: &[CombatEntry]) -> Option<&CombatEntry> {
 /// `IS_FALL` 的条目走 `FallLocation.languageKey()`（`death.fell.accident.<id>`）；
 /// 否则按 `getDeathMessage` 传入的致死来源实体和条目的攻击者实体拼
 /// `death.fell.assist` / `finish` / `killer`。
-fn fall_message(entry: &CombatEntry, last: &CombatEntry, name: &Component) -> Component {
+fn fall_message(
+    entry: &CombatEntry,
+    last: &CombatEntry,
+    name: &Component,
+    parts: Option<&HurtParts<'_>>,
+) -> Component {
     let name = || name.clone();
     if entry.kind.is_fall() {
         let id = entry.fall_location.unwrap_or("generic");
@@ -335,7 +346,12 @@ fn fall_message(entry: &CombatEntry, last: &CombatEntry, name: &Component) -> Co
     }
     // `getDeathMessage` 传的是最后一条 `DamageSource.getEntity()`。
     let death_display = last.attacker.clone();
-    let entry_display = entry.attacker.clone();
+    // 助攻可能发生在换队前。攻击者已离开当前世界时才使用受击时保存的名字。
+    // An assist may predate a team change. Fall back to the recorded name if the attacker left.
+    let entry_display = parts
+        .zip(entry.attacker_id)
+        .and_then(|(parts, uid)| current_attacker_name(parts, uid))
+        .or_else(|| entry.attacker.clone());
     let differs = entry_display
         .as_ref()
         .is_some_and(|entry| death_display.as_ref() != Some(entry));
@@ -604,13 +620,18 @@ pub(crate) fn die_in(
         .as_ref()
         .or(player.hurt_by_mob.as_ref())
         .cloned();
-    let kill_credit = killer.as_ref().map(|credit| credit.display().clone());
 
     // 死亡消息先用完整的 `CombatTracker.entries` 拼（官方在 `recheckStatus`
     // 清空之前调 `getDeathMessage`）。
     let death_message = if show_messages {
         let display = player_display_name(parts.scoreboard, &name, uuid);
-        death_message(&player.combat_entries, &display, kill_credit.as_ref())
+        let kill_credit = killer.as_ref().map(|credit| credit.display(parts));
+        death_message(
+            &player.combat_entries,
+            &display,
+            kill_credit.as_ref(),
+            Some(parts),
+        )
     } else {
         Component::text(String::new())
     };
@@ -956,20 +977,14 @@ pub(crate) fn record_combat(
     damage: f32,
 ) {
     // 先只读地把显示组件查出来，再借 `players` 写状态。
-    let attacker = attacker_name(
-        parts.scoreboard,
-        parts.players,
-        parts.entities,
-        parts.attacker,
-        source,
-    );
+    let uid = source.attacker.or(source.direct);
+    let attacker = uid.and_then(|uid| current_attacker_name(parts, uid));
     let weapon = named_weapon(parts.players, source);
     let fall_distance = parts
         .players
         .get(&id)
         .map(|player| player.motion.fall_distance as f32)
         .unwrap_or(0.0);
-    let uid = source.attacker.or(source.direct);
     let player_credit = uid
         .and_then(|uid| parts.players.get(&PlayerId(uid)))
         .map(|other| {
@@ -989,13 +1004,14 @@ pub(crate) fn record_combat(
             matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(_))
                 .then(|| attacker.clone())
                 .flatten()
-                .map(|display| (display, public.kind.entity_type()))
+                .map(|display| (public.uid, display, public.kind.entity_type()))
         });
     let Some(player) = parts.players.get_mut(&id) else {
         return;
     };
     player.combat_entries.push(CombatEntry {
         kind: source.kind,
+        attacker_id: uid,
         attacker,
         weapon,
         damage,
@@ -1013,8 +1029,9 @@ pub(crate) fn record_combat(
             memory: KILL_CREDIT_TICKS,
             id,
         });
-    } else if let Some((display, entity_type)) = mob_credit {
+    } else if let Some((id, display, entity_type)) = mob_credit {
         player.hurt_by_mob = Some(KillCredit::Mob {
+            id,
             display,
             age: 0,
             entity_type,
@@ -1069,6 +1086,16 @@ fn has_vanishing_curse(stack: &ItemStack) -> bool {
         .any(|(id, level)| *id == VANISHING_CURSE && *level > 0)
 }
 
+fn current_attacker_name(parts: &HurtParts<'_>, uid: i32) -> Option<Component> {
+    attacker_name(
+        parts.scoreboard,
+        parts.players,
+        parts.entities,
+        parts.attacker,
+        uid,
+    )
+}
+
 /// `DamageSource.getEntity().getDisplayName()`：玩家用套了队伍格式的名字，实体用自定义名或
 /// `entity.minecraft.<type>` 翻译组件。
 fn attacker_name(
@@ -1076,10 +1103,9 @@ fn attacker_name(
     players: &BTreeMap<PlayerId, Player>,
     entities: &Entities,
     ticking: Option<&mc_bamboo_blocks::entity::EntityPublic>,
-    source: &DamageSource,
+    uid: i32,
 ) -> Option<Component> {
     use mc_bamboo_nbt::Tag;
-    let uid = source.attacker.or(source.direct)?;
     if let Some(player) = players.get(&PlayerId(uid)) {
         return Some(player_display_name(
             board,
@@ -1244,6 +1270,7 @@ mod tests {
         }
         assert!(!player.tick(), "第 101 刻清空");
         let mut mob = KillCredit::Mob {
+            id: 2,
             display,
             age: 0,
             entity_type: mc_bamboo_data::registries::entity_type::COW,
@@ -1266,8 +1293,46 @@ mod tests {
         assert!(text.contains("MCPE-28723"));
     }
 
-    /// TNT 直接炸死玩家时，`direct` 指向 TNT 实体，`attacker_name` 要给出
-    /// `entity.minecraft.tnt` 显示名和 `show_entity` 悬停，而不是空。
+    #[test]
+    fn a_team_change_after_damage_updates_kill_credit_and_fall_assists() {
+        use crate::command::test_support::{Scene, describe};
+        let mut scene = Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        let victim = scene.id(1);
+        let mut hit = DamageSource::environment(DamageKind::PlayerAttack);
+        hit.attacker = Some(scene.id(0).0);
+        record_combat(&mut scene.region.hurt_parts(), victim, &hit, 2.0);
+        scene.run("team add red");
+        scene.run("team modify red prefix 'New'");
+        scene.run("team join red Kitten");
+        scene
+            .region
+            .players
+            .get_mut(&victim)
+            .unwrap()
+            .motion
+            .fall_distance = 8.0;
+        let mut parts = scene.region.hurt_parts();
+        record_combat(
+            &mut parts,
+            victim,
+            &DamageSource::environment(DamageKind::Fall),
+            20.0,
+        );
+        let player = &parts.players[&victim];
+        let credit = player.hurt_by_player.as_ref().unwrap().display(&parts);
+        assert_eq!(describe(credit.tag()), "NewKitten");
+        let message = death_message(
+            &player.combat_entries,
+            &Component::text("Mochi"),
+            Some(&credit),
+            Some(&parts),
+        );
+        assert_eq!(
+            describe(message.tag()),
+            "death.fell.assist(Mochi, NewKitten)"
+        );
+    }
+
     #[test]
     fn named_mob_attacker_has_team_hover_and_insertion() {
         use mc_bamboo_blocks::entity::{Entity, EntityKind};
@@ -1282,14 +1347,12 @@ mod tests {
         scene.run("team add red");
         scene.run("team modify red prefix 'Herd'");
         scene.run("team join red @e[type=cow]");
-        let mut source = DamageSource::environment(DamageKind::MobAttack);
-        source.attacker = Some(uid);
         let name = attacker_name(
             &scene.region.global.scoreboard,
             &scene.region.players,
             &scene.region.entities,
             None,
-            &source,
+            uid,
         )
         .unwrap();
         let tag = name.tag().to_snbt();
@@ -1306,11 +1369,11 @@ mod tests {
         }
     }
 
+    /// TNT 直接炸死玩家时，`direct` 指向 TNT 实体，`attacker_name` 要给出
+    /// `entity.minecraft.tnt` 显示名和 `show_entity` 悬停，而不是空。
     #[test]
     fn tnt_direct_entity_names_the_death_message() {
         use mc_bamboo_blocks::entity::{EntityPublic, KindPublic};
-        let players = BTreeMap::new();
-        let entities = mc_bamboo_blocks::entity::Entities::new();
         let tnt = EntityPublic {
             base_name: None,
             passengers: Default::default(),
@@ -1332,15 +1395,16 @@ mod tests {
             boarding_cooldown: 0,
         };
         let mut source = DamageSource::environment(DamageKind::Explosion);
-        source.direct = Some(7);
-        let name = attacker_name(
-            &crate::scoreboard::Scoreboard::default(),
-            &players,
-            &entities,
-            Some(&tnt),
-            &source,
-        )
-        .expect("TNT has a name");
+        source.direct = Some(tnt.uid);
+        let mut scene = crate::command::test_support::Scene::new(&[("Kitten", 2)]);
+        let id = scene.id(0);
+        let mut parts = scene.region.hurt_parts();
+        parts.attacker = Some(&tnt);
+        record_combat(&mut parts, id, &source, 20.0);
+        let name = parts.players[&id].combat_entries[0]
+            .attacker
+            .as_ref()
+            .expect("TNT has a name");
         let text = format!("{name:?}");
         assert!(text.contains("entity.minecraft.tnt"), "{text}");
         assert!(text.contains("show_entity"), "{text}");
