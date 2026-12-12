@@ -181,6 +181,7 @@ import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.SnifferEggBlock;
 import net.minecraft.world.level.block.TurtleEggBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CakeBlock;
@@ -3673,6 +3674,16 @@ public final class BlockOracle {
                 randomTickAt(c, cell);
                 cases.add(c);
             }
+            for (int stage = 0; stage <= 2; stage++) {
+                for (Block support : List.of(Blocks.DIRT, Blocks.MOSS_BLOCK)) {
+                    int id = base + 200_000 + 2 * stage + (support == Blocks.MOSS_BLOCK ? 1 : 0);
+                    Case c = new Case(id, Kind.TICK, new Subject(Blocks.SNIFFER_EGG, null), height);
+                    c.put(cell.below(), support.defaultBlockState());
+                    c.put(cell, Blocks.SNIFFER_EGG.defaultBlockState().setValue(SnifferEggBlock.HATCH, stage));
+                    randomTickAt(c, cell);
+                    cases.add(c);
+                }
+            }
             // 每个裂纹阶段、每种蛋数，另有石头上的对照。
             // Every stage and clutch size, with a control on stone.
             for (int stage = 0; stage <= 2; stage++) {
@@ -6480,7 +6491,7 @@ public final class BlockOracle {
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
             level.liveExplosions = c.liveExplosions;
-            if ((c.kind == Kind.TICK && c.subject == Blocks.FROGSPAWN)
+            if ((c.kind == Kind.TICK && (c.subject == Blocks.FROGSPAWN || c.subject == Blocks.SNIFFER_EGG))
                     || (c.kind == Kind.RANDOM && c.subject == Blocks.TURTLE_EGG)) {
                 level.hatchlings = new JsonArray();
             }

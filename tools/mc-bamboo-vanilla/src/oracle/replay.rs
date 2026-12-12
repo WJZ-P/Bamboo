@@ -1314,7 +1314,8 @@ pub fn replay(
     let snapshots = level.world_entities.take_spawn_snapshots();
     let hatching = matches!(
         (action.kind, case.block.as_str()),
-        (Kind::Tick, "minecraft:frogspawn") | (Kind::Random, "minecraft:turtle_egg")
+        (Kind::Tick, "minecraft:frogspawn" | "minecraft:sniffer_egg")
+            | (Kind::Random, "minecraft:turtle_egg")
     );
     let hatchlings = hatching.then(|| {
         snapshots

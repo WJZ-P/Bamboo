@@ -82,7 +82,7 @@ impl Behaviour for SnifferEgg {
             0.7,
             pitch,
         );
-        world.remove_block(pos);
+        world.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
         // `EntityTypes.SNIFFER.create` 分配 ID 和实体随机种子；`snapTo` 的朝向取世界随机源。
         let mut sniffer =
             world.prepare_entity(Entity::by_mob_type(MobType::Sniffer, Vec3::default()));
@@ -170,6 +170,10 @@ mod tests {
                 if sound == i32::from(mc_bamboo_data::sounds::sound_event(
                     "minecraft:block.sniffer_egg.hatch"
                 ))
+        )));
+        assert!(effects.iter().any(|effect| matches!(
+            *effect,
+            Effect::Destroyed { pos: EGG_POS, state, except_initiator: false } if state == egg
         )));
         let babies: Vec<_> = level.entities().iter().collect();
         assert_eq!(babies.len(), 1);
