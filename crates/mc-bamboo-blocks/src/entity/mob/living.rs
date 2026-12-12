@@ -6215,7 +6215,7 @@ pub(crate) fn apply_breed(
     // `Sniffer.spawnChildFromBreeding`：不产幼崽，下一颗蛋。
     // `Sniffer.spawnChildFromBreeding`: no calf — it lays an egg.
     if kind == super::MobType::Sniffer {
-        super::sniffer::breed(partner, position, parent.sniffer_orb, world);
+        super::sniffer::breed(me, partner, position, parent.sniffer_orb, world);
         return;
     }
     let mother = world.entity(partner).and_then(|entity| {

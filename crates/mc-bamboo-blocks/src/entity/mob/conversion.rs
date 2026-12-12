@@ -264,6 +264,7 @@ pub(crate) fn apply_convert(
             });
             found
         });
+    let source = &*me;
     entity.with_mob(|me, mob| {
         // `ZombieVillager` 与 `Villager` 的互转：官方的 `AfterConversion` 把
         // `VillagerData` / `Gossips` / `Offers` / `Xp` 和 finalized 一起搬过去。
@@ -295,7 +296,7 @@ pub(crate) fn apply_convert(
             // Cure complete: the new villager gets 200 ticks of nausea. The
             // player's advancement trigger is emitted by the game layer from
             // `ConversionPlayer`; the reputation went into the gossip above.
-            super::zombie_villager::restore_cured_equipment(from, mob, world, me.position);
+            super::zombie_villager::restore_cured_equipment(from, mob, world, source, me.position);
             super::zombie_villager::after_cure(me, mob);
         }
         // `Hoglin.finishConversion` 和 `AbstractPiglin.finishConversion` 的

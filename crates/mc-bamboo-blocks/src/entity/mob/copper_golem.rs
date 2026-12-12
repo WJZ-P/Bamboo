@@ -555,11 +555,13 @@ pub(crate) fn apply_statue(
     // `createStatue` copies the golem's custom name into the statue's components.
     let custom_name = me.kind.mob().and_then(|mob| mob.custom_name.clone());
     world.set_statue_custom_name(pos, custom_name);
+    let source = world
+        .drop_source(|| crate::entity::hooks::Subject::of(me, MobType::CopperGolem.entity_type()));
     if let Some(mob) = me.kind.mob_mut() {
         for slot in [EquipmentSlot::MainHand, EquipmentSlot::Saddle] {
             let stack = mob.equipment.get(slot).clone();
             if !stack.is_empty() {
-                world.spawn_at_location(me.position, stack);
+                world.drop_from_snapshot(source, me.position, stack);
                 mob.equipment.set(slot, ItemStack::empty());
             }
         }

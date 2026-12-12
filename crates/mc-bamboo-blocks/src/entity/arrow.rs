@@ -1688,7 +1688,8 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             if let EntityKind::Arrow(arrow) = &me.kind
                 && arrow.pickup == Pickup::Allowed
             {
-                world.spawn_at_location(
+                world.drop_from_entity(
+                    me,
                     me.position.add(Vec3::new(0.0, f64::from(0.1_f32), 0.0)),
                     arrow.pickup_item.clone(),
                 );

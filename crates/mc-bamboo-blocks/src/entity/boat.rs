@@ -1639,6 +1639,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn drop_veto_keeps_destroyed_vehicle_removed() {
+        use crate::{
+            BlockTicks, World,
+            entity::{
+                hooks::{self, testing},
+                mob::DamageSource,
+            },
+            testing::TestLevel,
+        };
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let source = DamageSource::player(900_000, Vec3::new(0.5, 64., 3.5), false);
+        let boat = world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(0.5, 64., 0.5)));
+        assert!(world.hurt_vehicle_directly(boat, &source, 5.));
+        assert!(world.live_entities().is_empty());
+        assert_eq!(testing::kinds(&sink), [ids::OAK_BOAT]);
+    }
+
     /// `ContainerEntity.chestVehicleDestroyed`：玩家亲手打掉运输船时，看得见他的空闲猪灵记仇；
     /// 普通船和箭（直接伤害者不是玩家）都不惹。
     ///

@@ -1284,11 +1284,33 @@ impl World<'_> {
         position: Vec3,
         stack: ItemStack,
     ) -> Option<i32> {
-        use super::hooks::{self, EntityEvent};
-        let hooks = self.level().entity_hooks();
-        if hooks.mask & hooks::DROP_ITEM != 0
+        let source = self.drop_source(|| super::hooks::drop_subject(source));
+        self.drop_from_snapshot(source, position, stack)
+    }
+
+    // 载具、坐垫在生成物品前已经离表，只有监听时才提前保存身份。
+    // Vehicles and cushions leave the table before the drop. Snapshot only if observed.
+    #[inline]
+    pub(crate) fn drop_source(
+        &self,
+        source: impl FnOnce() -> super::hooks::Subject,
+    ) -> Option<super::hooks::Subject> {
+        (self.level().entity_hooks().mask & super::hooks::DROP_ITEM != 0).then(source)
+    }
+
+    #[inline]
+    pub(crate) fn drop_from_snapshot(
+        &mut self,
+        source: Option<super::hooks::Subject>,
+        position: Vec3,
+        stack: ItemStack,
+    ) -> Option<i32> {
+        if let Some(source) = source
             && !stack.is_empty()
-            && hooks.notify(hooks::drop_subject(source), EntityEvent::DropItem(&stack))
+            && self
+                .level()
+                .entity_hooks()
+                .notify(source, super::hooks::EntityEvent::DropItem(&stack))
         {
             return None;
         }

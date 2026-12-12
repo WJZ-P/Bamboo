@@ -3632,7 +3632,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::ChargedCreeperSkull { creeper, request } => {
-            world.drop_charged_creeper_skull(creeper, request);
+            world.drop_charged_creeper_skull(me, creeper, request);
         }
         Command::CreateWitherRose { pos } => {
             use mc_bamboo_data::{blocks, items};

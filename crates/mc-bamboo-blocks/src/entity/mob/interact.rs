@@ -692,7 +692,11 @@ pub(crate) fn shear_off_all(
     if dropped {
         // 官方顺序：每根绳子 `dropLeash()` → `gameEvent(SHEAR, player)` → 剪刀音。
         for drop in drops {
-            super::leash::finish_drop_leash(world, drop);
+            if drop.leashee == me.id {
+                super::leash::finish_detached_leash(world, drop, me, mob);
+            } else {
+                super::leash::finish_drop_leash(world, drop);
+            }
         }
         crate::entity::leash_knot::shear_game_event(
             world,

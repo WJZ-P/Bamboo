@@ -5868,12 +5868,15 @@ impl<'a> World<'a> {
             0
         };
         let mut leash = None;
+        let watched = self.level.entity_hooks().mask & crate::entity::hooks::DROP_ITEM != 0;
+        let mut drop_source = None;
         let mut drop_stack = None;
         let mut passengers = None;
         self.with_entity_mut(id, &mut |entity| {
             leash = entity
                 .with_leashable(|me, data| crate::entity::mob::leash::begin_drop_leash(me, data))
                 .flatten();
+            drop_source = watched.then(|| crate::entity::hooks::drop_subject(entity));
             drop_stack = match &entity.kind {
                 EntityKind::Boat(boat) => Some(boat.drop_stack()),
                 EntityKind::Minecart(cart) => Some(cart.drop_stack()),
@@ -5912,7 +5915,7 @@ impl<'a> World<'a> {
         );
         if self.block_game_rules().entity_drops {
             if let Some(stack) = drop_stack {
-                self.spawn_at_location(pos, stack);
+                self.drop_from_snapshot(drop_source, pos, stack);
             }
             // `ContainerEntity.chestVehicleDestroyed`：再倒一次（已经空了，每格仍取三个数），
             // 直接伤害者是玩家时再 `PiglinAi.angerNearbyPiglins(level, player, true)`。
@@ -6550,14 +6553,14 @@ impl<'a> World<'a> {
     }
 
     /// `Creeper.killedEntity`：`shouldDropLoot`（`doMobLoot`）、还没掉过头颅时，受害者
-    /// `dropFromLootTable(CHARGED_CREEPER)`；真掉出东西（`spawnAtLocation`）才记下
-    /// `droppedSkulls`。
+    /// `dropFromLootTable(CHARGED_CREEPER)`；尝试生成后就标记，取消掉物也会用掉机会。
     ///
     /// `Creeper.killedEntity`: with `shouldDropLoot` (`doMobLoot`) and no head dropped yet,
     /// the victim rolls `dropFromLootTable(CHARGED_CREEPER)`; `droppedSkulls` is set only
-    /// once something actually spawns.
+    /// after the spawn attempt, even if the drop is vetoed.
     pub(crate) fn drop_charged_creeper_skull(
         &mut self,
+        victim: &Entity,
         creeper: EntityUid,
         request: crate::entity::mob::EntityLootRequest,
     ) {
@@ -6567,7 +6570,7 @@ impl<'a> World<'a> {
         let origin = request.origin;
         let stacks = self.level.entity_loot_drops(request);
         for stack in stacks {
-            self.spawn_at_location(origin, stack);
+            self.drop_from_entity(victim, origin, stack);
             if !self.dropped_skull_creepers.contains(&creeper) {
                 self.dropped_skull_creepers.push(creeper);
             }

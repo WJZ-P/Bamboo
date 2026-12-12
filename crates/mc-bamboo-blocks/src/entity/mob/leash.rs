@@ -941,8 +941,12 @@ pub fn set_leashed_to(
 /// `dropLeash()` 落地前的信息：`spawnAtLocation` 用解链时实体的位置，旧牵引者要通知。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LeashDrop {
+    /// 断绳位置 / Position at detachment.
     pub position: Vec3,
+    /// 原牵引者 / Previous holder.
     pub old_holder: EntityUid,
+    /// 被拴实体 / Leashed entity.
+    pub leashee: EntityUid,
 }
 
 /// `Leashable.dropLeash()` 第一段：有牵引者时清牵引数据、排队 `set_entity_link`
@@ -953,6 +957,7 @@ pub fn begin_drop_leash(me: &Entity, mob: &mut (impl Leashable + ?Sized)) -> Opt
     clear_leash(mob);
     mob.events().push(MobEvent::LeashLink { holder: None });
     Some(LeashDrop {
+        leashee: me.id,
         position: me.position,
         old_holder: old,
     })
@@ -961,7 +966,27 @@ pub fn begin_drop_leash(me: &Entity, mob: &mut (impl Leashable + ?Sized)) -> Opt
 /// `Entity.spawnAtLocation(ServerLevel, Items.LEAD)` + `notifyLeasheeRemoved`：
 /// 在实体位置、零偏移、默认拾取延迟掉一根拴绳，再通知旧牵引者（拴绳结可因此消失）。
 pub fn finish_drop_leash(world: &mut crate::world::World<'_>, drop: LeashDrop) {
-    world.spawn_at_location(drop.position, lead_item());
+    use crate::entity::hooks;
+    let mut source = None;
+    if world.level().entity_hooks().mask & hooks::DROP_ITEM != 0 {
+        world.level().with_entity_public(drop.leashee, &mut |row| {
+            source = Some(hooks::Subject::published(row))
+        });
+    }
+    world.drop_from_snapshot(source, drop.position, lead_item());
+    crate::entity::leash_knot::notify_leashee_removed(world, drop.old_holder);
+}
+
+// 当前这行还在借用中，实体表里查不到它。 / The current row is borrowed out of the table.
+pub(super) fn finish_detached_leash(
+    world: &mut crate::world::World<'_>,
+    drop: LeashDrop,
+    me: &Entity,
+    mob: &(impl Leashable + ?Sized),
+) {
+    let source =
+        world.drop_source(|| crate::entity::hooks::Subject::of(me, mob.leash_entity_type()));
+    world.drop_from_snapshot(source, drop.position, lead_item());
     crate::entity::leash_knot::notify_leashee_removed(world, drop.old_holder);
 }
 
@@ -991,7 +1016,7 @@ pub fn drop_leash_world(
     mob: &mut (impl Leashable + ?Sized),
 ) -> Option<EntityUid> {
     let drop = begin_drop_leash(me, mob)?;
-    finish_drop_leash(world, drop);
+    finish_detached_leash(world, drop, me, mob);
     Some(drop.old_holder)
 }
 

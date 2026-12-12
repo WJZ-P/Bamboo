@@ -197,7 +197,7 @@ pub(crate) fn land_falling_block(
 
 /// `Entity.spawnAtLocation(level, block)`：用方块对应的物品，空气不生成也不取实体随机数。
 fn spawn_falling_drop(me: &Entity, world: &mut World, state: BlockState) {
-    world.spawn_at_location(me.position, ItemStack::new(state.block().item, 1));
+    world.drop_from_entity(me, me.position, ItemStack::new(state.block().item, 1));
 }
 
 impl Entity {
@@ -429,6 +429,21 @@ mod tests {
             }
         }
         world.live_entities()
+    }
+
+    #[test]
+    fn drop_veto_keeps_failed_sand_landing_empty() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        level.set(GROUND, BlockState(blocks::STONE));
+        level.set(BlockPos::new(0, 65, 0), BlockState(blocks::TORCH));
+        let live = fall_until_spawn(&mut level, BlockPos::new(0, 66, 0), blocks::SAND, 8);
+        assert!(live.is_empty());
+        assert_eq!(
+            testing::kinds(&sink),
+            [mc_bamboo_data::registries::entity_type::FALLING_BLOCK]
+        );
     }
 
     /// 落地放不回去时，只有 `entity_drops` 开着才 `spawnAtLocation`。

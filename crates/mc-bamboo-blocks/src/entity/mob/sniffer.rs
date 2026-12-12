@@ -705,6 +705,7 @@ pub(super) fn configure(mob: &mut Mob) {
 /// becomes 6000 and its love resets; an experience orb drops when `mob_drops` is on, and
 /// the egg-plop sound plays.
 pub(super) fn breed(
+    source: &Entity,
     partner: EntityUid,
     position: Vec3,
     orb: Option<i32>,
@@ -720,7 +721,7 @@ pub(super) fn breed(
         crate::entity::spawn_experience_orb(world, position, xp);
     }
     let egg = ItemStack::new(items::SNIFFER_EGG, 1);
-    world.spawn_at_location(position, egg);
+    world.drop_from_entity(source, position, egg);
 }
 
 /// `Sniffer.spawnChildFromBreeding` 里落在嗅探兽自己身上的两件事，在 tick 里做（精确驱动

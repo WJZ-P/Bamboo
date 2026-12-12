@@ -518,6 +518,42 @@ mod tests {
     }
 
     #[test]
+    fn drop_veto_keeps_both_ends_of_a_sheared_chain_detached() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let pos = BlockPos::new(8, 64, 0);
+        let knot = create(&mut world, pos);
+        let first = leashed_cow(
+            &mut world,
+            knot,
+            leash::LeashDelayed::Knot(pos),
+            Vec3::new(0.5, 64., 0.5),
+        );
+        let second = leashed_cow(
+            &mut world,
+            first,
+            leash::LeashDelayed::Entity([1; 16]),
+            Vec3::new(1.5, 64., 0.5),
+        );
+        assert_eq!(
+            world.interact_mob(first, &shear_request()).result,
+            InteractionResult::Success
+        );
+        assert_eq!(
+            (holder_of(&world, first), holder_of(&world, second)),
+            (None, None)
+        );
+        assert_eq!(lead_count(&world), 0);
+        assert_eq!(
+            testing::kinds(&sink),
+            [mc_bamboo_data::registries::entity_type::COW; 2]
+        );
+    }
+
+    #[test]
     fn shears_on_a_leashed_mob_drop_leads_for_self_and_others() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::default();
