@@ -1087,6 +1087,18 @@ pub fn mob_spawn_enchantments(
     select_enchantment(stack, cost, options, data.enchantment_defs(), random)
 }
 
+/// 按指定的附魔集合和费用选择附魔，保留集合中的候选顺序。
+/// Select enchantments from a provider's ordered options at the given cost.
+pub fn enchantments_by_cost(
+    data: &crate::LootData,
+    stack: &LootStack,
+    cost: i32,
+    options: &[i32],
+    random: &dyn RandomSource,
+) -> Vec<(i32, i32)> {
+    select_enchantment(stack, cost, Some(options), data.enchantment_defs(), random)
+}
+
 /// `EnchantmentHelper.selectEnchantment`。
 fn select_enchantment(
     stack: &LootStack,
@@ -1100,7 +1112,9 @@ fn select_enchantment(
     let Some(enchantable) = stack.item().enchantable else {
         return results;
     };
-    cost += 1 + random.next_int(enchantable / 4 + 1) + random.next_int(enchantable / 4 + 1);
+    cost = cost.wrapping_add(
+        1 + random.next_int(enchantable / 4 + 1) + random.next_int(enchantable / 4 + 1),
+    );
     let span = (random.next_float() + random.next_float() - 1.0) * 0.15;
     cost = (cost as f32 + cost as f32 * span)
         .round()

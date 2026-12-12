@@ -3691,7 +3691,24 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::LeaveCaravan { head } => {
             super::mob::equine::caravan::release_tail(world, me.id, head)
         }
-        Command::DropMobLoot(loot) => {
+        Command::DropMobLoot(mut loot) => {
+            if loot.carried.is_some()
+                && let Some(providers) = world.level().enchantment_providers()
+            {
+                let special = ((BlockView::effective_difficulty(world, me.block_position()) - 2.0)
+                    / 2.0)
+                    .clamp(0.0, 1.0);
+                let mut tool =
+                    mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
+                crate::enchantment::apply_for_entity(
+                    providers,
+                    "minecraft:enderman_loot_drop",
+                    &mut tool,
+                    special,
+                    me,
+                );
+                loot.carried_tool = Some(Box::new(tool));
+            }
             for stack in world.mob_loot_drops(loot, me.position) {
                 world.spawn_at_location(me.position, stack);
             }

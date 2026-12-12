@@ -230,10 +230,22 @@ pub fn is_captain(mob: &Mob) -> bool {
 /// `Raider.applyRaidBuffs`: vindicators get Sharpness and pillagers Quick Charge;
 /// the other raiders draw nothing and keep their gear.
 pub fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32, wave: i32) {
+    apply_raid_buffs_in(me, mob, enchant_odds, wave, None)
+}
+
+/// 根据刷出位置的局部难度套用世界里的袭击附魔。
+/// Apply the world's raid providers with local difficulty at the spawn position.
+pub fn apply_raid_buffs_in(
+    me: &mut Entity,
+    mob: &mut Mob,
+    enchant_odds: f32,
+    wave: i32,
+    providers: Option<(&dyn crate::enchantment::EnchantmentProviders, f32)>,
+) {
     if mob.mob_type == super::MobType::Vindicator {
-        super::vindicator::apply_raid_buffs(me, mob, enchant_odds, wave);
+        super::vindicator::apply_raid_buffs(me, mob, enchant_odds, wave, providers);
     } else if mob.mob_type == super::MobType::Pillager {
-        super::pillager::apply_raid_buffs(me, mob, enchant_odds, wave);
+        super::pillager::apply_raid_buffs(me, mob, enchant_odds, wave, providers);
     }
 }
 

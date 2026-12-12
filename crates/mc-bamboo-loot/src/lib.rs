@@ -49,7 +49,7 @@ pub use entity_parts::{
     compare_nbt,
 };
 pub use error::{LootError, Result};
-pub use function::{LootFunction, mob_spawn_enchantments};
+pub use function::{LootFunction, enchantments_by_cost, mob_spawn_enchantments};
 pub use item_parts::{ComponentSource, ItemSubPredicate, PatchSource};
 pub use names::{
     EnchantmentDef, Registry, biome_id, block_id, block_name, enchantment_def,

@@ -436,11 +436,17 @@ pub(crate) fn tick(region: &mut Region) {
     let effects = if plans.is_empty() {
         Vec::new()
     } else {
+        let data = region
+            .global
+            .data
+            .enchantment_providers()
+            .map(|_| std::sync::Arc::clone(&region.global.data));
+        let providers = data.as_ref().and_then(|data| data.enchantment_providers());
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         let mut spawned = Vec::new();
         for plan in &plans {
-            let members = spawn_group(&mut world, plan);
+            let members = spawn_group(&mut world, plan, providers);
             spawned.push((plan.raid_id, plan.wave, members));
         }
         let fx = world.into_effects();
@@ -702,7 +708,11 @@ fn spawn_group_plan(
 
 /// 阶段 B：在世界里生成一波的实体，返回 (uid, 血量) 供回填名册。
 /// 第 5 波的劫掠兽在生成后紧接着生成一只掠夺者骑手并 `startRiding`。
-fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
+fn spawn_group(
+    world: &mut World,
+    plan: &SpawnPlan,
+    providers: Option<&dyn mc_bamboo_blocks::enchantment::EnchantmentProviders>,
+) -> Vec<(i32, f32)> {
     let mut out = Vec::new();
     for (index, &mob) in plan.members.iter().enumerate() {
         let at = Vec3::new(
@@ -710,6 +720,13 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             f64::from(plan.pos.y) + 1.0,
             f64::from(plan.pos.z) + 0.5,
         );
+        let buffs = providers.map(|providers| {
+            let difficulty = mc_bamboo_blocks::entity::ctx::BlockView::effective_difficulty(
+                world,
+                BlockPos::containing(at),
+            );
+            (providers, ((difficulty - 2.0) / 2.0).clamp(0.0, 1.0))
+        });
         let mut entity = world.prepare_entity(Entity::by_mob_type(mob, at));
         finalize_spawn(world, mob, &mut entity, SpawnReason::Natural);
         let health = entity.kind.mob().map_or(0.0, |m| m.health);
@@ -720,7 +737,14 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
         if uid < 0 {
             continue;
         }
-        join_mob(world, uid, plan.raid_id, plan.wave, plan.enchant_odds);
+        join_mob(
+            world,
+            uid,
+            plan.raid_id,
+            plan.wave,
+            plan.enchant_odds,
+            buffs,
+        );
         out.push((uid, health));
         for &(vehicle_index, rider) in &plan.riders {
             if vehicle_index != index {
@@ -744,7 +768,14 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
             if rider_uid < 0 {
                 continue;
             }
-            join_mob(world, rider_uid, plan.raid_id, plan.wave, plan.enchant_odds);
+            join_mob(
+                world,
+                rider_uid,
+                plan.raid_id,
+                plan.wave,
+                plan.enchant_odds,
+                buffs,
+            );
             world.with_entity_mut(rider_uid, &mut |rider_entity| {
                 rider_entity.position = rider_pos;
                 rider_entity.old_position = rider_pos;
@@ -767,14 +798,30 @@ fn spawn_group(world: &mut World, plan: &SpawnPlan) -> Vec<(i32, f32)> {
 ///
 /// The entity-side half of `Raid.joinRaid`: record the `RaidId` and wave, allow
 /// joining, reset the outside-raid timer and apply the wave enchantment.
-fn join_mob(world: &mut World, uid: i32, raid_id: i32, wave: i32, enchant_odds: f32) {
+fn join_mob(
+    world: &mut World,
+    uid: i32,
+    raid_id: i32,
+    wave: i32,
+    enchant_odds: f32,
+    providers: Option<(
+        &dyn mc_bamboo_blocks::enchantment::EnchantmentProviders,
+        f32,
+    )>,
+) {
     world.with_entity_mut(uid, &mut |entity| {
         entity.with_mob(|me, mob| {
             mob.raider.raid_id = Some(raid_id);
             mob.raider.wave = wave;
             mob.raider.can_join_raid = true;
             mob.raider.ticks_outside_raid = 0;
-            mc_bamboo_blocks::entity::mob::raider::apply_raid_buffs(me, mob, enchant_odds, wave);
+            mc_bamboo_blocks::entity::mob::raider::apply_raid_buffs_in(
+                me,
+                mob,
+                enchant_odds,
+                wave,
+                providers,
+            );
         });
     });
 }

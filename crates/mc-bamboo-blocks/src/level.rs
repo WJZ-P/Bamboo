@@ -1191,6 +1191,11 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Level.random` 和 `randValue`，方块逻辑的随机数都从这里取。
     fn random(&self) -> &LevelRandom;
 
+    /// 只有包改过提供器时才查世界表。 / Only worlds with changed providers need a lookup.
+    fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
+        None
+    }
+
     /// 通过游戏层的附魔表执行生成装备附魔。
     ///
     /// Apply the mob-spawn equipment enchantment provider from the game registry.

@@ -22,6 +22,34 @@ pub mod killer;
 pub mod location;
 pub mod parse;
 
+/// 包更改过的装备、袭击和搬运方块掉落附魔规则。
+/// Equipment, raid and carried-block loot rules supplied by packs.
+pub trait EnchantmentProviders {
+    /// 按键选提供器，保留物品已有的更高等级。
+    /// Use the named provider, keeping any higher levels already present.
+    fn apply(
+        &self,
+        key: &str,
+        stack: &mut mc_bamboo_protocol::item::ItemStack,
+        special: f32,
+        random: &dyn crate::RandomSource,
+    );
+}
+
+/// 使用实体自己的随机源处理这一次附魔。
+/// Draw from the entity's own random stream for this enchantment.
+pub(crate) fn apply_for_entity(
+    providers: &dyn EnchantmentProviders,
+    key: &str,
+    stack: &mut mc_bamboo_protocol::item::ItemStack,
+    special: f32,
+    me: &mut crate::entity::Entity,
+) {
+    let random = crate::entity::EntityRandom(me.random.into());
+    providers.apply(key, stack, special, &random);
+    me.random = random.0.into_inner();
+}
+
 /// 官方核心配置帧里的附魔表，按核心 ID 下标。
 ///
 /// The enchantment table of the official core configuration frame, indexed by core id.

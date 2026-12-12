@@ -3158,6 +3158,10 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
+        self.level.enchantment_providers()
+    }
+
     fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {
         self.uncacheable(Uncacheable::Random);
         self.level.enchant_mob_spawn_equipment(stack, special);

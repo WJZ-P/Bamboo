@@ -79,11 +79,11 @@ impl VerticalAnchor {
 
 /// `IntProvider.sample(random)`。26.3 step 9 的 `count` / `offset` 用到 constant、
 /// uniform、trapezoid、biased_to_bottom、very_biased_to_bottom；递归的 clamped /
-/// clamped_normal 也已支持，weighted_list 暂不支持。
+/// clamped_normal 和 weighted_list 也已支持。
 ///
 /// `IntProvider.sample(random)`: step 9 uses constant, uniform, trapezoid, and the
 /// two biased variants for `count` / `offset`. Recursive clamped / clamped_normal
-/// are supported; weighted_list is not.
+/// and weighted_list are supported.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IntProvider {
     Constant(i32),
@@ -158,30 +158,31 @@ impl IntProvider {
                 .and_then(Value::as_f64)
                 .ok_or_else(|| format!("int provider {kind} has no {name}"))
         };
-        Ok(match kind {
-            "minecraft:constant" => Self::Constant(integer("value")?),
-            "minecraft:uniform" => Self::Uniform {
+        let short = kind.strip_prefix("minecraft:").unwrap_or(kind);
+        Ok(match short {
+            "constant" => Self::Constant(integer("value")?),
+            "uniform" => Self::Uniform {
                 min: integer("min_inclusive")?,
                 max: integer("max_inclusive")?,
             },
             // TrapezoidInt 的字段名是 min / max / plateau（不是 min_inclusive）。
             // TrapezoidInt uses min / max / plateau (not min_inclusive).
-            "minecraft:trapezoid" => Self::Trapezoid {
+            "trapezoid" => Self::Trapezoid {
                 min: integer("min")?,
                 max: integer("max")?,
                 plateau: integer("plateau")?,
             },
-            "minecraft:biased_to_bottom" => Self::BiasedToBottom {
+            "biased_to_bottom" => Self::BiasedToBottom {
                 min: integer("min_inclusive")?,
                 max: integer("max_inclusive")?,
             },
-            "minecraft:very_biased_to_bottom" => Self::VeryBiasedToBottom {
+            "very_biased_to_bottom" => Self::VeryBiasedToBottom {
                 min: integer("min_inclusive")?,
                 max: integer("max_inclusive")?,
             },
             // `ClampedInt`：先 sample source（消费随机数），再 clamp。
             // `ClampedInt`: sample the source (consuming random), then clamp.
-            "minecraft:clamped" => Self::Clamped {
+            "clamped" => Self::Clamped {
                 source: Box::new(IntProvider::parse(
                     object
                         .get("source")
@@ -192,7 +193,7 @@ impl IntProvider {
             },
             // `ClampedNormalInt`：mean / deviation 是 float，min / max 是 int。
             // `ClampedNormalInt`: float mean/deviation, int min/max.
-            "minecraft:clamped_normal" => Self::ClampedNormal {
+            "clamped_normal" => Self::ClampedNormal {
                 mean: number("mean")? as f32,
                 deviation: number("deviation")? as f32,
                 min: integer("min_inclusive")?,
@@ -200,7 +201,7 @@ impl IntProvider {
             },
             // `WeightedListInt`：distribution 是 WeightedList<IntProvider>。
             // `WeightedListInt`: distribution is a WeightedList<IntProvider>.
-            "minecraft:weighted_list" => {
+            "weighted_list" => {
                 let entries = object
                     .get("distribution")
                     .ok_or("weighted list has no distribution")?
@@ -217,7 +218,13 @@ impl IntProvider {
                         Ok((weight, Box::new(IntProvider::parse(data)?)))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                let total = entries.iter().map(|(weight, _)| *weight).sum();
+                let total = entries.iter().try_fold(0i32, |sum, (weight, _)| {
+                    if *weight < 0 {
+                        return Err("negative weight");
+                    }
+                    sum.checked_add(*weight)
+                        .ok_or("total weight exceeds integer range")
+                })?;
                 Self::WeightedList { entries, total }
             }
             // `ClampedNormalInt`：`(int) Mth.clamp(Mth.normal(random, mean, deviation),
@@ -229,14 +236,15 @@ impl IntProvider {
         })
     }
 
-    pub fn sample(&self, random: &WorldgenRandom) -> i32 {
+    /// 用调用者的随机源采样。 / Sample from the caller's random stream.
+    pub fn sample(&self, random: &(impl mc_bamboo_blocks::RandomSource + ?Sized)) -> i32 {
         match self {
             Self::Constant(value) => *value,
             Self::Uniform { min, max } => random.next_int_between_inclusive(*min, *max),
             // TrapezoidInt.sample：对称且 plateau==0 时走官方的快路径，两次 nextInt。
             // TrapezoidInt.sample: official symmetric fast path, two nextInt calls.
             Self::Trapezoid { min, max, plateau } => {
-                if *plateau == 0 && *max == -*min {
+                if *plateau == 0 && min.checked_neg() == Some(*max) {
                     return random.next_int(*max + 1) - random.next_int(*max + 1);
                 }
                 let range = *max - *min;

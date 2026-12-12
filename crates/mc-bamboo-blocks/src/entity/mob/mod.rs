@@ -3765,6 +3765,8 @@ pub struct MobDeathLoot {
     /// The block an enderman carries: `dropCustomDeathLoot` drops it with a fake
     /// silk-touch tool.
     pub carried: Option<crate::state::BlockState>,
+    /// 包改了末影人掉落的工具附魔时才有。 / The tool when packs changed enderman drops.
+    pub carried_tool: Option<Box<mc_bamboo_protocol::item::ItemStack>>,
     /// `Raider.isCaptain()`：是巡逻队长并且头上戴着灾厄旗帜。掠夺者的战利品表按它掉不祥之瓶。
     ///
     /// `Raider.isCaptain()`: a patrol leader wearing the ominous banner. The pillager loot
@@ -3829,6 +3831,7 @@ impl MobDeathLoot {
             recent_player: mob.last_hurt_by_player_ref.filter(|_| credited),
             recent_player_id: mob.last_hurt_by_player.filter(|_| credited),
             carried: mob.enderman.carried,
+            carried_tool: None,
             captain: mob.mob_type.is_raider() && raider::is_captain(mob),
         }
     }

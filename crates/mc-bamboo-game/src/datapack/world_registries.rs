@@ -49,6 +49,7 @@ use tracing::warn;
 #[derive(Debug)]
 pub(crate) struct WorldData {
     pub(crate) tables: WorldTables,
+    providers: Option<std::collections::BTreeMap<String, providers::Provider>>,
     pub(crate) frames: Arc<NetworkRegistries>,
 }
 
@@ -626,6 +627,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut changed: Vec<(&'static str, Vec<Entry>)> = Vec::new();
     let mut unsupported = Vec::new();
     let mut trades: Option<FrozenTrades> = None;
+    let mut providers = None;
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -753,6 +755,16 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 });
                 trades.get_or_insert_with(FrozenTrades::default).trades = layer;
             }
+            "minecraft:enchantment_provider" => {
+                let keys = effective(&resources, "minecraft:enchantment")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect::<Vec<_>>();
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    providers::decode(value, &keys).map(|provider| (provider, Tag::Byte(0)))
+                });
+                providers = Some(decoded.values.into_iter().collect());
+            }
             mc_bamboo_data::keyed::BLOCK_TRANSFORMER => {
                 let decoded = decode_table(table.name, &files, &mut errors, transformer::decode);
                 let (keys, rules) = decoded.values.into_iter().unzip();
@@ -835,7 +847,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
         ));
     }
     let trades = trades.map(Arc::new);
-    if changed.is_empty() && tables.is_core() {
+    if changed.is_empty() && tables.is_core() && providers.is_none() {
         return Ok(Loaded {
             world: None,
             unsupported,
@@ -851,6 +863,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     Ok(Loaded {
         world: Some(WorldData {
             tables,
+            providers,
             frames: Arc::new(frames),
         }),
         unsupported,
@@ -878,6 +891,7 @@ fn dialog_tags(resources: &ResourceManager) -> Vec<String> {
 mod enchantment;
 pub(crate) mod generation;
 mod keyed;
+mod providers;
 mod sulfur;
 #[cfg(test)]
 mod tests;

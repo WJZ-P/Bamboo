@@ -1178,6 +1178,12 @@ impl Level for RegionLevel<'_> {
         self.dimension
     }
 
+    fn enchantment_providers(
+        &self,
+    ) -> Option<&dyn mc_bamboo_blocks::enchantment::EnchantmentProviders> {
+        self.loot_global.data.enchantment_providers()
+    }
+
     fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {
         self.enchant_mob_spawn_equipment_from(stack, special, self.random().source());
     }
@@ -1193,6 +1199,10 @@ impl Level for RegionLevel<'_> {
         random: &dyn mc_bamboo_blocks::random::RandomSource,
     ) {
         use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
+        if let Some(providers) = self.enchantment_providers() {
+            providers.apply("minecraft:mob_spawn_equipment", stack, special, random);
+            return;
+        }
         let levels = mc_bamboo_loot::mob_spawn_enchantments(
             &self.loot_global.data.loot,
             &game_stack_to_loot(stack),
@@ -2451,10 +2461,16 @@ impl Level for RegionLevel<'_> {
         // `Enderman.dropCustomDeathLoot`: the carried block's table is rolled with a fake
         // silk-touch diamond axe.
         if let Some(carried) = loot.carried {
-            let mut tool = mc_bamboo_loot::LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
-            if let Some(silk_touch) = mc_bamboo_loot::enchantment_id("minecraft:silk_touch") {
-                tool.enchant(silk_touch, 1);
-            }
+            let tool = if let Some(tool) = loot.carried_tool {
+                game_stack_to_loot(&tool)
+            } else {
+                let mut tool =
+                    mc_bamboo_loot::LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
+                if let Some(silk_touch) = mc_bamboo_loot::enchantment_id("minecraft:silk_touch") {
+                    tool.enchant(silk_touch, 1);
+                }
+                tool
+            };
             let at = mc_bamboo_core::BlockPos::containing(origin);
             let view =
                 crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);

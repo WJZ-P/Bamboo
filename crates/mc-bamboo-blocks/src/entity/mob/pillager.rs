@@ -229,7 +229,16 @@ fn enchant_spawned_weapon(
     if random.next_int(300) == 0 {
         let mut stack = mob.equipment.get(EquipmentSlot::MainHand).clone();
         if stack.item == items::CROSSBOW {
-            add_piercing(&mut stack);
+            if let Some(providers) = world.level().enchantment_providers() {
+                providers.apply(
+                    "minecraft:pillager_spawn_crossbow",
+                    &mut stack,
+                    special,
+                    random,
+                );
+            } else {
+                add_piercing(&mut stack);
+            }
             mob.equipment.set(EquipmentSlot::MainHand, stack);
         }
     }
@@ -268,7 +277,13 @@ fn enchantment_id(name: &str) -> Option<i32> {
 /// `Pillager.applyRaidBuffs`: draw `nextFloat` once against `getEnchantOdds()`; a
 /// hit replaces the crossbow with Quick Charge only past the easy waves
 /// (`wave > 5` gives II, otherwise I). Nothing is swapped otherwise.
-pub(crate) fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32, wave: i32) {
+pub(crate) fn apply_raid_buffs(
+    me: &mut Entity,
+    mob: &mut Mob,
+    enchant_odds: f32,
+    wave: i32,
+    providers: Option<(&dyn crate::enchantment::EnchantmentProviders, f32)>,
+) {
     if me.random.next_float() > enchant_odds {
         return;
     }
@@ -280,7 +295,16 @@ pub(crate) fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32
         return;
     };
     let mut crossbow = ItemStack::new(items::CROSSBOW, 1);
-    super::raider::add_enchantment(&mut crossbow, "minecraft:quick_charge", level);
+    if let Some((providers, special)) = providers {
+        let key = if wave > 5 {
+            "minecraft:raid/pillager_post_wave_5"
+        } else {
+            "minecraft:raid/pillager_post_wave_3"
+        };
+        crate::enchantment::apply_for_entity(providers, key, &mut crossbow, special, me);
+    } else {
+        super::raider::add_enchantment(&mut crossbow, "minecraft:quick_charge", level);
+    }
     mob.equipment.set(EquipmentSlot::MainHand, crossbow);
 }
 

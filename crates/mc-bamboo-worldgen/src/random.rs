@@ -422,6 +422,30 @@ pub struct WorldgenRandom {
     gaussian: Cell<Option<f64>>,
 }
 
+impl mc_bamboo_blocks::RandomSource for WorldgenRandom {
+    fn next_int_unbounded(&self) -> i32 {
+        WorldgenRandom::next_int_unbounded(self)
+    }
+    fn next_int(&self, bound: i32) -> i32 {
+        WorldgenRandom::next_int(self, bound)
+    }
+    fn next_long(&self) -> i64 {
+        WorldgenRandom::next_long(self)
+    }
+    fn next_boolean(&self) -> bool {
+        WorldgenRandom::next_boolean(self)
+    }
+    fn next_float(&self) -> f32 {
+        WorldgenRandom::next_float(self)
+    }
+    fn next_double(&self) -> f64 {
+        WorldgenRandom::next_double(self)
+    }
+    fn next_gaussian(&self) -> f64 {
+        WorldgenRandom::next_gaussian(self)
+    }
+}
+
 impl WorldgenRandom {
     pub fn new(source: Random) -> Self {
         Self {

@@ -2389,3 +2389,98 @@ fn pack_world_clocks_tick_sync_and_resume_by_key_after_renumbering() {
     assert_eq!(current(&restored).partial_tick, 0.0);
     assert_eq!(restored.global.sky_darken_of(DimId::Nether), 7);
 }
+
+#[test]
+fn pack_enchantment_providers_freeze_rules_and_reload_choices() {
+    use mc_bamboo_blocks::{
+        LegacyRandom, Level,
+        enchantment::level_of,
+        entity::{
+            Entity,
+            mob::{MobType, raider},
+        },
+    };
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    let packs = Packs::new("enchantment-providers");
+    packs.pack("gear");
+    let mob = "gear/data/minecraft/enchantment_provider/mob_spawn_equipment.json";
+    let tag = "gear/data/probe/tags/enchantment/choices.json";
+    let wave = "gear/data/minecraft/enchantment_provider/raid/vindicator_post_wave_5.json";
+    packs.write(mob, r##"{"type":"by_cost_with_difficulty","enchantments":"#probe:choices","min_cost":10,"max_cost_span":0}"##);
+    packs.write(tag, r#"{"values":["minecraft:efficiency"]}"#);
+    packs.write(wave,r#"{"type":"single","enchantment":"fortune","level":{"type":"minecraft:uniform","min_inclusive":7,"max_inclusive":7}}"#);
+    packs.write(
+        "gear/data/probe/enchantment_provider/only.json",
+        r#"{"type":"by_cost","cost":10,"enchantments":["efficiency"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let check = |region: &mut Region, wanted: &str, absent: &str| {
+        let (level, _) = region.block_level();
+        let random = LegacyRandom::new(91);
+        let mut pick = ItemStack::new(items::DIAMOND_PICKAXE, 1);
+        level.enchant_mob_spawn_equipment_from(&mut pick, 0.5, &random);
+        assert!(level_of(&pick, wanted) > 0);
+        assert_eq!(level_of(&pick, absent), 0);
+        let providers = level.enchantment_providers().unwrap();
+        let mut entity = Entity::by_mob_type(MobType::Vindicator, Vec3::default());
+        entity.with_mob(|me, mob| {
+            raider::apply_raid_buffs_in(me, mob, 1.0, 6, Some((providers, 0.5)));
+            let axe = mob.equipment.get(EquipmentSlot::MainHand);
+            assert_eq!(level_of(axe, "minecraft:fortune"), 3);
+            assert_eq!(level_of(axe, "minecraft:sharpness"), 0);
+            raider::apply_raid_buffs_in(me, mob, 1.0, 5, Some((providers, 0.5)));
+            assert_eq!(
+                level_of(
+                    mob.equipment.get(EquipmentSlot::MainHand),
+                    "minecraft:sharpness"
+                ),
+                1
+            );
+        });
+        let mut tool = ItemStack::new(items::DIAMOND_PICKAXE, 1);
+        providers.apply("probe:only", &mut tool, 0.5, &random);
+        assert!(level_of(&tool, "minecraft:efficiency") > 0);
+        providers.apply("minecraft:enderman_loot_drop", &mut tool, 0.5, &random);
+        assert_eq!(level_of(&tool, "minecraft:silk_touch"), 1);
+        assert!(level_of(&tool, "minecraft:efficiency") > 0);
+    };
+    check(
+        &mut world.region,
+        "minecraft:efficiency",
+        "minecraft:unbreaking",
+    );
+    packs.write(
+        wave,
+        r#"{"type":"single","enchantment":"fortune","level":1}"#,
+    );
+    packs.write(tag, r#"{"values":["minecraft:unbreaking"]}"#);
+    let previous = Arc::clone(&world.global.packs.data);
+    let sender = super::exec::Bound::current(&world.region, world.id);
+    world
+        .global
+        .packs
+        .request_reload(super::Selection::Discover, sender);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while world.global.packs.pending.is_some() {
+        super::tick(&mut world.global, &mut world.region);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!Arc::ptr_eq(&previous, &world.global.packs.data));
+    assert!(Arc::ptr_eq(
+        previous.world.as_ref().unwrap(),
+        world.global.packs.data.world.as_ref().unwrap()
+    ));
+    world.global.publish(&mut world.region);
+    check(
+        &mut world.region,
+        "minecraft:unbreaking",
+        "minecraft:efficiency",
+    );
+    packs.write(mob, r#"{"type":"by_cost_with_difficulty","enchantments":"efficiency","min_cost":0,"max_cost_span":0}"#);
+    assert!(PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).is_err());
+}
