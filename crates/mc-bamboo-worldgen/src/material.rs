@@ -220,53 +220,65 @@ pub(crate) fn validate_references(root: &serde_json::Map<String, Value>) -> Resu
                 .filter_map(|(k, v)| Some((k, v.get("material_rule")?, false))),
         )
     {
-        pending.push((first, condition, 0usize));
-        let mut count = 0;
-        while let Some((value, condition, depth)) = pending.pop() {
-            count += 1;
-            if depth > 64 || count > 65536 {
-                return Err(format!("recursive or oversized material definition {key}"));
+        validate_tree(key, first, condition, rules, conditions, &mut pending)?;
+    }
+    Ok(())
+}
+
+fn validate_tree<'a>(
+    key: &str,
+    first: &'a Value,
+    condition: bool,
+    rules: &'a serde_json::Map<String, Value>,
+    conditions: &'a serde_json::Map<String, Value>,
+    pending: &mut Vec<(&'a Value, bool, usize)>,
+) -> Result<(), String> {
+    pending.push((first, condition, 0usize));
+    let mut count = 0;
+    while let Some((value, condition, depth)) = pending.pop() {
+        count += 1;
+        if depth > 64 || count > 65536 {
+            return Err(format!("recursive or oversized material definition {key}"));
+        }
+        let next = depth + 1;
+        if let Some(id) = value.as_str() {
+            let table = if condition { conditions } else { rules };
+            let target = table
+                .get(id)
+                .ok_or_else(|| format!("unknown material reference {id} in {key}"))?;
+            pending.push((target, condition, next));
+            continue;
+        }
+        let kind = value["type"]
+            .as_str()
+            .ok_or_else(|| format!("missing material type in {key}"))?;
+        match (condition, kind) {
+            (false, "minecraft:condition") => {
+                pending.push((&value["if_true"], true, next));
+                pending.push((&value["then_run"], false, next));
             }
-            let next = depth + 1;
-            if let Some(id) = value.as_str() {
-                let table = if condition { conditions } else { rules };
-                let target = table
-                    .get(id)
-                    .ok_or_else(|| format!("unknown material reference {id} in {key}"))?;
-                pending.push((target, condition, next));
-                continue;
+            (false, "minecraft:sequence") => {
+                let children = value["sequence"]
+                    .as_array()
+                    .ok_or("missing material sequence")?;
+                pending.extend(children.iter().map(|child| (child, false, next)));
             }
-            let kind = value["type"]
-                .as_str()
-                .ok_or_else(|| format!("missing material type in {key}"))?;
-            match (condition, kind) {
-                (false, "minecraft:condition") => {
-                    pending.push((&value["if_true"], true, next));
-                    pending.push((&value["then_run"], false, next));
-                }
-                (false, "minecraft:sequence") => {
-                    let children = value["sequence"]
-                        .as_array()
-                        .ok_or("missing material sequence")?;
-                    pending.extend(children.iter().map(|child| (child, false, next)));
-                }
-                (true, "minecraft:not") => pending.push((&value["invert"], true, next)),
-                (false, "minecraft:block" | "minecraft:bandlands" | "minecraft:ore_vein")
-                | (
-                    true,
-                    "minecraft:biome"
-                    | "minecraft:hole"
-                    | "minecraft:steep"
-                    | "minecraft:stone_depth"
-                    | "minecraft:y_above"
-                    | "minecraft:water"
-                    | "minecraft:noise_threshold"
-                    | "minecraft:vertical_gradient"
-                    | "minecraft:above_preliminary_surface"
-                    | "minecraft:temperature",
-                ) => {}
-                _ => return Err(format!("invalid material type {kind} in {key}")),
-            }
+            (true, "minecraft:not") => pending.push((&value["invert"], true, next)),
+            (false, "minecraft:block" | "minecraft:bandlands" | "minecraft:ore_vein")
+            | (
+                true,
+                "minecraft:biome"
+                | "minecraft:hole"
+                | "minecraft:steep"
+                | "minecraft:stone_depth"
+                | "minecraft:y_above"
+                | "minecraft:water"
+                | "minecraft:noise_threshold"
+                | "minecraft:vertical_gradient"
+                | "minecraft:above_preliminary_surface"
+                | "minecraft:temperature",
+            ) => {}
+            _ => return Err(format!("invalid material type {kind} in {key}")),
         }
     }
     Ok(())
@@ -285,14 +297,18 @@ impl MaterialRules {
         compiler: &mut Compiler,
         material_rule: &str,
     ) -> Result<Self, String> {
-        Self::compile_holder(
-            root,
-            raw_functions,
-            noises,
-            functions,
-            compiler,
-            &Value::String(material_rule.to_owned()),
-        )
+        // 直接编译时传入的表可能未经过整张世界表的校验。
+        // Direct callers may supply tables that have not passed whole-world validation.
+        let first = Value::String(material_rule.to_owned());
+        validate_tree(
+            material_rule,
+            &first,
+            false,
+            object(root, "material_rule")?,
+            object(root, "material_condition")?,
+            &mut Vec::new(),
+        )?;
+        Self::compile_holder(root, raw_functions, noises, functions, compiler, &first)
     }
 
     pub(crate) fn compile_holder(
@@ -1644,4 +1660,47 @@ fn array_field<'a>(
         .get(name)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing field {name}"))
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn direct_compile_checks_condition_cycles_and_depth_before_parsing() {
+        let mut root = serde_json::json!({
+            "material_rule": {"probe:root":{
+                "type":"minecraft:condition","if_true":"probe:a",
+                "then_run":{"type":"minecraft:block","result_state":"minecraft:stone"}
+            }},
+            "material_condition":{
+                "probe:a":{"type":"minecraft:not","invert":"probe:b"},
+                "probe:b":{"type":"minecraft:hole"}
+            }
+        });
+        let empty = serde_json::Map::new();
+        let noises = NoiseRegistry::load(&empty).unwrap();
+        let compile = |root: &Value| {
+            MaterialRules::compile(
+                root.as_object().unwrap(),
+                &empty,
+                &noises,
+                &FunctionRegistry::default(),
+                &mut Compiler::new(1234, false),
+                "probe:root",
+            )
+        };
+        compile(&root).unwrap();
+        for i in 0..65 {
+            root["material_condition"][format!("probe:{i}")] = serde_json::json!({
+                "type":"minecraft:not","invert":if i==64 {"probe:b".to_owned()} else {format!("probe:{}",i+1)}
+            });
+        }
+        root["material_condition"]["probe:a"]["invert"] = "probe:0".into();
+        assert!(compile(&root).unwrap_err().contains("oversized"));
+        root["material_condition"]["probe:a"]["invert"] = "probe:b".into();
+        root["material_condition"]["probe:b"] =
+            serde_json::json!({"type":"minecraft:not","invert":"probe:a"});
+        assert!(compile(&root).unwrap_err().contains("recursive"));
+    }
 }
