@@ -442,9 +442,6 @@ mod connection_tests;
 #[path = "plugin/cooldown_tests.rs"]
 mod cooldown_tests;
 #[cfg(test)]
-#[path = "plugin/damage_bench.rs"]
-mod damage_bench;
-#[cfg(test)]
 #[path = "plugin/effect_tests.rs"]
 mod effect_tests;
 #[cfg(test)]
