@@ -664,13 +664,14 @@ fn run_chain(
                 // A dimension the island thread did not get: hand the whole tail to the
                 // master (it lands at hand-back, at most one tick late).
                 if matches!(port, GlobalPort::Queued(_)) && !region.has(context.dim) {
-                    return defer_across(port, region, context.source, tail);
+                    return Some(defer_across(port, region, context.source, tail));
                 }
                 region.with_dim(context.dim, |region| {
-                    run_action(port, region, context, line, tail, forked)
+                    run_action(port, region, branch, line, tail, forked)
                 })
             })
         });
+        let Some(ran) = ran else { continue };
         if let Some(call) = exec::take_staged() {
             staged.push((branch, call));
             continue;
@@ -904,16 +905,45 @@ fn is_fork(parsed: &ParsedCommand, step: &ChainStep) -> bool {
     }
 }
 
+/// 等待落点时保留已解析的写回目标，不重复执行链上的选择器和副作用。
+/// Retain resolved stores without replaying selectors or side effects on the chain.
+pub(crate) struct SpreadCallbacks {
+    stores: Vec<StoreBinding>,
+    pub(crate) forked: bool,
+}
+impl SpreadCallbacks {
+    pub(crate) fn finish(
+        &self,
+        global: &mut crate::global::Global,
+        world: &mut CommandWorld<'_>,
+        result: Option<i32>,
+    ) {
+        let outcome = Outcome {
+            success: result.is_some(),
+            result: result.unwrap_or(0),
+            bound: true,
+            pending: None,
+        };
+        for store in &self.stores {
+            world.with_dim(store.context.dim, |world| {
+                apply_binding(global, world, store, outcome)
+            });
+        }
+    }
+}
+
 /// 链尾命令通过共用的动作表执行；来源由 `source::with_override` 换成当前上下文。
-/// 返回这个分支是不是执行成功。
+/// 返回分支是否成功；等待区块时，回调随分支一起延后。
+/// Return branch success, deferring callbacks with branches waiting for chunks.
 fn run_action(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
-    context: Context,
+    branch: &Branch,
     line: &str,
     parsed: &ParsedCommand,
     forked: bool,
-) -> bool {
+) -> Option<bool> {
+    let context = branch.context;
     let leaf = parsed.chain.is_empty();
     let action = super::region_commands(region)
         .actions
@@ -924,19 +954,31 @@ fn run_action(
     // A global tail runs at once under the direct port (scoreboard / storage writes swap
     // references, anything else publishes in full); the queued port hands it to the master
     // together with this context.
-    let outcome = crate::command::run_compiled(port, region, context.source, parsed, action);
+    let outcome = if matches!(action, Some(super::Action::Spread)) {
+        match super::spread::start(region, context.source, parsed, || {
+            Some(SpreadCallbacks {
+                stores: branch.stores.clone(),
+                forked,
+            })
+        }) {
+            Ok(false) => return None,
+            other => other.map(|_| ()),
+        }
+    } else {
+        crate::command::run_compiled(port, region, context.source, parsed, action)
+    };
     if let Err(failure) = outcome {
         // 官方 `ExecuteCommand.execute`：`sender.handleError(e, modifiers.isForked(), ...)`。
         // Official `ExecuteCommand.execute`: `sender.handleError(e, modifiers.isForked(), ...)`.
         if !forked {
             feedback::report(region, context.source, line, &failure);
         }
-        false
+        Some(false)
     } else {
         if leaf {
             crate::base_command_block::branch_succeeded(region, context.source);
         }
-        true
+        Some(true)
     }
 }
 

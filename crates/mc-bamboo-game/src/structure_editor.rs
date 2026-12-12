@@ -153,8 +153,8 @@ fn jigsaw_layout(
 
 mod schedule;
 pub(crate) use schedule::{
-    Area, DeferredPlace, Entry, Queue, Request, defer_place, generate, set_jigsaw, set_structure,
-    signal,
+    Area, DeferredCommand, Entry, Queue, Request, Task, defer_place, defer_spread, generate,
+    set_jigsaw, set_structure, signal,
 };
 
 const OFFSET: [&str; 3] = ["posX", "posY", "posZ"];

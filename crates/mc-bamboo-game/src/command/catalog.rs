@@ -12,8 +12,8 @@ use crate::command::{
     Action, CommandFn, Commands, IslandFn, admin, advancement, attribute, blocks, bossbar, clone,
     damage, data, datapack, datapack_suggestions, effect, enchant, execute, experience, forceload,
     function, gamerule, item, items, kill, loot, particle, players, playsound, random, recipe,
-    ride, rotate, save, scoreboard, spectate, spread, stopsound, stopwatch, summon, swing, tag,
-    team, teleport, text, time, title, trigger, weather, world_border, world_settings,
+    ride, rotate, save, scoreboard, spectate, stopsound, stopwatch, summon, swing, tag, team,
+    teleport, text, time, title, trigger, weather, world_border, world_settings,
 };
 
 pub(super) struct Builder {
@@ -2635,7 +2635,7 @@ fn register_spreadplayers(builder: &mut Builder, root: usize) {
     );
     let teams = builder.argument(range, "respectTeams", ArgumentType::Bool, 0);
     let targets = builder.argument(teams, "targets", entities_argument(), 0);
-    builder.run_island(targets, spread::spreadplayers);
+    builder.set_action(targets, Action::Spread);
     let under = builder.literal(range, "under", 0);
     let height = builder.argument(
         under,
@@ -2648,7 +2648,7 @@ fn register_spreadplayers(builder: &mut Builder, root: usize) {
     );
     let teams = builder.argument(height, "respectTeams", ArgumentType::Bool, 0);
     let targets = builder.argument(teams, "targets", entities_argument(), 0);
-    builder.run_island(targets, spread::spreadplayers);
+    builder.set_action(targets, Action::Spread);
 }
 
 /// 官方 `ForceLoadCommand.register`：`add <from> [to]`、`remove <from> [to] | all`、

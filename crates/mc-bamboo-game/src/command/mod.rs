@@ -183,6 +183,7 @@ pub(crate) type IslandFn = fn(
 #[derive(Clone, Copy)]
 pub(crate) enum Action {
     Island(IslandFn),
+    Spread,
     Global(CommandFn),
     Plugin(Option<usize>),
     PluginTree(usize, usize),
@@ -469,6 +470,14 @@ pub(crate) fn run_ready(
     }
 }
 
+fn run_spread(region: &mut CommandWorld<'_>, source: PlayerId, parsed: &ParsedCommand) {
+    match spread::start(region, source, parsed, || None) {
+        Ok(true) => crate::base_command_block::record_success(source),
+        Ok(false) => {}
+        Err(failure) => feedback::report(region, source, &parsed.input, &failure),
+    }
+}
+
 fn dispatch_ready(
     port: &mut GlobalPort<'_>,
     region: &mut CommandWorld<'_>,
@@ -481,6 +490,7 @@ fn dispatch_ready(
         .get(parsed.action)
         .and_then(|action| *action)
     {
+        Some(Action::Spread) => run_spread(region, source, &parsed),
         Some(Action::Island(action)) => match action(port, region, source, &parsed) {
             Ok(()) if parsed.chain.is_empty() => crate::base_command_block::record_success(source),
             Ok(()) => {}
@@ -573,6 +583,7 @@ fn run_compiled_here(
         Some(Action::PluginTree(tree, node)) => {
             plugin_tree::execute(region, source, parsed, tree, node)
         }
+        Some(Action::Spread) => spread::start(region, source, parsed, || None).map(|_| ()),
         Some(Action::Island(action)) => action(port, region, source, parsed),
         Some(Action::Global(action)) => {
             flush_before_objective(port, region, parsed);
@@ -817,6 +828,9 @@ pub(crate) fn run_block_command(
                 .actions
                 .get(parsed.action)
                 .and_then(|action| *action);
+            if matches!(action, Some(Action::Spread)) {
+                return run_spread(region, id, &parsed);
+            }
             match run_compiled(port, region, id, &parsed, action) {
                 Ok(()) if parsed.chain.is_empty() => {
                     crate::base_command_block::record_success(id);

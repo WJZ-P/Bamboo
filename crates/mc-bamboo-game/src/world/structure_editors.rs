@@ -4,9 +4,9 @@
 use super::World;
 use crate::{
     island::{Borrow, BorrowClass},
-    structure_editor::{Area, DeferredPlace, Entry, Request},
+    structure_editor::{Area, DeferredCommand, Entry, Request, Task},
 };
-use mc_bamboo_core::DimId;
+use mc_bamboo_core::{ChunkPos, DimId};
 use mc_bamboo_world::{
     director::TicketOp,
     ticket::{FULL_CHUNK_LEVEL, TicketType},
@@ -17,6 +17,7 @@ use std::collections::BTreeSet;
 pub(crate) struct EditorTickets {
     scheduled: bool,
     held: Option<(DimId, Area)>,
+    spread: Option<(DimId, BTreeSet<ChunkPos>)>,
 }
 
 impl World {
@@ -80,10 +81,48 @@ impl World {
         self.editor_lease(None);
     }
 
-    fn resume_place(&mut self, cmd: DeferredPlace) {
+    // 不持有落点外接矩形。两个相距数万格的点也只需两张票。
+    // Hold individual candidate chunks even for points thousands of blocks apart.
+    fn spread_lease(&mut self, next: Option<(DimId, BTreeSet<ChunkPos>)>) {
+        let prev = self.master.editor_tickets.spread.take();
+        if let Some((dim, old)) = prev.as_ref() {
+            self.apply_ticket_ops_in(
+                *dim,
+                old.iter()
+                    .filter(|p| {
+                        next.as_ref()
+                            .is_none_or(|(d, set)| d != dim || !set.contains(*p))
+                    })
+                    .map(|&pos| TicketOp::Remove {
+                        ty: TicketType::StructureEditor,
+                        pos,
+                        level: FULL_CHUNK_LEVEL,
+                    }),
+            );
+        }
+        if let Some((dim, new)) = &next {
+            self.apply_ticket_ops_in(
+                *dim,
+                new.iter()
+                    .copied()
+                    .filter(|p| {
+                        prev.as_ref()
+                            .is_none_or(|(d, set)| d != dim || !set.contains(p))
+                    })
+                    .map(|pos| TicketOp::Add {
+                        ty: TicketType::StructureEditor,
+                        pos,
+                        level: FULL_CHUNK_LEVEL,
+                    }),
+            );
+        }
+        self.master.editor_tickets.spread = next;
+    }
+
+    fn resume_command(&mut self, mut cmd: Box<DeferredCommand>) -> Option<Box<DeferredCommand>> {
         use crate::base_command_block::{self, Owner};
         use mc_bamboo_blocks::entity::EntityKind;
-        let pos = mc_bamboo_core::BlockPos::containing(cmd.bound.source.position);
+        let pos = cmd.origin;
         let owner = match &cmd.receiver {
             Some((Owner::Block(_), _)) => self
                 .islands
@@ -116,15 +155,53 @@ impl World {
                     })
                 }),
         };
-        let Some(owner) = owner else { return };
-        self.with_players_world(owner, Borrow::World(BorrowClass::Other), |port, world| {
-            let run = |world: &mut crate::command::CommandWorld<'_>| {
-                world.with_dim(cmd.dim, |world| {
-                    let line = cmd.parsed.input.clone();
-                    crate::command::run_ready(port, world, cmd.bound.id, &line, cmd.parsed);
+        let owner = owner?;
+        if let Task::Spread { plan, .. } = &cmd.task
+            && !plan.chunks().all(|pos| {
+                self.islands
+                    .island_of_chunk_in(cmd.dim, pos)
+                    .is_some_and(|id| self.islands.acks_handed_back(id))
+            })
+        {
+            if self.master.editor_tickets.spread.is_none() {
+                self.spread_lease(Some((cmd.dim, plan.chunks().collect())));
+            }
+            return Some(cmd);
+        }
+        let mut waiting = false;
+        self.on_master_world(owner, Borrow::World(BorrowClass::Other), |global, world| {
+            let mut run = |world: &mut crate::command::CommandWorld<'_>| {
+                world.with_dim(cmd.dim, |world| match &mut cmd.task {
+                    Task::Place { parsed, .. } => crate::command::run_ready(
+                        &mut crate::global_port::GlobalPort::Direct(global),
+                        world,
+                        cmd.bound.id,
+                        &parsed.input,
+                        parsed.clone(),
+                    ),
+                    Task::Spread {
+                        plan,
+                        line,
+                        callbacks,
+                    } => {
+                        let Some(result) = plan.advance(world, cmd.bound.id) else {
+                            waiting = true;
+                            return;
+                        };
+                        match &result {
+                            Ok(_) => base_command_block::record_success(cmd.bound.id),
+                            Err(failure) if !callbacks.as_ref().is_some_and(|c| c.forked) => {
+                                crate::command::feedback::report(world, cmd.bound.id, line, failure)
+                            }
+                            Err(_) => {}
+                        }
+                        if let Some(callbacks) = callbacks {
+                            callbacks.finish(global, world, result.ok());
+                        }
+                    }
                 })
             };
-            if let Some((receiver, track)) = cmd.receiver {
+            if let Some((receiver, track)) = cmd.receiver.clone() {
                 let block = matches!(receiver, Owner::Block(_));
                 let output = crate::command::feedback::with_silence(cmd.bound.silent, || {
                     base_command_block::capture(
@@ -135,6 +212,9 @@ impl World {
                         || run(world),
                     )
                 });
+                if waiting {
+                    return;
+                }
                 if block {
                     crate::command_block::finish_output(world, pos, output);
                 } else {
@@ -150,6 +230,11 @@ impl World {
                 cmd.bound.enter(|| run(world));
             }
         });
+        if waiting && let Task::Spread { plan, .. } = &cmd.task {
+            self.spread_lease(Some((cmd.dim, plan.chunks().collect())));
+            return Some(cmd);
+        }
+        None
     }
 
     fn resume_structure_editors(&mut self) {
@@ -157,12 +242,18 @@ impl World {
         while let Some(entry) = templates.editors.pop() {
             let mut req = match entry {
                 Entry::Editor(req) => req,
-                Entry::Place(cmd) => {
-                    if templates.wait_for_file(&cmd.name) {
-                        templates.editors.put_back(Entry::Place(cmd));
+                Entry::Command(cmd) => {
+                    if let Task::Place { name, .. } = &cmd.task
+                        && templates.wait_for_file(name)
+                    {
+                        templates.editors.put_back(Entry::Command(cmd));
                         break;
                     }
-                    self.resume_place(*cmd);
+                    if let Some(cmd) = self.resume_command(cmd) {
+                        templates.editors.put_back(Entry::Command(cmd));
+                        break;
+                    }
+                    self.spread_lease(None);
                     continue;
                 }
             };
@@ -349,6 +440,94 @@ mod tests {
     }
     fn start(h: &mut Harness, pos: BlockPos) {
         assert!(h.region().chunks.set_block(pos, blocks::STRUCTURE_BLOCK));
+    }
+
+    #[test]
+    fn spreadplayers_waits_for_a_cold_landing_and_stores_only_after_arrival() {
+        let (mut h, c, _) = setup();
+        let dest = ChunkPos::new(12, 12);
+        assert!(!loaded(&h, dest));
+        crate::command::spread::pin_random_seed(12345);
+        let command = "execute store result storage sample:result count int 1 run spreadplayers 200 200 0 1 false @s";
+        h.world.on_request(
+            c.id,
+            PlayRequest::ChatCommand {
+                command: command.into(),
+                signed: None,
+            },
+        );
+        let result = |h: &Harness| {
+            int_or(
+                &h.global().command_storage.get("sample:result"),
+                "count",
+                -1,
+            )
+        };
+        assert!(!drained(&h));
+        assert_eq!(result(&h), -1);
+        until(&mut h, drained);
+        assert_eq!(result(&h), 1);
+        let position = h.player(&c).position();
+        assert_eq!((position.x, position.z), (200.5, 201.5));
+        assert_eq!(position.y, f64::from(mc_bamboo_world::flat::surface_y()));
+        assert!(!ticket(&h, dest));
+    }
+
+    #[test]
+    fn spreadplayers_cancels_a_cold_landing_on_leave() {
+        let (mut h, c, _) = setup();
+        let dest = ChunkPos::new(12, 12);
+        h.world.on_request(
+            c.id,
+            PlayRequest::ChatCommand {
+                command: "spreadplayers 200 200 0 1 false @s".into(),
+                signed: None,
+            },
+        );
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, dest));
+        assert!(!ticket(&h, ChunkPos::new(10, 10)));
+        h.world.on_leave(c.id);
+        until(&mut h, drained);
+        assert!(!ticket(&h, dest));
+    }
+
+    #[test]
+    fn spreadplayers_retries_cold_water_with_the_next_pair_of_draws() {
+        let dir = D6TempDir::new("spread-water");
+        let open = || {
+            join(Harness::new_loaded_with_save_threads_and_drive(
+                2,
+                &dir.0,
+                0,
+                IslandDrive::Lockstep,
+            ))
+        };
+        let (mut h, _, _) = open();
+        let y = mc_bamboo_world::flat::surface_y();
+        let wet = BlockPos::new(183, y, 252);
+        pin(&mut h, wet, true);
+        assert!(h.region().chunks.set_block(wet, blocks::WATER));
+        h.region().dirty.mark(wet.chunk());
+        h.shut_down();
+        drop(h);
+        let (mut h, c, _) = open();
+        assert!(!loaded(&h, wet.chunk()));
+        crate::command::spread::pin_random_seed(12345);
+        h.world.on_request(
+            c.id,
+            PlayRequest::ChatCommand {
+                command: "spreadplayers 200 200 0 60 false @s".into(),
+                signed: None,
+            },
+        );
+        h.world.poll_structure_editors();
+        assert!(ticket(&h, wet.chunk()));
+        until(&mut h, drained);
+        let position = h.player(&c).position();
+        assert_eq!((position.x, position.z), (240.5, 179.5));
+        assert!(!ticket(&h, wet.chunk()));
+        assert!(!ticket(&h, BlockPos::containing(position).chunk()));
     }
 
     #[test]
