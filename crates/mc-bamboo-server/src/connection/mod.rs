@@ -34,6 +34,7 @@ use mc_bamboo_protocol::{
         login::LoginDisconnect,
         play::ClientInformation,
     },
+    text::Component,
 };
 use serde_json::json;
 use tokio::{
@@ -98,6 +99,10 @@ enum ConnectionError {
     InvalidPlayerName,
     #[error("packet is not allowed at this point")]
     UnexpectedPacket,
+    #[error("unsolicited query response")]
+    UnexpectedQuery,
+    #[error("unsolicited configuration acknowledgement")]
+    UnexpectedConfigurationAck,
     #[error("invalid forwarded player data: {0}")]
     InvalidForwarding(String),
     #[error("client did not answer the keep-alive")]
@@ -121,18 +126,27 @@ enum ConnectionError {
 /// The vanilla disconnect reason for declining a required resource pack.
 const REQUIRED_PACK_DECLINED: &str = "multiplayer.requiredTexturePrompt.disconnect";
 
+const UNEXPECTED_QUERY: &str = "multiplayer.disconnect.unexpected_query_response";
+
 impl ConnectionError {
     /// 在 Play 状态告诉客户端的断开原因，是客户端语言文件里的翻译键。
     /// 返回 `None` 时直接断开：要么写不出去了，要么是客户端自己的问题。
-    fn disconnect_reason(&self) -> Option<&'static str> {
-        match self {
-            Self::KeepAliveTimeout => Some("disconnect.timeout"),
-            Self::TooManyRequests => Some("disconnect.exceeded_packet_rate"),
-            Self::DuplicateLogin => Some("multiplayer.disconnect.duplicate_login"),
-            Self::ServerStopped => Some("multiplayer.disconnect.server_shutdown"),
-            Self::ResourcePackDeclined => Some(REQUIRED_PACK_DECLINED),
-            _ => None,
-        }
+    fn disconnect_reason(&self) -> Option<Component> {
+        let key = match self {
+            Self::UnexpectedQuery => UNEXPECTED_QUERY,
+            Self::UnexpectedConfigurationAck => {
+                return Some(Component::translate("disconnect.genericReason", [
+                    "Internal Exception: java.lang.IllegalStateException: Client acknowledged config, but none was requested".into(),
+                ]));
+            }
+            Self::KeepAliveTimeout => "disconnect.timeout",
+            Self::TooManyRequests => "disconnect.exceeded_packet_rate",
+            Self::DuplicateLogin => "multiplayer.disconnect.duplicate_login",
+            Self::ServerStopped => "multiplayer.disconnect.server_shutdown",
+            Self::ResourcePackDeclined => REQUIRED_PACK_DECLINED,
+            _ => return None,
+        };
+        Some(Component::translate(key, []))
     }
 }
 
@@ -274,6 +288,26 @@ pub(crate) async fn handle(
     };
     let joined = match outcome {
         Ok(Ok(joined)) => joined,
+        Ok(Err(ConnectionError::UnexpectedQuery)) => {
+            match connection.phase {
+                Phase::Login => {
+                    let _ = timeout(
+                        GOODBYE_TIMEOUT,
+                        connection.refuse_login_translated(UNEXPECTED_QUERY),
+                    )
+                    .await;
+                }
+                Phase::Configuration => {
+                    let _ = timeout(
+                        GOODBYE_TIMEOUT,
+                        configuration::disconnect(&mut connection, UNEXPECTED_QUERY),
+                    )
+                    .await;
+                }
+                Phase::Handshake => {}
+            }
+            return;
+        }
         Ok(Err(ConnectionError::TooManyRequests)) => {
             if connection.phase == Phase::Configuration {
                 let _ = timeout(

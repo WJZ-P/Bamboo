@@ -447,7 +447,7 @@ pub enum PlayRequest {
         id: uuid::Uuid,
         action: crate::packet::configuration::ResourcePackAction,
     },
-    /// 服务端不解码的包，内容是包 ID。
+    /// 只保留 ID 的包。 / Packet retained by ID only.
     Other(i32),
     /// 对话框发来的自定义点击动作。 Custom dialog click action.
     CustomClickAction(crate::packet::dialog::CustomClickAction),
@@ -726,6 +726,13 @@ impl PlayRequest {
             serverbound::CUSTOM_CLICK_ACTION => Self::CustomClickAction(
                 crate::packet::dialog::CustomClickAction::read(&mut reader)?,
             ),
+            serverbound::COOKIE_RESPONSE => {
+                crate::packet::read_cookie_response(&mut reader)?;
+                Self::Other(serverbound::COOKIE_RESPONSE)
+            }
+            serverbound::CONFIGURATION_ACKNOWLEDGED => {
+                Self::Other(serverbound::CONFIGURATION_ACKNOWLEDGED)
+            }
             other => return Ok(Self::Other(other)),
         };
         reader.finish()?;

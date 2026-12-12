@@ -192,7 +192,7 @@ pub(super) async fn serve(
             ConfigurationRequest::FinishConfiguration => {
                 return Err(ConnectionError::UnexpectedPacket);
             }
-            // 自定义通道之类的包，现在都用不上。
+            ConfigurationRequest::CookieResponse => return Err(ConnectionError::UnexpectedQuery),
             ConfigurationRequest::Other(_) => {}
             ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }

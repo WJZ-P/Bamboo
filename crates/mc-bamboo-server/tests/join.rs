@@ -864,3 +864,91 @@ async fn configuration_shows_the_code_of_conduct_before_the_pack() {
         .await;
     client.assert_closed_after_reading().await;
 }
+
+#[tokio::test]
+async fn unexpected_query_at_login_is_rejected_with_a_translation() {
+    let server = TestServer::start(small_world()).await;
+    for payload in [
+        &[login::serverbound::COOKIE_RESPONSE as u8, 1, b'k', 0][..],
+        &[login::serverbound::CUSTOM_QUERY_ANSWER as u8, 0, 0],
+    ] {
+        let mut client = server.connect().await;
+        client.send(&handshake(LOGIN_INTENT)).await;
+        client.send(&frame(payload)).await;
+        let (id, reason) = json_packet(&client.read_frame().await);
+        assert_eq!(id, login::clientbound::LOGIN_DISCONNECT);
+        assert_eq!(
+            reason["translate"],
+            "multiplayer.disconnect.unexpected_query_response"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unexpected_query_in_configuration_uses_the_configuration_disconnect() {
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Kitten")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    client
+        .read_until(configuration::clientbound::SELECT_KNOWN_PACKS)
+        .await;
+    client
+        .send(&frame(&[
+            configuration::serverbound::COOKIE_RESPONSE as u8,
+            1,
+            b'k',
+            1,
+            1,
+            42,
+        ]))
+        .await;
+    let packet = client.read_frame().await;
+    assert_eq!(packet_id(&packet), configuration::clientbound::DISCONNECT);
+    assert_eq!(
+        disconnect_body(&packet),
+        translated("multiplayer.disconnect.unexpected_query_response")
+    );
+}
+
+#[tokio::test]
+async fn unexpected_query_in_play_is_rejected_without_waiting_for_a_tick() {
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.join("Kitten").await;
+    client.read_chunks(CHUNKS).await;
+    client
+        .send(&frame(&[
+            play::serverbound::COOKIE_RESPONSE as u8,
+            1,
+            b'k',
+            0,
+        ]))
+        .await;
+    let packet = client.read_until(play::clientbound::DISCONNECT).await;
+    assert_eq!(
+        disconnect_body(&packet),
+        translated("multiplayer.disconnect.unexpected_query_response")
+    );
+}
+
+#[tokio::test]
+async fn unexpected_configuration_ack_reports_the_protocol_error() {
+    let server = TestServer::start(small_world()).await;
+    let mut client = server.join("Kitten").await;
+    client.read_chunks(CHUNKS).await;
+    client
+        .send(&frame(&[
+            play::serverbound::CONFIGURATION_ACKNOWLEDGED as u8
+        ]))
+        .await;
+    let packet = client.read_until(play::clientbound::DISCONNECT).await;
+    let mut expected = Vec::new();
+    mc_bamboo_protocol::text::Component::translate("disconnect.genericReason", [
+        "Internal Exception: java.lang.IllegalStateException: Client acknowledged config, but none was requested".into(),
+    ]).write(&mut expected);
+    assert_eq!(disconnect_body(&packet), expected);
+}

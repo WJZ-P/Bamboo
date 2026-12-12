@@ -105,9 +105,9 @@ pub(super) async fn authenticate(
         let Some(payload) = connection.next_frame().await? else {
             return Ok(None);
         };
-        let LoginRequest::PluginResponse { message_id, data } = LoginRequest::decode(&payload)?
-        else {
-            return Err(ConnectionError::UnexpectedPacket);
+        let request = LoginRequest::decode(&payload)?;
+        let LoginRequest::PluginResponse { message_id, data } = request else {
+            return Err(super::login::unexpected(request));
         };
         if message_id == requested_id {
             // 包缓冲在这一轮结束时释放，回应的内容要复制出来。

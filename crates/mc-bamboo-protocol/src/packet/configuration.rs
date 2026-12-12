@@ -20,6 +20,8 @@ const MAX_STRING_CHARS: usize = 32767;
 /// 这里只解码服务端关心的包。其他合法的包归入 `Other`，由调用方忽略。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigurationRequest<'a> {
+    /// 未请求的 Cookie 回应。 / Unsolicited cookie response.
+    CookieResponse,
     /// 客户端确认了哪些内容包，内容是 (命名空间, ID, 版本)。
     SelectKnownPacks(Vec<(&'a str, &'a str, &'a str)>),
     /// 客户端的设置，进入 Play 状态后要用。
@@ -98,6 +100,11 @@ impl<'a> ConfigurationRequest<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         match reader.varint()? {
+            serverbound::COOKIE_RESPONSE => {
+                super::read_cookie_response(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::CookieResponse)
+            }
             serverbound::SELECT_KNOWN_PACKS => {
                 let count = reader.count(MAX_KNOWN_PACKS)?;
                 let mut packs = Vec::with_capacity(count);

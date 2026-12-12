@@ -11,6 +11,18 @@ pub mod play;
 pub mod profile;
 pub mod status;
 
+// 服务端没有发过请求，只校验格式，不保留客户端的内容。
+// No cookie is pending. Validate the wire format without retaining the client's data.
+fn read_cookie_response(
+    reader: &mut crate::codec::Reader<'_>,
+) -> Result<(), crate::codec::DecodeError> {
+    crate::components::cursor::identifier_parts(reader.string(32767)?)?;
+    if reader.bool()? {
+        reader.byte_array(5120)?;
+    }
+    Ok(())
+}
+
 /// 服务端发给客户端的数据包。
 pub trait ClientboundPacket {
     const ID: i32;
