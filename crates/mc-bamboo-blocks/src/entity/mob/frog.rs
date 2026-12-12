@@ -636,7 +636,15 @@ fn try_lay_spawn(cx: &mut Cx) -> bool {
             let spawn_pos = side.above();
             if view.block_state(spawn_pos).is_air() {
                 cx.ctx.emit(Command::LayFrogspawn { pos: spawn_pos }, cx.me);
-                goat::level_sound(cx, "minecraft:entity.frog.lay_spawn", 1.0, 1.0);
+                super::living::entity_sound(
+                    cx.me,
+                    cx.mob,
+                    "minecraft:entity.frog.lay_spawn",
+                    mc_bamboo_data::sounds::BLOCKS,
+                    1.0,
+                    1.0,
+                    None,
+                );
                 cx.memories.erase(IsPregnant);
                 return true;
             }

@@ -1405,7 +1405,7 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     // `Breeze.PROJECTILE_DEFLECTION`：先放音再 `REVERSE`；音在目标实体身上（
     // `playSound(null, entity, ...)` → `entity.getX/Y/Z`），音源是目标的 HOSTILE。
     let position = target.map_or(me.position, |entity| entity.position);
-    breeze_deflect_sound(world, position);
+    breeze_deflect_sound(world, uid, position);
     me.delta = me.delta.multiply(-0.5, -0.5, -0.5);
     me.y_rot += 170.0 + me.random.next_float() * 20.0;
     match &mut me.kind {
@@ -1417,15 +1417,13 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
     true
 }
 
-pub(super) fn breeze_deflect_sound(world: &mut World<'_>, position: Vec3) {
-    world.play_sound(
+pub(super) fn breeze_deflect_sound(world: &mut World<'_>, uid: EntityUid, position: Vec3) {
+    world.push_effect(crate::Effect::EntitySound(crate::level::EntitySound::new(
+        uid,
         position,
         sounds::sound_event("minecraft:entity.breeze.deflect"),
         sounds::HOSTILE,
-        1.0,
-        1.0,
-        false,
-    );
+    )));
 }
 
 /// `hitTargetOrDeflectSelf`：目标会弹回时弹回（不算命中）；否则 `Projectile.onHit` 的实体分支，

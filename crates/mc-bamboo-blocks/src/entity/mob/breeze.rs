@@ -235,7 +235,15 @@ impl Behavior {
                         .set_with_ttl(BreezeJumpInhaling, MemoryValue::Unit, 10);
                 }
                 cx.mob.breeze.pose = Pose::Inhaling;
-                living::play_sound(cx.me, cx.mob, "minecraft:entity.breeze.charge", 1.0, 1.0);
+                living::entity_sound(
+                    cx.me,
+                    cx.mob,
+                    "minecraft:entity.breeze.charge",
+                    mc_bamboo_data::sounds::HOSTILE,
+                    1.0,
+                    1.0,
+                    None,
+                );
                 if let Some(target) = cx.memories.block_pos(BreezeJumpTarget) {
                     // `lookAt(EYES, atCenterOf(jumpTarget))`。
                     look_at_eyes(

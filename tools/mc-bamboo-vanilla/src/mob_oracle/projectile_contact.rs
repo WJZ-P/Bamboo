@@ -277,16 +277,17 @@ impl Report {
             let effects = world.drain_effects();
             let sounds: Vec<_> = effects
                 .iter()
-                .filter_map(|e| {
-                    if let Effect::Sound { sound, .. } = e {
-                        Some(i64::from(*sound))
-                    } else {
-                        None
-                    }
+                .filter_map(|e| match e {
+                    Effect::Sound { sound, .. } => Some([i64::from(*sound), 0]),
+                    Effect::EntitySound(s) => Some([
+                        i64::from(s.sound),
+                        if Some(s.entity) == target { 1 } else { -1 },
+                    ]),
+                    _ => None,
                 })
                 .collect();
             row.push(sounds.len() as i64);
-            row.extend(sounds);
+            row.extend(sounds.into_iter().flatten());
             row.extend(effects.iter().filter_map(|e| {
                 if let Effect::Particles { count, .. } = e {
                     Some(i64::from(*count))

@@ -8320,6 +8320,7 @@ mod tests {
                 | Effect::SignWaxed { .. }
                 | Effect::OpenSignEditor { .. }
                 | Effect::Sound { .. }
+                | Effect::EntitySound(_)
                 | Effect::LevelEvent { .. }
                 | Effect::GlobalLevelEvent { .. }
                 | Effect::NoteBlockPlayed { .. }

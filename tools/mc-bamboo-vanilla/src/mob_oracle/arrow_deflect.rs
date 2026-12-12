@@ -40,7 +40,7 @@ pub(super) struct ArrowDeflectFrame {
     pub(super) breeze_health: i64,
     pub(super) arrow_seed: i64,
     pub(super) level_seed: i64,
-    pub(super) sounds: Vec<[i64; 7]>,
+    pub(super) sounds: Vec<[i64; 8]>,
 }
 
 pub(super) fn projectile_level(first_id: i32) -> MobLevel {
@@ -117,7 +117,7 @@ impl Report {
         };
         let mut last_arrow: Option<Entity> = None;
         for (tick, expected) in case.frames.iter().enumerate() {
-            let mut sounds: Vec<[i64; 7]> = Vec::new();
+            let mut sounds: Vec<[i64; 8]> = Vec::new();
             if tick > 0 {
                 ticks.set_time(1000 + tick as i64);
                 let mut world = World::new(&mut level, &mut ticks);
@@ -126,28 +126,14 @@ impl Report {
                 }
                 let effects = world.drain_effects();
                 sounds.extend(effects.iter().filter_map(|effect| {
-                    let mc_bamboo_blocks::Effect::Sound {
-                        sound,
-                        source,
-                        x,
-                        y,
-                        z,
-                        volume,
-                        pitch,
-                        ..
-                    } = effect
-                    else {
-                        return None;
+                    let [id, source, x, y, z, volume, pitch] =
+                        super::projectile::sound_fields(effect)?;
+                    let attached = match effect {
+                        mc_bamboo_blocks::Effect::EntitySound(e) if e.entity == breeze_id => 1,
+                        mc_bamboo_blocks::Effect::EntitySound(_) => -1,
+                        _ => 0,
                     };
-                    Some([
-                        i64::from(*sound),
-                        i64::from(source.id()),
-                        x.to_bits() as i64,
-                        y.to_bits() as i64,
-                        z.to_bits() as i64,
-                        i64::from(volume.to_bits()),
-                        i64::from(pitch.to_bits()),
-                    ])
+                    Some([id, source, x, y, z, volume, pitch, attached])
                 }));
             }
             let entity = level.entities.get(arrow_id).or(last_arrow.clone());

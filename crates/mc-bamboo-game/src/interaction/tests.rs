@@ -5533,3 +5533,134 @@ fn creaking_protector_survives_reload_only_with_its_own_heart() {
         }
     }
 }
+
+#[test]
+fn entity_sound_uses_the_original_id_range_and_excluded_player_without_tracking() {
+    use mc_bamboo_blocks::{Effect, level::EntitySound};
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut server, first, second) = two_players();
+    let origin = server.player(&second).position();
+    let sound = sounds::sound_event("minecraft:entity.allay.item_given");
+    for (dx, heard) in [(31.99, 1), (32.0, 0)] {
+        let event = EntitySound {
+            volume: 2.0,
+            except: Some(first.id.0),
+            ..EntitySound::new(
+                527,
+                origin.add(Vec3::new(dx, 0.0, 0.0)),
+                sound,
+                sounds::NEUTRAL,
+            )
+        };
+        super::send_effects(server.region(), None, &[Effect::EntitySound(event)]);
+        server.tick();
+        assert!(frames_with_id(&first.take_frames(), clientbound::SOUND_ENTITY).is_empty());
+        let frames = second.take_frames();
+        let packets = frames_with_id(&frames, clientbound::SOUND_ENTITY);
+        assert_eq!(packets.len(), heard);
+        for packet in packets {
+            let mut r = Reader::new(&packet.body);
+            assert_eq!(r.varint().unwrap(), i32::from(sound) + 1);
+            assert_eq!(r.varint().unwrap(), i32::from(sounds::NEUTRAL.id()));
+            assert_eq!(r.varint().unwrap(), 527);
+        }
+    }
+}
+
+#[test]
+fn entity_sound_follows_a_silent_sheep_and_only_dyeing_excludes_the_actor() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut server, actor, observer) = two_players();
+    let pos = Vec3::new(SPAWN_X + 1.0, SPAWN_Y, SPAWN_Z);
+    let mut sheep = Entity::by_mob_type(MobType::Sheep, pos);
+    sheep.with_mob(|_, mob| mob.silent = true);
+    let uid = server.region().entities.spawn(sheep);
+    for (item, name, local) in [
+        (items::RED_DYE, "minecraft:item.dye.use", true),
+        (items::SHEARS, "minecraft:entity.sheep.shear", false),
+    ] {
+        hold(&server, &actor, item);
+        server.tick();
+        actor.take_frames();
+        observer.take_frames();
+        super::on_interact_entity(server.region(), actor.id, uid, Hand::Main, false);
+        server.tick();
+        for client in [&actor, &observer] {
+            let frames = client.take_frames();
+            let expected = i32::from(sounds::sound_event(name)) + 1;
+            assert!(
+                !frames_with_id(&frames, clientbound::SOUND)
+                    .iter()
+                    .any(|p| Reader::new(&p.body).varint().unwrap() == expected)
+            );
+            let heard = frames_with_id(&frames, clientbound::SOUND_ENTITY);
+            assert_eq!(
+                heard.len(),
+                usize::from(!local || client.id != actor.id),
+                "{name} {:?}",
+                client.id
+            );
+            for packet in heard {
+                let mut r = Reader::new(&packet.body);
+                assert_eq!(r.varint().unwrap(), expected);
+                assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+                assert_eq!(r.varint().unwrap(), uid);
+            }
+        }
+    }
+}
+
+#[test]
+fn entity_sound_for_frogspawn_uses_blocks_and_follows_the_frog() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{
+            MobType,
+            brain::{
+                Activity,
+                memory::{MemoryType, MemoryValue, PositionTracker, WalkTarget},
+            },
+        },
+    };
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut server, client) = settled();
+    let water = GROUND.relative(Direction::East);
+    set_block(&mut server, water, blocks::WATER);
+    let mut frog = Entity::by_mob_type(MobType::Frog, Vec3::new(11.5, -60.0, 8.5));
+    frog.on_ground = true;
+    frog.with_mob(|_, mob| {
+        let brain = mob.brain.as_mut().unwrap();
+        brain
+            .memories
+            .set(MemoryType::IsPregnant, MemoryValue::Unit);
+        brain.memories.set(
+            MemoryType::WalkTarget,
+            MemoryValue::Walk(WalkTarget {
+                target: PositionTracker::at_block(BlockPos::new(8, -60, 8)),
+                speed: 1.0,
+                close_enough: 0,
+            }),
+        );
+        brain.set_active_activity_if_possible(Activity::LaySpawn);
+    });
+    let uid = server.region().entities.spawn(frog);
+    server.tick();
+    assert_eq!(
+        block_at(&mut server, water.above()),
+        Some(blocks::FROGSPAWN)
+    );
+    let frames = client.take_frames();
+    let packets = frames_with_id(&frames, clientbound::SOUND_ENTITY);
+    assert_eq!(packets.len(), 1);
+    let mut r = Reader::new(&packets[0].body);
+    assert_eq!(
+        r.varint().unwrap(),
+        i32::from(sounds::sound_event("minecraft:entity.frog.lay_spawn")) + 1
+    );
+    assert_eq!(r.varint().unwrap(), i32::from(sounds::BLOCKS.id()));
+    assert_eq!(r.varint().unwrap(), uid);
+}

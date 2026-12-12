@@ -878,14 +878,15 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
         // 不看 `isSilent`、不取音高。
         // `Frog.playEatingSound`: `level.playSound(null, this, FROG_EAT, NEUTRAL, 2.0F,
         // 1.0F)`, ignoring `isSilent` and drawing no pitch.
-        MobType::Frog => mob.events.push(MobEvent::Sound {
-            sound: "minecraft:entity.frog.eat",
-            volume: 2.0,
-            pitch: 1.0,
-            position: me.position,
-            hostile: false,
-            seed: None,
-        }),
+        MobType::Frog => living::entity_sound(
+            me,
+            mob,
+            "minecraft:entity.frog.eat",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            None,
+        ),
         // `Sniffer.playEatingSound`：`level.playSound(null, this, SNIFFER_EAT, NEUTRAL,
         // 1.0F, randomBetween(level.random, 0.8, 1.2))`。
         MobType::Sniffer => sniffer_eat_sound(me, mob, level_next_float),
@@ -916,35 +917,35 @@ fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn 
 /// `Sniffer.playEatingSound`: pitch `0.8 + level.random.nextFloat() * 0.4`.
 fn sniffer_eat_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn FnMut() -> f32) {
     let pitch = 0.8 + level_next_float() * 0.4;
-    mob.events.push(MobEvent::Sound {
-        sound: "minecraft:entity.sniffer.eat",
-        volume: 1.0,
+    living::entity_sound(
+        me,
+        mob,
+        "minecraft:entity.sniffer.eat",
+        mc_bamboo_data::sounds::NEUTRAL,
+        1.0,
         pitch,
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+        None,
+    );
 }
 
 pub(super) fn shear_sound(
     world: &mut World,
     mob: &mut Mob,
-    position: Vec3,
+    entity: &Entity,
     sound: &'static str,
     dispenser: bool,
 ) {
-    if dispenser {
-        use mc_bamboo_data::sounds;
-        world.play_sound(
-            position,
-            sounds::sound_event(sound),
-            sounds::BLOCKS,
-            1.0,
-            1.0,
-            false,
-        );
+    use mc_bamboo_data::sounds;
+    let source = if dispenser {
+        sounds::BLOCKS
     } else {
-        mob.events.push(MobEvent::PlayerSound { sound, position });
+        sounds::PLAYERS
+    };
+    let event = crate::level::EntitySound::on(entity, sounds::sound_event(sound), source);
+    if dispenser {
+        world.push_effect(crate::Effect::EntitySound(event));
+    } else {
+        mob.events.push(MobEvent::EntitySound(event));
     }
 }
 

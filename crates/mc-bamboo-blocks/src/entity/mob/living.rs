@@ -1544,6 +1544,26 @@ pub fn remove_effect(mob: &mut Mob, effect: i32) -> bool {
     !events.changes.is_empty()
 }
 
+/// `Level.playSound(except, entity, ...)` 直接取实体编号，和 `Entity.playSound` 的坐标音不同。
+/// The entity overload on the level follows the source, including silent mobs.
+pub(crate) fn entity_sound(
+    me: &Entity,
+    mob: &mut Mob,
+    sound: &'static str,
+    source: mc_bamboo_data::SoundSource,
+    volume: f32,
+    pitch: f32,
+    except: Option<i32>,
+) {
+    mob.events
+        .push(MobEvent::EntitySound(crate::level::EntitySound {
+            volume,
+            pitch,
+            except,
+            ..crate::level::EntitySound::on(me, mc_bamboo_data::sound_event(sound), source)
+        }));
+}
+
 /// `Entity.playSound`：静音的生物不出声（音高这些参数调用方已经取过）。
 ///
 /// `Entity.playSound`: a silent mob makes no sound (the caller already drew the pitch).

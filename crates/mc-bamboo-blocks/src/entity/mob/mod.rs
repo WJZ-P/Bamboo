@@ -4434,9 +4434,12 @@ pub enum MobEvent {
     /// A snowflake in powder snow (`PowderSnowBlock.entityInside`), for players whose block
     /// centre is within 32 blocks.
     Snowflake(crate::entity::powder_snow::Snowflake),
-    /// 玩家音源（`SoundSource.PLAYERS`）的音效，比如给羊染色。
+    /// 由世界播放、跟随实体的声音，不受实体静音标志影响。
+    /// A world sound attached to an entity, independent of the silent flag.
+    EntitySound(crate::level::EntitySound),
+    /// 玩家音源（`SoundSource.PLAYERS`）的坐标音效。
     ///
-    /// A sound in the player category, such as dyeing a sheep.
+    /// A positional sound in the player category.
     PlayerSound { sound: &'static str, position: Vec3 },
     /// 同上，但带音量：弩的装填音效是 `SoundSource.PLAYERS`、音量 0.5。
     ///

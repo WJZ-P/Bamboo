@@ -517,13 +517,26 @@ fn throw_trident(
         item: copy_with_count(weapon, 1),
         pickup,
     };
-    {
+    let uid = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        world.spawn_trident_shot(shot);
-    }
-    // `level.playSound(null, player, tridentSound, PLAYERS, 1, 1)`。
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+        world.spawn_trident_shot(shot)
+    };
+    play_trident_sound(region, uid, position, sound);
+}
+
+fn play_trident_sound(region: &mut Region, uid: i32, position: Vec3, sound: &str) {
+    let event = mc_bamboo_blocks::level::EntitySound::new(
+        uid,
+        position,
+        sounds::sound_event(sound),
+        sounds::PLAYERS,
+    );
+    crate::interaction::send_effects(
+        region,
+        None,
+        &[mc_bamboo_blocks::Effect::EntitySound(event)],
+    );
 }
 
 /// 激流：服务端只做官方服务端那一侧的事 —— 自旋攻击计时、生物标志位、碰实体
@@ -540,7 +553,9 @@ fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: &str) {
         AUTO_SPIN_ATTACK_DAMAGE,
         weapon.clone(),
     );
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+    if let Some(position) = player_position(region, id) {
+        play_trident_sound(region, id.0, position, sound);
+    }
 }
 
 /// `BowItem.releaseUsing` 里的射击部分。

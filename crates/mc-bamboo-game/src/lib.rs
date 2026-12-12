@@ -2884,8 +2884,15 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
         out.extend([item.item, item.count]);
     }
     for effect in effects {
-        if let mc_bamboo_blocks::level::Effect::Sound { sound, source, .. } = effect {
-            out.extend([sound, i32::from(source.id())]);
+        use mc_bamboo_blocks::Effect;
+        match effect {
+            Effect::Sound { sound, source, .. } => out.extend([sound, i32::from(source.id()), 0]),
+            Effect::EntitySound(e) => out.extend([
+                e.sound,
+                i32::from(e.source.id()),
+                if e.entity == id { 1 } else { -1 },
+            ]),
+            _ => {}
         }
     }
     out

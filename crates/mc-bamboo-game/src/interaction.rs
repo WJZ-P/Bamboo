@@ -1165,6 +1165,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     region.links.send(id, &OpenSignEditor { pos, slot });
                 }
             }
+            Effect::EntitySound(event) => {
+                #[cfg(any(test, feature = "oracle-samples"))]
+                region.sound_effects.push(effect.clone());
+                let seed = region.sound_seed_generator.source().next_long();
+                send_entity_sound(region, event, seed);
+            }
             Effect::Sound {
                 sound,
                 source,
@@ -1994,19 +2000,66 @@ fn send_level_event(
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
     let range = sound_range(sound, None);
+    broadcast_sound(
+        region,
+        except,
+        Vec3::new(sound.x, sound.y, sound.z),
+        range,
+        sound,
+    );
+}
+
+pub(crate) fn entity_sound_packet(
+    event: mc_bamboo_blocks::level::EntitySound,
+    seed: i64,
+) -> mc_bamboo_protocol::packet::play::SoundEntity {
+    mc_bamboo_protocol::packet::play::SoundEntity {
+        sound: event.sound,
+        inline: None,
+        source: event.source,
+        entity_id: event.entity,
+        volume: event.volume,
+        pitch: event.pitch,
+        seed,
+    }
+}
+
+pub(crate) fn send_entity_sound(
+    region: &mut Region,
+    event: mc_bamboo_blocks::level::EntitySound,
+    seed: i64,
+) {
+    let packet = entity_sound_packet(event, seed);
+    let range = registered_range(event.sound, event.volume);
+    broadcast_sound(
+        region,
+        event.except.map(PlayerId),
+        event.origin,
+        range,
+        &packet,
+    );
+}
+
+fn broadcast_sound(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    origin: Vec3,
+    range: f64,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
+) {
     if range <= LEVEL_EVENT_RADIUS {
         let nearby = region
             .player_grid
-            .near(sound.x, sound.z, range)
+            .near(origin.x, origin.z, range)
             .filter_map(|id| region.players.get(&id));
-        send_audible(nearby, &mut region.links, except, sound, None, range);
+        send_audible(nearby, &mut region.links, except, packet, origin, range);
     } else {
         send_audible(
             region.players.values(),
             &mut region.links,
             except,
-            sound,
-            None,
+            packet,
+            origin,
             range,
         );
     }
@@ -2033,38 +2086,41 @@ pub(crate) fn send_ranged_sound(
         players.values(),
         links,
         except,
-        sound,
-        inline_range,
+        &sound.at_range(inline_range),
+        Vec3::new(sound.x, sound.y, sound.z),
         sound_range(sound, inline_range),
     );
 }
 
 fn sound_range(sound: &Sound, inline_range: Option<f32>) -> f64 {
-    let fixed_range = if sound.inline.is_some() {
-        inline_range
+    if sound.inline.is_some() {
+        f64::from(inline_range.unwrap_or(16.0 * sound.volume.max(1.0)))
     } else {
-        SOUND_EVENTS
-            .get(sound.sound as usize)
-            .and_then(|event| event.fixed_range)
-    };
-    f64::from(fixed_range.unwrap_or(16.0 * sound.volume.max(1.0)))
+        registered_range(sound.sound, sound.volume)
+    }
+}
+
+fn registered_range(sound: i32, volume: f32) -> f64 {
+    let fixed_range = SOUND_EVENTS
+        .get(sound as usize)
+        .and_then(|event| event.fixed_range);
+    f64::from(fixed_range.unwrap_or(16.0 * volume.max(1.0)))
 }
 
 fn send_audible<'a>(
     players: impl Iterator<Item = &'a Player>,
     links: &mut crate::links::Links,
     except: Option<PlayerId>,
-    sound: &Sound,
-    inline_range: Option<f32>,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
+    origin: Vec3,
     range: f64,
 ) {
-    let origin = Vec3::new(sound.x, sound.y, sound.z);
     let mut frames = None;
     for player in players {
         if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
             links.send_frames(
                 player.id,
-                frames.get_or_insert_with(|| encode_frames(&sound.at_range(inline_range))),
+                frames.get_or_insert_with(|| encode_frames(packet)),
             );
         }
     }
@@ -2856,14 +2912,14 @@ pub(crate) fn on_use_item_with_maps(
                 mc_bamboo_blocks::entity::leash_knot::shear_game_event(
                     &mut world, position, None, false,
                 );
-                world.play_sound(
-                    position,
-                    mc_bamboo_data::sound_event("minecraft:item.lead.break"),
-                    mc_bamboo_data::sounds::NEUTRAL,
-                    1.0,
-                    1.0,
-                    false,
-                );
+                world.push_effect(Effect::EntitySound(
+                    mc_bamboo_blocks::level::EntitySound::new(
+                        id.0,
+                        position,
+                        mc_bamboo_data::sound_event("minecraft:item.lead.break"),
+                        sounds::NEUTRAL,
+                    ),
+                ));
             }
             world.spawn_firework(&mc_bamboo_blocks::entity::firework_rocket::FireworkShot {
                 position,

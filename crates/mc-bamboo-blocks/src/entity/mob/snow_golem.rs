@@ -265,7 +265,7 @@ pub(crate) fn apply_shear(
         super::interact::shear_sound(
             world,
             mob,
-            me.position,
+            me,
             "minecraft:entity.snow_golem.shear",
             dispenser,
         );

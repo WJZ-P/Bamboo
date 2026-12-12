@@ -3785,6 +3785,7 @@ enum EventPacket {
     ///
     /// Sent to the players within the sound's range (vanilla `PlayerList.broadcast`).
     Sound(mc_bamboo_protocol::packet::play::Sound),
+    EntitySound(mc_bamboo_blocks::level::EntitySound, i64),
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
     /// `ServerLevel.sendParticles`: sent to the players whose block centre is within 32
@@ -3802,6 +3803,9 @@ impl EventPacket {
         match self {
             Self::Tracking(body) => Some(body.clone()),
             Self::Sound(sound) => Some(packet_body(sound)),
+            Self::EntitySound(event, seed) => Some(packet_body(
+                &crate::interaction::entity_sound_packet(*event, *seed),
+            )),
             Self::Particles { body, .. } => Some(body.clone()),
             Self::Nothing => None,
         }
@@ -3866,6 +3870,7 @@ fn event_packet(
                 dest_id: holder.unwrap_or(0),
             },
         )),
+        MobEvent::EntitySound(event) => EventPacket::EntitySound(*event, sound_seed()),
         MobEvent::MilkSound { position } => {
             player_sound("minecraft:entity.cow.milk", *position, sound_seed())
         }
@@ -4082,6 +4087,9 @@ pub(crate) fn send_mob_events(
                     }
                 }
                 EventPacket::Sound(sound) => crate::interaction::send_sound(region, None, &sound),
+                EventPacket::EntitySound(event, seed) => {
+                    crate::interaction::send_entity_sound(region, event, seed)
+                }
                 EventPacket::Particles { body, position } => {
                     send_particles(region, &body, position)
                 }

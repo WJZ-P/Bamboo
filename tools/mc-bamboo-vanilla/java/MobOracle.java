@@ -13327,6 +13327,7 @@ public final class MobOracle {
         if (name.endsWith("shorn")) ((Sheep)mob).setSheared(true);
         if (name.equals("dispenser_mob_horse")) putBoolean(Entity.class, mob, "firstTick", false);
         level.tracked.add(mob);
+        level.expectedSoundEntity = mob;
         var stack = new ItemStack(horse ? Items.SADDLE : Items.SHEARS);
         var state = Blocks.DISPENSER.defaultBlockState().setValue(net.minecraft.world.level.block.DispenserBlock.FACING, Direction.EAST);
         var source = new net.minecraft.core.dispenser.BlockSource(level, new BlockPos(0,64,0), state, null);
@@ -13343,7 +13344,11 @@ public final class MobOracle {
                 .map(e -> ((net.minecraft.world.entity.item.ItemEntity)e).getItem()).toList();
         result.add(drops.size());
         for (var drop : drops) {result.add(BuiltInRegistries.ITEM.getId(drop.getItem())); result.add(drop.getCount());}
-        for (var sound : level.soundLog) {result.add((int)sound[0]); result.add((int)sound[1]);}
+        for (var sound : level.soundLog) {
+            result.add((int)sound[0]);
+            result.add((int)sound[1]);
+            result.add((int)sound[7]);
+        }
         out.write("{\"type\":\"dispenserMob\",\"name\":" + jsonString(name) + ",\"result\":" + result + "}\n");
     }
 
@@ -19067,6 +19072,7 @@ public final class MobOracle {
                 continue;
             }
             StringBuilder frames = new StringBuilder("[");
+            level.expectedSoundEntity = target;
             for (int tick = 0; tick <= 4; tick++) {
                 level.soundLog.clear();
                 level.bulletParticleCounts.clear();
@@ -19104,7 +19110,10 @@ public final class MobOracle {
                 row.add((long) Block.getId(level.getBlockState(cell)));
                 row.add(level.getBlockTicks().hasScheduledTick(cell, Blocks.TARGET) ? 1L : 0L);
                 row.add((long) level.soundLog.size());
-                for (long[] sound : level.soundLog) row.add(sound[0]);
+                for (long[] sound : level.soundLog) {
+                    row.add(sound[0]);
+                    row.add(sound.length == 8 ? sound[7] : 0L);
+                }
                 for (int particles : level.bulletParticleCounts) row.add((long) particles);
                 frames.append(row);
             }
@@ -19206,6 +19215,7 @@ public final class MobOracle {
             breeze.setId(FIRST_ID + 2);
             breeze.snapTo(3.5, 64.0, 0.5, 0.0F, 0.0F);
             breeze.setPersistenceRequired();
+            level.expectedSoundEntity = breeze;
             level.tracked.add(breeze);
             var arrow = new net.minecraft.world.entity.projectile.arrow.Arrow(
                     level, 0.5, 64.5, 0.5,
@@ -19238,7 +19248,7 @@ public final class MobOracle {
                     sounds.append('[').append(sound[0]).append(',').append(sound[1]).append(',')
                             .append(sound[2]).append(',').append(sound[3]).append(',')
                             .append(sound[4]).append(',').append(sound[5]).append(',')
-                            .append(sound[6]).append(']');
+                            .append(sound[6]).append(',').append(sound[7]).append(']');
                 }
                 sounds.append(']');
                 frames.append("{\"x\":")
@@ -46094,6 +46104,9 @@ public final class MobOracle {
         List<long[]> projectileExtinguishes;
         /** 末影珍珠 / 三叉戟场景：这一刻 `playSound` 的原始参数（音效 ID、音源、坐标位、音量位、音高位）。 */
         List<long[]> soundLog;
+        // 两边分配的实体编号不同，按各自场景里的目标核对附着关系。
+        // Compare attachment against the scene target even when the two id spaces differ.
+        Entity expectedSoundEntity;
         /**
          * 玩家事件场景：这一刻 `sendParticles` 发出的细雪雪花粒子包，照官方建的
          * `ClientboundLevelParticlesPacket` 读回字段原始位。
@@ -47632,6 +47645,11 @@ public final class MobOracle {
                     bundlePlayerSoundSink.add(packet);
                 }
             }
+            logSound(x, y, z, sound, source, volume, pitch, null);
+        }
+
+        private void logSound(double x, double y, double z, Holder<net.minecraft.sounds.SoundEvent> sound,
+                net.minecraft.sounds.SoundSource source, float volume, float pitch, Entity attached) {
             if (soundLog != null) {
                 String path = sound.value().location().getPath();
                 boolean trident = path.startsWith("item.trident.")
@@ -47642,14 +47660,19 @@ public final class MobOracle {
                         && (path.equals("enchant.thorns.hit") || path.endsWith(".hurt")
                                 || path.endsWith(".death") || path.equals("entity.turtle.lay_egg"));
                 if ((!tridentSoundFilter || trident) && (!hurtSoundFilter || hurt)) {
-                    soundLog.add(new long[] {
+                    long[] row = {
                             net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(sound.value()),
                             source.ordinal(),
                             Double.doubleToRawLongBits(x),
                             Double.doubleToRawLongBits(y),
                             Double.doubleToRawLongBits(z),
                             Float.floatToRawIntBits(volume),
-                            Float.floatToRawIntBits(pitch)});
+                            Float.floatToRawIntBits(pitch)};
+                    if (expectedSoundEntity != null) {
+                        row = java.util.Arrays.copyOf(row, 8);
+                        row[7] = attached == null ? 0 : attached == expectedSoundEntity ? 1 : -1;
+                    }
+                    soundLog.add(row);
                 }
             }
             if (projectileExtinguishes != null && sound.value() == net.minecraft.sounds.SoundEvents.GENERIC_EXTINGUISH_FIRE) {
@@ -47672,8 +47695,16 @@ public final class MobOracle {
                 super.playSeededSound(except, sourceEntity, sound, source, volume, pitch, seed);
                 return;
             }
-            playSeededSound(except, sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
-                    sound, source, volume, pitch, seed);
+            if (packets != null) {
+                var packet = new net.minecraft.network.protocol.game.ClientboundSoundEntityPacket(
+                        sound, source, sourceEntity, volume, pitch, seed);
+                packets.accept(packet);
+                if (bundlePlayerSoundSink != null && except != bundlePlayer) {
+                    bundlePlayerSoundSink.add(packet);
+                }
+            }
+            logSound(sourceEntity.getX(), sourceEntity.getY(), sourceEntity.getZ(),
+                    sound, source, volume, pitch, sourceEntity);
         }
 
         @Override

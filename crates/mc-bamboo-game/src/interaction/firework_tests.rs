@@ -205,10 +205,19 @@ fn gliding_firework_drops_leashes_and_sounds_lead_break() {
     // `LEAD_BREAK` 广播给所有人（`playSound(null, ...)` 不排除发起者）。
     let lead_break = i32::from(sounds::sound_event("minecraft:item.lead.break"));
     let frames = client.take_frames();
-    let heard: Vec<i32> = frames_with_id(&frames, clientbound::SOUND)
+    let heard: Vec<_> = frames_with_id(&frames, clientbound::SOUND_ENTITY)
         .iter()
-        .filter_map(|frame| Reader::new(&frame.body).varint().ok())
-        .map(|id| id - 1)
+        .map(|frame| {
+            let mut r = Reader::new(&frame.body);
+            (
+                r.varint().unwrap() - 1,
+                r.varint().unwrap(),
+                r.varint().unwrap(),
+            )
+        })
         .collect();
-    assert!(heard.contains(&lead_break), "播了 LEAD_BREAK 音");
+    assert!(
+        heard.contains(&(lead_break, i32::from(sounds::NEUTRAL.id()), client.id.0)),
+        "播了 LEAD_BREAK 音"
+    );
 }

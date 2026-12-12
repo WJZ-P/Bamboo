@@ -298,13 +298,14 @@ fn spawn_ghastling(state: BlockState, world: &mut World, pos: BlockPos) {
         yaw,
         0.0,
     );
-    world.add_prepared_entity(ghastling);
-    world.play_block_sound(
-        pos,
+    let origin = ghastling.position;
+    let uid = world.add_prepared_entity(ghastling);
+    world.push_effect(crate::Effect::EntitySound(crate::level::EntitySound::new(
+        uid,
+        origin,
         sound_event("minecraft:entity.ghastling.spawn"),
-        1.0,
-        1.0,
-    );
+        mc_bamboo_data::sounds::BLOCKS,
+    )));
 }
 
 /// `DriedGhastBlock.HYDRATION_TICK_DELAY`：吸一次水要等的刻数。
@@ -412,13 +413,15 @@ mod tests {
         // `removeBlock(pos, false)` 把含水方块换成这一格的水，不是空气。
         // `removeBlock(pos, false)` leaves the water in the cell, not air.
         assert!(level.get(GHAST_POS).fluid().is_water());
-        assert!(effects.iter().any(|effect| matches!(
-            *effect,
-            Effect::Sound { sound, .. }
-                if sound == i32::from(sound_event("minecraft:entity.ghastling.spawn"))
-        )));
         let babies: Vec<_> = level.entities().iter().collect();
         assert_eq!(babies.len(), 1);
+        assert!(
+            effects.contains(&Effect::EntitySound(crate::level::EntitySound::on(
+                &babies[0],
+                sound_event("minecraft:entity.ghastling.spawn"),
+                sounds::BLOCKS,
+            )))
+        );
         let EntityKind::Mob(mob) = &babies[0].kind else {
             panic!("a hatchling is a mob");
         };

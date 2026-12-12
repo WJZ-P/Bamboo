@@ -870,6 +870,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::SignWaxed { .. } => 7,
         Effect::OpenSignEditor { .. } => 8,
         Effect::Sound { .. } => 9,
+        Effect::EntitySound(_) => 73,
         Effect::LevelEvent { .. } => 10,
         Effect::GlobalLevelEvent { .. } => 39,
         Effect::NoteBlockPlayed { .. } => 11,
@@ -991,6 +992,17 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::OpenSignEditor { pos, slot } => {
             pos.hash(&mut hasher);
             (slot as u8).hash(&mut hasher);
+        }
+        Effect::EntitySound(e) => {
+            e.entity.hash(&mut hasher);
+            e.origin.x.to_bits().hash(&mut hasher);
+            e.origin.y.to_bits().hash(&mut hasher);
+            e.origin.z.to_bits().hash(&mut hasher);
+            e.sound.hash(&mut hasher);
+            e.source.id().hash(&mut hasher);
+            e.volume.to_bits().hash(&mut hasher);
+            e.pitch.to_bits().hash(&mut hasher);
+            e.except.hash(&mut hasher);
         }
         Effect::Sound {
             sound,

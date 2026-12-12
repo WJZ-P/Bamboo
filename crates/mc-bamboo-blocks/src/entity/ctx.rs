@@ -1892,7 +1892,7 @@ pub enum Command {
     ShulkerBulletHit(super::shulker_bullet::BulletHit),
     /// 命中旋风人时在其位置播反弹音效。
     /// Play the deflection sound at the breeze.
-    BreezeDeflectSound(Vec3),
+    BreezeDeflectSound(EntityUid, Vec3),
     /// 浮漂挂住可转向投射物前命中它。
     /// A fishing hook strikes a redirectable projectile before attaching.
     RedirectProjectile(EntityUid),
@@ -3483,7 +3483,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             delta,
             position,
         } => super::fishing_hook::hit_block(me, world, hit, delta, position),
-        Command::BreezeDeflectSound(at) => super::arrow::breeze_deflect_sound(world, at),
+        Command::BreezeDeflectSound(id, at) => super::arrow::breeze_deflect_sound(world, id, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
         Command::ShulkerPush { targets, movement } => {
             super::mob::shulker::push(world, &targets, movement);

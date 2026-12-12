@@ -1471,7 +1471,9 @@ fn append_mob_sounds(level: &mut OracleLevel, outcome: &mut Outcome) {
 
     for (_, events) in level.world_entities.take_mob_events() {
         for event in events {
-            if let MobEvent::Sound {
+            if let MobEvent::EntitySound(sound) = event {
+                outcome.effects.push(Effect::EntitySound(sound));
+            } else if let MobEvent::Sound {
                 sound,
                 volume,
                 pitch,
@@ -1519,6 +1521,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::SignWaxed { .. }
             | Effect::OpenSignEditor { .. }
             | Effect::Sound { .. }
+            | Effect::EntitySound(_)
             | Effect::LevelEvent { .. }
             | Effect::GlobalLevelEvent { .. }
             | Effect::NoteBlockPlayed { .. }
@@ -1689,6 +1692,10 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
                 pos.z,
                 i32::from(success),
                 false,
+            )),
+            Effect::EntitySound(e) => sounds.push(SoundPlay(
+                e.sound, Double(e.origin.x), Double(e.origin.y), Double(e.origin.z),
+                e.source.id(), Float(e.volume), Float(e.pitch), e.except.is_some(),
             )),
             Effect::Sound {
                 sound,

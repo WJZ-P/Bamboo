@@ -3701,6 +3701,52 @@ impl ExplosionStyle {
     }
 }
 
+/// 发送时按发声点筛听众，客户端收到后跟随实体。转换或移除实体前就要记下编号。
+/// Select listeners at the original position and follow the original entity on the client.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntitySound {
+    /// 发声实体的网络编号。 Network id of the source.
+    pub entity: EntityUid,
+    /// 播放当时的位置。 Position at playback.
+    pub origin: mc_bamboo_core::Vec3,
+    /// 音效注册表编号。 Registered sound id.
+    pub sound: i32,
+    /// 音源分类。 Sound category.
+    pub source: SoundSource,
+    /// 音量。 Volume.
+    pub volume: f32,
+    /// 音高。 Pitch.
+    pub pitch: f32,
+    /// 本地已经播放的玩家。 Player who already heard the local sound.
+    pub except: Option<EntityUid>,
+}
+
+impl EntitySound {
+    /// 默认音量和音高，广播给听距内所有玩家。
+    /// Unit volume and pitch, audible to every player in range.
+    pub fn new(
+        entity: EntityUid,
+        origin: mc_bamboo_core::Vec3,
+        sound: u16,
+        source: SoundSource,
+    ) -> Self {
+        Self {
+            entity,
+            origin,
+            sound: i32::from(sound),
+            source,
+            volume: 1.0,
+            pitch: 1.0,
+            except: None,
+        }
+    }
+
+    /// 记录实体此刻的位置和编号。 Capture the source before it can move or despawn.
+    pub fn on(entity: &Entity, sound: u16, source: SoundSource) -> Self {
+        Self::new(entity.id, entity.position, sound, source)
+    }
+}
+
 /// 一次操作留下的、方块以外的结果，由调用方发给玩家。
 ///
 /// The non-block results of one action, handed to the caller for delivery.
@@ -3964,6 +4010,8 @@ pub enum Effect {
     SignWaxed { pos: BlockPos },
     /// `SignBlock.openTextEdit`：给这名玩家打开编辑器，`player.openTextEdit(sign, slot)`。
     OpenSignEditor { pos: BlockPos, slot: SignTextSlot },
+    /// 实体重载的 `playSeededSound`。 Entity overload of `playSeededSound`.
+    EntitySound(EntitySound),
     /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。
     Sound {
         /// `sound_event` 注册表 ID。

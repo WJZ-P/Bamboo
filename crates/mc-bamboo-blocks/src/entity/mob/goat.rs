@@ -575,14 +575,15 @@ impl Behavior {
 ///
 /// `level.playSound(null, body, sound, NEUTRAL, volume, pitch)`, which ignores `isSilent`.
 pub(super) fn level_sound(cx: &mut Cx, sound: &'static str, volume: f32, pitch: f32) {
-    cx.mob.events.push(MobEvent::Sound {
+    super::living::entity_sound(
+        cx.me,
+        cx.mob,
         sound,
+        mc_bamboo_data::sounds::NEUTRAL,
         volume,
         pitch,
-        position: cx.me.position,
-        hostile: false,
-        seed: None,
-    });
+        None,
+    );
 }
 
 // ---- LongJumpMidJump ----
@@ -1626,14 +1627,15 @@ pub(crate) fn play_eating_sound(me: &Entity, mob: &mut Mob, level_float: f32) {
     } else {
         "minecraft:entity.goat.eat"
     };
-    mob.events.push(MobEvent::Sound {
+    super::living::entity_sound(
+        me,
+        mob,
         sound,
-        volume: 1.0,
-        pitch: 0.8 + level_float * (1.2 - 0.8),
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+        mc_bamboo_data::sounds::NEUTRAL,
+        1.0,
+        0.8 + level_float * (1.2 - 0.8),
+        None,
+    );
 }
 
 /// 山羊的叫声：尖叫山羊各有一套。
