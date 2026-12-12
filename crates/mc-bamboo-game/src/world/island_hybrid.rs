@@ -1100,6 +1100,28 @@ impl World {
         }
     }
 
+    // 普通轮和追赶都只在等岛时借出。落地和下一次发岛要用真宿主，提前退出也先收回。
+    // Both rounds and catch-up lend only while waiting. Recall even on early
+    // exit, before landing or dispatching the next island needs the real host.
+    fn wait_with_director(&mut self, first: bool) -> ControlFlow<(), Vec<RegionId>> {
+        let threaded = self.directors.iter().any(|(_, runtime)| runtime.is_some());
+        if threaded {
+            self.lend_director();
+        }
+        let wait = scope(if first {
+            "tick.catch_up_wait"
+        } else {
+            "tick.await_islands"
+        });
+        let flow = self.await_islands(self.master.hybrid.deadline, first);
+        drop(wait);
+        if threaded {
+            let _recall = scope("tick.recall_wait");
+            self.recall_director();
+        }
+        flow
+    }
+
     /// 等岛交回：等到没有还在等的岛、或者到 `deadline`；`first` 为真时回来一个就返回。
     /// 回来的岛放回槽位，返回它们的编号。没有截止时间（直接调 `World::tick`）时一直等，
     /// 每隔一段报告一次；收到关服请求之后再等 `island_stop_timeout`，还不回来就关服
@@ -1224,21 +1246,7 @@ impl World {
         self.master.director_step(&mut IslandAccess::Away);
         drop(step);
         let master_done = Instant::now();
-        // W2 等岛：岛在 tick 线程上跑，主控这里只等交回 / 落座、不碰宿主，借给
-        // Director 线程推进流水线。第 ③ 段落地（在 `finish_tick`）要用宿主，所以
-        // `await_islands` 一回来就收回；第 ④ 段 `catch_up` 第一版不借。
-        // W2 island wait: islands run on tick threads and the master only
-        // waits / seats them here, so lend the host to the Director thread.
-        // Part 3 landing (`finish_tick`) needs the host, so recall as soon as
-        // `await_islands` returns; part 4 `catch_up` does not lend (v1).
-        self.lend_director();
-        let deadline = self.master.hybrid.deadline;
-        let wait = scope("tick.await_islands");
-        let flow = self.await_islands(deadline, false);
-        drop(wait);
-        let recall = scope("tick.recall_wait");
-        self.recall_director();
-        drop(recall);
+        let flow = self.wait_with_director(false);
         let resumed = Instant::now();
         if flow.is_break() {
             return ControlFlow::Break(());
@@ -1291,9 +1299,7 @@ impl World {
             // 追赶时等岛的时间也不算主控干活（`master_busy`）。
             // Waiting for islands while catching up is not master work either.
             let waiting = Instant::now();
-            let catch_up_wait = scope("tick.catch_up_wait");
-            let ids = self.await_islands(deadline, true)?;
-            drop(catch_up_wait);
+            let ids = self.wait_with_director(true)?;
             self.master.island_wait += waiting.elapsed();
             self.land_seated(ids);
         }

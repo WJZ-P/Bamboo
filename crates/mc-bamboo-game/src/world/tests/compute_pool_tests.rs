@@ -96,6 +96,33 @@ fn force(server: &mut Harness, positions: &[ChunkPos], forced: bool) {
     }
 }
 
+#[test]
+fn catch_up_recalls_the_director_before_landing_each_owed_tick() {
+    use mc_bamboo_world::director::HOME_REGION;
+
+    for threaded in [false, true] {
+        let tmp = TempWorld::new("catch-up");
+        let mut server = Harness::new_islands_hybrid_with_save(2, &tmp.0, 1, 1, threaded);
+        server.tick();
+        let world = &mut server.world;
+        let _bound = world.bind_data();
+        world.master.director_recall_waits.clear();
+
+        assert!(world.catch_up().is_continue());
+        assert!(world.master.director_recall_waits.is_empty());
+
+        world.islands.slot_mut(HOME_REGION).unwrap().debt = 2;
+        assert!(world.catch_up().is_continue());
+        assert!(world.islands.all_parked());
+        assert_eq!(world.islands.debt(HOME_REGION), 0);
+        assert_eq!(world.master.host.compute_in_flight(), 0);
+        assert_eq!(
+            world.master.director_recall_waits.len(),
+            if threaded { 2 } else { 0 }
+        );
+    }
+}
+
 /// 多岛 + 混合驱动 + 计算池的排空：等池子空、各岛邮筒都投完。`settle` 只看家岛
 /// 的信箱计数器，多岛下交付会投到别的岛的 `posts`，必须一起看。
 ///
