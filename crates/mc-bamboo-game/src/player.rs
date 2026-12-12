@@ -66,6 +66,8 @@ pub(crate) struct Player {
     ///
     /// Whether the player is listed in `ops.json`. Separate from the level: a level-0 op still counts.
     pub(crate) is_op: bool,
+    pub(crate) debug_subscriptions: mc_bamboo_protocol::packet::play::DebugSubscriptions,
+    pub(crate) debug_values: Option<Box<crate::debug_subscriptions::Values>>,
     /// 实体位置，也就是脚底。只能经 [`Player::set_position`] 改，见 [`PlayerGrid`]。
     ///
     /// Entity position, the feet. Changed only through [`Player::set_position`]; see [`PlayerGrid`].
@@ -453,6 +455,8 @@ impl Player {
             walk_speed: crate::region::ABILITIES.walking_speed,
             permission_level: 0,
             is_op: false,
+            debug_subscriptions: Default::default(),
+            debug_values: None,
             position,
             yaw: 0.0,
             pitch: 0.0,

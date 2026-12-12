@@ -458,6 +458,7 @@ fn with_entity_view<R>(
         block_change_stamp,
         raids,
         facts: dimension,
+        game_event_listeners,
         dragon_fight,
         ..
     } = &mut *region;
@@ -497,6 +498,11 @@ fn with_entity_view<R>(
             .is_some_and(|public| !public.removed)
     });
     let facts = ViewFacts {
+        debug_paths: game_event_listeners.debug.as_ref().is_some_and(|d| d.paths),
+        debug_intersections: game_event_listeners
+            .debug
+            .as_ref()
+            .is_some_and(|d| d.intersections),
         min_y: chunks.height().min_y(),
         max_y: chunks.height().max_y(),
         rules: entity_rules,

@@ -69,6 +69,8 @@ pub const MODEL_PART_HAT: u8 = 0x40;
 /// 不解码的包内容是什么都不算错误，调用方直接丢弃。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayRequest {
+    /// 整体替换调试订阅。 / Replace all debug subscriptions.
+    DebugSubscriptionRequest(super::DebugSubscriptions),
     /// 转发给岛的自定义通道和原始字节。 / A custom channel and raw bytes forwarded to an island.
     CustomPayload {
         channel: String,
@@ -489,6 +491,9 @@ impl PlayRequest {
     ) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         let request = match reader.varint()? {
+            serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
+                Self::DebugSubscriptionRequest(super::DebugSubscriptions::read(&mut reader)?)
+            }
             serverbound::CUSTOM_PAYLOAD => {
                 return match super::IncomingPayload::read(reader)? {
                     Some(p) if subscribed(p.namespace, p.path) => Ok(Self::CustomPayload {

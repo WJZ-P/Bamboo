@@ -173,6 +173,8 @@ impl RosterEntry {
 
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
+    pub(crate) tick_requests: std::collections::BTreeSet<PlayerId>,
+    pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) plugin_timers: crate::plugin::Timers,
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
@@ -489,6 +491,8 @@ impl Default for Global {
             permission_players: None,
             server_ticks: 0,
             tick_rate: Default::default(),
+            tick_sample: Default::default(),
+            tick_requests: Default::default(),
             profilers: Default::default(),
             #[cfg(test)]
             time_sync_break_by_game_time: false,
@@ -768,6 +772,7 @@ impl Global {
             Weather::default()
         };
         GlobalView {
+            tick_sample: self.tick_sample,
             ticking: self.tick_rate.snapshot,
             time: self.time,
             clock: self.clock,
@@ -1213,6 +1218,7 @@ impl Global {
 
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
+        self.tick_requests.remove(&id);
         let entry = self.roster.remove(&id)?;
         if let Some(players) = &mut self.permission_players {
             Arc::make_mut(players).remove(&id);
@@ -1395,6 +1401,7 @@ impl Global {
 /// the three command booleans) are ready-made hot-path copies published along.
 #[derive(Clone)]
 pub(crate) struct GlobalView {
+    pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) ticking: crate::tick_rate::TickSnapshot,
     pub(crate) time: GameTime,
     /// 主世界时钟。

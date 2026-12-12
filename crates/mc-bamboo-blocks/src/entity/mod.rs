@@ -77,8 +77,8 @@ pub use orb::{award, award_values, experience_value, pick_up, spawn as spawn_exp
 pub(crate) use physics::collide_along;
 pub use physics::{
     INSIDE_VISIT_STEPS_PER_MOVE, InsideVisit, TravelSegment, collide_border_only, enclosed_in_air,
-    find_supporting_block, inside_visits, no_block_collision, on_pos, overlaps_new_blocks,
-    stuck_multiplier, sweep_movement,
+    find_supporting_block, inside_visits, inside_visits_observed, no_block_collision, on_pos,
+    overlaps_new_blocks, stuck_multiplier, sweep_movement,
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{

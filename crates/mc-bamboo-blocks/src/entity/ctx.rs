@@ -34,6 +34,16 @@ use super::{
 ///
 /// 方法名和 [`World`] 的只读方法一致，实体逻辑改参数类型时函数体不用改。
 pub trait BlockView {
+    /// 是否记录实体检查过的格子。 / Whether to report cells checked by entities.
+    fn debug_intersections(&self) -> bool {
+        false
+    }
+
+    /// 只在有订阅时保留寻路现场。 / Keep search data only while subscribed.
+    fn debug_paths(&self) -> bool {
+        false
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState;
     /// 玩家作为推挤候选时的 onClimbable。
     /// Player climbing state for push selection.
@@ -840,6 +850,20 @@ impl PlayerView {
 }
 
 impl BlockView for World<'_> {
+    fn debug_intersections(&self) -> bool {
+        self.level()
+            .game_event_listeners()
+            .and_then(|t| t.debug.as_ref())
+            .is_some_and(|d| d.intersections)
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.level()
+            .game_event_listeners()
+            .and_then(|t| t.debug.as_ref())
+            .is_some_and(|d| d.paths)
+    }
+
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
         self.level().player_on_climbable(player)
     }
@@ -1534,6 +1558,8 @@ pub struct LandFacts {
 /// `Spawn`、`Remove`、`ScheduleTick`、`Depart`。这次不实现。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// 按实体顺序汇入本岛的观察记录。 / Merge debug observations in entity order.
+    DebugIntersection(crate::game_event::registry::DebugEvent),
     /// 骑乘移动中本实体刚产生的事件。 / Events produced by this entity during mounted movement.
     RidingEvents(Vec<super::mob::MobEvent>),
     /// 乘客按自身的摔落规则结算。 / Apply each passenger's own fall rules.
@@ -3171,6 +3197,15 @@ pub(crate) fn lava_hurt_sound(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 /// 改发出者，没有任何回写补丁。
 pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
     match command {
+        Command::DebugIntersection(event) => {
+            if let Some(debug) = world
+                .level_mut()
+                .game_event_listeners_mut()
+                .and_then(|t| t.debug.as_mut())
+            {
+                debug.pending.push(event);
+            }
+        }
         Command::RidingEvents(events) => {
             world.push_effect(crate::Effect::RidingEvents((me.id, events)))
         }

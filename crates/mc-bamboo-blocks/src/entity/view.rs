@@ -19,6 +19,10 @@ use super::ctx::{BlockView, PlayerView};
 /// 算阶段要用的只读事实。所有字段按值传入，视图不借用世界。
 #[derive(Debug, Clone, Copy)]
 pub struct ViewFacts {
+    /// 记录实体相交。 / Record inside checks.
+    pub debug_intersections: bool,
+    /// 记录寻路现场。 / Capture path search data.
+    pub debug_paths: bool,
     pub min_y: i32,
     pub max_y: i32,
     pub rules: BlockGameRules,
@@ -57,6 +61,8 @@ pub struct ViewFacts {
 impl Default for ViewFacts {
     fn default() -> Self {
         Self {
+            debug_paths: false,
+            debug_intersections: false,
             min_y: -64,
             max_y: 319,
             rules: BlockGameRules::vanilla(),
@@ -492,6 +498,14 @@ impl<T: BlockSource> SourceView<T> {
 }
 
 impl<T: BlockSource> BlockView for SourceView<T> {
+    fn debug_intersections(&self) -> bool {
+        self.0.facts().debug_intersections
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.0.facts().debug_paths
+    }
+
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
         self.0.player_on_climbable(player)
     }

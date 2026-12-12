@@ -9,8 +9,8 @@
 | status | 2 | 0 | 2 | 0 |
 | login | 5 | 0 | 5 | 1 |
 | configuration | 8 | 2 | 11 | 10 |
-| play | 67 | 2 | 128 | 16 |
-| 四阶段合计 | 82 | 4 | 146 | 27 |
+| play | 68 | 1 | 133 | 11 |
+| 四阶段合计 | 83 | 3 | 151 | 22 |
 | handshake | 1 | 0 | 0 | 0 |
 
 以官方 `reports/packets.json` 和各阶段双向注册表为准。服务端方向查登录、配置、游戏、状态及公共监听器。客户端方向查包的构造、工厂、单例和最终发送方法，区分注册编解码器和实际发送。表中「不适用」指发行版独立服在该阶段没有发送点或收到后直接返回。扩展功能单列，计入能处理或能发送的包。
@@ -76,7 +76,7 @@
 | play | serverbound | 20 | `container_slot_state_changed` | 处理 | 核对合成器菜单并修改格子启用状态 | 岛上，`menu`（合成器的禁用格） |
 | play | serverbound | 21 | `cookie_response` | 拒绝 | 没有待答请求，按意外回应断开 | 校验后回 `multiplayer.disconnect.unexpected_query_response` 并断开 |
 | play | serverbound | 22 | `custom_payload` | 扩展处理 | 不适用，游戏监听器直接返回 | 仅将已订阅的通道交给插件，其余忽略。归插件事件分支 |
-| play | serverbound | 23 | `debug_subscription_request` | 忽略 | 核验权限并替换调试订阅集合 | 未登记订阅，见第 3 节 |
+| play | serverbound | 23 | `debug_subscription_request` | 处理 | 替换调试订阅集合，每刻核验权限 | 主控登记，岛上发送，见第 3 节 |
 | play | serverbound | 24 | `edit_book` | 处理 | 过滤文字后更新书页，签名时生成成书 | 岛上，`book.rs` |
 | play | serverbound | 25 | `entity_tag_query` | 处理 | 有权限时查询实体并回存档数据 | 岛上，`entity_pick.rs` |
 | play | serverbound | 26 | `interact` | 处理 | 检查距离和目标，执行常规或指定位置交互 | 岛上，`interaction.rs`。归实体村庄分支 |
@@ -196,11 +196,11 @@
 | play | clientbound | 23 | `custom_chat_completions` | 从不发 | 不适用，没有发送点 | 没有发送点 |
 | play | clientbound | 24 | `custom_payload` | 扩展发送 | 不适用，品牌仅在配置阶段发送 | `plugin`（插件通道）。归插件事件分支 |
 | play | clientbound | 25 | `damage_event` | 会发 | 广播实体所受伤害的来源 | `entity_tracking`（实体层受伤）、`player_hurt`。归战斗物品分支 |
-| play | clientbound | 26 | `debug/block_value` | 从不发 | 订阅方块调试值的OP 收到更新或清除 | 未提供 F3 数据，见第 3 节 |
-| play | clientbound | 27 | `debug/chunk_value` | 从不发 | 订阅追踪区块调试值的OP 收到更新 | 未提供 F3 数据，见第 3 节 |
-| play | clientbound | 28 | `debug/entity_value` | 从不发 | 订阅实体调试值的OP 收到更新或清除 | 未提供 F3 数据，见第 3 节 |
-| play | clientbound | 29 | `debug/event` | 从不发 | 向订阅并跟踪目标的 OP 广播调试事件 | 未提供 F3 数据，见第 3 节 |
-| play | clientbound | 30 | `debug_sample` | 从不发 | 向订阅独立服刻耗时的 OP 发送采样 | 未提供 F3 数据，见第 3 节 |
+| play | clientbound | 26 | `debug/block_value` | 会发 | 订阅方块调试值的 OP 收到更新或清除 | `debug_subscriptions`，见第 3 节 |
+| play | clientbound | 27 | `debug/chunk_value` | 会发 | 订阅追踪区块调试值的 OP 收到更新 | `debug_subscriptions`，见第 3 节 |
+| play | clientbound | 28 | `debug/entity_value` | 会发 | 订阅实体调试值的 OP 收到更新或清除 | `debug_subscriptions`，见第 3 节 |
+| play | clientbound | 29 | `debug/event` | 会发 | 向订阅并跟踪目标的 OP 广播调试事件 | `debug_subscriptions`，见第 3 节 |
+| play | clientbound | 30 | `debug_sample` | 会发 | 向订阅独立服刻耗时的 OP 发送采样 | `debug_subscriptions`，见第 3 节 |
 | play | clientbound | 31 | `delete_chat` | 从不发 | 不适用，没有发送点 | 有编码器，没有发送点 |
 | play | clientbound | 32 | `disconnect` | 会发 | 被踢出、停服、协议错误或超时 | `links`（踢出、关服、超时）、`movement`、`chunk_tracking` |
 | play | clientbound | 33 | `disguised_chat` | 会发 | 发送无需玩家签名的伪装聊天 | `command/players` |
@@ -317,8 +317,8 @@
 
 ## 3. 未收发的范围和扩展
 
-- **正常游戏**中，四阶段没有进不了连接任务的注册包。配置阶段的 `custom_payload`、配置和游戏的 `pong` 共三项，官方监听器也直接返回。游戏的 `debug_subscription_request` 是额外忽略的一项。
-- **独立服调试界面**有实际发送路径。`ServerDebugSubscribers.hasRequiredPermissions` 在独立服调用 `PlayerList.isOp`。按订阅及跟踪范围同步方块、区块、实体值和事件，`RemoteSampleLogger` 为订阅 `dedicated_server_tick_time` 的玩家提供刻耗时。Bamboo 不提供这五项 F3 输出。
+- **正常游戏**中，四阶段没有进不了连接任务的注册包。配置阶段的 `custom_payload`、配置和游戏的 `pong` 共三项，官方监听器也直接返回。
+- **独立服调试界面**有实际发送路径。`ServerDebugSubscribers.hasRequiredPermissions` 在独立服调用 `PlayerList.isOp`。按订阅及跟踪范围同步方块、区块、实体值和事件，`RemoteSampleLogger` 为订阅 `dedicated_server_tick_time` 的玩家提供刻耗时。`debug_subscriptions` 用已发区块和实体跟踪表过滤，取消订阅、撤销 OP 时停止发送。刻耗时来自主控相邻两刻，刻间没有独立任务队列，任务耗时为 0。实验红石朝向只由实验算法生成，默认规则下没有该值。
 - **开发环境**的 `/debugconfig` 可以切回配置或向配置中的玩家显示对话框，`/serverpack` 可以推送、撤回资源包。两个命令的注册都受开发环境条件限制。发行版独立服不适用。
 - **实验矿车**的 `move_minecart_along_track` 只在 `ServerEntity.handleMinecartPosRot` 处理 `NewMinecartBehavior` 时发送，依赖 `minecart_improvements`。默认世界不走这条路径。
 - **扩展**包括登录代理查询、游戏插件通道和名单页眉页脚。官方没有对应的主动发送点。品牌、服务器链接和常规资源包推送在配置阶段发送。

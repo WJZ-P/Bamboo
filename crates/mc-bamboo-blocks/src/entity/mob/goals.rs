@@ -1858,7 +1858,7 @@ pub(super) const fn melee_attack(speed: f64, track_target: bool, class: &'static
 ///
 /// Rabbits and foxes wrap a few shared goals in inner subclasses; the oracle
 /// compares the subclass names.
-fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
+pub fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
     use super::MobType::{Cat, Fox, Ocelot, Parrot, Rabbit, Tadpole, Turtle, Wolf};
     match (kind, name) {
         // `AbstractFish.FishSwimGoal`。

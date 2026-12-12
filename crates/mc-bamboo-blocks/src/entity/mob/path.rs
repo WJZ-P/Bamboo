@@ -251,6 +251,8 @@ impl Node {
 /// 一条路径，官方 `Path`。
 #[derive(Debug, Clone, PartialEq)]
 pub struct Path {
+    /// 寻路完成时的开放节点和目标。 / Open nodes and targets when the search finished.
+    pub debug: Option<std::sync::Arc<PathDebug>>,
     pub nodes: Vec<Node>,
     pub next_node_index: usize,
     pub target: BlockPos,
@@ -258,13 +260,37 @@ pub struct Path {
     pub reached: bool,
 }
 
+/// 只在订阅期间构造。 / Built only for subscribed searches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathDebug {
+    /// 尚未展开的节点，按堆顺序。 / Open nodes in heap order.
+    pub open: Vec<Node>,
+    /// 目标节点。 / Target nodes.
+    pub targets: Vec<Node>,
+}
+
 impl Path {
+    fn with_debug(mut self, search: &Search<'_>, targets: &[Target]) -> Self {
+        if search.view.debug_paths() {
+            self.debug = Some(std::sync::Arc::new(PathDebug {
+                open: search
+                    .heap
+                    .iter()
+                    .map(|&index| search.nodes[index])
+                    .collect(),
+                targets: targets.iter().map(|t| Node::new(t.x, t.y, t.z)).collect(),
+            }));
+        }
+        self
+    }
+
     fn new(nodes: Vec<Node>, target: BlockPos, reached: bool) -> Self {
         let dist_to_target = nodes.last().map_or(f32::MAX, |node| {
             node.distance_manhattan(target.x, target.y, target.z)
         });
         Self {
             nodes,
+            debug: None,
             next_node_index: 0,
             target,
             dist_to_target,
@@ -607,7 +633,7 @@ pub fn find_path_with_nodes(view: &dyn BlockView, request: &PathRequest) -> (Opt
     };
     let chain = search.reconstruct(best);
     (
-        Some(Path::new(chain, request.target, target.reached)),
+        Some(Path::new(chain, request.target, target.reached).with_debug(&search, &[target])),
         visited,
     )
 }
@@ -697,7 +723,7 @@ pub fn find_path_to_targets(
                 best = Some(path);
             }
         }
-        return best;
+        return best.map(|path| path.with_debug(&search, &targets));
     }
     // 未达任一目标：按 `(dist_to_target as f64, node_count)` 取最小，并列保留遍历序第一个。
     let mut best: Option<Path> = None;
@@ -714,7 +740,7 @@ pub fn find_path_to_targets(
             best = Some(path);
         }
     }
-    best
+    best.map(|path| path.with_debug(&search, &targets))
 }
 
 /// Guava `Sets.newHashSetWithExpectedSize(expected)` -> `Maps.capacity(expected)` ->

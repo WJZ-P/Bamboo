@@ -81,6 +81,7 @@ pub(crate) fn needs_master(region: &Region, player: PlayerId, request: &PlayRequ
         | PlayRequest::SetGameRule { .. }
         | PlayRequest::ClientInformation(_)
         | PlayRequest::ChangeGameMode { .. }
+        | PlayRequest::DebugSubscriptionRequest(_)
         | PlayRequest::ChangeDifficulty { .. }
         | PlayRequest::LockDifficulty { .. }
         // 旁观者传送要在全部维度里按 UUID 找实体，可能跨岛、跨维度。
@@ -274,6 +275,7 @@ pub(crate) fn on_region_request(region: &mut Region, player: PlayerId, request: 
         | PlayRequest::CommandSuggestion { .. }
         | PlayRequest::ClientInformation(_)
         | PlayRequest::ChangeGameMode { .. }
+        | PlayRequest::DebugSubscriptionRequest(_)
         | PlayRequest::ChangeDifficulty { .. }
         | PlayRequest::LockDifficulty { .. }
         | PlayRequest::TeleportToEntity { .. } => {}

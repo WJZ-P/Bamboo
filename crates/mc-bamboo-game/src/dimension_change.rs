@@ -303,6 +303,7 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id) {
         if !keep_view {
             old_view = player.chunks.forget_level();
+            player.debug_values = None;
         }
         // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
         // `stopSleepInBed(true, ..)`: a forced wake clears the counter.

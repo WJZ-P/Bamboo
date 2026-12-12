@@ -61,6 +61,7 @@ mod container;
 mod container_loot;
 mod datapack;
 mod debug_stick;
+mod debug_subscriptions;
 pub(crate) mod decor;
 #[cfg(feature = "oracle-samples")]
 #[doc(hidden)]

@@ -1781,12 +1781,21 @@ impl World {
         // The hybrid drive (plan 5.5): each tick waits for islands only until
         // its scheduled start + 50 ms, and the master does not catch up.
         let hybrid = self.hybrid();
+        let mut last_start = schedule.expected_start();
+        let mut last_end = last_start;
         loop {
             let expected = schedule.expected_start();
             schedule.interval = self.master.global.tick_rate.interval;
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
+            if !self.master.global.tick_requests.is_empty() {
+                self.master.global.tick_sample = crate::debug_subscriptions::TickTimes {
+                    full: actual.saturating_duration_since(last_start),
+                    busy: last_end.saturating_duration_since(last_start),
+                };
+            }
+            last_start = actual;
             if let Some(watchdog) = &self.master.watchdog {
                 watchdog.publish(if sprint {
                     actual
@@ -1803,6 +1812,7 @@ impl World {
             }
             tick_connections();
             let now = self.profiler().now();
+            last_end = now;
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
                 continue;
@@ -5113,6 +5123,19 @@ impl World {
                 }
             }
             PlayRequest::ChangeGameMode { mode } => self.on_change_game_mode(island, player, mode),
+            PlayRequest::DebugSubscriptionRequest(requested) => {
+                if let Some(owner) = region.players.get_mut(&player) {
+                    owner.debug_subscriptions = requested;
+                    let requests = &mut self.master.global.tick_requests;
+                    if requested
+                        .contains(mc_bamboo_protocol::packet::play::DebugSubscription::TickTime)
+                    {
+                        requests.insert(player);
+                    } else {
+                        requests.remove(&player);
+                    }
+                }
+            }
             PlayRequest::ChangeDifficulty { difficulty } => {
                 let difficulty = crate::world_state::Difficulty::ALL
                     .get(usize::from(difficulty))
@@ -6128,9 +6151,16 @@ pub(crate) fn push_nearby_mobs(region: &mut Region) {
 }
 
 fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
+    let mut debug = mc_bamboo_protocol::packet::play::DebugSubscriptions::default();
     for player in region.players.values_mut() {
+        if !player.debug_subscriptions.is_empty() && player.is_op {
+            debug.include(player.debug_subscriptions);
+        } else if player.debug_values.is_some() {
+            player.debug_values = None;
+        }
         player.in_block_state.take();
     }
+    crate::debug_subscriptions::activate(region, debug);
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
@@ -6310,6 +6340,9 @@ fn run_island_players(
     region.profiler.lap(Phase::EntitySyncAndTracking);
     chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
     movement::finish_tick(region);
+    if region.game_event_listeners.debug.is_some() {
+        crate::debug_subscriptions::synchronize(region);
+    }
     crate::player_hurt::finish_food_after_freeze(region, deferred_food);
     region.profiler.lap(Phase::ChunkSending);
 }

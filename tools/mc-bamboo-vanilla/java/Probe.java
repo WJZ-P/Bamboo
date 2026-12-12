@@ -143,6 +143,15 @@ import net.minecraft.network.protocol.configuration.ServerboundSelectKnownPacks;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundAddTransientBlockPacket;
+import net.minecraft.network.protocol.game.ClientboundDebugBlockValuePacket;
+import net.minecraft.network.protocol.game.ClientboundDebugChunkValuePacket;
+import net.minecraft.network.protocol.game.ClientboundDebugEntityValuePacket;
+import net.minecraft.network.protocol.game.ClientboundDebugEventPacket;
+import net.minecraft.network.protocol.game.ClientboundDebugSamplePacket;
+import net.minecraft.network.protocol.game.ServerboundDebugSubscriptionRequestPacket;
+import net.minecraft.util.debug.DebugSubscriptions;
+import net.minecraft.util.debug.DebugGoalInfo;
+import net.minecraft.util.debug.DebugHiveInfo;
 import net.minecraft.network.protocol.game.ClientboundAwardStatsPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -505,6 +514,11 @@ public final class Probe {
             "handleAddEntity",
             "handleAddObjective",
             "handleAddTransientBlockPacket",
+            "handleDebugBlockValue",
+            "handleDebugChunkValue",
+            "handleDebugEntityValue",
+            "handleDebugEvent",
+            "handleDebugSample",
             "handleLowDiskSpaceWarning",
             "handleSetDisplayObjective",
             "handleSetObjective",
@@ -1111,6 +1125,7 @@ public final class Probe {
             section("difficulty buttons", () -> difficultyButtons(kitten, late));
             section("styled sign", () -> styledSign(kitten));
             section("entity teleport", () -> teleportEntity(kitten));
+            section("debug subscriptions", () -> debugSubscriptions(kitten, late));
             section("game test", () -> gameTest(kitten, late));
 
             section("long running", () -> {
@@ -5085,6 +5100,29 @@ public final class Probe {
             actor.send(new ServerboundChatCommandPacket("kill " + uuid));
         }
 
+        private void debugSubscriptions(Join actor, Join observer) throws IOException {
+            actor.send(new ServerboundDebugSubscriptionRequestPacket(Set.of(
+                    DebugSubscriptions.DEDICATED_SERVER_TICK_TIME, DebugSubscriptions.BEE_HIVES,
+                    DebugSubscriptions.RAIDS, DebugSubscriptions.GOAL_SELECTORS,
+                    DebugSubscriptions.NEIGHBOR_UPDATES)));
+            await("debug: four tick durations reach the subscribing operator", () -> actor.debugSamples > 0);
+            await("debug: the tracked chunk gets its raid centers", () -> actor.debugChunk);
+            actor.send(new ServerboundChatCommandPacket("setblock 43 -58 41 minecraft:beehive[honey_level=3]"));
+            await("debug: the hive reports its honey and occupants", () -> actor.debugHive);
+            await("debug: a neighbor update includes the affected position", () -> actor.debugNeighbor);
+            actor.send(new ServerboundChatCommandPacket("summon minecraft:cow 43.5 -60 42.5 {Tags:['f3cow'],NoAI:1b}"));
+            await("debug: a tracked cow reports its goals", () -> actor.debugCow);
+            check("debug: another operator receives no unsolicited data", observer.debugSamples == 0
+                    && !observer.debugChunk && !observer.debugHive && !observer.debugNeighbor && !observer.debugCow);
+            actor.send(new ServerboundDebugSubscriptionRequestPacket(Set.of()));
+            pumpFor(300);
+            int count = actor.debugSamples;
+            pumpFor(250);
+            check("debug: the empty set stops tick samples", actor.debugSamples == count);
+            actor.send(new ServerboundChatCommandPacket("kill @e[tag=f3cow]"));
+            actor.send(new ServerboundChatCommandPacket("setblock 43 -58 41 air"));
+        }
+
         private void gameTest(Join actor, Join observer) throws IOException {
             actor.send(new ServerboundChatCommandPacket("test run minecraft:always_pass"));
             await("test: the built-in test broadcasts a pass", STEP_TIMEOUT_MILLIS, () -> observer.systemTexts().stream()
@@ -5525,6 +5563,11 @@ public final class Probe {
         final Map<String, Map<String, Integer>> scores = new HashMap<>();
         final Map<Integer, Map<Integer, Object>> metadata = new HashMap<>();
         final Map<BlockPos, BlockState> blocks = new HashMap<>();
+        private int debugSamples;
+        private boolean debugChunk;
+        private boolean debugHive;
+        private boolean debugNeighbor;
+        private boolean debugCow;
         final Map<BlockPos, BlockState> transientBlocks = new HashMap<>();
         final Map<BlockPos, BlockEntityType<?>> blockEntities = new HashMap<>();
         /** 方块实体数据里的 NBT，告示牌的文字在这里。 */
@@ -6213,6 +6256,44 @@ public final class Probe {
             handlers.put("handleRotateMob", value -> onRotateHead((ClientboundRotateHeadPacket) value));
             handlers.put("handleSwingAnimation", value -> onSwing((ClientboundSwingAnimationPacket) value));
             handlers.put("handleSetEquipment", value -> onEquipment((ClientboundSetEquipmentPacket) value));
+            handlers.put("handleDebugSample", value -> {
+                long[] sample = ((ClientboundDebugSamplePacket) value).sample();
+                if (sample.length == 4 && sample[0] > 0 && sample[1] > 0 && sample[2] >= 0 && sample[3] >= 0) {
+                    ++debugSamples;
+                }
+            });
+            handlers.put("handleDebugChunkValue", value -> {
+                var packet = (ClientboundDebugChunkValuePacket) value;
+                if (packet.update().subscription() == DebugSubscriptions.RAIDS
+                        && packet.chunkPos().contains(new BlockPos(43, -58, 41))
+                        && packet.update().value().orElse(null) instanceof List<?>) {
+                    debugChunk = true;
+                }
+            });
+            handlers.put("handleDebugBlockValue", value -> {
+                var packet = (ClientboundDebugBlockValuePacket) value;
+                if (packet.blockPos().equals(new BlockPos(43, -58, 41))
+                        && packet.update().value().orElse(null) instanceof DebugHiveInfo hive
+                        && hive.occupantCount() == 0 && hive.honeyLevel() == 3) {
+                    debugHive = true;
+                }
+            });
+            handlers.put("handleDebugEvent", value -> {
+                var event = ((ClientboundDebugEventPacket) value).event();
+                if (event.subscription() == DebugSubscriptions.NEIGHBOR_UPDATES
+                        && new BlockPos(43, -57, 41).equals(event.value())) {
+                    debugNeighbor = true;
+                }
+            });
+            handlers.put("handleDebugEntityValue", value -> {
+                var packet = (ClientboundDebugEntityValuePacket) value;
+                Remote remote = remotes.get(packet.entityId());
+                if (remote != null && remote.type == EntityTypes.COW
+                        && packet.update().value().orElse(null) instanceof DebugGoalInfo info
+                        && !info.goals().isEmpty()) {
+                    debugCow = true;
+                }
+            });
             handlers.put("handleAddTransientBlockPacket", value -> {
                 ClientboundAddTransientBlockPacket block = (ClientboundAddTransientBlockPacket) value;
                 if (block.getBlockState().equals(blocks.get(block.getPos()))) {
