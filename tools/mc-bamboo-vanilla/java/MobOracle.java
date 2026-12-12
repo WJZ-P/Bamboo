@@ -2950,6 +2950,19 @@ public final class MobOracle {
     }
 
     static final class BrainOracle {
+        // 官方侧要真正进入指定行为，避免两边都没跑大脑也通过。
+        // Require the official behavior so two idle brains cannot pass.
+        static boolean exercised(String scene, List<Mob> mobs) {
+            return switch (scene) {
+                case "goat_long_jump", "goat_long_jump_west" ->
+                    mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.LONG_JUMPING;
+                case "goat_ram_turn_180", "goat_ram_player" -> mobs.getFirst().getBrain()
+                        .hasMemoryValue(MemoryModuleType.RAM_TARGET);
+                case "goat_ram_cow" -> mobs.get(1).getHealth() < mobs.get(1).getMaxHealth();
+                default -> true;
+            };
+        }
+
         static void addScenes(List<Scene> scenes) {
             int spiderEye = BuiltInRegistries.ITEM.getId(Items.SPIDER_EYE);
             int brush = BuiltInRegistries.ITEM.getId(Items.BRUSH);
@@ -3043,6 +3056,11 @@ public final class MobOracle {
             ledge.fill(3, 64, -3, 8, 66, 3, Scenes.STONE);
             ledge.mob(14, 0.5, 64.0, 0.5, 0.0F, 29L, 0);
             scenes.add(ledge);
+            Scene west = new Scene("goat_long_jump_west").ticks(180);
+            Scenes.ground(west, 15);
+            west.fill(-8, 64, -3, -4, 66, 3, Scenes.STONE);
+            west.mob(14, 0.5, 64.0, 0.5, 90.0F, 29L, 0);
+            scenes.add(west);
             // 同一个石台，山羊正前方贴着一只潜影贝：`LongJumpUtil` 的 `noCollision` 把它当硬碰撞
             // 实体，朝石台正面起跳的弧线都被挡住。
             // The same ledge with a shulker right in front of the goat: `LongJumpUtil`'s
@@ -3068,6 +3086,14 @@ public final class MobOracle {
             player.mob(14, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
             player.player(6.5, 64.0, 0.5, Items.AIR);
             scenes.add(player);
+            // 先向背后的玩家转头，再冲撞。固定传感器延迟，保留冲撞前的空闲转头。
+            // Start facing away from the player. Delay detection to include idle head turns.
+            Scene turn = new Scene("goat_ram_turn_180").ticks(120);
+            Scenes.ground(turn, 15);
+            turn.sensorDelay = 12;
+            turn.mob(14, 0.5, 64.0, 0.5, 180.0F, 61L, 0);
+            turn.player(0.5, 64.0, 6.5, Items.AIR);
+            scenes.add(turn);
             // 拿小麦的玩家：诱惑压住冲撞和长跳；挤奶，喂小麦进入求爱；幼崽跟着大人。
             // A player with wheat: temptation keeps the goat out of ramming and long jumps;
             // milking, wheat puts it in love, and the kid follows the adult.
@@ -40415,6 +40441,7 @@ public final class MobOracle {
         long[] reinforcement = null;
         boolean wolfAvoidedLlama = false;
         boolean foxDefended = false;
+        boolean brainExercised = false;
         // 只记刻循环里发出的游戏事件。
         // Record only the game events emitted by the tick loop.
         if (scene.gameEvents) {
@@ -40820,6 +40847,7 @@ public final class MobOracle {
                 }
             }
             line.append(',').append(zombieStepJson(mobs, players, level));
+            brainExercised = brainExercised || BrainOracle.exercised(scene.name, mobs);
             if (scene.name.startsWith("fox_defend_") && mobs.get(0).getTarget() == players.get(1)) foxDefended = true;
             if (horseChase) {
                 for (Entity fresh : level.spawned) {
@@ -40886,6 +40914,9 @@ public final class MobOracle {
                         || !mobs.get(0).isVehicle())) {
                 break;
             }
+        }
+        if (!brainExercised && scene.ticks > 0) {
+            throw new IllegalStateException(scene.name + " did not exercise its brain behavior");
         }
         if (bornInIdOrder && (mobs.size() != 3 || !mobs.get(2).isBaby()
                 || mobs.get(2).getType() != mobs.getFirst().getType())) {

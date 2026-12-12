@@ -3583,6 +3583,8 @@ impl Report {
             &[
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("nautilus_breed_owner", "nautilus_breed"),
+                ("brain_sensors", ""),
+                ("brain_shuffle", ""),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
                 // 命中后附魔（荆棘）的改坏确认：僵尸打穿荆棘甲的玩家、山羊撞穿荆棘甲的牛。
@@ -3979,7 +3981,13 @@ impl Report {
                         mob.x_rot = 0.0;
                         mob.y_rot_o = yaw;
                         mob.x_rot_o = 0.0;
-                        mob.y_head_rot = yaw;
+                        // 场景在 setYBodyRot 之前调 setYHeadRot，山羊按旧身体朝向夹角。
+                        // The scene calls setYHeadRot first, so goats clamp against the old body yaw.
+                        mob.y_head_rot = if kind == mc_bamboo_blocks::entity::mob::MobType::Goat {
+                            mc_bamboo_blocks::entity::mob::goat::clamped_head_rot(mob.y_body_rot, yaw)
+                        } else {
+                            yaw
+                        };
                         mob.y_body_rot = yaw;
                         if kind == mc_bamboo_blocks::entity::mob::MobType::Mooshroom {
                             // 哞菇场景借 wool 字段选品种。
