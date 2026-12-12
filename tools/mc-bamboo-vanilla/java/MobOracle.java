@@ -38179,7 +38179,32 @@ public final class MobOracle {
             }
         }
 
+        private static void maceSmash(List<Sc> all) {
+            Sc sc = new Sc("hurt_pvp_mace_smash", 42);
+            sc.trace = true;
+            sc.meleeTrace = true;
+            give(sc.player(2.5, 67.0, 0.5, -90.0F, 35.0F), "main", Items.MACE, 1);
+            sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            sc.player(4.5, 64.0, 2.5, 90.0F, 0.0F);
+            sc.block(2, 66, 0, Blocks.STONE.defaultBlockState());
+            sc.move(19, 0, 2.5, 67.0, 0.5, true)
+                    .move(20, 0, 3.4, 67.0, 0.5, true)
+                    .move(21, 0, 3.4, 66.6, 0.5, false)
+                    .move(22, 0, 3.4, 66.1, 0.5, false)
+                    .move(23, 0, 3.4, 65.5, 0.5, false)
+                    .move(24, 0, 3.4, 64.8, 0.5, false)
+                    .attackPlayer(24, 0, 1)
+                    .move(25, 0, 3.4, 64.81, 0.5, false)
+                    .move(26, 0, 3.4, 64.74, 0.5, false)
+                    .move(27, 0, 3.4, 64.59, 0.5, false)
+                    .move(28, 0, 3.4, 64.37, 0.5, false)
+                    .move(29, 0, 3.4, 64.08, 0.5, false)
+                    .move(30, 0, 3.4, 64.0, 0.5, true);
+            all.add(sc);
+        }
+
         private static void damage(List<Sc> all) {
+            maceSmash(all);
             combatFooting(all);
             meleeAttacks(all);
             movingTargets(all);
@@ -39223,6 +39248,10 @@ public final class MobOracle {
                                 buf.release();
                             }
                         }
+                    }
+                    if (scene.name.equals("player_event_hurt_pvp_mace_smash") && tick == 24
+                            && (players.get(1).getHealth() >= 10.0F || players.get(2).getDeltaMovement().y <= 0.5)) {
+                        throw new IllegalStateException(scene.name);
                     }
                     if (scene.name.startsWith("player_event_hurt_pvp_on_") && tick == 20
                             && (players.get(1).hurtTime == 0

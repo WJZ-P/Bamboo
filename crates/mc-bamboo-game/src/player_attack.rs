@@ -620,16 +620,12 @@ fn mace_smash_effects(world: &mut World<'_>, plan: &AttackPlan) {
     push_sound(world, plan.position, name);
     // `MaceItem.getKnockbackPower`：`(3.5 − dist) · 0.7 · (fall>5 ? 2 : 1) · (1 − 击退抗性)`，
     // 其中 `dist` 是候选到**主目标**的距离（`candidate − target`），乘数是攻击者的摔落。
-    for candidate in &plan.mace_targets {
+    for candidate in plan.mace_targets.iter().filter(|target| !target.is_player) {
         let vector = candidate.position.subtract(plan.enemy_position);
         let Some(push) = impact_push(vector, candidate.knockback_resistance, fall) else {
             continue;
         };
-        if candidate.is_player {
-            world.push_player(candidate.id, push);
-        } else {
-            world.push_mob(candidate.id, push);
-        }
+        world.push_mob(candidate.id, push);
     }
 }
 
@@ -2023,6 +2019,36 @@ fn land_attack(
         interaction::send_effects(region, Some(id), &effects);
         hit
     };
+    // MaceItem 直接给被推开的玩家发速度，Entity.push 另标记旁观者同步。
+    // MaceItem sends directly to pushed players. Entity.push also requests observer updates.
+    if hit && plan.smash && target.enemy.is_some() {
+        for candidate in plan.mace_targets.iter().filter(|target| target.is_player) {
+            let vector = candidate.position.subtract(plan.enemy_position);
+            let Some(push) = impact_push(
+                vector,
+                candidate.knockback_resistance,
+                plan.smash_fall_distance,
+            ) else {
+                continue;
+            };
+            let id = PlayerId(candidate.id);
+            let Some(player) = region.players.get_mut(&id) else {
+                continue;
+            };
+            let (velocity, grounded) = crate::player_move::melee_motion(&region.chunks, player);
+            player.on_ground = grounded;
+            player.motion.delta = velocity.add(push);
+            player.motion.travel_active = true;
+            player.sync.needs_sync = true;
+            region.links.send(
+                id,
+                &SetEntityMotion {
+                    entity_id: id.0,
+                    movement: player.motion.delta,
+                },
+            );
+        }
+    }
     if let Some((old, grounded, travel_active)) = old_target_movement
         && let Some(player) = region.players.get_mut(&PlayerId(entity_id))
     {
@@ -2178,6 +2204,7 @@ fn finish_hit(
         && let Some(player) = region.players.get_mut(&id)
     {
         player.motion.delta.y = SMASH_IMPULSE_Y;
+        player.motion.travel_active = true;
         player.motion.fall_distance = 0.0;
         let movement = player.motion.delta;
         let packet = encode_frames(&SetEntityMotion {

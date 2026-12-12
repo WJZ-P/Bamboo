@@ -1476,6 +1476,7 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     }
     let blocks = &PlayerBlocks::new(&region.chunks, &region.block_entities);
     let start = player.position();
+    let was_supported = player.motion.supporting_block.is_some();
     let from_last = change.target.subtract(player.motion.last_good);
     let moved_up = from_last.y > 0.0;
     if player.on_ground && !change.on_ground && moved_up {
@@ -1624,6 +1625,22 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     };
     let on_climbable = crate::player_glide::on_climbable(player, blocks);
     player.motion.travel_active |= on_climbable;
+    // 走出边沿的第一步仍带着上一次碰地后的向下速度。
+    // The first step off a ledge retains the downward velocity after the last floor collision.
+    if was_supported
+        && !player.motion.travel_active
+        && !player.sync.flying
+        && !fall_flying
+        && !player.motion.no_physics
+        && player.motion.tick_count > 0
+        && (player.motion.supporting_block.is_none()
+            || (crossed && !supported(blocks.chunks, player)))
+    {
+        if player.motion.delta == Vec3::default() {
+            player.motion.delta = riding_travel_delta(player);
+        }
+        player.motion.travel_active = true;
+    }
     let swimming = !fall_flying && player.motion.body_height == SWIMMING_BODY && !player.on_ground;
     let move_state = crate::stats::movement::MoveState {
         swimming,
