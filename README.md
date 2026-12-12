@@ -1944,7 +1944,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   SNBT 能解析和打印，`/tellraw`、`/title` 的文本组件和 `/particle` 的选项已经用上了它。
 - 物品上的 `block_entity_data` 按 `BlockItem.updateCustomBlockEntityTag` 写进方块实体，但只保留我们认识的字段：
   唱片机的 `RecordItem`、自定义名和锁。不认识的键丢掉。命令方块、讲台、告示牌、悬挂告示牌、刷怪笼和试炼刷怪笼
-  按非管理员跳过。容器、雕纹书架和饰纹陶罐的物品格跟官方一样被 `container` 组件覆盖（没有这个组件就是空的）。
+  （`onlyOpCanSetNbt`）只在放置者 `canUseGameMasterBlocks`（创造模式且至少游戏管理员）时照 `TypedEntityData.loadInto`
+  把整段并进方块实体再读回，其余玩家跳过。容器、雕纹书架和饰纹陶罐的物品格跟官方一样被 `container` 组件覆盖（没有这个组件就是空的）。
   创造模式 Ctrl+中键把这些数据还给物品。唱片机不写 `ticks_since_song_started`。营火上的食物不在这份数据里。
   放下的方块实体只留官方 `applyImplicitComponents` 读的那几项，物品上多出来的组件
   （比如旗帜上的 `lore`）不进方块实体，中键也还不回来。
@@ -2010,7 +2011,6 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - **已知差异**：
     - 多岛排队端口（`GlobalPort::Queued`，岛在自己的线程上跑计划刻）下，命令方块里的全局类命令（`time`、`gamerule`、`weather`、`scoreboard`、`team` 等）和岛上跑的函数一样，连同绑定的来源排给主控，在岛上算成功（`SuccessCount` 加一）；主控交回时才执行，那时已经不在这个命令方块的输出捕获里：这条命令的输出不进 `LastOutput`、不广播给 OP，执行失败也不会把 `SuccessCount` 改回去；只碰计分板 / 命令存储的先在岛的快照上试做，同一刻后面的命令读得到，其余的刻末才落地，同一刻里后面的计划刻读不到。单岛（缺省）和精确模式走直接端口，逐位按官方。见 `docs/world-model-design.md` 8.8.1。
     - `LastExecution` 用岛的时钟，精确模式下等于世界的 `GameTime`；多岛合并后可能差一个平移。
-    - 物品上的 `block_entity_data` 按非管理员不写进命令方块（见下面组件一节）；`setPlacedBy` 仍照官方按物品有没有这个组件决定要不要按 `send_command_feedback` 设 `TrackOutput`、设自动。
     - 命令执行期间用 `/data get block` 读这个命令方块，看到的 `SuccessCount` / `LastOutput` 是执行前的值（官方回调当场改字段），和命令方块矿车相同。
 - 书与笔可以写字和署名，成书写回物品栏，并经当前打开的菜单同步。右键成书会发 `open_book`。
   没有聊天过滤，成书不带 `filtered` 文本。选择器、计分板和 NBT 解析不了，页面留原文，仍然标成 `resolved`。
@@ -2019,7 +2019,6 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （官方用物品实体自己的随机源，不碰 `level.random`）。创造模式物品栏满了时取回的书按官方清掉，不掉在地上。
   活塞推动不带走台上的书。讲台菜单不能用光标把书从槽里拿出来，
   取书只走按钮。旁观者可以打开讲台，按钮全部忽略。冒险模式能翻页，不能取书。
-  从物品放置讲台时统一按非管理员处理，即使操作者是 OP，也不写入物品里的 `block_entity_data`。
 - 存档已经接进区块的加载和卸载，但只做 Anvil、只支持 26.3 新布局，且有一批内容不存，
   见上面「存档已知限制」和 `docs/m3-storage.md`。方块实体内容、计划刻、红石记忆、机器状态、
   方块实体带来的物品组件、命令方块、讲台上的书和已建模实体的官方 NBT 都能整块组装并与官方

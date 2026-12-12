@@ -26,6 +26,7 @@ use mc_bamboo_protocol::{
         value::{BannerLayer, ResolvableProfile},
     },
     item::ItemStack,
+    packet::play::GameMode,
     text::Component,
 };
 use tracing::debug;
@@ -128,16 +129,23 @@ fn is_container(kind: i32) -> bool {
 
 /// 官方 `BlockItem.updateBlockEntityComponents`：把放下去的物品上的组件搬进方块实体。
 ///
-/// 官方在这之前先走 `updateCustomBlockEntityTag`。没有权限系统，一律按非管理员：
-/// `onlyOpCanSetNbt` 的方块实体不写入这段 NBT。
+/// 官方在这之前先走 `updateCustomBlockEntityTag`：`onlyOpCanSetNbt` 的方块实体（命令方块、
+/// 讲台、告示牌、刷怪笼……）只有放置者 `canUseGameMasterBlocks`（创造模式且至少游戏管理员）
+/// 时才整段读进 `block_entity_data`，见 [`load_op_only_data`]；其余玩家放下时不吃这段 NBT。
 ///
-/// `updateCustomBlockEntityTag` runs first. There is no permission system, so every
-/// player is treated as a non-operator and `onlyOpCanSetNbt` block entities skip the tag.
-pub(crate) fn apply(region: &mut Region, pos: BlockPos, _placer: PlayerId, stack: &ItemStack) {
+/// `updateCustomBlockEntityTag` runs first: an `onlyOpCanSetNbt` block entity (command
+/// blocks, lecterns, signs, spawners...) loads the whole `block_entity_data` only when the
+/// placer `canUseGameMasterBlocks` (creative and at least gamemaster), see
+/// [`load_op_only_data`]; for anyone else the tag is skipped.
+pub(crate) fn apply(region: &mut Region, pos: BlockPos, placer: PlayerId, stack: &ItemStack) {
     let Some(kind) = block_entity_kind(region, pos) else {
         return;
     };
     let patch = stack.patch();
+    let op_only = only_op_can_set_nbt(kind);
+    if op_only && can_use_game_master_blocks(region, placer) {
+        load_op_only_data(region, pos, kind, &patch);
+    }
     let mut implicit = ComponentPatch::new();
     for &component in implicit_components(kind) {
         let value = defaults::resolve(stack.item, &patch, component)
@@ -204,10 +212,10 @@ pub(crate) fn apply(region: &mut Region, pos: BlockPos, _placer: PlayerId, stack
             });
         container_loot::set(&mut region.containers, pos, container, loot);
     }
-    // 非管理员：`onlyOpCanSetNbt` 的方块实体不吃 `block_entity_data`。
+    // `onlyOpCanSetNbt` 的方块实体只在上面按管理员整段读过。
     //
-    // Non-operators: block entities in `onlyOpCanSetNbt` ignore `block_entity_data`.
-    if !only_op_can_set_nbt(kind) {
+    // `onlyOpCanSetNbt` block entities only took the whole tag above, for operators.
+    if !op_only {
         merge_block_entity_data(region, pos, kind, &patch, &mut implicit);
     }
 
@@ -783,9 +791,56 @@ fn stores_items(kind: i32) -> bool {
     is_container(kind) || kind == entities::DECORATED_POT || kind == entities::CHISELED_BOOKSHELF
 }
 
-/// 官方 `BlockEntityType.onlyOpCanSetNbt`。没有权限系统，这些类型不吃自定义 NBT。
+/// `Player.canUseGameMasterBlocks`：`instabuild`（创造模式）且权限至少游戏管理员。找不到
+/// 放置者（官方 `player == null`）时为假。
 ///
-/// `BlockEntityType.onlyOpCanSetNbt`. With no permission system these types skip custom NBT.
+/// `Player.canUseGameMasterBlocks`: `instabuild` (creative) and at least gamemaster. False
+/// without a placer (vanilla `player == null`).
+fn can_use_game_master_blocks(region: &Region, placer: PlayerId) -> bool {
+    region.players.get(&placer).is_some_and(|player| {
+        matches!(player.game_mode, GameMode::Creative)
+            && player.permission_level >= mc_bamboo_command::permission::GAMEMASTERS
+    })
+}
+
+/// 管理员放下 `onlyOpCanSetNbt` 的方块实体：官方 `TypedEntityData.loadInto`，类型对得上时把
+/// `saveCustomOnly` 的结果复制一份、并进物品上的 NBT（`CompoundTag.merge`，复合标签逐层合并），
+/// 和原来不一样才 `loadCustomOnly` 再 `setChanged`。命令方块的 `loadAdditional` 会
+/// `setAutomatic`，自动的这时就排第一刻（见 `command_block::after_load`）。
+///
+/// An operator places an `onlyOpCanSetNbt` block entity: vanilla `TypedEntityData.loadInto`.
+/// When the type matches, copy the `saveCustomOnly` result, merge the item's tag into it
+/// (`CompoundTag.merge`, compounds merged level by level), and only when it changed
+/// `loadCustomOnly` and `setChanged`. A command block's `loadAdditional` runs `setAutomatic`,
+/// so an automatic one schedules its first tick here (see `command_block::after_load`).
+fn load_op_only_data(region: &mut Region, pos: BlockPos, kind: i32, patch: &ComponentPatch) {
+    let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA) else {
+        return;
+    };
+    if data.kind != kind {
+        return;
+    }
+    let Ok(Tag::Compound(mut saved)) = crate::region::block_entity_cell::read(region, pos) else {
+        return;
+    };
+    saved.retain(|(key, _)| !crate::region::block_entity_cell::METADATA.contains(&key.as_str()));
+    let saved = Tag::Compound(saved);
+    let mut merged = saved.clone();
+    merged.merge_from(&Tag::Compound(data.tag.clone()));
+    if merged == saved {
+        return;
+    }
+    // 读不动时官方只记日志、退回原来的标签；`write` 失败时这一格本来就没动。
+    // Vanilla only logs and falls back to the saved tag when loading fails; a failed `write`
+    // leaves the cell untouched already.
+    if crate::region::block_entity_cell::set_data(region, pos, &merged).is_err() {
+        debug!(?pos, "operator block_entity_data could not be loaded");
+    }
+}
+
+/// 官方 `BlockEntityType.onlyOpCanSetNbt`（`BlockEntityTypes.OP_ONLY_CUSTOM_DATA`）。
+///
+/// `BlockEntityType.onlyOpCanSetNbt` (`BlockEntityTypes.OP_ONLY_CUSTOM_DATA`).
 fn only_op_can_set_nbt(kind: i32) -> bool {
     matches!(
         kind,
