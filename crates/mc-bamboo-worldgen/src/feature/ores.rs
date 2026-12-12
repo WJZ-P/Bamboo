@@ -87,6 +87,38 @@ impl OreScratch {
     }
 }
 
+// 同一矿脉里确定性的目标规则只看方块状态和高度。每个目标保留最近八个
+// 高度的结果，碰撞时核对完整键。空气暴露检查和随机规则仍逐格执行。
+// Deterministic targets depend only on state and height within a vein. Check
+// both on a slot hit. Exposure checks and random predicates still run per cell.
+struct VeinMatches<'a> {
+    rule: &'a RuleTest,
+    rows: [Option<(u32, i32, bool)>; 8],
+}
+
+impl<'a> VeinMatches<'a> {
+    fn new(rule: &'a RuleTest) -> Option<Self> {
+        (!rule.uses_random()).then_some(Self {
+            rule,
+            rows: [None; 8],
+        })
+    }
+
+    fn test(&mut self, state: u32, pos: (i32, i32, i32), random: &WorldgenRandom) -> bool {
+        let (x, y, z) = pos;
+        let slot = &mut self.rows[y as usize & 7];
+        if let Some((old, height, result)) = *slot
+            && old == state
+            && height == y
+        {
+            return result;
+        }
+        let result = self.rule.test(state, x, y, z, random);
+        *slot = Some((state, y, result));
+        result
+    }
+}
+
 /// `OreFeature.doPlace`，参数顺序照方法签名。
 #[allow(clippy::too_many_arguments)]
 fn do_place(
@@ -151,6 +183,13 @@ fn do_place(
         }
     }
 
+    let mut matches: [_; 2] = std::array::from_fn(|i| {
+        let (rule, _) = ore.targets.get(i)?;
+        if world.is_live() {
+            return None;
+        }
+        VeinMatches::new(rule)
+    });
     let mut placed = 0usize;
     for sphere in spheres.iter().take(size) {
         let radius = sphere[3];
@@ -211,8 +250,12 @@ fn do_place(
                         continue;
                     }
                     let state = world.get_block(x, y, z);
-                    for (rule, replacement) in &ore.targets {
-                        if can_place_ore(ore, rule, world, random, state, x, y, z) {
+                    for (i, (rule, replacement)) in ore.targets.iter().enumerate() {
+                        let accepted = match matches.get_mut(i) {
+                            Some(Some(cache)) => cache.test(state, (x, y, z), random),
+                            _ => rule.test(state, x, y, z, random),
+                        };
+                        if accepted && passes_air_check(ore, world, random, x, y, z) {
                             if world.set_block(x, y, z, *replacement) {
                                 placed += 1;
                             }
@@ -258,7 +301,7 @@ pub fn place_scattered(
         let (x, y, z) = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
         let state = world.get_block(x, y, z);
         for (rule, target_state) in &ore.targets {
-            if can_place_ore(ore, rule, world, random, state, x, y, z) {
+            if rule.test(state, x, y, z, random) && passes_air_check(ore, world, random, x, y, z) {
                 world.set_block_with_heightmaps(x, y, z, *target_state);
                 break;
             }
@@ -281,20 +324,14 @@ fn scattered_offset(random: &WorldgenRandom, max_distance: i32) -> i32 {
 }
 
 /// `AbstractOreFeature.canPlaceOre`。
-#[allow(clippy::too_many_arguments)]
-fn can_place_ore(
+fn passes_air_check(
     ore: &OreFeature,
-    rule: &RuleTest,
     world: &FeatureWorld<'_>,
     random: &WorldgenRandom,
-    state: u32,
     x: i32,
     y: i32,
     z: i32,
 ) -> bool {
-    if !rule.test(state, x, y, z, random) {
-        return false;
-    }
     // shouldSkipAirCheck：chance <= 0 直接 true；>= 1 直接 false；
     // 否则 nextFloat() >= chance 时跳过检查（即 true）。
     let chance = ore.discard_chance_on_air_exposure;
@@ -333,6 +370,38 @@ fn is_adjacent_to_air(world: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> bool 
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn vein_predicates_check_height_and_state_after_slot_collisions() {
+        use crate::random::Algorithm;
+        use mc_bamboo_data::blocks;
+        let rng = WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(17));
+        let rule = RuleTest::AllOf(vec![
+            RuleTest::Tag("minecraft:stone_ore_replaceables".into()),
+            RuleTest::Height { min: -1, max: 0 },
+        ]);
+        let mut cache = VeinMatches::new(&rule).unwrap();
+        assert!(
+            VeinMatches::new(&RuleTest::Not(Box::new(RuleTest::RandomBlock {
+                block: "minecraft:stone".into(),
+                probability: 0.4,
+            })))
+            .is_none()
+        );
+        for (y, state) in [
+            (-1, blocks::STONE),
+            (7, blocks::STONE),
+            (-1, blocks::STONE),
+            (-1, blocks::AIR),
+            (0, blocks::STONE),
+            (0, blocks::STONE),
+        ] {
+            assert_eq!(
+                cache.test(state, (2, y, 5), &rng),
+                rule.test(state, 2, y, 5, &rng)
+            );
+        }
+    }
 
     #[test]
     fn ore_scratch_resets_visited_cells_across_sizes() {
