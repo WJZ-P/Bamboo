@@ -2333,6 +2333,7 @@ dependencies = [
  "md-5",
  "native-tls",
  "rand",
+ "rustix",
  "serde",
  "serde_json",
  "sha1",

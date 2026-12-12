@@ -1153,9 +1153,11 @@ impl DirectorHost {
         } else if cancelled {
             TaskResult::Cancelled
         } else {
-            TaskResult::DecodeFailed {
-                error: error.to_string(),
+            let error = error.to_string();
+            if let Some(io) = &self.io {
+                crate::diagnostics::chunk_io_failure(io, pos, "load", "chunk", &error);
             }
+            TaskResult::DecodeFailed { error }
         }
     }
 
@@ -4054,7 +4056,12 @@ impl DirectorHost {
                     );
                     let bytes = match error {
                         Some(message) => {
-                            tracing::warn!(%message, ?pos, generation, "chunk read failed; treating as missing");
+                            tracing::error!(%message, ?pos, generation, "chunk read failed; treating as missing");
+                            if let Some(io) = &self.io {
+                                crate::diagnostics::chunk_io_failure(
+                                    io, pos, "load", "chunk", &message,
+                                );
+                            }
                             None
                         }
                         None if chunk.is_none() => None,
@@ -4187,6 +4194,18 @@ impl DirectorHost {
                     error,
                 } => {
                     tracing::error!(%path, %error, ?pos, ?seq, "chunk IO write failed");
+                    if let (Some(io), Some(pos)) = (&self.io, pos) {
+                        let storage = match std::path::Path::new(&path)
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                        {
+                            Some("entities") => "entities",
+                            Some("poi") => "poi",
+                            _ => "chunk",
+                        };
+                        crate::diagnostics::chunk_io_failure(io, pos, "save", storage, &error);
+                    }
                     self.io_failures += 1;
                     self.consecutive_io_failures += 1;
                     let entities_only = seq.is_some_and(|seq| self.entity_only_seqs.remove(&seq));

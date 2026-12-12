@@ -368,9 +368,14 @@ impl RegionFile {
         if id & EXTERNAL_FLAG != 0 {
             let compression = RegionCompression::from_id(id & !EXTERNAL_FLAG)?;
             let mut external = Vec::new();
-            File::open(self.external_path(pos))
-                .map_err(|_| AnvilError::MissingExternal)?
-                .read_to_end(&mut external)?;
+            let path = self.external_path(pos);
+            // 缺少外置流时官方直接返回空，不走读取异常的报告路径。
+            // A missing external stream returns no chunk and bypasses the IO failure report.
+            if !path.is_file() {
+                tracing::error!(path = %path.display(), "external chunk path is not a file");
+                return Ok(None);
+            }
+            File::open(path)?.read_to_end(&mut external)?;
             // 官方把桩留在 .mca；早期 Bamboo 会在 .mcc 里也写一遍，仍允许读回。
             // Vanilla keeps the stub in the .mca; older Bamboo duplicated it in the .mcc.
             let body = external
@@ -913,6 +918,20 @@ mod tests {
         });
         assert!(reused >= 2, "分配到的扇区在头之后");
         assert_eq!(region.read(b, 1 << 20), Ok(Some(vec![1, 2])));
+    }
+
+    #[test]
+    fn missing_external_chunk_is_absent_without_a_backup_or_header_change() {
+        let dir = TempDir::new("missing-external");
+        let mut region =
+            open_region(&dir.0, RegionPos { x: 0, z: 0 }, RegionCompression::None).unwrap();
+        let pos = ChunkPos::new(5, 6);
+        region.write(pos, Some(&vec![1; 1 << 20]), 7).unwrap();
+        let raw = fs::read(region.path()).unwrap();
+        fs::remove_file(region.external_path(pos)).unwrap();
+        assert_eq!(region.read(pos, 1 << 24), Ok(None));
+        assert_eq!(fs::read(region.path()).unwrap(), raw);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 1);
     }
 
     #[test]

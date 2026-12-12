@@ -45,6 +45,7 @@ uuid.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 flate2.workspace = true

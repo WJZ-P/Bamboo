@@ -265,6 +265,23 @@ fn spawn_writer<S: Sink>(
     shared
 }
 
+fn write_report(path: &Path, body: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent().filter(|dir| dir.ends_with("debug")) {
+        fs::create_dir_all(dir)?;
+        #[cfg(unix)]
+        {
+            let fs = rustix::fs::statvfs(dir)?;
+            if fs.f_bavail.saturating_mul(fs.f_frsize) < 8192 {
+                return Err(io::Error::new(
+                    io::ErrorKind::StorageFull,
+                    "insufficient space for chunk report",
+                ));
+            }
+        }
+    }
+    fs::write(path, body)
+}
+
 /// 写线程的主循环：行、报告、刷盘请求按到达顺序处理。
 ///
 /// The writer thread's main loop: lines, reports and flush requests are
@@ -294,7 +311,7 @@ fn run_writer<S: Sink>(mut sink: S, receiver: &mpsc::Receiver<Message>, shared: 
                 sink.write(&bytes);
             }
             Message::Report(path, body) => {
-                if let Err(error) = fs::write(&path, body) {
+                if let Err(error) = write_report(&path, &body) {
                     eprintln!("bamboo: cannot write {} ({error})", path.display());
                 }
             }
@@ -665,6 +682,17 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn chunk_io_report_creates_the_debug_directory_on_first_failure() {
+        let root = Temp::new();
+        let file = root
+            .0
+            .join("debug/chunk-world-2026-12-13_08.02.01-server.txt");
+        assert!(!file.parent().unwrap().exists());
+        write_report(&file, "failure").unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "failure");
     }
 
     fn detached_shared() -> (Arc<Shared>, mpsc::Receiver<Message>) {

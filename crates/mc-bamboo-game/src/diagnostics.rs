@@ -225,6 +225,58 @@ pub fn write_island_dead_report(log_body: &str) {
     let _ = fs::write(path, body);
 }
 
+/// 区块错误保留诊断信息，世界线程只投递到已有的报告写线程。
+/// Preserve chunk IO diagnostics through the existing report writer off the world thread.
+pub(crate) fn chunk_io_failure(
+    io: &mc_bamboo_storage::chunk_io::ChunkIo,
+    pos: mc_bamboo_core::ChunkPos,
+    operation: &str,
+    storage: &str,
+    error: &str,
+) {
+    let (Some(state), Some(background)) = (STATE.get(), BACKGROUND.get()) else {
+        return;
+    };
+    let Some(root) = state.dir.parent() else {
+        return;
+    };
+    let (file, body) = chunk_report(
+        io.level_id(),
+        io.dim(),
+        pos,
+        operation,
+        storage,
+        error,
+        &timestamp(),
+    );
+    let _ = (background.write_report)(root.join("debug").join(file), body);
+}
+
+fn chunk_report(
+    level: &str,
+    dim: mc_bamboo_core::DimId,
+    pos: mc_bamboo_core::ChunkPos,
+    operation: &str,
+    storage: &str,
+    error: &str,
+    stamp: &str,
+) -> (String, String) {
+    let clean = level.replace(
+        [
+            '/', '\n', '\r', '\t', '\0', '\x0c', '`', '?', '*', '\\', '<', '>', '|', '"', ':', '.',
+        ],
+        "_",
+    );
+    let file = format!("chunk-{clean}-{stamp}-server.txt");
+    let body = format!(
+        "---- Minecraft Chunk IO Error Report ----\n\nTime: {stamp}\nDescription: Chunk {operation} failure\n\n{error}\n\n-- Chunk Info --\nLevel: {level}\nDimension: {}\nStorage: {storage}\nPosition: [{}, {}]\n",
+        dim.key(),
+        pos.x,
+        pos.z
+    );
+    (file, body)
+}
+
 /// panic 钩子的主体：写报告、记一条 ERROR、把日志刷盘。
 ///
 /// The panic hook body: write the report, log one ERROR line, flush the log.
@@ -501,6 +553,30 @@ fn report_path(prefix: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chunk_io_report_keeps_the_level_and_sanitizes_only_the_file_name() {
+        let (file, text) = chunk_report(
+            "foo.bar/baz:?*",
+            mc_bamboo_core::DimId::Nether,
+            mc_bamboo_core::ChunkPos::new(3, -7),
+            "load",
+            "chunk",
+            "truncated data",
+            "2026-12-13_08.02.01",
+        );
+        assert_eq!(file, "chunk-foo_bar_baz___-2026-12-13_08.02.01-server.txt");
+        for expected in [
+            "Chunk load failure",
+            "truncated data",
+            "Level: foo.bar/baz:?*",
+            "Dimension: minecraft:the_nether",
+            "Storage: chunk",
+            "Position: [3, -7]",
+        ] {
+            assert!(text.contains(expected), "{text}");
+        }
+    }
 
     fn spot(name: &str, x: f64) -> Arc<PlayerSpot> {
         Arc::new(PlayerSpot::new(name, Vec3::new(x, 64.0, -3.5)))

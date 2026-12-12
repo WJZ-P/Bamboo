@@ -409,6 +409,16 @@ impl StructureReader {
 }
 
 impl ChunkIo {
+    /// 报告里使用存档目录名作为关卡标识。
+    /// Identify the level by its save directory name in IO reports.
+    pub fn level_id(&self) -> &str {
+        self.dir
+            .root()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("world")
+    }
+
     /// 这条 IO 线程管的维度。
     ///
     /// The dimension this IO thread serves.

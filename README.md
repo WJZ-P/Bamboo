@@ -326,8 +326,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   实体按盘上的内容恢复；Director 把盘上阶段记进记录，只跑它之后的阶段到 `Full`。
   下次写盘写真实阶段（官方 `getPersistedStatus()`），只有完工才写 `minecraft:full`。
   `.mcc` 外置大区块可与官方双向读写，兼容旧 Bamboo 写出的带桩文件；
-  丢失外置载荷和其他读坏情况会记 warn，
-  按缺失区块从头生成，不另存坏数据备份。官方 codec 的多阶段往返对拍见 `mc-bamboo-vanilla resume-world`：
+  外置载荷缺失时按官方记录错误并视作区块缺失。普通区块读错会重新生成，读写异常由后台写入
+  `debug/chunk-<关卡>-<本地时间>-server.txt`。官方也只保存诊断信息，不复制损坏的区域文件。
+  官方 codec 的多阶段往返对拍见 `mc-bamboo-vanilla resume-world`：
   每个能存盘的阶段 × 四种邻居状态组合，逐格比方块、群系、高度图、方块实体、光照和结构，
   带结构 / 不带结构各一组，含三种改坏确认，全部 0 不一致。
 - 玩家文件名照官方 `getStringUUID()` 用带连字符 UUID；坏玩家文件另存
