@@ -10,6 +10,7 @@ enum Defense {
     None,
     Invulnerability,
     Shield,
+    ShieldStun,
 }
 
 #[derive(Debug, PartialEq)]
@@ -95,7 +96,7 @@ fn attack_with(
         -90.0
     };
     let pos = player.position().add(Vec3::new(0.5, 0.0, 0.0));
-    if defense == Defense::Shield {
+    if matches!(defense, Defense::Shield | Defense::ShieldStun) {
         player.inventory.slots[crate::inventory::OFF_HAND] =
             mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::SHIELD, 1);
         assert!(crate::player_shield::start(
@@ -171,6 +172,12 @@ fn attack_with(
     });
     client.take_frames();
     let uid = server.spawn_entity(attacker);
+    if defense == Defense::ShieldStun {
+        server
+            .region()
+            .entities
+            .with_mut(uid, |row| row.random = JavaRandom::new(0));
+    }
     server.tick();
     let world_random_seed = server.region().random.source().seed();
     let attacker = server.region().entities.get(uid).unwrap();
@@ -247,8 +254,20 @@ fn compare(kind: MobType, defense: Defense) {
             (landed, i32::from(landed))
         );
     }
-    if defense == Defense::Shield {
+    if matches!(defense, Defense::Shield | Defense::ShieldStun) {
         assert!(precise.shield_damage.is_some_and(|wear| wear > 0));
+    }
+    if defense == Defense::ShieldStun {
+        // 格挡时设为 40，随后同刻 Ravager.aiStep 递减一次。
+        // Blocking sets 40 before Ravager.aiStep decrements it in the same tick.
+        assert_eq!(parallel.stunned_ticks, 39);
+        assert!(
+            parallel
+                .sounds
+                .contains(&i32::from(mc_bamboo_data::sounds::sound_event(
+                    "minecraft:entity.ravager.stunned",
+                )))
+        );
     }
     assert_eq!(parallel, precise, "{kind:?}, {defense:?}");
 }
@@ -280,6 +299,7 @@ fn ravager_refused_melee() {
 #[test]
 fn ravager_blocked_melee() {
     compare(MobType::Ravager, Defense::Shield);
+    compare(MobType::Ravager, Defense::ShieldStun);
 }
 
 macro_rules! compare_melee {
