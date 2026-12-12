@@ -505,6 +505,7 @@ pub fn can_be_collided_with(public: &EntityPublic, mover_is_happy_ghast: bool) -
 impl Default for KindState {
     fn default() -> Self {
         Self::Tnt {
+            used_portal: false,
             owner: None,
             owner_uuid: None,
             invulnerable: false,
@@ -517,6 +518,7 @@ impl Default for KindState {
 pub enum KindState {
     FallingBlock(FallingBlockState),
     Tnt {
+        used_portal: bool,
         owner: Option<EntityUid>,
         owner_uuid: Option<[u8; 16]>,
         /// `Entity.invulnerable`，见 [`super::PrimedTnt::invulnerable`]。
@@ -879,11 +881,13 @@ impl EntityRow {
             (
                 KindPublic::Tnt { fuse },
                 KindState::Tnt {
+                    used_portal,
                     owner,
                     owner_uuid,
                     invulnerable,
                 },
             ) => EntityKind::Tnt(PrimedTnt {
+                used_portal,
                 fuse,
                 owner,
                 owner_uuid,
@@ -1065,11 +1069,13 @@ impl Entity {
             (
                 KindPublic::Tnt { fuse },
                 KindState::Tnt {
+                    used_portal,
                     owner,
                     owner_uuid,
                     invulnerable,
                 },
             ) => EntityKind::Tnt(PrimedTnt {
+                used_portal,
                 fuse: *fuse,
                 owner,
                 owner_uuid,
@@ -1253,6 +1259,7 @@ impl Entity {
             EntityKind::Tnt(data) => (
                 KindPublic::Tnt { fuse: data.fuse },
                 KindState::Tnt {
+                    used_portal: data.used_portal,
                     owner: data.owner,
                     owner_uuid: data.owner_uuid,
                     invulnerable: data.invulnerable,

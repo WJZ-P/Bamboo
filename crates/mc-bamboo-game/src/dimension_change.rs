@@ -619,6 +619,10 @@ pub(crate) fn admit_travelers(
     for (index, mut row) in rows.into_iter().enumerate() {
         let uid = row.public.uid;
         let pearl = match &mut row.state.kind {
+            KindState::Tnt { used_portal, .. } => {
+                *used_portal = true;
+                None
+            }
             KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl => {
                 if cross_dimension {
                     egg.reset_pearl_timer();

@@ -3138,3 +3138,68 @@ fn entity_pearl_checks_sleep_and_portal_rules_and_resets_living_impulse() {
     );
     assert_eq!((mob.impulse_impact, mob.impulse_grace_time), (None, 0));
 }
+
+#[test]
+fn portal_travel_for_falling_blocks_tnt_and_experience_orbs() {
+    use mc_bamboo_blocks::entity::EntityKind;
+    for dim in [DimId::Nether, DimId::End] {
+        let (mut server, client) = precise_world();
+        if dim == DimId::Nether {
+            build_overworld_portal(&mut server, client.id);
+        }
+        let ids = {
+            let region = region_of(&mut server, client.id);
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let y = if dim == DimId::End {
+                world.set_block(BlockPos::new(0, -59, 0), BlockState(blocks::END_PORTAL), 18);
+                -59
+            } else {
+                -58
+            };
+            let pos = Vec3::new(0.5, f64::from(y), 0.5);
+            [
+                world.spawn_entity(Entity::falling_block(
+                    BlockPos::new(0, y, 0),
+                    BlockState(blocks::SAND),
+                )),
+                world.spawn_entity(Entity::primed_tnt(pos, 0.0)),
+                world.spawn_entity(Entity::experience_orb(pos, 3)),
+            ]
+        };
+        let mut landed = [false; 3];
+        for _ in 0..60 {
+            server.tick();
+            for island in server
+                .world
+                .islands
+                .iter()
+                .filter(|island| dim_of(island.id) == dim)
+            {
+                for (n, uid) in ids.iter().enumerate() {
+                    if !landed[n]
+                        && let Some(entity) = island.region.entities.get(*uid)
+                    {
+                        match (n, entity.kind) {
+                            (0, EntityKind::FallingBlock(block)) => {
+                                assert!(block.state.is(blocks::SAND));
+                                assert_eq!(block.time, 1);
+                            }
+                            (1, EntityKind::Tnt(tnt)) => {
+                                assert!(tnt.used_portal);
+                                assert_eq!(tnt.fuse, 79);
+                            }
+                            (2, EntityKind::ExperienceOrb(orb)) => assert_eq!(orb.value, 3),
+                            _ => panic!("wrong traveler"),
+                        }
+                        landed[n] = true;
+                    }
+                }
+            }
+            if landed.iter().all(|v| *v) {
+                break;
+            }
+        }
+        assert_eq!(landed, [true; 3], "{dim:?}");
+    }
+}

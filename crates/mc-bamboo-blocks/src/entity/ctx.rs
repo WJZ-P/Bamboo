@@ -1976,6 +1976,7 @@ pub enum Command {
     },
     /// TNT 引信归零：整段爆炸，包括射线、洗牌、逐格破坏、连锁点燃、掉落和伤害物品。
     Explode {
+        used_portal: bool,
         center: Vec3,
         radius: f32,
         /// 发出者（点燃的 TNT）这一刻的公开数据：它已经被 `discard` 出表，
@@ -3231,11 +3232,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             context,
         } => world.game_event_for_entity(event, position, context, Some(me)),
         Command::Explode {
+            used_portal,
             center,
             radius,
             source,
             owner,
-        } => world.explode_tnt(center, radius, source, owner),
+        } => world.explode_tnt_inner(center, radius, source, owner, false, used_portal),
         Command::ExplodeMob {
             center,
             radius,

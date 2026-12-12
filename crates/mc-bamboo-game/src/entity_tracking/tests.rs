@@ -395,6 +395,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 fuse: (kind % 90) as i32,
             },
             KindState::Tnt {
+                used_portal: false,
                 owner: None,
                 owner_uuid: None,
                 invulnerable: false,

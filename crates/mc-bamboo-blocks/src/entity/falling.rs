@@ -50,7 +50,14 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         data.cancel_drop = updated.cancel_drop;
     }
     me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
-    // `handlePortal` 不在范围里。
+    // 下落方块在移动后才推进传送门，目标维度收到本刻加过的 time。
+    // Falling blocks process portals after movement. Carry the incremented age across.
+    if let Some(delay) = me.kind.portal_delay()
+        && me.handle_portal(ctx, delay)
+    {
+        me.kind = EntityKind::FallingBlock(data);
+        return;
+    }
     let mut pos = me.block_position();
     let is_concrete = data.state.is_a(BlockAncestor::ConcretePowderBlock);
     let mut stuck_in_water = is_concrete && ctx.blocks().fluid_state(pos).is_water();
