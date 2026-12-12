@@ -468,20 +468,20 @@ impl<'a> Generator<'a> {
             ),
             (4, 4, 4),
         );
-        let mut context = Context::new(self.cache_count);
-        let mut columns: Vec<Vec<f32>> = Vec::with_capacity(6);
-        for sampler in [
+        let mut context = Context::take_terrain(self.cache_count);
+        let columns = [
             &self.router.temperature,
             &self.router.vegetation,
             &self.router.continents,
             &self.router.erosion,
             &self.router.depth,
             &self.router.ridges,
-        ] {
+        ]
+        .map(|sampler| {
             let mut buffer = context.acquire(volume.len());
             sampler.sample_volume(&mut context, &mut buffer, &volume);
-            columns.push(buffer);
-        }
+            buffer
+        });
 
         let parameters = source.parameters();
         // 逐格按名字查注册表要做上万次字符串哈希；条目是固定的，先按条目下标排好。
@@ -522,9 +522,10 @@ impl<'a> Generator<'a> {
             }
             result.push(cells);
         }
-        for column in columns {
+        for column in columns.into_iter().rev() {
             context.release(column);
         }
+        context.recycle_terrain();
         let (first_target, first_leaf) =
             first.ok_or_else(|| "the chunk has no biome cells".to_owned())?;
         Ok(crate::biome_cache::Computed {
@@ -550,12 +551,11 @@ impl<'a> Generator<'a> {
         quart_y: i32,
         sections: usize,
     ) -> Result<Vec<Vec<u32>>, String> {
-        let mut context = Context::new(self.cache_count);
+        let mut context = Context::take_terrain(self.cache_count);
         let quart_x = java_floor_div(chunk_x * 16, 4);
         let quart_z = java_floor_div(chunk_z * 16, 4);
-        let mut result = Vec::with_capacity(sections);
-        for section_y in 0..sections {
-            let mut cells = Vec::with_capacity(64);
+        let mut result = RegionBiomes::end_sections(sections);
+        for (section_y, cells) in result.iter_mut().enumerate() {
             // 末地按区块中心的 x、z 和当前格的 y 取侵蚀值。每层的 16 个水平格相同。
             // End erosion uses the chunk centre in x/z and the cell's y. All 16 horizontal cells agree.
             for y in 0..4 {
@@ -566,8 +566,8 @@ impl<'a> Generator<'a> {
             for _ in 1..4 {
                 cells.extend_from_within(..16);
             }
-            result.push(cells);
         }
+        context.recycle_terrain();
         Ok(result)
     }
 
@@ -1603,6 +1603,27 @@ mod tests {
                     let y = section as i32 * 4 + (index / 4 % 4) as i32;
                     let z = cz * 4 + (index % 4) as i32;
                     assert_eq!(cell, generator.uncached_noise_biome(x, y, z));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recycled_end_biome_cells_are_rewritten_for_every_column() {
+        let generator =
+            Generator::for_dimension(Worldgen::shared().unwrap(), Dimension::End, 42).unwrap();
+        for (cx, cz) in [(0, 0), (100, -1), (-104, 7), (0, 0)] {
+            let region = generator.biome_region(cx, cz).unwrap();
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let x = (cx + dx) * 4;
+                    let z = (cz + dz) * 4;
+                    for y in 0..64 {
+                        assert_eq!(
+                            region.get(x, y, z),
+                            Some(generator.uncached_noise_biome(x, y, z))
+                        );
+                    }
                 }
             }
         }

@@ -126,7 +126,44 @@ pub struct RegionBiomes {
     chunks: Vec<ChunkBiomes>,
 }
 
+thread_local! {
+    static END_SECTIONS: std::cell::RefCell<Vec<Sections>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+// 多噪声的格子由群系缓存持有。末地的临时格子在视图释放后最多保留一组 3×3。
+// Multi-noise cells belong to the biome cache. Keep at most one 3×3 set of End buffers.
+impl Drop for RegionBiomes {
+    fn drop(&mut self) {
+        if matches!(self.center().sections, BiomeSections::Owned(_)) {
+            let _ = END_SECTIONS.try_with(|pool| {
+                let mut pool = pool.borrow_mut();
+                for chunk in self.chunks.drain(..) {
+                    if pool.len() == (SIDE * SIDE) as usize {
+                        break;
+                    }
+                    if let BiomeSections::Owned(sections) = chunk.sections
+                        && sections.capacity() <= 16
+                        && sections.iter().all(|section| section.capacity() <= 64)
+                    {
+                        pool.push(sections);
+                    }
+                }
+            });
+        }
+    }
+}
+
 impl RegionBiomes {
+    /// 取一块末地群系格的空间，写入前清除上一块的内容。
+    pub(crate) fn end_sections(count: usize) -> Sections {
+        let mut cells = END_SECTIONS.with_borrow_mut(Vec::pop).unwrap_or_default();
+        cells.resize_with(count, || Vec::with_capacity(64));
+        for section in &mut cells {
+            section.clear();
+        }
+        cells
+    }
+
     /// 按「中心在前、邻居按 `dx` 外层 `dz` 内层」的顺序接收 9 个区块的格子。
     ///
     /// 顺序和 `ChunkgenOracle` 造 region 的顺序一致：中心先跑 `createBiomes`，
