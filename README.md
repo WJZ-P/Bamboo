@@ -2164,7 +2164,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `predicate=` 在候选实体所在世界查命名战利品谓词。选项依书写顺序短路，未知谓词即使取反也无法命中。`tools/mc-bamboo-vanilla command-oracle` 把
   24 个选择器交给官方 26.3 的 `EntitySelectorParser` 逐项对拍，`--break-self-test` 故意改坏一处。
   `name=` 照官方 `getPlainTextName()`：自定义名字，否则是类型名（掉落物取物品名、下落的方块是「Falling 方块名」、村民按职业），翻译键按专用服务端自带的英语语言表展开。
-  已知差异：`/tp` 到非玩家实体只改实体表并在下一刻同步（官方 `Entity.teleportTo` 还处理跨维度、载具和即时位置包）；
+  已知差异：`/tp` 非玩家实体（跨维度和载具连同乘客都照官方 `Entity.teleport` 处理）只改实体表、下一刻由实体同步发位置；官方 `sendTeleportTransitionToPlayers` 当场给乘客里的玩家和跟踪它的玩家各发一个 `teleport_entity`，Bamboo 没有这一包；
   `sort=random` 按官方字节码用 `Collections.shuffle` 那份进程级、不带种子的 `java.util.Random`，
   Bamboo 用独立的进程级 `JavaRandom`，不会推进 `level.random` 或任何实体随机源。
 - 小命令（分支 `commands-small`）：`/tag`、`/attribute`、`/recipe`、`/spreadplayers`、`/spectate`、`/rotate`、
