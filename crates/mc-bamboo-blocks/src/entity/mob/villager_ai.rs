@@ -2891,6 +2891,16 @@ fn bed_is_occupied_by_villager(cx: &Cx, pos: BlockPos) -> bool {
     found
 }
 
+fn job_candidate(other: &EntityPublic) -> Option<(&villager::VillagerPublic, bool)> {
+    let KindPublic::Mob(mob) = &other.kind else {
+        return None;
+    };
+    if other.removed || mob.mob_type != MobType::Villager || !mob.is_alive() {
+        return None;
+    }
+    Some((mob.villager.as_deref()?, mob.baby))
+}
+
 fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
     if cx.mob.is_baby() {
         return false;
@@ -2899,7 +2909,7 @@ fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
     if cx.mob.villager.profession != none_id {
         return false;
     }
-    let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned() else {
+    let Some(gp) = cx.memories.global_pos(PotentialJobSite) else {
         return false;
     };
     let pos = gp.pos;
@@ -2909,43 +2919,30 @@ fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
     let Some(living_ids) = cx.memories.entities(NearestLivingEntities) else {
         return true;
     };
-    let ids: Vec<EntityUid> = living_ids.to_vec();
     let valid_range = villager::poi_valid_range(poi_kind);
     let mut chosen: Option<(EntityUid, bool)> = None;
-    for uid in ids {
+    for &uid in living_ids {
         if uid == cx.me.id {
             continue;
         }
-        let Some(other) = cx.ctx.other(uid) else {
-            continue;
-        };
-        if other.removed {
-            continue;
-        }
-        let KindPublic::Mob(mob_pub) = &other.kind else {
-            continue;
-        };
-        if mob_pub.mob_type != MobType::Villager || !mob_pub.is_alive() {
-            continue;
-        }
-        let Some(vp) = mob_pub.villager.as_deref() else {
-            continue;
-        };
-        if vp.potential_job_site.is_some() {
-            continue;
-        }
-        let held_mask = villager::held_job_site_mask(vp.profession);
-        if (held_mask & (1_u32 << poi_kind)) == 0 {
-            continue;
-        }
-        let wants = match &vp.job_site {
-            None => {
-                can_other_villager_reach(cx.ctx.blocks(), &other, mob_pub.baby, pos, valid_range)
+        cx.ctx.with_other(uid, &mut |other| {
+            let Some((vp, baby)) = job_candidate(other) else {
+                return;
+            };
+            if vp.potential_job_site.is_some()
+                || villager::held_job_site_mask(vp.profession) & (1_u32 << poi_kind) == 0
+            {
+                return;
             }
-            Some(existing) => existing.pos == pos,
-        };
-        if wants {
-            chosen = Some((uid, vp.job_site.is_none()));
+            let wants = match &vp.job_site {
+                None => can_other_villager_reach(cx.ctx.blocks(), other, baby, pos, valid_range),
+                Some(existing) => existing.pos == pos,
+            };
+            if wants {
+                chosen = Some((uid, vp.job_site.is_none()));
+            }
+        });
+        if chosen.is_some() {
             break;
         }
     }
@@ -3052,38 +3049,33 @@ fn trigger_poi_competitor_scan(cx: &mut Cx) -> bool {
     let Some(poi_kind) = cx.ctx.blocks().poi_type_at(gp.pos) else {
         return true;
     };
-    let Some(living_ids) = cx.memories.entities(NearestLivingEntities) else {
+    let Some(MemoryValue::Entities(living_ids)) = cx.memories.get(NearestLivingEntities) else {
         return true;
     };
-    let ids: Vec<EntityUid> = living_ids.to_vec();
+    // 名单本身共享。每次只借读当前竞争者，借用结束后立刻清除败方记忆。
+    // Share the list and borrow one candidate at a time. Erase the loser's
+    // memory immediately after releasing that borrow.
+    let ids = std::sync::Arc::clone(living_ids);
     let mut winner_uid = cx.me.id;
     let mut winner_xp = cx.mob.villager.xp;
-    for uid in ids {
+    for &uid in ids.iter() {
         if uid == cx.me.id {
             continue;
         }
-        let Some(other) = cx.ctx.other(uid) else {
+        let mut experience = None;
+        cx.ctx.with_other(uid, &mut |other| {
+            if let Some((vp, _)) = job_candidate(other)
+                && vp.job_site.as_ref() == Some(&gp)
+                && villager::held_job_site_mask(vp.profession) & (1_u32 << poi_kind) != 0
+            {
+                experience = Some(vp.experience);
+            }
+        });
+        let Some(experience) = experience else {
             continue;
         };
-        if other.removed {
-            continue;
-        }
-        let KindPublic::Mob(mob_pub) = &other.kind else {
-            continue;
-        };
-        if mob_pub.mob_type != MobType::Villager || !mob_pub.is_alive() {
-            continue;
-        }
-        let Some(vp) = mob_pub.villager.as_deref() else {
-            continue;
-        };
-        let same_site = vp.job_site.as_ref().is_some_and(|site| site == &gp);
-        let matches_prof = (villager::held_job_site_mask(vp.profession) & (1_u32 << poi_kind)) != 0;
-        if !(same_site && matches_prof) {
-            continue;
-        }
         // `PoiCompetitorScan.selectWinner(winner, other)`：严格大于胜出，否则后者胜出。
-        if winner_xp > vp.experience {
+        if winner_xp > experience {
             sensor::set_partner_memory(cx, uid, JobSite, None);
         } else {
             if winner_uid == cx.me.id {
@@ -3092,7 +3084,7 @@ fn trigger_poi_competitor_scan(cx: &mut Cx) -> bool {
                 sensor::set_partner_memory(cx, winner_uid, JobSite, None);
             }
             winner_uid = uid;
-            winner_xp = vp.experience;
+            winner_xp = experience;
         }
     }
     true

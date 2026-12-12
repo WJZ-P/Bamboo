@@ -308,8 +308,13 @@ fn survival_machines() {
         clock && door && harvest,
         "clock={clock} door={door} harvest={harvest}"
     );
-    assert!(region.entities.uids_of_type(entity_type::ITEM).any(|uid|
-        matches!(region.entities.public_at(uid).map(|e| &e.kind),Some(KindPublic::Item{stack,..}) if stack.item == items::ROTTEN_FLESH && stack.count>1)));
+    assert!(region.entities.uids_of_type(entity_type::ITEM).any(|uid| {
+        matches!(
+            region.entities.public_at(uid).map(|e| &e.kind),
+            Some(KindPublic::Item { stack, .. })
+                if stack.item == items::ROTTEN_FLESH && stack.count > 1
+        )
+    }));
     eprintln!("survival ready");
     let before = process_counters();
     let start = Instant::now();
@@ -341,4 +346,9 @@ fn survival_machines() {
         region.random.source().seed()
     );
     assert!(sorted > 0 && tower > 0 && iron > 0);
+    // 复制附近每个村民的公开状态会使本场景超过两千万次分配。
+    // Copying every nearby villager's public state takes over 20 million allocations.
+    if !cfg!(debug_assertions) {
+        assert!(alloc < 3_000_000, "{alloc} allocations in 600 ticks");
+    }
 }
