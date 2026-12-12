@@ -757,8 +757,20 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
         return;
     };
     let owner = firework.owner;
-    if explodes {
-        firework.exploded = true;
+    use super::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if explodes
+        && hooks.mask & hooks::FIREWORK != 0
+        && hooks.notify(
+            Subject::of(me, me.kind.entity_type()),
+            EntityEvent::Firework(owner),
+        )
+    {
+        me.discard();
+    } else if explodes {
+        if let EntityKind::FireworkRocket(firework) = &mut me.kind {
+            firework.exploded = true;
+        }
         world.game_event_with_entity(
             crate::game_event::GameEvent::Explode,
             me.position,
@@ -946,6 +958,30 @@ fn deal_explosion_damage(me: &mut Entity, world: &mut World<'_>) {
     }
 }
 
+#[test]
+fn landing_veto_discards_rocket_without_explosion_flag() {
+    use crate::entity::hooks::{FIREWORK, testing};
+    let mut level = crate::testing::TestLevel::new();
+    let sink = testing::listen(&mut level, FIREWORK, true);
+    let mut ticks = crate::BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut rocket = Entity::firework_rocket(&FireworkShot {
+        position: Vec3::default(),
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(mc_bamboo_data::items::FIREWORK_ROCKET, 1),
+        shot_at_angle: false,
+        attached_to_target: None,
+        shoot: None,
+    });
+    explode(&mut rocket, &mut world, None);
+    assert!(rocket.removed);
+    let EntityKind::FireworkRocket(firework) = &rocket.kind else {
+        panic!()
+    };
+    assert!(!firework.exploded);
+    assert_eq!(testing::seen(&sink), ["firework"]);
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -292,3 +292,75 @@ fn a_splash_water_bottle_hurts_extinguishes_rehydrates_and_douses() {
     assert!(air > 2700, "rehydrated to {air}");
     assert!(world.block_state(BlockPos::new(1, 64, 0)).is_air());
 }
+
+#[test]
+fn landing_veto_suppresses_potion_payloads_but_keeps_the_break() {
+    use crate::entity::hooks::{LINGERING, SPLASH, testing};
+    for (item, bit, label) in [
+        (items::SPLASH_POTION, SPLASH, "splash"),
+        (items::LINGERING_POTION, LINGERING, "lingering"),
+    ] {
+        let mut level = TestLevel::new();
+        level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+        let sink = testing::listen(&mut level, bit, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let target = cow(&mut world, Vec3::new(1.5, 64., 0.5));
+        thrown(
+            &mut world,
+            potion_stack(item, potion::POISON),
+            Vec3::new(0.5, 64.5, 0.5),
+        );
+        world.tick_entities();
+        assert_eq!(testing::seen(&sink), [label]);
+        assert_eq!(world.entity_ids(), [target]);
+        assert!(
+            world
+                .entity(target)
+                .unwrap()
+                .kind
+                .mob()
+                .unwrap()
+                .effects
+                .iter()
+                .next()
+                .is_none()
+        );
+        assert!(
+            world
+                .drain_effects()
+                .iter()
+                .any(|e| matches!(e, crate::Effect::LevelEvent { event: 2002, .. }))
+        );
+    }
+}
+
+#[test]
+fn landing_veto_leaves_cloud_delay_and_radius_available() {
+    use crate::entity::hooks::{CLOUD, testing};
+    let mut level = TestLevel::new();
+    level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+    let sink = testing::listen(&mut level, CLOUD, true);
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    cow(&mut world, Vec3::new(1.5, 64., 0.5));
+    let cloud = lingering(
+        &potion_stack(items::LINGERING_POTION, potion::REGENERATION),
+        None,
+        None,
+    );
+    let id = world.spawn_entity(entity(Vec3::new(0.5, 64., 0.5), cloud));
+    for _ in 0..10 {
+        world.tick_entities();
+    }
+    let EntityKind::AreaEffectCloud(cloud) = &world.entity(id).unwrap().kind else {
+        panic!()
+    };
+    assert_eq!(cloud.radius, 3. - 3. / 600.);
+    assert!(cloud.victims.is_empty());
+    assert_eq!(testing::seen(&sink), ["cloud"]);
+    for _ in 0..5 {
+        world.tick_entities();
+    }
+    assert_eq!(testing::seen(&sink), ["cloud", "cloud"]);
+}

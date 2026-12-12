@@ -1907,6 +1907,46 @@ typedef struct BambooPlayerStopUsingItem {
     int32_t item_id;
     int32_t ticks;
 } BambooPlayerStopUsingItem;
+#define BAMBOO_POTION_SPLASH ((uint16_t)157)
+typedef struct BambooPotionSplash {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle owner;
+    int32_t potion;
+} BambooPotionSplash;
+#define BAMBOO_LINGERING_POTION_SPLASH ((uint16_t)158)
+typedef struct BambooLingeringPotionSplash {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle owner;
+    int32_t potion;
+} BambooLingeringPotionSplash;
+#define BAMBOO_AREA_EFFECT_CLOUD_APPLY ((uint16_t)159)
+typedef struct BambooAreaEffectCloudApply {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle target;
+    float radius;
+} BambooAreaEffectCloudApply;
+#define BAMBOO_EXP_BOTTLE ((uint16_t)160)
+typedef struct BambooExpBottle {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t experience;
+} BambooExpBottle;
+#define BAMBOO_FIREWORK_EXPLODE ((uint16_t)161)
+typedef struct BambooFireworkExplode {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle owner;
+} BambooFireworkExplode;
+#define BAMBOO_ENTITY_PLACE ((uint16_t)162)
+typedef struct BambooEntityPlace {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooLocation location;
+    int32_t entity_type;
+} BambooEntityPlace;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

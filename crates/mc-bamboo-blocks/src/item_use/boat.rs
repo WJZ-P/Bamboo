@@ -47,6 +47,9 @@ pub(crate) fn use_in_air(
     {
         return InteractionResult::Fail;
     }
+    if world.refuses_placement(actor.uid, &boat) {
+        return InteractionResult::Fail;
+    }
     world.spawn_entity(boat);
     // `ItemStack.consume(1, player)`：生存模式减一个。
     world.set_item_exchange(ItemExchange::Shrink);

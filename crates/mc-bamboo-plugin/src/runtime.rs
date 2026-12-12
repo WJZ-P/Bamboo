@@ -733,6 +733,12 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerArmorChange",
     "PlayerSetSpawn",
     "PlayerStopUsingItem",
+    "PotionSplash",
+    "LingeringPotionSplash",
+    "AreaEffectCloudApply",
+    "ExpBottle",
+    "FireworkExplode",
+    "EntityPlace",
     "command",
     "suggestion",
     "task",
@@ -1286,7 +1292,13 @@ PlayerRiptide:PLAYER_RIPTIDE,
 PlayerElytraBoost:PLAYER_ELYTRA_BOOST,
 PlayerArmorChange:PLAYER_ARMOR_CHANGE,
 PlayerSetSpawn:PLAYER_SET_SPAWN,
-PlayerStopUsingItem:PLAYER_STOP_USING_ITEM);
+PlayerStopUsingItem:PLAYER_STOP_USING_ITEM,
+PotionSplash:POTION_SPLASH,
+LingeringPotionSplash:LINGERING_POTION_SPLASH,
+AreaEffectCloudApply:AREA_EFFECT_CLOUD_APPLY,
+ExpBottle:EXP_BOTTLE,
+FireworkExplode:FIREWORK_EXPLODE,
+EntityPlace:ENTITY_PLACE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

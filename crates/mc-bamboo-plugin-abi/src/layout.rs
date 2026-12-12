@@ -250,3 +250,9 @@ record_layout!(PlayerElytraBoost; header: EventHeader, player: Handle, hand: u8,
 record_layout!(PlayerArmorChange; header: EventHeader, player: Handle, slot: u8, previous: i32, current: i32);
 record_layout!(PlayerSetSpawn; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, yaw: f32, pitch: f32, cause: u8, forced: u8);
 record_layout!(PlayerStopUsingItem; header: EventHeader, player: Handle, hand: u8, item_id: i32, ticks: i32);
+record_layout!(PotionSplash; header: EventHeader, subject: EntitySubject, owner: Handle, potion: i32);
+record_layout!(LingeringPotionSplash; header: EventHeader, subject: EntitySubject, owner: Handle, potion: i32);
+record_layout!(AreaEffectCloudApply; header: EventHeader, subject: EntitySubject, target: Handle, radius: f32);
+record_layout!(ExpBottle; header: EventHeader, subject: EntitySubject, experience: i32);
+record_layout!(FireworkExplode; header: EventHeader, subject: EntitySubject, owner: Handle);
+record_layout!(EntityPlace; header: EventHeader, player: Handle, location: Location, entity_type: i32);

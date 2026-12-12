@@ -3603,6 +3603,80 @@ macro_rules! records {
                 /// 已使用刻数 / Elapsed ticks.
                 ticks: i32,
             });
+        number!(/// 喷溅前，可取消 / Before splashing, cancellable.
+            POTION_SPLASH: u16 = 157);
+        record!(/// 喷溅前，可取消 / Before splashing, cancellable.
+            PotionSplash {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 投掷者，未知为零 / Thrower or zero.
+                owner: Handle,
+                /// 基础药水，无为 -1 / Base potion or -1.
+                potion: i32,
+            });
+        number!(/// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+            LINGERING_POTION_SPLASH: u16 = 158);
+        record!(/// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+            LingeringPotionSplash {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 投掷者，未知为零 / Thrower or zero.
+                owner: Handle,
+                /// 基础药水，无为 -1 / Base potion or -1.
+                potion: i32,
+            });
+        number!(/// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+            AREA_EFFECT_CLOUD_APPLY: u16 = 159);
+        record!(/// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+            AreaEffectCloudApply {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 目标 / Target.
+                target: Handle,
+                /// 当前半径 / Current radius.
+                radius: f32,
+            });
+        number!(/// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+            EXP_BOTTLE: u16 = 160);
+        record!(/// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+            ExpBottle {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 抽出的经验 / Rolled experience.
+                experience: i32,
+            });
+        number!(/// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+            FIREWORK_EXPLODE: u16 = 161);
+        record!(/// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+            FireworkExplode {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 发射者，未知为零 / Owner or zero.
+                owner: Handle,
+            });
+        number!(/// 玩家放下实体前，可取消 / Before entity placement, cancellable.
+            ENTITY_PLACE: u16 = 162);
+        record!(/// 玩家放下实体前，可取消 / Before entity placement, cancellable.
+            EntityPlace {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 拟生成位置 / Spawn location.
+                location: Location,
+                /// 实体类型 / Entity type.
+                entity_type: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

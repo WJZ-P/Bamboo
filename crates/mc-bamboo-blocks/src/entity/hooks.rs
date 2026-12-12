@@ -142,6 +142,16 @@ pub enum EntityEvent<'a> {
     DropItem(&'a mc_bamboo_protocol::item::ItemStack),
     /// 滑翔切换 / Gliding transition.
     Glide(bool),
+    /// 喷溅前，可取消 / Before splashing, cancellable.
+    Splash(Option<EntityUid>, i32),
+    /// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+    Lingering(Option<EntityUid>, i32),
+    /// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+    Cloud(EntityUid, f32),
+    /// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+    Bottle(i32),
+    /// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+    Firework(Option<EntityUid>),
     /// 游泳切换 / Swimming transition.
     Swim(bool),
     /// 牵引关系失效 / Leash invalidated.
@@ -307,6 +317,16 @@ pub const DROP_ITEM: u32 = 1 << 20;
 pub const GLIDE: u32 = 1 << 21;
 /// 游泳状态 / Swimming.
 pub const SWIM: u32 = 1 << 22;
+/// 喷溅前，可取消 / Before splashing, cancellable.
+pub const SPLASH: u32 = 1 << 23;
+/// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+pub const LINGERING: u32 = 1 << 24;
+/// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+pub const CLOUD: u32 = 1 << 25;
+/// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+pub const BOTTLE: u32 = 1 << 26;
+/// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+pub const FIREWORK: u32 = 1 << 27;
 
 pub(crate) const DAMAGE_EVENTS: u32 =
     HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM;
@@ -643,6 +663,11 @@ pub(crate) mod testing {
                 EntityEvent::Knockback(..) => "knockback",
                 EntityEvent::DropItem(..) => "drop_item",
                 EntityEvent::Glide(..) => "glide",
+                EntityEvent::Splash(..) => "splash",
+                EntityEvent::Lingering(..) => "lingering",
+                EntityEvent::Cloud(..) => "cloud",
+                EntityEvent::Bottle(..) => "bottle",
+                EntityEvent::Firework(..) => "firework",
                 EntityEvent::Swim(..) => "swim",
                 EntityEvent::Unleash(..) => "unleash",
                 EntityEvent::Combust(cause, source, ticks) => {

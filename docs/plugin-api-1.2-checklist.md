@@ -131,6 +131,12 @@
 | 154 | `PLAYER_ARMOR_CHANGE` | `PlayerArmorChange` | 32 / 8 | `player@8 Handle` `slot@16 u8` `previous@20 i32` `current@24 i32` | 只读 |
 | 155 | `PLAYER_SET_SPAWN` | `PlayerSetSpawn` | 48 / 8 | `player@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `yaw@36 f32` `pitch@40 f32` `cause@44 u8` `forced@45 u8` | 可取消 |
 | 156 | `PLAYER_STOP_USING_ITEM` | `PlayerStopUsingItem` | 32 / 8 | `player@8 Handle` `hand@16 u8` `item_id@20 i32` `ticks@24 i32` | 只读 |
+| 157 | `POTION_SPLASH` | `PotionSplash` | 88 / 8 | `subject@8 EntitySubject` `owner@72 Handle` `potion@80 i32` | 可取消 |
+| 158 | `LINGERING_POTION_SPLASH` | `LingeringPotionSplash` | 88 / 8 | `subject@8 EntitySubject` `owner@72 Handle` `potion@80 i32` | 可取消 |
+| 159 | `AREA_EFFECT_CLOUD_APPLY` | `AreaEffectCloudApply` | 88 / 8 | `subject@8 EntitySubject` `target@72 Handle` `radius@80 f32` | 可取消 |
+| 160 | `EXP_BOTTLE` | `ExpBottle` | 80 / 8 | `subject@8 EntitySubject` `experience@72 i32` | 可取消 |
+| 161 | `FIREWORK_EXPLODE` | `FireworkExplode` | 80 / 8 | `subject@8 EntitySubject` `owner@72 Handle` | 可取消 |
+| 162 | `ENTITY_PLACE` | `EntityPlace` | 56 / 8 | `player@8 Handle` `location@16 Location` `entity_type@48 i32` | 可取消 |
 
 ## 监听位
 

@@ -155,6 +155,8 @@ pub const TRIGGER: u64 = 1 << 60;
 pub const FRAME: u64 = 1 << 61;
 /// 命名牌 / Name tag.
 pub const NAME: u64 = 1 << 62;
+/// 玩家放下实体 / Entity placement.
+pub const PLACE_ENTITY: u64 = 1 << 63;
 
 /// 展示框动作 / Item frame action.
 #[derive(Clone, Copy)]
@@ -599,6 +601,15 @@ pub enum BlockChange<'a> {
         pos: BlockPos,
         /// 当前状态 / Current state.
         state: BlockState,
+    },
+    /// 放置实体 / Place an entity.
+    PlaceEntity {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 目标位置 / Proposed location.
+        at: Vec3,
+        /// 实体类型 / Entity type.
+        entity_type: i32,
     },
     /// 展示框操作 / Frame edit.
     Frame {
@@ -1127,6 +1138,7 @@ impl BlockChange<'_> {
             Self::Trigger { .. } => TRIGGER,
             Self::Frame { .. } => FRAME,
             Self::Name { .. } => NAME,
+            Self::PlaceEntity { .. } => PLACE_ENTITY,
             Self::OpenSign { .. } => OPEN_SIGN,
             Self::Search { .. } => SEARCH,
             Self::NotePlay { .. } => NOTE,
@@ -1222,7 +1234,8 @@ impl BlockChange<'_> {
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
             Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
-            Self::Name { at, .. }
+            Self::PlaceEntity { at, .. }
+            | Self::Name { at, .. }
             | Self::Leash { at, .. }
             | Self::EntityPortal { at, .. }
             | Self::ItemDamage { at, .. }
@@ -1232,6 +1245,20 @@ impl BlockChange<'_> {
 }
 
 impl crate::world::World<'_> {
+    #[inline]
+    pub(crate) fn refuses_placement(
+        &self,
+        player: EntityUid,
+        entity: &crate::entity::Entity,
+    ) -> bool {
+        self.watches(PLACE_ENTITY)
+            && self.vetoes(BlockChange::PlaceEntity {
+                player,
+                at: entity.position,
+                entity_type: entity.kind.entity_type(),
+            })
+    }
+
     #[inline]
     pub(crate) fn vetoes_leash(
         &self,

@@ -69,6 +69,9 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     if let EntityKind::EndCrystal(crystal) = &mut entity.kind {
         crystal.show_bottom = false;
     }
+    if world.refuses_placement(ctx.actor.uid, &entity) {
+        return InteractionResult::Fail;
+    }
     world.add_prepared_entity(entity);
     // `level.gameEvent(player, ENTITY_PLACE, above)`。
     world.game_event(

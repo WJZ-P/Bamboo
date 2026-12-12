@@ -906,6 +906,18 @@ pub enum EventData<'a> {
     PlayerSetSpawn(abi::PlayerSetSpawn),
     /// 停止使用物品，只读 / Stopped using an item, read only.
     PlayerStopUsingItem(abi::PlayerStopUsingItem),
+    /// 喷溅前，可取消 / Before splashing, cancellable.
+    PotionSplash(abi::PotionSplash),
+    /// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
+    LingeringPotionSplash(abi::LingeringPotionSplash),
+    /// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
+    AreaEffectCloudApply(abi::AreaEffectCloudApply),
+    /// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
+    ExpBottle(abi::ExpBottle),
+    /// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
+    FireworkExplode(abi::FireworkExplode),
+    /// 玩家放下实体前，可取消 / Before entity placement, cancellable.
+    EntityPlace(abi::EntityPlace),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1572,6 +1584,21 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_STOP_USING_ITEM => {
             let e = record!(abi::PlayerStopUsingItem);
             (e.player, EventData::PlayerStopUsingItem(e))
+        }
+        abi::POTION_SPLASH => (0, EventData::PotionSplash(record!(abi::PotionSplash))),
+        abi::LINGERING_POTION_SPLASH => (
+            0,
+            EventData::LingeringPotionSplash(record!(abi::LingeringPotionSplash)),
+        ),
+        abi::AREA_EFFECT_CLOUD_APPLY => (
+            0,
+            EventData::AreaEffectCloudApply(record!(abi::AreaEffectCloudApply)),
+        ),
+        abi::EXP_BOTTLE => (0, EventData::ExpBottle(record!(abi::ExpBottle))),
+        abi::FIREWORK_EXPLODE => (0, EventData::FireworkExplode(record!(abi::FireworkExplode))),
+        abi::ENTITY_PLACE => {
+            let e = record!(abi::EntityPlace);
+            (e.player, EventData::EntityPlace(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

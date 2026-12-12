@@ -542,6 +542,26 @@ impl EntityBridge {
                     name: abi::Str::borrowed(&name.to_snbt()),
                 },
             ),
+            BlockChange::PlaceEntity {
+                player,
+                at,
+                entity_type,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::EntityPlace {
+                    header: header::<abi::EntityPlace>(),
+                    player: entity_handle(player),
+                    location: abi::Location {
+                        dimension: d,
+                        x: at.x,
+                        y: at.y,
+                        z: at.z,
+                    },
+                    entity_type,
+                },
+            ),
             BlockChange::OpenSign { player, pos, front } => self.event(
                 owner,
                 world,
