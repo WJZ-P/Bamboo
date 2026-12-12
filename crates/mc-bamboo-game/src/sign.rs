@@ -262,6 +262,77 @@ fn show_dialog(region: &mut Region, player: PlayerId, dialog: &Tag) {
     }
 }
 
+/// 解析 `allow_op_features` 告示牌各行时用的占位来源（官方 `createCommandSourceStack(null, …)`：
+/// `CommandSource.NULL`，名字 `Sign`，没有实体）。
+///
+/// The placeholder source used to resolve the lines of an `allow_op_features` sign (vanilla
+/// `createCommandSourceStack(null, …)`: `CommandSource.NULL`, named `Sign`, no entity).
+const RESOLVE_SOURCE: PlayerId = PlayerId(i32::MIN + 4);
+
+/// 官方 `SignBlockEntity.loadAdditional` 在已经挂到 `ServerLevel` 上时的 `resolveLines`：
+/// `allow_op_features` 为真时以告示牌为来源（方块中心、朝向为零、游戏管理员权限、静默）展开两面
+/// 每一行的选择器、计分板和 NBT；展开时抛异常的那一行留原文。没有这个标志的告示牌什么也不做。
+/// 区块读盘时官方方块实体还没挂到世界上，不走这里。
+///
+/// Vanilla `SignBlockEntity.loadAdditional`'s `resolveLines` once the block entity is attached
+/// to a `ServerLevel`: with `allow_op_features`, every line on both sides has its selectors,
+/// scores and NBT resolved with the sign as the source (block centre, zero rotation, gamemaster
+/// permission, silent); a line whose resolution throws keeps its text. Signs without the flag
+/// are left alone. Chunk loads do not come here: vanilla's block entity has no level yet.
+pub(crate) fn resolve_op_lines(region: &mut Region, pos: BlockPos) {
+    let Some(mut content) = region.chunks.sign(pos) else {
+        return;
+    };
+    if !content.allow_op_features {
+        return;
+    }
+    let source = crate::command::source::Source {
+        position: mc_bamboo_core::Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ),
+        yaw: 0.0,
+        pitch: 0.0,
+        anchor: mc_bamboo_command::EntityAnchor::Feet,
+        eye_height: 0.0,
+        entity: None,
+        island_bound: true,
+        dim: None,
+    };
+    let bound = crate::datapack::exec::Bound {
+        id: RESOLVE_SOURCE,
+        source,
+        silent: true,
+        traced: false,
+        permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+    };
+    bound.enter(|| {
+        for text in [&mut content.front, &mut content.back] {
+            for line in &mut text.messages {
+                if crate::command::text::resolve_throws(&*region, RESOLVE_SOURCE, line) {
+                    continue;
+                }
+                *line = crate::command::text::resolve(
+                    &region.global.scoreboard,
+                    &*region,
+                    RESOLVE_SOURCE,
+                    RESOLVE_SOURCE,
+                    uuid::Uuid::nil(),
+                    line,
+                    0,
+                )
+                .into_tag();
+            }
+            // `asMutable` 只带原文，过滤后的文字丢掉（读入时已经丢过）。
+            // `asMutable` carries the raw lines only; the filtered copy is dropped (already
+            // dropped on decode).
+            text.filtered = None;
+        }
+    });
+    region.chunks.set_sign(pos, content);
+}
+
 /// 每 tick 清掉走远的编辑者，官方 `SignBlockEntity.tick` 和 `playerIsTooFarAwayToEdit`。
 ///
 /// 官方的 `setAllowedPlayerEditor(null)` 不经过 `markUpdated`，所以清掉的编辑器不用发包。
@@ -754,5 +825,66 @@ mod tests {
 
     fn find_opt(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|part| part == needle)
+    }
+}
+
+/// `allow_op_features` 告示牌挂在世界上时被 `/data` 改写：行照 `resolveLines` 展开。
+///
+/// An `allow_op_features` sign rewritten by `/data` while in the world: lines resolve as
+/// `resolveLines` does.
+#[cfg(test)]
+mod op_line_tests {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_nbt::Tag;
+
+    use crate::command::test_support::Scene;
+
+    fn plain(line: &Tag) -> String {
+        let mut out = String::new();
+        mc_bamboo_protocol::text::append_string(line, &mut out);
+        out
+    }
+
+    fn lines(scene: &Scene, pos: BlockPos) -> [Tag; 4] {
+        scene.region.chunks.sign(pos).unwrap().front.messages
+    }
+
+    const LINES: &str = r#"[{selector:"@a"},{score:{name:"Mochi",objective:"pts"}},{selector:"@s"},{score:{name:"@a",objective:"pts"}}]"#;
+
+    #[test]
+    fn op_signs_resolve_their_lines_when_rewritten_in_the_world() {
+        let mut scene = Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        scene.run("scoreboard objectives add pts dummy");
+        scene.run("scoreboard players set Mochi pts 7");
+        let op = BlockPos::new(0, -60, 0);
+        let plain_sign = BlockPos::new(2, -60, 0);
+        scene.run("setblock 0 -60 0 minecraft:oak_sign");
+        scene.run("setblock 2 -60 0 minecraft:oak_sign");
+        scene.run(&format!(
+            "data merge block 0 -60 0 {{allow_op_features:1b,front_text:{{messages:{LINES}}}}}"
+        ));
+        scene.run(&format!(
+            "data merge block 2 -60 0 {{front_text:{{messages:{LINES}}}}}"
+        ));
+
+        let resolved = lines(&scene, op);
+        assert_eq!(plain(&resolved[0]), "Kitten, Mochi");
+        assert_eq!(plain(&resolved[1]), "7");
+        // 告示牌来源没有实体，`@s` 什么也选不到。
+        // The sign source has no entity, so `@s` selects nothing.
+        assert_eq!(plain(&resolved[2]), "");
+        // `@a` 选中两名玩家，`score` 抛 `ERROR_NOT_SINGLE_ENTITY`，这一行留原文。
+        // `@a` selects two players, `score` throws `ERROR_NOT_SINGLE_ENTITY`, the line stays.
+        assert_eq!(resolved[3], lines(&scene, plain_sign)[3]);
+
+        // 没有 `allow_op_features` 的告示牌不展开。
+        // A sign without `allow_op_features` is not resolved.
+        let untouched = lines(&scene, plain_sign);
+        assert!(
+            matches!(&untouched[0], Tag::Compound(entries) if entries.iter().any(|(key, _)| key == "selector"))
+        );
+        assert!(
+            matches!(&untouched[1], Tag::Compound(entries) if entries.iter().any(|(key, _)| key == "score"))
+        );
     }
 }

@@ -31,10 +31,11 @@ use crate::{
     scoreboard::Scoreboard,
 };
 
-/// 官方 `ComponentUtils.DEFAULT_SEPARATOR`：灰色、文本是 `","`。
+/// 官方 `ComponentUtils.DEFAULT_SEPARATOR`：灰色、文本是 `DEFAULT_SEPARATOR_TEXT`（`", "`，逗号后有空格）。
 ///
-/// Official `ComponentUtils.DEFAULT_SEPARATOR`: `","`, styled gray.
-const DEFAULT_SEPARATOR: &str = ",";
+/// Official `ComponentUtils.DEFAULT_SEPARATOR`: `DEFAULT_SEPARATOR_TEXT` (`", "`, a comma and a
+/// space), styled gray.
+const DEFAULT_SEPARATOR: &str = ", ";
 
 /// 按官方组件 `Codec` 校验命令里的 SNBT 标签。失败时 `argument.component.invalid`。
 ///
@@ -997,24 +998,37 @@ mod tests {
         );
     }
 
+    /// 官方 `ComponentUtils.DEFAULT_SEPARATOR` 是灰色的 `", "`（`DEFAULT_SEPARATOR_TEXT`）。
+    ///
+    /// Vanilla `ComponentUtils.DEFAULT_SEPARATOR` is a gray `", "` (`DEFAULT_SEPARATOR_TEXT`).
     #[test]
     fn selectors_are_joined_with_the_official_separator() {
-        let (global, region, id) = crate::command::tests::world_with("Kitten", 2);
+        let scene = crate::command::test_support::Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        let id = scene.id(0);
         let selector = Tag::Compound(vec![("selector".into(), Tag::String("@a".into()))]);
         let resolved = resolve(
-            global.scoreboard(),
-            &region,
+            &scene.region.global.scoreboard,
+            &scene.region,
             id,
             id,
             Uuid::nil(),
             &selector,
             0,
         );
-        let mut out = Vec::new();
-        resolved.write(&mut out);
-        // 一个目标时不写分隔符；转成标签后检查名字在里面。
-        let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("Kitten"), "{text:?}");
+        assert_eq!(plain_text(&resolved), "Kitten, Mochi");
+        let Tag::Compound(entries) = resolved.tag() else {
+            panic!("选择器展开成复合标签");
+        };
+        let Some((_, Tag::List(extra))) = entries.iter().find(|(key, _)| key == "extra") else {
+            panic!("名字在 extra 里");
+        };
+        assert_eq!(
+            extra[1],
+            Tag::Compound(vec![
+                ("text".into(), Tag::String(", ".into())),
+                ("color".into(), Tag::String("gray".into())),
+            ])
+        );
     }
 
     #[test]
