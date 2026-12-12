@@ -565,3 +565,41 @@ fn gametest_stop_and_in_place_runs_use_the_active_dimension() {
     assert_eq!(server.global().state().difficulty, difficulty);
     server.shut_down();
 }
+
+#[test]
+fn gametest_batch_completion_clears_all_forced_chunks_only_in_its_dimension() {
+    use mc_bamboo_core::{ChunkPos, DimId};
+
+    let dir = WorldDir::new("gametest_forced_chunks");
+    pack(&dir);
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+
+    // 预先强制加载网格内外的区块，另一个维度在同一坐标的票要留下。
+    // Force chunks inside and outside the grid, retaining the same coordinates in another dimension.
+    let outside = ChunkPos::new(7, 9);
+    for pos in [ChunkPos::new(0, 0), outside] {
+        server.world.force_chunk_in(DimId::Overworld, pos, true);
+    }
+    server.world.force_chunk_in(DimId::Nether, outside, true);
+    command(&mut server, &client, "test run probe:passes");
+    tick_until(&mut server, &client, "commands.test.batch.starting");
+    assert!(
+        server
+            .global()
+            .forced_in(DimId::Overworld)
+            .contains(&outside)
+    );
+    tick_until(&mut server, &client, "commands.test.summary");
+    assert!(server.global().forced_in(DimId::Overworld).is_empty());
+    assert!(server.global().forced_in(DimId::Nether).contains(&outside));
+
+    server.world.force_chunk_in(DimId::Overworld, outside, true);
+    command(&mut server, &client, "test run probe:fails");
+    tick_until(&mut server, &client, "commands.test.summary.failed");
+    assert!(server.global().forced_in(DimId::Overworld).is_empty());
+    assert!(server.global().forced_in(DimId::Nether).contains(&outside));
+    server.shut_down();
+}

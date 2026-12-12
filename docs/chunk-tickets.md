@@ -76,6 +76,7 @@ KEEP_DIMENSION_ACTIVE=8 / CAN_EXPIRE_IF_UNLOADED=16`。
   这一刻不倒计时。`ServerChunkCache.tick` 每刻先 `purgeStaleTickets` 再 `runDistanceManagerUpdates()`。
 - `addTicketWithRadius(type, pos, radius)` 的等级是 `33 - radius`；`removeTicketWithRadius` 同理。
 - `updateChunkForced(pos, bool)` 加/删 `FORCED, 31` 票；`getForceLoadedChunks()` 是有 FORCED 票的区块。
+- 每批 GameTest 完成时，`GameTestRunner$1.testCompleted` 撤掉测试所在维度的全部强制加载票，包括管理员先前用 `/forceload` 加的票，其他维度不受影响。
 - `packTickets` 只收 `type.persist()` 的票（`forced`、`portal`）；`Ticket.CODEC` 存
   `type / level / ticks_left`，saved data 名 `chunk_tickets`。
 - `replaceTicketLevelOfType(level, type)` 把**该类型的全部票**（不论来源）删掉再按新等级加回。

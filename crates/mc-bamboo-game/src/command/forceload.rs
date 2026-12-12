@@ -59,7 +59,7 @@ fn dim_of_source(region: &CommandWorld<'_>) -> DimId {
 /// 给维度 `dim` 的宿主挂 / 撤一张强制票。
 ///
 /// Add or remove one forced ticket on dimension `dim`'s host.
-fn request(global: &mut Global, dim: DimId, pos: ChunkPos, forced: bool) {
+pub(crate) fn request(global: &mut Global, dim: DimId, pos: ChunkPos, forced: bool) {
     let op = TicketOp::Forced { pos, forced };
     match dim {
         DimId::Overworld => global.ticket_requests.push(op),
@@ -199,6 +199,14 @@ pub(crate) fn remove(
     change(global, region, id, parsed, false)
 }
 
+/// 撤掉该维度的全部强制票，命令和测试批次收尾共用。
+/// Clear all forced tickets in this dimension for commands and completed test batches.
+pub(crate) fn clear(global: &mut Global, dim: DimId) {
+    for pos in std::mem::take(global.forced_in_mut(dim)) {
+        request(global, dim, pos, false);
+    }
+}
+
 /// `/forceload remove all`：撤掉全部强制票，广播 `removed.all`，返回 0。
 ///
 /// `/forceload remove all`: remove every forced ticket, broadcast `removed.all`, return 0.
@@ -210,9 +218,7 @@ pub(crate) fn remove_all(
 ) -> Result<(), CommandFail> {
     let dim = dim_of_source(region);
     let dimension = dim.key();
-    for pos in std::mem::take(global.forced_in_mut(dim)) {
-        request(global, dim, pos, false);
-    }
+    clear(global, dim);
     feedback::success(
         region,
         id,

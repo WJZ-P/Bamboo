@@ -26,11 +26,10 @@ use mc_bamboo_protocol::{
     packet::play::TestInstanceData,
     text::{Color, Component, TranslateArg},
 };
-use mc_bamboo_world::director::TicketOp;
 
 use super::registry::{Environment, EnvironmentRef, Instance, RuleValue, TestKind, WeatherKind};
 use crate::{
-    command::{CommandWorld, feedback},
+    command::{CommandWorld, feedback, forceload},
     global::Global,
     inbound::PlayerId,
     region::{Region, block_entity_cell},
@@ -141,7 +140,7 @@ pub(crate) fn stop(global: &mut Global, world: &mut CommandWorld<'_>) {
                 runner.end_environment(&mut Cx { global, region })
             });
         }
-        runner.release_chunks(global, dim);
+        runner.cancel_loads(global, dim);
     }
 }
 
@@ -577,8 +576,8 @@ struct Runner {
     tracked: Vec<usize>,
     origin: Option<(BlockPos, i32)>,
     grids: PerDim<Option<Grid>>,
-    /// 本批等候的区块，值为真时强制票是本批加的，收尾时才撤。
-    /// Chunks needed by this batch. Only remove forced tickets added by the batch.
+    /// 本批等候的区块。中途取消只撤本批加的票，正常完成撤整个维度的票。
+    /// Cancellation releases only our tickets. Completion clears the entire dimension.
     chunks: BTreeMap<ChunkPos, bool>,
     environment: Option<Activation>,
 }
@@ -650,20 +649,16 @@ impl Runner {
         self.chunks.entry(pos).or_insert_with(|| {
             let added = global.forced_in_mut(dim).insert(pos);
             if added {
-                global
-                    .dim_ticket_requests
-                    .push((dim, TicketOp::Forced { pos, forced: true }));
+                forceload::request(global, dim, pos, true);
             }
             added
         });
     }
 
-    fn release_chunks(&mut self, global: &mut Global, dim: DimId) {
+    fn cancel_loads(&mut self, global: &mut Global, dim: DimId) {
         for (pos, added) in std::mem::take(&mut self.chunks) {
             if added && global.forced_in_mut(dim).remove(&pos) {
-                global
-                    .dim_ticket_requests
-                    .push((dim, TicketOp::Forced { pos, forced: false }));
+                forceload::request(global, dim, pos, false);
             }
         }
     }
@@ -773,7 +768,8 @@ impl Runner {
         if batch.infos.iter().any(|&index| !self.infos[index].done) {
             return;
         }
-        self.release_chunks(cx.global, batch.dim);
+        forceload::clear(cx.global, batch.dim);
+        self.chunks.clear();
         self.end_environment(cx);
         self.current += 1;
         if self.current == self.batches.len() && !self.rerun.is_empty() {
