@@ -1929,6 +1929,13 @@ pub trait Level: LevelSideState + LevelEntities {
         self.is_raining_at(feet) || self.is_raining_at(top)
     }
 
+    /// 刷怪蛋写入刷怪笼时检查的 `PlayerList.isOp`，与游戏模式无关。
+    ///
+    /// `PlayerList.isOp` for spawn eggs on spawners, independent of game mode.
+    fn player_is_op(&self, _uid: EntityUid) -> bool {
+        false
+    }
+
     /// 这名玩家在不在床上（`LivingEntity.isSleeping()`）。末影珍珠决定要不要传送主人时读它。
     ///
     /// Whether this player is sleeping (`LivingEntity.isSleeping()`), read when an

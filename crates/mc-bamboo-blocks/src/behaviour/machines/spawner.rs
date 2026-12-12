@@ -337,12 +337,12 @@ impl BaseSpawner {
     ///
     /// `Spawner.setEntityId`: rewrite the current `SpawnData`'s entity type. A
     /// missing `nextSpawnData` is picked from the weighted list first.
-    fn set_entity_id(&mut self, kind: MobType, world: &World) {
+    fn set_entity_name(&mut self, name: &str, world: &World) {
         self.ensure_next_spawn_data(world);
         let data = self.next_spawn_data.as_mut().expect("刚填过");
         if let Tag::Compound(entries) = &mut data.entity {
             entries.retain(|(key, _)| key != "id");
-            entries.push(("id".to_owned(), Tag::String(kind.name().to_owned())));
+            entries.push(("id".to_owned(), Tag::String(name.to_owned())));
         }
     }
 
@@ -555,7 +555,22 @@ impl SpawnerBlockEntity {
 
     /// 刷怪蛋改写下一只实体类型。 / A spawn egg changes the upcoming mob type.
     pub fn set_entity_id(&mut self, kind: MobType, world: &World) {
-        self.spawner.set_entity_id(kind, world);
+        self.set_entity_name(kind.name(), world);
+    }
+
+    /// 刷怪笼也能保存非生物类型。 / A spawner can store non-mob types too.
+    pub(crate) fn set_entity_name(&mut self, name: &str, world: &World) {
+        self.spawner.set_entity_name(name, world);
+    }
+
+    /// `BaseSpawner.setEntityData`：先改类型，再递归合入刷怪蛋里的字段。
+    ///
+    /// `BaseSpawner.setEntityData`: set the type before recursively merging the egg's fields.
+    pub(crate) fn set_entity_data(&mut self, name: &str, data: &Tag, world: &World) {
+        self.spawner.set_entity_name(name, world);
+        if let Some(next) = &mut self.spawner.next_spawn_data {
+            next.entity.merge_from(data);
+        }
     }
 
     /// 测试用：设置倒计时。 / Test hook: change the countdown.

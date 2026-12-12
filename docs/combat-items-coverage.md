@@ -184,7 +184,7 @@
 | `sign_dye` | `player_event_use_on_sign_dye` | 告示牌染色 |
 | `sign_glow` | `player_event_use_on_sign_glow`、`player_event_use_on_sign_ink` | 告示牌发光 |
 | `sign_wax` | `player_event_use_on_sign_wax` | 告示牌打蜡 |
-| `spawner` | `player_event_use_on_spawner` | 刷怪蛋修改刷怪笼 |
-| `trial_spawner` | `player_event_use_on_trial` | 旋风人刷怪蛋重写普通和不祥刷怪表，检查权重及状态 |
+| `spawner` | `player_event_use_on_spawner`、`player_event_use_on_spawner_op`、`player_event_use_on_spawner_guest` | 刷怪蛋改写类型，只有管理员能写入年龄 |
+| `trial_spawner` | `player_event_use_on_trial`、`player_event_use_on_trial_op`、`player_event_use_on_trial_guest` | 检查普通与不祥表的类型、年龄、权重和状态 |
 | `jukebox` | `player_event_use_on_jukebox` | 放入保留自定义名称、播放、弹出唱片和两次方块变化事件 |
 | `frame_map` | `player_event_use_on_map_frame` | 把地图挂进展示框再旋转，检查地图编号和旋转档位 |

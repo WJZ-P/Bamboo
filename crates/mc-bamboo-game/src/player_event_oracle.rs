@@ -442,11 +442,39 @@ fn hand(action: &Value) -> Result<Hand, String> {
     })
 }
 
+fn spawn_data(data: Option<&mc_bamboo_nbt::Tag>) -> [i32; 2] {
+    use mc_bamboo_blocks::archive::field;
+    use mc_bamboo_nbt::Tag;
+    let entity = data.and_then(|v| field(v, "entity"));
+    let kind = match entity.and_then(|v| field(v, "id")) {
+        Some(Tag::String(name)) => MobType::by_name(name).map_or(-1, MobType::entity_type),
+        _ => -1,
+    };
+    let age = match entity.and_then(|v| field(v, "Age")) {
+        Some(Tag::Int(value)) => *value,
+        _ => 0,
+    };
+    [kind, age]
+}
+
 fn stack(item: &Value) -> Result<ItemStack, String> {
     if item.get("mapId").is_some() {
         return Ok(crate::map::make_filled_map(int(item, "mapId")?));
     }
     let mut stack = ItemStack::new(int(item, "item")?, int(item, "count")?);
+    if item.get("cowAge").is_some() {
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENTITY_DATA,
+            PatchEntry::Set(ComponentValue::EntityData(
+                mc_bamboo_protocol::components::TypedEntityData {
+                    kind: mc_bamboo_data::registries::entity_type::COW,
+                    tag: vec![("Age".into(), mc_bamboo_nbt::Tag::Int(int(item, "cowAge")?))],
+                },
+            )),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
     let potion = int(item, "potion")?;
     if potion >= 0 {
         let mut patch = ComponentPatch::new();
@@ -1082,6 +1110,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             // enough for the official side's `LevelBasedPermissionSet.GAMEMASTER` as well.
             if spec.get("op").is_some() && flag(spec, "op")? {
                 player.permission_level = 4;
+                player.is_op = true;
             }
             for item in list(spec, "items")? {
                 use mc_bamboo_blocks::entity::mob::equipment::{SLOTS, slot_name};
@@ -2105,22 +2134,18 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         == Some(&label)
                 })));
             } else if let Some(spawner) = region.block_entities.get::<SpawnerBlockEntity>(pos) {
-                block_use.push(
-                    MobType::by_name(&spawner.entity_for_test()).map_or(-1, MobType::entity_type),
-                );
+                let tag = mc_bamboo_nbt::Tag::Compound(spawner.additional());
+                block_use.extend(spawn_data(mc_bamboo_blocks::archive::field(
+                    &tag,
+                    "SpawnData",
+                )));
             } else if let Some(trial) = region.block_entities.get::<TrialSpawnerBlockEntity>(pos) {
-                use mc_bamboo_blocks::archive::field;
                 let config = &trial.trial_spawner().config;
                 for table in [&config.normal, &config.ominous] {
                     block_use.push(table.spawn_potentials.len() as i32);
                     for entry in &table.spawn_potentials {
-                        let id =
-                            field(&entry.data, "entity").and_then(|entity| field(entity, "id"));
-                        let kind = match id {
-                            Some(mc_bamboo_nbt::Tag::String(name)) => MobType::by_name(name),
-                            _ => None,
-                        };
-                        block_use.extend([entry.weight, kind.map_or(-1, MobType::entity_type)]);
+                        block_use.push(entry.weight);
+                        block_use.extend(spawn_data(Some(&entry.data)));
                     }
                 }
             }

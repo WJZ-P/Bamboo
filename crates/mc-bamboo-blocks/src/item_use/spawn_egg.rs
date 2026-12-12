@@ -213,47 +213,43 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, egg: Option<Egg>) -> 
     let Some(egg) = egg else {
         return InteractionResult::Fail;
     };
-    let Some(kind) = egg.mob() else {
-        return InteractionResult::Pass;
-    };
-    if !Egg::can_spawn(kind, world) {
+    let kind = egg.mob();
+    if kind.is_some_and(|kind| !Egg::can_spawn(kind, world)) {
         return InteractionResult::Fail;
     }
     let clicked = ctx.clicked_pos();
     let face = ctx.clicked_face();
     let state = world.block_state(clicked);
-    // `SpawnEggItem.useOn` 先看被点格的方块实体是不是 `Spawner`：是就改刷怪笼的实体，
-    // 不生成生物。`isSpawnerBlockEnabled` 关着时直接失败（官方还给 op 玩家发一条消息）。
-    // `SpawnEggItem.useOn` checks whether the clicked cell holds a `Spawner` first and
-    // rewrites its entity instead of spawning. A disabled spawner fails outright.
-    if world.block_entity::<SpawnerBlockEntity>(clicked).is_some() {
+    let trial = state.is(mc_bamboo_data::blocks::TRIAL_SPAWNER);
+    if trial || world.block_entity::<SpawnerBlockEntity>(clicked).is_some() {
+        let Some(name) = mc_bamboo_data::registries::entity_type::name_of(egg.entity_type) else {
+            return InteractionResult::Fail;
+        };
         if !world.block_game_rules().spawner_blocks_work {
             return InteractionResult::Fail;
         }
-        let _ = world.with_block_entity::<SpawnerBlockEntity, _>(clicked, |spawner, world| {
-            spawner.set_entity_id(kind, world);
-        });
-        return spawner_changed(world, ctx.actor, clicked);
-    }
-    // 试炼刷怪笼的方块实体也是 `Spawner`：`TrialSpawnerBlockEntity.setEntityId` 走
-    // `overrideEntityToSpawn`，清掉这一轮、只刷这种生物，再 `setState(INACTIVE)`
-    // （`setBlockAndUpdate`）。这种方块在世界里总带着方块实体，没登记实体时照样换状态。
-    //
-    // A trial spawner's block entity is a `Spawner` too: `TrialSpawnerBlockEntity.setEntityId`
-    // runs `overrideEntityToSpawn`, resets the round, spawns only this mob, then
-    // `setState(INACTIVE)` (`setBlockAndUpdate`). The block always carries its block entity in
-    // a real world; without a registered one the state still changes.
-    if state.is(mc_bamboo_data::blocks::TRIAL_SPAWNER) {
-        if !world.block_game_rules().spawner_blocks_work {
-            return InteractionResult::Fail;
+        let patch = (!egg.data.is_empty() && world.level().player_is_op(ctx.actor.uid))
+            .then_some(Tag::Compound(egg.data));
+        if trial {
+            let _ = world.with_block_entity::<TrialSpawnerBlockEntity, _>(clicked, |spawner, _| {
+                spawner.override_entity_data(name, patch.as_ref());
+            });
+            let inactive = state.with(TRIAL_SPAWNER_STATE, TrialSpawnerState::Inactive);
+            world.set_block_and_update(clicked, inactive);
+        } else {
+            let _ = world.with_block_entity::<SpawnerBlockEntity, _>(clicked, |spawner, world| {
+                if let Some(data) = patch {
+                    spawner.set_entity_data(name, &data, world);
+                } else {
+                    spawner.set_entity_name(name, world);
+                }
+            });
         }
-        let _ = world.with_block_entity::<TrialSpawnerBlockEntity, _>(clicked, |spawner, _| {
-            spawner.override_entity_to_spawn(kind.name());
-        });
-        let inactive = state.with(TRIAL_SPAWNER_STATE, TrialSpawnerState::Inactive);
-        world.set_block_and_update(clicked, inactive);
         return spawner_changed(world, ctx.actor, clicked);
     }
+    let Some(kind) = kind else {
+        return InteractionResult::Pass;
+    };
     // 官方 `SpawnEggItem.useOn` 不检查流体：`spawnEggItem.useOn` 只看被点格的
     // 碰撞形状（水方块为空），所以水方块上照样生成。
     // Vanilla `SpawnEggItem.useOn` does not check fluids: it only looks at the
@@ -492,6 +488,101 @@ mod tests {
         stack.added = added;
         stack.removed = removed;
         stack
+    }
+
+    #[test]
+    fn spawner_egg_only_merges_operator_data_and_preserves_the_current_spawn() {
+        use crate::archive::tag::{field, string_or};
+        use mc_bamboo_data::registries::entity_type;
+        use mc_bamboo_nbt::{parse_snbt, parse_snbt_compound};
+
+        let pos = BlockPos::new(3, 64, 5);
+        let stack = egg_stack(
+            items::PIG_SPAWN_EGG,
+            Some((
+                entity_type::COW,
+                parse_snbt_compound("{Age:-42,Brain:{memories:{new:3,update:2}}}").unwrap(),
+            )),
+            Some("egg"),
+        );
+        let old = parse_snbt("{Delay:17s,SpawnData:{entity:{id:pig,Brain:{memories:{old:1,update:1}}},equipment:{slot_drop_chances:0.5f}}}").unwrap();
+        for op in [false, true] {
+            let mut actor = actor_holding(stack.item);
+            actor.prevents_block_drops = !op;
+            let mut level = TestLevel::new();
+            level.operator = op.then_some(actor.uid);
+            level.set(pos, BlockState(blocks::SPAWNER));
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block_entity(Box::new(SpawnerBlockEntity::read(pos, &old)));
+            let mut ctx = UseContext::new(&actor, Hand::Main, top_hit(pos));
+            ctx.stack = Some(&stack);
+            assert_eq!(use_on(&mut world, &ctx), InteractionResult::Success);
+            let saved = Tag::Compound(
+                world
+                    .block_entity::<SpawnerBlockEntity>(pos)
+                    .unwrap()
+                    .additional(),
+            );
+            assert_eq!(field(&saved, "Delay"), Some(&Tag::Short(17)));
+            let spawn = field(&saved, "SpawnData").unwrap();
+            assert_eq!(
+                field(spawn, "equipment"),
+                field(field(&old, "SpawnData").unwrap(), "equipment")
+            );
+            let entity = field(spawn, "entity").unwrap();
+            assert_eq!(string_or(entity, "id"), Some("minecraft:cow"));
+            assert_eq!(field(entity, "CustomName"), None);
+            assert_eq!(field(entity, "Age"), op.then_some(&Tag::Int(-42)));
+            let expected = if op {
+                "{memories:{old:1,update:2,new:3}}"
+            } else {
+                "{memories:{old:1,update:1}}"
+            };
+            assert_eq!(field(entity, "Brain"), Some(&parse_snbt(expected).unwrap()));
+        }
+    }
+
+    #[test]
+    fn spawner_egg_operator_data_replaces_both_trial_configs() {
+        use crate::behaviour::trial_spawner::TrialSpawner;
+        use mc_bamboo_data::registries::entity_type;
+
+        let pos = BlockPos::new(3, 64, 5);
+        let stack = egg_stack(
+            items::PIG_SPAWN_EGG,
+            Some((
+                entity_type::OAK_BOAT,
+                vec![("Invulnerable".into(), Tag::Byte(1))],
+            )),
+            None,
+        );
+        let actor = actor_holding(stack.item);
+        let mut level = TestLevel::new();
+        level.operator = Some(actor.uid);
+        level.set(pos, BlockState(blocks::TRIAL_SPAWNER).default_state());
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(
+            pos,
+            TrialSpawner::default(),
+        )));
+        let mut ctx = UseContext::new(&actor, Hand::Main, top_hit(pos));
+        ctx.stack = Some(&stack);
+        assert_eq!(use_on(&mut world, &ctx), InteractionResult::Success);
+        let config = &world
+            .block_entity::<TrialSpawnerBlockEntity>(pos)
+            .unwrap()
+            .trial_spawner()
+            .config;
+        for mode in [&config.normal, &config.ominous] {
+            assert_eq!(mode.spawn_potentials.len(), 1);
+            assert_eq!(
+                mode.spawn_potentials[0].data,
+                mc_bamboo_nbt::parse_snbt("{entity:{id:'minecraft:oak_boat',Invulnerable:1b}}")
+                    .unwrap()
+            );
+        }
     }
 
     /// 点石头顶面用一枚刷怪蛋，返回结果、生成的实体、感测体收到的事件和用掉的世界随机数。

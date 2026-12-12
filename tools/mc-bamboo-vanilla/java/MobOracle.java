@@ -37616,10 +37616,19 @@ public final class MobOracle {
             return row;
         }
 
-        private static int spawnType(net.minecraft.nbt.CompoundTag data) {
+        private static void spawnData(JsonArray step, net.minecraft.nbt.CompoundTag data) {
             var id = data.getCompoundOrEmpty("entity").getStringOr("id", "");
-            return id.isEmpty() ? -1 : BuiltInRegistries.ENTITY_TYPE.getId(
-                    BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(id)));
+            step.add(id.isEmpty() ? -1 : BuiltInRegistries.ENTITY_TYPE.getId(
+                    BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(id))));
+            step.add(data.getCompoundOrEmpty("entity").getIntOr("Age", 0));
+        }
+
+        private static Sc spawnerEgg(String name, BlockState target, boolean op) {
+            var sc = click(name, Items.PIG_SPAWN_EGG, target, Direction.WEST);
+            var actor = sc.players.getFirst();
+            actor.addProperty("op", op);
+            actor.getAsJsonArray("items").get(0).getAsJsonObject().addProperty("cowAge", -42);
+            return sc;
         }
 
         private static Sc click(String name, Item item, BlockState target, Direction face) {
@@ -37679,6 +37688,10 @@ public final class MobOracle {
             all.add(disc.useItemOn(3, 0, MAIN, 5, 64, 0, Direction.WEST));
             all.add(click("use_on_spawner", Items.SKELETON_SPAWN_EGG, Blocks.SPAWNER.defaultBlockState(), Direction.WEST));
             all.add(click("use_on_trial", Items.BREEZE_SPAWN_EGG, Blocks.TRIAL_SPAWNER.defaultBlockState(), Direction.WEST));
+            all.add(spawnerEgg("use_on_spawner_op", Blocks.SPAWNER.defaultBlockState(), true));
+            all.add(spawnerEgg("use_on_spawner_guest", Blocks.SPAWNER.defaultBlockState(), false));
+            all.add(spawnerEgg("use_on_trial_op", Blocks.TRIAL_SPAWNER.defaultBlockState(), true));
+            all.add(spawnerEgg("use_on_trial_guest", Blocks.TRIAL_SPAWNER.defaultBlockState(), false));
             all.add(click("use_on_stand", Items.ARMOR_STAND, Blocks.STONE.defaultBlockState(), Direction.UP));
             all.add(click("use_on_cushion", BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace("blue_cushion")),
                     Blocks.STONE.defaultBlockState(), Direction.UP));
@@ -39254,6 +39267,12 @@ public final class MobOracle {
                 stack.set(DataComponents.POTION_CONTENTS, new net.minecraft.world.item.alchemy.PotionContents(
                         BuiltInRegistries.POTION.get(potion).orElseThrow()));
             }
+            if (item.has("cowAge")) {
+                var tag = new net.minecraft.nbt.CompoundTag();
+                tag.putInt("Age", item.get("cowAge").getAsInt());
+                stack.set(DataComponents.ENTITY_DATA,
+                        net.minecraft.world.item.component.TypedEntityData.of(EntityTypes.COW, tag));
+            }
             if (item.has("mapId")) stack.set(DataComponents.MAP_ID, new net.minecraft.world.level.saveddata.maps.MapId(item.get("mapId").getAsInt()));
             if (item.has("label")) stack.set(DataComponents.CUSTOM_NAME, Component.literal(item.get("label").getAsString()));
             if (item.has("blindnessTicks")) {
@@ -39815,9 +39834,16 @@ public final class MobOracle {
                             // The click lands on the centre of the clicked face.
                             Vec3 hit = Vec3.atCenterOf(pos).add(
                                     face.getStepX() * 0.5, face.getStepY() * 0.5, face.getStepZ() * 0.5);
-                            connection.handleUseItemOn(new net.minecraft.network.protocol.game.ServerboundUseItemOnPacket(
-                                    hand(action), new net.minecraft.world.phys.BlockHitResult(hit, face, pos, false),
-                                    ++sequence));
+                            StubList list = (StubList) official.server.getPlayerList();
+                            var actor = scene.players.get(index);
+                            if (actor.has("op") && actor.get("op").getAsBoolean()) list.operator = player.getUUID();
+                            try {
+                                connection.handleUseItemOn(new net.minecraft.network.protocol.game.ServerboundUseItemOnPacket(
+                                        hand(action), new net.minecraft.world.phys.BlockHitResult(hit, face, pos, false),
+                                        ++sequence));
+                            } finally {
+                                list.operator = null;
+                            }
                         }
                         case "closeContainer" -> connection.handleContainerClose(
                                 new net.minecraft.network.protocol.game.ServerboundContainerClosePacket(
@@ -40257,7 +40283,7 @@ public final class MobOracle {
                         step.add(Component.literal("Song").equals(box.getTheItem().get(DataComponents.CUSTOM_NAME)) ? 1 : 0);
                     } else if (be instanceof net.minecraft.world.level.block.entity.SpawnerBlockEntity) {
                         var tag = be.saveCustomOnly(official.registries);
-                        step.add(spawnType(tag.getCompoundOrEmpty("SpawnData")));
+                        spawnData(step, tag.getCompoundOrEmpty("SpawnData"));
                     } else if (be instanceof net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity) {
                         var tag = be.saveCustomOnly(official.registries);
                         for (var config : List.of("normal_config", "ominous_config")) {
@@ -40266,7 +40292,7 @@ public final class MobOracle {
                             for (int k = 0; k < choices.size(); ++k) {
                                 var entry = choices.getCompoundOrEmpty(k);
                                 step.add(entry.getIntOr("weight", 1));
-                                step.add(spawnType(entry.getCompoundOrEmpty("data")));
+                                spawnData(step, entry.getCompoundOrEmpty("data"));
                             }
                         }
                     }
@@ -46460,8 +46486,9 @@ public final class MobOracle {
     }
 
     private static final class StubList extends DedicatedPlayerList {
+        UUID operator;
         @Override
-        public boolean isOp(net.minecraft.server.players.NameAndId player) { return false; }
+        public boolean isOp(net.minecraft.server.players.NameAndId player) { return player.id().equals(operator); }
         private StubList() {
             super(null, null, null);
         }
