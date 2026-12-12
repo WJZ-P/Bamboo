@@ -966,6 +966,7 @@ pub(crate) fn tick_environment(region: &mut Region) {
 /// 只推进给定玩家（对拍假世界里的观察者不参与）。
 ///
 /// Advances only the given players (an oracle observer does not take part).
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn tick_environment_players(region: &mut Region, ids: &[PlayerId]) {
     for &id in ids {
         tick_player(region, id);

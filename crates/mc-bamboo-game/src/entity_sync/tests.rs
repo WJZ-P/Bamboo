@@ -1487,6 +1487,46 @@ fn equipment_change_matches_official_bytes() {
 }
 
 #[test]
+fn start_using_sends_the_active_hand_immediately_without_consuming_the_equipment_diff() {
+    let mut stage = Stage::at(POSITION);
+    stage.player().inventory.slots[OFF_HAND_SLOT] =
+        ItemStack::new(mc_bamboo_data::items::SHIELD, 1);
+    let off = frame(clientbound::SET_EQUIPMENT, "07 01 01 a6 0b 00 00");
+    assert!(crate::player_shield::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Off
+    ));
+    assert_eq!(stage.flush_watcher(), [off.clone()]);
+    assert!(stage.flush_own().is_empty());
+    assert!(crate::player_shield::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Off
+    ));
+    assert!(stage.flush_watcher().is_empty());
+    send_equipment_changes(&mut stage.region);
+    assert_eq!(stage.flush_watcher(), [off]);
+
+    crate::player_consume::stop_using_item(&mut stage.region, STEVE);
+    stage.player().inventory.slots[HOTBAR_SLOT] = ItemStack::new(mc_bamboo_data::items::APPLE, 2);
+    send_equipment_changes(&mut stage.region);
+    stage.flush_watcher();
+    assert!(crate::player_consume::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Main
+    ));
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SET_EQUIPMENT, "07 00 02 ef 07 00 00")]
+    );
+    send_equipment_changes(&mut stage.region);
+    assert!(stage.flush_watcher().is_empty());
+    assert!(stage.flush_own().is_empty());
+}
+
+#[test]
 fn equipment_is_only_sent_for_the_slots_that_changed() {
     let mut stage = Stage::at(POSITION);
     stage.player().inventory.slots[HOTBAR_SLOT] = ItemStack::new(STONE, 64);

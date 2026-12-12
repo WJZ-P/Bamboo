@@ -156,7 +156,7 @@ fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack)
         consume_particles: false,
     });
     player.sync.metadata_dirty = true;
-    crate::player_consume::use_vibration(region, id, stack, GameEvent::ItemInteractStart);
+    crate::player_consume::announce_start(region, id, hand, stack);
 }
 
 /// `ItemStack.consume(1, player)`：创造模式不扣。

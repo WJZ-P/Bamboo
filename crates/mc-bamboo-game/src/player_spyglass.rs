@@ -10,7 +10,6 @@
 //! sound before `stopUsingItem` emits `ITEM_INTERACT_FINISH`; the countdown and the stop live
 //! in [`crate::player_consume`].
 
-use mc_bamboo_blocks::game_event::GameEvent;
 use mc_bamboo_core::Hand;
 use mc_bamboo_data::{items, sounds};
 use mc_bamboo_protocol::packet::play::Sound;
@@ -51,7 +50,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
         consume_particles: false,
     });
     player.sync.metadata_dirty = true;
-    crate::player_consume::use_vibration(region, id, &stack, GameEvent::ItemInteractStart);
+    crate::player_consume::announce_start(region, id, hand, &stack);
     true
 }
 

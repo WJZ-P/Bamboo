@@ -732,6 +732,27 @@ pub(crate) fn send_equipment_changes(region: &mut Region) {
     }
 }
 
+/// 开始使用物品时立即把这只手发给观察者，不改常规装备差量的基准。
+/// Send the active hand immediately without changing the regular equipment baseline.
+pub(crate) fn send_using_hand(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.sync.seen_by.is_empty() {
+        return;
+    }
+    let slot = match hand {
+        Hand::Main => EquipmentSlot::MainHand,
+        Hand::Off => EquipmentSlot::OffHand,
+    };
+    let equipment = [(slot, stack)];
+    if let Some(packet) = SetEquipment::new(id.0, &equipment) {
+        player
+            .sync
+            .send_to_viewers(&mut region.links, &encode_frames(&packet));
+    }
+}
+
 /// 只发变了的槽，只发给观察者：玩家自己的物品栏是客户端说了算。
 fn send_equipment_change(player: &mut Player, links: &mut Links) {
     let mut changed = Vec::new();

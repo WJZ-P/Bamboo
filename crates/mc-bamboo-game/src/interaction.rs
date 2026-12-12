@@ -2564,12 +2564,7 @@ pub(crate) fn on_use_item_with_maps(
         let was_using = player.use_item.is_some() || player.weapon_use.is_some();
         if crate::player_consume::start_bundle(player, hand, held.item) {
             if !was_using {
-                crate::player_consume::use_vibration(
-                    region,
-                    id,
-                    &held,
-                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
-                );
+                crate::player_consume::announce_start(region, id, hand, &held);
             }
             return;
         }

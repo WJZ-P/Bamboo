@@ -144,12 +144,7 @@ fn begin(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
     }
     player.weapon_use = Some(WeaponUse::new(hand, stack.item));
     player.sync.metadata_dirty = true;
-    crate::player_consume::use_vibration(
-        region,
-        id,
-        stack,
-        mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
-    );
+    crate::player_consume::announce_start(region, id, hand, stack);
 }
 
 /// 每刻推进使用状态：倒计时和弩的装填。

@@ -96,13 +96,25 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
     // `LivingEntity` 的使用标志在实体元数据里，观察者要看得见。
     player.sync.metadata_dirty = true;
     // `startUsingItem` 末尾的 `causeUseVibration(ITEM_INTERACT_START)`。
+    announce_start(region, id, hand, &stack);
+    true
+}
+
+/// `LivingEntity.startUsingItem` 在发出使用振动前先同步装备。
+/// Send the hand before the use vibration in `LivingEntity.startUsingItem`.
+pub(crate) fn announce_start(
+    region: &mut Region,
+    id: PlayerId,
+    hand: mc_bamboo_core::Hand,
+    stack: &ItemStack,
+) {
+    crate::entity_sync::send_using_hand(region, id, hand, stack);
     use_vibration(
         region,
         id,
-        &stack,
+        stack,
         mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
     );
-    true
 }
 
 /// `ItemStack.causeUseVibration`：开始用（`startUsingItem`）发 `ITEM_INTERACT_START`，停下
@@ -205,12 +217,7 @@ pub(crate) fn start_brush(
         });
         player.sync.metadata_dirty = true;
         let stack = player.inventory.held(hand).clone();
-        use_vibration(
-            region,
-            id,
-            &stack,
-            mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
-        );
+        announce_start(region, id, hand, &stack);
     }
 }
 
