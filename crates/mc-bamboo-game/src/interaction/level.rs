@@ -28,12 +28,7 @@ use mc_bamboo_world::{
 };
 
 use super::BlockChanges;
-use crate::{
-    container::{ContainerEntry, ContainerKind},
-    inbound::PlayerId,
-    player::Player,
-    tick_levels::TickLevels,
-};
+use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_levels::TickLevels};
 
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
@@ -83,7 +78,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 这一岛的游戏事件监听者登记表。
     pub(crate) game_event_listeners:
         &'a mut mc_bamboo_blocks::game_event::registry::GameEventListeners,
-    pub(crate) containers: &'a mut crate::pos_map::PosMap<ContainerEntry>,
+    pub(crate) containers: &'a mut crate::container::Containers,
     pub(crate) entities: &'a mut Entities,
     pub(crate) loot_sequences: &'a mc_bamboo_loot::RandomSequences,
     pub(crate) loot_global: &'a crate::global::GlobalView,

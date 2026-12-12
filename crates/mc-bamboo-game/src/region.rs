@@ -341,7 +341,7 @@ pub(crate) struct Region {
     /// 排队的计划刻。
     pub(crate) block_ticks: BlockTicks,
     /// 有内容的方块实体，按位置索引。只在这个区域里存在，没有持久化。
-    pub(crate) containers: crate::pos_map::PosMap<ContainerEntry>,
+    pub(crate) containers: crate::container::Containers,
     /// 方块实体从物品上带来的组件，官方 `BlockEntity.collectComponents` 的结果，
     /// 见 [`crate::block_items`]。
     pub(crate) block_items: crate::pos_map::PosMap<ComponentPatch>,
@@ -729,7 +729,7 @@ impl Region {
             block_changes: BlockChanges::default(),
             light_changes: BTreeMap::new(),
             block_ticks: BlockTicks::new(),
-            containers: crate::pos_map::PosMap::default(),
+            containers: crate::container::Containers::default(),
             block_items: crate::pos_map::PosMap::default(),
             menus: BTreeMap::new(),
             lecterns: crate::lectern::Tables::default(),
@@ -943,11 +943,7 @@ impl Region {
             self.block_entities.rebase(delta);
         }
         if parts.containers {
-            for entry in self.containers.values_mut() {
-                if let Some(at) = &mut entry.recheck_at {
-                    *at = at.rebased(delta);
-                }
-            }
+            self.containers.rebase(delta);
         }
         if parts.lecterns {
             self.lecterns.rebase(delta);

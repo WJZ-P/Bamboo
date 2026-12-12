@@ -84,7 +84,7 @@ pub(crate) struct Unpack<'a> {
     pub explorer: Option<&'a crate::exploration_map::ResolveMap<'a>>,
     pub player: Option<EntityView>,
     pub luck: f32,
-    pub containers: &'a mut crate::pos_map::PosMap<ContainerEntry>,
+    pub containers: &'a mut crate::container::Containers,
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
     pub global: &'a crate::global::GlobalView,
@@ -367,7 +367,7 @@ pub(crate) fn opener_context(
 
 /// 把物品上的 `container_loot` 或方块实体的 `LootTable` 放进这一格的容器条目。
 pub(crate) fn set(
-    containers: &mut crate::pos_map::PosMap<ContainerEntry>,
+    containers: &mut crate::container::Containers,
     pos: BlockPos,
     kind: ContainerKind,
     loot: Option<ContainerLoot>,

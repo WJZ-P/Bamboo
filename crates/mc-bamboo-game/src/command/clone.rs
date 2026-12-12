@@ -303,7 +303,7 @@ impl<'a> SourceFilter<'a> {
 
 /// 一个世界里三张方块实体表借到同一个 `World` 生命周期之外。
 struct EntityTables<'a> {
-    containers: &'a mut crate::pos_map::PosMap<ContainerEntry>,
+    containers: &'a mut crate::container::Containers,
     block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
     command_blocks: &'a mut crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
 }
@@ -498,7 +498,7 @@ fn clone_command(
 /// The three block-entity tables taken out of a `Region` for a while (used while
 /// `block_level` borrows the `Region`).
 struct Tables {
-    containers: crate::pos_map::PosMap<ContainerEntry>,
+    containers: crate::container::Containers,
     block_items: crate::pos_map::PosMap<ComponentPatch>,
     command_blocks: crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
 }

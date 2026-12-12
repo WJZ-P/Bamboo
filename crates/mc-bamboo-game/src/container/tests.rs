@@ -247,3 +247,58 @@ fn rebasing_container_rechecks_equals_a_clock_that_was_always_apart() {
         "leaving container rechecks out of the rebase went unnoticed"
     );
 }
+
+#[test]
+fn rechecks_and_cleanup_follow_changes_and_column_moves() {
+    let mut region = Region::new(2, 20, false);
+    let chest = BlockPos::new(0, -60, 0);
+    let other = BlockPos::new(32, -60, 0);
+    for pos in [chest, other] {
+        region.chunks.set_block(pos, blocks::CHEST);
+        entry_at(&mut region, pos, ContainerKind::Chest).slots[0] = ItemStack::new(1, 1);
+    }
+    tick(&mut region);
+    assert_eq!(region.containers.candidates().count(), 0);
+
+    let now = region.tick;
+    let entry = region.containers.get_mut(&chest).unwrap();
+    entry.open_count = 1;
+    entry.recheck_at = Some(now.plus(2));
+    let chunks = [chest.chunk()].into_iter().collect();
+    let moved = region.containers.split_off_chunks(&chunks);
+    assert_eq!(region.containers.candidates().count(), 0);
+    region.containers.absorb(moved);
+    region.advance_tick();
+    tick(&mut region);
+    assert_eq!(region.containers[&chest].open_count, 1);
+    region.advance_tick();
+    tick(&mut region);
+    assert_eq!(region.containers[&chest].open_count, 0);
+    assert_eq!(region.containers.candidates().count(), 0);
+
+    region.containers.get_mut(&chest).unwrap().slots[0] = ItemStack::empty();
+    region
+        .containers
+        .forget_unused(&[chest].into_iter().collect());
+    assert!(region.containers.contains_key(&chest));
+    tick(&mut region);
+    assert!(!region.containers.contains_key(&chest));
+    assert!(region.containers.contains_key(&other));
+}
+
+#[test]
+fn replacing_a_pending_container_does_not_wake_its_replacement() {
+    let mut region = Region::new(2, 20, false);
+    let pos = BlockPos::new(0, -60, 0);
+    let mut old = ContainerEntry::new(ContainerKind::Chest);
+    old.recheck_at = Some(region.tick.plus(1));
+    region.containers.insert(pos, old);
+    assert_eq!(region.containers.candidates().count(), 1);
+    let mut replacement = ContainerEntry::new(ContainerKind::Chest);
+    replacement.loot_table = Some("minecraft:chests/simple_dungeon".into());
+    region.containers.insert(pos, replacement);
+    assert_eq!(region.containers.candidates().count(), 0);
+    region.advance_tick();
+    tick(&mut region);
+    assert!(region.containers[&pos].loot_table.is_some());
+}

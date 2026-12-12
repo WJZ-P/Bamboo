@@ -11,14 +11,14 @@ use mc_bamboo_core::ChunkPos;
 use mc_bamboo_protocol::components::ComponentPatch;
 
 use crate::{
-    command_block::CommandBlockData, container::ContainerEntry, lectern::Book, pos_map::PosMap,
+    command_block::CommandBlockData, container::Containers, lectern::Book, pos_map::PosMap,
     region::Region,
 };
 
 /// 一个单元自己的那份带位置状态。现在没有人并行跑它，只给测试和下一步用。
 pub(crate) struct RegionUnit {
     pub(crate) unit: u64,
-    pub(crate) containers: PosMap<ContainerEntry>,
+    pub(crate) containers: Containers,
     pub(crate) block_items: PosMap<ComponentPatch>,
     pub(crate) command_blocks: PosMap<CommandBlockData>,
     pub(crate) books: PosMap<Book>,

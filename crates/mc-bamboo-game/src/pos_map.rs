@@ -127,23 +127,9 @@ impl<V> PosMap<V> {
         self.map.entry(pos).or_insert_with(make)
     }
 
+    #[cfg(test)]
     pub(crate) fn values_mut(&mut self) -> std::collections::btree_map::ValuesMut<'_, BlockPos, V> {
         self.map.values_mut()
-    }
-
-    /// 只留 `keep` 为真的条目，按位置升序问（同 `BTreeMap::retain`）。
-    pub(crate) fn retain(&mut self, mut keep: impl FnMut(&BlockPos, &mut V) -> bool) {
-        let mut dropped = Vec::new();
-        self.map.retain(|pos, value| {
-            let kept = keep(pos, value);
-            if !kept {
-                dropped.push(*pos);
-            }
-            kept
-        });
-        for pos in dropped {
-            self.unindex(pos);
-        }
     }
 
     fn unindex(&mut self, pos: BlockPos) {
