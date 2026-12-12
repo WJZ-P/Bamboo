@@ -8946,6 +8946,30 @@ fn behavior_matrix_names_match_registered_scenes() {
             }
         }
     }
+    for row in include_str!("../../../docs/village-world-coverage.md")
+        .lines()
+        .filter(|row| row.starts_with("| "))
+        .skip(1)
+    {
+        let cells: Vec<_> = row.split('|').map(str::trim).collect();
+        assert_eq!(cells.len(), 7, "{row}");
+        assert!(matches!(cells[3], "逐刻" | "逐事件" | "缺"), "{row}");
+        if cells[3] == "缺" {
+            assert!(cells[4].is_empty(), "{row}");
+            continue;
+        }
+        for entry in cells[4].split('、') {
+            let name = entry
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .expect("quoted scene");
+            if !matches!(name, crate::TRADE_COMMAND | crate::POI_COMMAND)
+                && !registered.contains(name)
+            {
+                missing.insert(name);
+            }
+        }
+    }
     assert!(
         missing.is_empty(),
         "unregistered scene prefixes: {missing:?}"

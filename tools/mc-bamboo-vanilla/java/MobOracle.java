@@ -655,7 +655,7 @@ public final class MobOracle {
             if (only == null || only.startsWith("combat") || "combat".startsWith(only)) {
                 cases += playCombat(official, out, only);
             }
-            if (only == null || LIST_BEHAVIORS.equals(only) || "wandering_trader".startsWith(only) || only.startsWith("wt_")) {
+            if (behaviorGroup(only, "wandering_trader") || only.startsWith("wt_")) {
                 cases += playWanderingTrader(official, out, only);
             }
             if (only == null || "villager".startsWith(only)) {
@@ -672,7 +672,7 @@ public final class MobOracle {
             if (behaviorGroup(only, "villager_brain")) {
                 cases += playVillagerBrain(official, out, only);
             }
-            if (only == null || "villager_poi_acquire".startsWith(only) || only.startsWith("villager_poi")) {
+            if (behaviorGroup(only, "villager_poi")) {
                 cases += playVillagerPoi(official, out, only);
             }
             if (behaviorGroup(only, "villager_p4")) {
@@ -719,7 +719,7 @@ public final class MobOracle {
             }
             for (String name : List.of("phantom_spawn_night", "phantom_spawn_rested",
                     "phantom_spawn_day", "phantom_spawn_off")) {
-                if (only != null && !name.startsWith(only)) continue;
+                if (!selected(out, only, name)) continue;
                 playPhantomSpawn(official, out, name);
                 cases++;
             }
@@ -990,13 +990,13 @@ public final class MobOracle {
                     || "gen_spawn_turtle".equals(only)) {
                 cases += playGenSpawns(official, out, only);
             }
-            if (only == null || "patrol_spawn".equals(only) || "patrol".equals(only)) {
+            if (behaviorGroup(only, "patrol_")) {
                 cases += playPatrolSpawns(official, out, only);
             }
-            if (only == null || only.startsWith("cat_spawner") || only.startsWith("village_siege")) {
+            if (behaviorGroup(only, "cat_spawner") || behaviorGroup(only, "village_siege")) {
                 cases += playVillageSpawners(official, out, only);
             }
-            if (only == null || only.startsWith("raid_") || "raid_".startsWith(only)) {
+            if (behaviorGroup(only, "raid_")) {
                 cases += playRaidScenes(official, out, only);
             }
             if (only == null || "structure_spawn".equals(only)) {
@@ -11379,7 +11379,7 @@ public final class MobOracle {
                 "raid_wave7_hard");
         int count = 0;
         for (String name : names) {
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             out.write(raidSceneCase(official, name) + "\n");
             count++;
         }
@@ -11591,7 +11591,7 @@ public final class MobOracle {
                 new PatrolScene("patrol_no_enemies", 4L, 26000, 2, true, false, true));
         int count = 0;
         for (var scene : scenes) {
-            if (only != null && !scene.name().startsWith(only)) continue;
+            if (!selected(out, only, scene.name())) continue;
             out.write(patrolSpawnCase(official, scene) + "\n");
             count++;
         }
@@ -11713,7 +11713,7 @@ public final class MobOracle {
         }
         int count = 0;
         for (var scene : scenes) {
-            if (only != null && !scene.name().startsWith(only)) continue;
+            if (!selected(out, only, scene.name())) continue;
             out.write(villageSpawnerCase(official, scene) + "\n");
             count++;
         }
@@ -24758,9 +24758,10 @@ public final class MobOracle {
 
     private static int playWanderingTrader(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        if (only == null || "wandering_trader_spawner".startsWith(only)) {
+        if (behaviorGroup(only, "wandering_trader_spawner")) {
             for (long seed : new long[] {0L, 1L, 123456789L, -987654321L}) {
                 for (boolean enabled : new boolean[] {true, false}) {
+                    if (!selected(out, only, enabled ? "wandering_trader_spawner" : "wandering_trader_spawner_off")) continue;
                     out.write(wanderingSpawnerCase(official, seed, enabled) + "\n");
                     cases++;
                 }
@@ -28018,7 +28019,7 @@ public final class MobOracle {
      */
     private static int playVillagerPoi(Official official, Writer out, String only) throws Exception {
         String name = "villager_poi_acquire";
-        if (only != null && !name.startsWith(only)) {
+        if (!selected(out, only, name)) {
             return 0;
         }
         // 1. 验证夹具对工作站、床、钟的 POI 登记和真实 take / release 票数。

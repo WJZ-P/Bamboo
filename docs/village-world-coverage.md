@@ -1,0 +1,35 @@
+# 村庄和世界系统对拍覆盖
+
+每行一个可单独验证的行为。逐刻记录状态和实体变化，逐事件在操作、计时器触发或存档读回时比较。场景列使用 `mob-oracle` 的完整场景名，另两条命令代表整套事件序列。名称测试核对注册表和命令入口。缺表示还没有直接的两端对拍。
+
+| 系统 | 行为 | 粒度 | 场景或命令 | 观察项 |
+|---|---|---|---|---|
+| 袭击 | 不祥之兆转袭击之兆、到期发起 | 缺 | | 效果、位置、等级 |
+| 袭击 | 规则关闭 | 逐事件 | `raid_gamerule_off` | 不建表 |
+| 袭击 | 固定点首波和骑手 | 逐刻 | `raid_trigger_easy`、`raid_trigger_normal`、`raid_wave7_hard` | 名册、位置、坐骑 |
+| 袭击 | 简单、普通、困难各波与选址 | 缺 | | 波数、额外波、坐标与旗手 |
+| 袭击 | 递补旗手 | 逐刻 | `raid_mob_banner` | 拾旗 |
+| 袭击 | 胜利倒计时 | 逐刻 | `raid_victory` | 结束状态 |
+| 袭击 | 村庄英雄 | 缺 | | 获奖玩家的效果 |
+| 袭击 | 村庄消失后失败 | 缺 | | 结束状态 |
+| 袭击 | 村民避难和庆祝 | 逐刻 | `villager_p4_raid_bell`、`villager_p4_raid_victory` | 活动和记忆 |
+| 袭击 | raids.dat 读回继续 | 缺 | | 存档字段和后续波 |
+| 围城 | 午夜掷骰、白天与生成 | 逐刻 | `village_siege_night_a`、`village_siege_night_b`、`village_siege_no_roll`、`village_siege_day` | 僵尸位置与计数 |
+| 刷怪 | 巡逻队 | 逐事件 | `patrol_day`、`patrol_day_hard`、`patrol_night`、`patrol_gamerule_off`、`patrol_no_enemies` | 时段、队长与队员 |
+| 刷怪 | 幻翼 | 逐事件 | `phantom_spawn_night`、`phantom_spawn_rested`、`phantom_spawn_day`、`phantom_spawn_off` | 失眠、白天和规则 |
+| 刷怪 | 猫 | 逐刻 | `cat_spawner_village`、`cat_spawner_village_b`、`cat_spawner_few_beds`、`cat_spawner_wild` | 床数和村外对照 |
+| 刷怪 | 流浪商人计时 | 逐事件 | `wandering_trader_spawner`、`wandering_trader_spawner_off` | 无玩家时延迟与概率 |
+| 刷怪 | 有玩家时流浪商人生成 | 缺 | | 商人、行商羊驼与拴绳 |
+| 村民 | 有床繁殖 | 逐刻 | `villager_life_breed` | 食物、床票、幼崽 |
+| 村民 | 无空床繁殖失败 | 缺 | | 食物与幼崽数 |
+| 村民 | 床、工作站、钟的认领与释放 | 逐事件 | `villager_poi_acquire`、`poi-oracle` | 三类票数、床脚、村庄距离与存档 |
+| 村民 | 大脑选择和丢失 POI | 逐刻 | `villager_p4_sleep_wake`、`villager_p4_compete`、`villager_p4_unemploy`、`villager_life_meet_square` | 床、工作站和集合点 |
+| 村民 | 八卦传播 | 逐刻 | `villager_life_gossip` | 各玩家的八卦条目 |
+| 村民 | 每日衰减 | 缺 | | 日期边界和消失阈值 |
+| 村民 | 声望和英雄价格 | 逐事件 | `trade-oracle` | 正负声望、玩家隔离和调价 |
+| 村民 | 补货 | 逐刻 | `villager_trade_restock` | 使用次数和需求 |
+| 村民 | 需求改变实付价格 | 缺 | | 每笔实付数量 |
+| 村民 | 治愈折扣 | 逐事件 | `zombie_villager_cure_plain`、`trade-oracle` | 转化及单次、重复治愈事件的报价分段验证 |
+| 村民 | 恐慌召唤铁傀儡 | 逐刻 | `villager_life_golem` | 召唤位置和记忆 |
+| 村民 | 八卦召唤铁傀儡 | 缺 | | 五人聚会与冷却 |
+| 村民 | 被闪电转化 | 缺 | | 女巫及和平难度对照 |

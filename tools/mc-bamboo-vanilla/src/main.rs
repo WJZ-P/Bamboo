@@ -353,6 +353,8 @@ use std::{
 const WORK_DIR: &str = "target/vanilla";
 const OUTPUT_DIR: &str = "crates/mc-bamboo-data/src/generated";
 const PROBE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/Probe.java";
+const POI_COMMAND: &str = "poi-oracle";
+const TRADE_COMMAND: &str = "trade-oracle";
 #[cfg(feature = "oracle")]
 const ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/BlockOracle.java";
 #[cfg(feature = "oracle")]
@@ -649,7 +651,7 @@ fn run() -> Result<(), String> {
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
         ["recipe-sync", java, ref options @ ..] => recipe_sync(java, options),
         ["loot-oracle", java, ref options @ ..] => loot_oracle(java, options),
-        ["trade-oracle", java, ref options @ ..] => trade_oracle(java, options),
+        [TRADE_COMMAND, java, ref options @ ..] => trade_oracle(java, options),
         ["worldgen", java, ref options @ ..] => worldgen(java, options),
         ["chunkgen", java, ref options @ ..] => chunkgen_cli(java, options),
         ["structures", java, ref options @ ..] => structures_cli(java, options),
@@ -702,7 +704,7 @@ fn run() -> Result<(), String> {
         ["mob-oracle", java, ref options @ ..] => mob_oracle(java, options),
         ["path-type", java, ref options @ ..] => path_type_oracle(java, options),
         ["storage", java, ref options @ ..] => storage_oracle(java, options),
-        ["poi-oracle", java, ref options @ ..] => poi_oracle_cli(java, options),
+        [POI_COMMAND, java, ref options @ ..] => poi_oracle_cli(java, options),
         ["saved-data", java] => saved_data_cli(java),
         ["map-oracle", java, ref options @ ..] => map_oracle_cli(java, options),
         ["player-attributes", java, ref options @ ..] => player_attributes_oracle(java, options),
