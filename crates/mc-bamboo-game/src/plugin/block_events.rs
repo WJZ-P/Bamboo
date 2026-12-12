@@ -36,6 +36,33 @@ pub(super) struct Amount<'a> {
     pending: Option<i32>,
 }
 
+impl<'a> Amount<'a> {
+    pub(super) fn new(value: &'a mut i32, range: std::ops::RangeInclusive<i32>) -> Self {
+        Self {
+            value,
+            range,
+            pending: None,
+        }
+    }
+    pub(super) fn get(&self) -> i32 {
+        self.pending.unwrap_or(*self.value)
+    }
+    pub(super) fn set(&mut self, value: i32) -> Status {
+        if !self.range.contains(&value) {
+            return Status::INVALID;
+        }
+        self.pending = Some(value);
+        Status::OK
+    }
+    pub(super) fn finish(&mut self, accept: bool) {
+        if let Some(value) = self.pending.take()
+            && accept
+        {
+            *self.value = value;
+        }
+    }
+}
+
 /// 方块事件可改的附带数据：格列表、数值或物品列表，至多一种。
 /// The editable extras of a block event: a cell list, an amount or an item list.
 #[derive(Default)]
@@ -148,17 +175,13 @@ impl BlockAccess<'_, '_> {
     pub(super) fn event_amount(&self) -> Result<i32, Status> {
         self.amount
             .as_ref()
-            .map(|a| a.pending.unwrap_or(*a.value))
+            .map(Amount::get)
             .ok_or(Status::UNAVAILABLE)
     }
     pub(super) fn set_event_amount(&mut self, value: i32) -> Status {
         match &mut self.amount {
             None => Status::UNAVAILABLE,
-            Some(a) if !a.range.contains(&value) => Status::INVALID,
-            Some(a) => {
-                a.pending = Some(value);
-                Status::OK
-            }
+            Some(a) => a.set(value),
         }
     }
     pub(super) fn finish_listener(&mut self, accept: bool) {
@@ -168,11 +191,8 @@ impl BlockAccess<'_, '_> {
         {
             *list.cells = kept;
         }
-        if let Some(amount) = &mut self.amount
-            && let Some(value) = amount.pending.take()
-            && accept
-        {
-            *amount.value = value;
+        if let Some(amount) = &mut self.amount {
+            amount.finish(accept);
         }
         if let Some(items) = &mut self.items
             && let Some(next) = items.pending.take()
@@ -1247,11 +1267,7 @@ impl EntityBridge {
         mut e: E,
     ) -> bool {
         let extras = Extras {
-            amount: Some(Amount {
-                value,
-                range,
-                pending: None,
-            }),
+            amount: Some(Amount::new(value, range)),
             ..Extras::default()
         };
         self.run(owner, world, dim, extras, |hooks, ctx, lease| unsafe {

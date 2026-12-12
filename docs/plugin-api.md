@@ -193,8 +193,10 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 102 | `PlayerBedLeave` | 睡着的玩家离开床、床的占用解除之前（Paper 的 `PlayerBedLeaveEvent`）。`forced` 是官方的 `wakeImmediately`：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 | 只通知，不能取消 |
 | 103 | `ExplosionPrime` | 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`），在发爆炸游戏事件、算射线、伤实体和毁方块之前，所以拒绝时这次爆炸什么都不发生。在实体自己的刻里决定爆炸的来源（TNT、TNT 矿车引信烧完或撞墙、苦力怕、硫磺方块怪、凋灵出生）在那一刻问，这需要精确驱动：登记本事件的岛，实体阶段退回精确驱动（见[实体事件和岛线程](#实体事件和岛线程)），回调拿到实体事件的访问权。在串行世界里决定的来源（恶魂火球和凋灵之首命中、末影水晶和 TNT 矿车受伤）在那里问，回调可以读本岛方块。`source_type` 是实体类型编号，`power` 是爆炸强度，`fire` 是会不会放火，都只读。风弹、重生锚、床和龙重生柱的爆炸不经过本事件（没有爆炸实体，或者不毁方块） | 爆炸不发生，爆炸源照 Paper：TNT、火球、凋灵之首照样消失；苦力怕留下，膨胀清零、熄掉点燃，重新计时；TNT 矿车留下，引信熄掉（-1），受伤触发的接着按普通伤害结算；末影水晶留下，这一下伤害返回假；硫磺方块怪不死、不松拴绳，引信熄掉；凋灵照常出生 |
 | 104 | `EntityPortal` | 非玩家实体在下界传送门、末地传送门或末地折跃门里等够了、游戏层要把它（连同整棵骑乘树）送去目标维度或折跃之前（Paper 的 `EntityPortalEvent`）。`portal` 是 `PORTAL_*`，`to` 是目标维度句柄（折跃门是本维度）。末地返回主世界时带着没看过片尾玩家的实体和跨维度回主人身边的末影珍珠在问之前就按官方规则处理，不触发。玩家自己穿门走 `PlayerTeleport` 和 `ChangeDimension` | 实体留在原地；传送门冷却已经按官方设好，冷却过后再碰到传送门会再问一次 |
-| 107 | `PlayerItemDamage` | 玩家手上的工具或武器按耐久附魔取完数、算出这次要扣的耐久之后、写进物品之前（Paper 的 `PlayerItemDamageEvent`）。覆盖经过「玩家两只手」这条路径的扣耐久：挖方块、近战攻击、剪刀、打火石、刷子、锄铲斧的右键、钓竿、三叉戟和弓弩这类武器。`original` 是附魔前的扣减量，普通监听器用 `Api::event_amount` 读附魔后的扣减量，用 `Api::set_event_amount` 改（不小于 0）。创造模式不扣，也不触发。盔甲、盾牌、鞘翅、荆棘反伤和发射器里的物品走别的路径，还没有接 | 这次不扣耐久 |
-| 108 | `PlayerItemBreak` | 同一条路径上物品耐久用尽、数量减一之后（Paper 的 `PlayerItemBreakEvent`） | 只通知，不能取消 |
+| 107 | `PlayerItemDamage` | 玩家物品按耐久附魔取完数、有正的扣减量且尚未写回时触发。`original` 是附魔前的扣减量，`Api::event_amount` 读附魔后的扣减量，`Api::set_event_amount` 可改为非负整数。创造模式、完全抵消和发射器内的物品不触发 | 本次不扣耐久，攻击、格挡和工具效果照常 |
+| 108 | `PlayerItemBreak` | 耐久耗尽，物品数量减一后触发 | 只通知 |
+
+107、108 的 `hand` 使用装备槽编号，主手、副手、脚、腿、胸、头依次为 `WEAR_MAIN_HAND`（0）到 `WEAR_HEAD`（5）。手持物品包括挖掘、近战、打火石、剪刀、刷子、钓竿、弓弩和三叉戟等。三叉戟投出前至少保留 1 点耐久，即使调高扣减量也不会用坏。装备损耗包括头盔单独受击、护甲受击、盾牌格挡、鞘翅滑翔、荆棘反伤和灵魂疾行。一次伤害可以触发多次，每个槽、每种损耗分别结算。装备在游戏层串行结算，回调能读主体玩家资料，不能读方块。单独登记这两个事件不改变实体并行度。
 
 只要登记 100，整岛的实体阶段就退回精确驱动，与 103、109–113 相同，岛内失去实体并行，岛之间仍能并行。浮漂刻中的回调运行在浮漂所属岛，使用实体事件的访问权限。`hook` 是浮漂句柄，`caught` 为零，`hand` 取主人当前拿竿的手，双手都拿竿时取主手。
 
@@ -330,7 +332,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerFishEvent` | 100 `PlayerFish`，包括抛竿、收竿、引诱、咬钩和鱼跑掉 |
 | `PlayerBedEnterEvent`、`PlayerBedLeaveEvent` | 101 `PlayerBedEnter`、102 `PlayerBedLeave` |
 | `PlayerToggleSneakEvent`、`PlayerToggleSprintEvent`、`PlayerToggleFlightEvent` | 105 `PlayerToggle`（见[玩家状态事件](#玩家状态事件)） |
-| `PlayerItemDamageEvent`、`PlayerItemBreakEvent` | 107 `PlayerItemDamage`、108 `PlayerItemBreak`：只覆盖手上的工具和武器；盔甲、盾牌、鞘翅和荆棘各有自己的扣耐久路径，还没有接 |
+| `PlayerItemDamageEvent`、`PlayerItemBreakEvent` | 107 `PlayerItemDamage`、108 `PlayerItemBreak`，覆盖手持物品和装备 |
 | `PlayerSwapHandItemsEvent` | 106 `PlayerSwapHands`（只能取消，不能改物品） |
 | `PlayerAnimationEvent`、`PlayerJumpEvent`、`PlayerInputEvent` | 还没有。挥手是入站包，可以照 `HeldSlotChange` 补；跳跃是服务端从移动包推断的，每个移动包都要判断，不接 |
 | `PlayerKickEvent`、`PlayerResourcePackStatusEvent`、`PlayerLocaleChangeEvent`、`PlayerClientOptionsChangeEvent` | 还没有，都是连接层的稀疏事件，可以补 |
@@ -435,9 +437,9 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–113 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–99 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107、108 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–99 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。

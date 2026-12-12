@@ -124,7 +124,7 @@ enum Access<'a, 'w> {
     Entity(abi::EntitySubject),
     Island(&'a mut Region),
     World(&'a mut CommandWorld<'w>),
-    Subject(&'a Player),
+    Subject(&'a Player, Option<block_events::Amount<'a>>),
     Placing(
         &'a mut BlockWorld<'w>,
         DimId,
@@ -211,7 +211,7 @@ impl Call<'_, '_> {
             Access::Blocks(b) if b.world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)
             }
-            Access::Subject(p) if p.id == id => Err(Status::UNAVAILABLE),
+            Access::Subject(p, _) if p.id == id => Err(Status::UNAVAILABLE),
             Access::Placing(world, ..) if world.level().player_view(id.0).is_some() => {
                 Err(Status::UNAVAILABLE)
             }

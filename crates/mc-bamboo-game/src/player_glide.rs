@@ -3,7 +3,7 @@
 
 use mc_bamboo_blocks::{
     World,
-    durability::{damage_of, hurt_and_break, next_damage_will_break},
+    durability::{EquipmentDamage, next_damage_will_break},
     game_event::{GameEvent, dispatch::EventContext},
 };
 use mc_bamboo_core::BlockPos;
@@ -225,27 +225,34 @@ fn damage_glider(region: &mut Region, id: PlayerId) {
         return;
     }
     let menu_slot = player.inventory.equipment_index(equipment);
+    let Some(EquipmentDamage {
+        before,
+        after,
+        broke,
+    }) = crate::durability::hurt_equipped(
+        player,
+        equipment,
+        1,
+        None,
+        &region.random,
+        region.hook_mask,
+        &region.plugins,
+    )
+    else {
+        return;
+    };
     let Some(stack) = player.inventory.equipment_mut(equipment) else {
         return;
     };
-    let before = damage_of(stack);
-    let damaged = hurt_and_break(stack.clone(), 1, region.random.source());
-    if damaged.matches(stack) {
-        return;
-    }
-    let after = damage_of(&damaged);
     let item = items::ITEMS.get(stack.item as usize).map(|item| item.name);
-    let broke = damaged.count < stack.count;
     let broken_item = stack.item;
-    *stack = if damaged.is_empty() {
-        ItemStack::empty()
-    } else {
-        damaged
-    };
+    if stack.is_empty() {
+        *stack = ItemStack::empty();
+    }
     if let Some(slot) = menu_slot {
         crate::player_weapon::sync_slots(region, id, [slot]);
     }
-    if let Some((before, after)) = before.zip(after).filter(|(before, after)| before != after) {
+    if before != after {
         crate::advancement_triggers::record(
             region,
             id,

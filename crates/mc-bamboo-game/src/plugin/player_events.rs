@@ -85,24 +85,84 @@ pub(super) fn subject_event<E: Event>(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,
     player: &Player,
-    mut event: E,
+    event: E,
 ) -> bool {
     let Some(local) = local else { return false };
+    dispatch_subject(local, now, player, event, None)
+}
+
+fn dispatch_subject<E: Event>(
+    local: &IslandPlugins,
+    now: i64,
+    player: &Player,
+    mut event: E,
+    amount: Option<block_events::Amount<'_>>,
+) -> bool {
+    let listed = amount.is_some();
     let mut call = Call {
         local: Some(&local.bridge),
-        access: Access::Subject(player),
+        access: Access::Subject(player, amount),
         now,
         chat: None,
         effects: Vec::new(),
     };
     unsafe {
-        local
-            .session
-            .hooks
-            .dispatch(&mut event, &mut call, local.lease.as_deref());
+        let hooks = &local.session.hooks;
+        if listed {
+            hooks.dispatch_listed(&mut event, &mut call, local.lease.as_deref());
+        } else {
+            hooks.dispatch(&mut event, &mut call, local.lease.as_deref());
+        }
     }
     local.bridge.append(call.effects);
     event.header().flags & abi::CANCELLED != 0
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn equipment_damage(
+    local: &IslandPlugins,
+    player: &Player,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    item: i32,
+    original: i32,
+    loss: &mut i32,
+) -> bool {
+    dispatch_subject(
+        local,
+        local.bridge.now(),
+        player,
+        abi::PlayerItemDamage {
+            header: header::<abi::PlayerItemDamage>(),
+            player: handle(player.id),
+            item,
+            hand: slot as u8,
+            original,
+        },
+        Some(block_events::Amount::new(loss, 0..=i32::MAX)),
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn equipment_break(
+    local: &IslandPlugins,
+    player: &Player,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    item: i32,
+) {
+    dispatch_subject(
+        local,
+        local.bridge.now(),
+        player,
+        abi::PlayerItemBreak {
+            header: header::<abi::PlayerItemBreak>(),
+            player: handle(player.id),
+            item,
+            hand: slot as u8,
+        },
+        None,
+    );
 }
 
 #[cold]

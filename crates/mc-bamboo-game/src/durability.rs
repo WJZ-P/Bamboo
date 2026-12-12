@@ -26,6 +26,44 @@ use crate::{
 const BREAK_MAIN_HAND: u8 = 47;
 const BREAK_OFF_HAND: u8 = 48;
 
+/// 受伤、格挡、飞行和附魔共用。装备在玩家身上，不能再借一次方块世界。
+/// Shared by hits, blocking, flight and enchantments while the player's equipment is borrowed.
+pub(crate) fn hurt_equipped(
+    player: &mut crate::player::Player,
+    slot: EquipmentSlot,
+    amount: i32,
+    hurt: Option<mc_bamboo_blocks::entity::mob::DamageKind>,
+    random: &mc_bamboo_blocks::LevelRandom,
+    mask: mc_bamboo_plugin::HookMask,
+    plugins: &Option<Box<crate::plugin::IslandPlugins>>,
+) -> Option<mc_bamboo_blocks::durability::EquipmentDamage> {
+    use mc_bamboo_plugin::abi;
+    let stack = player.inventory.equipment(slot)?;
+    let item = stack.item;
+    let mut wear = mc_bamboo_blocks::durability::equipment_wear(
+        stack,
+        amount,
+        hurt,
+        random.source(),
+        player.game_mode == GameMode::Creative,
+    )?;
+    if mask & (1 << abi::PLAYER_ITEM_DAMAGE) != 0
+        && wear.loss > 0
+        && let Some(local) = plugins
+        && crate::plugin::equipment_damage(local, player, slot, item, amount, &mut wear.loss)
+    {
+        return None;
+    }
+    let result = wear.apply(player.inventory.equipment_mut(slot)?)?;
+    if result.broke
+        && mask & (1 << abi::PLAYER_ITEM_BREAK) != 0
+        && let Some(local) = plugins
+    {
+        crate::plugin::equipment_break(local, player, slot, item);
+    }
+    Some(result)
+}
+
 struct Prepared {
     hands: ActiveHands,
     used_count: i32,

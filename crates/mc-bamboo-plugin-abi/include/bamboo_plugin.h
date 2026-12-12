@@ -1459,6 +1459,12 @@ typedef struct BambooPlayerItemBreak {
     int32_t item;
     uint8_t hand;
 } BambooPlayerItemBreak;
+#define BAMBOO_WEAR_MAIN_HAND ((uint8_t)0)
+#define BAMBOO_WEAR_OFF_HAND ((uint8_t)1)
+#define BAMBOO_WEAR_FEET ((uint8_t)2)
+#define BAMBOO_WEAR_LEGS ((uint8_t)3)
+#define BAMBOO_WEAR_CHEST ((uint8_t)4)
+#define BAMBOO_WEAR_HEAD ((uint8_t)5)
 #define BAMBOO_ENTITY_PICKUP_ITEM ((uint16_t)109)
 typedef struct BambooEntityPickupItem {
     BambooEventHeader header;

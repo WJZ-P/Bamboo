@@ -776,9 +776,9 @@ pub enum EventData<'a> {
     PlayerToggle(abi::PlayerToggle),
     /// 玩家交换主副手物品前 / PlayerSwapHands.
     PlayerSwapHands(abi::PlayerSwapHands),
-    /// 玩家手上的物品掉耐久前 / PlayerItemDamage.
+    /// 玩家物品掉耐久前 / PlayerItemDamage.
     PlayerItemDamage(abi::PlayerItemDamage),
-    /// 玩家手上的物品用坏了 / PlayerItemBreak.
+    /// 玩家物品用坏了 / PlayerItemBreak.
     PlayerItemBreak(abi::PlayerItemBreak),
     /// 生物捡起地上的物品前 / EntityPickupItem.
     EntityPickupItem(abi::EntityPickupItem),

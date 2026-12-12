@@ -241,7 +241,7 @@ fn hurt_stack(
     if spent == 0 {
         return;
     }
-    let new_damage = damage_value(item, &patch).wrapping_add(spent);
+    let new_damage = damage_value(item, &patch).saturating_add(spent);
     if write_damage(stack, new_damage) {
         stack.count -= 1;
         broken.push(hand);
@@ -510,16 +510,25 @@ pub fn next_damage_will_break(stack: &ItemStack) -> bool {
 /// `ItemStack.hurtWithoutBreaking(amount, player)`: durability enchantments still
 /// draw, but the damage is clamped to `maxDamage - 1` so the item never breaks.
 pub fn hurt_without_breaking(stack: &mut ItemStack, amount: i32, random: &LegacyRandom) {
+    hurt_capped(stack, amount, random, |_| false);
+}
+
+fn hurt_capped(
+    stack: &mut ItemStack,
+    amount: i32,
+    random: &LegacyRandom,
+    refuse: impl FnOnce(&mut i32) -> bool,
+) {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
         return;
     };
-    let spent = durability_change(stack.item, &patch, amount, random, false);
-    if spent == 0 {
+    let mut spent = durability_change(stack.item, &patch, amount, random, false);
+    if (spent > 0 && refuse(&mut spent)) || spent == 0 {
         return;
     }
     let new_damage = damage_value(stack.item, &patch)
-        .wrapping_add(spent)
-        .min(max_damage(stack.item, &patch) - 1);
+        .saturating_add(spent)
+        .min(max_damage(stack.item, &patch).saturating_sub(1));
     let _ = write_damage(stack, new_damage);
 }
 
@@ -533,7 +542,12 @@ pub fn hurt_without_breaking(stack: &mut ItemStack, amount: i32, random: &Legacy
 pub fn hurt_hand_without_breaking(world: &World, hand: Hand, amount: i32) {
     edit_hand(hand, |stack, hands| {
         if !hands.infinite_materials {
-            hurt_without_breaking(stack, amount, world.random());
+            let item = stack.item;
+            hurt_capped(stack, amount, world.random(), |spent| {
+                hands.holder.is_some_and(|(player, at)| {
+                    world.vetoes_item_damage(player, at, item, hand, amount, spent)
+                })
+            });
         }
     });
 }
@@ -622,8 +636,7 @@ pub fn hurt_equipment_on_damage(
     random: &LegacyRandom,
     infinite_materials: bool,
 ) -> Option<EquipmentDamage> {
-    let patch = damageable_equipment(stack, kind)?;
-    spend(stack, &patch, damage, random, infinite_materials)
+    equipment_wear(stack, damage, Some(kind), random, infinite_materials)?.apply(stack)
 }
 
 /// `ItemStack.hurtAndBreak(amount, level, player, onBreak)` 本身，不带 `doHurtEquipment` 的
@@ -641,39 +654,57 @@ pub fn hurt_and_break_tracked(
     random: &LegacyRandom,
     infinite_materials: bool,
 ) -> Option<EquipmentDamage> {
-    if stack.is_empty() {
-        return None;
-    }
-    let patch = ComponentPatch::from_opaque(stack).ok()?;
-    spend(stack, &patch, amount, random, infinite_materials)
+    equipment_wear(stack, amount, None, random, infinite_materials)?.apply(stack)
 }
 
-/// `hurtAndBreak` 的扣减和写回：`processDurabilityChange`，变了就 `applyDamage`。
-///
-/// The spend-and-write of `hurtAndBreak`: `processDurabilityChange`, then `applyDamage` when
-/// the value changed.
-fn spend(
-    stack: &mut ItemStack,
-    patch: &ComponentPatch,
+/// 已结算耐久附魔，尚未写回的装备损耗。 / Equipment wear after enchantments, before writing.
+pub struct EquipmentWear {
+    before: i32,
+    /// 本次扣减量，监听器可以改写。 / Loss a listener may adjust.
+    pub loss: i32,
+}
+
+/// 有伤害来源时先检查护甲受击条件。拆成两步以便在取数后、改物品前询问监听器。
+/// A damage source requires armour eligibility. Decide after the draws and before mutation.
+pub fn equipment_wear(
+    stack: &ItemStack,
     amount: i32,
+    hurt: Option<crate::entity::mob::DamageKind>,
     random: &LegacyRandom,
     infinite_materials: bool,
-) -> Option<EquipmentDamage> {
-    let spent = durability_change(stack.item, patch, amount, random, infinite_materials);
-    if spent == 0 {
+) -> Option<EquipmentWear> {
+    if stack.is_empty() || infinite_materials {
         return None;
     }
-    let before = damage_value(stack.item, patch);
-    let broke = write_damage(stack, before.wrapping_add(spent));
-    let after = damage_of(stack).unwrap_or(before);
-    if broke {
-        stack.count -= 1;
-    }
-    Some(EquipmentDamage {
-        before,
-        after,
-        broke,
+    let patch = match hurt {
+        Some(kind) => damageable_equipment(stack, kind)?,
+        None => ComponentPatch::from_opaque(stack).ok()?,
+    };
+    let loss = durability_change(stack.item, &patch, amount, random, false);
+    (loss != 0).then(|| EquipmentWear {
+        before: damage_value(stack.item, &patch),
+        loss,
     })
+}
+
+impl EquipmentWear {
+    /// 写回原装备，损坏时先扣数量再交给调用方通知。 / Apply to the original stack and shrink before reporting breakage.
+    pub fn apply(self, stack: &mut ItemStack) -> Option<EquipmentDamage> {
+        if self.loss == 0 {
+            return None;
+        }
+        let before = self.before;
+        let broke = write_damage(stack, before.saturating_add(self.loss));
+        let after = damage_of(stack).unwrap_or(before);
+        if broke {
+            stack.count -= 1;
+        }
+        Some(EquipmentDamage {
+            before,
+            after,
+            broke,
+        })
+    }
 }
 
 /// 装备能否被这类伤害损耗。 Resolve the component checks of doHurtEquipment.

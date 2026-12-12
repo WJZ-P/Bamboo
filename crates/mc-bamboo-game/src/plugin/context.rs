@@ -50,7 +50,7 @@ impl Context for Call<'_, '_> {
                 }
                 query(region.global.plugin_permissions.as_ref())
             }
-            Access::Subject(player) if player.id == id => {
+            Access::Subject(player, _) if player.id == id => {
                 let local = self.local.ok_or(Status::UNAVAILABLE)?;
                 Ok(allows(
                     &local.session().hooks,
@@ -231,6 +231,7 @@ impl Context for Call<'_, '_> {
     fn event_amount(&self) -> Result<i32, Status> {
         match &self.access {
             Access::Blocks(b) => b.event_amount(),
+            Access::Subject(_, Some(a)) => Ok(a.get()),
             _ => Err(Status::UNAVAILABLE),
         }
     }
@@ -256,13 +257,16 @@ impl Context for Call<'_, '_> {
     fn set_event_amount(&mut self, value: i32) -> Status {
         match &mut self.access {
             Access::Blocks(b) => b.set_event_amount(value),
+            Access::Subject(_, Some(a)) => a.set(value),
             _ => Status::UNAVAILABLE,
         }
     }
 
     fn finish_block_listener(&mut self, accept: bool) {
-        if let Access::Blocks(b) = &mut self.access {
-            b.finish_listener(accept);
+        match &mut self.access {
+            Access::Blocks(b) => b.finish_listener(accept),
+            Access::Subject(_, Some(a)) => a.finish(accept),
+            _ => {}
         }
     }
 
@@ -968,7 +972,7 @@ impl Context for Call<'_, '_> {
 
     fn player(&self, id: Handle) -> Result<(abi::PlayerInfo, &str), Status> {
         match &self.access {
-            Access::Subject(p) => {
+            Access::Subject(p, _) => {
                 (handle(p.id) == id).then(|| (player_info(p, p.dim), p.name.as_str()))
             }
             Access::Entity(_) | Access::Blocks(_) => return Err(Status::UNAVAILABLE),

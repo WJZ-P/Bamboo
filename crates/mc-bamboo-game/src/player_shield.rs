@@ -186,21 +186,25 @@ fn hurt_blocking_item(
     if damage <= 0 || player.game_mode == GameMode::Creative {
         return;
     }
-    let before = mc_bamboo_blocks::durability::damage_of(&player.inventory.slots[slot]);
-    let mut stack = player.inventory.slots[slot].clone();
-    let broke = mc_bamboo_blocks::durability::hurt_equipment(
-        &mut stack,
+    let equipment = match hand {
+        Hand::Main => mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+        Hand::Off => mc_bamboo_protocol::packet::play::EquipmentSlot::OffHand,
+    };
+    let spent = crate::durability::hurt_equipped(
+        player,
+        equipment,
         damage,
-        parts.level_random.source(),
+        None,
+        parts.level_random,
+        *parts.hook_mask,
+        parts.plugins,
     );
-    let after = mc_bamboo_blocks::durability::damage_of(&stack);
-    if stack.count <= 0 {
-        stack = ItemStack::empty();
+    if player.inventory.slots[slot].count <= 0 {
+        player.inventory.slots[slot] = ItemStack::empty();
     }
-    player.inventory.slots[slot] = stack;
     // `ItemStack.applyDamage` 每次耐久变化都触发 ITEM_DURABILITY_CHANGED。
     // `ItemStack.applyDamage` fires ITEM_DURABILITY_CHANGED on every change.
-    if let (Some(before), Some(after)) = (before, after)
+    if let Some(mc_bamboo_blocks::durability::EquipmentDamage { before, after, .. }) = spent
         && after != before
         && let Some(events) = parts.pending_triggers.as_deref_mut()
     {
@@ -217,7 +221,7 @@ fn hurt_blocking_item(
             }),
         });
     }
-    if broke {
+    if spent.is_some_and(|s| s.broke) {
         let event = match hand {
             Hand::Main => BREAK_MAIN_HAND,
             Hand::Off => BREAK_OFF_HAND,

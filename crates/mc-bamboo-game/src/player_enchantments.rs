@@ -361,27 +361,33 @@ fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: 
     if player.game_mode == GameMode::Creative {
         return;
     }
-    let Some(stack) = player.inventory.equipment_mut(slot) else {
+    let Some(mc_bamboo_blocks::durability::EquipmentDamage {
+        before,
+        after,
+        broke,
+    }) = crate::durability::hurt_equipped(
+        player,
+        slot,
+        amount,
+        None,
+        random,
+        region.hook_mask,
+        &region.plugins,
+    )
+    else {
         return;
     };
-    // 官方 `Enchantment.modifyItemFilteredCount` 传的是 `serverLevel.getRandom()`，
-    // 不是玩家自己的 `this.random`。
-    // Vanilla's `Enchantment.modifyItemFilteredCount` passes `serverLevel.getRandom()`,
-    // not the player's own `this.random`.
-    let worn = stack.clone();
-    let before = mc_bamboo_blocks::durability::damage_of(stack);
-    let broke = mc_bamboo_blocks::durability::hurt_equipment(stack, amount, random.source());
-    let after = mc_bamboo_blocks::durability::damage_of(stack);
-    if let (Some(before), Some(after)) = (before, after)
-        && after != before
-    {
+    let Some(item) = player.inventory.equipment(slot).map(|worn| worn.item) else {
+        return;
+    };
+    if before != after {
         crate::advancement_triggers::record(
             region,
             id,
             "minecraft:item_durability_changed",
             serde_json::json!({
                 "item": mc_bamboo_data::items::ITEMS
-                    .get(worn.item as usize)
+                    .get(item as usize)
                     .map_or("minecraft:air", |item| item.name),
                 "durability": after,
                 "delta": after - before,

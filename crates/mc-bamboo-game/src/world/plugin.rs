@@ -388,6 +388,10 @@ mod combust_tests;
 mod ground_item_tests;
 
 #[cfg(test)]
+#[path = "plugin/wear_tests.rs"]
+mod wear_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 
