@@ -11455,6 +11455,9 @@ public final class MobOracle {
         JsonArray omens = new JsonArray();
         if (flow) {
             level.tracked.add(player);
+            // 效果键的身份哈希会改变两者的遍历先后。按加入顺序先处理不祥之兆。
+            // Holder identity hashes change iteration order. Process bad omen first in insertion order.
+            put(LivingEntity.class, player, "activeEffects", new java.util.LinkedHashMap<>());
             player.addEffect(new MobEffectInstance(MobEffects.BAD_OMEN, 120000, omenLevel - 1));
             Method effects = LivingEntity.class.getDeclaredMethod("tickEffects");
             effects.setAccessible(true);
@@ -11471,7 +11474,10 @@ public final class MobOracle {
                 omens.add(event);
             }
             raid = raids.getNearbyRaid(bell, Raid.VALID_RAID_RADIUS_SQR);
-            if (raid == null || raid.getRaidOmenLevel() != omenLevel) throw new AssertionError(name);
+            if (raid == null || raid.getRaidOmenLevel() != omenLevel) {
+                throw new AssertionError(name + " first=" + omens.get(0) + " second=" + omens.get(1)
+                        + " last=" + omens.get(600));
+            }
             level.setRaid(raid);
         } else {
             raid = raids.createOrExtendRaid(player, player.blockPosition());
