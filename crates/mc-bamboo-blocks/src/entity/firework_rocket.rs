@@ -70,6 +70,7 @@ pub struct FireworkRocket {
     /// `Projectile.leftOwner` / `hasBeenShot`。
     pub left_owner: bool,
     pub has_been_shot: bool,
+    pub(crate) last_deflected_by: Option<EntityUid>,
     /// `xRot`。
     pub pitch: f32,
     pub(crate) needs_sync: bool,
@@ -124,6 +125,7 @@ impl FireworkRocket {
             lifetime: 0,
             left_owner: false,
             has_been_shot: false,
+            last_deflected_by: None,
             pitch: 0.0,
             needs_sync: false,
             sync_velocity: false,
@@ -378,14 +380,31 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         hit
     };
 
-    // 命中任何目标（方块或实体）都置 `needsSync`；命中实体就爆，命中方块只有带爆炸成分才爆，
-    // 两种都在 `Projectile.onHit` 末尾发 `PROJECTILE_LAND`，所以命中一律交给落地。
-    // Any hit sets `needsSync`; hitting an entity always explodes, hitting a block only explodes
-    // with stars, and both end `Projectile.onHit` with `PROJECTILE_LAND`, so every hit lands.
+    // 偏转先于转向和寿命检查，同一目标再次接触时也不走 onHit。
+    // Deflect before rotation and expiry. A repeated deflector still skips onHit.
     if let Some(hit) =
         hit.filter(|h| !super::hooks::rejects_hit(me, || (h.target, h.block, h.location)))
     {
-        ctx.emit(Command::FireworkRocketExplode { hit: Some(hit) }, me);
+        let mut deflector = None;
+        if let Some(uid) = hit.target {
+            ctx.with_other(uid, &mut |other| {
+                if matches!(&other.kind, KindPublic::Mob(mob) if mob.mob_type.deflects_projectiles()) {
+                    deflector = Some((uid, other.position));
+                }
+            });
+        }
+        if let Some((uid, position)) = deflector {
+            if let EntityKind::FireworkRocket(firework) = &mut me.kind
+                && firework.last_deflected_by != Some(uid)
+            {
+                firework.last_deflected_by = Some(uid);
+                me.delta = me.delta.scale(-0.5);
+                me.y_rot += 170.0 + me.random.next_float() * 20.0;
+                ctx.emit(Command::BreezeDeflectSound(position), me);
+            }
+        } else {
+            ctx.emit(Command::FireworkRocketExplode { hit: Some(hit) }, me);
+        }
         if let EntityKind::FireworkRocket(firework) = &mut me.kind {
             firework.needs_sync = true;
         }
@@ -727,30 +746,21 @@ pub fn explode(me: &mut Entity, world: &mut World<'_>, hit: Option<FireworkHit>)
     if let Some(uid) = hit.and_then(|hit| hit.target) {
         super::throwable_hit::redirect(me, world, uid);
     }
-    // `onHitBlock` 先对撞上的方块跑 `entityInside(level, pos, this, NOOP, true)`，再看爆不爆。
-    // 效果收集器是 `NOOP`：炼药锅、岩浆锅只往收集器里放，什么都不做；营火只伤活体，漏斗只收
-    // 物品，睡莲只认船，瓶子草只认劫掠兽，传送门、火、浆果丛这些没有碰撞，撞不上。剩下仙人掌
-    // 直接 `hurt` → `Projectile.hurtServer` 只 `markHurt`（`Invulnerable` 的连这个也没有）。
-    // 蜂蜜块的滑落和大型垂滴叶的倾斜在这条撞方块的路上没接（垂滴叶要着地，蜂蜜要往下掉得够快
-    // 且贴着侧面，烟花撞上时几乎碰不到）。
-    // `onHitBlock` first runs `entityInside(level, pos, this, NOOP, true)` on the block it hit,
-    // before deciding on the explosion. The applier is `NOOP`: cauldrons and lava cauldrons
-    // only feed the applier and do nothing, campfires only hurt the living, hoppers only take
-    // items, lily pads only boats, pitcher crops only ravagers, and portals, fire or berry
-    // bushes have no collision to hit. That leaves the cactus, whose direct `hurt` reaches
-    // `Projectile.hurtServer`, which only marks the rocket hurt (not even that when
-    // `Invulnerable`). Honey-block sliding and big dripleaf tilting are not wired on this
-    // block-hit path (the dripleaf needs the rocket on the ground, the honey a fast enough fall
-    // flush with a side, which a rocket hitting it hardly ever meets).
-    if let Some(FireworkHit {
-        block: Some(block), ..
-    }) = hit
-        && world
-            .block_state(block.pos)
-            .is(mc_bamboo_data::blocks::CACTUS)
-        && !me.kind.projectile_invulnerable()
-    {
-        me.mark_hurt_sync();
+    // NOOP 不收集延迟效果，直接接触仍会改变速度、伤害标记和垂滴叶的首次排刻。
+    // NOOP skips deferred effects, but immediate contact can change speed, mark
+    // hurt, or schedule a leaf's first tilt before onProjectileHit.
+    if let Some(block) = hit.and_then(|hit| hit.block) {
+        use crate::behaviour::entity_inside::{InsideEntity, entity_inside};
+        use mc_bamboo_data::blocks;
+
+        let state = world.block_state(block.pos);
+        if state.is(blocks::CACTUS) && !me.kind.projectile_invulnerable() {
+            me.mark_hurt_sync();
+        } else if state.is(blocks::HONEY_BLOCK) {
+            me.block_inside(state, block.pos);
+        } else if state.is(blocks::BIG_DRIPLEAF) {
+            entity_inside(world, block.pos, state, &InsideEntity::of_entity(me));
+        }
     }
     let explodes = hit.is_none_or(|hit| hit.target.is_some() || has_explosion(me));
     let EntityKind::FireworkRocket(firework) = &mut me.kind else {
@@ -950,6 +960,96 @@ fn deal_explosion_damage(me: &mut Entity, world: &mut World<'_>) {
 mod tests {
     use super::*;
     use crate::entity::mob::throttle::test_player;
+
+    use crate::{BlockState, BlockTicks, entity::mob::MobType, testing::TestLevel};
+    use mc_bamboo_core::{BlockPos, Direction};
+    use mc_bamboo_data::blocks;
+
+    fn rocket(position: Vec3) -> Entity {
+        let mut rocket = Entity::firework_rocket(&FireworkShot {
+            position,
+            owner: None,
+            owner_uuid: None,
+            item: ItemStack::new(items::FIREWORK_ROCKET, 1),
+            shot_at_angle: true,
+            attached_to_target: None,
+            shoot: None,
+        });
+        rocket.finish_firework_spawn();
+        rocket
+    }
+
+    #[test]
+    fn firework_contact_bounces_only_once_off_the_same_breeze() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut breeze = Entity::by_mob_type(MobType::Breeze, Vec3::new(2.0, 64.0, 0.5));
+        breeze.with_mob(|_, mob| mob.no_ai = true);
+        world.spawn_entity(breeze);
+        let start = Vec3::new(0.5, 64.5, 0.5);
+        let mut shot = rocket(start);
+        shot.delta = Vec3::new(2.0, 0.0, 0.0);
+        let uid = world.spawn_entity(shot);
+        world.tick_entities();
+        let bounced = world.entity(uid).expect("deflected rocket");
+        assert_eq!(bounced.delta, Vec3::new(-1.0, 0.0, 0.0));
+        world.with_entity_mut(uid, &mut |shot| {
+            shot.position = start;
+            shot.delta = Vec3::new(2.0, 0.0, 0.0);
+        });
+        world.tick_entities();
+        let repeated = world.entity(uid).expect("same target");
+        assert_eq!(repeated.delta, Vec3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn firework_contact_slides_on_honey_and_starts_the_leaf_timer_before_tilting() {
+        use crate::state::{TILT, Tilt};
+
+        let pos = BlockPos::new(0, 64, 0);
+        let mut level = TestLevel::new();
+        level.set(pos, BlockState(blocks::HONEY_BLOCK));
+        level.set(pos.east(), BlockState(blocks::BIG_DRIPLEAF));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut shot = rocket(Vec3::new(-0.0625, 64.5, 0.5));
+        shot.delta = Vec3::new(0.5, -1.0, 0.0);
+        shot.fall_distance = 5.0;
+        let hit = |pos, face, location| {
+            Some(FireworkHit {
+                location,
+                target: None,
+                block: Some(crate::context::BlockHit {
+                    pos,
+                    face,
+                    location,
+                    inside: false,
+                }),
+            })
+        };
+        explode(
+            &mut shot,
+            &mut world,
+            hit(pos, Direction::West, Vec3::new(0.0625, 64.5, 0.5)),
+        );
+        assert_eq!(shot.delta.y, -0.13 * f64::from(0.98_f32));
+        assert_eq!(shot.fall_distance, 0.0);
+        shot.on_ground = true;
+        let at = Vec3::new(1.5, 64.9375, 0.5);
+        shot.position = at;
+        explode(&mut shot, &mut world, hit(pos.east(), Direction::Up, at));
+        assert_eq!(world.block_state(pos.east()).get(TILT), Tilt::Full);
+        drop(world);
+        assert_eq!(
+            ticks
+                .pending()
+                .find(|t| t.pos == pos.east())
+                .unwrap()
+                .trigger_tick,
+            10
+        );
+    }
 
     /// `Entity.getHandHoldingItemAngle(FIREWORK_ROCKET)` 的四组合，照官方
     /// `offhand = 副手是烟花 && 主手不是`、`arm = offhand ? 反手 : 主手`、

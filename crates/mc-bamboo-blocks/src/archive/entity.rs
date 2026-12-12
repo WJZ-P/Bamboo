@@ -1113,6 +1113,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         pitch: rotation[1],
                         needs_sync: false,
                         sync_velocity: false,
+                        last_deflected_by: None,
                         exploded: false,
                         steps: Default::default(),
                         silent: tag::bool_or(tag, "Silent", false),

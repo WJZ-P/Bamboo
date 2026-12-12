@@ -1049,7 +1049,7 @@ impl Entity {
     /// and the slide down the side of a honey block (`doSlideMovement`). Pressure plates and
     /// tripwires go back separately. Returns whether this cell made the entity slide;
     /// [`InsideTriggers::emit`] does `maybeDoSlideEffects` afterwards.
-    fn block_inside(&mut self, state: BlockState, pos: BlockPos) -> bool {
+    pub(super) fn block_inside(&mut self, state: BlockState, pos: BlockPos) -> bool {
         if let Some(multiplier) = stuck_multiplier(state) {
             self.make_stuck_in_block(multiplier);
         } else if state.is(blocks::HONEY_BLOCK)
