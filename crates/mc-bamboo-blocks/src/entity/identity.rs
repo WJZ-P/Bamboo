@@ -51,6 +51,12 @@ impl Default for UuidIndex {
 }
 
 impl UuidIndex {
+    /// 停在刻边界时统计维度登记。 / Count dimension claims at a tick boundary.
+    #[cfg(feature = "oracle-samples")]
+    pub(super) fn len(&self) -> usize {
+        self.shards.iter().map(|s| s.lock().len()).sum()
+    }
+
     fn shard(&self, uuid: &Uuid) -> usize {
         self.hash.hash_one(uuid) as usize % SHARDS
     }

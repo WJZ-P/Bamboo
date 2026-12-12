@@ -8,6 +8,8 @@ use mc_bamboo_blocks::entity::{Entity, EntityKind, EntityStore, FIRST_ENTITY_ID}
 use mc_bamboo_data::items;
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
 
+#[cfg(test)]
+mod churn;
 mod nether;
 mod removal;
 mod samples;

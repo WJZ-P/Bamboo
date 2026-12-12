@@ -2237,6 +2237,33 @@ impl EntityStore {
         &self.ids
     }
 
+    /// 测量专用，在刷完事件的刻边界核对索引，返回槽数、空闲数和维度 UUID 登记数。
+    /// At a drained tick boundary check indices and report slots, free slots and dimension claims.
+    #[cfg(feature = "oracle-samples")]
+    pub fn retained_slots(&self) -> (usize, usize, usize) {
+        assert!(self.sub_index_matches());
+        assert_eq!(self.slots.iter().flatten().count(), self.index.len());
+        assert_eq!(self.slots.len(), self.free.len() + self.index.len());
+        assert!(self.taken.is_empty() && self.taken_snapshots.is_empty());
+        assert!(self.spawn_snapshots.is_empty() && self.departed_mob_events.is_empty());
+        assert!(self.ejected_player_passengers.is_empty() && self.departed_vehicles.is_empty());
+        assert!(
+            self.ids
+                .counter
+                .handoffs
+                .get()
+                .is_none_or(|h| h.lock().unwrap().is_empty())
+        );
+        if self.index.is_empty() {
+            assert!(self.grid.is_empty() && self.persistent_data.is_empty());
+        }
+        (
+            self.slots.len(),
+            self.free.len(),
+            self.ids.identities(self.dimension).len(),
+        )
+    }
+
     pub fn len(&self) -> usize {
         self.index.len()
     }
