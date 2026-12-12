@@ -93,7 +93,14 @@ pub(crate) fn build(
     previous: Option<&Arc<LootData>>,
 ) -> std::io::Result<Arc<LootData>> {
     let mut layers = Layers::default();
-    if let Some(layer) = trade_layer(resources, trades)? {
+    if let Some(mut layer) = trade_layer(resources, trades)? {
+        // 空结果没有待提交的标签。含有具名空集合的表仍然会覆盖旧绑定。
+        // An empty result has no pending tags. A named empty set still replaces the old bindings.
+        if layer.tags.as_ref().is_some_and(|tags| tags.is_empty())
+            && let Some(last) = previous
+        {
+            layer.tags = last.trade_tags().cloned();
+        }
         layers.set_trades(layer);
     }
     for kind in Kind::ALL {

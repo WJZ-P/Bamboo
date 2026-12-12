@@ -747,6 +747,12 @@ impl LootData {
         Ok(self.trades.insert(name, parsed).value)
     }
 
+    /// 冻结注册表上一次绑定的交易标签。内置展开表没有覆盖层。
+    /// Last trade tag bindings of the frozen registry. Built-in expansions have no overlay.
+    pub fn trade_tags(&self) -> Option<&BTreeMap<String, Vec<String>>> {
+        self.layers.trades.tags.as_ref()
+    }
+
     /// 按名字解析一个交易集：原文和 `trades` 里的标签都按这一代（官方 `TradeSet` 的 `trades`
     /// 是引用交易的 `HolderSet`，标签在绑定时展开，没有的标签是空集合）。
     ///

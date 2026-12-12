@@ -1735,6 +1735,63 @@ fn item_tags_rebind_only_when_there_are_named_results() {
 }
 
 #[test]
+fn filtered_frozen_tags_keep_renumbered_paintings_and_trades_until_a_named_result() {
+    let packs = Packs::new("frozen-empty");
+    packs.pack("one");
+    packs.write(
+        "one/data/probe/painting_variant/aaa.json",
+        r#"{"width":1,"height":1,"asset_id":"probe:aaa"}"#,
+    );
+    packs.write(
+        "one/data/minecraft/tags/painting_variant/placeable.json",
+        r#"{"replace":true,"values":["probe:aaa","minecraft:alban"]}"#,
+    );
+    packs.write(
+        "one/data/minecraft/tags/villager_trade/armorer/level_1.json",
+        r#"{"replace":true,"values":["minecraft:armorer/1/emerald_iron_boots"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let check = |data: &DataGeneration, paintings: &[i32], trades: &[&str]| {
+        assert_eq!(
+            data.tag_snapshot
+                .find("minecraft:painting_variant", "minecraft:placeable"),
+            Some(paintings)
+        );
+        assert_eq!(
+            data.loot
+                .trade_set("minecraft:armorer/level_1")
+                .unwrap()
+                .entries,
+            trades
+        );
+    };
+    let old = Arc::clone(&world.global.packs.data);
+    check(&old, &[0, 1], &["minecraft:armorer/1/emerald_iron_boots"]);
+    packs.write("two/pack.mcmeta",
+        r#"{"pack":{"description":"filter","min_format":121,"max_format":121},"filter":{"block":[{"path":"^tags/(painting_variant|villager_trade)/"}]}}"#);
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    let kept = Arc::clone(&world.global.packs.data);
+    assert_eq!(kept.id, old.id + 1);
+    check(&kept, &[0, 1], &["minecraft:armorer/1/emerald_iron_boots"]);
+    for tag in [
+        "painting_variant/placeable",
+        "villager_trade/armorer/level_1",
+    ] {
+        packs.write(
+            &format!("two/data/minecraft/tags/{tag}.json"),
+            r#"{"replace":true,"values":[]}"#,
+        );
+    }
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    assert_eq!(world.global.packs.data.id, kept.id + 1);
+    check(&world.global.packs.data, &[], &[]);
+}
+
+#[test]
 fn named_item_bindings_and_recipe_candidates_commit_together() {
     let packs = Packs::new("transaction-item-tags");
     let mut world = harness(&[], &[]);
