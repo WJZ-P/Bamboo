@@ -11,7 +11,7 @@ use super::{
 use mc_bamboo_data::{
     enchantment::{AttributeOperation, FloatProvider, HolderSet},
     registries::attribute,
-    sulfur::{Archetype, Contact, Explosion, Modifier},
+    sulfur::{Archetype, Contact, Explosion, Modifier, SoundSettings},
 };
 use mc_bamboo_nbt::Tag;
 use serde_json::{Map, Value};
@@ -236,10 +236,12 @@ pub(super) fn decode(
             contact,
             horizontal_power,
             vertical_power,
-            hit,
-            push,
-            threshold,
-            cooldown,
+            sounds: SoundSettings {
+                hit_sound: hit,
+                push_sound: push,
+                push_sound_impulse_threshold: threshold,
+                push_sound_cooldown: cooldown,
+            },
         },
         top_level_order(out),
     ))

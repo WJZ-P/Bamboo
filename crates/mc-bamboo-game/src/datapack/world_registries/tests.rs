@@ -1585,7 +1585,8 @@ fn sulfur_cube_packs_stack_in_registry_order_and_reapply_on_load() {
         assert!(mob.sulfur_cube.floats_in_liquids);
         assert_eq!(mob.sulfur_cube.knockback_modifiers.vertical_power, 4.0);
         assert_eq!(
-            mob.sulfur_cube.sound_settings.hit_sound,
+            mob.sulfur_cube
+                .with_sound_settings(|settings| settings.hit_sound.clone()),
             SoundRef::Inline {
                 id: "probe:pop".into(),
                 range: Some(6.0)
@@ -1609,6 +1610,9 @@ fn sulfur_cube_packs_stack_in_registry_order_and_reapply_on_load() {
             sulfur_cube::collect_equipment_changes(mob, ItemStack::empty());
             assert_eq!(mob.attributes.value(attribute::BOUNCINESS), 0.0);
             assert!(mob.sulfur_cube.contact_damages.is_empty());
+            mob.sulfur_cube.with_sound_settings(|settings| {
+                assert_eq!(*settings, sulfur_cube::DEFAULT_SOUND_SETTINGS);
+            });
         })
         .unwrap();
     packs.write(

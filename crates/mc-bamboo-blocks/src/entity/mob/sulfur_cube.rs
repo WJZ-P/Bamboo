@@ -152,14 +152,7 @@ pub struct KnockbackModifiers {
     pub vertical_power: f32,
 }
 
-/// `SulfurCubeArchetype.SoundSettings`。声音事件名按原型拼。
-#[derive(Debug, Clone, PartialEq)]
-pub struct SoundSettings {
-    pub hit_sound: SoundRef,
-    pub push_sound: SoundRef,
-    pub push_sound_impulse_threshold: f32,
-    pub push_sound_cooldown: f32,
-}
+pub use mc_bamboo_data::sulfur::SoundSettings;
 
 pub const DEFAULT_KNOCKBACK_MODIFIERS: KnockbackModifiers = KnockbackModifiers {
     horizontal_power: 0.33,
@@ -351,9 +344,31 @@ pub struct SulfurCubeState {
     pub explosion: Option<ExplosionData>,
     pub contact_damages: Vec<ContactDamage>,
     pub knockback_modifiers: KnockbackModifiers,
-    pub sound_settings: SoundSettings,
     /// 当前生效的原型（供存档/对拍读）。
     pub archetypes: Vec<usize>,
+}
+
+impl SulfurCubeState {
+    /// 声音取最后一个匹配原型。按需借用定义，避免每个生物都携带两份内联音效。
+    /// Borrow the last matching archetype's sounds on demand, keeping inline sounds out of every mob.
+    pub fn with_sound_settings<R>(&self, read: impl Fn(&SoundSettings) -> R) -> R {
+        let Some(&id) = self.archetypes.last() else {
+            return read(&DEFAULT_SOUND_SETTINGS);
+        };
+        if let Some(result) = with_sulfur_cubes(|table| {
+            read(
+                table
+                    .get(id)
+                    .map_or(&DEFAULT_SOUND_SETTINGS, |entry| &entry.sounds),
+            )
+        }) {
+            return result;
+        }
+        match ARCHETYPES.get(id) {
+            Some(&kind) => read(&facts(kind).sound_settings),
+            None => read(&DEFAULT_SOUND_SETTINGS),
+        }
+    }
 }
 
 impl Default for SulfurCubeState {
@@ -369,7 +384,6 @@ impl Default for SulfurCubeState {
             explosion: None,
             contact_damages: Vec::new(),
             knockback_modifiers: DEFAULT_KNOCKBACK_MODIFIERS,
-            sound_settings: DEFAULT_SOUND_SETTINGS,
             archetypes: Vec::new(),
         }
     }
@@ -707,12 +721,6 @@ fn apply_pack_archetypes(mob: &mut Mob, table: &[sulfur::Archetype], old: &[usiz
             horizontal_power: entry.horizontal_power,
             vertical_power: entry.vertical_power,
         };
-        state.sound_settings = SoundSettings {
-            hit_sound: entry.hit.clone(),
-            push_sound: entry.push.clone(),
-            push_sound_impulse_threshold: entry.threshold,
-            push_sound_cooldown: entry.cooldown,
-        };
         for m in &entry.modifiers {
             let Some(instance) = mob.attributes.instance(m.attribute) else {
                 continue;
@@ -765,7 +773,6 @@ pub fn collect_equipment_changes(mob: &mut Mob, new_body: ItemStack) {
     state.explosion = None;
     state.contact_damages.clear();
     state.knockback_modifiers = DEFAULT_KNOCKBACK_MODIFIERS;
-    state.sound_settings = DEFAULT_SOUND_SETTINGS;
     if with_sulfur_cubes(|table| apply_pack_archetypes(mob, table, &old_archetypes, &matching))
         .is_some()
     {
@@ -785,7 +792,6 @@ pub fn collect_equipment_changes(mob: &mut Mob, new_body: ItemStack) {
             state.contact_damages.push(damage);
         }
         state.knockback_modifiers = facts.knockback_modifiers;
-        state.sound_settings = facts.sound_settings;
     }
     apply_modifiers(mob, &old_archetypes, &matching);
     mob.sulfur_cube.archetypes = matching;

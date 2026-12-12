@@ -31,6 +31,15 @@ pub struct Contact {
     pub attribute_to_source: bool,
 }
 
+/// 硫磺立方体受击和推动时的音效。 / Sulfur cube hit and push sounds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SoundSettings {
+    pub hit_sound: SoundRef,
+    pub push_sound: SoundRef,
+    pub push_sound_impulse_threshold: f32,
+    pub push_sound_cooldown: f32,
+}
+
 /// 同一物品可以同时匹配多条原型。 / An item can match several archetypes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Archetype {
@@ -41,8 +50,5 @@ pub struct Archetype {
     pub contact: Option<Contact>,
     pub horizontal_power: f32,
     pub vertical_power: f32,
-    pub hit: SoundRef,
-    pub push: SoundRef,
-    pub threshold: f32,
-    pub cooldown: f32,
+    pub sounds: SoundSettings,
 }
