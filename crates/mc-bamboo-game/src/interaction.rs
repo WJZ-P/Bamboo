@@ -1308,6 +1308,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 // `sendBlockUpdated`：方块状态没变也要重发这一格和它的方块实体数据。
                 region.block_changes.changed.push(pos);
             }
+            Effect::SpawnerDisabled => {
+                if let Some(id) = initiator {
+                    let content = Component::translate("advMode.notEnabled.spawner", []);
+                    crate::chat::send_system_message(region, id, &content, false);
+                }
+            }
             // `ServerPlayer.sendOverlayMessage` → `sendSystemMessage(message, true)`，
             // overlay 恒发（隐藏聊天也收）。只发给发起动作的那名玩家。
             //

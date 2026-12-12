@@ -4063,6 +4063,10 @@ pub enum Effect {
     ///
     /// Food on a campfire changed. `CampfireBlockEntity.getUpdateTag` has to be sent again.
     CampfireChanged { pos: BlockPos },
+    /// 刷怪笼被禁用，给点击的玩家发系统消息。
+    ///
+    /// Tell the interacting player that spawners are disabled.
+    SpawnerDisabled,
     /// 快捷栏上方的提示。`key` 是翻译键，参数是已经序列化好的文本。
     ///
     /// An action-bar message. `key` is the translation key and the arguments are already text.

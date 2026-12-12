@@ -2916,6 +2916,44 @@ fn a_spawn_egg_cannot_spawn_at_water_under_spawn_protection() {
     assert_eq!(entities, 0);
 }
 
+#[test]
+fn disabled_spawner_reports_only_to_the_clicking_player_without_spending_an_egg() {
+    use mc_bamboo_blocks::behaviour::machines::spawner::SpawnerBlockEntity;
+
+    let (mut server, client, observer) = two_players();
+    let _ = server
+        .world
+        .master
+        .global
+        .rules_mut()
+        .assign(mc_bamboo_data::gamerules::SPAWNER_BLOCKS_WORK, "false");
+    server.world.publish_global();
+    assert!(!server.region().global.block_rules.spawner_blocks_work);
+    set_block(&mut server, GROUND, blocks::SPAWNER);
+    server
+        .region()
+        .block_entities
+        .insert(Box::new(SpawnerBlockEntity::new(GROUND)));
+    let egg = ItemStack::new(items::COW_SPAWN_EGG, 2);
+    let player = player_mut(&mut server, &client);
+    player.game_mode = GameMode::Survival;
+    player.is_op = false;
+    let slot = player.inventory.hand_slot(Hand::Main);
+    player.inventory.slots[slot] = egg.clone();
+    click_top(&server, &client, GROUND, 1);
+    server.tick();
+    let expected = frame_of(&SystemChat {
+        content: &Component::translate("advMode.notEnabled.spawner", []),
+        overlay: false,
+    });
+    assert_eq!(
+        frames_with_id(&client.take_frames(), clientbound::SYSTEM_CHAT),
+        [&expected]
+    );
+    assert!(frames_with_id(&observer.take_frames(), clientbound::SYSTEM_CHAT).is_empty());
+    assert_eq!(player_mut(&mut server, &client).inventory.slots[slot], egg);
+}
+
 /// 牛的刷怪蛋：右键地面生成一头牛，生存模式消耗一个，之后的同步会把它发给客户端。
 #[test]
 fn a_cow_spawn_egg_places_a_cow_and_consumes_the_egg() {

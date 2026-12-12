@@ -229,6 +229,7 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, egg: Option<Egg>) -> 
             return InteractionResult::Fail;
         };
         if !world.block_game_rules().spawner_blocks_work {
+            world.push_effect(crate::level::Effect::SpawnerDisabled);
             return InteractionResult::Fail;
         }
         let patch = (!egg.data.is_empty() && world.level().player_is_op(ctx.actor.uid))
