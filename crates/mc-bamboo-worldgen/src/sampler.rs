@@ -589,7 +589,16 @@ impl Sampler {
                 spline,
                 coordinates,
             } => {
-                let mut cached = vec![f32::NAN; coordinates.len()];
+                // 常用样条只有几个坐标，较大的自定义样条仍按实际长度分配。
+                // Common splines have few coordinates. Larger custom splines retain their full size.
+                let mut inline = [f32::NAN; 8];
+                let mut overflow;
+                let cached = if let Some(slice) = inline.get_mut(..coordinates.len()) {
+                    slice
+                } else {
+                    overflow = vec![f32::NAN; coordinates.len()];
+                    &mut overflow[..]
+                };
                 spline.sample(&mut |index: &usize| {
                     if !cached[*index].is_nan() {
                         return cached[*index];
@@ -2501,6 +2510,27 @@ mod tests {
             | Sampler::SliceZ { input, .. }
             | Sampler::SliceXz { input, .. } => unsliced(input),
             other => other,
+        }
+    }
+
+    #[test]
+    fn point_spline_reads_the_last_inline_and_overflow_coordinates() {
+        use crate::spline::{Multipoint, Spline};
+
+        for count in [1, 8, 9, 17] {
+            let sampler = Sampler::Spline {
+                coordinates: (0..count)
+                    .map(|i| Sampler::Constant(i as f32 + 0.25))
+                    .collect(),
+                spline: Spline::Multipoint(Multipoint {
+                    coordinate: count - 1,
+                    locations: vec![0.0],
+                    values: vec![Spline::Constant(0.0)],
+                    derivatives: vec![1.0],
+                }),
+            };
+            let value = sampler.sample_value(&mut Context::uncached(), 0, 0, 0);
+            assert_eq!(value.to_bits(), (count as f32 - 0.75).to_bits());
         }
     }
 
