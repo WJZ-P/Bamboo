@@ -1422,6 +1422,16 @@ typedef struct BambooEntityPortal {
 #define BAMBOO_PORTAL_NETHER ((uint8_t)0)
 #define BAMBOO_PORTAL_END ((uint8_t)1)
 #define BAMBOO_PORTAL_END_GATEWAY ((uint8_t)2)
+#define BAMBOO_PLAYER_TOGGLE ((uint16_t)105)
+typedef struct BambooPlayerToggle {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t toggle;
+    uint8_t state;
+} BambooPlayerToggle;
+#define BAMBOO_TOGGLE_SNEAK ((uint8_t)0)
+#define BAMBOO_TOGGLE_SPRINT ((uint8_t)1)
+#define BAMBOO_TOGGLE_FLIGHT ((uint8_t)2)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

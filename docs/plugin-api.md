@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置和上床事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），新增方块事件 51–99 和走同一条边界的玩家事件 100 起，见[世界发起的方块事件](#世界发起的方块事件)。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置和上床事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），新增方块事件 51–99 和走同一条边界的玩家、实体事件 100–104，见[世界发起的方块事件](#世界发起的方块事件)；还有玩家切换事件 105，见[玩家状态事件](#玩家状态事件)。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -211,6 +211,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
 | 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
 | 91–104 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave`、`ExplosionPrime`、`EntityPortal` |
+| 105 | `PlayerToggle` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`；其余方块事件都可取消。
 
@@ -276,6 +277,96 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `EntityInteractEvent`（踩压力板、绊线、海龟蛋） | 不做：实体碰到方块的触发，不是方块变化；踩碎海龟蛋走 61 |
 | 狐狸摘浆果（Paper 走 `EntityChangeBlockEvent`） | 不做，见 61 那一行 |
 
+#### Paper 玩家、实体和物品栏事件对照
+
+按 Paper 的 `org.bukkit.event.player`、`org.bukkit.event.entity`、`org.bukkit.event.vehicle`、`org.bukkit.event.inventory`、`org.bukkit.event.enchantment` 以及 `io.papermc.paper.event` / `com.destroystokyo.paper.event` 里的同类事件对照。方块类事件见上一张表。「热路径」指每刻每个实体或每个移动包都要过的地方；按零开销原则，这类事件点就算只测一位也不接，或者只接在已经有的稀疏触发点上。「并行实体刻」指事件点在按岛并行的实体刻里：要接就得像实体事件那样，有人监听时该岛的实体阶段退回精确驱动。
+
+**玩家**
+
+| Paper 事件 | 这里 |
+| --- | --- |
+| `PlayerJoinEvent`、`PlayerQuitEvent` | 0 `PlayerJoin`、1 `PlayerQuit` |
+| `AsyncPlayerPreLoginEvent`、`PlayerLoginEvent` | 48 `PreLogin` |
+| `AsyncChatEvent`、`AsyncPlayerChatEvent` | 2 `PlayerChat`（另见[聊天格式](#聊天格式)） |
+| `PlayerCommandPreprocessEvent`、`ServerCommandEvent` | 3 `PlayerCommand`、47 `ConsoleCommand` |
+| `PaperServerListPingEvent`、`ServerListPingEvent` | 49 `ServerListPing` |
+| `PlayerChannelEvent`、`PlayerRegisterChannelEvent` | 50 `PluginMessage` |
+| `PlayerInteractEvent` | 8 `UseBlock`、9 `UseAir` |
+| `PlayerInteractEntityEvent`、`PlayerInteractAtEntityEvent`、`PlayerArmorStandManipulateEvent` | 10 `UseEntity` |
+| `PrePlayerAttackEntityEvent` | 31 `PlayerAttackEntity` |
+| `PlayerBucketFillEvent`、`PlayerBucketEmptyEvent`、`PlayerBucketEntityEvent` | 6 `BucketFill`、7 `BucketEmpty`（含生物装桶） |
+| `PlayerMoveEvent` | 12 `MoveBlock`、13 `MoveChunk`：只在跨方块、跨区块时问。每个移动包都问是热路径，不接 |
+| `PlayerTeleportEvent`、`PlayerPortalEvent`、`PlayerChangedWorldEvent` | 14 `PlayerTeleport`、15 `ChangeDimension`（在换维度之前问，载荷里没有传送原因） |
+| `PlayerRespawnEvent`、`PlayerPostRespawnEvent` | 16 `PlayerRespawn`（只通知，落点不能改） |
+| `PlayerGameModeChangeEvent` | 17 `ChangeGameMode` |
+| `PlayerDeathEvent` | 18 `PlayerDeath` |
+| `EntityDamageEvent`（玩家受伤） | 19 `PlayerHurt` |
+| `FoodLevelChangeEvent` | 20 `FoodChange` |
+| `PlayerExpChangeEvent`、`PlayerLevelChangeEvent` | 21 `ExperienceChange`（变更前后的等级、点数和进度都在里面） |
+| `PlayerDropItemEvent` | 25 `ItemDrop` |
+| `EntityPickupItemEvent`（玩家）、`PlayerAttemptPickupItemEvent`、`PlayerPickupArrowEvent` | 26 `ItemPickup`（含可回收的箭） |
+| `PlayerItemHeldEvent` | 38 `HeldSlotChange` |
+| `PlayerItemConsumeEvent` | 39 `ItemConsume` |
+| `PlayerLaunchProjectileEvent`、`ProjectileLaunchEvent`、`PlayerEggThrowEvent` | 27 `EntitySpawn` 的 `SPAWN_PROJECTILE`（拒绝就不发射）；鸡蛋孵小鸡是 43 `EntityBreed`（双亲为零） |
+| `SignChangeEvent` | 11 `SignEdit` |
+| `PlayerHarvestBlockEvent` | 98 `PlayerHarvestBlock` |
+| `PlayerShearEntityEvent` | 99 `PlayerShearEntity` |
+| `PlayerFishEvent` | 100 `PlayerFish`：抛竿和收竿结算；咬钩、鱼跑掉、引诱这几种状态发生在浮漂自己的实体刻里（并行实体刻），没接 |
+| `PlayerBedEnterEvent`、`PlayerBedLeaveEvent` | 101 `PlayerBedEnter`、102 `PlayerBedLeave` |
+| `PlayerToggleSneakEvent`、`PlayerToggleSprintEvent`、`PlayerToggleFlightEvent` | 105 `PlayerToggle`（见[玩家状态事件](#玩家状态事件)） |
+| `PlayerItemDamageEvent`、`PlayerItemBreakEvent` | 还没有：扣耐久的地方散在挖方块、攻击、护甲、盾牌、鞘翅、钓竿等二十多处，要先收成一个入口才能每处只多一次位测试 |
+| `PlayerSwapHandItemsEvent`、`PlayerAnimationEvent`、`PlayerJumpEvent`、`PlayerInputEvent` | 还没有。前两个是入站包，可以照 `HeldSlotChange` 补；跳跃是服务端从移动包推断的，每个移动包都要判断，不接 |
+| `PlayerKickEvent`、`PlayerResourcePackStatusEvent`、`PlayerLocaleChangeEvent`、`PlayerClientOptionsChangeEvent` | 还没有，都是连接层的稀疏事件，可以补 |
+| `PlayerAdvancementDoneEvent`、`PlayerAdvancementCriterionGrantEvent`、`PlayerRecipeDiscoverEvent`、`PlayerRecipeBookClickEvent` | 还没有 |
+| `PlayerEditBookEvent`、`PlayerTakeLecternBookEvent`、`PlayerOpenSignEvent`、`PlayerItemFrameChangeEvent`、`PlayerFlowerPotManipulateEvent`、`PlayerNameEntityEvent` | 还没有。拿讲台书、改物品展示框和花盆可以先用 8 `UseBlock` / 10 `UseEntity` 拦 |
+| `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent`、`EntityUnleashEvent` | 还没有；拴绳交互可以先用 10 `UseEntity` 拦 |
+| `PlayerRiptideEvent`、`PlayerElytraBoostEvent`、`PlayerItemMendEvent`、`PlayerItemCooldownEvent`、`PlayerStopUsingItemEvent`、`PlayerReadyArrowEvent`、`PlayerArmorChangeEvent`、`PlayerChangedMainHandEvent`、`PlayerVelocityEvent`、`PlayerSetSpawnEvent` | 还没有。烟花助推是 27 `EntitySpawn`（`SPAWN_PROJECTILE`） |
+| `PlayerStatisticIncrementEvent` | 不接：走路、游泳这类统计每刻都在加，是热路径 |
+
+
+**实体**
+
+| Paper 事件 | 这里 |
+| --- | --- |
+| `EntitySpawnEvent`、`CreatureSpawnEvent`、`ItemSpawnEvent`、`SpawnerSpawnEvent` | 27 `EntitySpawn`（`SPAWN_*` 原因）；刷怪笼另有 90 `SpawnerSpawn` |
+| `EntityRemoveFromWorldEvent`、`ItemDespawnEvent`、`ItemMergeEvent` | 28 `EntityRemove`（`REMOVE_DESPAWN`、`REMOVE_MERGE`），只通知，不能像 Paper 那样取消消失或合并 |
+| `EntityTransformEvent` | 新实体走 27 的 `SPAWN_CONVERSION`，旧实体走 28 的 `REMOVE_CONVERSION` |
+| `EntityDamageEvent`、`EntityDamageByEntityEvent`、`EntityDamageByBlockEvent` | 29 `EntityHurt`（生物），玩家是 19 `PlayerHurt` |
+| `EntityDeathEvent` | 30 `EntityDeath`（只通知） |
+| `EntityExplodeEvent` | 51 `BlockExplode` |
+| `ExplosionPrimeEvent` | 103 `ExplosionPrime` |
+| `EntityTargetEvent`、`EntityTargetLivingEntityEvent` | 45 `TargetChange` |
+| `EntityTameEvent` | 42 `EntityTame` |
+| `EntityBreedEvent` | 43 `EntityBreed` |
+| `ProjectileHitEvent` | 44 `ProjectileHit` |
+| `EntityMountEvent`、`EntityDismountEvent`、`VehicleEnterEvent`、`VehicleExitEvent` | 46 `EntityRide` |
+| `EntityChangeBlockEvent`、`EntityBreakDoorEvent` | 61 `EntityChangeBlock` |
+| `EntityPortalEvent` | 104 `EntityPortal` |
+| `EntityShootBowEvent` | 27 `EntitySpawn`（`SPAWN_PROJECTILE`）可以挡住射出的箭，不能改弓和箭的消耗 |
+| `EntityPickupItemEvent`（生物） | 不接：生物捡东西在并行实体刻里，要接得让该岛退回精确驱动；玩家拾取是 26 |
+| `EntityTeleportEvent`、`EntityCombustEvent`、`EntityResurrectEvent`、`EntityPotionEffectEvent`、`EntityToggleGlideEvent`、`EntityToggleSwimEvent`、`EntityKnockbackEvent`、`EntityDropItemEvent` | 还没有：这些都发生在并行实体刻里，接法和 29、30 一样，有人监听时退回精确驱动；按常用程度往后排 |
+| `EntityRegainHealthEvent`、`EntityAirChangeEvent`、`EntityExhaustionEvent`、`EntityPortalEnterEvent`、`EntityInsideBlockEvent` | 不接：每刻每个实体都要过，是热路径 |
+| `EntityInteractEvent`（踩压力板、绊线） | 还没有；踩坏耕地是 61 |
+| `SheepDyeWoolEvent`、`SheepRegrowWoolEvent`、`SlimeSplitEvent`、`CreeperPowerEvent`、`PigZapEvent`、`PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`StriderTemperatureChangeEvent`、`BatToggleSleepEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent`、`ArrowBodyCountChangeEvent` | 还没有。羊吃草长毛是 61；史莱姆分裂、闪电转化的新实体可以用 27 拦 |
+| `PotionSplashEvent`、`LingeringPotionSplashEvent`、`AreaEffectCloudApplyEvent`、`ExpBottleEvent`、`FireworkExplodeEvent` | 还没有；命中本身可以用 44 `ProjectileHit` 拦 |
+| `EntityPlaceEvent` | 还没有；放下的船、矿车、盔甲架、末影水晶会走 27 |
+
+**物品栏**
+
+| Paper 事件 | 这里 |
+| --- | --- |
+| `InventoryClickEvent` | 22 `InventoryClick`；创造模式物品栏直接设槽不触发，拖出丢弃走 25 `ItemDrop` |
+| `InventoryDragEvent` | 40 `InventoryDrag` |
+| `InventoryOpenEvent`、`InventoryCloseEvent` | 23 `ContainerOpen`、24 `ContainerClose` |
+| `CraftItemEvent`、`SmithItemEvent` | 41 `CraftResult`（工作台、2×2、切石机、锻造台、织布机、砂轮、铁砧、制图台） |
+| `EnchantItemEvent` | 附魔扣的等级走 21 `ExperienceChange`，拒绝时整次附魔不做；没有单独的附魔事件 |
+| `InventoryMoveItemEvent`、`InventoryPickupItemEvent` | 75 `InventoryMoveItem`、85 `InventoryPickupItem` |
+| `FurnaceBurnEvent`、`FurnaceSmeltEvent`、`FurnaceStartSmeltEvent`、`FurnaceExtractEvent` | 72、73、82、83 |
+| `BrewEvent`、`BrewingStandFuelEvent` | 74、84 |
+| `CrafterCraftEvent` | 88 |
+| `PrepareItemCraftEvent`、`PrepareAnvilEvent`、`PrepareSmithingEvent`、`PrepareGrindstoneEvent`、`PrepareResultEvent`、`PrepareItemEnchantEvent` | 还没有：预览在每次改格子时重算，要接得在菜单刷新点加位测试，按常用程度往后排 |
+| `TradeSelectEvent`、`PlayerTradeEvent`、`PlayerStonecutterRecipeSelectEvent`、`PlayerLoomPatternSelectEvent`、`BrewingStartEvent`、`HopperInventorySearchEvent`、`InventoryCreativeEvent` | 还没有 |
+
 #### 邻格更新和红石电流为什么不做
 
 Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（红石电流强度变化）这里不提供。两者都在最热的串行路径上：一次活塞推动或红石线变化会触发成百上千次邻格更新，红石线还有自己的快速路径和红石缓存。即使没人监听时只多一次位测试，有人监听时也要对每次更新构造载荷、进出插件，而且该岛必须关掉红石缓存和红石线的批量传播，玩家建的红石机器会明显变慢。需要这类控制的插件可以在 52 `PistonMove`、61 `EntityChangeBlock`、76 `NotePlay` 等结果事件上拦，或者在 `run_at` 任务里按格检查。
@@ -287,6 +378,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 `MoveBlock`、`MoveChunk` 在玩家岛处理移动包时触发。只有位置通过碰撞校验且跨了方块，才检查监听位。跨区块时先通知跨方块监听器，放行后再通知跨区块监听器。两者均可取消，客户端会收到与移动校验拒绝相同的位置校正。同格移动和传送确认不触发这两个事件。
 
 `ChangeGameMode` 在处理模式切换的线程上、模式和能力写入之前触发。取消会保留原模式，客户端不会收到模式更新。移动和模式回调可读主体身份和位置，需要完整玩家上下文的操作请提交给 `run_on_player`。
+
+`PlayerToggle`（105）在玩家岛处理入站包时、状态写进服务端之前分发（Paper 的 `PlayerToggleSneakEvent`、`PlayerToggleSprintEvent`、`PlayerToggleFlightEvent` 合成一个）。`toggle` 是 `TOGGLE_SNEAK`（输入包里的潜行键）、`TOGGLE_SPRINT`（开始、停止疾跑）或 `TOGGLE_FLIGHT`（能飞的模式下开始、停止飞行），`state` 是新状态。只有状态真的要变时才问，重复的包不触发；服务端自己停掉疾跑（饿了、撞墙）不触发。取消时服务端状态不变：别人看到的潜行、疾跑标志不变；飞行被拒绝时把服务端的能力包发回去，客户端落回原来的状态。客户端自己的潜行和疾跑显示由客户端决定，和 Paper 一样不纠正。
 
 `PlayerRespawn` 是只读通知，在负责落地的线程上借用落点所在的岛。出生点搜索延迟时，回调也等到实际定位、发送位置包后才发生。
 
@@ -322,9 +415,9 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–99 和玩家事件 100 起 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–99 和同一边界的事件 100–104 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -519,7 +612,7 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 ## 行为对照
 
-`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–99 和玩家事件 100 起），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
+`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–99 和事件 100–105），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
 
 ## 与初稿的偏离
 

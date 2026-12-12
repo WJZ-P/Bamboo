@@ -772,6 +772,8 @@ pub enum EventData<'a> {
     ExplosionPrime(abi::ExplosionPrime),
     /// 非玩家实体穿过传送门前 / EntityPortal.
     EntityPortal(abi::EntityPortal),
+    /// 玩家切换潜行、疾跑或飞行前 / PlayerToggle.
+    PlayerToggle(abi::PlayerToggle),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1203,6 +1205,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         }
         abi::EXPLOSION_PRIME => (0, EventData::ExplosionPrime(record!(abi::ExplosionPrime))),
         abi::ENTITY_PORTAL => (0, EventData::EntityPortal(record!(abi::EntityPortal))),
+        abi::PLAYER_TOGGLE => {
+            let e = record!(abi::PlayerToggle);
+            (e.player, EventData::PlayerToggle(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

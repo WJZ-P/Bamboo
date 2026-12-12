@@ -198,3 +198,4 @@ record_layout!(PlayerBedEnter; header: EventHeader, player: Handle, dimension: H
 record_layout!(PlayerBedLeave; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, forced: u8);
 record_layout!(ExplosionPrime; header: EventHeader, source: Handle, source_type: i32, location: Location, power: f32, fire: u8);
 record_layout!(EntityPortal; header: EventHeader, entity: Handle, entity_type: i32, location: Location, to: Handle, portal: u8);
+record_layout!(PlayerToggle; header: EventHeader, player: Handle, toggle: u8, state: u8);

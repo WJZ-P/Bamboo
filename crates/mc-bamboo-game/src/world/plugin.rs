@@ -376,6 +376,10 @@ mod bed_tests;
 mod portal_tests;
 
 #[cfg(test)]
+#[path = "plugin/toggle_tests.rs"]
+mod toggle_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

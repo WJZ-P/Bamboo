@@ -2685,6 +2685,25 @@ macro_rules! records {
             PORTAL_END: u8 = 1);
         number!(/// 末地折跃门 / End gateway.
             PORTAL_END_GATEWAY: u8 = 2);
+        number!(/// 玩家切换潜行、疾跑或飞行前 / Player about to toggle sneaking, sprinting or flight.
+            PLAYER_TOGGLE: u16 = 105);
+        record!(/// 玩家的潜行键、疾跑或飞行状态要变的时候，写进服务端状态之前（Paper 的 PlayerToggleSneakEvent、PlayerToggleSprintEvent、PlayerToggleFlightEvent）；状态没变的包不触发 / Before a player's sneak key, sprint or flight state changes on the server; packets that change nothing do not fire.
+            PlayerToggle {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 切换的是什么 TOGGLE_* / What toggles, TOGGLE_*.
+                toggle: u8,
+                /// 新状态，1 开 0 关 / New state, 1 on and 0 off.
+                state: u8,
+            });
+        number!(/// 潜行键 / Sneak key.
+            TOGGLE_SNEAK: u8 = 0);
+        number!(/// 疾跑 / Sprinting.
+            TOGGLE_SPRINT: u8 = 1);
+        number!(/// 飞行 / Flight.
+            TOGGLE_FLIGHT: u8 = 2);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

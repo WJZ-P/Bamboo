@@ -826,11 +826,43 @@ pub(crate) fn last_client_move_intent(flags: u8, y_rot: f32) -> Vec3 {
 /// `player_input`：潜行与方向按键。姿势由派生状态算出来，和标志位落在同一个 `set_entity_data` 里。
 /// `entities.md` 第 10 节。
 pub(crate) fn on_player_input(region: &mut Region, id: PlayerId, flags: u8) {
+    let shift = flags & INPUT_FLAG_SHIFT != 0;
+    let refused = refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_SNEAK, shift);
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
     player.sync.last_input_flags = flags;
-    set_shift_key_down(player, flags & INPUT_FLAG_SHIFT != 0);
+    if !refused {
+        set_shift_key_down(player, shift);
+    }
+}
+
+/// 插件事件 `PlayerToggle`（Paper 的 `PlayerToggleSneakEvent` / `PlayerToggleSprintEvent` /
+/// `PlayerToggleFlightEvent`）：有人听、状态又真的要变时才问，返回真表示拒绝。
+/// 没人听时只测一位。
+///
+/// The `PlayerToggle` plugin event: asked only when someone listens and the state really
+/// changes; true refuses. Unheard it costs one bit test.
+fn refuses_toggle(region: &mut Region, id: PlayerId, toggle: u8, state: bool) -> bool {
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TOGGLE) == 0 {
+        return false;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return false;
+    };
+    let current = match toggle {
+        mc_bamboo_plugin::abi::TOGGLE_SNEAK => player.sync.shift_key_down,
+        mc_bamboo_plugin::abi::TOGGLE_SPRINT => player.sync.is_sprinting(),
+        _ => player.sync.flying,
+    };
+    current != state
+        && crate::plugin::toggle(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            toggle,
+            state,
+        )
 }
 
 /// `Entity.setShiftKeyDown`：潜行键和共享标志位一起改。`handlePlayerInput` 和
@@ -847,10 +879,23 @@ pub(crate) fn set_shift_key_down(player: &mut Player, shift: bool) {
 
 /// `player_abilities`：飞行状态。`entities.md` 第 10 节。
 pub(crate) fn on_player_abilities(region: &mut Region, id: PlayerId, flags: u8) {
-    let Some(player) = region.players.get_mut(&id) else {
+    let Some(player) = region.players.get(&id) else {
         return;
     };
-    player.sync.flying = flags & ABILITY_FLAG_FLYING != 0 && may_fly(player.game_mode);
+    let flying = flags & ABILITY_FLAG_FLYING != 0 && may_fly(player.game_mode);
+    if refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_FLIGHT, flying) {
+        // 拒绝时把服务端的能力发回去，客户端回到原来的飞行状态（Paper 的 `onUpdateAbilities`）。
+        // A refusal resends the server's abilities so the client returns to its flight state.
+        if let Some(player) = region.players.get(&id) {
+            let abilities =
+                crate::region::abilities_for_player(player.game_mode, player.sync.flying);
+            region.links.send(id, &abilities);
+        }
+        return;
+    }
+    if let Some(player) = region.players.get_mut(&id) {
+        player.sync.flying = flying;
+    }
 }
 
 /// 官方 `Abilities.mayfly` 的取值。
@@ -869,8 +914,12 @@ pub(crate) fn on_player_command(
     data: i32,
 ) {
     match action {
-        PlayerCommandKind::StartSprinting => set_sprinting(region, id, true),
-        PlayerCommandKind::StopSprinting => set_sprinting(region, id, false),
+        PlayerCommandKind::StartSprinting | PlayerCommandKind::StopSprinting => {
+            let sprinting = action == PlayerCommandKind::StartSprinting;
+            if !refuses_toggle(region, id, mc_bamboo_plugin::abi::TOGGLE_SPRINT, sprinting) {
+                set_sprinting(region, id, sprinting);
+            }
+        }
         PlayerCommandKind::StartFallFlying => {
             if region
                 .players

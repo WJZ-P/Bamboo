@@ -464,3 +464,25 @@ pub(crate) fn refuses_bucket_capture(
     crate::interaction::send_effects(r, None, &effects);
     !allowed
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn toggle(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    toggle: u8,
+    state: bool,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerToggle {
+            header: header::<abi::PlayerToggle>(),
+            player: handle(p.id),
+            toggle,
+            state: u8::from(state),
+        },
+    )
+}
