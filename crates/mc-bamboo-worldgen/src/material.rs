@@ -204,6 +204,74 @@ struct Scan<'a> {
     veins: Vec<VeinBuffers>,
 }
 
+// 检查所有具名条目，包括未被当前维度选中的。用显式栈限制后续递归展开的深度和总量。
+// Check even entries unused by this dimension. Bound recursive expansion with an explicit stack.
+pub(crate) fn validate_references(root: &serde_json::Map<String, Value>) -> Result<(), String> {
+    let rules = object(root, "material_rule")?;
+    let conditions = object(root, "material_condition")?;
+    let mut pending = Vec::new();
+    for (key, first, condition) in rules
+        .iter()
+        .map(|(k, v)| (k, v, false))
+        .chain(conditions.iter().map(|(k, v)| (k, v, true)))
+        .chain(
+            object(root, "noise_settings")?
+                .iter()
+                .filter_map(|(k, v)| Some((k, v.get("material_rule")?, false))),
+        )
+    {
+        pending.push((first, condition, 0usize));
+        let mut count = 0;
+        while let Some((value, condition, depth)) = pending.pop() {
+            count += 1;
+            if depth > 64 || count > 65536 {
+                return Err(format!("recursive or oversized material definition {key}"));
+            }
+            let next = depth + 1;
+            if let Some(id) = value.as_str() {
+                let table = if condition { conditions } else { rules };
+                let target = table
+                    .get(id)
+                    .ok_or_else(|| format!("unknown material reference {id} in {key}"))?;
+                pending.push((target, condition, next));
+                continue;
+            }
+            let kind = value["type"]
+                .as_str()
+                .ok_or_else(|| format!("missing material type in {key}"))?;
+            match (condition, kind) {
+                (false, "minecraft:condition") => {
+                    pending.push((&value["if_true"], true, next));
+                    pending.push((&value["then_run"], false, next));
+                }
+                (false, "minecraft:sequence") => {
+                    let children = value["sequence"]
+                        .as_array()
+                        .ok_or("missing material sequence")?;
+                    pending.extend(children.iter().map(|child| (child, false, next)));
+                }
+                (true, "minecraft:not") => pending.push((&value["invert"], true, next)),
+                (false, "minecraft:block" | "minecraft:bandlands" | "minecraft:ore_vein")
+                | (
+                    true,
+                    "minecraft:biome"
+                    | "minecraft:hole"
+                    | "minecraft:steep"
+                    | "minecraft:stone_depth"
+                    | "minecraft:y_above"
+                    | "minecraft:water"
+                    | "minecraft:noise_threshold"
+                    | "minecraft:vertical_gradient"
+                    | "minecraft:above_preliminary_surface"
+                    | "minecraft:temperature",
+                ) => {}
+                _ => return Err(format!("invalid material type {kind} in {key}")),
+            }
+        }
+    }
+    Ok(())
+}
+
 impl MaterialRules {
     /// 从 `worldgen.json` 的注册表编译主世界的规则树。
     ///
@@ -216,6 +284,24 @@ impl MaterialRules {
         functions: &FunctionRegistry,
         compiler: &mut Compiler,
         material_rule: &str,
+    ) -> Result<Self, String> {
+        Self::compile_holder(
+            root,
+            raw_functions,
+            noises,
+            functions,
+            compiler,
+            &Value::String(material_rule.to_owned()),
+        )
+    }
+
+    pub(crate) fn compile_holder(
+        root: &serde_json::Map<String, Value>,
+        raw_functions: &serde_json::Map<String, Value>,
+        noises: &NoiseRegistry,
+        functions: &FunctionRegistry,
+        compiler: &mut Compiler,
+        material_rule: &Value,
     ) -> Result<Self, String> {
         let rules = object(root, "material_rule")?;
         let conditions = object(root, "material_condition")?;
@@ -234,7 +320,7 @@ impl MaterialRules {
         let mut noise_map = HashMap::new();
         let mut visited = HashSet::new();
         let tree = parse_rule(
-            &Value::String(material_rule.to_owned()),
+            material_rule,
             rules,
             conditions,
             raw_functions,
@@ -1026,10 +1112,9 @@ fn parse_rule(
     }
     let object = value.as_object().ok_or("material rule must be an object")?;
     match string_field(object, "type")? {
-        "minecraft:block" => Ok(RuleNode::Block(block_state(string_field(
-            object,
-            "result_state",
-        )?)?)),
+        "minecraft:block" => Ok(RuleNode::Block(crate::feature::state::parse_state(
+            object.get("result_state").ok_or("missing result_state")?,
+        )?)),
         "minecraft:bandlands" => Ok(RuleNode::Bandlands),
         "minecraft:sequence" => {
             let mut sequence = Vec::new();
@@ -1126,16 +1211,28 @@ fn parse_condition(
         return parse_condition(found, conditions, compiler, noise_ids);
     }
     let object = value.as_object().ok_or("condition must be an object")?;
+    if let Some(multiplier) = object.get("surface_depth_multiplier")
+        && !multiplier.as_i64().is_some_and(|n| (-20..=20).contains(&n))
+    {
+        return Err("surface_depth_multiplier outside [-20,20]".into());
+    }
     match string_field(object, "type")? {
         "minecraft:biome" => {
+            let biome_id = |name: &str| {
+                mc_bamboo_data::registries::biome::NAMES
+                    .iter()
+                    .position(|key| *key == name)
+                    .map(|id| id as u32)
+                    .ok_or_else(|| format!("unknown biome {name}"))
+            };
             let names: Vec<u32> = match object.get("biome_is") {
-                Some(Value::String(name)) => vec![biome_manager::biome_id(name)],
+                Some(Value::String(name)) => vec![biome_id(name)?],
                 Some(Value::Array(items)) => items
                     .iter()
                     .map(|item| {
                         item.as_str()
-                            .map(biome_manager::biome_id)
                             .ok_or_else(|| "biome_is must be a string".to_owned())
+                            .and_then(biome_id)
                     })
                     .collect::<Result<_, _>>()?,
                 _ => return Err("missing biome_is".to_owned()),
@@ -1151,7 +1248,11 @@ fn parse_condition(
         "minecraft:hole" => Ok(CondNode::Hole),
         "minecraft:steep" => Ok(CondNode::Steep),
         "minecraft:stone_depth" => Ok(CondNode::StoneDepth {
-            ceiling: string_field(object, "surface_type")? == "ceiling",
+            ceiling: match string_field(object, "surface_type")? {
+                "ceiling" => true,
+                "floor" => false,
+                name => return Err(format!("unknown surface_type {name}")),
+            },
             add_surface_depth: bool_field(object, "add_surface_depth")?,
             offset: int_field(object, "offset")?,
             secondary_depth_range: int_field(object, "secondary_depth_range")?,

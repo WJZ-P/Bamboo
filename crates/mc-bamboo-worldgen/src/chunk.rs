@@ -274,16 +274,14 @@ impl Generator {
             .ok_or("missing density_function")?;
         let material_rule = raw
             .get("material_rule")
-            .and_then(Value::as_str)
-            .ok_or("noise settings has no material_rule")?
-            .to_owned();
-        let material = MaterialRules::compile(
+            .ok_or("noise settings has no material_rule")?;
+        let material = MaterialRules::compile_holder(
             worldgen.raw(),
             raw_functions,
             worldgen.noises(),
             worldgen.functions(),
             &mut compiler,
-            &material_rule,
+            material_rule,
         )
         .map_err(|error| format!("material rules: {error}"))?;
         let carvers =

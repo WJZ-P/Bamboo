@@ -662,7 +662,10 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
         match table.name {
             "minecraft:worldgen/noise"
             | "minecraft:worldgen/density_function"
-            | "minecraft:worldgen/noise_settings" => {
+            | "minecraft:worldgen/noise_settings"
+            | "minecraft:worldgen/material_rule"
+            | "minecraft:worldgen/material_condition"
+            | "minecraft:worldgen/carver" => {
                 generation.collect(
                     &resources,
                     table.name,

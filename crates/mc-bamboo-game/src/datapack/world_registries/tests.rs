@@ -1928,3 +1928,102 @@ fn named_state_providers_drive_live_features_and_reject_dangling_holders() {
     assert_eq!(guarded.unsupported.len(), 1);
     assert_eq!(guarded.unsupported[0].key, "minecraft:podzol_beneath_tree");
 }
+
+#[test]
+fn named_material_conditions_select_the_exact_vertical_boundary() {
+    use mc_bamboo_blocks::{BlockState, state::AXIS};
+    use mc_bamboo_core::Axis;
+    use mc_bamboo_data::blocks;
+    use mc_bamboo_worldgen::chunk::Stage;
+
+    let packs = Packs::new("material-conditions");
+    packs.pack("surface");
+    let load_pack = || load(&packs.resources(&["vanilla", "file/surface"]));
+    packs.write(
+        "surface/data/minecraft/worldgen/material_rule/overworld.json",
+        r#"{"type":"sequence","sequence":[
+        {"type":"condition","if_true":"probe:boundary","then_run":"probe:upper"},
+        {"type":"block","result_state":"gold_block"}]}"#,
+    );
+    packs.write(
+        "surface/data/probe/worldgen/material_rule/upper.json",
+        r#"{"type":"block","result_state":{"id":"oak_log","properties":{"axis":"x"}}}"#,
+    );
+    let condition = "surface/data/probe/worldgen/material_condition/boundary.json";
+    packs.write(condition, r#"{"type":"not","invert":"probe:boundary"}"#);
+    assert!(load_pack().unwrap_err().to_string().contains("recursive"));
+    packs.write(condition, r#"{"type":"not","invert":"probe:unknown"}"#);
+    assert!(
+        load_pack()
+            .unwrap_err()
+            .to_string()
+            .contains("probe:unknown")
+    );
+    packs.write(condition, r#"{"type":"y_above","anchor":{"absolute":-63},"surface_depth_multiplier":0,"add_stone_depth":false}"#);
+    let loaded = load_pack().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    let context = loaded.generation.unwrap();
+    let generator = context
+        .tables
+        .shared_generator("minecraft:overworld", 1234)
+        .unwrap();
+    let layers = generator.terrain(0, 0, Stage::Surface).unwrap();
+    assert_eq!(generator.level_min_y(), -64);
+    assert_eq!(layers[0], [blocks::GOLD_BLOCK; 256]);
+    let log = BlockState(blocks::OAK_LOG).with(AXIS, Axis::X).0;
+    assert_eq!(layers[1], [log; 256]);
+}
+
+#[test]
+fn pack_carvers_disable_tunnels_and_validate_ranges() {
+    use mc_bamboo_worldgen::{Worldgen, chunk::Stage};
+
+    let packs = Packs::new("world-carvers");
+    packs.pack("caves");
+    let load_pack = || load(&packs.resources(&["vanilla", "file/caves"]));
+    let write = |key: &str, value: &Value| {
+        packs.write(
+            &format!("caves/data/minecraft/worldgen/carver/{key}.json"),
+            &value.to_string(),
+        );
+    };
+    let raw: Value = serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+    for (key, config) in raw["carver"].as_object().unwrap() {
+        let mut changed = config.clone();
+        changed["probability"] = 0.0.into();
+        write(key.strip_prefix("minecraft:").unwrap(), &changed);
+    }
+    let loaded = load_pack().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    let context = loaded.generation.unwrap();
+    let sample = |world: &Worldgen, stage| {
+        world
+            .shared_generator("minecraft:overworld", 1234)
+            .unwrap()
+            .terrain(0, 0, stage)
+            .unwrap()
+    };
+    let surface = sample(Worldgen::shared().unwrap(), Stage::Surface);
+    assert!(surface != sample(Worldgen::shared().unwrap(), Stage::Carvers));
+    assert!(surface == sample(&context.tables, Stage::Carvers));
+
+    let mut bad = raw["carver"]["minecraft:canyon"].clone();
+    bad["shape"]["width_smoothness"] = 0.into();
+    write("canyon", &bad);
+    let context = load_pack().unwrap().generation.unwrap();
+    let err = context
+        .tables
+        .shared_generator("minecraft:overworld", 1234)
+        .unwrap_err();
+    assert!(err.contains("width_smoothness"), "{err}");
+    let mut bad = raw["carver"]["minecraft:cave"].clone();
+    bad["probability"] = (-0.01).into();
+    write("canyon", &raw["carver"]["minecraft:canyon"]);
+    write("cave", &bad);
+    let context = load_pack().unwrap().generation.unwrap();
+    let err = context
+        .tables
+        .shared_generator("minecraft:overworld", 1234)
+        .unwrap_err();
+    assert!(err.contains("probability"), "{err}");
+}

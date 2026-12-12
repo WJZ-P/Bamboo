@@ -57,6 +57,17 @@ enum FloatProvider {
 }
 
 impl FloatProvider {
+    fn bounded(self, lower: f32, upper: f32) -> Result<Self, String> {
+        let (min, max) = match self {
+            Self::Constant(n) => (n, n),
+            Self::Uniform { min, max } | Self::Trapezoid { min, max, .. } => (min, max),
+        };
+        if !(lower <= min && min <= max && max <= upper) {
+            return Err(format!("float provider outside [{lower},{upper}]"));
+        }
+        Ok(self)
+    }
+
     fn parse(value: Option<&Value>) -> Result<Self, String> {
         let value = value.ok_or("missing float provider")?;
         if let Some(number) = value.as_f64() {
@@ -160,6 +171,9 @@ impl Anchor {
         for (name, kind) in [("absolute", 0), ("above_bottom", 1), ("below_top", 2)] {
             if let Some(offset) = object.get(name).and_then(Value::as_i64) {
                 let offset = i32::try_from(offset).map_err(|_| "anchor out of range")?;
+                if !(-2032..=2031).contains(&offset) {
+                    return Err(format!("vertical anchor out of range: {offset}"));
+                }
                 return Ok(match kind {
                     0 => Self::Absolute(offset),
                     1 => Self::AboveBottom(offset),
@@ -184,7 +198,7 @@ impl Anchor {
 
 #[derive(Debug, Clone)]
 enum HeightProvider {
-    Constant(i32),
+    Constant(Anchor),
     Uniform { min: Anchor, max: Anchor },
 }
 
@@ -193,10 +207,13 @@ impl HeightProvider {
         let object = value
             .as_object()
             .ok_or("height provider must be an object")?;
+        if !object.contains_key("type") {
+            return Anchor::parse(value).map(Self::Constant);
+        }
         match string(object, "type")? {
-            "minecraft:constant" => Ok(Self::Constant(
-                Anchor::parse(object.get("value").ok_or("missing value")?)?.resolve(0, 0),
-            )),
+            "minecraft:constant" => Ok(Self::Constant(Anchor::parse(
+                object.get("value").ok_or("missing value")?,
+            )?)),
             "minecraft:uniform" => Ok(Self::Uniform {
                 min: Anchor::parse(object.get("min_inclusive").ok_or("missing min_inclusive")?)?,
                 max: Anchor::parse(object.get("max_inclusive").ok_or("missing max_inclusive")?)?,
@@ -207,7 +224,7 @@ impl HeightProvider {
 
     fn sample(&self, random: &Random, min_y: i32, height: i32) -> i32 {
         match *self {
-            Self::Constant(value) => value,
+            Self::Constant(value) => value.resolve(min_y, height),
             Self::Uniform { min, max } => {
                 let low = min.resolve(min_y, height);
                 let high = max.resolve(min_y, height);
@@ -258,13 +275,27 @@ impl Carver {
     fn parse(value: &Value) -> Result<Self, String> {
         let object = value.as_object().ok_or("carver must be an object")?;
         let probability = float(object, "probability")?;
+        if !(0.0..=1.0).contains(&probability) {
+            return Err("carver probability outside [0,1]".into());
+        }
         let y = HeightProvider::parse(object.get("y").ok_or("missing y")?)?;
         match string(object, "type")? {
             "minecraft:cave" => Ok(Self::Cave {
                 probability,
                 y,
-                count: IntProvider::parse(object.get("count").ok_or("missing count")?)?,
-                thickness: FloatProvider::parse(object.get("thickness"))?,
+                count: {
+                    let count = IntProvider::parse(object.get("count").ok_or("missing count")?)?;
+                    let (min, max) = match count {
+                        IntProvider::Constant(n) => (n, n),
+                        IntProvider::Uniform { min, max }
+                        | IntProvider::VeryBiasedToBottom { min, max } => (min, max),
+                    };
+                    if min < 0 || max < min || max - min == i32::MAX {
+                        return Err("invalid carver count range".into());
+                    }
+                    count
+                },
+                thickness: FloatProvider::parse(object.get("thickness"))?.bounded(0.0, f32::MAX)?,
                 weird_thickness_bias: object
                     .get("weird_thickness_bias")
                     .and_then(Value::as_bool)
@@ -284,7 +315,7 @@ impl Carver {
                     Some(value) => FloatProvider::parse(Some(value))?,
                     None => FloatProvider::Constant(1.0),
                 },
-                floor_level: FloatProvider::parse(object.get("floor_level"))?,
+                floor_level: FloatProvider::parse(object.get("floor_level"))?.bounded(-1.0, 1.0)?,
             }),
             "minecraft:canyon" => {
                 let shape = object
@@ -298,7 +329,13 @@ impl Carver {
                     shape: CanyonShape {
                         distance_factor: FloatProvider::parse(shape.get("distance_factor"))?,
                         thickness: FloatProvider::parse(shape.get("thickness"))?,
-                        width_smoothness: integer(shape, "width_smoothness")?,
+                        width_smoothness: {
+                            let n = integer(shape, "width_smoothness")?;
+                            if n < 1 {
+                                return Err("width_smoothness must be positive".into());
+                            }
+                            n
+                        },
                         horizontal_radius_factor: FloatProvider::parse(
                             shape.get("horizontal_radius_factor"),
                         )?,
@@ -431,7 +468,10 @@ impl Carvers {
             .ok_or("missing worldgen field biome_carvers")?;
         let mut parsed = HashMap::with_capacity(configs.len());
         for (id, value) in configs {
-            parsed.insert(id.clone(), Carver::parse(value)?);
+            parsed.insert(
+                id.clone(),
+                Carver::parse(value).map_err(|e| format!("carver {id}: {e}"))?,
+            );
         }
         let names = mc_bamboo_data::registries::biome::NAMES;
         let mut per_biome = vec![Vec::new(); names.len()];

@@ -157,6 +157,7 @@ impl Worldgen {
     /// 从已合并的完整生成表和派生数据编译本世界的只读定义。
     /// Compile one world's read-only definitions from merged tables and derived data.
     pub fn from_root(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        material::validate_references(root)?;
         let raw_noises = object_field(root, "noise")?;
         let noises = NoiseRegistry::load(raw_noises)?;
         let raw_functions = object_field(root, "density_function")?;

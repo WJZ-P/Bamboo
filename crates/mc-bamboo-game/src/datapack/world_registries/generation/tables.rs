@@ -195,7 +195,13 @@ fn qualify(value: &mut Value, field: &str) {
             if !key.contains(':')
                 && !matches!(
                     field,
-                    "normalize" | "axis" | "tiling" | "metric" | "direction" | "property"
+                    "normalize"
+                        | "axis"
+                        | "tiling"
+                        | "metric"
+                        | "direction"
+                        | "property"
+                        | "surface_type"
                 ) =>
         {
             key.insert_str(usize::from(key.starts_with('#')), "minecraft:");

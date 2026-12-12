@@ -79,6 +79,9 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:worldgen/noise",
     "minecraft:worldgen/density_function",
     "minecraft:worldgen/noise_settings",
+    "minecraft:worldgen/material_rule",
+    "minecraft:worldgen/material_condition",
+    "minecraft:worldgen/carver",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。
