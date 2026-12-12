@@ -1592,7 +1592,7 @@ pub(super) fn trigger_stroll_around_poi(
     next_ok_start: &mut i64,
     cx: &mut Cx,
 ) -> bool {
-    let Some(gp) = cx.memories.global_pos(memory).cloned() else {
+    let Some(gp) = cx.memories.global_pos(memory) else {
         return false;
     };
     if gp.dimension != cx.dimension_key()
@@ -2204,24 +2204,16 @@ fn trigger_inside_brownian_walk(speed: f32, cx: &mut Cx) -> bool {
 }
 
 fn trigger_meet_gate(state: &mut MeetGateState, cx: &mut Cx) -> bool {
-    // `ShufflingList.shuffle` 洗出两个触发（StrollAroundPoi w2、SocializeAtBell w2）的顺序，
-    // 先命中的那个停止。
+    // 两个行为都只要求 WALK_TARGET 已注册。有目标也能改道，闲逛冷却中仍算触发。
+    // Both behaviors require a registered walk target. They may redirect a walk,
+    // and strolling on cooldown still counts as a successful trigger.
     let socialize_first = shuffle_first(&mut state.order, &mut state.random, [2, 2]) == 1;
-    if socialize_first {
-        if trigger_socialize_at_bell(cx) {
-            return true;
-        }
-        if !cx.memories.has(WalkTarget) && cx.memories.has(MeetingPoint) {
-            let _ = trigger_stroll_around_poi(MeetingPoint, 0.4, 40, &mut state.stroll_next_ok, cx);
-        }
-    } else {
-        if !cx.memories.has(WalkTarget)
-            && cx.memories.has(MeetingPoint)
-            && trigger_stroll_around_poi(MeetingPoint, 0.4, 40, &mut state.stroll_next_ok, cx)
-        {
-            return true;
-        }
-        let _ = trigger_socialize_at_bell(cx);
+    if socialize_first && trigger_socialize_at_bell(cx) {
+        return true;
+    }
+    let strolled = trigger_stroll_around_poi(MeetingPoint, 0.4, 40, &mut state.stroll_next_ok, cx);
+    if !socialize_first && !strolled {
+        trigger_socialize_at_bell(cx);
     }
     true
 }
@@ -2444,7 +2436,7 @@ fn trigger_socialize_at_bell(cx: &mut Cx) -> bool {
     {
         return false;
     }
-    let Some(gp) = cx.memories.global_pos(MeetingPoint).cloned() else {
+    let Some(gp) = cx.memories.global_pos(MeetingPoint) else {
         return false;
     };
     if cx.level_next_int(100) != 0 {

@@ -392,6 +392,8 @@ impl Report {
         let breed = name == "villager_life_breed";
         let golem = name == "villager_life_golem";
         let gossip = name == "villager_life_gossip";
+        let square = name == "villager_life_meet_square";
+        let meet = square || name == "villager_life_meet_walk";
         let door = name == "villager_life_door";
         let defend = name == "villager_life_defend";
         let show_trades = name == "villager_life_show_trades";
@@ -410,6 +412,22 @@ impl Report {
         }
         let mut watch_pois = Vec::new();
         let mut watch_blocks = Vec::new();
+        if meet {
+            let bell = BlockPos::new(0, 64, 1);
+            blocks_map.insert(bell, BlockState(blocks::BELL));
+            watch_pois.push(bell);
+            if square {
+                for x in -3_i32..=3 {
+                    for z in -3_i32..=3 {
+                        if x.abs().max(z.abs()) == 3 {
+                            for y in 0..2 {
+                                blocks_map.insert(BlockPos::new(x, 64 + y, 1 + z), stone);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if breed {
             // 三张床：双亲各占一张后还剩一张给孩子。
             // Three beds: one left for the child after each parent claims one.
@@ -566,6 +584,26 @@ impl Report {
                 4,
                 true,
             ));
+        } else if meet {
+            let (dx, z) = if square { (1.5, -0.5) } else { (5.5, -7.5) };
+            for (index, x) in [-dx, dx].into_iter().enumerate() {
+                scene.push(place_villager(
+                    &mut level,
+                    &mut ticks,
+                    first_id,
+                    Vec3::new(x, 64.0, z),
+                    71 + 2 * index as i64,
+                    &mut |mob| {
+                        if square {
+                            mob.villager.gossips_mut().add(
+                                uuid(0, 1001 + index as u64),
+                                GossipType::MinorNegative,
+                                100,
+                            );
+                        }
+                    },
+                ));
+            }
         } else if gossip {
             let a_id = first_id;
             let b_id = first_id + 1;

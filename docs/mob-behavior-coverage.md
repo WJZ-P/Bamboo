@@ -34,7 +34,7 @@
 | `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `activity_farm_wolf_fire` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
 | `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `activity_farm_cat_owner` | `cat_hunt_rabbit` | `cat_sit_furnace` |
 | `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | `activity_farm_parrot_fire` | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
-| `villager` | `villager_brain_sched_9000` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |
+| `villager` | `villager_life_meet_walk` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |
 | `iron_golem` | `golem_iron_idle` | — | — | — | — | `activity_hostile_iron_golem_hurt` | — | — | `golem_iron_attack` | `golem_offer_flower_` |
 | `bee` | `bee_full_hive_cycle` | `activity_breed_bee` | — | — | `bee_full_pollinate_crop` | `bee_full_anger_swarm` | `bee_full_night` | `activity_bee_parent` | `bee_full_anger_swarm` | `bee_full_switch_hive` |
 
@@ -141,7 +141,7 @@
 | 村民工作 | `villager_p4_farmer`、`villager_p4_bonemeal` | 职业活动、农田和物品变化 |
 | 村民交易与补货 | `villager_trade_follow`、`villager_trade_restock`、`villager_trade_levelup` | 交易对象、报价使用次数、补货和升级 |
 | 村民睡觉 | `villager_p4_sleep_wake` | 夜间占床、睡眠位置和清晨唤醒 |
-| 村民聚会 | `villager_brain_sched_9000`、`villager_life_gossip` | 日程与指定交谈对象的八卦交换已测，缺主动走到集合点的正例 |
+| 村民聚会 | `villager_life_meet_walk`、`villager_life_meet_square` | 自行认领钟，按日程走到集合点，在广场主动找人交谈并交换八卦 |
 | 村民恐慌 | `villager_brain_panic_hurt`、`villager_brain_panic_zombie`、`villager_life_golem` | 受伤、发现威胁、恐慌和召唤铁傀儡 |
 | 蜜蜂 | `bee_full_hive_cycle`、`bee_full_night`、`bee_full_rain` | 真正运行目标、飞行和蜂巢逻辑。旧的 `bee_ai_` 关闭 AI，只看状态变化 |
 | 猪和炽足兽 | `pig_ride`、`strider_ride` | 加速期间逐刻比速度和朝向，空手切换控制的连续动作另有单元测试 |

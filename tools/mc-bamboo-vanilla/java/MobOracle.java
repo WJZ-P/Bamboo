@@ -28241,6 +28241,8 @@ public final class MobOracle {
                 "villager_life_breed",
                 "villager_life_golem",
                 "villager_life_gossip",
+                "villager_life_meet_walk",
+                "villager_life_meet_square",
                 "villager_life_door",
                 "villager_life_defend",
                 "villager_life_show_trades",
@@ -28366,6 +28368,13 @@ public final class MobOracle {
         return v;
     }
 
+    private static boolean atMeetingPoint(Villager v, BlockPos bell, boolean square) {
+        return v.getBrain().isActive(net.minecraft.world.entity.schedule.Activity.MEET)
+                && v.getBrain().getMemory(MemoryModuleType.MEETING_POINT).map(p -> p.pos().equals(bell)).orElse(false)
+                && (square ? bell.closerToCenterThan(v.position(), 4.0)
+                           : bell.distManhattan(v.blockPosition()) <= 6);
+    }
+
     private static void playVillagerLifeOne(Official official, Writer out, String name) throws Exception {
         FakeLevel world = FakeLevel.create(official);
         try {
@@ -28383,6 +28392,9 @@ public final class MobOracle {
 
             boolean breed = name.equals("villager_life_breed");
             boolean golem = name.equals("villager_life_golem");
+            boolean square = name.equals("villager_life_meet_square");
+            boolean meet = square || name.equals("villager_life_meet_walk");
+            BlockPos bell = new BlockPos(0, 64, 1);
             boolean gossip = name.equals("villager_life_gossip");
             boolean door = name.equals("villager_life_door");
             boolean defend = name.equals("villager_life_defend");
@@ -28394,15 +28406,27 @@ public final class MobOracle {
             boolean kids = kidsTag || kidsBed;
             // 小孩场景在 3500：日程是 PLAY。
             // The kid scenes start at 3500, inside the PLAY schedule.
-            long clockStart = kids ? 3500L : 2000L;
+            long clockStart = meet ? 8910L : kids ? 3500L : 2000L;
             // 召唤场景从 980 开始：第 20 刻（1000）正好落在恐慌中的 `gameTime % 100 == 0`。
             // The golem scene starts at 980 so tick 20 (1000) hits `gameTime % 100 == 0` mid-panic.
-            long baseTime = gossip ? 10000L : golem ? 980L : 1000L;
-            int totalTicks = breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : showTrades ? 120
+            long baseTime = gossip || meet ? 10000L : golem ? 980L : 1000L;
+            int totalTicks = meet ? 900 : breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : showTrades ? 120
                     : piglinDoor ? 90 : golemDoor ? 160 : kids ? 200 : 40;
             List<BlockPos> watchPois = new ArrayList<>();
             List<BlockPos> watchBlocks = new ArrayList<>();
 
+            if (square) {
+                for (int x = -3; x <= 3; x++) {
+                    for (int z = -3; z <= 3; z++) {
+                        if (Math.max(Math.abs(x), Math.abs(z)) != 3) continue;
+                        for (int y = 0; y < 2; y++) world.blocks.put(bell.offset(x, y, z).asLong(), stone);
+                    }
+                }
+            }
+            if (meet) {
+                world.placeBell(bell);
+                watchPois.add(bell);
+            }
             if (breed) {
                 // 三张床：双亲各占一张后还剩一张给孩子。
                 // Three beds: one left for the child after each parent claims one.
@@ -28506,6 +28530,19 @@ public final class MobOracle {
                 setRandom(zombie, 101L);
                 world.tracked.add(zombie);
                 sceneEntities.add(zombie);
+            } else if (meet) {
+                // 不预填聚会点和交谈对象，让两人自行认领钟、按日程集合。
+                // Both villagers must claim the bell and meet on schedule without seeded memories.
+                double dx = square ? 1.5 : 5.5;
+                double z = square ? -0.5 : -7.5;
+                for (int i = 0; i < 2; i++) {
+                    Villager v = lifeVillager(world, FIRST_ID + i, i == 0 ? -dx : dx, z, 71L + 2L * i);
+                    if (square) {
+                        v.getGossips().add(new UUID(0L, 1001L + i),
+                                net.minecraft.world.entity.ai.gossip.GossipType.MINOR_NEGATIVE, 100);
+                    }
+                    sceneEntities.add(v);
+                }
             } else if (gossip) {
                 Villager a = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
                 Villager b = lifeVillager(world, FIRST_ID + 1, 1.5, 0.5, 73L);
@@ -28614,6 +28651,8 @@ public final class MobOracle {
             // 官方 `addFreshEntity` 返回时新实体当场可查（村民扔出的物品同一刻就被别的村民看见）。
             // Vanilla lists a fresh entity at once (another villager sees a thrown item the same tick).
             world.listFresh = true;
+            boolean gathered = false;
+            boolean socialized = false;
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= totalTicks; tick++) {
                 if (tick > 0) {
@@ -28638,6 +28677,15 @@ public final class MobOracle {
                         } else {
                             e.commonTick();
                             e.tick();
+                        }
+                    }
+                    if (meet) {
+                        Villager a = (Villager) sceneEntities.get(0);
+                        Villager b = (Villager) sceneEntities.get(1);
+                        if (atMeetingPoint(a, bell, square) && atMeetingPoint(b, bell, square)) {
+                            gathered = true;
+                            socialized |= a.getBrain().getMemory(MemoryModuleType.INTERACTION_TARGET).orElse(null) == b
+                                    || b.getBrain().getMemory(MemoryModuleType.INTERACTION_TARGET).orElse(null) == a;
                         }
                     }
                     // 这一刻新生的实体：给定确定的 ID / UUID / 随机源，下一刻起和场景实体一起跑。
@@ -28725,6 +28773,18 @@ public final class MobOracle {
                 frames.append("]}");
             }
             frames.append(']');
+
+            if (square) {
+                Villager a = (Villager) sceneEntities.get(0);
+                Villager b = (Villager) sceneEntities.get(1);
+                if (a.getGossips().getReputation(new UUID(0L, 1002L), type -> true) >= 0
+                        && b.getGossips().getReputation(new UUID(0L, 1001L), type -> true) >= 0) {
+                    throw new AssertionError(name + " expected gossip transfer");
+                }
+            }
+            if (meet && (!gathered || (square && !socialized))) {
+                throw new AssertionError(name + " gathered=" + gathered + " socialized=" + socialized);
+            }
 
             out.write("{\"type\":\"villagerLife\",\"name\":" + jsonString(name)
                     + ",\"clockStart\":" + clockStart
