@@ -22,6 +22,20 @@ use crate::{inbound::PlayerId, player::Player, region::Region};
 ///
 /// One effect application; flags come from the caller.
 pub(crate) fn give(region: &mut Region, id: PlayerId, instance: EffectInstance) -> bool {
+    give_from(region, id, instance, None)
+}
+
+/// `LivingEntity.addEffect(effect, source)`：同 [`give`]，`EffectsChangedTrigger` 带上来源
+/// 实体。
+///
+/// `LivingEntity.addEffect(effect, source)`: as [`give`], with the source entity on the
+/// `EffectsChangedTrigger`.
+pub(crate) fn give_from(
+    region: &mut Region,
+    id: PlayerId,
+    instance: EffectInstance,
+    source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
+) -> bool {
     let effect = instance.effect;
     let changed = give_in(&mut region.players, &mut region.links, id, instance);
     // `MobEffect.onEffectAdded`：三种不祥之兆带 `soundOnAdded`，
@@ -48,23 +62,73 @@ pub(crate) fn give(region: &mut Region, id: PlayerId, instance: EffectInstance) 
         crate::interaction::send_sound(region, None, &packet);
     }
     if changed {
-        record_effects_changed(region, id);
+        let source = crate::advancement_triggers::effect_source_descriptor_in(
+            &region.players,
+            &region.entities,
+            region.facts.key,
+            source,
+        );
+        record_effects_changed_from(region, id, source);
     }
     changed
 }
 
 /// 官方 `ServerPlayer.onEffectAdded/Updated/Removed` 里的
-/// `EffectsChangedTrigger.trigger(player, source)`：事件带玩家此刻的全部效果。Bamboo 施加
-/// 效果时不带来源实体，`source` 一律为空（官方写了 `source` 条件的判据这时不匹配）。
+/// `EffectsChangedTrigger.trigger(player, source)`：事件带玩家此刻的全部效果。移除和到期
+/// 没有来源（官方写了 `source` 条件的判据这时不匹配）。
 ///
 /// `EffectsChangedTrigger.trigger(player, source)` from vanilla
 /// `ServerPlayer.onEffectAdded/Updated/Removed`: the event carries all the player's effects
-/// now. Bamboo applies effects without a source entity, so `source` is always absent (criteria
-/// with a `source` condition then fail, as in vanilla).
+/// now. Removal and expiry have no source (criteria with a `source` condition then fail, as in
+/// vanilla).
 pub(crate) fn record_effects_changed(region: &mut Region, id: PlayerId) {
-    let Some(payload) = region.players.get(&id).map(effects_payload) else {
+    record_effects_changed_from(region, id, None);
+}
+
+/// `Axolotl.applySupportingEffects(player)`：再生为空或不到 2400 刻就换成
+/// `min(2400, 100 + 剩余)` 刻的再生 I（来源是这只美西螈），再去掉挖掘疲劳。
+///
+/// `Axolotl.applySupportingEffects(player)`: with no regeneration or one ending within 2399
+/// ticks, give regeneration I for `min(2400, 100 + remaining)` ticks (sourced from this
+/// axolotl), then remove mining fatigue.
+pub(crate) fn axolotl_support(
+    region: &mut Region,
+    id: PlayerId,
+    axolotl: mc_bamboo_blocks::entity::mob::effects::EffectSource,
+) {
+    let Some(player) = region.players.get(&id) else {
         return;
     };
+    let regeneration = player.effects.get(mob_effect::REGENERATION);
+    // `endsWithin(2399)`：不是无限时长且剩余不超过 2399 刻。
+    // `endsWithin(2399)`: not infinite and at most 2399 ticks left.
+    let topped = regeneration.is_none_or(|effect| effect.duration != -1 && effect.duration <= 2399);
+    if topped {
+        let remaining = regeneration.map_or(0, |effect| effect.duration);
+        give_from(
+            region,
+            id,
+            EffectInstance::new(mob_effect::REGENERATION, 2400.min(100 + remaining)),
+            Some(axolotl),
+        );
+    }
+    clear(region, id, Some(mob_effect::MINING_FATIGUE));
+}
+
+/// 同 [`record_effects_changed`]，带上来源实体的描述。
+///
+/// As [`record_effects_changed`], with the source entity's description.
+fn record_effects_changed_from(
+    region: &mut Region,
+    id: PlayerId,
+    source: Option<serde_json::Value>,
+) {
+    let Some(mut payload) = region.players.get(&id).map(effects_payload) else {
+        return;
+    };
+    if let Some(source) = source {
+        payload["source"] = source;
+    }
     crate::advancement_triggers::record(region, id, "minecraft:effects_changed", payload);
 }
 

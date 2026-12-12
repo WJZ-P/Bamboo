@@ -549,8 +549,19 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
         if let EntityKind::AreaEffectCloud(cloud) = &mut me.kind {
             cloud.victims.push((uid, until));
         }
+        // 药水云自己是来源（`addEffect(..., this)`，不是主人）。
+        // The cloud itself is the source (`addEffect(..., this)`, not the owner).
+        let effect_source = super::mob::effects::EffectSource::of(me);
         for effect in &effects {
-            apply_effect(world, uid, is_player, effect, source, owner.as_ref());
+            apply_effect(
+                world,
+                uid,
+                is_player,
+                effect,
+                source,
+                owner.as_ref(),
+                effect_source,
+            );
         }
         if radius_on_use != 0.0 {
             radius += radius_on_use;
@@ -585,10 +596,19 @@ fn apply_effect(
     effect: &EffectInstance,
     source: DamageSource,
     owner: Option<&super::EntityPublic>,
+    effect_source: super::mob::effects::EffectSource,
 ) {
     if effect.effect == mob_effect::INSTANT_HEALTH || effect.effect == mob_effect::INSTANT_DAMAGE {
         if is_player {
-            super::splash_potion::apply_to_player(world, uid, effect, 0.5, 1.0, source, owner);
+            super::splash_potion::apply_to_player(
+                world,
+                uid,
+                effect,
+                (0.5, 1.0),
+                source,
+                owner,
+                effect_source,
+            );
         } else {
             let inverted = world.entity(uid).is_some_and(|entity| {
                 entity
@@ -609,7 +629,7 @@ fn apply_effect(
         return;
     }
     if is_player {
-        world.give_player_effect(uid, effect.clone());
+        world.give_player_effect_from(uid, effect.clone(), Some(effect_source));
     } else {
         world.give_mob_effect(uid, effect.clone());
     }

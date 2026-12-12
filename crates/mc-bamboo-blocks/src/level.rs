@@ -2494,6 +2494,7 @@ pub trait Level: LevelSideState + LevelEntities {
         &mut self,
         _target: crate::entity::EntityUid,
         _instance: &crate::entity::mob::effects::EffectInstance,
+        _source: Option<crate::entity::mob::effects::EffectSource>,
     ) -> bool {
         false
     }
@@ -4128,6 +4129,20 @@ pub enum Effect {
         ambient: bool,
         visible: bool,
         show_icon: bool,
+        /// `addEffect(effect, source)` 的来源实体。
+        ///
+        /// The source entity of `addEffect(effect, source)`.
+        source: Option<crate::entity::mob::effects::EffectSource>,
+    },
+    /// `Axolotl.applySupportingEffects(player)`：玩家的再生不到 2400 刻就续上（最多 2400 刻，
+    /// 来源是这只美西螈），再去掉挖掘疲劳。要读玩家此刻的效果，由游戏层落地。
+    ///
+    /// `Axolotl.applySupportingEffects(player)`: top the player's regeneration up when it ends
+    /// within 2399 ticks (at most 2400 ticks, sourced from this axolotl), then remove mining
+    /// fatigue. It reads the player's current effects, so the game layer lands it.
+    AxolotlSupport {
+        player: EntityUid,
+        axolotl: crate::entity::mob::effects::EffectSource,
     },
     /// 喷溅治疗药水按距离缩放给玩家回血：`LivingEntity.heal(amount)`。
     ///

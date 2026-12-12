@@ -412,6 +412,7 @@ fn apply_effects(
             ambient: true,
             visible: true,
             show_icon: true,
+            source: None,
         });
     }
     if levels >= LEVELS_NEEDED_FOR_SECONDARY
@@ -427,6 +428,7 @@ fn apply_effects(
                 ambient: true,
                 visible: true,
                 show_icon: true,
+                source: None,
             });
         }
     }
@@ -801,6 +803,7 @@ mod tests {
                 ambient: true,
                 visible: true,
                 show_icon: true,
+                source: None,
             } if *effect == mob_effect::SPEED
         )));
         // 旁观者（2）和超距玩家（3）都没有效果。

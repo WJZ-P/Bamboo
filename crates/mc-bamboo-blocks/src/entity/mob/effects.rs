@@ -52,6 +52,51 @@ pub struct EffectState {
     pub absorption: f32,
 }
 
+/// `LivingEntity.addEffect(effect, source)` 的来源实体：玩家的 `EffectsChangedTrigger` 拿它
+/// 判 `source`。`uid` / `kind` 是施加效果的实体本身；`owner` 是投射物和药水云的主人：
+/// 官方 `getEffectSource()` 是「主人还在就是主人，否则是自己」，由游戏层按世界里还找不找得到
+/// 主人来定。
+///
+/// The source entity of `LivingEntity.addEffect(effect, source)`, which a player's
+/// `EffectsChangedTrigger` tests `source` against. `uid` / `kind` are the applying entity
+/// itself; `owner` is the owner of a projectile or effect cloud: vanilla `getEffectSource()` is
+/// the owner while it can still be found and the entity itself otherwise, which the game layer
+/// decides from the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct EffectSource {
+    pub uid: crate::entity::EntityUid,
+    /// 施加效果的实体的类型（注册表 ID）：它正在 tick、不在实体表里时游戏层只能看类型。
+    ///
+    /// The applying entity's type (registry id): while it ticks it is out of the entity
+    /// table, and the game layer can only see its type.
+    pub kind: i32,
+    pub owner: Option<crate::entity::EntityUid>,
+}
+
+impl EffectSource {
+    /// 实体自己施加的效果（`addEffect(effect, this)`）。
+    ///
+    /// An effect the entity applies itself (`addEffect(effect, this)`).
+    pub fn of(me: &crate::entity::Entity) -> Self {
+        Self {
+            uid: me.id,
+            kind: me.kind.entity_type(),
+            owner: None,
+        }
+    }
+
+    /// 投射物 / 药水云的 `getEffectSource()`：有主人时先看主人。
+    ///
+    /// The `getEffectSource()` of a projectile or effect cloud: the owner first when there is
+    /// one.
+    pub fn owned(me: &crate::entity::Entity, owner: Option<crate::entity::EntityUid>) -> Self {
+        Self {
+            owner,
+            ..Self::of(me)
+        }
+    }
+}
+
 /// 官方 `MobEffectInstance` 的六个字段加隐藏效果。`effect` 是注册表 ID。
 ///
 /// The six fields of vanilla `MobEffectInstance` plus its hidden effect.

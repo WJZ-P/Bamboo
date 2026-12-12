@@ -1,16 +1,18 @@
 //! 美西螈的大脑：官方 `AxolotlAi`、`PlayDead`、`ValidatePlayDead` 和
 //! `AxolotlAttackablesSensor`。传感器和行为的顺序、优先级、进入条件照官方登记表。
 //!
-//! 改世界的那两部分没有建模：`swingForAttack` 的挥手动画，和 `Axolotl.onStopAttacking`
-//! 给击杀者附近玩家加再生的回调。见 README 的已知限制；其余分支逐条按官方源码翻译。
+//! 改世界的那一部分没有建模：`swingForAttack` 的挥手动画。见 README 的已知限制；其余分支
+//! 逐条按官方源码翻译。`Axolotl.onStopAttacking` 的援助效果交给命令落地
+//! （[`super::on_stop_attacking`]）。
 //!
 //! The axolotl's brain: vanilla `AxolotlAi`, `PlayDead`, `ValidatePlayDead` and
 //! `AxolotlAttackablesSensor`. The sensors and behaviours keep vanilla's registration
 //! order, priorities and entry conditions.
 //!
-//! Two branches that write to the world are not modelled: the `swingForAttack` arm-swing
-//! animation and `Axolotl.onStopAttacking`'s regeneration for a nearby player. They are
-//! listed in the README's known limits; every other branch is a line-by-line translation.
+//! The branch that writes to the world and is not modelled is the `swingForAttack` arm-swing
+//! animation, listed in the README's known limits; every other branch is a line-by-line
+//! translation. `Axolotl.onStopAttacking`'s supporting effects land through a command
+//! ([`super::on_stop_attacking`]).
 
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{registries::mob_effect, tags::fluid_tags};
@@ -551,9 +553,14 @@ fn stop_attacking_if_invalid(cx: &mut Cx) -> bool {
         _ => false,
     };
     if !alive || tired {
-        // `Axolotl.onStopAttacking` 的再生回调没有建模，见模块文档。
-        // The regeneration callback of `Axolotl.onStopAttacking` is not modelled; see
-        // the module docs.
+        // 先回调 `Axolotl.onStopAttacking(level, body, target)`，再清掉目标。
+        // The `Axolotl.onStopAttacking(level, body, target)` callback runs before the erase.
+        if let Some(target) = cx.memories.entity(AttackTarget) {
+            cx.ctx.emit(
+                crate::entity::ctx::Command::AxolotlStopAttacking { target },
+                cx.me,
+            );
+        }
         cx.memories.erase(AttackTarget);
     }
     true

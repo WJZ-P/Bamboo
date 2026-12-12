@@ -2082,6 +2082,7 @@ impl Level for MobLevel {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         instance: &mc_bamboo_blocks::entity::mob::effects::EffectInstance,
+        _source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
     ) -> bool {
         // 尖啸体的黑暗：没有真实玩家时在这里记下剩余刻数。
         if instance.effect == mc_bamboo_data::registries::mob_effect::DARKNESS {

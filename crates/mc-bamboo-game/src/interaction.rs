@@ -1422,6 +1422,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 ambient,
                 visible,
                 show_icon,
+                source,
             } => {
                 let id = crate::inbound::PlayerId(target);
                 if mc_bamboo_blocks::entity::mob::effects::is_instantaneous(effect) {
@@ -1432,8 +1433,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                             effect, duration, amplifier, ambient, visible,
                         );
                     instance.show_icon = show_icon;
-                    crate::player_effects::give(region, id, instance);
+                    crate::player_effects::give_from(region, id, instance, source);
                 }
+            }
+            Effect::AxolotlSupport { player, axolotl } => {
+                crate::player_effects::axolotl_support(
+                    region,
+                    crate::inbound::PlayerId(player),
+                    axolotl,
+                );
             }
             Effect::TrialSpawnerTransformBadOmen { player, duration } => {
                 use mc_bamboo_data::registries::mob_effect;

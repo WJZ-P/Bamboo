@@ -1040,6 +1040,7 @@ fn player_effect_rows(effects: &[Effect]) -> Vec<[i32; 7]> {
                 ambient,
                 visible,
                 show_icon,
+                ..
             } => Some([
                 target,
                 effect,

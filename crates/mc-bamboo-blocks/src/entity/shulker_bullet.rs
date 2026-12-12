@@ -754,9 +754,18 @@ pub(crate) fn hit(me: &Entity, world: &mut World<'_>, hit: BulletHit) {
             };
             super::post_attack::after_world_hit(world, None, victim, &source);
             if player {
-                world.give_player_effect(
+                // `addEffect(..., MoreObjects.firstNonNull(owner, this))`。
+                let effect_source = crate::entity::mob::effects::EffectSource::owned(
+                    me,
+                    match &me.kind {
+                        EntityKind::ShulkerBullet(bullet) => bullet.owner,
+                        _ => None,
+                    },
+                );
+                world.give_player_effect_from(
                     target,
                     EffectInstance::with_amplifier(mob_effect::LEVITATION, LEVITATION_TICKS, 0),
+                    Some(effect_source),
                 );
             } else {
                 world.with_entity_mut(target, &mut |entity| {

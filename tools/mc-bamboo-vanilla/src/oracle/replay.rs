@@ -1552,6 +1552,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             //
             // Potion-arrow effects on players are not part of a block case.
             | Effect::PlayerEffect { .. }
+            | Effect::AxolotlSupport { .. }
             | Effect::HealPlayer { .. }
             | Effect::AwardCustomStat { .. }
             | Effect::ExtinguishPlayer { .. }
@@ -1760,6 +1761,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::LightningFirePlayer { .. }
             | Effect::DestroyProgress { .. }
             | Effect::PlayerEffect { .. }
+            | Effect::AxolotlSupport { .. }
             | Effect::HealPlayer { .. }
             | Effect::AwardCustomStat { .. }
             | Effect::ExtinguishPlayer { .. }

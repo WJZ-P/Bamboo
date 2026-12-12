@@ -1774,6 +1774,7 @@ impl Level for RegionLevel<'_> {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         instance: &mc_bamboo_blocks::entity::mob::effects::EffectInstance,
+        source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
     ) -> bool {
         let Some(side) = self.player_side.as_mut() else {
             return false;
@@ -1781,12 +1782,34 @@ impl Level for RegionLevel<'_> {
         if mc_bamboo_blocks::entity::mob::effects::is_instantaneous(instance.effect) {
             return false;
         }
-        crate::player_effects::give_in(
+        let id = PlayerId(target);
+        if crate::player_effects::give_in(
             self.players.players_mut(),
             side.links,
-            PlayerId(target),
+            id,
             instance.clone(),
-        );
+        ) {
+            // `ServerPlayer.onEffectAdded/Updated` 的 `EffectsChangedTrigger.trigger(this, source)`。
+            let players = self.players.players_mut();
+            let source = crate::advancement_triggers::effect_source_descriptor_in(
+                players,
+                self.entities,
+                self.dimension.key,
+                source,
+            );
+            if let Some(mut payload) = players.get(&id).map(crate::player_effects::effects_payload)
+            {
+                if let Some(source) = source {
+                    payload["source"] = source;
+                }
+                side.pending_triggers
+                    .push(crate::advancement_triggers::PendingEvent {
+                        player: id,
+                        trigger: "minecraft:effects_changed",
+                        payload,
+                    });
+            }
+        }
         true
     }
 

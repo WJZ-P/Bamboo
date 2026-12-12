@@ -157,7 +157,7 @@ impl SculkShriekerEntity {
             f64::from(self.pos.y) + 0.5,
             f64::from(self.pos.z) + 0.5,
         );
-        world.darkness_around(center, DARKNESS_RADIUS, DARKNESS_TICKS);
+        world.darkness_around(center, DARKNESS_RADIUS, DARKNESS_TICKS, None);
     }
 
     /// `canRespond`：`can_summon` 且非和平且 `spawn_wardens` 游戏规则开。

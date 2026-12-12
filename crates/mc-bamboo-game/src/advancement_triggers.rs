@@ -214,6 +214,42 @@ pub(crate) fn descriptor_of(region: &Region, uid: i32, kind: i32) -> Value {
     }
 }
 
+/// `addEffect(effect, source)` 的来源在进度谓词眼里的样子：投射物 / 药水云的
+/// `getEffectSource()` 是还找得到的主人，否则是施加效果的实体自己；它正在 tick、不在表里
+/// 时只剩类型和维度。没有来源时是 `None`。
+///
+/// The source of `addEffect(effect, source)` as advancement predicates see it: a projectile
+/// or effect cloud's `getEffectSource()` is its owner while it can still be found, otherwise
+/// the applying entity itself, which keeps only its type and dimension while it ticks out of
+/// the table. `None` without a source.
+pub(crate) fn effect_source_descriptor_in(
+    players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    entities: &mc_bamboo_blocks::entity::Entities,
+    dimension: &str,
+    source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
+) -> Option<Value> {
+    let source = source?;
+    let live = |uid: i32| {
+        if uid < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            player_descriptor_in(players, entities, dimension, PlayerId(uid))
+        } else {
+            entity_descriptor_in(entities, dimension, uid)
+        }
+    };
+    if let Some(owner) = source.owner.map(live).filter(|owner| !owner.is_null()) {
+        return Some(owner);
+    }
+    let found = live(source.uid);
+    if !found.is_null() {
+        return Some(found);
+    }
+    let name = mc_bamboo_data::registries::entity_type::NAMES
+        .get(source.kind as usize)
+        .copied()
+        .unwrap_or("");
+    Some(serde_json::json!({"type": name, "dimension": dimension}))
+}
+
 /// 方块 / 实体层交回来的进度事件（[`mc_bamboo_blocks::Effect::Advancement`]），拼成事件原文记下。
 ///
 /// An advancement event handed back by block or entity logic

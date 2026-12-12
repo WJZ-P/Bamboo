@@ -2320,6 +2320,16 @@ pub enum Command {
         duration: i32,
         amplifier: i32,
     },
+    /// `Axolotl.onStopAttacking`：美西螈放下攻击目标时，目标已经死了、最后一下是玩家打的、
+    /// 那名玩家在美西螈碰撞箱外扩 20 格内（不算旁观者），就给玩家
+    /// `applySupportingEffects`。
+    ///
+    /// `Axolotl.onStopAttacking`: when the axolotl drops its attack target, the target is dead,
+    /// its last damage came from a player, and that player is within the axolotl's box
+    /// inflated by 20 (spectators excluded), run `applySupportingEffects` on the player.
+    AxolotlStopAttacking {
+        target: EntityUid,
+    },
     /// `ElderGuardian.customServerAiStep`：给挂上挖掘疲劳的玩家发
     /// `GUARDIAN_ELDER_EFFECT` 游戏事件包。
     ///
@@ -3522,7 +3532,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             if world.entity(target).is_some() {
                 world.give_mob_effect(target, instance);
             } else {
-                world.give_player_effect(target, instance);
+                // `IllusionerBlindnessSpellGoal`：`addEffect(..., Illusioner.this)`。
+                world.give_player_effect_from(
+                    target,
+                    instance,
+                    Some(super::mob::effects::EffectSource::of(me)),
+                );
             }
         }
         Command::RaiderShout {
@@ -3779,7 +3794,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             radius,
             ticks,
         } => {
-            world.darkness_around(center, radius, ticks);
+            world.darkness_around(
+                center,
+                radius,
+                ticks,
+                Some(super::mob::effects::EffectSource::of(me)),
+            );
         }
         Command::MeleeHit(hit) => {
             me.with_mob(|me, mob| hit.land(me, mob, world));
@@ -3863,13 +3883,20 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             duration,
             amplifier,
         } => {
-            world.give_player_effect(
+            // 海豚的恩惠和远古守卫者的挖掘疲劳都以发出命令的生物为来源。
+            // Dolphin's grace and the elder guardian's mining fatigue are both sourced from
+            // the mob that emitted the command.
+            world.give_player_effect_from(
                 target,
                 super::mob::effects::EffectInstance::with_amplifier(effect, duration, amplifier),
+                Some(super::mob::effects::EffectSource::of(me)),
             );
         }
         Command::GuardianElderEffect { target, silent } => {
             world.push_effect(crate::Effect::GuardianElderEffect { target, silent });
+        }
+        Command::AxolotlStopAttacking { target } => {
+            super::mob::axolotl::on_stop_attacking(me, world, target);
         }
         Command::MobLevelEvent { event, pos, data } => {
             world.push_effect(crate::Effect::LevelEvent {

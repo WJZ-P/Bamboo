@@ -32,9 +32,44 @@ use super::{
     water,
 };
 use crate::{
-    entity::{Entity, ctx::EntityCtx},
+    entity::{Entity, EntityUid, ctx::EntityCtx},
     world::World,
 };
+
+/// `Axolotl.onStopAttacking(level, axolotl, target)`：目标 `isDeadOrDying`、最近 40 刻内
+/// 最后一下伤害的来源实体是玩家、那名玩家在美西螈碰撞箱外扩 20 格里（`getEntitiesOfClass`
+/// 不算旁观者），就对玩家 `applySupportingEffects`。要读写玩家的效果，交给游戏层落地。
+///
+/// `Axolotl.onStopAttacking(level, axolotl, target)`: when the target `isDeadOrDying`, the
+/// last damage within 40 ticks came from a player, and that player is in the axolotl's box
+/// inflated by 20 (`getEntitiesOfClass` excludes spectators), run `applySupportingEffects` on
+/// the player. That reads and writes the player's effects, so the game layer lands it.
+pub(crate) fn on_stop_attacking(me: &Entity, world: &mut World<'_>, target: EntityUid) {
+    let now = world.game_time();
+    let mut killer = None;
+    world.with_entity_mut(target, &mut |entity| {
+        if let Some(mob) = entity.kind.mob()
+            && mob.is_dead_or_dying()
+            && let Some(source) = living::last_damage_source(mob, now)
+            && source.attacker_is_player
+        {
+            killer = source.attacker;
+        }
+    });
+    let Some(player) = killer else {
+        return;
+    };
+    let area = me.bounding_box().inflated(20.0);
+    let near = world.level().player_view(player).is_some_and(|view| {
+        !view.spectator && crate::entity::arrow::player_box(&view).intersects(area)
+    });
+    if near {
+        world.push_effect(crate::Effect::AxolotlSupport {
+            player,
+            axolotl: super::effects::EffectSource::of(me),
+        });
+    }
+}
 
 /// `Axolotl.Variant`：0 lucy、1 wild、2 gold、3 cyan、4 blue（后者是稀有）。
 ///

@@ -528,7 +528,16 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
                 3 => 20 * 40,
                 _ => 0,
             };
-            if ticks > 0 && !player && !non_living {
+            if ticks > 0 && player {
+                // 玩家也是 `LivingEntity`：同样挂上，来源是 `getEffectSource()`。
+                // A player is a `LivingEntity` too: it gets the same effect, sourced from
+                // `getEffectSource()`.
+                world.give_player_effect_from(
+                    target,
+                    EffectInstance::with_amplifier(mob_effect::WITHER, ticks, 1),
+                    Some(crate::entity::mob::effects::EffectSource::owned(me, owner)),
+                );
+            } else if ticks > 0 && !non_living {
                 world.with_entity_mut(target, &mut |entity| {
                     entity.with_mob(|_, mob| {
                         living::add_effect(

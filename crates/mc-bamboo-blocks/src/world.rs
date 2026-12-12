@@ -1238,7 +1238,21 @@ impl<'a> World<'a> {
         target: crate::entity::EntityUid,
         instance: crate::entity::mob::effects::EffectInstance,
     ) {
-        if !self.level.give_player_effect_now(target, &instance) {
+        self.give_player_effect_from(target, instance, None);
+    }
+
+    /// `LivingEntity.addEffect(effect, source)`：同 [`World::give_player_effect`]，带上来源
+    /// 实体（玩家的 `EffectsChangedTrigger` 判 `source`）。
+    ///
+    /// `LivingEntity.addEffect(effect, source)`: as [`World::give_player_effect`], with the
+    /// source entity (the player's `EffectsChangedTrigger` tests `source`).
+    pub fn give_player_effect_from(
+        &mut self,
+        target: crate::entity::EntityUid,
+        instance: crate::entity::mob::effects::EffectInstance,
+        source: Option<crate::entity::mob::effects::EffectSource>,
+    ) {
+        if !self.level.give_player_effect_now(target, &instance, source) {
             self.push_effect(Effect::PlayerEffect {
                 target,
                 effect: instance.effect,
@@ -1247,6 +1261,7 @@ impl<'a> World<'a> {
                 ambient: instance.ambient,
                 visible: instance.visible,
                 show_icon: instance.show_icon,
+                source,
             });
         }
     }
@@ -1256,8 +1271,18 @@ impl<'a> World<'a> {
         self.level.warn_warden(pos, target)
     }
 
-    /// `Warden.applyDarknessAround`：给半径内的玩家上黑暗效果。
-    pub fn darkness_around(&mut self, center: Vec3, radius: i32, ticks: i32) {
+    /// `Warden.applyDarknessAround`：给半径内的玩家上黑暗效果。来源是监守者，幽匿尖啸体没有
+    /// 来源。
+    ///
+    /// `Warden.applyDarknessAround`: darkness for players in the radius. The source is the
+    /// warden; a sculk shrieker has none.
+    pub fn darkness_around(
+        &mut self,
+        center: Vec3,
+        radius: i32,
+        ticks: i32,
+        source: Option<crate::entity::mob::effects::EffectSource>,
+    ) {
         let targets: Vec<crate::entity::EntityUid> = {
             let mut ids = Vec::new();
             let radius = f64::from(radius);
@@ -1269,12 +1294,13 @@ impl<'a> World<'a> {
             ids
         };
         for target in targets {
-            self.give_player_effect(
+            self.give_player_effect_from(
                 target,
                 crate::entity::mob::effects::EffectInstance::new(
                     mc_bamboo_data::registries::mob_effect::DARKNESS,
                     ticks,
                 ),
+                source,
             );
         }
     }
@@ -8197,6 +8223,7 @@ mod tests {
                 | Effect::LightningFirePlayer { .. }
                 | Effect::DestroyProgress { .. }
                 | Effect::PlayerEffect { .. }
+                | Effect::AxolotlSupport { .. }
                 | Effect::HealPlayer { .. }
                 | Effect::AwardCustomStat { .. }
                 | Effect::ExtinguishPlayer { .. }

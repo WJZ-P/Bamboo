@@ -1036,12 +1036,26 @@ pub(super) fn wither_rose(parts: &mut crate::player_hurt::HurtParts<'_>, id: Pla
     if crate::player_hurt::invulnerable_to(parts, id, &source) {
         return;
     }
-    crate::player_effects::give_in(
+    // `addEffect` 没有来源；改了就照 `onEffectAdded/Updated` 触发 `EffectsChangedTrigger`。
+    // `addEffect` has no source; a change fires `EffectsChangedTrigger` as in
+    // `onEffectAdded/Updated`.
+    if crate::player_effects::give_in(
         parts.players,
         parts.links,
         id,
         entity::mob::effects::EffectInstance::new(mob_effect::WITHER, WITHER_ROSE_TICKS),
-    );
+    ) && let Some(events) = parts.pending_triggers.as_deref_mut()
+        && let Some(payload) = parts
+            .players
+            .get(&id)
+            .map(crate::player_effects::effects_payload)
+    {
+        events.push(crate::advancement_triggers::PendingEvent {
+            player: id,
+            trigger: "minecraft:effects_changed",
+            payload,
+        });
+    }
 }
 
 enum Cell {

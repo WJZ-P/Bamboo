@@ -839,6 +839,14 @@ fn apply_splash(
     let owner = source
         .attacker
         .and_then(|uid| world.level().entity_public(uid));
+    // `ThrownSplashPotion.onHitAsPotion`：`addEffect(..., getEffectSource())`。
+    let effect_source = super::mob::effects::EffectSource::owned(
+        me,
+        match &me.kind {
+            EntityKind::SplashPotion(potion) => potion.owner,
+            _ => None,
+        },
+    );
     for (uid, bounds, inverted) in mobs {
         if let Some(scale) = splash_scale(potion_box, bounds, margin) {
             for effect in effects {
@@ -853,10 +861,10 @@ fn apply_splash(
                     world,
                     uid,
                     effect,
-                    scale,
-                    duration_scale,
+                    (scale, duration_scale),
                     source,
                     owner.as_ref(),
+                    effect_source,
                 );
             }
         }
@@ -958,10 +966,10 @@ pub(super) fn apply_to_player(
     world: &mut World<'_>,
     uid: EntityUid,
     effect: &EffectInstance,
-    scale: f64,
-    duration_scale: f32,
+    (scale, duration_scale): (f64, f32),
     source: DamageSource,
     owner: Option<&super::EntityPublic>,
+    effect_source: super::mob::effects::EffectSource,
 ) {
     if effect.effect == mob_effect::INSTANT_HEALTH {
         let amount = (scale * f64::from(4i32 << effect.amplifier) + 0.5) as i32 as f32;
@@ -977,7 +985,7 @@ pub(super) fn apply_to_player(
     if !effect.is_infinite() && duration <= 20 {
         return;
     }
-    world.give_player_effect(
+    world.give_player_effect_from(
         uid,
         EffectInstance::with_flags(
             effect.effect,
@@ -986,6 +994,7 @@ pub(super) fn apply_to_player(
             effect.ambient,
             effect.visible,
         ),
+        Some(effect_source),
     );
 }
 

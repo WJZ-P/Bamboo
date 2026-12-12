@@ -893,6 +893,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::IgnitePlayer { .. } => 21,
         Effect::LightningFirePlayer { .. } => 71,
         Effect::PlayerEffect { .. } => 22,
+        Effect::AxolotlSupport { .. } => 72,
         Effect::HealPlayer { .. } => 23,
         Effect::DestroyProgress { .. } => 24,
         Effect::BredAnimals { .. } => 25,
@@ -1099,6 +1100,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             ambient,
             visible,
             show_icon,
+            source,
         } => {
             target.hash(&mut hasher);
             effect.hash(&mut hasher);
@@ -1107,6 +1109,11 @@ fn hash_effect(effect: &Effect) -> u64 {
             ambient.hash(&mut hasher);
             visible.hash(&mut hasher);
             show_icon.hash(&mut hasher);
+            source.hash(&mut hasher);
+        }
+        Effect::AxolotlSupport { player, axolotl } => {
+            player.hash(&mut hasher);
+            axolotl.hash(&mut hasher);
         }
         Effect::HealPlayer { target, amount } => {
             target.hash(&mut hasher);
@@ -3742,9 +3749,10 @@ impl Level for Recording<'_> {
         &mut self,
         target: EntityUid,
         instance: &crate::entity::mob::effects::EffectInstance,
+        source: Option<crate::entity::mob::effects::EffectSource>,
     ) -> bool {
         self.note_entities(39);
-        self.level.give_player_effect_now(target, instance)
+        self.level.give_player_effect_now(target, instance, source)
     }
 
     fn heal_player_now(&mut self, target: EntityUid, amount: f32) -> bool {

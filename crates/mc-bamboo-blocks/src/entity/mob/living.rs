@@ -5296,8 +5296,10 @@ impl MeleeHit {
                 }
             }
         }
+        // `CaveSpider` / `WitherSkeleton` / `Bee` / `Husk.doHurtTarget`：`addEffect(..., this)`。
+        let effect_source = super::effects::EffectSource::of(me);
         let give_effect = |world: &mut crate::World, effect| match self.victim {
-            Victim::Player(uid) => world.give_player_effect(uid, effect),
+            Victim::Player(uid) => world.give_player_effect_from(uid, effect, Some(effect_source)),
             Victim::Mob(uid) => world.give_mob_effect(uid, effect),
         };
         if let Some(effect) = hit_effect(mob, world.difficulty()) {

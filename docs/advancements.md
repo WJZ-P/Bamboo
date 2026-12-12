@@ -110,7 +110,7 @@
 | `default_block_use` | 已接 | `interaction::use_held_item`：`used_without_item` 且主手、结果 consumesAction |
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
-| `effects_changed` | 已接 | `player_effects::give` / `clear` / `tick`（到期、换下层效果、600 刻补发）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；施加效果不带来源实体，写了 `source` 的判据（「美西螈的援助」）不会完成 |
+| `effects_changed` | 已接 | `player_effects::give` / `clear` / `tick`（到期、换下层效果、600 刻补发）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；`addEffect(effect, source)` 的来源照官方接上（生物近战命中、药水箭和光灵箭、喷溅药水、药水云、潜影贝导弹、凋灵之首、河豚、幻术师、海豚、远古守卫者、监守者，投射物和药水云按 `getEffectSource()` 先看主人），美西螈的 `applySupportingEffects` 以美西螈为来源，「美西螈的援助」能完成 |
 | `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
 | `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
 | `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |
@@ -226,8 +226,8 @@
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
 - **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 9190 条判定覆盖全部 58 种触发器；
-  `any_block_use` / `default_block_use` 的 `location` 条件、`effects_changed` 的 `source`
-  在游戏里的来源（Bamboo 施加效果不带来源实体）没有题。
+  `any_block_use` / `default_block_use` 的 `location` 条件没有题；`effects_changed` 的
+  `source` 在游戏里的来源由单元测试覆盖（`advancement_trigger_tests`）。
 - **`function` 奖励**：照官方 `AdvancementRewards.grant` 的顺序最后执行，用拿到进度那一刻的
   数据代和玩家的位置、维度、朝向（`advancement_rewards.rs`）；内置 26.3 定义里没有 function 奖励，
   这条路径由数据包触发。

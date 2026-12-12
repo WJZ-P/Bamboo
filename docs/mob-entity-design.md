@@ -2351,8 +2351,8 @@ index 由生成器从 `SuspiciousEffectHolder` / `MushroomCow` 导出。
   落点 / 标志位锁定保真没逐刻验证，跃水与呼吸换气也未和官方逐刻比较；美西螈大脑的
   传感器 / 记忆 / 四个活动与捕猎、游泳、装死已按官方接线，但**行为没有逐 tick 对拍**
   （夹具开 `NoAI`，Brain 不跑），只有结构表与单元测试覆盖；繁殖已按官方实现（见下一小节），
-  `Axolotl.onStopAttacking` 的再生回调、
-  `swingForAttack` 挥手动画没建模（`AxolotlLookControl` / `AxolotlMoveControl` 已按
+  `swingForAttack` 挥手动画没建模（`Axolotl.onStopAttacking` 的援助效果已接上，见
+  `axolotl::on_stop_attacking`）（`AxolotlLookControl` / `AxolotlMoveControl` 已按
   `SmoothSwimming*` 参数接上，见下一小节）；
   拴绳、刷怪蛋对着水面用、粒子 / 动画、`SWIM` 游戏事件、
   死亡掉落的逐题 loot-oracle 都没做。逐刻对拍开 `NoAI`，没覆盖 AI / 受伤 / 繁殖 / 死亡路径。
@@ -2377,7 +2377,7 @@ index 由生成器从 `SuspiciousEffectHolder` / `MushroomCow` 导出。
   `--break-self-test axolotl_breed` 故意改坏能被抓到）；`--only zombie_turtle_egg`
   8 例 3220 刻 0 不一致；`--only frog` 16 例 9000 刻、`--only tadpole` 8 例 2360 刻、
   `--only salmon` 1 例 241 刻 0 不一致，确认共用控制重构没改行为。
-- 仍未做：美西螈 AI 的逐 tick 对拍、`onStopAttacking` 的玩家再生、`swingForAttack`、
+- 仍未做：美西螈 AI 的逐 tick 对拍、`swingForAttack`、
   拴绳、海龟蛋的玩家破坏与 `getShape`。
 
 ## 与 main 合并后的现状（op-hostile2，2026-11-21）

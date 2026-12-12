@@ -301,6 +301,7 @@ fn apply_effects(world: &mut World, pos: BlockPos, blocks: &[BlockPos]) {
             ambient: true,
             visible: true,
             show_icon: true,
+            source: None,
         });
     }
 }

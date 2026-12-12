@@ -576,13 +576,23 @@ pub fn puffer_player_hit(world: &mut World<'_>, fish: EntityUid, player: EntityU
 /// `player.addEffect(new MobEffectInstance(MobEffects.POISON, seconds, 0), this)`。
 ///
 /// `player.addEffect(new MobEffectInstance(MobEffects.POISON, seconds, 0), this)`.
-pub fn puffer_player_poison(world: &mut World<'_>, player: EntityUid, seconds: i32) {
-    world.give_player_effect(
+pub fn puffer_player_poison(
+    world: &mut World<'_>,
+    player: EntityUid,
+    fish: EntityUid,
+    seconds: i32,
+) {
+    world.give_player_effect_from(
         player,
         super::effects::EffectInstance::new(
             mc_bamboo_data::registries::mob_effect::POISON,
             seconds,
         ),
+        Some(super::effects::EffectSource {
+            uid: fish,
+            kind: mc_bamboo_data::registries::entity_type::PUFFERFISH,
+            owner: None,
+        }),
     );
 }
 

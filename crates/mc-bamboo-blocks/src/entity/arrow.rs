@@ -2028,6 +2028,8 @@ fn apply_post_hurt_effects(me: &Entity, world: &mut World<'_>, target: EntityUid
     let EntityKind::Arrow(arrow) = &me.kind else {
         return;
     };
+    // `Arrow` / `SpectralArrow.doPostHurtEffects`：`addEffect(..., getEffectSource())`。
+    let effect_source = crate::entity::mob::effects::EffectSource::owned(me, arrow.owner);
     let effects = match arrow.variant {
         ArrowVariant::Spectral { duration } => {
             vec![crate::entity::mob::effects::EffectInstance::new(
@@ -2051,7 +2053,7 @@ fn apply_post_hurt_effects(me: &Entity, world: &mut World<'_>, target: EntityUid
                 world.apply_mob_instant_effect(target, effect.effect, effect.amplifier);
             }
         } else if player {
-            world.give_player_effect(target, effect);
+            world.give_player_effect_from(target, effect, Some(effect_source));
         } else {
             world.add_mob_effect(target, effect);
         }

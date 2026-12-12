@@ -312,7 +312,7 @@ fn puffer_touch(
     }
     let (mut level, ticks) = region.entity_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    mc_bamboo_blocks::entity::mob::fish::puffer_player_poison(&mut world, id.0, seconds);
+    mc_bamboo_blocks::entity::mob::fish::puffer_player_poison(&mut world, id.0, fish, seconds);
 }
 
 fn pickup_for(region: &mut Region, id: PlayerId) {

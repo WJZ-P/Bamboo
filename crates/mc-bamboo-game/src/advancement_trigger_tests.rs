@@ -546,3 +546,228 @@ fn a_raised_spyglass_fires_using_item_every_tick() {
     crate::player_consume::tick(&mut fixture.region);
     assert!(using_item(&fixture.region).is_empty());
 }
+
+/// 美西螈和一只最后挨了玩家一下、已经死了的鳕鱼：下一刻大脑的 `StopAttackingIfTargetInvalid`
+/// 回调 `Axolotl.onStopAttacking`，给 20 格内的玩家 `applySupportingEffects`：再生
+/// `min(2400, 100 + 0)` 刻、去掉挖掘疲劳；`EffectsChangedTrigger` 带着来源美西螈，
+/// 「美西螈的援助」（`source` 是美西螈）完成。玩家走远了就没有援助。
+///
+/// An axolotl and a dead cod whose last hit came from the player: next tick the brain's
+/// `StopAttackingIfTargetInvalid` calls `Axolotl.onStopAttacking`, which runs
+/// `applySupportingEffects` on the player within 20 blocks: regeneration for
+/// `min(2400, 100 + 0)` ticks and no more mining fatigue; the `EffectsChangedTrigger` carries
+/// the axolotl as its source, completing The Healing Power of Friendship! (`source` is an
+/// axolotl). A player who walked away gets nothing.
+#[test]
+fn an_axolotl_dropping_a_player_killed_target_supports_the_player() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{
+            DamageKind, DamageSource, MobType,
+            brain::{
+                Activity,
+                memory::{MemoryType, MemoryValue},
+            },
+        },
+    };
+    fn scene(fixture: &mut Fixture) -> i32 {
+        let y = f64::from(Fixture::ground());
+        let now = {
+            let (mut level, ticks) = fixture.region.entity_level();
+            World::new(&mut level, ticks).game_time()
+        };
+        let mut cod = Entity::by_mob_type(MobType::Cod, Vec3::new(3.5, y, 0.5));
+        cod.with_mob(|_, mob| {
+            mob.health = 0.0;
+            let mut source = DamageSource::environment(DamageKind::PlayerAttack);
+            source.attacker = Some(1);
+            source.attacker_is_player = true;
+            mob.last_damage_source = Some(source);
+            mob.last_damage_stamp = now;
+        });
+        let cod = fixture.region.entities.spawn(cod);
+        let mut axolotl = Entity::by_mob_type(MobType::Axolotl, Vec3::new(2.5, y, 0.5));
+        axolotl.with_mob(|_, mob| {
+            let brain = mob.brain.as_mut().expect("an axolotl has a brain");
+            brain
+                .memories
+                .set(MemoryType::AttackTarget, MemoryValue::Entity(cod));
+            brain.set_active_activity_if_possible(Activity::Fight);
+        });
+        fixture.region.entities.spawn(axolotl)
+    }
+    fn tick(fixture: &mut Fixture) {
+        let effects = {
+            let (mut level, ticks) = fixture.region.entity_level();
+            let mut world = World::new(&mut level, ticks);
+            world.tick_entities();
+            world.drain_effects()
+        };
+        fixture.send(&effects);
+    }
+
+    let mut fixture = Fixture::new();
+    crate::player_effects::give(
+        &mut fixture.region,
+        fixture.id,
+        EffectInstance::new(mob_effect::MINING_FATIGUE, 600),
+    );
+    let axolotl = scene(&mut fixture);
+    tick(&mut fixture);
+    let player = fixture.player();
+    assert_eq!(
+        player
+            .effects
+            .get(mob_effect::REGENERATION)
+            .map(|effect| effect.duration),
+        Some(100)
+    );
+    assert!(!player.effects.has(mob_effect::MINING_FATIGUE));
+    assert!(fixture.awarded("minecraft:husbandry/kill_axolotl_target"));
+    let target = fixture.region.entities.get(axolotl).and_then(|entity| {
+        entity
+            .kind
+            .mob()
+            .and_then(|mob| mob.brain.as_ref())
+            .and_then(|brain| brain.memories.entity(MemoryType::AttackTarget))
+    });
+    assert_eq!(target, None, "the target is erased after the callback");
+
+    let mut far = Fixture::new();
+    far.move_to(Vec3::new(0.5, f64::from(Fixture::ground()), 40.5));
+    scene(&mut far);
+    tick(&mut far);
+    assert!(!far.player().effects.has(mob_effect::REGENERATION));
+}
+
+/// 来源实体跟着效果走到 `EffectsChangedTrigger`：洞穴蜘蛛自己施加的中毒带洞穴蜘蛛；
+/// 有主人的药水云和投射物按 `getEffectSource()` 带主人，主人不在了带它自己；信标没有来源。
+///
+/// The source entity follows the effect into the `EffectsChangedTrigger`: a cave spider's own
+/// poison carries the cave spider; an owned cloud or projectile carries its owner through
+/// `getEffectSource()`, or itself once the owner is gone; a beacon has no source.
+#[test]
+fn effects_changed_carries_the_effect_source() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType, mob::effects::EffectSource};
+    let mut fixture = Fixture::new();
+    let y = f64::from(Fixture::ground());
+    let spider = fixture.region.entities.spawn(Entity::by_mob_type(
+        MobType::CaveSpider,
+        Vec3::new(3.5, y, 0.5),
+    ));
+    // 每次时长更长，官方 `MobEffectInstance.update` 才算改了。
+    // Each duration is longer, so vanilla `MobEffectInstance.update` counts it as a change.
+    let mut duration = 200;
+    let mut source = |fixture: &mut Fixture, source: Option<EffectSource>| {
+        duration += 100;
+        fixture.region.pending_triggers.clear();
+        fixture.send(&[Effect::PlayerEffect {
+            target: fixture.id.0,
+            effect: mob_effect::POISON,
+            duration,
+            amplifier: 0,
+            ambient: false,
+            visible: true,
+            show_icon: true,
+            source,
+        }]);
+        let event = fixture
+            .region
+            .pending_triggers
+            .iter()
+            .find(|event| event.trigger == "minecraft:effects_changed")
+            .expect("an effects_changed event");
+        event
+            .payload
+            .get("source")
+            .and_then(|source| source.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    let own = EffectSource {
+        uid: spider,
+        kind: entity_type::CAVE_SPIDER,
+        owner: None,
+    };
+    assert_eq!(
+        source(&mut fixture, Some(own)).as_deref(),
+        Some("minecraft:cave_spider")
+    );
+    // 药水云（不在表里，只剩类型）的主人是洞穴蜘蛛：报主人。
+    // A cloud (out of the table, type only) owned by the cave spider: the owner is reported.
+    let cloud = EffectSource {
+        uid: 9999,
+        kind: entity_type::AREA_EFFECT_CLOUD,
+        owner: Some(spider),
+    };
+    assert_eq!(
+        source(&mut fixture, Some(cloud)).as_deref(),
+        Some("minecraft:cave_spider")
+    );
+    // 主人不在了：报它自己。
+    // The owner is gone: it reports itself.
+    let orphan = EffectSource {
+        owner: Some(8888),
+        ..cloud
+    };
+    assert_eq!(
+        source(&mut fixture, Some(orphan)).as_deref(),
+        Some("minecraft:area_effect_cloud")
+    );
+    assert_eq!(source(&mut fixture, None), None);
+}
+
+/// `WitherSkull.onHitEntity`：命中成功、目标是 `LivingEntity`（玩家也是）时，普通难度挂
+/// 10 秒凋零 II，来源是 `getEffectSource()`（没有主人时是凋灵之首自己）。
+///
+/// `WitherSkull.onHitEntity`: after a landed hit on a `LivingEntity` (players included),
+/// normal difficulty adds ten seconds of wither II, sourced from `getEffectSource()` (the skull
+/// itself without an owner).
+#[test]
+fn a_wither_skull_withers_the_player_it_hits() {
+    use mc_bamboo_blocks::entity::{Entity, wither_skull::WitherSkullShot};
+    let mut fixture = Fixture::new();
+    fixture.region.global.difficulty = crate::world_state::Difficulty::Normal;
+    // 客户端加载完之前玩家不受伤（`ServerPlayer.isInvulnerableTo`）。
+    // A player is not hurt before the client finishes loading (`ServerPlayer.isInvulnerableTo`).
+    fixture.player().motion.mark_loaded();
+    let y = f64::from(Fixture::ground()) + 1.0;
+    let shot = WitherSkullShot {
+        position: Vec3::new(2.5, y, 0.5),
+        direction: Vec3::new(-1.0, 0.0, 0.0),
+        dangerous: false,
+        owner: None,
+        owner_uuid: None,
+        owner_y_rot: 0.0,
+        owner_x_rot: 0.0,
+    };
+    let mut skull = Entity::wither_skull(&shot);
+    skull.shoot_wither_skull(&shot);
+    fixture.region.entities.spawn(skull);
+    let mut source = None;
+    for _ in 0..40 {
+        let effects = {
+            let (mut level, ticks) = fixture.region.entity_level();
+            let mut world = World::new(&mut level, ticks);
+            world.tick_entities();
+            world.drain_effects()
+        };
+        fixture.send(&effects);
+        if let Some(event) = fixture
+            .region
+            .pending_triggers
+            .iter()
+            .find(|event| event.trigger == "minecraft:effects_changed")
+        {
+            source = event.payload["source"]["type"].as_str().map(str::to_owned);
+            break;
+        }
+    }
+    let wither = fixture
+        .player()
+        .effects
+        .get(mob_effect::WITHER)
+        .map(|effect| (effect.duration, effect.amplifier));
+    assert_eq!(wither, Some((200, 1)));
+    assert_eq!(source.as_deref(), Some("minecraft:wither_skull"));
+}
