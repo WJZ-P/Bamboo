@@ -714,7 +714,12 @@ pub fn packed_worldgen_section(
         // A generated section has 4096 or 64 cells. Its indices fit in 12 bits even for global IDs.
         const { assert!(N == BLOCKS_PER_SECTION || N == BIOMES_PER_SECTION) };
         let first = values[0];
-        if values.chunks_exact(16).all(|row| row == [first; 16]) {
+        if values
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .all(|row| *row == [first; 16])
+        {
             return (vec![first], Vec::new());
         }
         let mut palette = Vec::new();
