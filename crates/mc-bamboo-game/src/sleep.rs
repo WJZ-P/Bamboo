@@ -264,19 +264,21 @@ pub(crate) fn on_sleep_in_bed(
         player.sync.send_to_viewers(&mut region.links, &frames);
         region.links.send_frames(id, &frames);
     }
-    if percentage > 100 {
-        // `ServerLevel.canSleepThroughNights()` 为假时官方无条件发这条提示。
+    if problem.is_none() && percentage > 100 {
         messages.push((Component::translate("sleep.not_possible", []), true));
     }
     for (message, overlay) in &messages {
         crate::chat::send_system_message(region, id, message, *overlay);
     }
-    // `ServerLevel.updateSleepingPlayerList()` 在 `startSleepInBed` 末尾。
-    update_sleeping_player_list(region);
     if problem.is_some() {
         return;
     }
-    // 睡眠成功后触发；放在玩家借用结束之后，避免和传送的可变借用冲突。
+    update_sleeping_player_list(region);
+    // 成功睡下总会计入统计，只有允许设重生点的床才触发进度。
+    // Successful sleep always awards the stat. The criterion also requires canSetSpawn.
+    if !set_spawn {
+        return;
+    }
     crate::advancement_triggers::record(
         region,
         id,

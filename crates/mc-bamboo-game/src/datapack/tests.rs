@@ -2718,3 +2718,40 @@ fn pack_explosion_uses_its_own_block_set_source_and_interaction() {
     assert_eq!(count, 0);
     assert!(world.block_state(pos).is(blocks::DIRT));
 }
+
+#[test]
+fn bed_rules_separate_the_spawn_criterion_from_successful_sleep() {
+    use mc_bamboo_blocks::BedProblem;
+    use mc_bamboo_core::BlockPos;
+    let pos = BlockPos::new(8, flat::surface_y() + 1, 8);
+    for (can_spawn, problem, messages, criteria) in [
+        (false, None, 1, 0),
+        (true, None, 1, 1),
+        (true, Some(BedProblem::NotSafe), 0, 0),
+        (true, Some(BedProblem::Obstructed), 0, 0),
+    ] {
+        let mut world = harness(&[], &[]);
+        world.run("gamerule players_sleeping_percentage 101");
+        world
+            .region
+            .chunks
+            .set_block(pos, mc_bamboo_data::blocks::RED_BED);
+        crate::sleep::on_sleep_in_bed(&mut world.region, world.id, pos, can_spawn, problem);
+        assert_eq!(world.count("sleep.not_possible"), messages);
+        assert_eq!(
+            world
+                .region
+                .pending_triggers
+                .iter()
+                .filter(|event| event.trigger == "minecraft:slept_in_bed")
+                .count(),
+            criteria
+        );
+        let player = world.region.players.get(&world.id).unwrap();
+        assert_eq!(player.sleep.is_some(), problem.is_none());
+        assert_eq!(
+            player.respawn.is_some(),
+            can_spawn && problem != Some(BedProblem::Obstructed)
+        );
+    }
+}
