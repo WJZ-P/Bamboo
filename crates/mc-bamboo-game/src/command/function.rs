@@ -328,10 +328,21 @@ pub(crate) fn function(
                 Callback::EMPTY,
             );
         }
-        // `execute store ... run function`：就地跑完，把返回值留给 `store`（设计稿第 4 节）。
-        // `execute store ... run function`: run in place and leave the return value for
-        // `store` (design section 4).
         let (callback, slot) = exec::slot();
+        if !mode.returning {
+            // `execute store ... run function`：这里只排好调用（官方 `runGuarded` 对每个
+            // 来源都先做这一段），`/execute` 等全部来源排完再依次就地跑完、把返回值交给
+            // `store`（设计稿第 4 节）。
+            // `execute store ... run function`: only queue the call here (vanilla
+            // `runGuarded` does this part for every source first); `/execute` runs the
+            // calls in place one by one after all sources and hands each return value to
+            // `store` (design section 4).
+            return exec::stage(slot, || {
+                queue(functions, arguments.as_ref(), sender, false, callback)
+            });
+        }
+        // `return run function` 下面挂着 `store`：就地跑完。
+        // `return run function` with a `store` waiting: run it in place.
         let mut outcome = Ok(());
         exec::run_in_place(port, region, None, |_, _| {
             outcome = queue(

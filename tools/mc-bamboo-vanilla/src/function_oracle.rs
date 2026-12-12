@@ -32,6 +32,12 @@ const FILES: &[(&str, &str)] = &[
         "scoreboard players add #calls result 1\n",
     ),
     (
+        "data/fn/function/bump_m.mcfunction",
+        "$scoreboard players add #seen result $(n)\n\
+         data modify storage fn:ms n set value 5\n\
+         return run scoreboard players get #seen result\n",
+    ),
+    (
         "data/fn/function/ret5.mcfunction",
         "scoreboard players add #calls result 1\n\
          return 5\n\
@@ -299,6 +305,24 @@ fn commands() -> Vec<String> {
     list.push("@tick".to_owned());
     list.push(get("#tick"));
     list.push(get("#load"));
+
+    // 多个来源跑带参数的函数：参数什么时候读（函数体会改参数来源）。
+    // Several sources running a function with arguments: when the arguments are read (the
+    // body changes where they come from).
+    list.push("summon minecraft:marker 8 -60 10 {Tags:[\"two\"]}".to_owned());
+    list.push("summon minecraft:marker 8 -60 11 {Tags:[\"two\"]}".to_owned());
+    for run in [
+        "execute as @e[type=minecraft:marker,tag=two] store result score @s result run function fn:bump_m with storage fn:ms",
+        "execute as @e[type=minecraft:marker,tag=two] run function fn:bump_m with storage fn:ms",
+        "execute as @e[type=minecraft:marker,tag=two] store success score @s result run function fn:bump_m with storage fn:ms",
+    ] {
+        list.push("data modify storage fn:ms n set value 1".to_owned());
+        list.push("scoreboard players set #seen result 0".to_owned());
+        list.push(run.to_owned());
+        list.push(get("#seen"));
+        list.push("execute as @e[type=minecraft:marker,tag=two] run scoreboard players operation #sum result += @s result".to_owned());
+        list.push(get("#sum"));
+    }
     list
 }
 

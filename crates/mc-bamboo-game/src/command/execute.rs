@@ -627,6 +627,11 @@ fn run_chain(
     } else {
         branches.len()
     };
+    // `store … run function` 每个来源先排好调用，全部来源排完再依次跑（官方
+    // `FunctionCustomExecutor.runGuarded` 只排队）。
+    // `store … run function` stages the call for every source first and runs them in order
+    // afterwards (vanilla `FunctionCustomExecutor.runGuarded` only queues).
+    let mut staged = Vec::new();
     for branch in branches.iter().take(count) {
         let context = branch.context;
         if is_execute(tail) {
@@ -663,6 +668,10 @@ fn run_chain(
                 })
             })
         });
+        if let Some(call) = exec::take_staged() {
+            staged.push((branch, call));
+            continue;
+        }
         // 官方 `ContextChain.runExecutable`：成功时 `onCommandComplete(true, result)`，
         // 抛错时 `onCommandComplete(false, 0)`，每个分支各回调一次。命令没给出真实返回值时
         // 按 1 算。
@@ -689,6 +698,26 @@ fn run_chain(
         }
         if returning && !custom {
             exec::frame_return(region, success, result);
+        }
+    }
+    for (branch, call) in staged {
+        exec::take_result();
+        feedback::take_pending();
+        exec::run_staged(port, region, call);
+        // 函数没有执行 `/return`：官方不调用回调，`store` 什么都不写。
+        // The function ran no `/return`: the official callback is never called and
+        // `store` writes nothing.
+        let TailResult::Returned(success, result) = exec::take_result() else {
+            continue;
+        };
+        let outcome = Outcome {
+            success,
+            result,
+            bound: branch.context.bound,
+            pending: feedback::take_pending(),
+        };
+        for store in &branch.stores {
+            deliver_store(port, region, source_id, parsed, store, outcome);
         }
     }
     Ok(())

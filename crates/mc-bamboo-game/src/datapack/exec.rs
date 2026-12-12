@@ -611,6 +611,57 @@ pub(crate) fn slot_value(slot: u32) -> Option<(bool, i32)> {
     context(|context| context.slots.get(slot as usize).copied().flatten())
 }
 
+/// `execute … store … run function` 一个来源已经排好、还没跑的调用：官方
+/// `FunctionCustomExecutor.runGuarded` 对每个来源先发反馈、读参数、实例化并把调用排进队列，
+/// 所有来源都排完才轮到函数体。`slot` 收这次调用的返回值。
+///
+/// A call queued for one source of `execute … store … run function` that has not run yet:
+/// vanilla `FunctionCustomExecutor.runGuarded` sends the feedback, reads the arguments,
+/// instantiates and queues the call for every source before any body runs. `slot` receives
+/// the call's return value.
+pub(crate) struct StagedCall {
+    tasks: Vec<Task>,
+    slot: u32,
+}
+
+thread_local! {
+    static STAGED: RefCell<Option<StagedCall>> = const { RefCell::new(None) };
+}
+
+/// 跑 `queue`，把它排进当前帧的任务拿出来留着，交给 [`take_staged`]。
+///
+/// Run `queue` and set aside the tasks it adds to the current frame for [`take_staged`].
+pub(crate) fn stage<T>(slot: u32, queue: impl FnOnce() -> T) -> T {
+    let mark = context(|context| context.pending.len());
+    let result = queue();
+    let tasks = context(|context| context.pending.split_off(mark.min(context.pending.len())));
+    STAGED.with(|cell| *cell.borrow_mut() = Some(StagedCall { tasks, slot }));
+    result
+}
+
+/// 链尾刚排好的调用；不是 `store … run function` 时是 `None`。
+///
+/// The call the tail just staged; `None` unless it was `store … run function`.
+pub(crate) fn take_staged() -> Option<StagedCall> {
+    STAGED.with(|cell| cell.borrow_mut().take())
+}
+
+/// 就地跑完一次排好的调用，再把返回值留给 `/execute ... store`（[`take_result`]）。
+///
+/// Run a staged call to completion in place, then leave its return value for
+/// `/execute ... store` ([`take_result`]).
+pub(crate) fn run_staged(
+    port: &mut GlobalPort<'_>,
+    region: &mut CommandWorld<'_>,
+    call: StagedCall,
+) {
+    let StagedCall { tasks, slot } = call;
+    run_in_place(port, region, None, |_, _| {
+        context(|context| context.pending.extend(tasks));
+    });
+    publish_result(slot);
+}
+
 /// 把链尾函数的结果留给 `/execute ... store`。
 ///
 /// Leave a tail function's result for `/execute ... store`.

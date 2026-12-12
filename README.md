@@ -2501,7 +2501,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 - **函数执行和官方进程内对拍**：`mc-bamboo-vanilla pack-commands` 在目录包和归档包里各跑 41 条命令
   （按名字和内联的谓词、战利品表，函数编译时绑定名字、引用不到的函数加载不上，进度的函数奖励）；
-  `mc-bamboo-vanilla function-oracle` 用同一套做法跑 157 步函数题：宏（`$` 行，参数来自内联复合标签、命令存储、
+  `mc-bamboo-vanilla function-oracle` 用同一套做法跑 177 步函数题：宏（`$` 行，参数来自内联复合标签、命令存储、
   实体和方块，各种标签类型的文本化，缺参数和替换后解析失败的报错）、`return`（值、`fail`、`run`）、函数标签、
   `execute if|unless function`、`execute … run function` 的返回值和 `store`、递归碰到 `max_command_sequence_length`
   截断、`/schedule`（替换、追加、标签、清除）和 `#minecraft:load` / `#minecraft:tick`（`@tick` 让两边各过一刻：
@@ -2551,11 +2551,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `/datapack create <名字> <描述>` 照官方在世界的 `datapacks/` 下建一个只有 `pack.mcmeta` 的目录包，名字非法、
   不可移植或已存在时报官方的错误；建好的包列一次 `/datapack list` 之后才能 `enable`，`/reload` 会把它当新包自动启用。
 - `execute if|unless function` 和 `execute store ... run function` 是就地嵌套跑完的（嵌套上限 64 层）；官方把它们
-  排进队列。只有一个来源时顺序相同；多个来源的 `store ... run function` 时官方先对所有来源发反馈、读参数，再依次
-  跑函数体。
+  排进队列。`store ... run function` 照官方先对所有来源发反馈、读参数、实例化，再依次跑函数体、写 `store`
+  （`function-oracle` 有多来源、函数体改参数来源的题），所以顺序和官方相同。
 - `return run <普通命令>` 和 `execute store result` 用的是那条命令自己的返回值（见上面「`execute`」一节）。多岛时岛上的
   `return run <只交给主控的全局类命令>`（`time`、`weather`、`gamerule` 等）帧的返回值当场就要，仍按 1；`execute store` 不受影响。
-- 函数权限固定为 2，启动时不读取 `function-permission-level`。函数名、函数标签、计划事件和数据包名称的命令补全已接入，使用主控提供的快照。
+- 函数照 `function-permission-level` 编译（启动和每次 `/reload` 都带上）；`#tick`、`#load` 和计划事件执行时的来源照官方
+  `getGameLoopSender` 是 2 级的服务器来源。函数名、函数标签、计划事件和数据包名称的命令补全已接入，使用主控提供的快照。
 - 没有内置 feature 包；要求 `minecraft:vanilla` 以外 feature flag 的包不能启用。
 - 每刻零分配只做到了执行器这一层。各命令的动作是原有代码（选择器返回 `Vec`、反馈先建文本组件）。全局快照按
   用户 2026-11-28 的决定改成写时复制：命令存储和计分板都是共享引用，函数里只动这两份的命令（`scoreboard`、

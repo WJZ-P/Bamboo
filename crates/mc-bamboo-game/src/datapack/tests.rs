@@ -1943,3 +1943,24 @@ fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
     assert_eq!(world.score("#count"), Some(1));
     assert!(world.region.remote_advancements.is_empty());
 }
+
+/// 官方 `ServerFunctionManager.getGameLoopSender`：`#tick` / `#load` 和计划事件的来源是服务器
+/// 来源 `withPermission(GAMEMASTER)`，不是控制台的 4 级，也不随 `function-permission-level`。
+///
+/// Vanilla `ServerFunctionManager.getGameLoopSender`: the source of `#tick` / `#load` and
+/// scheduled events is the server source `withPermission(GAMEMASTER)`, not the console's
+/// level 4, and does not follow `function-permission-level`.
+#[test]
+fn the_game_loop_sender_is_a_silent_gamemaster() {
+    let region = Region::new(2, 20, false);
+    let sender = crate::datapack::game_loop_sender(&region);
+    assert_eq!(
+        sender.permission,
+        Some(mc_bamboo_command::permission::GAMEMASTERS)
+    );
+    assert!(sender.silent);
+    assert_eq!(
+        sender.enter(|| crate::command::source::level(&region, sender.id)),
+        mc_bamboo_command::permission::GAMEMASTERS
+    );
+}

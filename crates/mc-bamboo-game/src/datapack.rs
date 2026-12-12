@@ -801,12 +801,17 @@ impl PackState {
     }
 }
 
-/// 函数的来源（官方 `ServerFunctionManager.getGameLoopSender`）：服务器来源、静默。
+/// 函数的来源（官方 `ServerFunctionManager.getGameLoopSender`）：服务器来源，权限固定是
+/// `GAMEMASTER`（和 `function-permission-level` 无关，那个只管编译），静默。
 ///
 /// The source of tick functions (official `ServerFunctionManager.getGameLoopSender`): the
-/// server source, silent.
+/// server source with the permission fixed at `GAMEMASTER` (independent of
+/// `function-permission-level`, which only governs compilation), silent.
 pub(crate) fn game_loop_sender(region: &Region) -> Bound {
-    Bound::current(region, console::SOURCE).silenced()
+    Bound {
+        permission: Some(mc_bamboo_command::permission::GAMEMASTERS),
+        ..Bound::current(region, console::SOURCE).silenced()
+    }
 }
 
 /// 官方补全请求要用的数据包状态快照：从主控的权威副本拷出，交给岛上的补全函数。
