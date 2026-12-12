@@ -790,7 +790,7 @@ fn is_valid_empty_spawn_block(
     pos: BlockPos,
 ) -> bool {
     let state = world.block_state(pos);
-    if state.is_air() {
+    if state.0 == mc_bamboo_data::blocks::AIR || state.is_air() {
         return true;
     }
     if state.is_collision_shape_full_block() {
@@ -2185,6 +2185,32 @@ mod tests {
             &cow,
             BlockPos::new(0, 63, 0)
         ));
+    }
+
+    #[test]
+    fn ground_placement_checks_feet_and_head_across_a_section_edge() {
+        let pos = BlockPos::new(-1, 63, 0);
+        for at in [pos, pos.above()] {
+            for (block, expected) in [
+                (blocks::AIR, true),
+                (blocks::CAVE_AIR, true),
+                (blocks::SHORT_GRASS, true),
+                (blocks::STONE, false),
+                (blocks::WATER, false),
+                (blocks::WITHER_ROSE, false),
+            ] {
+                let mut level = TestLevel::new();
+                level.set(pos.below(), BlockState(blocks::GRASS_BLOCK));
+                level.set(at, BlockState(block));
+                let mut ticks = BlockTicks::new();
+                let world = World::new(&mut level, &mut ticks);
+                assert_eq!(
+                    spawn_placement_at(&world, MobType::Cow, pos, true),
+                    expected,
+                    "{at:?} {block}",
+                );
+            }
+        }
     }
 
     #[test]
