@@ -386,7 +386,11 @@ fn primed_heights(
     if mc_bamboo_worldgen::perf::heightmap_break().is_some() {
         return Ok(Arc::new(prime()));
     }
-    PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || Ok(prime()))
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&PRIMED_HEIGHTS, |world| &world.features.heights);
+    cache.get_or_compute(config, x, z, terrain, || Ok(prime()))
 }
 
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
@@ -849,11 +853,31 @@ const FEATURE_CACHE_SHARDS: usize = 16;
 static FEATURE_CACHE: OnceLock<Vec<std::sync::Mutex<FeatureShard>>> = OnceLock::new();
 
 fn feature_shards() -> &'static [std::sync::Mutex<FeatureShard>] {
-    FEATURE_CACHE.get_or_init(|| {
-        (0..FEATURE_CACHE_SHARDS)
-            .map(|_| std::sync::Mutex::new(FeatureShard::default()))
-            .collect()
-    })
+    FEATURE_CACHE.get_or_init(new_feature_shards)
+}
+
+pub(crate) struct FeatureCaches {
+    shards: OnceLock<Vec<std::sync::Mutex<FeatureShard>>>,
+    heights: crate::worldgen_side_cache::TerrainSideCache<Heightmaps>,
+}
+impl Default for FeatureCaches {
+    fn default() -> Self {
+        Self {
+            shards: OnceLock::new(),
+            heights: crate::worldgen_side_cache::TerrainSideCache::new(256),
+        }
+    }
+}
+fn world_features(config: &WorldGenConfig) -> &[std::sync::Mutex<FeatureShard>] {
+    match &config.generation {
+        Some(context) => context.features.shards.get_or_init(new_feature_shards),
+        None => feature_shards(),
+    }
+}
+fn new_feature_shards() -> Vec<std::sync::Mutex<FeatureShard>> {
+    (0..FEATURE_CACHE_SHARDS)
+        .map(|_| std::sync::Mutex::new(FeatureShard::default()))
+        .collect()
 }
 
 fn feature_shard_index(key: &FeatureCacheKey) -> usize {
@@ -905,7 +929,7 @@ pub(crate) fn feature_cache_key(config: &WorldGenConfig, cx: i32, cz: i32) -> Fe
 /// result is freed outside the lock.
 pub(crate) fn mark_feature_chunk_finished(config: &WorldGenConfig, cx: i32, cz: i32, bit: u32) {
     let key = feature_cache_key(config, cx, cz);
-    let Ok(mut shard) = feature_shards()[feature_shard_index(&key)].lock() else {
+    let Ok(mut shard) = world_features(config)[feature_shard_index(&key)].lock() else {
         return;
     };
     if !shard.entries.contains_key(&key) {
@@ -1063,7 +1087,7 @@ fn cached_feature_run(
     crate::worldgen_profile::record_feature_center(config.seed, cx, cz);
     crate::worldgen_cache::touch();
     let key = feature_cache_key(config, cx, cz);
-    let shards = feature_shards();
+    let shards = world_features(config);
     let index = feature_shard_index(&key);
     // 锁内只查表 / 放占位；地物在锁外算。同一个中心只有一条线程真正在算，
     // 其它线程在同一个 OnceLock 上等，拿到的是同一个 Arc。

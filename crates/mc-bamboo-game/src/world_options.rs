@@ -231,6 +231,9 @@ pub struct WorldGenConfig {
     /// overworld: every vanilla world preset (`WorldPresets.bootstrap`) gives the
     /// nether and end stems the same noise generators.
     pub dimension: DimId,
+    /// 包改变生成定义时由该世界独占。维度、岛和计算任务共享这一个句柄。
+    /// Owned by a world with pack generation changes and shared by its dimensions, islands and jobs.
+    pub generation: Option<std::sync::Arc<crate::worldgen::GenerationContext>>,
 }
 
 impl Default for WorldGenConfig {
@@ -247,11 +250,19 @@ impl Default for WorldGenConfig {
             generate_structures: true,
             flat: FlatSettings::default(),
             dimension: DimId::Overworld,
+            generation: None,
         }
     }
 }
 
 impl WorldGenConfig {
+    pub(crate) fn worldgen(&self) -> Result<&mc_bamboo_worldgen::Worldgen, String> {
+        match &self.generation {
+            Some(context) => Ok(&context.tables),
+            None => mc_bamboo_worldgen::Worldgen::shared(),
+        }
+    }
+
     /// 同一个世界里维度 `dimension` 的生成配置：种子和 `generate-structures` 全服一份
     /// （`WorldOptions`），世界类型只影响主世界。
     ///
@@ -313,6 +324,12 @@ impl WorldGenConfig {
     pub fn sea_level(&self) -> i32 {
         if self.is_flat() {
             return mc_bamboo_world::flat::SEA_LEVEL;
+        }
+        if let Some(context) = &self.generation
+            && let Some(id) = self.noise_settings_id()
+            && let Some(settings) = context.tables.settings(id)
+        {
+            return settings.sea_level;
         }
         if self.dimension == DimId::Overworld {
             return crate::natural_spawn::noise_sea_level(self.level_type);
@@ -377,6 +394,7 @@ impl WorldGenConfig {
                 generate_structures,
                 flat,
                 dimension: DimId::Overworld,
+                generation: None,
             },
             warnings,
         )

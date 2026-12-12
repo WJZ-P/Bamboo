@@ -445,6 +445,7 @@ pub fn decode(data: &Tag) -> Option<WorldGenConfig> {
         generate_structures,
         flat,
         dimension: mc_bamboo_core::DimId::Overworld,
+        generation: None,
     })
 }
 
@@ -616,6 +617,7 @@ mod tests {
             level_type: LevelType::Flat,
             generate_structures: true,
             dimension: mc_bamboo_core::DimId::Overworld,
+            generation: None,
             flat: FlatSettings {
                 layers: vec![(mc_bamboo_data::blocks::STONE, 3)],
                 biome: registries::biome::DESERT as u32,
