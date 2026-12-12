@@ -283,7 +283,16 @@ mod tests {
     fn command_cart_gets_queued_feedback_unless_edited() {
         for edit in [false, true] {
             let (mut scene, uid, effects) = activated("difficulty easy");
-            assert_eq!(command_block(&scene, uid).success_count, 1);
+            let preview = command_block(&scene, uid);
+            assert_eq!(preview.success_count, 0);
+            let last = preview.last_output.unwrap();
+            assert!(
+                crate::command::test_support::describe(last.tag())
+                    .contains("commands.difficulty.failure")
+            );
+            scene
+                .global
+                .set_difficulty(crate::world_state::Difficulty::Hard);
             if edit {
                 let player = scene.id(0);
                 on_set(
@@ -300,15 +309,15 @@ mod tests {
                 effects,
             );
             let base = command_block(&scene, uid);
-            assert_eq!(base.success_count, 0);
+            assert_eq!(base.success_count, i32::from(!edit));
             if edit {
                 assert_eq!(base.command, "say edited");
-                assert!(base.last_output.is_none());
+                assert_eq!(base.last_output.unwrap().tag(), last.tag());
             } else {
                 let last = base.last_output.unwrap();
                 assert!(
                     crate::command::test_support::describe(last.tag())
-                        .contains("commands.difficulty.failure")
+                        .contains("commands.difficulty.success")
                 );
             }
         }

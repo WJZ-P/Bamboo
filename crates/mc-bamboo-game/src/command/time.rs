@@ -121,6 +121,9 @@ pub(crate) fn suggest_timelines(arguments: &[(String, Value)], lower: &str, out:
 }
 
 fn notify_jump(global: &mut Global, clock: &str, previous: i64, time: i64) {
+    if global.is_shadow() {
+        return;
+    }
     let dim = if clock == THE_END {
         DimId::End
     } else {
@@ -450,6 +453,9 @@ fn set_paused(
 /// Official `ServerClockManager.modifyClock`: send only the changed clock,
 /// with a rate derived from the global `advance_time` rule.
 fn publish(global: &Global, region: &mut Region, name: &str) {
+    if global.is_shadow() {
+        return;
+    }
     let Some(clock) = global.clock_named(name).copied() else {
         return;
     };

@@ -636,7 +636,8 @@ pub(crate) fn run_resolved(
 ///   岛自己的快照上试做一遍（[`with_shadow`](crate::global::with_shadow)，不出包），同一个
 ///   岛同一刻里后面的命令就读得到；试做成功再进队列，主控交回时在权威副本上重做。
 /// - 目标是方块 / 实体的 `data` 只动这个岛，当场做，不进队列。
-/// - 其余的（`time`、`gamerule`、`weather`、`bossbar`、`schedule`……）只进队列，刻末落地。
+/// - 命令方块和矿车先用本岛设置判定能算出的反馈，失败也排队，交回时以主控为准。
+/// - 其余的（`bossbar`、`schedule`……）只进队列，刻末落地。
 ///
 /// 进队列的那一步受 [`keeps_global`](crate::datapack::exec::keeps_global) 约束：多岛时没有
 /// 执行实体的来源只留主岛那一份。
@@ -650,7 +651,9 @@ pub(crate) fn run_resolved(
 ///   the same island and tick read it; if that succeeds it is queued and the master
 ///   replays it on the authoritative copy at hand-back;
 /// - `data` on a block or entity only touches this island: it runs at once, unqueued;
-/// - anything else (`time`, `gamerule`, `weather`, `bossbar`, `schedule`, ...) is only
+/// - blocks and carts preview settings from the island. Even a failure goes to the
+///   master for the final result;
+/// - anything else (`bossbar`, `schedule`, ...) is only
 ///   queued and lands at the end of the tick.
 ///
 /// Queueing obeys [`keeps_global`](crate::datapack::exec::keeps_global): with several
@@ -669,23 +672,39 @@ fn run_queued(
             action(global, region, source, parsed)
         })?;
     }
+    let mut result = Ok(());
     if !island_only && crate::datapack::exec::keeps_global(region, source) {
-        // 只排队、岛上没跑过的命令，返回值要等主控跑完才知道：链尾挂着 `store` 时记下编号，
-        // `store` 的写回跟着交给主控（`execute::Outcome::pending`）。
-        // A command that is only queued has no result until the master runs it: with a
-        // `store` on the tail, record a token so the write-back follows it to the master
-        // (`execute::Outcome::pending`).
+        let preview = previews_settings(parsed)
+            && !feedback::is_silent()
+            && crate::base_command_block::tracks_output(source).is_some();
+        if preview {
+            result = crate::global::with_settings_shadow(region, |shadow, region| {
+                action(shadow, region, source, parsed)
+            });
+        }
+        // 另一岛可能先交回，`store` 仍需跟随主控的最终结果。
+        // Another island can land first. A `store` must follow the master's final result.
         let token = (local.is_none() && crate::datapack::exec::tail_mode().wants_result)
-            .then(feedback::mark_pending);
+            .then(|| feedback::mark_pending(preview));
         queue.push(GlobalEffect::Deferred {
             bound: crate::datapack::exec::Bound::current(region, source),
             command: crate::datapack::exec::share(parsed),
-            receiver: crate::command_block::QueuedOutput::bind(region, source, true),
+            receiver: crate::command_block::QueuedOutput::bind(region, source, result.is_ok()),
             action,
             token,
         });
     }
-    Ok(())
+    result
+}
+
+/// 仅靠岛的设置就能判断成功、返回值及输出的命令。天气的实际时长留给主控抽。
+/// Commands whose success, result and output follow from local settings alone.
+/// The master samples actual weather durations.
+pub(crate) fn previews_settings(parsed: &ParsedCommand) -> bool {
+    matches!(
+        parsed.input.split_whitespace().next(),
+        Some("time" | "difficulty" | "gamerule" | "seed" | "weather")
+    )
 }
 
 /// 这条全局类命令在快照里只碰计分板（含队伍）和命令存储时，返回它的第一个词。名单是手写
@@ -751,14 +770,14 @@ pub(crate) fn run_prefixed(
 
 /// 命令方块的 `Commands.performPrefixedCommand`。直接端口下和 [`run_prefixed`] 一样。
 /// 排队端口（多岛，岛在自己的线程上跑计划刻）下全局类命令走 [`run_compiled`]：和岛上跑函数
-/// 一样连同绑定的来源（方块中心、朝向）排给主控，岛上算成功；`run` 的
+/// 一样连同绑定的来源（方块中心、朝向）排给主控，岛上按可见状态判定；`run` 的
 /// `GlobalEffect::Command` 不带来源，主控那时已经找不到这个命令方块了。
 ///
 /// A command block's `Commands.performPrefixedCommand`. Under the direct port this is
 /// [`run_prefixed`]. Under the queued port (several islands, each running its scheduled ticks on
 /// its own thread) a global command goes through [`run_compiled`]: like a function run on an
 /// island it is handed to the master together with the bound source (block centre and facing)
-/// and counts as a success on the island; `run`'s `GlobalEffect::Command` carries no source, and
+/// and uses the visible state for feedback; `run`'s `GlobalEffect::Command` carries no source, and
 /// by then the master could no longer find the command block.
 pub(crate) fn run_block_command(
     port: &mut GlobalPort<'_>,

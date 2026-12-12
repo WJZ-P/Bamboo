@@ -149,14 +149,9 @@ pub(crate) struct Outcome {
     /// ([`source::Source::island_bound`]): if so this island keeps a `store` into global
     /// state.
     bound: bool,
-    /// 链尾命令只交给了主控、岛上不知道结果时那条 `Deferred` 的编号（排队端口）：岛上不写，
-    /// 写回交给主控，用主控跑出来的真实结果（[`record_deferred`]）。
-    ///
-    /// The token of the `Deferred` when the tail command was only handed to the master
-    /// and its result is unknown on the island (queued port): the island writes nothing
-    /// and the write-back goes to the master, which uses the real result
-    /// ([`record_deferred`]).
-    pending: Option<u64>,
+    /// 主控执行的编号和本岛是否已试算。
+    /// The master execution token and whether the island previewed this result.
+    pending: Option<feedback::Pending>,
 }
 
 thread_local! {
@@ -185,11 +180,11 @@ impl Outcome {
     /// recorded; `None` while there is none yet (an island replaying its held writes), and
     /// nothing is written then.
     fn resolved(self) -> Option<Self> {
-        let Some(token) = self.pending else {
+        let Some(pending) = self.pending else {
             return Some(self);
         };
         let (recorded, success, result) = DEFERRED.with(std::cell::Cell::get)?;
-        (recorded == token).then_some(Self {
+        (recorded == pending.token).then_some(Self {
             success,
             result,
             pending: None,
@@ -339,7 +334,14 @@ pub(crate) fn apply_queued_store(
     let Some(store) = parsed.chain.get(step as usize) else {
         return;
     };
-    let Some(outcome) = outcome.resolved() else {
+    let outcome = if global.is_shadow() {
+        if outcome.pending.is_some_and(|pending| !pending.preview) {
+            return;
+        }
+        outcome
+    } else if let Some(actual) = outcome.resolved() {
+        actual
+    } else {
         return;
     };
     let base = context_source(region, source_id);
@@ -743,7 +745,9 @@ fn defer_across(
         return false;
     };
     if exec::keeps_global(region, source_id) {
-        let token = exec::tail_mode().wants_result.then(feedback::mark_pending);
+        let token = exec::tail_mode()
+            .wants_result
+            .then(|| feedback::mark_pending(false));
         queue.push(crate::global_port::GlobalEffect::Deferred {
             bound: Bound::current(region, source_id),
             command: exec::share(parsed),
@@ -1764,12 +1768,14 @@ fn deliver_store(
         &store.target,
         StoreTarget::Data { source, .. } if matches!(source.kind, Kind::Block | Kind::Entity)
     );
-    // 结果待定（链尾命令只交给了主控）时岛上什么都不写，连本岛的方块 / 实体数据目标也交给
-    // 主控，等它用真实结果写。
-    // With a pending result (the tail was only handed to the master) the island writes
-    // nothing, and even block / entity data targets of this island go to the master to be
-    // written with the real result.
-    if outcome.pending.is_none() {
+    // 试算只改写时复制的目标。方块和实体可能引起连锁副作用，只写一次。
+    // Preview only copy-on-write targets. Block and entity writes can cascade and
+    // must run exactly once.
+    let mut outcome = outcome;
+    if let Some(pending) = &mut outcome.pending {
+        pending.preview &= !local && !matches!(store.target, StoreTarget::Bossbar { .. });
+    }
+    if outcome.pending.is_none_or(|pending| pending.preview) {
         crate::global::with_shadow(region, !local, |global, region| {
             region.with_dim(store.context.dim, |region| {
                 apply_binding(global, region, store, outcome);

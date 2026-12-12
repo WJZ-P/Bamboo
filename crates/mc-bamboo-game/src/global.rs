@@ -458,6 +458,27 @@ pub(crate) fn with_shadow<W: AsMut<Region> + ?Sized, T>(
     result
 }
 
+/// 方块和矿车先用岛的时钟、规则和世界设置判定同刻连锁，实际广播和事件由主控发。
+/// Blocks and carts use the island's clocks, rules and settings for same-tick chains.
+/// The master owns the broadcasts and events.
+pub(crate) fn with_settings_shadow<W: AsMut<Region> + ?Sized, T>(
+    region: &mut W,
+    f: impl FnOnce(&mut Global, &mut W) -> T,
+) -> T {
+    with_shadow(region, true, |shadow, region| {
+        let view = &region.as_mut().global;
+        shadow.clock = view.clock;
+        shadow.end_clock = view.end_clock;
+        shadow.state.difficulty = view.difficulty;
+        shadow.state.hardcore = view.hardcore;
+        shadow.state.weather = view.weather;
+        shadow.state.seed = view.seed;
+        let result = f(shadow, region);
+        shadow.refresh_settings(region.as_mut());
+        result
+    })
+}
+
 impl Default for Global {
     fn default() -> Self {
         Self {
@@ -878,6 +899,30 @@ impl Global {
         }
         if !view.command_storage.shares(&self.command_storage) {
             view.command_storage = self.command_storage.clone();
+        }
+    }
+
+    pub(crate) fn is_shadow(&self) -> bool {
+        self.shadow
+    }
+
+    pub(crate) fn refresh_settings(&self, region: &mut Region) {
+        use mc_bamboo_data::gamerules;
+        let view = &mut region.global;
+        view.difficulty = self.state.difficulty;
+        if view.clock != self.clock || view.end_clock != self.end_clock {
+            view.clock = self.clock;
+            view.end_clock = self.end_clock;
+            view.villager_activity = self.villager_activity();
+            view.baby_villager_activity = self.baby_villager_activity();
+            view.sky_darken = self.sky_darken_of(region.dim);
+        }
+        if !Arc::ptr_eq(&view.rules, &self.rules) {
+            view.rules = Arc::clone(&self.rules);
+            view.block_rules = self.rules.block_snapshot();
+            view.send_command_feedback = self.rules.bool(gamerules::SEND_COMMAND_FEEDBACK);
+            view.log_admin_commands = self.rules.bool(gamerules::LOG_ADMIN_COMMANDS);
+            view.command_blocks_work = self.rules.bool(gamerules::COMMAND_BLOCKS_WORK);
         }
     }
 

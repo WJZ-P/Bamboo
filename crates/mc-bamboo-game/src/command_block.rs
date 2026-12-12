@@ -872,8 +872,8 @@ impl QueuedOutput {
         let mut output = base_command_block::capture(id, owner, track, source, || {
             success = run(world);
         });
-        // 同岛链尾预先按成功计数，跨维度链尾还未计数。
-        // Same-island tails already counted a provisional success, foreign ones did not.
+        // 只补本次执行与岛上计数的差额，保留同一命令的其他分支。
+        // Apply only this branch's delta so the other branches keep their counts.
         output.successes = i32::from(success) - i32::from(self.counted);
         match self.target {
             OutputTarget::Block(pos) => {

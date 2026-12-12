@@ -63,8 +63,12 @@ pub(crate) fn set(
             // 先同步快照。`sendSuccess` 要读到刚写进去的 `send_command_feedback`。
             //
             // Publish first. `sendSuccess` must see the `send_command_feedback` just written.
-            global.publish(region);
-            crate::gamerules::on_rule_changed(global, region, index);
+            if global.is_shadow() {
+                global.refresh_settings(region);
+            } else {
+                global.publish(region);
+                crate::gamerules::on_rule_changed(global, region, index);
+            }
             feedback::success(
                 region,
                 id,

@@ -82,11 +82,11 @@ pub(crate) enum GlobalEffect {
         bound: crate::datapack::exec::Bound,
         command: crate::datapack::exec::SharedCommand,
         action: CommandFn,
-        /// 链尾挂着 `store`、岛上没跑过这条命令时的编号：主控跑完记下真实结果，给后面
+        /// 链尾挂着 `store` 且结果以主控为准时的编号。主控跑完记下真实结果，给后面
         /// `pending` 相同的 [`GlobalEffect::Store`] 用。
         ///
-        /// The token when the tail carries a `store` and the island did not run the
-        /// command: the master records the real result after running it, for the
+        /// The token when a `store` needs the master's result. The master records
+        /// the real result after running the command for the
         /// following [`GlobalEffect::Store`] with the same `pending`.
         token: Option<u64>,
         receiver: Option<crate::command_block::QueuedOutput>,
@@ -341,23 +341,35 @@ impl FunctionWrite {
 
     /// 在岛自己的快照上重做一遍（岛的一刻开头，对它自己还排着的写）：只动计分板 / 命令
     /// 存储的写进影子（`global::with_shadow`，包丢掉），让岛读得到自己前几刻的写，和这些写
-    /// 已经落地时一样。别的全局类命令不重做（落地前本来就看不见）。
+    /// 已经落地时一样。方块和矿车对设置的试算也照做。
     ///
     /// Replay on the island's own snapshot (at the start of the island's tick, for its own
     /// writes still held): writes that touch only the scoreboard / command storage go into
     /// the shadow (`global::with_shadow`, packets dropped) so the island reads its own
-    /// earlier writes as if they had landed. Other global commands are not replayed (they
-    /// were never visible before landing).
+    /// earlier writes as if they had landed. Replay block and cart settings previews too.
     pub(crate) fn replay(&self, region: &mut Region) {
         match self {
             Self::Deferred {
                 bound,
                 command,
                 action,
+                receiver,
                 ..
             } => {
                 let parsed = command.parsed();
-                if crate::command::replays_on_snapshot(parsed) {
+                if receiver.is_some()
+                    && bound.source.dim.is_none_or(|dim| dim == region.dim)
+                    && crate::command::previews_settings(parsed)
+                {
+                    crate::global::with_settings_shadow(region, |global, region| {
+                        let world = &mut CommandWorld::single(region);
+                        bound.enter(|| {
+                            feedback::with_silence(true, || {
+                                let _ = action(global, world, bound.id, parsed);
+                            })
+                        });
+                    });
+                } else if crate::command::replays_on_snapshot(parsed) {
                     crate::global::with_shadow(region, true, |global, region| {
                         let world = &mut CommandWorld::single(region);
                         let _ = bound.enter(|| action(global, world, bound.id, parsed));
@@ -574,6 +586,9 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
             let mut run = |region: &mut CommandWorld<'_>| {
                 bound.enter(|| {
                     let result = region.with_dim(dim, |region| {
+                        if receiver.is_some() {
+                            global.refresh_settings(region);
+                        }
                         apply_global_action(action, global, region, bound.id, parsed)
                     });
                     if let Err(failure) = result {

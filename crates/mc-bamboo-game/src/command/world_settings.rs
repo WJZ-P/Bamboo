@@ -62,7 +62,9 @@ pub(crate) fn set_difficulty(
         ));
     }
     global.set_difficulty(difficulty);
-    region.links.broadcast(&global.difficulty_frames());
+    if !global.is_shadow() {
+        region.links.broadcast(&global.difficulty_frames());
+    }
     feedback::success(
         region,
         id,
