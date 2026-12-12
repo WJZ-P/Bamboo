@@ -675,6 +675,12 @@ public final class ExecuteOracle {
         "#owner execute store result score #total result run kick Observer",
         "#owner execute store result score #total result run kick @a[name=Observer] Maintenance",
         "#owner kick @a[name=Absent]",
+        "#owner save-all",
+        "#owner save-all flush",
+        "#owner execute store result score #total result run save-all",
+        "#owner save-off ;; execute store success score #total result run save-all flush",
+        "#owner #save_failure save-all",
+        "#owner #save_failure save-all flush",
         "#owner execute store result score #total result run save-off",
         "#owner save-off ;; execute store result score #total result run save-on",
         "#owner save-off ;; save-off",
@@ -1284,6 +1290,9 @@ public final class ExecuteOracle {
         // Bamboo's side; the output still uses the original case.
         boolean owner = scenario.startsWith("#owner ");
         String line = owner ? scenario.substring("#owner ".length()) : scenario;
+        official.server.requests = new StringBuilder();
+        official.server.failedSave = line.startsWith("#save_failure ");
+        if (official.server.failedSave) line = line.substring("#save_failure ".length());
         // 每题一份新的游戏规则：`/gamerule` 的返回值题会改规则，不能漏到下一题。
         // Fresh game rules per case: the `/gamerule` result cases change rules, which must
         // not leak into the next case.
@@ -1465,6 +1474,7 @@ public final class ExecuteOracle {
                 all.append("comparator:").append(level.getBlockState(pos).getAnalogOutputSignal(level,pos,Direction.NORTH)).append(';');
             }
         }
+        all.append(((FakeServer)scene.source.getServer()).requests);
         int hash = 0x811c9dc5;
         for (byte b : all.toString().getBytes(StandardCharsets.UTF_8)) {
             hash ^= b & 0xff;
@@ -2016,6 +2026,16 @@ public final class ExecuteOracle {
     static final class FakeServer extends DedicatedServer {
         // 假服务器只跑命令逻辑，不关闭进程、不写服务器配置。
         // Only run command logic in the fixture. Do not shut down or write properties.
+        StringBuilder requests;
+        boolean failedSave;
+
+        @Override
+        public boolean saveEverything(boolean silent, boolean flush, boolean force) {
+            if (!silent || !force) throw new IllegalStateException("unexpected save flags");
+            requests.append(flush ? "save:flush;" : "save:normal;");
+            return !failedSave;
+        }
+
         @Override
         public void halt(boolean wait) {}
 

@@ -1239,6 +1239,8 @@ pub fn replay_execute_with_snapshot(
         Some(rest) => (rest, true),
         None => (line, false),
     };
+    let failed_save = line.starts_with("#save_failure ");
+    let line = line.strip_prefix("#save_failure ").unwrap_or(line);
     #[derive(Clone, Default)]
     struct Capture(Arc<Mutex<Vec<u8>>>);
 
@@ -1380,6 +1382,19 @@ pub fn replay_execute_with_snapshot(
     } else {
         command::on_command_public_feedback(&mut global, &mut region, id, measured, &mut feedback);
     }
+    let mut requests = String::new();
+    for request in global.save_requests.drain(..) {
+        if let save_session::SaveCommand::SaveAll { flush, source } = request {
+            let before = chat::oracle_feedback::len();
+            command::feedback::save_completed(&mut region, source, !failed_save);
+            feedback.extend(
+                chat::oracle_feedback::from(before)
+                    .iter()
+                    .map(command::decompose_component),
+            );
+            requests.push_str(if flush { "save:flush;" } else { "save:normal;" });
+        }
+    }
     if measure_slots {
         chunk_broadcast::broadcast_changes(&mut region);
     }
@@ -1473,9 +1488,10 @@ pub fn replay_execute_with_snapshot(
                 if let Some(signal) = comparator {
                     write!(packets, "comparator:{signal};").unwrap();
                 }
+                packets.push_str(&requests);
                 packets
             } else {
-                String::new()
+                requests
             },
         ),
     ]

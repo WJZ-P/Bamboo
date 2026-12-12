@@ -4513,12 +4513,7 @@ impl World {
         self.run_or_hold(Box::new(move |world: &mut Self| {
             let island = world.island_for_feedback(source);
             world.on_master(island, Borrow::All, |_, region| {
-                crate::command::feedback::success(
-                    region,
-                    source,
-                    Component::translate("commands.save.success", []),
-                    true,
-                );
+                crate::command::feedback::save_completed(region, source, true);
             });
         }));
     }
@@ -4575,10 +4570,9 @@ impl World {
             return;
         }
         self.run_or_hold(Box::new(move |world: &mut Self| {
-            let failure = crate::command::feedback::fail("commands.save.failed");
             let island = world.island_for_feedback(source);
             world.on_master(island, Borrow::All, |_, region| {
-                crate::command::feedback::report(region, source, "save-all", &failure);
+                crate::command::feedback::save_completed(region, source, false);
             });
         }));
     }

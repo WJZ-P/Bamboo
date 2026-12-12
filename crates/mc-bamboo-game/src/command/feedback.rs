@@ -146,6 +146,20 @@ pub(crate) fn reload_failed(region: &mut Region, id: PlayerId) {
     }
 }
 
+/// 保存栅栏完成后才发送最终反馈。 / Report completion only after the save barrier.
+pub(crate) fn save_completed(region: &mut Region, source: PlayerId, ok: bool) {
+    if ok {
+        success(
+            region,
+            source,
+            Component::translate("commands.save.success", []),
+            true,
+        );
+    } else {
+        report(region, source, "save-all", &fail("commands.save.failed"));
+    }
+}
+
 thread_local! {
     /// 官方 `CommandSourceStack.silent`（`withSuppressedOutput`）：函数里的命令不发成功
     /// 和失败反馈。
