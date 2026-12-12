@@ -416,6 +416,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 
 ## 现在能玩什么
 
+各小节提到的限制、已修项目和保留的差异见[逐项核对表](docs/known-limitations.md)。
+
 - 同一维度的玩家可在定位栏看到符合距离和可见条件的其他玩家。发射方的变化随下一次全局快照传给接收方。
 - 方块、物品、文本展示实体和交互实体可以用命令生成。坐垫可以放在合适的支撑面上，右键坐下、潜行离开。
 - **地图（第一、二期）**：照 26.3 字节码实现 `EmptyMapItem.use`、`MapItem`（`create` / `update` / `inventoryTick` / `useOn` / `onCraftedPostProcess`）、`MapItemSavedData`、`MapIndex` 与 `ClientboundMapItemDataPacket`（Play 客户端包 ID 52）。每个方块状态的 6 位 `MapColor.id`（0..=61）从官方 jar 导出并压缩进 `STATE_FACTS`。空地图右键按玩家所在方块坐标和比例网格对齐中心、经 `MapIndex` 分配递增 `map_id`（首个为 0）、非创造扣 1 个、记 `ITEM_USED` 统计、播 `ui.cartography_table.take_result`（音源 `PLAYERS`）并替换空手或放进背包 / 丢出。存档严格按 26.3 路径与 codec 写入全局 `data/minecraft/maps/last_id.dat` 与 `data/minecraft/maps/<id>.dat`（不是旧版 `idcounts.dat` / `map_<id>.dat`），含 `DataVersion`、GZIP 压缩 NBT、16384 字节 `colors`、`banners` 与 `frames`，接入启动读档与全量 / 自动 / 关服存盘。玩家每刻持有未锁定已填充地图时，主 / 副手槽逐列按 `HoldingPlayer.step` 采样地形坡度亮度、水深亮度、含水非完整支撑顶面方块替换（`getCorrectStateForFluidBlock`）、`MapColor.NONE` 向下跳过、`y <= minY` 兜底基岩与 `scale × scale` 众数（平票取首次出现）；`HoldingPlayer` 合并脏矩形并按 `tick % 5 == 0` 节流发送标记（含越界 `PLAYER_OFF_MAP` / `PLAYER_OFF_LIMITS`）。物品展示框放图前检查 `isTrackedCountOverLimit(256)` 超限返 `FAIL`，并在 `entity_tracking::sync` 中按实体自身 `ServerEntity.tickCount % 10 == 0`（从 0 起算）登记展示框绿标并向维度内玩家发包，移出或破坏展示框时核销标记。制图台接入真实 `MapStore` 预览并执行放大（`SCALE`）、锁定（`LOCK`，保留像素与旗帜并清空展示框标记）与复制（共享同一 `map_id`），在左键 / Shift / 快捷键 / 丢弃 / 创造中键克隆时剥离 `MAP_POST_PROCESSING` 并分配新 `map_id`，且按 `lastSoundTime` 同刻只播一次 `ui.cartography_table.take_result`。**对拍**：`mc-bamboo-vanilla map-oracle java` 用固定种子 `42` 的 8×9 真实生成区块（CARVERS）逐字节比对 `scale=0` 纯地形 16384 像素（含 2260 水像素）、`special0`（含水下置石半砖 / 玻璃 / 虚空基岩 / 水深）16384 像素、`scale=1` 16384 像素、`maps/0.dat` 与 `maps/last_id.dat` 双向官方 codec 往返，以及玩家持图行走（`scale=0` 20 刻、`scale=1` 10 刻增量脏矩形、锁定图 6 刻）每刻发出的 `ClientboundMapItemDataPacket` 精确线字节，全部 0 不一致；7 处对拍层改坏确认（`--break color|save|packet|fluid|banner-toggle|banner-check|map-extend`）均稳定报差异。第二期接上右键旗帜标记：手持已填充地图右键 `#minecraft:banners` 时按官方 `MapItem.useOn` → `MapItemSavedData.toggleBanner` 添加 / 取消标记（`MapBanner` 用 `banner-x,y,z` 作 id，颜色取旗帜底色、名字取方块实体 `CustomName`，锁定图也能切换，越界或追踪超 256 返回 `FAIL`），`MapItem.update` 在每根扫到的列上跑 `checkBanners`，旗帜被破坏 / 换方块 / 改色 / 改名时按官方时机移除标记并置脏；标记读写沿用第一期存档里的 `banners`，同步走 `getUpdatePacket` 与第一期多岛修好的 `Global` / `GlobalPort` 路径。工作台 3×3 `map_extending` 配方按官方 `MapExtendingRecipe.matches` 读地图存档查缩放等级（配方 crate 通过调用方传入的 `MapScaleLookup` 拿到 `scale`，不依赖 `Global`，只判 `scale < 4`，不检查 `locked`），`assemble` 用 `TransmuteRecipe.createWithOriginalComponents` 保留 `CustomName` 等原组件并写入 `MAP_POST_PROCESSING = SCALE`，取出时走 `MapItem.onCraftedPostProcess` 剥离该组件、分配新 `map_id` 并生成 `scaled()` 数据。`map-oracle java` 新增 3 组第二期对拍：带名红色旗帜连续两次右键（11 刻逐包字节、添加 / 取消后的官方 codec 存档 `banners`）、打掉蓝色墙旗帜后 `checkBanners` 的消失刻与 20 刻逐包字节、5 个 `map_extending` 配方用例（匹配 / 预览物品 / 后处理物品 / 新地图 `scale` / 中心 / `locked`）逐字节比对，全部 0 不一致；3 处第二期改坏确认（`--break banner-toggle` 漏名字、`--break banner-check` 漏消失、`--break map-extend` 误拒锁定图）均稳定报差异。**探险地图**：沉船藏宝图箱、两种海底废墟箱和两种废弃营地箱在第一次打开时等待后台查找目标，再按原顺序用战利品随机源填槽；制图师第一次打开交易界面时等待报价，升级后的报价在界面中补发。搜索复用结构定位的顺序和世界生成，已加载起点由主控转到对应岛标脏，未加载起点通过区块 IO 更新存档里的 `starts.<结构>.references`。找到目标时建立群系预览并写 `map_id`、`map_decorations`，玩家持图或展示框同步时从物品组件恢复目标标记。**对拍**：五种容器各比命中与未命中（含槽位和 RNG 尾值）；制图师比命中与未命中的报价、地图组件与翻译键；地图先经存档编解码，再逐字节比 16384 个预览像素与目标标记包。专项对拍向官方世界提供固定结构目标，真实种子上的查找另由游戏测试覆盖。
@@ -444,7 +446,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - **凋灵骷髅**：`/summon minecraft:wither_skeleton` 和刷怪蛋，骷髅一支（`MobType::is_skeleton`）。0.7 × 2.4、眼高 2.1，岩浆寻路代价 8；`finalizeSpawn` 主手石剑、不给盔甲和附魔、攻击力 4；近战打中给目标挂 200 刻凋零（来源是自己），自己免疫凋零、防火、`#wither_skeleton_immune_to`；目标表在骷髅那张前面多一条 `(3, NearestAttackableTargetGoal<AbstractPiglin>)`（匹配猪灵和猪灵蛮兵）；拿弓时射出的箭点燃 100 秒，不拿 `#wither_skeleton_disliked_weapons`。掉落 `entities/wither_skeleton`（玩家击杀 2.5% 头颅，抢夺加成）。凋灵骷髅头的两条来路都有了：表里的那 2.5%，以及**闪电苦力怕**炸死生物时按 `charged_creeper/root` 掉头（`Creeper.killedEntity`，每只苦力怕只掉一个，僵尸 / 骷髅 / 苦力怕 / 凋灵骷髅都适用），拿到三个头就能接上已有的凋灵召唤。顺手修了几处骷髅通用问题：死亡掉下装备后当场 `reassessWeaponGoal`（停掉还在跑的近战 / 弓目标）、狼按 `AbstractSkeleton` 打所有骷髅、箭的着火同步位从第一次 `baseTick` 才写（配对那一刻不再提前着火）。刷怪规则是 `Monster.checkMonsterSpawnRules`，光照按维度的 `MonsterSettings`（`nether_spawn::MonsterSpawnLight` 有主世界 / 下界 / 末地三份常数）。对拍：`mob-oracle --only wither_skeleton` 七题（普通 / 困难追玩家并比凋零效果包、闲逛、晒太阳不着火、40 只连杀的掉落、闪电苦力怕炸出一个头）和 `wither_skeleton_bow_normal` 弓箭题，0 不一致；`entity-oracle` 一题存档往返、`loot-oracle --entity-table wither_skeleton` 4000 例，0 不一致。改坏确认：凋零 200 刻改成 199，两题追击在打中那一刻的效果包报不一致。
 - **僵尸猪灵**：`/summon minecraft:zombified_piglin` 和刷怪蛋；僵尸一支（`is_zombie`）、怪物（`is_monster`），同时是中立生物。属性照 `ZombifiedPiglin.createAttributes`（增援概率 0、移速 0.23、攻击 5），成年 0.6 × 1.95、幼年 0.49 × 0.98，防火，岩浆寻路代价 8，不会溺水变溺尸。`populateDefaultEquipmentSlots` 是 1/20 金矛、否则金剑，不给盔甲。平时不打人：目标表是 `HurtByTargetGoal`（叫同类）、只对 `isAngryAt` 的玩家生效的 `NearestAttackableTargetGoal`，再加会提醒范围内同类的 `ResetUniversalAngerTargetGoal`。被打以后 `setTarget` 先抽第一声生气叫声的延迟（0–20 刻）和叫同伴的间隔（80–120 刻），`customServerAiStep` 给成年的加临时的 `attacking` 移速 +0.05、到点播 `entity.zombified_piglin.angry`（生气时环境音也换成它）、`updatePersistentAnger` 维持 400–780 刻的持久愤怒、间隔到了且看得见目标就 `alertOthers`：跟随距离（35 格）、竖直 ±10 格里没有目标、不和敌人同队的僵尸猪灵全部 `setTarget`。`HurtByTargetGoal.alertOthers` 也补到了整个僵尸一支：僵尸登记了不叫僵尸猪灵（会叫尸壳、溺尸、僵尸村民），其余种类只叫自己。存档 `anger_end_time` / `angry_at`（旧档的 `AngerTime` 只读），幼年和僵尸那一层的键照旧。掉落 `entities/zombified_piglin` 加装备：僵尸一支死亡现在照 `Mob.dropCustomDeathLoot` 按槽位掉装备（金剑 8.5%，带耐久损耗），`Mob.getBaseExperienceReward` 再给剩下的每件装备加 `1 + nextInt(3)` 经验（以前僵尸一支两样都没有）。床边的怪物检查照 `isPreventingPlayerRest`：只有恨着这个玩家的僵尸猪灵才挡着睡觉。**猪被闪电劈**照 `Pig.thunderHit` 变成持久的僵尸猪灵（猪自己的随机源抽金矛 / 金剑，小猪变幼年僵尸猪灵），和平难度仍按父类着火受伤。刷怪规则 `checkZombifiedPiglinSpawnRules`（非和平、脚下不是下界疣块）写成纯函数。对拍：`mob-oracle --only zombified_piglin` 七题——闲逛（成年 + 幼年，玩家在旁边也不打）、简单 / 普通被打后追打、群体愤怒（被打的一只叫来 35 格内的同类，最远那只要等别人 4–6 秒后转述，竖直 10 格以外平台上的那只始终不知道）、打僵尸不惊动僵尸猪灵、40 只连杀的掉落（含幼年）——逐刻比位置、目标、持久愤怒结束时刻和对象、两个计时、生气加速和实体随机源，0 不一致；`entity-oracle` 两题存档往返（生气的成年、平静的幼年）0 不一致；`loot-oracle --entity-table zombified_piglin` 4000 例 0 不一致。改坏确认：叫同伴间隔 80–120 改成 80–119，被打和群体愤怒三题报不一致（856 条）；僵尸叫同类时不再跳过僵尸猪灵，`zombified_piglin_zombie_hit` 报 150 条不一致。
 - **持矛战斗**：僵尸和僵尸猪灵的主手有动能武器时，会先接近目标，在 10 格内举矛冲锋，再拉开距离。矛按双方速度和举矛时长判定伤害、击退和挑落骑手。
-- **猪灵**：`/summon minecraft:piglin` 和刷怪蛋。属性照 `Piglin.createAttributes`（血 16、移速 0.35、攻击 5），成年 0.6 × 1.95、幼年 0.49 × 0.98（幼年移速 `minecraft:baby` +20%），能开门，火旁寻路代价 16、火里不走。`finalizeSpawn` 照字节码：非结构生成时世界随机源 20% 是幼年，成年的用自己的随机源抽武器（50% 弩，否则 1/10 金矛、其余金剑），`HUNTED_RECENTLY` 记 600–2400 刻，成年四件金甲各 10%，再走装备附魔和 `Mob.finalizeSpawn`。大脑照 `PiglinAi`：`PiglinSpecificSensor`（宿敌、僵尸化生物、疣猪兽、没穿金甲的玩家、拿着喜欢东西的玩家、成年同伴、曼哈顿 8 / 竖直 4 以内的驱赶方块），核心 / 闲逛 / 看金子 / 打架 / 庆祝 / 躲避 / 骑乘七个活动和 `piglin` 包的六个行为类（`StartAdmiringItemIfSeen`、`StopAdmiringIfItemTooFarAway`、`StopAdmiringIfTiredOfTryingToReachItem`、`StopHoldingItemIfNoLongerAdmiring`、`RememberIfHoglinWasKilled`、`StartHuntingHoglin`）都按字节码做了，用到的通用行为（`StartAttacking`、`StopAttackingIfTargetInvalid`、`MeleeAttack`、`CrossbowAttack`、`BackUpIfTooClose`、`CopyMemoryWithExpiry`、`EraseMemoryIf`、`StartCelebratingIfTargetDead`、`StopBeingAngryIfTargetDead`、`GoToTargetLocation`、`GoToWantedItem`、`SetWalkTargetAwayFrom`、`SetLookAndInteract`、`SetEntityLookTarget`）写在 `piglin_ai.rs`。**看金子和以物易物**：`#piglin_loved` 的掉落物看见就走过去（9 格内），金粒整堆捡、别的捡一个；喜欢的东西拿到副手看 119 刻（`ADMIRING_ITEM`），看完金锭按 `gameplay/piglin_bartering` 抽战利品、朝看得见的最近玩家（没有就附近随机一格）扔出去；吃的记 `ATE_RECENTLY`，能装备的装备（`Piglin.canReplaceCurrentItem` 偏爱喜欢的东西和 `#piglin_preferred_weapons`），其余进 8 格背包，满了往外扔；玩家拿金锭右键也一样收下一个。**金甲**：`isWearingSafeArmor`（四个盔甲槽任一 `#piglin_safe_armor`）的玩家不当默认目标（`PlayerView.piglin_safe_armor` 由游戏层按身上盔甲算）。**被激怒**：游戏层两个钩子调 `PiglinAi.angerNearbyPiglins`——开箱子（含陷阱箱、铜箱）/ 木桶 / 末影箱 / 潜影盒 / 运输船 / 运输矿车（要求视线），挖 `#guarded_by_piglins` 方块（不要求视线）；附近闲逛的猪灵记仇 600 刻。被打照 `wasHurtBy`：放下副手、玩家打的 400 刻不再看金子、幼年逃跑、记仇并通过 `NEARBY_ADULT_PIGLINS` 叫上同伴（`universalAnger` / `forgiveDeadPlayers` 两条规则也接进了方块层规则表）；打死目标后庆祝（打死疣猪兽按刻种子 10% 跳舞）。**僵尸化**：`isConverting` 读维度事实表的 `piglins_zombify`（主世界、末地为真），待满 300 刻播转化音、放下副手和背包、`convertTo` 成僵尸猪灵（幼年仍是幼年，带 200 刻反胃）。存档 `IsImmuneToZombification` / `TimeInOverworld` / `IsBaby` / `CannotHunt` / `Inventory`，读档 `CanPickUpLoot` 缺省真；大脑里带编解码器的五个记忆（`angry_at`、`universal_anger`、`admiring_item`、`admiring_disabled`、`hunted_recently`）进存档。同步四个布尔元数据（16 免疫、17 幼年、18 装弩、19 跳舞）。死亡掉 `entities/piglin`、装备和背包，经验固定 5（`Piglin.getBaseExperienceReward`）。刷怪规则 `checkPiglinSpawnRules`（脚下不是下界疣块）写成纯函数。凋灵骷髅那条 `NearestAttackableTargetGoal<AbstractPiglin>` 也接上了。**已知限制**：金矛的长矛三件套（`SpearApproach` / `SpearAttack` / `SpearRetreat`）只登记记忆和行为，不会启动。猪灵能猎杀可狩猎的疣猪兽，幼年也能骑乘幼年疣猪兽；弩的射击没有逐刻对拍（官方箭的随机源不带种子，场景在第一箭之前结束）；扔东西时的副手动画见[生物挥手](docs/mob-swings.md)。捡东西的 `take` 包和捡物品的进度触发没发；`ANGRY_AT` 记的是 UUID，Bamboo 按它找生物只在 128 格内找（玩家不限距离；官方在整个世界里找）。
+- **猪灵**：`/summon minecraft:piglin` 和刷怪蛋。属性照 `Piglin.createAttributes`（血 16、移速 0.35、攻击 5），成年 0.6 × 1.95、幼年 0.49 × 0.98（幼年移速 `minecraft:baby` +20%），能开门，火旁寻路代价 16、火里不走。`finalizeSpawn` 照字节码：非结构生成时世界随机源 20% 是幼年，成年的用自己的随机源抽武器（50% 弩，否则 1/10 金矛、其余金剑），`HUNTED_RECENTLY` 记 600–2400 刻，成年四件金甲各 10%，再走装备附魔和 `Mob.finalizeSpawn`。大脑照 `PiglinAi`：`PiglinSpecificSensor`（宿敌、僵尸化生物、疣猪兽、没穿金甲的玩家、拿着喜欢东西的玩家、成年同伴、曼哈顿 8 / 竖直 4 以内的驱赶方块），核心 / 闲逛 / 看金子 / 打架 / 庆祝 / 躲避 / 骑乘七个活动和 `piglin` 包的六个行为类（`StartAdmiringItemIfSeen`、`StopAdmiringIfItemTooFarAway`、`StopAdmiringIfTiredOfTryingToReachItem`、`StopHoldingItemIfNoLongerAdmiring`、`RememberIfHoglinWasKilled`、`StartHuntingHoglin`）都按字节码做了，用到的通用行为（`StartAttacking`、`StopAttackingIfTargetInvalid`、`MeleeAttack`、`CrossbowAttack`、`BackUpIfTooClose`、`CopyMemoryWithExpiry`、`EraseMemoryIf`、`StartCelebratingIfTargetDead`、`StopBeingAngryIfTargetDead`、`GoToTargetLocation`、`GoToWantedItem`、`SetWalkTargetAwayFrom`、`SetLookAndInteract`、`SetEntityLookTarget`）写在 `piglin_ai.rs`。**看金子和以物易物**：`#piglin_loved` 的掉落物看见就走过去（9 格内），金粒整堆捡、别的捡一个；喜欢的东西拿到副手看 119 刻（`ADMIRING_ITEM`），看完金锭按 `gameplay/piglin_bartering` 抽战利品、朝看得见的最近玩家（没有就附近随机一格）扔出去；吃的记 `ATE_RECENTLY`，能装备的装备（`Piglin.canReplaceCurrentItem` 偏爱喜欢的东西和 `#piglin_preferred_weapons`），其余进 8 格背包，满了往外扔；玩家拿金锭右键也一样收下一个。**金甲**：`isWearingSafeArmor`（四个盔甲槽任一 `#piglin_safe_armor`）的玩家不当默认目标（`PlayerView.piglin_safe_armor` 由游戏层按身上盔甲算）。**被激怒**：游戏层两个钩子调 `PiglinAi.angerNearbyPiglins`——开箱子（含陷阱箱、铜箱）/ 木桶 / 末影箱 / 潜影盒 / 运输船 / 运输矿车（要求视线），挖 `#guarded_by_piglins` 方块（不要求视线）；附近闲逛的猪灵记仇 600 刻。被打照 `wasHurtBy`：放下副手、玩家打的 400 刻不再看金子、幼年逃跑、记仇并通过 `NEARBY_ADULT_PIGLINS` 叫上同伴（`universalAnger` / `forgiveDeadPlayers` 两条规则也接进了方块层规则表）；打死目标后庆祝（打死疣猪兽按刻种子 10% 跳舞）。**僵尸化**：`isConverting` 读维度事实表的 `piglins_zombify`（主世界、末地为真），待满 300 刻播转化音、放下副手和背包、`convertTo` 成僵尸猪灵（幼年仍是幼年，带 200 刻反胃）。存档 `IsImmuneToZombification` / `TimeInOverworld` / `IsBaby` / `CannotHunt` / `Inventory`，读档 `CanPickUpLoot` 缺省真；大脑里带编解码器的五个记忆（`angry_at`、`universal_anger`、`admiring_item`、`admiring_disabled`、`hunted_recently`）进存档。同步四个布尔元数据（16 免疫、17 幼年、18 装弩、19 跳舞）。死亡掉 `entities/piglin`、装备和背包，经验固定 5（`Piglin.getBaseExperienceReward`）。刷怪规则 `checkPiglinSpawnRules`（脚下不是下界疣块）写成纯函数。凋灵骷髅那条 `NearestAttackableTargetGoal<AbstractPiglin>` 也接上了。**已知限制**：金矛的长矛三件套（`SpearApproach` / `SpearAttack` / `SpearRetreat`）只登记记忆和行为，不会启动。猪灵能猎杀可狩猎的疣猪兽，幼年也能骑乘幼年疣猪兽；弩的射击没有逐刻对拍（官方箭的随机源不带种子，场景在第一箭之前结束）；扔东西时的副手动画见[生物挥手](docs/mob-swings.md)。捡东西时发送拾取动画，投掷者在本岛时检查捡物进度；`ANGRY_AT` 记的是 UUID，Bamboo 按它找生物只在 128 格内找（玩家不限距离；官方在整个世界里找）。
 - **猪灵蛮兵**：`/summon minecraft:piglin_brute` 和刷怪蛋。血 50、移速 0.35、攻击 7、跟随 12，经验 20；`finalizeSpawn` 把出生那一格记成 `HOME`、主手金斧。大脑照 `PiglinBruteAi`：`PiglinBruteSpecificSensor`（最近的凋灵骷髅 / 凋灵、附近成年猪灵），闲逛时看人 / 看猪灵、找同伴、`StrollToPoi` / `StrollAroundPoi` 守在家附近，见了玩家不管穿没穿金甲都砍（`findNearestValidAttackTarget`：仇人 → 看得见的可攻击玩家 → 宿敌），只捡金斧，打架时 1.25% 的概率生气地叫一声，被非猪灵打了按 `PiglinAi.maybeRetaliate` 报复。存档、僵尸化和猪灵共用 `AbstractPiglin` 那一层。对拍：`mob-oracle --only piglin_` 十二题——闲逛（成年 + 幼年）、穿金头盔的玩家在旁边不挨打、没穿金甲挨砍、拿弩的往后退并装填、地上金锭走过去捡起来看完扔出换来的东西、玩家拿金锭右键、开箱子激怒附近闲逛的猪灵、被打后叫上同伴、蛮兵见人就砍、蛮兵守家、主世界待满 300 刻变僵尸猪灵（成年 + 幼年）、30 只连杀的掉落——逐刻比位置、朝向、大脑（活动、行为、记忆和过期时刻）、实体和世界随机源、装备与背包、元数据包和掉落物，0 不一致（只剩 `Mth` 正弦表末位的 12 条已知平台差异）；`entity-oracle` 三题存档往返（全套状态的成年、幼年、蛮兵）0 不一致；`loot-oracle --entity-table` 的 `entities/piglin`、`entities/piglin_brute`、`gameplay/piglin_bartering` 各 4000 例 0 不一致。场景夹具和官方一侧一致：场景里新生成的掉落物和生物（扔出的东西、玩家死亡掉落、僵尸化变成的僵尸猪灵）不进实体表。改坏确认（都去掉了那 12 条平台差异）：看金子 119 刻改成 118，两道以物易物题报 456 条不一致；蛮兵攻击 7 改成 6，蛮兵两题报 22 条；僵尸化 300 刻改成 299，报 2 条（官方那一刻还在、Bamboo 已经变了）；金甲不算护身，金甲题报 526 条；记仇 600 刻改成 599，开箱子题报 82 条。
 - **下界和末地自然刷怪**：按当前维度、岛上的玩家和实体计算上限，从群系表选生物并应用刷怪花费。刷怪起点的高度从维度底部抽到世界表面高度图的首个空位。要塞先查脚下是下界砖且位于总包围盒内的位置，再查结构件覆盖。主世界的下界传送门随机刻可能刷出僵尸猪灵，其自身和骑乘的鸡获得传送门冷却。
 - **已知限制**：玩家死亡时，`forgive_dead_players` 让死亡方块向外扩 32 格水平、10 格竖直范围内记着该玩家的中立生物消气；猪灵通过独立的大脑行为处理目标死亡；读档时先在本维度、再到其余已加载维度按 `angry_at` 查找活物（非玩家实体走维度 UUID 登记表），当场设目标；未找到时保留仇恨 UUID。`/summon`、刷怪蛋和刷怪笼带的 `angry_at` 只在生成处所在的岛（命令借到的岛）里找，不跨维度。后续 AI 仅能看到本岛目标，远端目标进入本岛后可重新获得；困难难度下僵尸一系受伤后按增援属性抽取概率，在最多 50 个候选位置尝试生成同种增援，成功后扣减双方增援属性。
@@ -979,7 +981,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   掉落物生成状态，以及使用者与旁观者各自收到的音效 / 槽位包字节。该对拍隔离物品使用阶段，
   不覆盖完整服务器刻中的容器广播时点、实体跟踪包或挥手动画。
   **已知限制**：收纳袋的 /tooltip 显示格数（`BundleItem.getTooltipImage`）、`Consumable`
-  之外的物品使用动画、以及 `BundlePredicate` 的物品判据暂未单独接入；长按倒出的掉落物暂不记录原版 `Thrower`，也不记
+  之外的物品使用动画、以及 `BundlePredicate` 的物品判据暂未单独接入；长按倒出的掉落物记录 `Thrower`，并授予
   `ITEM_DROPPED` / `DROP`。选中下标挂在物品堆上、
   复制时两份带同一个下标、不进存档和网络这几条**和官方一致**，不是限制：官方
   `BundleContents.selectedItem` 是组件字段，`CODEC` / `STREAM_CODEC` 只编解码 `items`、
@@ -1908,12 +1910,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   其余组件按 `ItemStack.transmuteCopy` 留在新物品上。创造模式按 `ItemUtils.createFilledResult`：
   不消耗手里那一个，水瓶和玻璃瓶在物品栏里已经有同样的结果时不再加一份，旗帜和潜影盒总是再给一份。
   洗染料不走这条，创造和生存都是整堆去掉颜色。倒水和舀水会放 `bottle_empty`、`bottle_fill` 和桶的声音。
-  没有统计（`use_cauldron`、`item_used`、`clean_armor`、`clean_banner`、`clean_shulker_box`、
-  `fill_cauldron`），也没有 `gameEvent`（`fluid_place`、`fluid_pickup`、`block_change`）。
+  炼药锅交互按动作记录统计（`use_cauldron`、`item_used`、`clean_armor`、`clean_banner`、`clean_shulker_box`、
+  `fill_cauldron`），并发出相应游戏事件（`fluid_place`、`fluid_pickup`、`block_change`）。
   生存模式放不下时按 `Player.drop` 把剩下的掉在地上。创造模式放不进去的那一份按官方清掉，不掉在地上。
   `PREDICTED` 和 `SERVER_ONLY` 这里都只在服务端生成一个实体，客户端预测的那一份对不上。
 - 容器在方块之间存取。漏斗会吸上方和身体碰到的物品实体。投掷器朝空气生成物品实体，
-  发射器按红石一节的范围发射，方块实体没有持久化，关服后内容清空。破坏容器时槽里的物品会按 `dropContents` 掉在地上。
+  发射器按红石一节的范围发射，容器内容随区块保存和恢复。破坏容器时槽里的物品会按 `dropContents` 掉在地上。
   漏斗和投掷器认箱子、木桶、潜影盒、漏斗、发射器、投掷器、堆肥桶、雕纹书架、唱片机、饰纹陶罐、合成器、
   熔炉、高炉、烟熏炉、酿造台和架子（`shelf`）。
   玩家从雕纹书架取出的书按 `Inventory.add` 进背包并同步槽位，同时播放取出的声音；生存模式放不下的按 `Player.drop` 丢掉，
@@ -2081,7 +2083,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `if/unless block|blocks|entity|score|data|biome|dimension|loaded|predicate|function|stopwatch|items|slots`、
   `store result|success`、`run`，整棵树（节点、解析器、`executable`、重定向）和官方 `commands.json`
   逐节点一致（`tests/command_tree.rs`）；链上每层用 `CommandGraph` 的重定向上下文保存参数，执行来源按 `source::with_override`
-  临时替换，`as` 分叉出的每个分支当场顺序执行，`store score` 在所有分支结束后写回。
+  临时替换，`as` 分叉出的每个分支当场顺序执行，每个分支结束时回调它挂着的 `store score`。
   设计见 `docs/command-execution-context.md`；`execute-oracle` 用补全了实体 getter 的官方假世界
   跑 599 条整命令（含 `as @e[type=cow]` 分叉，以及 `if items|slots`、`on`、`summon`、
   `positioned over`、`location_check.structures` 和实体子谓词 `slots` 的新场景），逐条比较方块、计分板、是否跑到 `run` 和
@@ -2103,7 +2105,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `positioned over` 读取指定的四种运行时高度图。`anchored eyes` 在解析局部坐标时应用实体眼高。
   `if biome` 走游戏里那份 `Level.getBiome`（八角插值，插值落到没加载的区块时问群系源，见「游戏里的群系查询」），
   `if loaded` 对齐 `FullChunkStatus.ENTITY_TICKING`，`getLoadedBlockPos` 补上水平 ±3000 万边界，
-  非生物实体的 `scoreboard_name` 由实体 UUID 派生（不再让 `entity_scores` 报不支持），
+  非生物实体的 `scoreboard_name` 由实体 UUID 派生，`entity_scores` 可以读取它的分数，
   `CommandLevel` 接上天空可见、亮度、世界时钟和 `structures`（`StructureManager.getStructureWithPieceAt`，
   读已交付区块的引用和结构起点，逐个检查结构件包围盒，不重新生成）。
   已知差异：`in` 可切换三个内置维度；关系只读当前岛上能看到的实体（官方 `EntityReference` 按整个维度找）；
@@ -2120,8 +2122,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
   函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
   `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用时查执行时世界那一代数据包里的
-  `predicate` 注册表，找不到报 `argument.resource_or_id.no_such_element`，内联条件解码失败在执行时报
-  `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
+  `predicate` 注册表，找不到报 `argument.resource_or_id.no_such_element`，内联条件在解析阶段校验，失败报
+  `argument.resource_or_id.failed_to_parse` 并附上解码原因；内联 SNBT 先转成 JSON 再解析，
   字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 照官方 `checkRegions` 在源格有方块实体时比类型、组件和 `saveCustomOnly`；
   `anchored eyes` / `facing` 用的眼高：生物按自己的 `eyeHeight`，其余实体按生成器从官方
   `EntityType.Builder.eyeHeight` 导出的 `EntityDimensions.eyeHeight`（尺寸被改过时按 `height * 0.85`）。`if/unless data` 和 `store ... block|entity|storage` 已接上；`store` 照官方每个分支跑完各回调一次
@@ -2132,8 +2134,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `/bossbar get`、`/worldborder get`、`/difficulty`、`/seed`、`/experience query`、`/random value`），官方写死的 0 照给
   （`/bossbar set name|color|style|visible`、`/team modify` 除前后缀以外、`/scoreboard objectives modify|setdisplay`、
   `/difficulty <难度>`、`/reload`、`/worldborder center`），`/weather` 给写下的时长（没写是 -1）；逐条对照表见
-  `docs/command-execution-context.md`。`execute store result|success`、函数的 `return run` 和命令方块矿车的 `SuccessCount`
-  都用它；多岛时岛上排给主控的全局类链尾（`time`、`weather`、`gamerule`、`bossbar` 等）由主控跑完再按真实结果写 `store`。
+  `docs/command-execution-context.md`。`execute store result` 和函数的 `return run` 都使用命令返回值。`store success` 读取执行成败，
+  命令方块及矿车的 `SuccessCount` 统计成功的分支数；多岛时岛上排给主控的全局类链尾（`time`、`weather`、`gamerule`、`bossbar` 等）由主控跑完再按真实结果写 `store`。
   `execute-oracle` 有 65 道 `store result|success` 题覆盖 22 条命令和它们的失败分支，和官方逐题一致。
   `/data` 的 `storage` 是世界数据：按官方 `SavedDataStorage.getDataFile` 写成
   `data/<命名空间>/command_storage.dat`，NBT 信封是 `{DataVersion, data:{contents:{<路径>:<复合标签>}}}`，
@@ -2148,8 +2150,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `commands.data.entity.invalid`。`modify ... string` 按官方截取字符串（起止下标可为负），
   `modify ... compute` 在 `default` / `block` / `entity` 上下文里对 int / float 提供器（内联值或数据包里的名字）求一次值；`/execute store ... block|entity|storage`、
   `if/unless data` 和 `if score` 都有整条命令对拍（共 42 条）。见 `docs/command-execution-context.md`。
-  `/kill` 按官方 `KillCommand`：权限 2、无参杀 `@s`、带选择器杀选中的玩家和非玩家实体；牛走已有的
-  `LivingEntity.kill` → 掉落、经验球、死亡动画，其它非玩家实体直接 `remove(KILLED)`。玩家目标走
+  `/kill` 按官方 `KillCommand`：权限 2、无参杀 `@s`、带选择器杀选中的玩家和非玩家实体；生物走
+  `LivingEntity.kill` 的通用击杀伤害和死亡流程，末影龙走专用逻辑，非生物实体走 `remove(KILLED)`。玩家目标走
   `hurt_player` 的 `genericKill` 伤害 → `player_death` 的完整死亡流程（死亡界面包、掉落物、经验球、
   死亡消息、`last_death_location`），再等客户端 `PERFORM_RESPAWN` 由 `player_respawn` 重生。
   `/clear` 和 `/execute if items` 可按物品、标签、组件值或组件子谓词匹配，逗号表示同时满足，竖线表示任一满足，感叹号取反。
@@ -2286,7 +2288,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   铁砧按 `AnvilMenu.createResult` 算修复、合并附魔、改名和 `cost`，按 `rename_item` 改名字（过滤非法字符、
   最多 50 个 UTF-16 码元、空名字去掉自定义名）；取出结果会按 12% 概率损坏铁砧（anvil → chipped → damaged → 消失）、
   发 1029 或 1030 事件，并保留朝向。经验等级按官方判定：生存模式要 `level >= cost` 才取得出结果、
-  取出后扣 `cost` 级，创造模式不扣等级也不受 40 级上限限制。没有聊天过滤器，改名不走文字过滤；没有统计和进度。
+  取出后扣 `cost` 级，创造模式不扣等级也不受 40 级上限限制。没有聊天过滤器，改名不走文字过滤。打开铁砧时记录 `interact_with_anvil`，取出结果不另记专用统计。
   制图台按 `CartographyTableMenu` 收带 `map_id` 的地图和纸 / 空地图 / 玻璃板，真实世界直接查 `MapStore`（找不到对应地图数据时照官方 `setupResultSlot` 直接返回不碰结果格）：
   复制（`map` → 两份，共享 `map_id`）、放大（`paper` → `MAP_POST_PROCESSING=SCALE`，取出时剥离组件并分配新 `map_id` 与 `scaled()` 数据）
   和锁定（`glass_pane` → `LOCK`，取出时分配新 `map_id` 与 `locked()` 数据），同时保留菜单 oracle 假世界的逐槽对拍。取结果按 `lastSoundTime` 同刻只发一次 `ui.cartography_table.take_result`。
@@ -2325,8 +2327,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   同一刻烧完多格时只发一次最终的标签，官方是每格一包。不查 `isItemEnabled`。
   物品上的 `container` 组件不会在放下时灌进营火。漏斗不能存取营火。
   铲子扑灭先发 `levelEvent(1009)`，再灭掉，再按 `hurtAndBreak(1)` 扣耐久（创造模式不取耐久附魔的随机数）。
-  被水浇灭时先放 `entity.generic.extinguish_fire`。没有粒子、统计和 `gameEvent`。客户端的 `particleTick` 不在服务端跑。
-  不记统计、不发配方音效、不触发进度。
+  被水浇灭时先放 `entity.generic.extinguish_fire`。客户端的 `particleTick` 不在服务端跑。
+  成功放入食物时记录 `interact_with_campfire`。
 - 幽匿与监守者（本轮接入）：游戏事件注册表、按岛登记的监听者表和振动系统（选择器、飞行延迟、
   频率表、羊毛遮挡）已接进世界；幽匿感测体和校频幽匿感测体是真的振动监听者，能激活、给红石强度和比较器
   频率、冷却、共鸣，逐刻对拍覆盖激活 / 羊毛遮挡 / 冷却 / 校频过滤，加了两只感测体到发声点距离不同的
@@ -2600,7 +2602,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
      的写不受影响）。玩家直接敲的 `/scoreboard` 这类全局命令、准则和统计的写不排，交回时当场落地，所以落后时它们
      和函数写的相对先后会变。拆岛时排着的写留在原岛，搬走的非玩家实体做来源的写在原岛上找不到来源。
   4. 其余全局类命令（`time`、`gamerule`、`weather`、`bossbar`、`schedule`、`loot`……）刻末才落地，同一刻里后面的
-     命令读不到；它们的成败在函数里一律算成功（`execute store success` 得 1）。
+     命令读不到；函数内需要即时返回值时暂计成功。`execute store success` 等主控执行后按实际成败写回。
   5. `#tick` 在岛的一刻里跑，排在这一刻的玩家入站包之后（官方在之前），这时主控已经把游戏时间加过一：`#tick` 里读到的 `time query gametime` 比官方大 1，
      `#tick` 里 `schedule function f 1t` 比官方晚一刻触发。计划事件到期后由主控发给各岛，齐步和分离驱动下就是
      这一刻，混合驱动下不在主控手里的岛落地后才收到（晚到）。
