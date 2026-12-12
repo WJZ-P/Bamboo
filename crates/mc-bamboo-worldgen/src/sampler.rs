@@ -974,9 +974,7 @@ impl Sampler {
             },
             Self::Unary { op, factor, input } => {
                 input.sample_volume(context, out, volume);
-                for value in out.iter_mut() {
-                    *value = apply_unary(*op, *factor, *value);
-                }
+                apply_unary_volume(*op, *factor, out);
             }
             Self::RoundInteger { op, input } => {
                 input.sample_volume(context, out, volume);
@@ -1719,6 +1717,18 @@ fn fill_cell_rows(
                 value += delta;
             }
         }
+    }
+}
+
+// 整个体积共用一种运算，让常用的两种内循环只做浮点计算。
+// The whole volume shares an operation. Keep dispatch outside the two hot loops.
+fn apply_unary_volume(op: UnaryOp, factor: f32, out: &mut [f32]) {
+    match op {
+        UnaryOp::Abs => out.iter_mut().for_each(|v| *v = v.abs()),
+        UnaryOp::Squeeze => out.iter_mut().for_each(|v| *v = squeeze(*v)),
+        _ => out
+            .iter_mut()
+            .for_each(|v| *v = apply_unary(op, factor, *v)),
     }
 }
 
@@ -2549,6 +2559,32 @@ mod tests {
 
     use super::*;
     use crate::density::{FunctionRegistry, NoiseRegistry};
+
+    #[test]
+    fn volume_unary_preserves_scalar_bits() {
+        let values = [
+            f32::NEG_INFINITY,
+            -2.0,
+            -1.0,
+            -0.7,
+            -f32::MIN_POSITIVE,
+            -0.0,
+            0.0,
+            f32::from_bits(1),
+            0.875,
+            1.0,
+            2.0,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        for op in [UnaryOp::Abs, UnaryOp::Squeeze, UnaryOp::HalfNegative] {
+            let mut actual = values.repeat(5);
+            apply_unary_volume(op, 0.5, &mut actual);
+            for (result, value) in actual.into_iter().zip(values.into_iter().cycle()) {
+                assert_eq!(result.to_bits(), apply_unary(op, 0.5, value).to_bits());
+            }
+        }
+    }
 
     fn compile(noise: &str, functions: &str, id: &str) -> (Sampler, Context) {
         let noise: Value = serde_json::from_str(noise).expect("合法的 JSON");
