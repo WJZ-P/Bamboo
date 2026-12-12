@@ -37956,6 +37956,23 @@ public final class MobOracle {
             boat.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
             all.add(boat);
 
+            for (String kind : List.of("edge", "above", "orb", "return")) {
+                Sc sc = new Sc("rider_pickup_" + kind, 14);
+                sc.trace = true;
+                sc.entity("oak_boat", 4.5, 64.0, 0.5);
+                sc.player(3.5, 64.0, 0.5, -90.0F, 0.0F);
+                sc.interact(2, 0, 0, MAIN, false);
+                sc.steer(5, 0, 5.5, 64.0, 0.5, -90.0F, true);
+                sc.steer(9, 0, kind.equals("return") ? 4.5 : 6.5, 64.0, 0.5, -90.0F, true);
+                switch (kind) {
+                    case "edge" -> sc.entity("diamond", 7.25, 64.0, 0.5);
+                    case "above" -> sc.entity("diamond", 5.5, 66.5, 0.5);
+                    case "orb" -> sc.entity("orb", 7.25, 64.0, 0.5);
+                    case "return" -> sc.entity("delayed_diamond", 3.4, 64.0, 0.5);
+                }
+                all.add(sc);
+            }
+
             // 客户端上报位置，完整跑船和乘客的刻。两个乘客时，后座的移动不能控制船。
             // Run full boat and passenger ticks. A second passenger cannot steer.
             Sc drive = new Sc("ride_boat_drive_two", 20);
@@ -39049,6 +39066,17 @@ public final class MobOracle {
         private static Entity entity(Official official, FakeLevel world, JsonObject spec) {
             String kind = spec.get("kind").getAsString();
             Entity entity = kind.contains(":") ? namedMob(world, kind) : switch (kind) {
+                case "diamond", "delayed_diamond" -> {
+                    var drop = new net.minecraft.world.entity.item.ItemEntity(world, 0, 0, 0,
+                            new ItemStack(Items.DIAMOND), 0, 0, 0);
+                    if (kind.equals("delayed_diamond")) drop.setPickUpDelay(5);
+                    yield drop;
+                }
+                case "orb" -> {
+                    var orb = new net.minecraft.world.entity.ExperienceOrb(world, 0.0, 0.0, 0.0, 7);
+                    orb.setDeltaMovement(Vec3.ZERO);
+                    yield orb;
+                }
                 case "oak_boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
                         EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
                 case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
@@ -39409,6 +39437,7 @@ public final class MobOracle {
             JsonArray hitPackets = new JsonArray();
             JsonArray hitEffects = new JsonArray();
             JsonArray hitDamage = new JsonArray();
+            JsonArray pickups = new JsonArray();
             JsonArray itemSteps = new JsonArray();
             JsonArray gearSteps = new JsonArray();
             List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
@@ -39851,6 +39880,14 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
+                if (scene.name.startsWith("player_event_rider_pickup_")) {
+                    ServerPlayer rider = players.getFirst();
+                    int gems = rider.getInventory().countItem(Items.DIAMOND);
+                    pickups.add(spawnInts(rider.isPassenger() ? 1 : 0, gems, rider.totalExperience));
+                    if (tick == scene.ticks && (!rider.isPassenger() || gems + rider.totalExperience == 0)) {
+                        throw new IllegalStateException(scene.name);
+                    }
+                }
                 if (scene.name.startsWith("player_event_items_")) itemSteps.add(itemStep(players.getFirst()));
                 if (scene.name.startsWith("player_event_gear_")) gearSteps.add(gearStep(players.getFirst()));
                 if (scene.mobHits) {
@@ -40106,6 +40143,10 @@ public final class MobOracle {
                 row.add("watched", watched);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
+            }
+            if (!pickups.isEmpty()) {
+                row.addProperty("tracePickup", true);
+                row.add("pickups", pickups);
             }
             if (!itemSteps.isEmpty()) {
                 row.addProperty("traceItems", true);

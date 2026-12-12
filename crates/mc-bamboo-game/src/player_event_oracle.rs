@@ -70,6 +70,8 @@ pub struct PlayerEventTick {
     /// 使用状态、手中物品、头盔、饥饿、冷却和两种效果。
     /// Use state, held stack, helmet, hunger, cooldown and two effects.
     pub item_step: Option<[i32; 10]>,
+    /// 乘客标记、背包钻石和总经验。 / Passenger flag, diamonds in inventory and total experience.
+    pub pickup: Option<[i32; 3]>,
     pub events: Vec<PlayerEvent>,
     /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
     /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
@@ -518,6 +520,18 @@ fn entity(spec: &Value) -> Result<Entity, String> {
         return Ok(entity);
     }
     Ok(match kind {
+        "diamond" | "delayed_diamond" => {
+            let mut drop = Entity::ground_item_with_delta(
+                at,
+                ItemStack::new(mc_bamboo_data::items::DIAMOND, 1),
+                Vec3::default(),
+            );
+            if kind == "delayed_diamond" {
+                drop.ground_mut().ok_or("missing drop")?.set_pickup_delay(5);
+            }
+            drop
+        }
+        "orb" => Entity::experience_orb(at, 7),
         "oak_boat" => Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
         "minecart" => Entity::minecart(MinecartKind::Rideable, at),
         // 马和猪都不带 AI：站着不动，只等玩家来骑。
@@ -1074,6 +1088,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     row.random = mc_bamboo_blocks::entity::JavaRandom::new(seed);
                 }
                 row.y_rot = 0.0;
+                if spec["kind"] == "orb" {
+                    row.delta = Vec3::default();
+                }
                 row.with_mob(|_, mob| {
                     mob.y_head_rot = 0.0;
                     mob.y_head_rot_o = 0.0;
@@ -1792,6 +1809,23 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 ])
             }));
         }
+        let pickup = if scene.get("tracePickup").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing rider")?.0];
+            let gems = player
+                .inventory
+                .slots
+                .iter()
+                .filter(|stack| stack.item == mc_bamboo_data::items::DIAMOND)
+                .map(|stack| stack.count)
+                .sum();
+            Some([
+                i32::from(player.riding.is_passenger()),
+                gems,
+                player.experience.total,
+            ])
+        } else {
+            None
+        };
         let item_step = if scene.get("traceItems").and_then(Value::as_bool) == Some(true) {
             use mc_bamboo_data::registries::mob_effect;
             let player = &region.players[&senders.first().ok_or("missing user")?.0];
@@ -1853,6 +1887,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             trace,
             gear,
             item_step,
+            pickup,
             awarded,
             events,
             fires,

@@ -1321,6 +1321,33 @@ fn passenger_offset(
     offset
 }
 
+/// Player.aiStep 在 positionRider 之后执行。这里只投影本刻座位，不提前更新骑乘统计。
+/// Player.aiStep runs after positionRider. Project the current seat without advancing riding statistics.
+pub(crate) fn pickup_reach(
+    region: &Region,
+    player: &crate::player::Player,
+    vehicle: EntityUid,
+) -> Option<mc_bamboo_core::Aabb> {
+    let public = region.entities.public_at(vehicle)?;
+    if public.removed || !public.passengers.contains(&player.id.0) {
+        return None;
+    }
+    let scale = player.attributes.value(attribute::SCALE) as f32;
+    let rider = player.bounding_box_at(seat(public, player.id, scale, region.tick.game_time()));
+    let mount = public.bounding_box();
+    Some(
+        mc_bamboo_core::Aabb::new(
+            rider.min_x.min(mount.min_x),
+            rider.min_y.min(mount.min_y),
+            rider.min_z.min(mount.min_z),
+            rider.max_x.max(mount.max_x),
+            rider.max_y.max(mount.max_y),
+            rider.max_z.max(mount.max_z),
+        )
+        .inflate(1.0, 0.0, 1.0),
+    )
+}
+
 /// 官方 `Entity.positionRider`：载具的乘客挂点减去玩家缩放后的
 /// `Avatar.DEFAULT_VEHICLE_ATTACHMENT`（0.6 格）。`time` 是 `getGameTime()`：骆驼背的高度随
 /// 坐下 / 站起的过渡变。

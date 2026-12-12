@@ -307,7 +307,11 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Spectator {
         return;
     }
-    let reach = player.bounding_box().inflate(1.0, 0.5, 1.0);
+    let reach = player
+        .riding
+        .vehicle
+        .and_then(|vehicle| crate::riding::pickup_reach(region, player, vehicle))
+        .unwrap_or_else(|| player.bounding_box().inflate(1.0, 0.5, 1.0));
     let owner = *player.uuid.as_bytes();
     let creative = player.game_mode == GameMode::Creative;
     // 官方 `Player.aiStep` 用一次 `Level.getEntities(this, aabb)` 按实体分区

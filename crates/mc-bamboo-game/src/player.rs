@@ -808,6 +808,11 @@ impl Player {
 
     /// 碰撞盒，世界坐标。
     pub(crate) fn bounding_box(&self) -> Aabb {
+        self.bounding_box_at(self.position)
+    }
+
+    /// 使用当前姿势在指定位置计算碰撞盒。 / Use the current pose at a given position.
+    pub(crate) fn bounding_box_at(&self, position: Vec3) -> Aabb {
         let (half_width, height) = if self.motion.is_fall_flying_pose() {
             (f64::from(0.3_f32), FALL_FLYING_BODY)
         } else if self.sync.is_crouching() {
@@ -815,7 +820,7 @@ impl Player {
         } else {
             (HALF_WIDTH, STANDING_HEIGHT)
         };
-        let Vec3 { x, y, z } = self.position;
+        let Vec3 { x, y, z } = position;
         Aabb::new(
             x - half_width,
             y,
