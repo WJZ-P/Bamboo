@@ -954,19 +954,20 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     // 和存档位置确实不同，证明这里发的不是玩家自己的坐标。
     assert_ne!(world_spawn.pos.pack(), BlockPos::new(101, -60, 202).pack());
 
-    // 2) player_position（teleport）= 存档位置（方块中心 +0.5）和存档朝向。
+    // 2) player_position（teleport）= 存档中的双精度位置和朝向。
     let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
     assert_eq!(positions.len(), 1);
     let mut r = Reader::new(&positions[0].body);
     let _teleport_id = r.varint().unwrap();
     let x = r.f64().unwrap();
-    let _y = r.f64().unwrap();
+    let y = r.f64().unwrap();
     let z = r.f64().unwrap();
     let _velocity = r.bytes(24).unwrap();
     let yaw = r.f32().unwrap();
     let pitch = r.f32().unwrap();
-    assert_eq!(x, 101.5);
-    assert_eq!(z, 202.5);
+    assert_eq!(x, 101.0);
+    assert_eq!(y, -60.0);
+    assert_eq!(z, 202.0);
     assert_eq!(yaw, 45.0);
     assert_eq!(pitch, 20.0);
 
@@ -975,8 +976,38 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     assert_eq!(centers.len(), 1);
     let mut r = Reader::new(&centers[0].body);
     let center = ChunkPos::new(r.varint().unwrap(), r.varint().unwrap());
-    assert_eq!(center, ChunkPos::containing(101.5, 202.5));
+    assert_eq!(center, ChunkPos::containing(101.0, 202.0));
     assert_ne!(center, ChunkPos::containing(1000.0, -1000.0));
+}
+
+#[test]
+fn old_player_spawn_preserves_fractional_position_across_chunk_boundaries() {
+    let mut server = Harness::new(2);
+    let saved = mc_bamboo_storage::player_data::PlayerData {
+        position: [-16.125, -59.5, 31.9375],
+        ..Default::default()
+    };
+    let client = server.join_uuid_with_data(
+        "OldTimer",
+        Uuid::from_u128(0xface),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+    assert_eq!(positions.len(), 1);
+    let mut r = Reader::new(&positions[0].body);
+    r.varint().unwrap();
+    let expect = Vec3::new(-16.125, -59.5, 31.9375);
+    assert_eq!(
+        Vec3::new(r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()),
+        expect
+    );
+    assert_eq!(server.player(&client).position(), expect);
+    let centers = frames_with_id(&frames, clientbound::SET_CHUNK_CACHE_CENTER);
+    assert_eq!(centers.len(), 1);
+    let mut r = Reader::new(&centers[0].body);
+    assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (-2, 1));
 }
 
 #[test]

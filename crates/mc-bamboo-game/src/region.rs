@@ -1274,22 +1274,16 @@ impl Region {
         // delivers the candidate chunk.
         let (position, pending_finder) = if let Some(exit) = bed_exit {
             (exit, None)
-        } else if restored.is_none() {
+        } else if let Some(data) = restored {
+            // 预加载按方块选区块，入场时仍用存档的完整坐标。
+            // Only chunk selection uses a block position. Joining uses the exact saved coordinates.
+            let [x, y, z] = data.position;
+            (Vec3::new(x, y, z), None)
+        } else {
             match crate::spawn_landing::start_world_spawn(self, true) {
                 Ok(landing) => (landing.position, None),
                 Err(finder) => (temporary_position(self), Some(finder)),
             }
-        } else {
-            // `SavedPosition.position()`：方块中心 +0.5，y 用存档里的精确值。
-            // `SavedPosition.position()`: block centre +0.5 with the saved y.
-            (
-                Vec3::new(
-                    f64::from(spawn.pos.x) + 0.5,
-                    f64::from(spawn.pos.y),
-                    f64::from(spawn.pos.z) + 0.5,
-                ),
-                None,
-            )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
         player.sync.flying = abilities.flying;
