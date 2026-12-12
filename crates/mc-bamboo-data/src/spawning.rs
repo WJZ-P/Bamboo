@@ -142,6 +142,25 @@ pub fn for_biome_id(id: i32) -> MobSpawnSettings {
         .unwrap_or(EMPTY)
 }
 
+/// 按群系和类别取内置刷怪表。保留原切片和条目顺序，未知群系返回空表。
+///
+/// Return the original ordered spawn list for a built-in biome and category,
+/// or an empty list for unknown biomes.
+#[inline]
+pub fn mobs_for_biome_id(id: i32, category: MobCategory) -> &'static [MobSpawnerDef] {
+    type Lists = [&'static [MobSpawnerDef]; MobCategory::ALL.len()];
+    static LISTS: std::sync::LazyLock<[Lists; registries::biome::TOTAL as usize]> =
+        std::sync::LazyLock::new(|| {
+            std::array::from_fn(|id| {
+                let settings = for_biome_id(id as i32);
+                MobCategory::ALL.map(|category| settings.mobs_to_spawn(category))
+            })
+        });
+    LISTS
+        .get(id as usize)
+        .map_or(&[], |lists| lists[category.index()])
+}
+
 /// `StructureSpawnOverride.BoundingBoxType`，由官方数据包生成。
 ///
 /// `StructureSpawnOverride.BoundingBoxType`, generated from the vanilla data pack.
@@ -281,6 +300,17 @@ mod tests {
             .expect("ghast cost");
         assert!(cost.charge > 0.0);
         assert!(cost.energy_budget > 0.0);
+    }
+
+    #[test]
+    fn indexed_spawn_lists_preserve_every_biome_and_category_slice() {
+        for id in (-1..=registries::biome::TOTAL as i32).chain([i32::MIN, i32::MAX]) {
+            for category in MobCategory::ALL {
+                let expected = for_biome_id(id).mobs_to_spawn(category);
+                let indexed = mobs_for_biome_id(id, category);
+                assert!(std::ptr::eq(indexed, expected), "{id} {category:?}");
+            }
+        }
     }
 
     #[test]

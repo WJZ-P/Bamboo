@@ -1549,7 +1549,7 @@ pub trait Level: LevelSideState + LevelEntities {
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
     ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
-        mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
+        mc_bamboo_data::spawning::mobs_for_biome_id(self.biome_id(pos), category)
     }
 
     /// `ChunkGenerator.getMobsAt` 的结构刷怪覆盖：位置落在某结构的覆盖盒里时，用
