@@ -1060,6 +1060,27 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 };
                 send_sound(region, except, &packet);
             }
+            Effect::InlineSound {
+                ref id,
+                range,
+                source,
+                position,
+                volume,
+                pitch,
+            } => {
+                let packet = Sound {
+                    sound: 0,
+                    inline: Some(id.clone()),
+                    source,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    volume,
+                    pitch,
+                    seed: region.sound_seed_generator.source().next_long(),
+                };
+                send_ranged_sound(&region.players, &mut region.links, None, &packet, range);
+            }
             Effect::Explode {
                 center,
                 radius,
@@ -2009,9 +2030,64 @@ pub(crate) fn send_explode(
             block_count,
             player_knockback: knockback,
             explosion_particle: particle,
+            explosion_particle_options: &[],
             explosion_sound: sound,
+            inline_sound: None,
             block_particles,
             play_sound,
+        };
+        region.links.send(player.id, &packet);
+    }
+}
+
+/// 粒子和音效由数据给出的一次爆炸（附魔 `explode`）：粒子可带选项，音效可以是内联的。
+///
+/// An explosion whose particles and sound come from data (enchantment `explode`): particles may
+/// carry options and the sound may be inline.
+pub(crate) struct CustomExplode<'a> {
+    pub(crate) center: Vec3,
+    pub(crate) radius: f32,
+    pub(crate) block_count: i32,
+    pub(crate) hit_players: &'a [(i32, Vec3)],
+    /// 已按 `isSmall()` 挑好的爆炸粒子。 / The explosion particle already picked by `isSmall()`.
+    pub(crate) particle: i32,
+    pub(crate) particle_options: &'a [u8],
+    pub(crate) sound: &'a mc_bamboo_data::variant::SoundRef,
+    pub(crate) block_particles: &'a [mc_bamboo_protocol::packet::play::BlockParticle<'a>],
+    pub(crate) play_sound: bool,
+}
+
+/// 和 [`send_explode`] 一样发给 64 格内每名玩家，粒子和音效照 [`CustomExplode`]。
+///
+/// Like [`send_explode`], to every player within 64 blocks, with [`CustomExplode`]'s particles and
+/// sound.
+pub(crate) fn send_custom_explode(region: &mut Region, blast: &CustomExplode<'_>) {
+    use mc_bamboo_data::variant::SoundRef;
+    let (sound, inline_sound) = match blast.sound {
+        SoundRef::Registered(name) => (i32::from(sounds::sound_event(name)), None),
+        SoundRef::Inline { id, range } => (0, Some((id.as_str(), *range))),
+    };
+    let center = blast.center;
+    for player in region.players.values() {
+        if player.position().distance_to_sqr(center) >= 64.0 * 64.0 {
+            continue;
+        }
+        let knockback = blast
+            .hit_players
+            .iter()
+            .find(|(uid, _)| *uid == player.id.0)
+            .map(|(_, knock)| *knock);
+        let packet = Explode {
+            center,
+            radius: blast.radius,
+            block_count: blast.block_count,
+            player_knockback: knockback,
+            explosion_particle: blast.particle,
+            explosion_particle_options: blast.particle_options,
+            explosion_sound: sound,
+            inline_sound,
+            block_particles: blast.block_particles,
+            play_sound: blast.play_sound,
         };
         region.links.send(player.id, &packet);
     }

@@ -910,6 +910,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
         Effect::OptionParticles { .. } => 72,
+        Effect::InlineSound { .. } => 73,
         Effect::BlockParticles { .. } => 60,
         Effect::Snowflake(_) => 70,
         Effect::Firework { .. } => 38,
@@ -1330,6 +1331,23 @@ fn hash_effect(effect: &Effect) -> u64 {
             offset.z.to_bits().hash(&mut hasher);
             speed.to_bits().hash(&mut hasher);
             count.hash(&mut hasher);
+        }
+        Effect::InlineSound {
+            ref id,
+            range,
+            source,
+            position,
+            volume,
+            pitch,
+        } => {
+            id.hash(&mut hasher);
+            range.map(f32::to_bits).hash(&mut hasher);
+            source.id().hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            volume.to_bits().hash(&mut hasher);
+            pitch.to_bits().hash(&mut hasher);
         }
         Effect::Particles {
             particle,

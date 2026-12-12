@@ -4018,6 +4018,20 @@ pub enum Effect {
         speed: f32,
         count: i32,
     },
+    /// 不在注册表里的音效（数据包定义里内联的 `SoundEvent`）：`playSound(null, …)`。网络上
+    /// Holder 写 0，再写标识符和可选的固定听距；种子由网络层另取。
+    ///
+    /// A sound outside the registry (an inline `SoundEvent` in a pack definition):
+    /// `playSound(null, …)`. The network holder writes 0, the identifier and the optional fixed
+    /// range; the seed is drawn by the network layer.
+    InlineSound {
+        id: String,
+        range: Option<f32>,
+        source: SoundSource,
+        position: mc_bamboo_core::Vec3,
+        volume: f32,
+        pitch: f32,
+    },
     /// 细雪里的雪花粒子：`sendParticles(SNOWFLAKE, ..., 1, 0, 0, 0, x速度, 0.05, z速度,
     /// ALTERNATIVE)`。游戏层发给所在方块中心离粒子不到 32 格的玩家。
     ///

@@ -1527,6 +1527,41 @@ impl<'a> World<'a> {
         });
     }
 
+    /// `playSound(null, x, y, z, holder, source, volume, pitch)`：注册过的音效走 [`Self::play_sound`]，
+    /// 内联的发 [`Effect::InlineSound`]。
+    ///
+    /// `playSound(null, x, y, z, holder, source, volume, pitch)`: a registered sound goes through
+    /// [`Self::play_sound`], an inline one becomes [`Effect::InlineSound`].
+    pub fn play_sound_ref(
+        &mut self,
+        position: Vec3,
+        sound: &mc_bamboo_data::variant::SoundRef,
+        source: sounds::SoundSource,
+        volume: f32,
+        pitch: f32,
+    ) {
+        match sound {
+            mc_bamboo_data::variant::SoundRef::Registered(name) => self.play_sound(
+                position,
+                sounds::sound_event(name),
+                source,
+                volume,
+                pitch,
+                false,
+            ),
+            mc_bamboo_data::variant::SoundRef::Inline { id, range } => {
+                self.push_effect(Effect::InlineSound {
+                    id: id.clone(),
+                    range: *range,
+                    source,
+                    position,
+                    volume,
+                    pitch,
+                });
+            }
+        }
+    }
+
     /// `playSeededSound(null, x, y, z, sound, source, volume, pitch, seed)`，音符盒用。
     pub fn play_seeded_sound(
         &mut self,
@@ -8169,6 +8204,7 @@ mod tests {
                 Effect::Destroyed { pos, .. } => Some(pos),
                 Effect::BoneMealUsed { .. }
                 | Effect::OptionParticles { .. }
+                | Effect::InlineSound { .. }
                 | Effect::TorchBurnout { .. }
                 | Effect::FilledBucket { .. }
                 | Effect::EmptiedBucket { .. }

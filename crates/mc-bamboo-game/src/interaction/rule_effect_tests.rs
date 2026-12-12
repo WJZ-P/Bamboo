@@ -227,3 +227,49 @@ fn particle_range_uses_the_center_of_the_players_block() {
         }
     }
 }
+
+/// 包里定义的内联音效：声音包的 Holder 写 0 再写标识符和固定听距（官方 `ByteBufCodecs.holder`、
+/// `SoundEvent.DIRECT_STREAM_CODEC`），听距按固定值算，超出的玩家收不到。
+///
+/// A pack's inline sound: the sound packet's holder writes 0, the identifier and the fixed range
+/// (official `ByteBufCodecs.holder` and `SoundEvent.DIRECT_STREAM_CODEC`); hearing uses the fixed
+/// range, so players beyond it receive nothing.
+#[test]
+fn an_inline_sound_writes_its_identifier_and_fixed_range() {
+    use mc_bamboo_blocks::Effect;
+    let (mut region, captures) = region_with(
+        &[
+            (1, Vec3::new(4.5, 64.0, 0.5)),
+            (2, Vec3::new(20.5, 64.0, 0.5)),
+        ],
+        true,
+    );
+    super::send_effects(
+        &mut region,
+        None,
+        &[Effect::InlineSound {
+            id: "probe:chime".to_owned(),
+            range: Some(8.0),
+            source: mc_bamboo_data::sounds::PLAYERS,
+            position: Vec3::new(0.5, 64.0, 0.5),
+            volume: 1.0,
+            pitch: 1.0,
+        }],
+    );
+    region.links.flush();
+    let near = std::mem::take(&mut *captures[0].0.lock().unwrap());
+    let far = std::mem::take(&mut *captures[1].0.lock().unwrap());
+    assert!(
+        far.is_empty(),
+        "the fixed range of 8 keeps the far player out"
+    );
+    let mut holder = vec![0x00, 0x0b];
+    holder.extend_from_slice(b"probe:chime");
+    holder.push(0x01);
+    holder.extend_from_slice(&8.0_f32.to_be_bytes());
+    assert!(
+        near.windows(holder.len())
+            .any(|window| window == holder.as_slice()),
+        "the packet carries the inline holder"
+    );
+}

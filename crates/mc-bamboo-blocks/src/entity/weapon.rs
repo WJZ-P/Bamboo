@@ -279,8 +279,8 @@ fn in_spawnable_bounds(pos: BlockPos) -> bool {
         && (-30_000_000..30_000_000).contains(&pos.z)
 }
 
-/// `PlaySoundEffect` 的发声：只支持注册过的音效。 / The sound of `PlaySoundEffect`; registered
-/// sounds only.
+/// `PlaySoundEffect` 的发声：注册过的和内联的音效都发。 / The sound of `PlaySoundEffect`,
+/// registered or inline.
 pub fn play_effect_sound(
     world: &mut World<'_>,
     position: Vec3,
@@ -289,17 +289,7 @@ pub fn play_effect_sound(
     volume: f32,
     pitch: f32,
 ) {
-    let SoundRef::Registered(name) = sound else {
-        return;
-    };
-    world.play_sound(
-        position,
-        sounds::sound_event(name),
-        source,
-        volume,
-        pitch,
-        false,
-    );
+    world.play_sound_ref(position, sound, source, volume, pitch);
 }
 
 /// 近战命中后效果的落地点：被打的是实体表里的生物或玩家。攻击者自己受影响的效果（包里才有）

@@ -529,7 +529,22 @@ pub struct Explode {
     pub block_interaction: BlockInteraction,
     pub small_particle: Particle,
     pub large_particle: Particle,
+    /// `block_particles`：炸掉的方块飞出的加权粒子表，缺省为空。
+    /// `block_particles`: the weighted particles blown out of broken blocks, empty by default.
+    pub block_particles: Vec<ExplosionParticle>,
     pub sound: SoundRef,
+}
+
+/// 官方 `Weighted<ExplosionParticleInfo>`：粒子、`scaling`（缺省 1）、`speed`（缺省 1）和权重。
+///
+/// The official `Weighted<ExplosionParticleInfo>`: the particle, `scaling` (default 1), `speed`
+/// (default 1) and the weight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExplosionParticle {
+    pub particle: Particle,
+    pub scaling: f32,
+    pub speed: f32,
+    pub weight: i32,
 }
 
 /// 官方 `Level.ExplosionInteraction`。

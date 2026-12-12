@@ -11,7 +11,7 @@
 //! sounds, animations, durability and exhaustion follow vanilla 26.3's order.
 
 use mc_bamboo_blocks::{
-    CollisionContext, EntityContext, ExplosionStyle, LegacyRandom, World,
+    CollisionContext, EntityContext, LegacyRandom, World,
     enchantment::attack::level_draw,
     entity::{
         arrow::{clip_entity, clip_including_border},
@@ -438,35 +438,60 @@ fn can_smash_attack(player: &Player) -> bool {
     player.motion.fall_distance > SMASH_FALL_THRESHOLD && !player.sync.is_fall_flying()
 }
 
-/// 一次风爆：半径、`ServerExplosion` 打到的方块数和被推开的玩家 `(uid, 击退)`。
+/// 一次风爆：中心、定义（半径、粒子、音效）、`ServerExplosion` 打到的方块数和被推开的玩家
+/// `(uid, 击退)`。
 ///
-/// One wind burst: the radius, the block count and the pushed players `(uid, knockback)`.
+/// One wind burst: the centre, the definition (radius, particles, sound), the block count and the
+/// pushed players `(uid, knockback)`.
 struct WindBurst {
-    radius: f32,
+    center: Vec3,
+    explosion: mc_bamboo_blocks::enchantment::attack::AttackerExplosion,
     block_count: i32,
     hit_players: Vec<(i32, Vec3)>,
 }
 
 /// 风爆附魔的 `ExplodeEffect.apply`：`attribute_to_user` 缺省为假，来源实体是 `null`，
 /// 所以 `playSound` 恒真；`ServerLevel.explode` 把爆炸包发给 64 格内每名玩家，各带
-/// `getHitPlayers` 里自己那份击退。粒子 / 音效是风弹那一套（`GUST_EMITTER_SMALL` /
-/// `GUST_EMITTER_LARGE`、空方块粒子表、`entity.wind_charge.wind_burst`），`TRIGGER`
-/// 算与方块交互，半径 3.5 不算小爆炸。
+/// `getHitPlayers` 里自己那份击退。粒子、方块粒子表和音效都照定义（原版是风弹那一套：
+/// `GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`、空表、`entity.wind_charge.wind_burst`），
+/// 半径小于 2 用小粒子。
 ///
 /// The wind burst's `ExplodeEffect.apply`: `attribute_to_user` defaults to false, so the
 /// source is `null` and `playSound` is always true; `ServerLevel.explode` sends the packet to
-/// every player within 64 blocks with their own `getHitPlayers` knockback. Wind charge
-/// particles and sound; `TRIGGER` interacts with blocks and radius 3.5 is not small.
-fn send_wind_burst_explode(region: &mut Region, center: Vec3, burst: &WindBurst) {
-    interaction::send_explode(
+/// every player within 64 blocks with their own `getHitPlayers` knockback. The particles, block
+/// particles and sound follow the definition (vanilla uses the wind charge set); a radius below 2
+/// takes the small particle.
+fn send_wind_burst_explode(region: &mut Region, burst: &WindBurst) {
+    let explosion = &burst.explosion;
+    let particle = if explosion.radius < 2.0 {
+        &explosion.small_particle
+    } else {
+        &explosion.large_particle
+    };
+    let block_particles: Vec<_> = explosion
+        .block_particles
+        .iter()
+        .map(|entry| mc_bamboo_protocol::packet::play::BlockParticle {
+            particle: entry.particle.kind,
+            options: &entry.particle.options,
+            scaling: entry.scaling,
+            speed: entry.speed,
+            weight: entry.weight,
+        })
+        .collect();
+    interaction::send_custom_explode(
         region,
-        center,
-        burst.radius,
-        burst.block_count,
-        &burst.hit_players,
-        burst.radius < 2.0,
-        true,
-        ExplosionStyle::WindCharge,
+        &interaction::CustomExplode {
+            center: burst.center,
+            radius: explosion.radius,
+            block_count: burst.block_count,
+            hit_players: &burst.hit_players,
+            particle: particle.kind,
+            particle_options: &particle.options,
+            sound: &explosion.sound,
+            block_particles: &block_particles,
+            play_sound: true,
+        },
     );
 }
 
@@ -1974,11 +1999,19 @@ fn land_attack(
                 &attacker,
                 &mut level_draw(world.random()),
             );
-            if let Some((radius, multiplier)) = explosion {
-                let (block_count, hit_players) =
-                    world.explode_wind_burst(plan.position, radius, multiplier);
+            if let Some(explosion) = explosion {
+                // `ExplodeEffect.apply`：中心是受影响实体的位置加 `offset`。
+                // `ExplodeEffect.apply`: the centre is the affected entity's position plus `offset`.
+                let [dx, dy, dz] = explosion.offset;
+                let center = plan.position.add(Vec3::new(dx, dy, dz));
+                let (block_count, hit_players) = world.explode_wind_burst(
+                    center,
+                    explosion.radius,
+                    explosion.knockback_multiplier,
+                );
                 wind_burst = Some(WindBurst {
-                    radius,
+                    center,
+                    explosion,
                     block_count,
                     hit_players,
                 });
@@ -2149,7 +2182,7 @@ fn finish_hit(
     // the attacker's server velocity is then bumped, so `set_entity_motion` keeps the smash
     // impulse.
     if let Some(burst) = wind_burst {
-        send_wind_burst_explode(region, plan.position, &burst);
+        send_wind_burst_explode(region, &burst);
         let knock = burst
             .hit_players
             .iter()
@@ -3640,9 +3673,7 @@ fn apply_self_effect(
                 return;
             }
             let index = (level - 1).clamp(0, choices.len() as i32 - 1) as usize;
-            let mc_bamboo_data::variant::SoundRef::Registered(name) = &choices[index] else {
-                return;
-            };
+            let sound = &choices[index];
             let sample = |provider: &FloatProvider, region: &mut Region| match *provider {
                 FloatProvider::Constant(value) => value,
                 FloatProvider::Uniform {
@@ -3661,14 +3692,7 @@ fn apply_self_effect(
             let effects = {
                 let (mut level, ticks) = region.block_level();
                 let mut world = World::new(&mut level, ticks);
-                world.play_sound(
-                    setup.position,
-                    sounds::sound_event(name),
-                    sounds::PLAYERS,
-                    volume,
-                    pitch,
-                    false,
-                );
+                world.play_sound_ref(setup.position, sound, sounds::PLAYERS, volume, pitch);
                 world.drain_effects()
             };
             interaction::send_effects(region, Some(id), &effects);

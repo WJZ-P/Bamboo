@@ -359,21 +359,37 @@ impl Facts for MeleeContext<'_> {
     }
 }
 
+/// 一次附魔爆炸：按等级算好的半径和击退倍率，以及定义里的粒子和音效（发爆炸包用）。
+///
+/// One enchantment explosion: the radius and knockback multiplier for the level, plus the
+/// definition's particles and sound (for the explosion packet).
+#[derive(Debug, Clone, PartialEq)]
+pub struct AttackerExplosion {
+    /// 爆炸中心相对受影响实体位置的偏移。 / The centre's offset from the affected entity.
+    pub offset: [f64; 3],
+    pub radius: f32,
+    pub knockback_multiplier: f32,
+    pub small_particle: mc_bamboo_data::enchantment::Particle,
+    pub large_particle: mc_bamboo_data::enchantment::Particle,
+    pub block_particles: Vec<mc_bamboo_data::enchantment::ExplosionParticle>,
+    pub sound: SoundRef,
+}
+
 /// 攻击者武器上 `enchanted: attacker`、`affected: attacker` 的 `explode`（原版风爆）在近战伤害
-/// 上下文里成立的第一个：返回（半径，击退倍率）。击退倍率没写时是 1（默认的
-/// `ExplosionDamageCalculator`）。
+/// 上下文里成立的第一个。击退倍率没写时是 1（默认的 `ExplosionDamageCalculator`）；半径照
+/// `ExplodeEffect.apply` 取 `max(radius, 0)`。
 ///
 /// The first `explode` with `enchanted: attacker` and `affected: attacker` on the attacker's
-/// weapon (vanilla wind burst) that holds in melee damage context: returns (radius, knockback
-/// multiplier). Without a knockback multiplier it is 1 (the default
-/// `ExplosionDamageCalculator`).
+/// weapon (vanilla wind burst) that holds in melee damage context. Without a knockback multiplier
+/// it is 1 (the default `ExplosionDamageCalculator`); the radius is `max(radius, 0)` as
+/// `ExplodeEffect.apply` takes it.
 pub fn attacker_explosion(
     held: &ItemStack,
     struck: Option<&Struck>,
     kind: DamageKind,
     attacker: &Attacker,
     random: &mut dyn FnMut() -> f32,
-) -> Option<(f32, f32)> {
+) -> Option<AttackerExplosion> {
     let mut found = None;
     super::with_table(|table| {
         crate::entity::mob::damage::for_each_enchantment(held, |id, level| {
@@ -405,7 +421,15 @@ pub fn attacker_explosion(
                     .knockback_multiplier
                     .as_ref()
                     .map_or(1.0, |value| value.calculate(level));
-                found = Some((explode.radius.calculate(level), multiplier));
+                found = Some(AttackerExplosion {
+                    offset: explode.offset,
+                    radius: explode.radius.calculate(level).max(0.0),
+                    knockback_multiplier: multiplier,
+                    small_particle: explode.small_particle.clone(),
+                    large_particle: explode.large_particle.clone(),
+                    block_particles: explode.block_particles.clone(),
+                    sound: explode.sound.clone(),
+                });
                 return;
             }
         });

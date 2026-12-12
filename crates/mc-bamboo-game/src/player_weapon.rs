@@ -15,6 +15,7 @@ use mc_bamboo_blocks::{
     entity::arrow::{ArrowShot, Pickup, TridentShot},
 };
 use mc_bamboo_core::{Hand, Vec3, mth};
+use mc_bamboo_data::variant::SoundRef;
 use mc_bamboo_data::{items, registries::data_component_type as kinds, sounds, tags::item_tags};
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, PatchEntry, defaults, stack::ItemStackTemplate},
@@ -238,12 +239,14 @@ fn charge_tick(region: &mut Region, id: PlayerId, hand: Hand, time_held: i32) {
         }
     }
     let position = player_position(region, id);
-    let (start_sound, mid_sound) = charging_sounds(&stack);
-    if play_start && let Some(name) = start_sound {
-        play_sound(region, position, name, 0.5, 1.0);
-    }
-    if play_mid && let Some(name) = mid_sound {
-        play_sound(region, position, name, 0.5, 1.0);
+    if play_start || play_mid {
+        let (start_sound, mid_sound) = charging_sounds(&stack);
+        if play_start && let Some(sound) = &start_sound {
+            play_sound_ref(region, position, sound, 0.5, 1.0);
+        }
+        if play_mid && let Some(sound) = &mid_sound {
+            play_sound_ref(region, position, sound, 0.5, 1.0);
+        }
     }
     if percent >= 1.0 && !is_charged(&stack) && load_projectiles(region, id, hand) {
         let pitch = 1.0 / (level_random_float(region) * 0.5 + 1.0) + 0.2;
@@ -391,23 +394,16 @@ fn trident_spin_strength(stack: &ItemStack) -> f32 {
 ///
 /// `EnchantmentHelper.pickHighestLevel(stack, TRIDENT_SOUND).orElse(TRIDENT_THROW)`:
 /// one sound per riptide level, else the ordinary throw sound.
-fn trident_sound(stack: &ItemStack) -> &'static str {
+fn trident_sound(stack: &ItemStack) -> SoundRef {
     mc_bamboo_blocks::enchantment::entity::pick_highest_level(
         stack,
         |effects| &effects.trident_sound,
-        |sound| registered_sound(sound).unwrap_or("minecraft:item.trident.throw"),
+        |sound| {
+            sound
+                .cloned()
+                .unwrap_or(SoundRef::Registered("minecraft:item.trident.throw"))
+        },
     )
-}
-
-/// 注册表里的音效名；内联音效（包里才有）还不支持，按没有处理。
-///
-/// The registered sound name; inline sounds (only packs have them) are not supported yet and
-/// count as none.
-fn registered_sound(sound: Option<&mc_bamboo_data::variant::SoundRef>) -> Option<&'static str> {
-    match sound? {
-        mc_bamboo_data::variant::SoundRef::Registered(name) => Some(name),
-        mc_bamboo_data::variant::SoundRef::Inline { .. } => None,
-    }
 }
 
 /// `TridentItem.releaseUsing`：蓄力门槛、激流 / 水雨与乘客判定、耐久、统计和音效，
@@ -474,7 +470,7 @@ fn throw_trident(
     hand: Hand,
     weapon: &ItemStack,
     creative: bool,
-    sound: &str,
+    sound: SoundRef,
 ) {
     let Some(position) = player_eye(region, id) else {
         return;
@@ -524,7 +520,7 @@ fn throw_trident(
         world.spawn_trident_shot(shot);
     }
     // `level.playSound(null, player, tridentSound, PLAYERS, 1, 1)`。
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+    play_sound_ref(region, player_position(region, id), &sound, 1.0, 1.0);
 }
 
 /// 激流：服务端只做官方服务端那一侧的事 —— 自旋攻击计时、生物标志位、碰实体
@@ -533,7 +529,7 @@ fn throw_trident(
 /// Riptide: the server only does its own side — the spin-attack timer, the
 /// living flag, contact damage, sound and stat. The push / hop motion is
 /// client-predicted and not simulated here.
-fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: &str) {
+fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: SoundRef) {
     crate::player_auto_spin::start(
         region,
         id,
@@ -541,7 +537,7 @@ fn riptide(region: &mut Region, id: PlayerId, weapon: &ItemStack, sound: &str) {
         AUTO_SPIN_ATTACK_DAMAGE,
         weapon.clone(),
     );
-    play_sound(region, player_position(region, id), sound, 1.0, 1.0);
+    play_sound_ref(region, player_position(region, id), &sound, 1.0, 1.0);
 }
 
 /// `BowItem.releaseUsing` 里的射击部分。
@@ -1036,19 +1032,20 @@ fn is_intangible(stack: &ItemStack) -> bool {
 /// `CrossbowItem.getChargingSounds`：快速装填换开始音效。
 ///
 /// `getChargingSounds`: Quick Charge swaps the start sound.
-fn charging_sounds(stack: &ItemStack) -> (Option<&'static str>, Option<&'static str>) {
+fn charging_sounds(stack: &ItemStack) -> (Option<SoundRef>, Option<SoundRef>) {
     // `EnchantmentHelper.pickHighestLevel(stack, CROSSBOW_CHARGING_SOUNDS).orElse(DEFAULT)`。
     mc_bamboo_blocks::enchantment::entity::pick_highest_level(
         stack,
         |effects| &effects.crossbow_charging_sounds,
         |sounds| match sounds {
-            Some(sounds) => (
-                registered_sound(sounds.start.as_ref()),
-                registered_sound(sounds.mid.as_ref()),
-            ),
+            Some(sounds) => (sounds.start.clone(), sounds.mid.clone()),
             None => (
-                Some("minecraft:item.crossbow.loading_start"),
-                Some("minecraft:item.crossbow.loading_middle"),
+                Some(SoundRef::Registered(
+                    "minecraft:item.crossbow.loading_start",
+                )),
+                Some(SoundRef::Registered(
+                    "minecraft:item.crossbow.loading_middle",
+                )),
             ),
         },
     )
@@ -1256,6 +1253,27 @@ pub(crate) fn sync_slots(
 ///
 /// The temporary `World` only records the sound in its effect list, so the effects must
 /// be drained and sent before it is dropped, or no player hears it.
+/// [`play_sound`] 的数据版：注册过的或内联的音效（包里定义的）。
+/// The data form of [`play_sound`]: a registered or an inline sound (defined by a pack).
+pub(crate) fn play_sound_ref(
+    region: &mut Region,
+    position: Option<Vec3>,
+    sound: &SoundRef,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(position) = position else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.play_sound_ref(position, sound, sounds::PLAYERS, volume, pitch);
+        world.drain_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
+}
+
 pub(crate) fn play_sound(
     region: &mut Region,
     position: Option<Vec3>,
@@ -1313,7 +1331,10 @@ mod tests {
     fn riptide_strength_and_sound_follow_the_26_3_effect_data() {
         let plain = ItemStack::new(items::TRIDENT, 1);
         assert_eq!(trident_spin_strength(&plain), 0.0);
-        assert_eq!(trident_sound(&plain), "minecraft:item.trident.throw");
+        assert_eq!(
+            trident_sound(&plain),
+            SoundRef::Registered("minecraft:item.trident.throw")
+        );
         for (level, strength, sound) in [
             (1, 1.5, "minecraft:item.trident.riptide_1"),
             (2, 2.25, "minecraft:item.trident.riptide_2"),
@@ -1321,7 +1342,7 @@ mod tests {
         ] {
             let stack = enchanted("minecraft:riptide", level);
             assert_eq!(trident_spin_strength(&stack), strength);
-            assert_eq!(trident_sound(&stack), sound);
+            assert_eq!(trident_sound(&stack), SoundRef::Registered(sound));
         }
     }
 }

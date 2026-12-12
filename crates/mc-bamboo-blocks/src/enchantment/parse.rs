@@ -13,9 +13,9 @@ use mc_bamboo_data::{
         AttributeEffect, AttributeOperation, BlockCheck, BlockInteraction, BlockMatch, Bounds,
         Chance, ChargingSounds, Condition, Conditional, Cost, DamageSourcePredicate, Effects,
         Enchantment, EntityEffect, EntityFlags, EntityPredicate, EntityTarget, Explode,
-        FloatProvider, FluidMatch, HolderSet, IntBounds, ItemPredicate, KeySet, LevelValue,
-        LocationPredicate, Movement, Particle, PlayerPredicate, PositionSource, SlotGroup,
-        StateSource, StateValue, Target, Targeted, ValueEffect, VelocitySource,
+        ExplosionParticle, FloatProvider, FluidMatch, HolderSet, IntBounds, ItemPredicate, KeySet,
+        LevelValue, LocationPredicate, Movement, Particle, PlayerPredicate, PositionSource,
+        SlotGroup, StateSource, StateValue, Target, Targeted, ValueEffect, VelocitySource,
     },
     registries,
     variant::SoundRef,
@@ -553,9 +553,21 @@ impl Reader<'_> {
                             options: Vec::new(),
                         })
                 };
-                if field(fields, "block_particles").is_some() {
-                    self.unsupported("explode block_particles");
-                }
+                // `WeightedList.codec(ExplosionParticleInfo.CODEC)`：每项把粒子信息和 `weight` 摊在
+                // 同一个复合里。 / Each entry flattens the particle info and `weight` together.
+                let block_particles = list(field(fields, "block_particles"))
+                    .iter()
+                    .filter_map(|entry| {
+                        let entry_fields = compound(entry);
+                        let particle = self.particle(field(entry_fields, "particle")?)?;
+                        Some(ExplosionParticle {
+                            particle,
+                            scaling: float(field(entry_fields, "scaling")).unwrap_or(1.0),
+                            speed: float(field(entry_fields, "speed")).unwrap_or(1.0),
+                            weight: int(field(entry_fields, "weight")).unwrap_or(0),
+                        })
+                    })
+                    .collect();
                 EntityEffect::Explode(Box::new(Explode {
                     attribute_to_user: boolean(field(fields, "attribute_to_user")).unwrap_or(false),
                     damage_type: string(field(fields, "damage_type")).map(str::to_owned),
@@ -575,6 +587,7 @@ impl Reader<'_> {
                     },
                     small_particle: particle(self, "small_particle"),
                     large_particle: particle(self, "large_particle"),
+                    block_particles,
                     sound: field(fields, "sound")
                         .and_then(|tag| self.sound(tag))
                         .unwrap_or(SoundRef::Inline {

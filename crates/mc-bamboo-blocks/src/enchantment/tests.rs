@@ -703,3 +703,212 @@ fn killer_programs_follow_the_definitions() {
 fn no_draw() -> f32 {
     panic!("vanilla enchantments draw nothing here")
 }
+
+/// 风爆的爆炸参数照定义：原版是半径 3.5、无偏移、`GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`、
+/// 空方块粒子表和 `entity.wind_charge.wind_burst`，击退倍率按 `lookup` 取；条件要攻击者没在飞、
+/// 下落至少 1.5 格。包里写的方块粒子（`scaling` / `speed` 缺省 1）和内联音效原样读出。
+///
+/// Wind Burst's explosion follows its definition: vanilla is radius 3.5 without offset,
+/// `GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`, no block particles and
+/// `entity.wind_charge.wind_burst`, with the knockback multiplier from `lookup`; the attacker must
+/// not be flying and must have fallen at least 1.5 blocks. A pack's block particles (`scaling` and
+/// `speed` default to 1) and inline sound are read as written.
+#[test]
+fn explode_effects_carry_the_definition_particles_and_sound() {
+    use mc_bamboo_data::{
+        enchantment::{ExplosionParticle, Particle},
+        items,
+        registries::{entity_type, particle_type},
+        variant::SoundRef,
+    };
+
+    use super::attack::{Attacker, Struck, attacker_explosion};
+    use crate::entity::mob::DamageKind;
+
+    let mace = enchanted(items::MACE, &[("minecraft:wind_burst", 2)]);
+    let attacker = |flying: bool, fall_distance: f64| Attacker {
+        entity_type: entity_type::PLAYER,
+        position: [0.0, 64.0, 0.0],
+        on_ground: false,
+        flying,
+        fall_distance,
+    };
+    let struck = Struck::of_type(entity_type::COW);
+    let burst = attacker_explosion(
+        &mace,
+        Some(&struck),
+        DamageKind::PlayerAttack,
+        &attacker(false, 2.0),
+        &mut no_draw,
+    )
+    .expect("a smash bursts");
+    assert_eq!(burst.offset, [0.0; 3]);
+    assert_eq!(burst.radius, 3.5);
+    assert_eq!(burst.knockback_multiplier, 1.75);
+    assert_eq!(burst.small_particle.kind, particle_type::GUST_EMITTER_SMALL);
+    assert_eq!(burst.large_particle.kind, particle_type::GUST_EMITTER_LARGE);
+    assert!(burst.block_particles.is_empty());
+    assert_eq!(
+        burst.sound,
+        SoundRef::Registered("minecraft:entity.wind_charge.wind_burst")
+    );
+    for (flying, fall) in [(true, 2.0), (false, 1.0)] {
+        assert!(
+            attacker_explosion(
+                &mace,
+                Some(&struck),
+                DamageKind::PlayerAttack,
+                &attacker(flying, fall),
+                &mut no_draw,
+            )
+            .is_none()
+        );
+    }
+
+    let tag = mc_bamboo_nbt::Tag::Compound(vec![
+        (
+            "description".to_owned(),
+            mc_bamboo_nbt::Tag::String("x".to_owned()),
+        ),
+        (
+            "supported_items".to_owned(),
+            mc_bamboo_nbt::Tag::String("minecraft:mace".to_owned()),
+        ),
+        ("weight".to_owned(), mc_bamboo_nbt::Tag::Int(1)),
+        ("max_level".to_owned(), mc_bamboo_nbt::Tag::Int(1)),
+        (
+            "min_cost".to_owned(),
+            mc_bamboo_nbt::Tag::Compound(vec![
+                ("base".to_owned(), mc_bamboo_nbt::Tag::Int(1)),
+                (
+                    "per_level_above_first".to_owned(),
+                    mc_bamboo_nbt::Tag::Int(1),
+                ),
+            ]),
+        ),
+        (
+            "max_cost".to_owned(),
+            mc_bamboo_nbt::Tag::Compound(vec![
+                ("base".to_owned(), mc_bamboo_nbt::Tag::Int(1)),
+                (
+                    "per_level_above_first".to_owned(),
+                    mc_bamboo_nbt::Tag::Int(1),
+                ),
+            ]),
+        ),
+        ("anvil_cost".to_owned(), mc_bamboo_nbt::Tag::Int(1)),
+        (
+            "slots".to_owned(),
+            mc_bamboo_nbt::Tag::List(vec![mc_bamboo_nbt::Tag::String("mainhand".to_owned())]),
+        ),
+        (
+            "effects".to_owned(),
+            mc_bamboo_nbt::Tag::Compound(vec![(
+                "minecraft:post_attack".to_owned(),
+                mc_bamboo_nbt::Tag::List(vec![mc_bamboo_nbt::Tag::Compound(vec![
+                    (
+                        "enchanted".to_owned(),
+                        mc_bamboo_nbt::Tag::String("attacker".to_owned()),
+                    ),
+                    (
+                        "affected".to_owned(),
+                        mc_bamboo_nbt::Tag::String("attacker".to_owned()),
+                    ),
+                    (
+                        "effect".to_owned(),
+                        mc_bamboo_nbt::Tag::Compound(vec![
+                            (
+                                "type".to_owned(),
+                                mc_bamboo_nbt::Tag::String("minecraft:explode".to_owned()),
+                            ),
+                            ("radius".to_owned(), mc_bamboo_nbt::Tag::Float(1.5)),
+                            (
+                                "offset".to_owned(),
+                                mc_bamboo_nbt::Tag::List(vec![
+                                    mc_bamboo_nbt::Tag::Double(0.0),
+                                    mc_bamboo_nbt::Tag::Double(1.0),
+                                    mc_bamboo_nbt::Tag::Double(0.0),
+                                ]),
+                            ),
+                            (
+                                "block_interaction".to_owned(),
+                                mc_bamboo_nbt::Tag::String("trigger".to_owned()),
+                            ),
+                            (
+                                "small_particle".to_owned(),
+                                mc_bamboo_nbt::Tag::Compound(vec![(
+                                    "type".to_owned(),
+                                    mc_bamboo_nbt::Tag::String("minecraft:flame".to_owned()),
+                                )]),
+                            ),
+                            (
+                                "large_particle".to_owned(),
+                                mc_bamboo_nbt::Tag::Compound(vec![(
+                                    "type".to_owned(),
+                                    mc_bamboo_nbt::Tag::String("minecraft:explosion".to_owned()),
+                                )]),
+                            ),
+                            (
+                                "block_particles".to_owned(),
+                                mc_bamboo_nbt::Tag::List(vec![mc_bamboo_nbt::Tag::Compound(vec![
+                                    (
+                                        "particle".to_owned(),
+                                        mc_bamboo_nbt::Tag::Compound(vec![(
+                                            "type".to_owned(),
+                                            mc_bamboo_nbt::Tag::String(
+                                                "minecraft:smoke".to_owned(),
+                                            ),
+                                        )]),
+                                    ),
+                                    ("speed".to_owned(), mc_bamboo_nbt::Tag::Float(0.25)),
+                                    ("weight".to_owned(), mc_bamboo_nbt::Tag::Int(4)),
+                                ])]),
+                            ),
+                            (
+                                "sound".to_owned(),
+                                mc_bamboo_nbt::Tag::Compound(vec![
+                                    (
+                                        "sound_id".to_owned(),
+                                        mc_bamboo_nbt::Tag::String("probe:pop".to_owned()),
+                                    ),
+                                    ("range".to_owned(), mc_bamboo_nbt::Tag::Float(24.0)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                ])]),
+            )]),
+        ),
+    ]);
+    let keys = vec!["probe:pop".to_owned()];
+    let env = super::parse::ParseEnv {
+        enchantment_keys: &keys,
+        particle: &super::parse::simple_particle,
+    };
+    let parsed = super::parse::enchantment("probe:pop", &tag, &env);
+    assert!(parsed.unsupported.is_empty(), "{:?}", parsed.unsupported);
+    let EntityEffect::Explode(explode) = &parsed.effects.post_attack[0].effect else {
+        panic!("an explode effect");
+    };
+    assert_eq!(explode.offset, [0.0, 1.0, 0.0]);
+    assert_eq!(explode.small_particle.kind, particle_type::FLAME);
+    assert_eq!(
+        explode.block_particles,
+        vec![ExplosionParticle {
+            particle: Particle {
+                kind: particle_type::SMOKE,
+                options: Vec::new(),
+            },
+            scaling: 1.0,
+            speed: 0.25,
+            weight: 4,
+        }]
+    );
+    assert_eq!(
+        explode.sound,
+        SoundRef::Inline {
+            id: "probe:pop".to_owned(),
+            range: Some(24.0),
+        }
+    );
+}
