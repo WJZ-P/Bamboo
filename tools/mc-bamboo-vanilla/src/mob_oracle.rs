@@ -1056,6 +1056,11 @@ struct CowSetup {
     /// The chicken's starting `eggTime` (vanilla rolls it before the scene reseed).
     #[serde(default)]
     egg: i32,
+    /// 鱿鱼构造时取的触手速度（`float` 原始位），0 表示不是鱿鱼。
+    ///
+    /// The squid's constructor-drawn tentacle speed (raw `float` bits); 0 for non-squids.
+    #[serde(default)]
+    tentacle: u32,
     /// 大脑传感器构造时取的起始延迟和犰狳的掉鳞甲计时（官方报过来）。
     ///
     /// The brain sensor start delays and armadillo scute timer drawn at construction.
@@ -3878,6 +3883,10 @@ impl Report {
                     19 => mc_bamboo_blocks::entity::mob::MobType::Tadpole,
                     20 => mc_bamboo_blocks::entity::mob::MobType::Camel,
                     24 => mc_bamboo_blocks::entity::mob::MobType::Sniffer,
+                    // 26 美西螈、27 鱿鱼：美西螈大脑场景。
+                    // 26 axolotl, 27 squid: the axolotl brain scenes.
+                    26 => mc_bamboo_blocks::entity::mob::MobType::Axolotl,
+                    27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
                     25 => mc_bamboo_blocks::entity::mob::MobType::SkeletonHorse,
                     15 => mc_bamboo_blocks::entity::mob::MobType::Panda,
                     16 => mc_bamboo_blocks::entity::mob::MobType::PolarBear,
@@ -3982,6 +3991,9 @@ impl Report {
                         // The chicken's egg timer comes from Java (drawn in its constructor).
                         if cow.egg > 0 {
                             mob.egg_time = cow.egg;
+                        }
+                        if cow.tentacle != 0 {
+                            mob.squid.tentacle_speed = f32::from_bits(cow.tentacle);
                         }
                         if cow.temper >= 0
                             && let Some(state) = mob.equine.as_mut()
@@ -8434,6 +8446,14 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.tame
                 .owner
                 .map_or_else(|| "-".to_owned(), |uuid| uuid_text(&uuid)),
+        ),
+        // 美西螈：花色、装死、桶装。
+        // Axolotls: variant, playing dead and from-bucket.
+        MobType::Axolotl => format!(
+            "axolotl:{}|{}|{}",
+            mob.axolotl.variant,
+            u8::from(mob.axolotl.playing_dead),
+            u8::from(mob.axolotl.from_bucket),
         ),
         MobType::Parrot => format!(
             "t{}|o{}|s{}|v{}|r{}",

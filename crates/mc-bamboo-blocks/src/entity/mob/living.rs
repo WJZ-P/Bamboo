@@ -425,11 +425,6 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
         });
         super::happy_ghast::tick_end(me, mob, player_above);
     }
-    // `Axolotl.customServerAiStep` 尾部：把 `PLAY_DEAD_TICKS` 记忆映射成元数据。
-    // Tail of `Axolotl.customServerAiStep`: map the PLAY_DEAD_TICKS memory to metadata.
-    if mob.mob_type == super::MobType::Axolotl {
-        super::axolotl::sync_playing_dead(mob);
-    }
     // `CopperGolem.tick` 在 `super.tick()` 之后：氧化计时与变雕像。
     // `CopperGolem.tick` after `super.tick()`: the weathering clock and statue conversion.
     if mob.mob_type == super::MobType::CopperGolem && !me.removed {
@@ -2837,8 +2832,12 @@ fn tick_controls(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         super::drowned::move_control_tick(me, mob, ctx.blocks(), target, target_in_water);
         look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::Axolotl {
-        // `AxolotlMoveControl` / `AxolotlLookControl`：装死时两支都停。
-        // `AxolotlMoveControl` / `AxolotlLookControl`: both stop while playing dead.
+        // `Axolotl.customServerAiStep` 尾部先把 `PLAY_DEAD_TICKS` 记忆映射成元数据，
+        // 同一刻接着跑的 `AxolotlMoveControl` / `AxolotlLookControl` 装死时两支都停。
+        // The tail of `Axolotl.customServerAiStep` maps the `PLAY_DEAD_TICKS` memory to the
+        // metadata first; the `AxolotlMoveControl` / `AxolotlLookControl` ticks that follow
+        // in the same tick both stop while playing dead.
+        super::axolotl::sync_playing_dead(mob);
         super::axolotl::move_control_tick(me, mob);
         super::axolotl::look_control_tick(me, mob);
     } else if mob.mob_type == super::MobType::Vex {
@@ -2991,12 +2990,14 @@ fn tick_brains(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, decision
     }
 }
 
-/// `Mob.getHeadRotSpeed()`：青蛙 35，其余 10。
+/// `Mob.getHeadRotSpeed()`：青蛙 35，旋风人 25，其余 10。
 ///
-/// `Mob.getHeadRotSpeed()`: 35 for frogs, 10 otherwise.
+/// `Mob.getHeadRotSpeed()`: 35 for frogs, 25 for breezes, otherwise 10.
 pub(crate) fn head_rot_speed(mob: &Mob) -> f32 {
     if mob.mob_type == super::MobType::Frog {
         35.0
+    } else if mob.mob_type == super::MobType::Breeze {
+        25.0
     } else {
         control::HEAD_ROT_SPEED as f32
     }
@@ -3157,11 +3158,19 @@ fn look_control_tick_with(me: &mut Entity, mob: &mut Mob, reset_x_rot: bool) {
     }
 }
 
-/// `Mob.getMaxHeadYRot()`：犰狳受惊时 0、平时 32，其余 75。
+/// `Mob.getMaxHeadYRot()`：犰狳受惊时 0、平时 32，美西螈和海豚 1，旋风人 30，其余 75。
 ///
-/// `Mob.getMaxHeadYRot()`: 0 for a scared armadillo, 32 otherwise; 75 for the rest.
-fn max_head_y_rot(mob: &Mob) -> f32 {
-    if mob.mob_type == super::MobType::Armadillo {
+/// `Mob.getMaxHeadYRot()`: 0 for a scared armadillo, 32 otherwise; 1 for axolotls and
+/// dolphins, 30 for breezes, 75 for the rest.
+pub(crate) fn max_head_y_rot(mob: &Mob) -> f32 {
+    if matches!(
+        mob.mob_type,
+        super::MobType::Axolotl | super::MobType::Dolphin
+    ) {
+        1.0
+    } else if mob.mob_type == super::MobType::Breeze {
+        30.0
+    } else if mob.mob_type == super::MobType::Armadillo {
         super::armadillo::max_head_y_rot(mob)
     } else if mob.mob_type == super::MobType::Goat {
         // `Goat.getMaxHeadYRot`。

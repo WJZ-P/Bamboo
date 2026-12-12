@@ -809,13 +809,8 @@ impl Kind {
                     // `setLookAt(pos)` 用 `getHeadRotSpeed()` 和 `getMaxHeadXRot()`。
                     // `setLookAt(pos)` uses `getHeadRotSpeed()` and `getMaxHeadXRot()`.
                     let speed = living::head_rot_speed(cx.mob);
-                    cx.mob.look.set_look_at(
-                        at.x,
-                        at.y,
-                        at.z,
-                        speed,
-                        super::super::control::MAX_HEAD_X_ROT as f32,
-                    );
+                    let x_max = super::super::goals::max_head_x_rot(cx.mob);
+                    cx.mob.look.set_look_at(at.x, at.y, at.z, speed, x_max);
                 }
             }
             Self::MoveToTargetSink(sink) => move_sink_tick(sink, cx),

@@ -6869,11 +6869,20 @@ pub(super) fn target_goal_can_continue(me: &Entity, mob: &Mob, ctx: &dyn EntityC
     combat_target(me, mob, ctx).is_some_and(|target| target_in_follow_range(me, mob, target))
 }
 
-/// `Mob.getMaxHeadXRot`：坐着的狼是 20，其余 40。
+/// `Mob.getMaxHeadXRot`：坐着的狼是 20，美西螈和海豚 1，史莱姆一支（`AbstractCubeMob`）0，
+/// 其余 40。
 ///
-/// `Mob.getMaxHeadXRot`: 20 for a sitting wolf, otherwise 40.
+/// `Mob.getMaxHeadXRot`: 20 for a sitting wolf, 1 for axolotls and dolphins, 0 for the
+/// `AbstractCubeMob` family, otherwise 40.
 pub(crate) fn max_head_x_rot(mob: &Mob) -> f32 {
-    if mob.mob_type == super::MobType::Wolf {
+    if matches!(
+        mob.mob_type,
+        super::MobType::Axolotl | super::MobType::Dolphin
+    ) {
+        1.0
+    } else if mob.mob_type.is_cube_mob() {
+        0.0
+    } else if mob.mob_type == super::MobType::Wolf {
         super::wolf::max_head_x_rot(mob)
     } else if super::guardian::is_guardian(mob.mob_type) {
         // `Guardian.getMaxHeadXRot()` = 180。

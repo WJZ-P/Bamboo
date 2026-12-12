@@ -2460,6 +2460,10 @@ public final class MobOracle {
                 || mob instanceof net.minecraft.world.entity.monster.Enderman) {
             return hostileVariant(mob);
         }
+        if (mob instanceof net.minecraft.world.entity.animal.axolotl.Axolotl axolotl) {
+            return "axolotl:" + axolotl.getVariant().getId() + "|" + (axolotl.isPlayingDead() ? 1 : 0)
+                    + "|" + (axolotl.fromBucket() ? 1 : 0);
+        }
         if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot parrot) {
             return "t" + (parrot.isTame() ? 1 : 0)
                     + "|o" + (parrot.isOrderedToSit() ? 1 : 0)
@@ -3004,6 +3008,7 @@ public final class MobOracle {
             FrogScenes.add(scenes);
             CamelScenes.add(scenes);
             SnifferScenes.add(scenes);
+            AxolotlScenes.add(scenes);
         }
 
         /**
@@ -4407,6 +4412,71 @@ public final class MobOracle {
     }
 
     /** 嗅探兽场景：闲逛、嗅闻、走过去挖土掉种子、记下挖过的位置、繁殖产蛋。 */
+    /**
+     * 美西螈开着 AI 逐刻跑大脑：水池里游荡、捕猎鱿鱼、挨打装死、在岸上找水。
+     * 逐刻比位置、速度、朝向、血量、氧气、随机源、大脑（活动 / 在跑的行为 / 全部记忆）
+     * 和美西螈自己的花色 / 装死 / 桶装标志。
+     *
+     * <p>Axolotls with AI running their brain tick by tick: idling in a pool, hunting a
+     * squid, playing dead after being hit, and looking for water on land. Each tick
+     * compares position, motion, rotation, health, air, random, the brain (activities,
+     * running behaviours, every memory) and the axolotl's variant / playing-dead /
+     * from-bucket flags.
+     */
+    static final class AxolotlScenes {
+        /** 场景编号：26 美西螈、27 鱿鱼。 / Scene kinds: 26 axolotl, 27 squid. */
+        static final int AXOLOTL = 26;
+        static final int SQUID = 27;
+
+        static void pool(Scene scene) {
+            Scenes.ground(scene, 10);
+            scene.fill(-10, 64, -10, 10, 67, 10, Scenes.WATER);
+        }
+
+        static void add(List<Scene> scenes) {
+            for (long seed : new long[] {11L, 23L}) {
+                // 只有美西螈：`IDLE` 里的游荡和随意看。
+                // A lone axolotl: wandering and looking around in `IDLE`.
+                Scene swim = new Scene("axolotl_ai_swim_" + seed).ticks(400);
+                pool(swim);
+                swim.mob(AXOLOTL, 0.5, 64.0, 0.5, 0.0F, seed, 0);
+                scenes.add(swim);
+            }
+            // 8 格内水里的鱿鱼是猎物：`AxolotlAttackablesSensor` 记下攻击目标，进 `FIGHT`
+            // 追上去咬，打死后记 `HAS_HUNTING_COOLDOWN`。
+            // A squid within 8 blocks in the water is prey: `AxolotlAttackablesSensor` records
+            // it, the axolotl enters `FIGHT`, chases and bites, and on the kill records
+            // `HAS_HUNTING_COOLDOWN`.
+            Scene hunt = new Scene("axolotl_ai_hunt_squid").ticks(400);
+            pool(hunt);
+            hunt.mob(AXOLOTL, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+            hunt.mob(SQUID, 4.5, 65.0, 0.5, 0.0F, 37L, 0);
+            scenes.add(hunt);
+            // 玩家先打掉一半多的血，再隔 20 刻打一下：`Axolotl.hurtServer` 掷中就记
+            // `PLAY_DEAD_TICKS` 200 刻，`PlayDead` 给再生、整只不动，倒数完回到 `IDLE`。
+            // The player first takes over half its health, then hits it every 20 ticks:
+            // a successful roll in `Axolotl.hurtServer` records `PLAY_DEAD_TICKS` for 200
+            // ticks, `PlayDead` grants regeneration and keeps it still, and it returns to
+            // `IDLE` when the countdown ends.
+            Scene dead = new Scene("axolotl_ai_play_dead").ticks(400);
+            pool(dead);
+            dead.mob(AXOLOTL, 0.5, 64.0, 0.5, 0.0F, 41L, 0);
+            dead.player(3.5, 64.0, 0.5, Items.AIR);
+            dead.hurts.add(new double[] {20, 0, 8.0, 0});
+            for (int tick = 40; tick <= 160; tick += 20) {
+                dead.hurts.add(new double[] {tick, 0, 1.0, 0});
+            }
+            scenes.add(dead);
+            // 岸上的美西螈：`TryFindWater` 往水边走，进水后照常游荡。
+            // An axolotl on land: `TryFindWater` walks it to the water, then it idles as usual.
+            Scene land = new Scene("axolotl_ai_land").ticks(300);
+            Scenes.ground(land, 10);
+            land.fill(3, 63, -10, 10, 63, 10, Scenes.WATER);
+            land.mob(AXOLOTL, -2.5, 64.0, 0.5, 0.0F, 43L, 0);
+            scenes.add(land);
+        }
+    }
+
     static final class SnifferScenes {
         static void add(List<Scene> scenes) {
             int seeds = BuiltInRegistries.ITEM.getId(Items.TORCHFLOWER_SEEDS);
@@ -8524,6 +8594,7 @@ public final class MobOracle {
                 || scene.name.startsWith("piglin_")
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
+                || scene.name.startsWith("axolotl_ai_")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
                 || scene.name.startsWith("creeper_") || scene.name.startsWith("spider_")
                 || scene.name.startsWith("cave_spider_") || scene.name.startsWith("enderman_")
@@ -39773,6 +39844,10 @@ public final class MobOracle {
                 case 19 -> EntityTypes.TADPOLE.create(level, EntitySpawnReason.COMMAND);
                 case 20 -> EntityTypes.CAMEL.create(level, EntitySpawnReason.COMMAND);
                 case 24 -> EntityTypes.SNIFFER.create(level, EntitySpawnReason.COMMAND);
+                // 26 美西螈、27 鱿鱼：美西螈大脑场景。
+                // 26 axolotl, 27 squid: the axolotl brain scenes.
+                case 26 -> EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
+                case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
                 // 25 骷髅马（陷阱马追击场景的载具）；`isTrap` 默认 false，不召额外骑手。
                 // 25 skeleton horse (the trap-horse chase vehicle); isTrap defaults to
                 // false, so no extra riders are summoned.
@@ -40107,6 +40182,10 @@ public final class MobOracle {
             // 鸡的蛋计时在构造时抽，Java 一侧报给 Bamboo 照填。
             // The chicken's egg timer is drawn at construction; report it to Bamboo.
             line.append(",\"egg\":").append(mobs.get(i) instanceof Chicken chicken ? chicken.eggTime : 0);
+            // 鱿鱼构造时取的触手速度（官方构造函数里抽，Bamboo 照抄这个值）。
+            // The squid's tentacle speed drawn in its constructor; Bamboo copies the value.
+            line.append(",\"tentacle\":").append(mobs.get(i) instanceof net.minecraft.world.entity.animal.squid.Squid squid
+                    ? Float.floatToRawIntBits(squidField("tentacleSpeed").getFloat(squid)) : 0);
             // 海龟场景：开局带蛋标志和家方块，Bamboo 一侧照填。
             // Turtle scenes: the starting has-egg flag and home position, mirrored by Bamboo.
             line.append(",\"turtleEgg\":").append(scene.turtleHasEgg);

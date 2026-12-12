@@ -664,8 +664,11 @@ fn melee_attack(cx: &mut Cx, cooldown: i32) -> bool {
     // `MeleeAttack`: `swingForAttack(MAIN_HAND)`, then `doHurtTarget`.
     super::super::swing::swing_for_attack(cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
-    cx.memories
-        .set_with_ttl(AttackCoolingDown, MemoryValue::Unit, i64::from(cooldown));
+    cx.memories.set_with_ttl(
+        AttackCoolingDown,
+        MemoryValue::Bool(true),
+        i64::from(cooldown),
+    );
     true
 }
 
