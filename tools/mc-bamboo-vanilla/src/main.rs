@@ -108,6 +108,7 @@
 //! mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
 //!     每种实体的配对元数据和「回到默认」时发的值，对官方 SynchedEntityData 的槽位、
 //!     序列化器和初始值逐字节核对（对不上原版客户端会断线）
+//! mc-bamboo-vanilla path-oracle <java 路径> [--only 前缀] [--break-self-test] [--show N]
 //! mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
 //!     把每个方块状态预算的寻路类型和官方 WalkNodeEvaluator 逐项对拍
 //! mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -258,6 +259,8 @@ mod pack_menu;
 mod pack_registry;
 #[cfg(feature = "oracle")]
 mod pack_resources_oracle;
+#[cfg(feature = "oracle")]
+mod path_oracle;
 #[cfg(feature = "oracle")]
 mod path_type_oracle;
 #[cfg(feature = "oracle")]
@@ -458,6 +461,8 @@ const NATURAL_SPAWN_SOURCE: &str = "tools/mc-bamboo-vanilla/java/NaturalSpawnOra
 #[cfg(feature = "oracle")]
 const BIOME_LOOKUP_SOURCE: &str = "tools/mc-bamboo-vanilla/java/BiomeLookupOracle.java";
 #[cfg(feature = "oracle")]
+const PATH_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PathOracle.java";
+#[cfg(feature = "oracle")]
 const PATH_TYPE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PathTypeOracle.java";
 #[cfg(feature = "oracle")]
 const STORAGE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/StorageOracle.java";
@@ -554,6 +559,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
       mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --break-self-test <name>]
       mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
+      mc-bamboo-vanilla path-oracle <java 路径> [--only 前缀] [--break-self-test] [--show N]
       mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla mob-oracle <java 路径> [--only 前缀] [--show N]
@@ -702,6 +708,7 @@ fn run() -> Result<(), String> {
         ["entity-data", java, ref options @ ..] => entity_data_cli(java, options),
         ["move-oracle", java, ref options @ ..] => move_oracle(java, options),
         ["mob-oracle", java, ref options @ ..] => mob_oracle(java, options),
+        ["path-oracle", java, ref options @ ..] => path_oracle(java, options),
         ["path-type", java, ref options @ ..] => path_type_oracle(java, options),
         ["storage", java, ref options @ ..] => storage_oracle(java, options),
         [POI_COMMAND, java, ref options @ ..] => poi_oracle_cli(java, options),
@@ -1375,6 +1382,16 @@ fn entity_oracle(java: &str, options: &[&str]) -> Result<(), String> {
         command.arg("--include-piston-reentry");
     }
     entity_oracle::run(command, break_name)
+}
+
+#[cfg(feature = "oracle")]
+fn path_oracle(java: &str, options: &[&str]) -> Result<(), String> {
+    path_oracle::run(official_program(java, PATH_ORACLE_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn path_oracle(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
 #[cfg(feature = "oracle")]

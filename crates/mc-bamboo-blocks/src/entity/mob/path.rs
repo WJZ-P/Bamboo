@@ -324,6 +324,22 @@ impl Path {
     }
 }
 
+/// 对拍从真实生物的流体状态和导航取值，避免在夹具里重写求值器选择逻辑。
+/// Sample fluid state and navigation from the mob instead of duplicating evaluator selection.
+#[cfg(feature = "oracle-samples")]
+pub fn inputs_for_oracle(
+    view: &dyn BlockView,
+    entity: &mut crate::entity::Entity,
+) -> Option<(PathMob, EvaluatorFlags)> {
+    entity.with_mob(|me, mob| {
+        let _ = super::motion::update_fluid_interaction(me, mob, view, None);
+        (
+            super::living::nav_mob_own(me, mob, view).path,
+            mob.navigation.flags,
+        )
+    })
+}
+
 /// 寻路请求：起点由生物快照决定，终点一个格子。以后独立的寻路阶段按它去重。
 ///
 /// A path request; a later dedicated pathfinding phase can deduplicate on it.

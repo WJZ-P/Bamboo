@@ -1,0 +1,189 @@
+import com.google.gson.Gson;
+import java.io.PrintStream;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.SharedConstants;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.server.Bootstrap;
+import net.minecraft.server.packs.PackType;
+import net.minecraft.server.packs.repository.ServerPacksSource;
+import net.minecraft.server.packs.resources.MultiPackResourceManager;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.Mob;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.PathNavigationRegion;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.level.pathfinder.PathFinder;
+
+/** 直接比较求值器和寻路器的输出，避开导航随后做的裁剪。
+ * Compare evaluator and pathfinder output before navigation trims the path. */
+public final class PathOracle {
+    private static final Gson JSON = new Gson();
+    private final MobOracle.Official official;
+    private final PrintStream out;
+    private final String prefix;
+    private int cases;
+
+    private PathOracle(MobOracle.Official official, PrintStream out, String prefix) {
+        this.official = official;
+        this.out = out;
+        this.prefix = prefix;
+    }
+
+    public static void main(String[] args) {
+        PrintStream out = System.out;
+        System.setOut(System.err);
+        try {
+            SharedConstants.tryDetectVersion();
+            Bootstrap.bootStrap();
+            var repository = ServerPacksSource.createVanillaTrustedRepository();
+            repository.reload();
+            repository.setSelected(List.of("vanilla"));
+            try (var resources = new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected())) {
+                var official = MobOracle.Official.load(resources);
+                MobOracle.installPlayerList(official);
+                var oracle = new PathOracle(official, out, args.length == 0 ? "" : args[0]);
+                oracle.ground();
+                var version = SharedConstants.getCurrentVersion();
+                out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
+            }
+        } catch (Exception error) {
+            error.printStackTrace();
+            System.exit(1);
+        }
+        System.exit(0);
+    }
+
+    private record End(String version, int protocol, int cases) {}
+    private record Result(boolean reached, int[] target, int distance, int visited,
+            boolean truncated, List<int[]> nodes) {}
+    private record Case(String name, String mob, List<int[]> fills, int[] missing,
+            int[] start, boolean grounded, int[] goal, float distance, int range,
+            int limit, float multiplier, Result result) {}
+
+    private static int bits(float value) {
+        return Float.floatToRawIntBits(value);
+    }
+
+    private static Result snapshot(Path path) {
+        if (path == null) return null;
+        List<int[]> nodes = new ArrayList<>();
+        for (int i = 0; i < path.getNodeCount(); i++) {
+            Node n = path.getNode(i);
+            nodes.add(new int[] {n.x, n.y, n.z, n.type.ordinal(), bits(n.costMalus), bits(n.g),
+                    bits(n.h), bits(n.f), bits(n.walkedDistance), n.closed ? 1 : 0});
+        }
+        // 第一次达到上限时尚未出堆，命中目标的节点也不会加入调试闭集。
+        // The limit is checked before popping, and the goal skips the debug closed set.
+        var debug = path.debugData();
+        boolean truncated = !path.canReach() && !debug.openSet().isEmpty();
+        int visited = debug.closedSet().size() + (truncated || path.canReach() ? 1 : 0);
+        BlockPos target = path.getTarget();
+        return new Result(path.canReach(), new int[] {target.getX(), target.getY(), target.getZ()},
+                bits(path.getDistToTarget()), visited, truncated, nodes);
+    }
+
+    private static final class Terrain {
+        final List<int[]> fills = new ArrayList<>();
+        int[] missing;
+
+        Terrain() {
+            fill(-6, 59, -6, 28, 59, 12, Blocks.STONE.defaultBlockState());
+        }
+
+        Terrain fill(int x, int y, int z, int endX, int endY, int endZ, BlockState state) {
+            fills.add(new int[] {x, y, z, endX, endY, endZ, Block.getId(state)});
+            return this;
+        }
+
+        Terrain barrier(BlockState state) {
+            return fill(15, 60, 0, 15, 60, 4, state);
+        }
+
+        Terrain door(Block door, boolean open) {
+            BlockState state = door.defaultBlockState().setValue(BlockStateProperties.OPEN, open);
+            return fill(15, 60, -1, 15, 62, 5, Blocks.STONE.defaultBlockState())
+                    .fill(15, 60, 2, 15, 60, 2, state)
+                    .fill(15, 61, 2, 15, 61, 2, state.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER));
+        }
+
+        void place(MobOracle.FakeLevel level) {
+            level.injectedSeaLevel = 63;
+            if (missing != null) level.missingPathChunk = new ChunkPos(missing[0], missing[1]);
+            for (int[] fill : fills) {
+                BlockState state = Block.stateById(fill[6]);
+                for (BlockPos pos : BlockPos.betweenClosed(fill[0], fill[1], fill[2], fill[3], fill[4], fill[5])) {
+                    level.blocks.put(pos.asLong(), state);
+                }
+            }
+        }
+    }
+
+    private void check(String name, EntityType<? extends Mob> type, Terrain terrain, int[] start,
+            boolean grounded, int[] goal, float distance, int range, int limit, float multiplier) throws Exception {
+        if (!name.startsWith(prefix)) return;
+        var level = MobOracle.FakeLevel.create(official);
+        terrain.place(level);
+        Mob mob = type.create(level, EntitySpawnReason.LOAD);
+        mob.snapTo(start[0] + .5, start[1], start[2] + .5, 0, 0);
+        mob.setOnGround(grounded);
+        var update = Entity.class.getDeclaredMethod("updateFluidInteraction");
+        update.setAccessible(true);
+        update.invoke(mob);
+        var region = new PathNavigationRegion(level, new BlockPos(-16, 38, -32), new BlockPos(47, 84, 31));
+        var finder = new PathFinder(mob.getNavigation().getNodeEvaluator(), limit);
+        finder.setCaptureDebug(() -> true);
+        Path path = finder.findPath(region, mob, Set.of(new BlockPos(goal[0], goal[1], goal[2])),
+                distance, range, multiplier);
+        out.println(JSON.toJson(new Case(name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
+                terrain.fills, terrain.missing, start, grounded, goal, distance, range,
+                limit, multiplier, snapshot(path))));
+        cases++;
+    }
+
+    private static final int[] START = {11, 60, 2};
+    private static final int[] END = {20, 60, 2};
+
+    private void walk(String name, EntityType<? extends Mob> type, Terrain terrain) throws Exception {
+        check("ground_" + name, type, terrain, START, true, END, 20, 0, 192, 1);
+    }
+
+    private void ground() throws Exception {
+        walk("boundary", EntityTypes.ZOMBIE, new Terrain());
+        Terrain missing = new Terrain();
+        missing.missing = new int[] {1, 0};
+        walk("unloaded", EntityTypes.ZOMBIE, missing);
+        check("ground_negative_boundary", EntityTypes.COW, new Terrain(), new int[]{-4, 60, 2},
+                true, new int[]{4, 60, 5}, 20, 0, 96, 1);
+        for (int limit : new int[] {1, 2, 5, 10, 11, 32}) {
+            check("ground_limit_" + limit, EntityTypes.ZOMBIE, new Terrain(), START, true, END, 20, 0, limit, 1);
+        }
+        check("ground_multiplier", EntityTypes.ZOMBIE, new Terrain(), START, true, END, 20, 0, 17, .5f);
+        check("ground_range", EntityTypes.COW, new Terrain(), START, true, END, 20, 2, 40, 1);
+        check("ground_distance", EntityTypes.COW, new Terrain(), START, true, END, 6, 0, 192, 1);
+        walk("wood", EntityTypes.ZOMBIE, new Terrain().door(Blocks.OAK_DOOR, false));
+        walk("wood_open", EntityTypes.ZOMBIE, new Terrain().door(Blocks.OAK_DOOR, true));
+        walk("wood_villager", EntityTypes.VILLAGER, new Terrain().door(Blocks.OAK_DOOR, false));
+        walk("iron_villager", EntityTypes.VILLAGER, new Terrain().door(Blocks.IRON_DOOR, false));
+        for (Block obstacle : List.of(Blocks.OAK_FENCE, Blocks.OAK_FENCE_GATE, Blocks.WATER, Blocks.LAVA,
+                Blocks.HONEY_BLOCK, Blocks.SCAFFOLDING, Blocks.POWDER_SNOW, Blocks.CACTUS,
+                Blocks.FIRE, Blocks.SWEET_BERRY_BUSH, Blocks.CAMPFIRE, Blocks.STONE)) {
+            walk(BuiltInRegistries.BLOCK.getKey(obstacle).getPath(), EntityTypes.COW,
+                    new Terrain().barrier(obstacle.defaultBlockState()));
+        }
+        walk("magma", EntityTypes.COW, new Terrain().fill(14, 59, 1, 17, 59, 3, Blocks.MAGMA_BLOCK.defaultBlockState()));
+        walk("drop", EntityTypes.COW, new Terrain().fill(15, 59, -1, 16, 59, 4, Blocks.AIR.defaultBlockState())
+                .fill(15, 56, -1, 16, 56, 4, Blocks.STONE.defaultBlockState()));
+    }
+}

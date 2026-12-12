@@ -11098,7 +11098,7 @@ public final class MobOracle {
         return map;
     }
 
-    private static void installPlayerList(Official official) {
+    static void installPlayerList(Official official) {
         stats = new ServerStatsCounter(official.server, Path.of("mob-oracle-stats.json"));
         advancements = allocate(PlayerAdvancements.class);
         put(PlayerAdvancements.class, advancements, "activeTriggers", new IdentityHashMap<>());
@@ -47315,7 +47315,7 @@ public final class MobOracle {
                 + ",\"frames\":" + frames + events + "}\n");
     }
 
-    private static final class Official {
+    static final class Official {
         final RegistryAccess registries;
         final Holder<DimensionType> overworld;
         final Holder<Biome> plains;
@@ -47593,6 +47593,8 @@ public final class MobOracle {
 
         @Override
         public LevelChunk getChunkNow(int chunkX, int chunkZ) {
+            if (level.missingPathChunk != null && level.missingPathChunk.x() == chunkX
+                    && level.missingPathChunk.z() == chunkZ) return null;
             return (LevelChunk) level.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
         }
 
@@ -47782,7 +47784,7 @@ public final class MobOracle {
         public void ensureLoadedAndValid(net.minecraft.world.level.LevelReader level, BlockPos center, int radius) {}
     }
 
-    private static final class FakeLevel extends ServerLevel {
+    static final class FakeLevel extends ServerLevel {
         List<long[]> projectileExtinguishes;
         /** 末影珍珠 / 三叉戟场景：这一刻 `playSound` 的原始参数（音效 ID、音源、坐标位、音量位、音高位）。 */
         List<long[]> soundLog;
@@ -47816,7 +47818,8 @@ public final class MobOracle {
         boolean useDimensionHeight;
 
         private Official official;
-        private Long2ObjectOpenHashMap<BlockState> blocks;
+        Long2ObjectOpenHashMap<BlockState> blocks;
+        ChunkPos missingPathChunk;
         private LevelTicks<Block> blockTicks;
         private LevelTicks<net.minecraft.world.level.material.Fluid> fluidTicks;
         private Chunks chunkSource;

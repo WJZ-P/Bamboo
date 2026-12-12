@@ -99,6 +99,11 @@ pub trait BlockSource {
     /// not call `run`, and the driver uses the shared view.
     fn with_batch_source(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
     fn facts(&self) -> ViewFacts;
+    /// 查询视图是否提供该区块，默认视图覆盖全域。
+    /// Whether this source supplies the chunk. Views cover all chunks by default.
+    fn chunk_loaded(&self, _chunk: ChunkPos) -> bool {
+        true
+    }
     /// 岛级的方块变更版本戳，默认 0（缓存不命中）。
     ///
     /// Island-level block-change stamp; 0 by default (the cache never hits).
@@ -655,6 +660,7 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         (facts.min_y..=facts.max_y).contains(&pos.y)
             && (pos.x >> 4).abs() <= 2_097_061
             && (pos.z >> 4).abs() <= 2_097_061
+            && self.0.chunk_loaded(ChunkPos::new(pos.x >> 4, pos.z >> 4))
     }
 
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool {
