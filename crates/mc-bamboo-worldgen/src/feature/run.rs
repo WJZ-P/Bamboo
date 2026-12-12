@@ -57,6 +57,14 @@ pub struct FeatureContext<'a> {
 
 /// `ChunkGenerator.applyBiomeDecoration`，纯函数。
 pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<FeatureResult, String> {
+    features_with_blocks(input, input.blocks.clone(), ctx)
+}
+
+pub(crate) fn features_with_blocks(
+    input: &FeatureChunks,
+    blocks: [super::ChunkBlocks; 9],
+    ctx: &FeatureContext<'_>,
+) -> Result<FeatureResult, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("features.loop");
     let mut unsupported = false;
 
@@ -91,7 +99,7 @@ pub fn features(input: &FeatureChunks, ctx: &FeatureContext<'_>) -> Result<Featu
     );
     let mut world = {
         let _scope = mc_bamboo_core::scope_profile::scope("features.world_new");
-        FeatureWorld::new(input, generation.sea_level, ctx.seed)?
+        FeatureWorld::with_blocks(input, blocks, generation.sea_level, ctx.seed)?
     };
     world.set_has_skylight(ctx.dimension.dimension_type().has_skylight);
     world.set_generation(generation);

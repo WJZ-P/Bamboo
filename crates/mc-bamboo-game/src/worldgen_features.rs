@@ -523,19 +523,23 @@ fn run_features_filtered(
         crate::worldgen_structures::reset_generator_biome_state(config)?;
     }
     with_generator(config, |generator| {
-        let placement = Some(&placement);
-        if config.is_flat() {
-            let flat = &config.flat;
-            let decoration = mc_bamboo_worldgen::feature::flat::FlatDecoration {
-                biome: flat.biome,
-                features: flat.features,
-                lakes: flat.lakes,
-                layers: &flat.layers,
-            };
-            generator.features_flat(&input, steps_mask, allowed_kinds, placement, &decoration)
-        } else {
-            generator.features_with_structures(&input, steps_mask, allowed_kinds, placement)
-        }
+        let flat = &config.flat;
+        let decoration =
+            config
+                .is_flat()
+                .then_some(mc_bamboo_worldgen::feature::flat::FlatDecoration {
+                    biome: flat.biome,
+                    features: flat.features,
+                    lakes: flat.lakes,
+                    layers: &flat.layers,
+                });
+        generator.decorate_owned(
+            input,
+            steps_mask,
+            allowed_kinds,
+            Some(&placement),
+            decoration.as_ref(),
+        )
     })
 }
 

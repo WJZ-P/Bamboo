@@ -129,7 +129,16 @@ static NO_BIOMES: [Vec<Vec<u32>>; 9] = [const { Vec::new() }; 9];
 
 impl<'a> FeatureWorld<'a> {
     pub fn new(input: &'a FeatureChunks, sea_level: i32, seed: i64) -> Result<Self, String> {
-        if input.blocks.len() != 9 || input.biomes.len() != 9 || input.heights.len() != 9 {
+        Self::with_blocks(input, input.blocks.clone(), sea_level, seed)
+    }
+
+    pub(super) fn with_blocks(
+        input: &'a FeatureChunks,
+        blocks: [ChunkBlocks; 9],
+        sea_level: i32,
+        seed: i64,
+    ) -> Result<Self, String> {
+        if blocks.len() != 9 || input.biomes.len() != 9 || input.heights.len() != 9 {
             return Err("FeatureChunks must contain 9 chunks".to_owned());
         }
         let empty = || -> [Vec<(i32, i32, i32, u32)>; 9] { std::array::from_fn(|_| Vec::new()) };
@@ -140,7 +149,7 @@ impl<'a> FeatureWorld<'a> {
             height: input.height,
             sea_level,
             seed,
-            blocks: input.blocks.clone(),
+            blocks,
             biomes: &input.biomes,
             heights: input.heights,
             height_fallback: None,
@@ -1108,6 +1117,20 @@ mod block_writer_tests {
             heights: [Heightmaps::new(min_y); 9],
             post_processing: std::array::from_fn(|_| Vec::new()),
         }
+    }
+
+    #[test]
+    fn decoration_uses_the_transferred_layers_in_place() {
+        let mut input = water_chunks();
+        let blocks = std::mem::take(&mut input.blocks);
+        let layer = blocks[crate::feature::CENTER][128].as_ptr();
+        let mut world = FeatureWorld::with_blocks(&input, blocks, 63, 0).unwrap();
+        assert_eq!(world.fluid_state(0, 64, 0), (true, true));
+        world.set_block(0, 64, 0, mc_bamboo_data::blocks::STONE);
+        let result = world.finish(false);
+        let edited = &result.blocks[crate::feature::CENTER][128];
+        assert_eq!(edited.as_ptr(), layer);
+        assert_eq!(edited[0], mc_bamboo_data::blocks::STONE);
     }
 
     /// `fluid_at` 从状态表读出「是水 / 是否源」，`block_state` 读真实状态。
