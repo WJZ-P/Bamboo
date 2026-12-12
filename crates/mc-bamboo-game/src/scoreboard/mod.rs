@@ -1500,28 +1500,32 @@ pub(crate) fn tick_criteria(port: &mut GlobalPort<'_>, region: &mut Region) {
     }
 }
 
-/// 对拍用：不等到这一刻末尾，马上把玩家身上记下的计分板变化交给主控。和
-/// [`tick_criteria`] 一样，没有目标用统计类准则时直接丢掉。
-///
-/// For the oracle: hand the recorded scoreboard changes to the master right away
-/// instead of at the end of the tick. Like [`tick_criteria`], they are dropped while no
-/// objective uses a stat criterion.
-#[cfg(feature = "oracle-samples")]
+/// 结算创建新目标之前的分数。没有统计目标时保留玩家缓冲区。
+/// Flush past awards before creating an objective, keeping the buffer if none track them.
 pub(crate) fn flush_awards(port: &mut GlobalPort<'_>, region: &mut Region) {
     flush_entity_scores(port, region);
     let awards = region.global.scoreboard.tracks_awards();
     let mut effects = Vec::new();
     for player in region.players.values_mut() {
+        if !awards {
+            player.item_use_stats.clear_scores();
+            continue;
+        }
         let scores = player.item_use_stats.take_scores();
-        if awards && !scores.is_empty() {
-            effects.push(GlobalEffect::ScoreAwards {
-                name: player.name.clone(),
-                changes: scores,
-            });
+        if !scores.is_empty() {
+            effects.push((player.name.clone(), scores));
         }
     }
-    for effect in effects {
-        port.submit(region, effect);
+    for (name, changes) in effects {
+        if matches!(port, GlobalPort::Queued(_)) {
+            crate::global::with_shadow(region, true, |shadow, region| {
+                let awards = shadow.scoreboard().used_awards(&changes);
+                if !awards.is_empty() {
+                    shadow.scoreboard_mut().award(&name, &awards, region);
+                }
+            });
+        }
+        port.submit(region, GlobalEffect::ScoreAwards { name, changes });
     }
 }
 

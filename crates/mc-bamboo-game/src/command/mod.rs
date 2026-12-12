@@ -486,15 +486,18 @@ fn dispatch_ready(
             Ok(()) => {}
             Err(failure) => feedback::report(region, source, command, &failure),
         },
-        Some(Action::Global(action)) => port.submit_in(
-            region,
-            GlobalEffect::Command {
-                source,
-                command: command.to_owned(),
-                parsed,
-                action,
-            },
-        ),
+        Some(Action::Global(action)) => {
+            flush_before_objective(port, region, &parsed);
+            port.submit_in(
+                region,
+                GlobalEffect::Command {
+                    source,
+                    command: command.to_owned(),
+                    parsed,
+                    action,
+                },
+            );
+        }
         Some(Action::Plugin(index)) => crate::plugin::command(
             region,
             index,
@@ -507,6 +510,16 @@ fn dispatch_ready(
             }
         }
         None => feedback::report(region, source, command, &feedback::fail("command.failed")),
+    }
+}
+
+// `ServerPlayer.awardStat` 只给发生时已有的目标加分。先于建目标的命令提交，
+// 排队时也要把两者的顺序带回主控。
+// `ServerPlayer.awardStat` only credits existing objectives. Submit pending awards
+// before creation so the queue carries that order back to the master as well.
+fn flush_before_objective(port: &mut GlobalPort<'_>, region: &mut Region, parsed: &ParsedCommand) {
+    if parsed.input.starts_with("scoreboard ") && parsed.get("criteria").is_some() {
+        crate::scoreboard::flush_awards(port, region);
     }
 }
 
@@ -562,6 +575,7 @@ fn run_compiled_here(
         }
         Some(Action::Island(action)) => action(port, region, source, parsed),
         Some(Action::Global(action)) => {
+            flush_before_objective(port, region, parsed);
             let global = match port {
                 GlobalPort::Direct(global) => global,
                 GlobalPort::Queued(queue) => {
