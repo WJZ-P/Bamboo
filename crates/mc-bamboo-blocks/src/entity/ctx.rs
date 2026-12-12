@@ -2719,6 +2719,7 @@ pub enum Command {
     /// `TryLaySpawnOnFluidNearLand`: `setBlockAndUpdate(pos, FROGSPAWN)`.
     LayFrogspawn {
         pos: BlockPos,
+        frog: Vec3,
     },
     /// `ShootTongue.tick` 伸舌头的那一刻：`target.setDeltaMovement(delta)`。
     ///
@@ -4347,7 +4348,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::TadpoleGrowUp { from } => {
             super::mob::tadpole::apply_grow_up(me, &from, world);
         }
-        Command::LayFrogspawn { pos } => {
+        Command::LayFrogspawn { pos, frog } => {
             let state = crate::state::BlockState(mc_bamboo_data::blocks::FROGSPAWN);
             world.set_block(pos, state, 3);
             // `TryLaySpawnOnFluidNearLand`：`setBlockAndUpdate` 后发 `BLOCK_PLACE`，
@@ -4359,6 +4360,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 pos,
                 Some(me.id),
                 Some(state),
+            );
+            // 声音归方块通道，位置取产卵时青蛙的坐标。
+            // Play on the block channel at the frog's position when it laid the spawn.
+            world.play_sound(
+                frog,
+                mc_bamboo_data::sounds::sound_event("minecraft:entity.frog.lay_spawn"),
+                mc_bamboo_data::sounds::BLOCKS,
+                1.0,
+                1.0,
+                false,
             );
         }
         Command::SetMobDelta { target, delta } => {

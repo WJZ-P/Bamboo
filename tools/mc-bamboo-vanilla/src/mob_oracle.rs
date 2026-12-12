@@ -7635,13 +7635,14 @@ fn hurt_sounds(
         let name = mc_bamboo_data::sounds::SOUND_EVENTS
             .get(sound as usize)
             .map_or("", |def| def.name);
-        // 海龟产卵音也算进来（和 Java 一侧同一个筛选）。
-        // The turtle lay sound counts too (the same filter as the Java side).
+        // 海龟和青蛙的产卵声也比较声源和位置。
+        // Compare the source and position of both laying sounds.
         source != mc_bamboo_data::sounds::PLAYERS.id()
             && (name == "minecraft:enchant.thorns.hit"
                 || name.ends_with(".hurt")
                 || name.ends_with(".death")
-                || name == "minecraft:entity.turtle.lay_egg")
+                || name == "minecraft:entity.turtle.lay_egg"
+                || name == "minecraft:entity.frog.lay_spawn")
     }
     let row = |sound: i32, source: u8, at: Vec3, volume: f32, pitch: f32| {
         [

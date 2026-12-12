@@ -40152,9 +40152,12 @@ public final class MobOracle {
         // Thorns scenes: per-tick hurt, death and thorns sounds (`hurtSoundFilter`); tick 0
         // is empty.
         StringBuilder hurtSoundsJson = new StringBuilder("[[");
+        boolean frogBreed = scene.name.startsWith("frog_breed");
+        boolean recordSounds = scene.hurtSounds || frogBreed;
+        int laySounds = 0;
         int thornsHits = 0;
         int thornsSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.THORNS_HIT);
-        if (scene.hurtSounds) {
+        if (recordSounds) {
             level.soundLog = new ArrayList<>();
             level.hurtSoundFilter = true;
         }
@@ -41137,11 +41140,13 @@ public final class MobOracle {
                 petChat.add("[" + String.join(",", receivers) + "]");
             }
             appendMobEvents(mobEvents, mobSink.takeRaw());
-            if (scene.hurtSounds) {
+            if (recordSounds) {
                 hurtSoundsJson.append("],[");
                 for (int i = 0; i < level.soundLog.size(); i++) {
                     long[] sound = level.soundLog.get(i);
                     if (sound[0] == thornsSound) thornsHits++;
+                    if (frogBreed && sound[0] == BuiltInRegistries.SOUND_EVENT.getId(
+                            net.minecraft.sounds.SoundEvents.FROG_LAY_SPAWN)) laySounds++;
                     if (i > 0) hurtSoundsJson.append(',');
                     hurtSoundsJson.append(Arrays.toString(sound).replace(" ", ""));
                 }
@@ -41426,7 +41431,7 @@ public final class MobOracle {
             line.append(",\"cubeSplits\":").append(splits).append(']');
         }
         line.append(",\"mobEventPackets\":").append(mobEvents).append("]]");
-        if (scene.hurtSounds) {
+        if (recordSounds) {
             line.append(",\"hurtSounds\":").append(hurtSoundsJson).append("]]");
         }
         if (!scene.mobArmor.isEmpty()) {
@@ -41475,6 +41480,7 @@ public final class MobOracle {
             }
         }
         if (scene.name.startsWith("frog_breed")) {
+            if (laySounds != 1) throw new IllegalStateException(scene.name + " lay sounds: " + laySounds);
             if (laidSpawn == null) throw new IllegalStateException(scene.name + " never laid frogspawn");
             line.append(",\"laidSpawn\":").append(Arrays.toString(laidSpawn));
         }
@@ -48306,7 +48312,8 @@ public final class MobOracle {
                 // The turtle lay sound counts too: it plays at the turtle's block, not the egg's.
                 boolean hurt = source != net.minecraft.sounds.SoundSource.PLAYERS
                         && (path.equals("enchant.thorns.hit") || path.endsWith(".hurt")
-                                || path.endsWith(".death") || path.equals("entity.turtle.lay_egg"));
+                                || path.endsWith(".death") || path.equals("entity.turtle.lay_egg")
+                                || path.equals("entity.frog.lay_spawn"));
                 if ((!tridentSoundFilter || trident) && (!hurtSoundFilter || hurt)) {
                     soundLog.add(new long[] {
                             net.minecraft.core.registries.BuiltInRegistries.SOUND_EVENT.getId(sound.value()),
