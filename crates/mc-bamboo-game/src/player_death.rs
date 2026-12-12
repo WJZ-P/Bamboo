@@ -548,6 +548,9 @@ pub(crate) fn die_in(
         });
     }
     let position = player.position();
+    // Entity.getEyeY 把当前姿势的 float 眼高提升到 double 后再加到坐标上。
+    // Entity.getEyeY widens the current pose's float eye height before adding it to Y.
+    let eye_height = f64::from(player.eye_height() as f32);
     let name = player.name.clone();
     let uuid = *player.uuid.as_bytes();
     let in_combat = player.in_combat;
@@ -705,7 +708,7 @@ pub(crate) fn die_in(
     // 拾取延迟 40 和经验球拆分都在 `World::spawn_player_death_drops` 里。
     let drops = PlayerDeathDrops {
         position,
-        eye_height: 1.62,
+        eye_height,
         items: drops,
         experience: reward,
     };
@@ -1105,14 +1108,19 @@ fn attacker_name(
     }
     // 官方 `Entity.getDisplayName()` 给的富文本组件：
     // insertion 是 UUID 文本，hover 里 name 又是同一段翻译组件。
-    let key = mc_bamboo_data::registries::entity_type::NAMES
-        .get(public.kind.entity_type() as usize)
-        .map(|name| name.replace("minecraft:", "entity.minecraft."))
-        .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
-    let entity_id = mc_bamboo_data::registries::entity_type::NAMES
-        .get(public.kind.entity_type() as usize)
-        .copied()
-        .unwrap_or("minecraft:cow");
+    // 生物执行自身逻辑时，with_mob 暂借出本体，快照里可能只剩 TNT 占位。
+    // During with_mob the ticking snapshot can contain a TNT placeholder for the borrowed mob.
+    let kind = match (&public.kind, source.attacker_type) {
+        (mc_bamboo_blocks::entity::KindPublic::Tnt { .. }, Some(kind))
+            if source.attacker == Some(uid) =>
+        {
+            kind
+        }
+        _ => public.kind.entity_type(),
+    };
+    let entity_id =
+        mc_bamboo_data::registries::entity_type::name_of(kind).unwrap_or("minecraft:cow");
+    let key = entity_id.replace("minecraft:", "entity.minecraft.");
     let uuid = public.uuid;
     let ints: Vec<i32> = (0..4)
         .map(|index| {

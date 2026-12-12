@@ -8665,16 +8665,18 @@ public final class MobOracle {
                     m -> m.getBrain().hasMemoryValue(MemoryModuleType.NEAREST_VISIBLE_ADULT) && m.getX() > 3.5);
             followSow.mob(153, 8.5, 64.0, 0.5, 0.0F, 89L, 0);
             followSow.sensorDelay = 1;
-            Scene hoglins = activity(scenes, "other_hoglin_breed", 153, 0, 83L, 200,
-                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET)).drops();
-            hoglins.expectedBaby = EntityTypes.HOGLIN;
-            hoglins.realPlayers = true;
-            hoglins.playerCreative = true;
-            hoglins.mob(153, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
-            hoglins.player(-0.5, 64.0, 16.5, Items.CRIMSON_FUNGUS);
-            int foodId = BuiltInRegistries.ITEM.getId(Items.CRIMSON_FUNGUS);
-            hoglins.interact(2, 0, 0, foodId, 0);
-            hoglins.interact(3, 1, 0, foodId, 0);
+            for (String name : List.of("other_hoglin_breed", "other_hoglin_breed_survival", "other_hoglin_breed_empty")) {
+                Scene hoglins = activity(scenes, name, 153, 0, 83L, 200,
+                        m -> m.getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET)).drops();
+                hoglins.expectedBaby = EntityTypes.HOGLIN;
+                hoglins.realPlayers = true;
+                hoglins.playerCreative = name.equals("other_hoglin_breed");
+                hoglins.mob(153, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
+                hoglins.player(-0.5, 64.0, 16.5, name.endsWith("_empty") ? Items.AIR : Items.CRIMSON_FUNGUS);
+                int foodId = BuiltInRegistries.ITEM.getId(Items.CRIMSON_FUNGUS);
+                hoglins.interact(2, 0, 0, foodId, 0);
+                hoglins.interact(3, 1, 0, foodId, 0);
+            }
             Scene rideHorse = activity(scenes, "other_zombie_horse_ride", 155, 0, 83L, 120,
                     m -> m.getFirstPassenger() instanceof Zombie z && z.getTarget() != null && m.getX() > 2.5);
             rideHorse.mob(1, 0.5, 64.0, 0.5, 0.0F, 89L, 0);
@@ -41157,7 +41159,7 @@ public final class MobOracle {
             level.tracked.add(dropped);
         }
         level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_")
-                || scene.name.equals("activity_other_hoglin_breed");
+                || scene.name.startsWith("activity_other_hoglin_breed");
         for (double[] ground : scene.groundItems) {
             // 捡东西场景：一件掉落物，零速度、立刻可捡。
             // Pickup scenes: one motionless item, pickable at once.
@@ -41962,6 +41964,8 @@ public final class MobOracle {
         if (!brainExercised && scene.ticks > 0) {
             throw new IllegalStateException(scene.name + " did not exercise its brain behavior");
         }
+        if (scene.name.startsWith("activity_other_hoglin_breed_") && players.getFirst().isAlive())
+            throw new AssertionError(scene.name + " player survived");
         if (bornInIdOrder && (mobs.size() != 3 || !mobs.get(2).isBaby()
                 || mobs.get(2).getType() != (scene.expectedBaby == null ? mobs.getFirst().getType() : scene.expectedBaby))) {
             throw new IllegalStateException(scene.name + " missing or unexpected offspring");

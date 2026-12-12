@@ -3741,7 +3741,7 @@ impl Report {
                 spawner_light: None,
                 compare_equipment: case.pickup_loot
                     || case.name.starts_with("fox_stew_")
-                    || case.name == "activity_other_hoglin_breed",
+                    || case.name.starts_with("activity_other_hoglin_breed"),
                 player_sleep: None,
                 trial_spawner_omen: (false, None),
             },
@@ -3829,7 +3829,10 @@ impl Report {
                     })
                     .collect();
                 let mut players = mc_bamboo_game::ReplayPlayers::new(case.difficulty, &setups);
-                if case.name == "piglin_extra_loved" {
+                if matches!(
+                    case.name.as_str(),
+                    "piglin_extra_loved" | "activity_other_hoglin_breed_survival"
+                ) {
                     for player in &case.players {
                         players.equip(
                             player.id,
