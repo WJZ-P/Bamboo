@@ -45,6 +45,7 @@ type BlockFallback<'a> = &'a dyn Fn(i32, i32, i32) -> Option<u32>;
 ///
 /// Read and write view of a 3×3 world generation area.
 pub struct FeatureWorld<'a> {
+    pub(super) candidates: super::placement::CandidateBuffers,
     pub center_x: i32,
     pub center_z: i32,
     pub min_y: i32,
@@ -166,6 +167,7 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
+            candidates: Default::default(),
             live: None,
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
@@ -240,6 +242,7 @@ impl<'a> FeatureWorld<'a> {
             entities: Vec::new(),
             template_entities: Vec::new(),
             object_entities: Vec::new(),
+            candidates: Default::default(),
             live: Some(level),
             has_skylight: true,
             generation: super::provider::WorldGenerationContext {
