@@ -8,8 +8,8 @@
 //! 统计里另外报告：走「区块没加载」那条路的格数、插值选到的 quart 和这一格自己的 quart
 //! （已加载时）群系不同的格数（群系交界）、高度在世界外的格数。没加载那条路查 R 树时平局
 //! 选哪条取决于这条线程之前的查询（`lastResult`），两边都在每个窗口的查询开始前清空、按
-//! 同样的 y → x → z 顺序查。`--break-self-test` 故意改坏一格，确认
-//! 比较会失败。
+//! 同样的 y → x → z 顺序查。生成期另比中心区块西北角 6×6 格的实际取样坐标和单点群系。
+//! `--break-self-test` 故意改坏一格，确认比较会失败。
 //!
 //! `biome-lookup`: compare the game-side `Level.getBiome(pos)` with vanilla
 //! `ServerLevel.getBiome` cell by cell. `BiomeLookupOracle.java` picks windows per seed
@@ -23,7 +23,8 @@
 //! y → x → z order. The summary also counts cells that took the unloaded-chunk path, cells
 //! where interpolation picked a quart with another biome than the cell's own quart (biome
 //! borders) and cells outside the world height. `--break-self-test` corrupts one cell to
-//! confirm the comparison fails.
+//! confirm the comparison fails. For world generation, also compare the actual quart and
+//! single-point biome in a 6×6 patch around the northwest corner of the center chunk.
 
 use std::process::Command;
 
@@ -34,6 +35,7 @@ use mc_bamboo_game::{
     world_options::{LevelType, WorldGenConfig},
 };
 use mc_bamboo_worldgen::biome_manager::fiddled_corner;
+use serde::Deserialize;
 use serde_json::Value;
 
 const USAGE: &str = "usage: biome-lookup <java> [--seeds N] [--windows N] [--salt S] [--show N] \
@@ -111,6 +113,7 @@ struct Stats {
     interpolated_differs: u64,
     /// 高度在世界外（低于最低层或高于最高层）。 / Outside the world height.
     outside_height: u64,
+    region_samples: u64,
     biomes_seen: std::collections::BTreeSet<String>,
     mismatches: Vec<String>,
     mismatch_count: u64,
@@ -152,7 +155,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     println!(
         "biome-lookup ({}): {} seeds, {} windows, {} cells; unloaded path {}, interpolation \
          differs from the cell's quart {}, outside the world height {}, {} biomes seen; \
-         {} mismatches",
+         world-generation quart and biome samples {}; {} mismatches",
         options.settings_bare,
         stats.seeds.len(),
         stats.windows,
@@ -161,6 +164,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         stats.interpolated_differs,
         stats.outside_height,
         stats.biomes_seen.len(),
+        stats.region_samples,
         stats.mismatch_count
     );
     for mismatch in stats.mismatches.iter().take(options.show) {
@@ -303,6 +307,32 @@ fn compare_window(
                     ));
                 }
             }
+        }
+    }
+    let generator = mc_bamboo_worldgen::Worldgen::shared()?.shared_generator(
+        config.noise_settings_id().ok_or("missing noise settings")?,
+        seed,
+    )?;
+    generator.reset_biome_state();
+    let samples = value
+        .get("regionSamples")
+        .and_then(Value::as_array)
+        .ok_or("missing region samples")?;
+    if samples.len() != ys.len() * 6 * 6 || samples.is_empty() {
+        return Err(format!("incomplete region samples for window {center}"));
+    }
+    for sample in samples {
+        let [x, y, z, qx, qy, qz, id] = <[i32; 7]>::deserialize(sample)
+            .map_err(|error| format!("invalid region sample: {error}"))?;
+        let quart = generator.region_biome_quart(x, y, z);
+        let region = generator.region_biome(x, y, z);
+        stats.region_samples += 1;
+        if quart != (qx, qy, qz) || region as i32 != id {
+            stats.mismatch_count += 1;
+            stats.mismatches.push(format!(
+                "seed {seed} ({x}, {y}, {z}) world-generation lookup: official ({qx}, {qy}, {qz}) {}, bamboo {quart:?} {}",
+                name(id as u32), name(region)
+            ));
         }
     }
     Ok(())

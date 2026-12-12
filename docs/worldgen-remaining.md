@@ -359,7 +359,7 @@ vs 游戏 LIGHT」的整块 oracle，重跑 `gen-light` 和 `structure-e2e`。
 - 对拍：`mob-oracle --only gen_spawn`，官方 `NaturalSpawner.spawnMobsForChunkGeneration`
   跑在 MobOracle 的假世界上（平原真实刷怪表、公式地形、四种光照、2000 个种子），比装饰随机源
   指纹、牛的类型 / 坐标 / 朝向和区域随机源同步时的幼年与左撇子，0 不一致；`--break-self-test gen_spawn`
-  会报不一致。查询点群系的位置只有单元测试，没有拿官方真实世界对拍。
+  会报不一致。另由 `biome-lookup` 在生成的区块里核对查询点选中的 quart 坐标和高度夹取。
 
 ---
 
