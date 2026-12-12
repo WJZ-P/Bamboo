@@ -833,6 +833,16 @@ impl EffectMap {
     /// Rebuilds the effect modifiers in an attribute map. The caller invokes
     /// this when [`EffectEvents::attributes_changed`] is set.
     pub fn rebuild_attributes(&self, attributes: &mut super::attributes::Attributes) {
+        self.rebuild_with_refresh(attributes, None);
+    }
+
+    /// 新增或续时会重挂该效果的修饰符。只标脏这一项，其余效果只是重建时一起抄回。
+    /// Adding or refreshing reapplies that effect's modifiers. The others are only copied back.
+    pub(super) fn rebuild_with_refresh(
+        &self,
+        attributes: &mut super::attributes::Attributes,
+        refreshed: Option<i32>,
+    ) {
         let mut removed_any = false;
         for entry in attributes.entries.iter_mut() {
             let before = entry.modifiers.len();
@@ -851,6 +861,9 @@ impl EffectMap {
                 if let Some(attribute) = attributes.instance(id) {
                     attribute.remove_modifier(&modifier.id);
                     attribute.modifiers.push(modifier);
+                    if refreshed == Some(instance.effect) {
+                        attribute.touch_sync();
+                    }
                 }
             }
         }

@@ -8,6 +8,8 @@ use mc_bamboo_blocks::entity::{Entity, EntityKind, EntityStore, FIRST_ENTITY_ID}
 use mc_bamboo_data::items;
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
 
+mod samples;
+
 use super::*;
 use crate::{inbound::PlayerSink, interaction, outgoing::Outgoing};
 
@@ -141,6 +143,9 @@ pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
 /// 同步点之间只改变位置或乘客。船的第 3 步是新观察者收到的三个配对包组。
 /// Change only positions or riders between syncs. Boat step three pairs all three entities to a new viewer.
 pub fn replay_tracking_stream(name: &str) -> Vec<Vec<Vec<u8>>> {
+    if name.starts_with("attributes_") {
+        return samples::attributes(name);
+    }
     use mc_bamboo_blocks::{World, entity::hooks::RideReason};
     use mc_bamboo_data::{blocks, registries::entity_type};
 
@@ -389,7 +394,8 @@ pub fn replay_boundaries(name: &str, threads: usize, ticks: usize) -> Vec<Bounda
                 | packet::SET_ENTITY_MOTION
                 | packet::SET_PASSENGERS
                 | packet::TAKE_ITEM_ENTITY
-                | packet::TELEPORT_ENTITY => input.varint().unwrap() == target,
+                | packet::TELEPORT_ENTITY
+                | packet::UPDATE_ATTRIBUTES => input.varint().unwrap() == target,
                 _ => false,
             }
         });
@@ -550,6 +556,23 @@ mod tests {
             if name == "range" {
                 assert!(steps[..28].iter().all(|step| !step.reach));
                 assert!(steps[28].reach);
+                let speed = packet_body(&UpdateAttributes {
+                    entity_id: FIRST_ENTITY_ID,
+                    attributes: &[AttributeSnapshot {
+                        attribute: mc_bamboo_data::registries::attribute::MOVEMENT_SPEED,
+                        base: 0.7,
+                        modifiers: &[],
+                    }],
+                });
+                assert_eq!(steps[2].packets.last(), Some(&speed));
+                assert_eq!(
+                    steps
+                        .iter()
+                        .flat_map(|step| &step.packets)
+                        .filter(|p| **p == speed)
+                        .count(),
+                    1
+                );
             }
             if name == "sand" {
                 assert_ne!(steps[19].y, steps[20].y);

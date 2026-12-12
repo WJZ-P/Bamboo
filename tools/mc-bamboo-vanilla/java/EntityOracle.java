@@ -210,6 +210,9 @@ public final class EntityOracle {
                 cases += fallingPortal(official, out);
             }
             cases += fallingBlockTracking(official, out);
+            for (String name : List.of("attributes_stand", "attributes_leash", "attributes_ridden", "attributes_effect")) {
+                cases += attributeStream(official, out, name);
+            }
             for (String name : List.of("sand", "item", "tnt", "boat")) {
                 cases += trackingStream(official, out, name);
             }
@@ -1049,6 +1052,7 @@ public final class EntityOracle {
         private final net.minecraft.network.ProtocolInfo<net.minecraft.network.protocol.game.ClientGamePacketListener> protocol;
         private final RegistryAccess registries;
         private final List<String> collected = new ArrayList<>();
+        private boolean attributesAndLinks;
 
         DecorPackets(RegistryAccess registries) {
             this.registries = registries;
@@ -1063,6 +1067,10 @@ public final class EntityOracle {
                 }
                 return;
             }
+            if (attributesAndLinks
+                    && !(packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket)
+                    && !(packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityLinkPacket)
+                    && !(packet instanceof net.minecraft.network.protocol.game.ClientboundSetPassengersPacket)) return;
             var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registries);
             protocol.codec().encode(buffer, packet);
             byte[] body = new byte[buffer.readableBytes()];
@@ -1862,6 +1870,57 @@ public final class EntityOracle {
             }
             if (entity instanceof ItemEntity && !entity.isRemoved()) player.aiStep();
             out.write("{\"y\":" + y + ",\"reach\":" + reach + ",\"packets\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 对齐属性同步点，保留完整的属性、拴绳和乘客包，包括没有更新的刻。
+     * Align sync points and compare attributes, links and riders, including quiet ticks. */
+    private static int attributeStream(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var cow = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+        cow.setNoAi(true);
+        net.minecraft.world.entity.LivingEntity target = name.equals("attributes_stand")
+                ? EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND) : cow;
+        target.setId(FIRST_ITEM_ID);
+        target.snapTo(2.5, -60, 0.5, 0, 0);
+        var other = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL));
+        other.setId(FIRST_ITEM_ID + 1);
+        other.setDeltaMovement(Vec3.ZERO);
+        level.live = true;
+        level.tracked = new ArrayList<>(List.of(target, other));
+        var packets = new DecorPackets(official.registries);
+        packets.attributesAndLinks = true;
+        var tracker = watch(level, target, packets);
+        tracker.sendChanges();
+        packets.take();
+        if (name.equals("attributes_leash")) cow.setLeashedTo(other, false);
+        if (name.equals("attributes_ridden") && !other.startRiding(cow, true, false)) throw new AssertionError("ride");
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        var speed = net.minecraft.world.effect.MobEffects.SPEED;
+        boolean effects = name.equals("attributes_effect");
+        for (int step = 1; step <= (effects ? 27 : 6); step++) {
+            if (step > 1) out.write(",");
+            if (effects) {
+                switch (step) {
+                    case 6, 18, 21 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(speed, 100));
+                    case 9 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(speed, 200));
+                    case 12 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(speed, 200, 1));
+                    case 15 -> target.removeEffect(speed);
+                    case 24 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                            net.minecraft.world.effect.MobEffects.WATER_BREATHING, 60));
+                }
+                if (step == 18) target.removeEffect(speed);
+            }
+            target.commonTick();
+            target.tick();
+            tracker.sendChanges();
+            if (step == 5 && name.equals("attributes_leash")) {
+                tracker.sendPairingData(allocate(ServerPlayer.class), packets::add);
+            }
+            out.write(jsonStrings(packets.take()));
         }
         out.write("]}\n");
         return 1;

@@ -1501,9 +1501,11 @@ pub fn add_effect(mob: &mut Mob, instance: super::effects::EffectInstance) -> bo
     {
         return false;
     }
+    let effect = instance.effect;
     let events = mob.effects.add(instance);
     if events.attributes_changed {
-        mob.effects.rebuild_attributes(&mut mob.attributes);
+        mob.effects
+            .rebuild_with_refresh(&mut mob.attributes, Some(effect));
     }
     // `AbsorptionMobEffect.onEffectStarted`：在属性修饰符挂上之后
     // `setAbsorptionAmount(max(现有, 4 * (等级 + 1)))`，夹到 `MAX_ABSORPTION`。
