@@ -103,6 +103,11 @@ fn prepare_reference(port: &mut crate::global_port::GlobalPort<'_>, region: &mut
         }
     }
     for public in region.entities.take_spawn_snapshots() {
+        // 生成后同刻离场的实体已经不受跟踪。
+        // An entity that already left on its spawn tick is no longer tracked.
+        if !live.contains(&public.uid) {
+            continue;
+        }
         let tracked = &mut region.entity_tracking.tracked;
         if let std::collections::btree_map::Entry::Vacant(entry) = tracked.entry(public.uid) {
             let snapshot = Snapshot::of(&public);

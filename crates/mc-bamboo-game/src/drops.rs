@@ -402,15 +402,14 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
                 inventory::send_slot(player, &mut region.links, slot);
             }
         }
-        let shown = region
-            .edit_entity(entity_id, |entity| {
-                mc_bamboo_blocks::entity::take_stack(entity, left)
-            })
-            .unwrap_or(0);
-        entity_tracking::broadcast_take(region, entity_id, id, shown);
-        // 拿空了就 `discard`：和官方一样当场离表（`EntityStore::with_mut`），这一拍不再 tick。
-        // An emptied stack is discarded and, as in vanilla, leaves the table at once
-        // (`EntityStore::with_mut`) without ticking again this tick.
+        let empty = left.is_empty();
+        entity_tracking::broadcast_take(region, entity_id, id, original);
+        region.edit_entity(entity_id, |entity| {
+            mc_bamboo_blocks::entity::take_stack(entity, left);
+        });
+        if empty {
+            entity_tracking::remove_tracked(region, entity_id);
+        }
     }
     // 官方 `Player.aiStep` 把经验球单独收集起来，最后只碰一颗：
     // `Util.getRandom(list, this.random)` 在名单非空时取一次 `nextInt(size)`。
@@ -483,6 +482,7 @@ fn pickup_arrow(
     }
     entity_tracking::broadcast_take(region, uid, id, 1);
     region.edit_entity(uid, |entity| entity.removed = true);
+    entity_tracking::remove_tracked(region, uid);
 }
 
 fn changed_slots(before: &[ItemStack], inventory: &Inventory) -> Vec<usize> {

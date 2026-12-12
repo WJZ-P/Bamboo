@@ -1347,14 +1347,19 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StartedRiding { vehicle } => {
                 crate::riding::started_riding_triggers(region, vehicle);
             }
-            Effect::RidingEvents(ref events) => {
-                let mut pending = std::mem::take(&mut region.riding_global_effects);
-                crate::entity_tracking::send_mob_events(
-                    &mut crate::global_port::GlobalPort::Queued(&mut pending),
-                    region,
-                    std::slice::from_ref(events),
-                );
-                region.riding_global_effects = pending;
+            Effect::RidingEvents(ref events) | Effect::EndTracking(ref events) => {
+                if !events.1.is_empty() {
+                    let mut pending = std::mem::take(&mut region.riding_global_effects);
+                    crate::entity_tracking::send_mob_events(
+                        &mut crate::global_port::GlobalPort::Queued(&mut pending),
+                        region,
+                        std::slice::from_ref(events),
+                    );
+                    region.riding_global_effects = pending;
+                }
+                if matches!(effect, Effect::EndTracking(_)) {
+                    crate::entity_tracking::remove_tracked(region, events.0);
+                }
             }
             Effect::PassengerFall {
                 target,

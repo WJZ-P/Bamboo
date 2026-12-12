@@ -5468,7 +5468,7 @@ impl<'a> World<'a> {
                 source.creative_player || source.kind.bypasses_invulnerability(),
                 &source,
             );
-            self.level.put_entity(entity);
+            self.put_or_depart(entity);
             return hurt;
         }
         // `FallingBlockEntity.hurtServer`：`isInvulnerableToBase` 不成立就 `markHurt`，总是返回假。
@@ -5495,7 +5495,7 @@ impl<'a> World<'a> {
                 })
                 .unwrap_or(false)
         };
-        self.level.put_entity(entity);
+        self.put_or_depart(entity);
         hurt
     }
 
@@ -5812,7 +5812,7 @@ impl<'a> World<'a> {
             &mut entity,
             &mut crate::entity::ctx::PreciseCtx::new(self, id),
         );
-        self.level.put_entity(entity);
+        self.put_or_depart(entity);
         Some(result)
     }
 
@@ -5865,7 +5865,7 @@ impl<'a> World<'a> {
                 })
                 .unwrap_or(false)
         };
-        self.level.put_entity(entity);
+        self.put_or_depart(entity);
         hurt
     }
 
@@ -6424,19 +6424,23 @@ impl<'a> World<'a> {
     /// `ENTITY_DISMOUNT` from itself like `Entity.setRemoved` → `stopRiding`
     /// ([`Self::removed_rider_dismount`]).
     pub fn with_entity_mut(&mut self, id: i32, f: &mut dyn FnMut(&mut Entity)) -> bool {
-        let mut rider = None;
+        let mut departed = None;
         let found = self.level.with_entity_mut(id, &mut |entity| {
             let was_removed = entity.removed;
             f(entity);
-            if entity.removed
-                && !was_removed
-                && let Some(vehicle) = entity.vehicle
-            {
-                rider = Some((entity.id, vehicle, dampens_vibrations(entity)));
+            if entity.removed && !was_removed {
+                departed = Some(
+                    entity
+                        .vehicle
+                        .map(|vehicle| (vehicle, dampens_vibrations(entity))),
+                );
             }
         });
-        if let Some((uid, vehicle, dampens)) = rider {
-            self.rider_dismount_event(uid, vehicle, dampens);
+        if let Some(rider) = departed {
+            if let Some((vehicle, dampens)) = rider {
+                self.rider_dismount_event(id, vehicle, dampens);
+            }
+            self.end_tracking(id);
         }
         found
     }
@@ -6527,11 +6531,7 @@ impl<'a> World<'a> {
             return false;
         };
         f(&mut entity);
-        if entity.removed {
-            self.depart_taken_entity(&entity);
-        } else {
-            self.level.put_entity(entity);
-        }
+        self.put_or_depart(entity);
         true
     }
 
@@ -6551,6 +6551,21 @@ impl<'a> World<'a> {
         self.level.keep_departed_mob_events(entity);
         self.eject_passengers_of(entity);
         self.level.entities_table_mut().depart_taken(entity);
+        self.end_tracking(entity.id);
+    }
+
+    /// 命中等回调可能直接丢弃借出的实体。死亡倒计时中的生物仍然放回表里。
+    /// A hit can discard the borrowed target outright. Dying mobs still return to the table.
+    pub(crate) fn put_or_depart(&mut self, entity: Entity) {
+        if entity.removed {
+            self.depart_taken_entity(&entity);
+        } else {
+            self.level.put_entity(entity);
+        }
+    }
+
+    pub(crate) fn end_tracking(&mut self, uid: EntityUid) {
+        self.level.on_tracking_end(uid, &mut self.effects);
     }
 
     /// 已经在 tick 列表里的实体。正在 tick 的那一个不在里面。
@@ -6662,6 +6677,7 @@ impl<'a> World<'a> {
             self.removal_dismount_events(id, vehicle, &passengers, position);
         }
         self.level.remove_entity_with_reason(id, reason);
+        self.end_tracking(id);
     }
 
     /// [`Self::remove_entity`] 的冷路径：离表前的两次 `stopRiding` 发的 `ENTITY_DISMOUNT`。
@@ -6882,6 +6898,7 @@ impl<'a> World<'a> {
                 // first so the sync layer can send them.
                 self.level.keep_departed_mob_events(&entity);
                 self.eject_passengers_of(&entity);
+                self.end_tracking(id);
             } else {
                 let has_passengers = has_entity_passengers(&entity);
                 self.level.put_entity(entity);
@@ -6956,6 +6973,7 @@ impl<'a> World<'a> {
         }
         self.level.keep_departed_mob_events(&entity);
         self.eject_passengers_of(&entity);
+        self.end_tracking(id);
     }
 
     /// `ServerLevel.tickPassenger`：载具这一刻的位置定了以后，按乘客表顺序递归。
@@ -8192,6 +8210,7 @@ mod tests {
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::SpearDismountPlayer { .. }
+                | Effect::EndTracking(_)
                 | Effect::TakeItemEntity { .. }
                 | Effect::BoatBubbleEvent { .. }
                 | Effect::ResolveThrownPickup { .. }

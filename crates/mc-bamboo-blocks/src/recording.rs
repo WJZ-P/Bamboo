@@ -918,6 +918,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ConduitChanged { .. } => 41,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
+        Effect::EndTracking(_) => 72,
         Effect::TakeItemEntity { .. } => 60,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
@@ -938,7 +939,7 @@ fn hash_effect(effect: &Effect) -> u64 {
     };
     tag.hash(&mut hasher);
     match *effect {
-        Effect::RidingEvents(ref batch) => {
+        Effect::EndTracking(ref batch) | Effect::RidingEvents(ref batch) => {
             format!("{batch:?}").hash(&mut hasher);
         }
         Effect::PassengerFall {
@@ -2193,6 +2194,10 @@ impl Level for Recording<'_> {
     fn sting_player_now(&mut self, target: EntityUid) {
         self.note_entities(51);
         self.level.sting_player_now(target);
+    }
+
+    fn on_tracking_end(&mut self, uid: EntityUid, effects: &mut Vec<Effect>) {
+        self.level.on_tracking_end(uid, effects);
     }
 
     fn warden_attack_now(

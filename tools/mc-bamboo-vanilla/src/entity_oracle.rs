@@ -59,6 +59,10 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    MergeTracking {
+        orb: bool,
+        steps: Vec<MergeStep>,
+    },
     CushionScene(Box<decor::CushionScene>),
     BlockPush(Box<block_push::PushCase>),
     PushOrder {
@@ -67,6 +71,13 @@ enum Line {
         feet: Vec<[f64; 3]>,
         order: Vec<usize>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+struct MergeStep {
+    counts: [i32; 2],
+    immediate: Vec<String>,
+    sync: Vec<String>,
 }
 
 /// 官方实体 `save` 的 NBT 和 `load` 再 `save` 的 NBT；Bamboo 读第一份再写，逐键比较。
@@ -771,6 +782,10 @@ impl Report {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
                 }
+                Line::MergeTracking { orb, steps } => {
+                    self.cases += 1;
+                    self.replay_merge_tracking(orb, &steps);
+                }
                 Line::Decor(case) => {
                     self.cases += 1;
                     self.replay_decor(&case);
@@ -829,6 +844,40 @@ impl Report {
             ));
         }
         Ok(())
+    }
+
+    fn replay_merge_tracking(&mut self, orb: bool, steps: &[MergeStep]) {
+        let name = if orb {
+            "orb_merge_tracking"
+        } else {
+            "item_merge_tracking"
+        };
+        for threads in [0, 2] {
+            let ours = mc_bamboo_game::entity_tracking::merge::replay(orb, threads);
+            if ours.len() != steps.len() {
+                self.mismatch(format!(
+                    "{name} threads={threads}: official {} steps, bamboo {}",
+                    steps.len(),
+                    ours.len()
+                ));
+            }
+            for (index, (want, got)) in steps.iter().zip(ours).enumerate() {
+                let label = format!("{name} threads={threads} tick {}", index + 1);
+                if want.counts != got.counts {
+                    self.mismatch(format!(
+                        "{label}: official {:?}, bamboo {:?}",
+                        want.counts, got.counts
+                    ));
+                }
+                self.compare_packets(
+                    &format!("{label} immediate"),
+                    &want.immediate,
+                    &got.immediate,
+                );
+                self.compare_packets(&format!("{label} sync"), &want.sync, &got.sync);
+            }
+        }
+        println!("{name}: {} ticks, both drivers compared", steps.len());
     }
 
     fn replay(&mut self, case: &Case) {

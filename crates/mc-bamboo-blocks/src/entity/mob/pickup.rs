@@ -289,6 +289,7 @@ pub(super) fn take_ground(
 ) -> i32 {
     let mut granted = 0;
     let mut award = None;
+    let mut discard = false;
     world.with_entity_mut(item, &mut |entity| {
         if let EntityKind::Item(ground) = &mut entity.kind
             && !entity.removed
@@ -298,9 +299,7 @@ pub(super) fn take_ground(
             granted = count.min(ground.stack.count);
             award = ground.thrower.map(|uuid| (uuid, ground.stack.clone()));
             ground.stack.count -= granted;
-            if ground.stack.is_empty() && kind != MobType::SulfurCube {
-                entity.discard();
-            }
+            discard = ground.stack.is_empty() && kind != MobType::SulfurCube;
         }
     });
     if granted > 0 {
@@ -312,6 +311,9 @@ pub(super) fn take_ground(
             taker,
             amount: granted,
         });
+        if discard {
+            world.remove_entity(item);
+        }
     }
     granted
 }

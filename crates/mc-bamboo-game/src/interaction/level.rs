@@ -167,7 +167,7 @@ pub(crate) struct RegionLevel<'a> {
 
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
 pub(crate) struct PlayerSide<'a> {
-    pub(crate) tracking: &'a crate::entity_tracking::EntityTracking,
+    pub(crate) tracking: &'a mut crate::entity_tracking::EntityTracking,
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
     pub(crate) tick: crate::region::RegionTick,
     pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
@@ -362,6 +362,24 @@ impl Level for RegionLevel<'_> {
     fn sting_player_now(&mut self, target: i32) {
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
             player.stingers.add();
+        }
+    }
+
+    fn on_tracking_end(&mut self, uid: i32, effects: &mut Vec<mc_bamboo_blocks::Effect>) {
+        let Some(side) = self
+            .player_side
+            .as_mut()
+            .or(self.melee_player_side.as_mut())
+        else {
+            return;
+        };
+        // 拾取、受伤、死亡等已经产生的包仍要用原来的观察者。没有前置事件就直接发。
+        // Takes, damage and death still need the original viewers. Otherwise send immediately.
+        let events = self.entities.take_departed_events(uid).unwrap_or_default();
+        if effects.is_empty() && events.is_empty() {
+            side.tracking.remove(uid, side.links);
+        } else {
+            effects.push(mc_bamboo_blocks::Effect::EndTracking((uid, events)));
         }
     }
 

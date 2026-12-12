@@ -4199,7 +4199,6 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
     // 生物事件（受伤、死亡、音效）先发，再发这一刻的配对和同步包。
     // Mob events go out before this tick's pairing and sync packets.
     flush_mob_events(port, region);
-    remove_missing(region);
     // 新实体的 `TrackedEntity` 用生成那一刻的样子建：官方在实体进世界时建 `ServerEntity`
     // 并当场配对，这时配对包带的是生成时的速度，这一刻的同步再发后来变了的速度。
     // New entities get their `TrackedEntity` from the spawn-time snapshot: vanilla builds
@@ -4212,6 +4211,9 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
             entry.insert(TrackedEntity::new(&snapshot));
         }
     }
+    // 同刻生成又被丢弃的快照也在这里清掉，不能把跟踪状态带到下一刻。
+    // Also retire snapshots for entities that spawned and departed in this tick.
+    remove_missing(region);
     // 没有生成快照的实体（读盘、交付带来的）按现在的样子建。同步期间实体表不变，所以和
     // 走到它时再建是同一个样子。
     // Entities without a spawn snapshot (loaded or delivered) start from how
@@ -4296,18 +4298,8 @@ fn sync_entities(
         .filter(|public| after.is_none_or(|after| public.uid > after));
     for public in resumed {
         let snapshot = Snapshot::of(public);
-        // 两张表都按 uid 升序，准备阶段给每个实体都建了跟踪状态；跟踪表里多出来的只有
-        // 生成以后同一刻又没了的实体，跳过，下一刻再移除。
-        // Both tables ascend by uid and every entity got tracking state while
-        // preparing; the only extras are entities that spawned and left this
-        // tick, skipped here and removed next tick.
-        let tracked = loop {
-            let (&id, state) = states.next().expect("准备阶段给每个实体都建了跟踪状态");
-            if id == public.uid {
-                break state;
-            }
-            debug_assert!(id < public.uid, "跟踪表缺了实体 {}", public.uid);
-        };
+        let (&id, tracked) = states.next().expect("准备阶段给每个实体都建了跟踪状态");
+        debug_assert_eq!(id, public.uid);
         // 标记：`EntityType.MARKER` 的追踪范围是 0，`ChunkMap.addEntity` 根本不建
         // `TrackedEntity`（`Marker.getAddEntityPacket` 直接抛异常），从不配对也从不同步。
         // A marker: its tracking range is 0, so `ChunkMap.addEntity` never tracks it
@@ -4445,10 +4437,17 @@ fn remove_missing(region: &mut Region) {
 }
 
 pub(crate) fn remove_tracked(region: &mut Region, id: i32) {
-    if let Some(tracked) = region.entity_tracking.tracked.remove(&id) {
-        let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
-        for viewer in tracked.seen_by {
-            region.links.send_frames(viewer, &frames);
+    region.entity_tracking.remove(id, &mut region.links);
+}
+
+impl EntityTracking {
+    pub(crate) fn remove(&mut self, id: i32, links: &mut Links) {
+        if let Some(tracked) = self.tracked.remove(&id)
+            && !tracked.seen_by.is_empty()
+        {
+            self.frames.clear();
+            append_frames(&mut self.frames, &RemoveEntities { entity_ids: &[id] });
+            tracked.send_to_viewers(links, &self.frames);
         }
     }
 }
@@ -4927,6 +4926,8 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
 }
 
 mod decor;
+#[cfg(any(test, feature = "oracle-samples"))]
+pub mod merge;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]

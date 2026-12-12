@@ -161,7 +161,11 @@ pub(crate) fn pickup_orb(region: &mut Region, id: PlayerId, uid: i32) {
     }
     // 官方在加经验之后才减 `count`。
     // Official decrements `count` after awarding the experience.
-    region.entities.with_mut(uid, |entity| {
+    if region.edit_entity(uid, |entity| {
         let _ = take_orb(entity);
-    });
+        entity.removed
+    }) == Some(true)
+    {
+        entity_tracking::remove_tracked(region, uid);
+    }
 }

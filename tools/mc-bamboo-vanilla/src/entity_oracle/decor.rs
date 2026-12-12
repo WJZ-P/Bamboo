@@ -101,7 +101,7 @@ fn load(tag: &Tag, id: i32) -> Result<mc_bamboo_blocks::entity::EntityRow, Strin
 }
 
 impl Report {
-    fn compare_packets(&mut self, label: &str, want: &[String], got: &[Vec<u8>]) {
+    pub(super) fn compare_packets(&mut self, label: &str, want: &[String], got: &[Vec<u8>]) {
         self.steps += 1;
         let want: Vec<Vec<u8>> = want.iter().map(|text| decode(text)).collect();
         if want.len() != got.len() {

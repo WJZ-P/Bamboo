@@ -4094,6 +4094,14 @@ impl EntityStore {
         out
     }
 
+    /// 实体阶段要先发该实体的最后一批事件，再向同一批观察者发移除包。
+    /// Deliver the entity's final events to its viewers before the removal packet.
+    pub fn take_departed_events(&mut self, uid: EntityUid) -> Option<Vec<super::mob::MobEvent>> {
+        self.departed_mob_events
+            .remove(&uid)
+            .map(|(_, events)| events)
+    }
+
     /// 通知持岛者借出的行已经永久离场。 / Notify the owner of a detached row's final removal.
     pub fn notify_removed(&self, entity: &Entity) {
         if self.hooks.mask & super::hooks::REMOVE != 0 {

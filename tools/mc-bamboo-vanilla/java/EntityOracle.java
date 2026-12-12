@@ -199,6 +199,8 @@ public final class EntityOracle {
             cases += itemCauldronFire(official, out);
             cases += itemMerge(official, out);
             cases += itemMergeIntoLater(official, out);
+            cases += mergeTracking(official, out, false);
+            cases += mergeTracking(official, out, true);
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
             cases += bundleDestroyed(official, out);
@@ -1744,6 +1746,106 @@ public final class EntityOracle {
         return 1;
     }
 
+    private static EntityPersistentStorage<Entity> emptyStorage() {
+        return new EntityPersistentStorage<>() {
+            public CompletableFuture<ChunkEntities<Entity>> loadEntities(ChunkPos pos) {
+                return CompletableFuture.completedFuture(new ChunkEntities<>(pos, List.of()));
+            }
+            public void storeEntities(ChunkEntities<Entity> rows) {
+                throw new AssertionError("unexpected save");
+            }
+            public void flush(boolean wait) {}
+        };
+    }
+
+    private static final class MergeListener extends net.minecraft.server.network.ServerGamePacketListenerImpl {
+        private MergeListener() {
+            super(null, null, null, null);
+        }
+
+        DecorPackets packets;
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public void send(net.minecraft.network.protocol.Packet<?> packet) {
+            packets.add((net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener>) packet);
+        }
+    }
+
+    /** 从一次跟踪同步结束到下一次结束。分开收集 tick 内的移除包和下一次常规同步。 */
+    private static int mergeTracking(Official official, Writer out, boolean orb) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var packets = new DecorPackets(official.registries);
+        var listener = allocate(MergeListener.class);
+        listener.packets = packets;
+        var viewer = allocate(ServerPlayer.class);
+        viewer.connection = listener;
+        var ticking = new net.minecraft.world.level.entity.EntityTickList();
+        var trackers = new java.util.LinkedHashMap<Entity, net.minecraft.server.level.ServerEntity>();
+        var manager = new PersistentEntitySectionManager<>(Entity.class, new LevelCallback<Entity>() {
+            public void onCreated(Entity entity) {}
+            public void onDestroyed(Entity entity) {}
+            public void onSectionChange(Entity entity) {}
+            public void onTickingStart(Entity entity) { ticking.add(entity); }
+            public void onTickingEnd(Entity entity) { ticking.remove(entity); }
+            public void onTrackingStart(Entity entity) {
+                var type = entity.getType();
+                var tracker = new net.minecraft.server.level.ServerEntity(level, entity,
+                        net.minecraft.world.entity.UpdateInterval.periodic(type.updateInterval()),
+                        type.trackDeltas(), packets);
+                trackers.put(entity, tracker);
+                tracker.sendPairingData(viewer, packets::add);
+            }
+            public void onTrackingEnd(Entity entity) {
+                trackers.remove(entity).removePairing(viewer);
+            }
+        }, emptyStorage());
+        manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
+        manager.processPendingLoads();
+        level.live = true;
+        level.tracked = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            Entity entity = orb
+                    ? new ExperienceOrb(level, 2.5, -60, 0.5, 7)
+                    : new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL, i + 1));
+            entity.setId(FIRST_ITEM_ID + (orb ? 40 : 1) * i);
+            entity.snapTo(2.5, -60, 0.5, 0, 0);
+            entity.setDeltaMovement(0, 0, 0);
+            entity.setOnGround(true);
+            entity.tickCount = orb ? (i == 0 ? 1 : 19) : (i == 0 ? 0 : 38);
+            level.tracked.add(entity);
+            if (!manager.addNewEntity(entity)) throw new AssertionError("duplicate entity");
+        }
+        trackers.values().forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+        packets.take();
+        out.write("{\"type\":\"mergeTracking\",\"orb\":" + orb + ",\"steps\":[");
+        for (int tick = 1; tick <= 4; tick++) {
+            ticking.forEach(entity -> {
+                if (!entity.isRemoved()) {
+                    entity.commonTick();
+                    entity.tick();
+                }
+            });
+            var immediate = packets.take();
+            int[] counts = new int[2];
+            for (int i = 0; i < counts.length; i++) {
+                Entity row = level.tracked.get(i);
+                counts[i] = row.isRemoved() ? -1 : row instanceof ItemEntity item
+                        ? item.getItem().getCount() : (int) getField(ExperienceOrb.class, row, "count");
+            }
+            if (tick == 2 && (counts[0] != -1 || counts[1] != (orb ? 2 : 3) || immediate.size() != 1)) {
+                throw new AssertionError("missing merge " + Arrays.toString(counts) + " " + immediate);
+            }
+            trackers.values().forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+            if (tick > 1) out.write(",");
+            out.write("{\"counts\":" + Arrays.toString(counts) + ",\"immediate\":" + jsonStrings(immediate)
+                    + ",\"sync\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
     private static int pushTargetReentry(Official official, Writer out) throws Exception {
         var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
         var manager = new PersistentEntitySectionManager<>(Entity.class,
@@ -1755,16 +1857,7 @@ public final class EntityOracle {
                     public void onTrackingStart(Entity row) {}
                     public void onTrackingEnd(Entity row) {}
                     public void onSectionChange(Entity row) {}
-                }, new EntityPersistentStorage<Entity>() {
-                    public CompletableFuture<ChunkEntities<Entity>> loadEntities(ChunkPos pos) {
-                        return CompletableFuture.completedFuture(
-                                new ChunkEntities<>(pos, List.of()));
-                    }
-                    public void storeEntities(ChunkEntities<Entity> rows) {
-                        throw new AssertionError("unexpected save");
-                    }
-                    public void flush(boolean wait) {}
-                });
+                }, emptyStorage());
         manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
         manager.updateChunkStatus(new ChunkPos(2, 0), Visibility.TICKING);
         manager.processPendingLoads();

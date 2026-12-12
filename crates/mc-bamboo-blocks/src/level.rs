@@ -1102,6 +1102,10 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
+    /// 实体离表时解除配对，排在已经产生的事件之后。
+    /// End pairing on departure, after any effects already emitted.
+    fn on_tracking_end(&mut self, _uid: EntityUid, _effects: &mut Vec<Effect>) {}
+
     /// 在伤害包之前广播监守者的攻击动画和声音。
     /// Broadcast the warden's animation and impact sound before the damage packet.
     fn warden_attack_now(
@@ -3768,6 +3772,9 @@ pub enum Effect {
     SpearDismountPlayer { target: EntityUid },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
+    /// 离场前还有待发的事件，按发生顺序发完再解除配对。
+    /// Deliver outstanding events in order before ending the pairing.
+    EndTracking((EntityUid, Vec<crate::entity::mob::MobEvent>)),
     /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
     /// `take_item_entity`（拾取动画）。
     ///

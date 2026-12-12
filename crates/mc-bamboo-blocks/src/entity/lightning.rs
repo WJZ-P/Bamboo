@@ -509,7 +509,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                     {
                         entity.item_destroyed(&mut super::ctx::PreciseCtx::new(world, uid));
                     }
-                    world.entities_mut().put_entity(entity);
+                    world.put_or_depart(entity);
                 }
             }
             // 下落方块、末地水晶和潜影弹走基类 `Entity.thunderHit`：着火，再 `hurtServer`
