@@ -26,7 +26,7 @@ use crate::{
 };
 
 fn display(region: &Region, target: Target) -> Option<TranslateArg> {
-    source::entity_name(region, target).map(|text| Component::text(text).into())
+    source::display_name(region, target).map(Into::into)
 }
 
 fn level_of(region: &impl crate::command::command_world::Dims, id: PlayerId) -> u8 {
@@ -83,9 +83,6 @@ fn ride_in(
 ) -> Result<(), CommandFail> {
     if let Some(vehicle) = vehicle {
         // 官方 `RideCommand.mount` 先查「已经骑着别的」「目标不能是玩家」「不能成环」。
-        if let Target::Player(_) = vehicle {
-            return Err(fail("commands.ride.mount.failure.cant_ride_players"));
-        }
         let current = match target {
             Target::Player(player) => region
                 .players
@@ -162,11 +159,7 @@ fn ride_in(
                 cursor: None,
             });
         }
-        let vehicle_name = region
-            .entities
-            .public_at(vehicle)
-            .and_then(|public| source::entity_name(region, Target::World(public.uid)))
-            .map(|text| Component::text(text).into());
+        let vehicle_name = display(region, Target::World(vehicle));
         feedback::success(
             region,
             id,

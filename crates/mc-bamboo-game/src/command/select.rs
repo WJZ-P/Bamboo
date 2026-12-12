@@ -785,14 +785,14 @@ fn matches_facts(
     if selector
         .rotation_x
         .as_ref()
-        .is_some_and(|bounds| !bounds.contains(facts.pitch))
+        .is_some_and(|bounds| !matches_rotation(*bounds, facts.pitch))
     {
         return false;
     }
     if selector
         .rotation_y
         .as_ref()
-        .is_some_and(|bounds| !bounds.contains(wrap_degrees(facts.yaw)))
+        .is_some_and(|bounds| !matches_rotation(*bounds, facts.yaw))
     {
         return false;
     }
@@ -958,6 +958,18 @@ fn plain_name_of(
 /// A component's wire tag (a translation argument's tag is the component itself).
 fn tag_of(component: mc_bamboo_protocol::text::Component) -> mc_bamboo_nbt::Tag {
     mc_bamboo_protocol::text::TranslateArg::from(component).into_tag()
+}
+
+/// 选择器的角度区间可以跨过 ±180°。Selector angle ranges can cross ±180°.
+fn matches_rotation(bounds: NumberBounds<f32>, angle: f32) -> bool {
+    let min = wrap_degrees(bounds.min.unwrap_or(0.0));
+    let max = wrap_degrees(bounds.max.unwrap_or(359.0));
+    let angle = wrap_degrees(angle);
+    if min > max {
+        angle >= min || angle <= max
+    } else {
+        (min..=max).contains(&angle)
+    }
 }
 
 fn is_same_type(name: &str, id: i32) -> bool {

@@ -635,6 +635,42 @@ public final class ExecuteOracle {
         "#owner execute store result score #total result run ban @e[type=cow]",
         "#owner execute store result score #total result run op @s",
         "#owner execute store result score #total result run whitelist add @p",
+        "damage @s 1",
+        "damage @e[type=cow,limit=1,sort=nearest] 2 minecraft:magic at 4 -60 6 ;; data get entity @e[type=cow,limit=1,sort=nearest] Health",
+        "damage @e[type=cow,limit=1,sort=nearest] 2 minecraft:mob_attack by @e[type=cow,limit=1,sort=furthest] from @s",
+        "damage @e[type=cow,limit=1,sort=nearest] 4 ;; damage @e[type=cow,limit=1,sort=nearest] 2",
+        "ride @s mount @e[type=cow,limit=1,sort=nearest]",
+        "ride @e[type=cow,limit=1,sort=nearest] mount @s",
+        "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=sheep,limit=1] mount @s",
+        "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=pig,limit=1] mount @e[type=sheep,limit=1]",
+        "summon pig 4 -60 6 {Passengers:[{id:'minecraft:sheep'}]} ;; ride @e[type=sheep,limit=1] dismount ;; execute as @e[type=pig] on passengers run scoreboard players add #total result 1",
+        "rotate @s -540 91 ;; execute if entity @s[y_rotation=180,x_rotation=90] run setblock 4 -60 6 stone",
+        "rotate @s facing entity @s eyes",
+        "spreadplayers ~ ~ 0 1 false @e[type=pig]",
+        "spreadplayers 0 0 0 1 under -64 false @e[type=cow,limit=1,sort=nearest]",
+        "summon pig 4 -60 6 {Pos:[99d,12d,9d],Rotation:[45f,30f],Tags:['p'],NoAI:1b} ;; data get entity @e[tag=p,limit=1] Rotation",
+        "summon item 4 -60 6 {Item:{id:'minecraft:stick',count:3},PickupDelay:37s,Age:19s} ;; data get entity @e[type=item,limit=1] PickupDelay",
+        "summon pig 4 -60 6 {id:'minecraft:cow',Tags:['forced']} ;; execute if entity @e[type=pig,tag=forced]",
+        "summon pig 4 -60 6 {Passengers:[{id:'example:absent'},{id:'minecraft:sheep',Tags:['child']}]} ;; execute as @e[tag=child] on vehicle if entity @s[type=pig]",
+        "execute store result score #total result run random value -100..100 example:oracle",
+        "random value 1..30 example:oracle ;; execute store result score #total result run random value 1..30 example:oracle",
+        "random reset example:oracle 37 false false ;; execute store result score #total result run random value -7..42 example:oracle",
+        "random value 1..10 example:a ;; random value 1..10 example:b ;; execute store result score #total result run random reset *",
+        "random value ..2147483647",
+        "stopwatch create example:clock ;; execute store result score #total result run stopwatch remove example:clock",
+        "stopwatch create example:clock ;; stopwatch restart example:clock ;; execute unless stopwatch example:clock ..-1",
+        "#owner transfer example.invalid",
+        "#owner execute store result score #total result run transfer example.invalid 25566 @a",
+        "#owner transfer example.invalid 0 @s",
+        "#owner transfer example.invalid 25565 @a[name=Offline]",
+        "ride @s mount @e[type=cow,limit=1,sort=nearest] ;; ride @s dismount",
+        "ride @e[type=cow,limit=1,sort=nearest] dismount",
+        "ride @e[type=cow,limit=1,sort=nearest] mount @e[type=cow,limit=1,sort=furthest]",
+        "rotate @s 179 -10 ;; execute if entity @s[y_rotation=170..-170,x_rotation=350]",
+        "rotate @s -15 5 ;; execute if entity @s[y_rotation=..20]",
+        "rotate @s -90 -5 ;; execute if entity @s[y_rotation=250..,x_rotation=340..]",
+        "#owner transfer example.invalid 65536",
+        "#owner transfer example.invalid 65535 @s",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -1224,7 +1260,8 @@ public final class ExecuteOracle {
                 || line.contains(" mine ") || line.contains(" fish ")
                 || line.contains("loot ") && line.contains(" kill @");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
-                inventory || teleportsSelf(line) || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+                inventory || teleportsSelf(line) || line.startsWith("ride @s ") || line.startsWith("damage @s ")
+                        || line.contains("[tag=") || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (line.contains("advancements=")) installAdvancements(official,scene);
         if (inventory || line.contains("item replace") || line.contains("item modify")) {
             var player = scene.player;
@@ -1709,6 +1746,9 @@ public final class ExecuteOracle {
             set(net.minecraft.server.level.ServerPlayerGameMode.class, gameMode,
                     "gameModeForPlayer", net.minecraft.world.level.GameType.CREATIVE);
             set(ServerPlayer.class, player, "gameMode", gameMode);
+            if (itemCommands) {
+                net.minecraft.world.level.GameType.CREATIVE.updatePlayerAbilities(player.getAbilities());
+            }
             set(Entity.class, player, "id", 1);
             set(Entity.class, player, "level", level);
             set(Entity.class, player, "position", new Vec3(8.5, -60.0, 8.5));
@@ -1939,6 +1979,11 @@ public final class ExecuteOracle {
 
     static final class FakeServer extends DedicatedServer {
         net.minecraft.world.RandomSequences sequences;
+
+        @Override
+        public net.minecraft.world.RandomSequences getRandomSequences() {
+            return sequences;
+        }
 
         @Override
         public RandomSource getRandomSequence(net.minecraft.resources.Identifier key) {
