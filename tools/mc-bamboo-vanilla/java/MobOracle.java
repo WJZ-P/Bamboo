@@ -2466,6 +2466,10 @@ public final class MobOracle {
             return "axolotl:" + axolotl.getVariant().getId() + "|" + (axolotl.isPlayingDead() ? 1 : 0)
                     + "|" + (axolotl.fromBucket() ? 1 : 0);
         }
+        if (mob instanceof net.minecraft.world.entity.animal.nautilus.Nautilus nautilus) {
+            var owner = nautilus.getOwnerReference();
+            return "nautilus:" + (nautilus.isTame() ? 1 : 0) + "|" + (owner == null ? "" : owner.getUUID());
+        }
         if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot parrot) {
             return "t" + (parrot.isTame() ? 1 : 0)
                     + "|o" + (parrot.isOrderedToSit() ? 1 : 0)
@@ -2504,6 +2508,7 @@ public final class MobOracle {
         }
         if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot) return "";
         if (mob instanceof net.minecraft.world.entity.monster.Strider) return "";
+        if (mob instanceof net.minecraft.world.entity.animal.nautilus.Nautilus) return "";
         return "minecraft:classic";
     }
 
@@ -4441,6 +4446,8 @@ public final class MobOracle {
         /** 场景编号：26 美西螈、27 鱿鱼。 / Scene kinds: 26 axolotl, 27 squid. */
         static final int AXOLOTL = 26;
         static final int SQUID = 27;
+        /** 28 鹦鹉螺。 / 28 nautilus. */
+        static final int NAUTILUS = 28;
 
         static void pool(Scene scene) {
             Scenes.ground(scene, 10);
@@ -4488,6 +4495,22 @@ public final class MobOracle {
             land.fill(3, 63, -10, 10, 63, 10, Scenes.WATER);
             land.mob(AXOLOTL, -2.5, 64.0, 0.5, 0.0F, 43L, 0);
             scenes.add(land);
+            // 鹦鹉螺繁殖：两只驯服的鹦鹉螺满血时各喂一条鳕鱼，`AnimalMakeLove` 游到一起生幼崽；
+            // 幼崽之后也逐刻比。
+            // Nautilus breeding: feed two tamed full-health nautiluses a cod each, they swim
+            // together under `AnimalMakeLove` and make a baby, which is then compared per tick.
+            int cod = BuiltInRegistries.ITEM.getId(Items.COD);
+            Scene breed = new Scene("nautilus_breed").ticks(300).drops();
+            Scenes.ground(breed, 10);
+            breed.fill(-10, 64, -10, 10, 69, 10, Scenes.WATER);
+            breed.mob(NAUTILUS, 0.5, 65.0, 0.5, 0.0F, 53L, 0);
+            breed.mob(NAUTILUS, -2.5, 65.0, 1.5, 0.0F, 59L, 0);
+            breed.player(-0.5, 64.0, 4.5, Items.COD);
+            breed.tamedWolf(0);
+            breed.tamedWolf(1);
+            breed.interact(20, 0, 0, cod, 0);
+            breed.interact(22, 1, 0, cod, 0);
+            scenes.add(breed);
         }
     }
 
@@ -8623,6 +8646,7 @@ public final class MobOracle {
                 || scene.name.startsWith("frog_") || scene.name.startsWith("tadpole_")
                 || scene.name.startsWith("camel_") || scene.name.startsWith("sniffer_")
                 || scene.name.startsWith("axolotl_ai_")
+                || scene.name.equals("nautilus_breed")
                 || scene.name.startsWith("witch_drink_") || scene.name.startsWith("drowned_")
                 || scene.name.startsWith("creeper_") || scene.name.startsWith("spider_")
                 || scene.name.startsWith("cave_spider_") || scene.name.startsWith("enderman_")
@@ -39888,6 +39912,7 @@ public final class MobOracle {
                 // 26 axolotl, 27 squid: the axolotl brain scenes.
                 case 26 -> EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
                 case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
+                case 28 -> EntityTypes.NAUTILUS.create(level, EntitySpawnReason.COMMAND);
                 // 25 骷髅马（陷阱马追击场景的载具）；`isTrap` 默认 false，不召额外骑手。
                 // 25 skeleton horse (the trap-horse chase vehicle); isTrap defaults to
                 // false, so no extra riders are summoned.
@@ -40861,6 +40886,10 @@ public final class MobOracle {
                         || !mobs.get(0).isVehicle())) {
                 break;
             }
+        }
+        if (bornInIdOrder && (mobs.size() != 3 || !mobs.get(2).isBaby()
+                || mobs.get(2).getType() != mobs.getFirst().getType())) {
+            throw new IllegalStateException(scene.name + " expected a newborn of the parents' species");
         }
         if (scene.rider >= 0) {
             // 防止随机种子只测到跑动，却始终没触发驯服或甩人。
@@ -43045,7 +43074,7 @@ public final class MobOracle {
 
     /** 新生幼崽按 ID 对齐、按 ID 顺序收集的繁殖场景。 / Breeding scenes collected in id order. */
     private static final java.util.Set<String> BORN_IN_ID_ORDER =
-            java.util.Set.of("goat_breed", "wolf_breed");
+            java.util.Set.of("goat_breed", "wolf_breed", "nautilus_breed");
 
     private static String spawnJson(Entity entity) throws Exception {
         StringBuilder out = new StringBuilder("{\"id\":").append(entity.getId());

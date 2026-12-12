@@ -6307,8 +6307,12 @@ pub(crate) fn apply_breed(
         | super::MobType::Armadillo
         | super::MobType::Goat
         // `Strider.getBreedOffspring` 只是 `EntityTypes.STRIDER.create`，没有花纹可选。
+        // `Nautilus.getBreedOffspring` 也不取随机数，只在父亲驯服时把主人和驯服位交给幼崽。
         // `Strider.getBreedOffspring` is a bare `EntityTypes.STRIDER.create` with no variant.
-        | super::MobType::Strider => {}
+        // `Nautilus.getBreedOffspring` draws nothing either; it only hands a tame father's
+        // owner and tame flag to the baby.
+        | super::MobType::Strider
+        | super::MobType::Nautilus => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`
         // picks a parent.
@@ -6413,6 +6417,11 @@ pub(crate) fn apply_breed(
             if tamable.is_tame() {
                 super::tame::set_tame(mob, true, true);
             }
+        }
+        if kind == super::MobType::Nautilus && parent.tame.is_tame() {
+            // `setOwnerReference(getOwnerReference())` + `setTame(true, true)`。
+            mob.tame.owner = parent.tame.owner;
+            super::tame::set_tame(mob, true, true);
         }
         set_age(me, mob, -24000);
         match lamb_color {

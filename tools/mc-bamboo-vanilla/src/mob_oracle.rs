@@ -3582,6 +3582,7 @@ impl Report {
             before,
             &[
                 ("creeper_avoid_cat", "creeper_avoid_"),
+                ("nautilus_breed_owner", "nautilus_breed"),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
                 // 命中后附魔（荆棘）的改坏确认：僵尸打穿荆棘甲的玩家、山羊撞穿荆棘甲的牛。
@@ -3892,6 +3893,8 @@ impl Report {
                     // 26 axolotl, 27 squid: the axolotl brain scenes.
                     26 => mc_bamboo_blocks::entity::mob::MobType::Axolotl,
                     27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
+                    // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
+                    28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
                     25 => mc_bamboo_blocks::entity::mob::MobType::SkeletonHorse,
                     15 => mc_bamboo_blocks::entity::mob::MobType::Panda,
                     16 => mc_bamboo_blocks::entity::mob::MobType::PolarBear,
@@ -5018,6 +5021,15 @@ impl Report {
                 if !seeded_early.contains(&uid) {
                     let mut world = World::new(&mut level, &mut ticks);
                     apply_born_setup(&mut world, uid, setup);
+                    if self.break_test.as_deref() == Some("nautilus_breed_owner")
+                        && case.name == "nautilus_breed"
+                    {
+                        world.with_entity_mut(uid, &mut |entity| {
+                            if let Some(baby) = entity.kind.mob_mut() {
+                                baby.tame.owner = None;
+                            }
+                        });
+                    }
                 }
                 // 配对快照在 `addFreshEntity` 时记下，这里同样换成场景起点的朝向。
                 // The pairing snapshot predates the override; give it the same start rotation.
@@ -8470,6 +8482,12 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             u8::from(mob.axolotl.playing_dead),
             u8::from(mob.axolotl.from_bucket),
         ),
+        // 鹦鹉螺：驯服。 / Nautiluses: tamed.
+        MobType::Nautilus => format!(
+            "nautilus:{}|{}",
+            u8::from(mob.tame.is_tame()),
+            mob.tame.owner.as_ref().map(uuid_text).unwrap_or_default()
+        ),
         MobType::Parrot => format!(
             "t{}|o{}|s{}|v{}|r{}",
             u8::from(mob.tame.is_tame()),
@@ -8538,7 +8556,7 @@ fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
         MobType::Pig => mob.pig_sound_variant.name().to_owned(),
         MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
         MobType::Cat => mob.cat.sound_variant_name().to_owned(),
-        MobType::Parrot | MobType::Strider => String::new(),
+        MobType::Parrot | MobType::Strider | MobType::Nautilus => String::new(),
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear

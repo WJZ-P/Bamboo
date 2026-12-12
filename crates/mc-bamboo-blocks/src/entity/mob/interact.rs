@@ -864,16 +864,30 @@ pub(super) fn ageable_interact(
     Some(outcome)
 }
 
-/// `Animal.playEatingSound`：缺省不出声，猪、犰狳和青蛙各有自己的。
+/// `Animal.playEatingSound`：缺省不出声，猪、犰狳、青蛙和鹦鹉螺等各有自己的。
 /// `level_next_float` 给嗅探兽取音高（`Mth.randomBetween(level.random, 0.8, 1.2)`）。
 ///
-/// `Animal.playEatingSound`: silent by default; pigs, armadillos and frogs have their own.
+/// `Animal.playEatingSound`: silent by default; pigs, armadillos, frogs, nautiluses and a
+/// few others have their own.
 /// `level_next_float` feeds the sniffer's pitch (`Mth.randomBetween(level.random, 0.8, 1.2)`).
 fn play_eating_sound(me: &mut Entity, mob: &mut Mob, level_next_float: &mut dyn FnMut() -> f32) {
     match mob.mob_type {
         MobType::Pig => pig::play_eating_sound(me, mob),
         MobType::Cat => super::cat::play_eating_sound(me, mob),
         MobType::Armadillo => living::make_sound(me, mob, "minecraft:entity.armadillo.eat"),
+        // `Nautilus.playEatingSound` / `ZombieNautilus.playEatingSound`：`makeSound`（幼年鹦鹉螺
+        // 是 `BABY_NAUTILUS_EAT`），音高取实体自己的随机源。
+        // `Nautilus.playEatingSound` / `ZombieNautilus.playEatingSound`: `makeSound`
+        // (`BABY_NAUTILUS_EAT` for a baby nautilus), pitch from the entity random.
+        MobType::Nautilus | MobType::ZombieNautilus => {
+            let sound = super::nautilus::voice(
+                mob.mob_type,
+                mob.is_baby(),
+                false,
+                super::nautilus::Voice::Eat,
+            );
+            living::make_sound(me, mob, sound);
+        }
         // `Frog.playEatingSound`：`level.playSound(null, this, FROG_EAT, NEUTRAL, 2.0F, 1.0F)`，
         // 不看 `isSilent`、不取音高。
         // `Frog.playEatingSound`: `level.playSound(null, this, FROG_EAT, NEUTRAL, 2.0F,

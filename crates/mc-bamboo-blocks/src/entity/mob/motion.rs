@@ -546,7 +546,20 @@ fn movement_emission(
                 let first = me.random.next_float();
                 let second = me.random.next_float();
                 let pitch = 1.0 + (first - second) * 0.4;
-                super::living::play_sound(me, mob, mob.mob_type.swim_sound(), volume, pitch);
+                // `Nautilus.getSwimSound` 分幼年，`ZombieNautilus.getSwimSound` 只有一种。
+                // `Nautilus.getSwimSound` depends on age; `ZombieNautilus.getSwimSound` has one.
+                let sound = match mob.mob_type {
+                    kind @ (super::MobType::Nautilus | super::MobType::ZombieNautilus) => {
+                        super::nautilus::voice(
+                            kind,
+                            mob.is_baby(),
+                            true,
+                            super::nautilus::Voice::Swim,
+                        )
+                    }
+                    kind => kind.swim_sound(),
+                };
+                super::living::play_sound(me, mob, sound, volume, pitch);
             }
         }
     } else if on_state.is_air() {
@@ -675,7 +688,15 @@ fn step_effects(
         let sounds = state.sound_type();
         let name = mc_bamboo_data::sounds::SOUND_EVENTS[usize::from(sounds.step_sound)].name;
         super::living::play_sound(me, mob, name, sounds.volume * 0.15, sounds.pitch);
-    } else if play_sound && !mob.mob_type.is_water_animal() && mob.mob_type != super::MobType::Bee {
+    } else if play_sound
+        && !mob.mob_type.is_water_animal()
+        && !matches!(
+            mob.mob_type,
+            // `AbstractNautilus.playStepSound` 是空实现，但这一步仍算「踩过」。
+            // `AbstractNautilus.playStepSound` is empty yet the step still counts.
+            super::MobType::Bee | super::MobType::Nautilus | super::MobType::ZombieNautilus
+        )
+    {
         // `AbstractCow.playStepSound`：`playSound(stepSound, 0.15F, 1.0F)`。
         // 马科按自己的 `playStepSound`（方块声音类型、奔跑步声）走。
         // 苦力怕和末影人走 `Entity.playStepSound`（方块 `SoundType` 的脚步声）。

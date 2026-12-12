@@ -283,7 +283,15 @@ impl Behavior {
                 (AttackTarget, ValuePresent),
             ],
             Self::SwimStroll { .. } => &[(WalkTargetMemory, ValueAbsent)],
-            Self::WalkTargetFromLook { .. } => &[],
+            // `SetWalkTargetFromLookTarget`：`absent(WALK_TARGET)`、`present(LOOK_TARGET)`。同一个
+            // `TRY_ALL` 门里前面的 `RandomStroll.swim` 设了走路目标，这一条就不再改。
+            // `SetWalkTargetFromLookTarget`: `absent(WALK_TARGET)`, `present(LOOK_TARGET)`. When
+            // `RandomStroll.swim` earlier in the same `TRY_ALL` gate set a walk target, this
+            // one leaves it alone.
+            Self::WalkTargetFromLook { .. } => &[
+                (WalkTargetMemory, ValueAbsent),
+                (MemoryType::LookTarget, ValuePresent),
+            ],
             Self::StartAttacking => &[
                 (AttackTarget, ValueAbsent),
                 (CantReachWalkTargetSince, Registered),
@@ -344,7 +352,9 @@ fn swim_stroll(cx: &mut Cx, speed: f32) -> bool {
     if !cx.me.in_water {
         return false;
     }
-    let pos = super::fish::random_swimmable_pos(cx.me, cx.mob, cx.ctx.blocks(), 10, 7);
+    // `RandomStroll.swim` 走 `getTargetSwimPos` 的分档搜索，不是一次 `(10, 7)`。
+    // `RandomStroll.swim` goes through the tiered `getTargetSwimPos`, not one `(10, 7)` draw.
+    let pos = super::frog::target_swim_pos(cx);
     cx.memories.set_or_erase(
         WalkTargetMemory,
         pos.map(|pos| MemoryValue::Walk(WalkTarget::to_point(pos, speed, 0))),

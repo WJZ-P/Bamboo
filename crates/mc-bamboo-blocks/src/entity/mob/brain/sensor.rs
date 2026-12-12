@@ -850,8 +850,19 @@ fn sense_nearest_adult_any_type(cx: &mut Cx) {
 fn sense_players(cx: &mut Cx) {
     let range = cx.mob.attributes.value(attribute::FOLLOW_RANGE);
     let position = cx.me.position;
+    let ally = if cx.mob.mob_type == MobType::Allay {
+        cx.memories.uuid(MemoryType::LikedPlayer)
+    } else if cx.mob.tame.is_tame() {
+        cx.mob.tame.owner
+    } else {
+        None
+    };
+    let mut ally_uid = None;
     let mut players: Vec<LivingView> = Vec::new();
     cx.ctx.blocks().for_each_player(&mut |player| {
+        if ally.is_some() && ally == player.uuid {
+            ally_uid = Some(player.uid);
+        }
         let view = player_view(player);
         if !view.spectator && position.distance_to_sqr(view.position) < range * range {
             players.push(view);
@@ -881,7 +892,7 @@ fn sense_players(cx: &mut Cx) {
     // liked player as an ally (`Allay.considersEntityAsAlly` → `isLikedPlayer`), so
     // that player is excluded too.
     let peaceful = cx.ctx.blocks().difficulty() == 0;
-    players.retain(|view| !peaceful && !view.creative && !is_liked_player(cx, view));
+    players.retain(|view| !peaceful && !view.creative && Some(view.uid) != ally_uid);
     cx.memories.set(
         MemoryType::NearestVisibleAttackablePlayers,
         MemoryValue::Entities(ids(&players)),
@@ -890,26 +901,6 @@ fn sense_players(cx: &mut Cx) {
         MemoryType::NearestVisibleAttackablePlayer,
         players.first().map(|view| MemoryValue::Entity(view.uid)),
     );
-}
-
-/// `Allay.considersEntityAsAlly` → `isLikedPlayer`：这个玩家是不是悦灵喜欢的那位。
-///
-/// `Allay.considersEntityAsAlly` → `isLikedPlayer`: whether this player is the
-/// allay's liked player.
-fn is_liked_player(cx: &Cx, view: &LivingView) -> bool {
-    if cx.mob.mob_type != MobType::Allay {
-        return false;
-    }
-    let Some(uuid) = cx.memories.uuid(MemoryType::LikedPlayer) else {
-        return false;
-    };
-    let mut liked = false;
-    cx.ctx.blocks().for_each_player(&mut |player| {
-        if player.uid == view.uid && player.uuid == Some(uuid) {
-            liked = true;
-        }
-    });
-    liked
 }
 
 /// `EntityTypes.ITEM` 的眼高。

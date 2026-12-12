@@ -1496,8 +1496,6 @@ impl MobType {
                     // `Guardian.getMovementEmission()` = `EVENTS`.
                     | Self::Guardian
                     | Self::ElderGuardian
-                    | Self::Nautilus
-                    | Self::ZombieNautilus
             )
     }
 
@@ -1771,16 +1769,11 @@ impl MobType {
         // `Guardian.getAmbientSoundInterval()` = 160.
         if matches!(self, Self::Guardian | Self::ElderGuardian) {
             160
-        } else if matches!(self, Self::Nautilus | Self::Allay) {
-            // `Mob.getAmbientSoundInterval()` 的缺省 80：鹦鹉螺和悦灵都是
-            // `PathfinderMob`，没有覆写这个方法（悦灵不是 `Animal`，不吃 120）。
-            // `Mob.getAmbientSoundInterval()`'s default 80: nautiluses and allays are
-            // `PathfinderMob`s that do not override it (allays are not `Animal`s, so 120).
+        } else if matches!(self, Self::Allay) {
             80
-        } else if matches!(self, Self::Hoglin) {
-            // 疣猪兽是 `Animal`：`Animal.getAmbientSoundInterval()` 的 120，虽然它也是 `Enemy`。
-            // Hoglins are `Animal`s: `Animal.getAmbientSoundInterval()`'s 120, though they
-            // are also `Enemy`.
+        } else if matches!(self, Self::Hoglin | Self::Nautilus | Self::ZombieNautilus) {
+            // 这些物种继承 Animal 的叫声间隔，包括敌对的僵尸鹦鹉螺。
+            // These species inherit the Animal interval, including hostile zombie nautiluses.
             120
         } else if matches!(self, Self::Ocelot) {
             900
