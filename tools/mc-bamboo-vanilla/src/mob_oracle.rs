@@ -96,6 +96,7 @@ mod mob_visibility;
 mod movement_emission;
 mod natural_spawn;
 mod nautilus;
+pub(crate) mod navigation;
 mod nether_mob;
 mod ominous_item_spawner;
 mod patrol_spawn;

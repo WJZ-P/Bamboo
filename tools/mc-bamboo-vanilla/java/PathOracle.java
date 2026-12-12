@@ -73,6 +73,7 @@ public final class PathOracle {
                 oracle.sizes();
                 oracle.riders();
                 oracle.hazards();
+                oracle.cases += NavigationOracle.run(official, out, oracle.prefix);
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -86,7 +87,7 @@ public final class PathOracle {
     private record End(String version, int protocol, int cases) {}
     private record Result(boolean reached, int[] target, int distance, int visited,
             boolean truncated, List<int[]> nodes) {}
-    private record Case(String name, String mob, List<int[]> fills, int[] missing,
+    private record Case(String type, String name, String mob, List<int[]> fills, int[] missing,
             int[] start, boolean grounded, int[] goal, float distance, int range,
             int limit, float multiplier, boolean breaker, boolean sample, List<int[]> samples,
             List<Long> targets, boolean baby, int[] size, String mount, boolean passive,
@@ -114,7 +115,7 @@ public final class PathOracle {
                 bits(path.getDistToTarget()), visited, truncated, nodes);
     }
 
-    private static final class Terrain {
+    static final class Terrain {
         final List<int[]> fills = new ArrayList<>();
         int[] missing;
         boolean breaker;
@@ -215,7 +216,7 @@ public final class PathOracle {
         finder.setCaptureDebug(() -> true);
         Path path = finder.findPath(region, mob, Set.of(new BlockPos(goal[0], goal[1], goal[2])),
                 distance, range, multiplier);
-        out.println(JSON.toJson(new Case(name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
+        out.println(JSON.toJson(new Case("path", name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
                 terrain.fills, terrain.missing, start, grounded, goal, distance, range,
                 limit, multiplier, terrain.breaker, terrain.sample, samples, targets, terrain.baby,
                 new int[]{bits(mob.getBbWidth()), bits(mob.getBbHeight())},

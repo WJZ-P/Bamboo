@@ -45676,7 +45676,7 @@ public final class MobOracle {
         return out.append(']').toString();
     }
 
-    private static void setRandom(Entity entity, long seed) {
+    static void setRandom(Entity entity, long seed) {
         try {
             Field field = Entity.class.getDeclaredField("random");
             field.setAccessible(true);
@@ -47927,7 +47927,7 @@ public final class MobOracle {
         private java.nio.file.Path realPoiDir;
         /** 方块实体表；开启后 `getBlockEntity(pos)` 能拿到蜂巢等活方块实体。 */
         private Long2ObjectOpenHashMap<net.minecraft.world.level.block.entity.BlockEntity> blockEntities;
-        private long gameTime;
+        long gameTime;
         private int nextId;
         /** Bamboo 的岛实体种子源，按生成先后取数。 */
         private RandomSource entitySeeds;

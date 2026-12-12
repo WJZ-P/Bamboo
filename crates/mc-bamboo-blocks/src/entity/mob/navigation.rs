@@ -22,6 +22,29 @@ use crate::{
     shape::CollisionContext,
 };
 
+/// 独立导航夹具只下达一次移动目标。固定位置时仅推进导航，不运行物理。
+/// Set one move target or tick navigation alone while the mob is held in place.
+#[cfg(feature = "oracle-samples")]
+pub fn follow_for_oracle(
+    view: &dyn BlockView,
+    entity: &mut crate::entity::Entity,
+    start: Option<(Vec3, f64)>,
+) -> Option<bool> {
+    entity.with_mob(|me, mob| {
+        if let Some((target, speed)) = start {
+            let _ = super::motion::update_fluid_interaction(me, mob, view, None);
+            let nav = super::living::nav_mob_own(me, mob, view);
+            return mob.navigation.move_to(view, &nav, target, speed);
+        }
+        let nav = super::living::nav_mob_own(me, mob, view);
+        if let Some((wanted, speed)) = mob.navigation.tick(view, &nav) {
+            mob.mover
+                .set_wanted_position(wanted.x, wanted.y, wanted.z, speed);
+        }
+        true
+    })
+}
+
 /// 导航要看的生物状态，每次调用前从生物身上拍一份。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavMob {
@@ -726,6 +749,32 @@ impl Navigation {
             }
             self.last_timeout_check = now;
         }
+    }
+
+    /// 路径尚未结束时，用剩余节点数作半径，从生物与末节点的中点量到方块中心。
+    /// Measure from the mob/end-node midpoint to the block centre using remaining nodes as radius.
+    pub fn should_recompute_path(&self, position: Vec3, changed: BlockPos) -> bool {
+        if self.has_delayed_recomputation {
+            return false;
+        }
+        let Some(path) = self.path.as_ref().filter(|path| !path.is_done()) else {
+            return false;
+        };
+        let Some(end) = path.end_node() else {
+            return false;
+        };
+        let mid = Vec3::new(
+            (position.x + f64::from(end.x)) * 0.5,
+            (position.y + f64::from(end.y)) * 0.5,
+            (position.z + f64::from(end.z)) * 0.5,
+        );
+        let radius = (path.node_count() - path.next_node_index) as f64;
+        let center = Vec3::new(
+            f64::from(changed.x) + 0.5,
+            f64::from(changed.y) + 0.5,
+            f64::from(changed.z) + 0.5,
+        );
+        center.distance_to_sqr(mid) < radius * radius
     }
 
     /// `recomputePath`：方块变了以后的延迟重算。

@@ -40,6 +40,13 @@ struct Answer {
 }
 
 #[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum Entry {
+    Path(Case),
+    Navigation(crate::mob_oracle::navigation::Case),
+}
+
+#[derive(Deserialize)]
 struct Case {
     name: String,
     mob: String,
@@ -279,9 +286,26 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         ));
     }
     let mut names = HashSet::new();
+    let mut frame_count = 0;
+    let mut follows = 0;
     let (mut nodes, mut reached, mut truncated, mut mismatches, mut broken) = (0, 0, 0, 0, 0);
     for line in lines {
-        let case: Case = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let entry: Entry = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let case = match entry {
+            Entry::Path(case) => case,
+            Entry::Navigation(nav) => {
+                if !nav.name.starts_with(prefix) || !names.insert(nav.name.clone()) {
+                    return Err(format!("unexpected case {}", nav.name));
+                }
+                follows += 1;
+                let (frames, corrupted, differences) =
+                    nav.compare(break_test, show.saturating_sub(mismatches))?;
+                frame_count += frames;
+                broken += usize::from(corrupted);
+                mismatches += differences;
+                continue;
+            }
+        };
         if !case.name.starts_with(prefix) || !names.insert(case.name.clone()) {
             return Err(format!("unexpected case {}", case.name));
         }
@@ -327,6 +351,9 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     }
     if names.is_empty() || names.len() != end.cases {
         return Err(format!("expected {} paths, got {}", end.cases, names.len()));
+    }
+    if follows > 0 {
+        println!("path-oracle navigation: {follows} cases, {frame_count} frames");
     }
     println!(
         "path-oracle: {} cases, {nodes} nodes, {reached} reached, {truncated} truncated, {mismatches} mismatches",
