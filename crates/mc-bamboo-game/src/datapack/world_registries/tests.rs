@@ -2027,3 +2027,92 @@ fn pack_carvers_disable_tunnels_and_validate_ranges() {
         .unwrap_err();
     assert!(err.contains("probability"), "{err}");
 }
+
+#[test]
+fn ambient_tracks_keep_their_network_types_and_other_timeline_entries() {
+    let packs = Packs::new("ambient-tracks");
+    packs.pack("evening");
+    let definition = serde_json::json!({
+        "clock":"overworld",
+        "time_markers":{"probe:dinner":7},
+        "tracks":{
+            "visual/default_dripstone_particle":{"keyframes":[{"ticks":0,"value":{"type":"flame"}}]},
+            "visual/ambient_particles":{"modifier":"append","keyframes":[{"ticks":0,"value":[
+                {"particle":{"type":"ash"},"probability":0.25}
+            ]}]},
+            "audio/ambient_sounds":{"keyframes":[{"ticks":0,"value":{
+                "mood":{"sound":"ambient.cave","tick_delay":80,"block_search_extent":6,"offset":1.5},
+                "additions":{"sound":{"sound_id":"probe:chime","range":12},"tick_chance":0.125}
+            }}]},
+            "audio/background_music":{"keyframes":[{"ticks":0,"value":{
+                "default":{"sound":"music.game","min_delay":10,"max_delay":20,"replace_current_music":false}
+            }}]},
+            "gameplay/monsters_burn":{"keyframes":[{"ticks":0,"value":true}]},
+            "gameplay/natural_mob_spawns":{"keyframes":[{"ticks":0,"value":{"spawns_by_category":{},"spawn_costs":{}}}]}
+        }
+    });
+    let path = "evening/data/probe/timeline/dinner.json";
+    packs.write(path, &definition.to_string());
+    let load_pack = || load(&packs.resources(&["vanilla", "file/evening"]));
+    let loaded = load_pack().unwrap();
+    let world = loaded.world.unwrap();
+    let table = world.tables.timelines.as_ref().unwrap();
+    let entry = table.iter().find(|t| t.key == "probe:dinner").unwrap();
+    assert_eq!(entry.markers[0].ticks, 7);
+    assert!(
+        entry
+            .track(mc_bamboo_data::timeline::Attribute::MonstersBurn)
+            .is_some()
+    );
+    fn field<'a>(tag: &'a Tag, key: &str) -> &'a Tag {
+        let Tag::Compound(map) = tag else {
+            panic!("expected compound for {key}")
+        };
+        &map.iter().find(|(k, _)| k == key).unwrap().1
+    }
+    for confirmed in [true, false] {
+        let frames = read_frames(world.frames.frames(confirmed));
+        let entries = &frames
+            .iter()
+            .find(|(key, _)| key == "minecraft:timeline")
+            .unwrap()
+            .1;
+        let tag = entries
+            .iter()
+            .find(|(key, _)| key == "probe:dinner")
+            .unwrap()
+            .1
+            .as_ref()
+            .unwrap();
+        let tracks = field(tag, "tracks");
+        assert!(matches!(tracks,Tag::Compound(map) if map.len()==4));
+        let value = |key| {
+            let Tag::List(frames) = field(field(tracks, key), "keyframes") else {
+                panic!("missing frames")
+            };
+            field(&frames[0], "value")
+        };
+        assert_eq!(
+            field(value("minecraft:visual/default_dripstone_particle"), "type"),
+            &Tag::String("minecraft:flame".into())
+        );
+        let Tag::List(particles) = value("minecraft:visual/ambient_particles") else {
+            panic!("missing particles")
+        };
+        assert_eq!(field(&particles[0], "probability"), &Tag::Float(0.25));
+        let sounds = value("minecraft:audio/ambient_sounds");
+        assert_eq!(field(field(sounds, "mood"), "offset"), &Tag::Double(1.5));
+        assert_eq!(
+            field(field(sounds, "additions"), "tick_chance"),
+            &Tag::Double(0.125)
+        );
+        let music = field(value("minecraft:audio/background_music"), "default");
+        assert_eq!(field(music, "min_delay"), &Tag::Int(10));
+        assert!(matches!(music,Tag::Compound(map) if map.len()==3));
+    }
+    let mut bad = definition;
+    bad["tracks"]["visual/ambient_particles"]["keyframes"][0]["value"][0]["probability"] =
+        1.01.into();
+    packs.write(path, &bad.to_string());
+    assert!(load_pack().unwrap_err().to_string().contains("probability"));
+}

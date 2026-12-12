@@ -875,16 +875,12 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                     errors.push(format!("{}: {error}", table.name));
                 }
                 if let Some(attribute) = unwired {
-                    // 还没接的属性类型：整张表沿用核心，逐条告警。
-                    // An attribute type not wired yet: keep the whole core table and warn.
                     warn!(
-                        "timeline track {attribute} is not supported yet; keeping the built-in timelines"
+                        "timeline track {attribute} is not supported yet, keeping the other tracks and time markers"
                     );
-                    unsupported.extend(unsupported_changes(&resources, table.name, &files));
-                } else {
-                    tables.timelines = Some(timelines);
-                    changed.push((table.name, decoded.entries));
                 }
+                tables.timelines = Some(timelines);
+                changed.push((table.name, decoded.entries));
             }
             "minecraft:trade_set" => {
                 let trades_known: Vec<String> = effective(&resources, "minecraft:villager_trade")

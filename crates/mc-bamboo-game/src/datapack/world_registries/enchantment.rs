@@ -798,7 +798,7 @@ fn charging_sounds(value: &Value) -> R<Tag> {
 
 /// 官方 `ParticleTypes.CODEC`：按 `type` 分派，简单粒子只有 `type`。
 /// Official `ParticleTypes.CODEC`: dispatched on `type`; a simple particle has only `type`.
-fn particle(value: &Value) -> R<Tag> {
+pub(super) fn particle(value: &Value) -> R<Tag> {
     let name = type_name(value)?;
     let short = name.strip_prefix("minecraft:").unwrap_or(&name);
     if !mc_bamboo_data::registries::particle_type::NAMES.contains(&name.as_str())

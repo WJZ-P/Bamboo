@@ -1,14 +1,14 @@
 //! 官方 `Timeline.DIRECT_CODEC` 和 `WorldClock.DIRECT_CODEC`：解码、校验、编成网络 NBT（`NETWORK_CODEC`
 //! 只留可同步的属性轨道），并抽出服务端要读的轨道（[`mc_bamboo_data::timeline`]）。
 //!
-//! 值是粒子、环境粒子、背景音乐、环境音效、床规则或生物生成设置的轨道还没接：遇到时整张表告警并
-//! 沿用核心定义。
+//! 未接入的服务端轨道单独告警，保留同一条时间线的其他轨道和标记。
 //!
 //! The official `Timeline.DIRECT_CODEC` and `WorldClock.DIRECT_CODEC`: decode, validate, encode the
 //! network NBT (`NETWORK_CODEC` keeps only syncable attribute tracks) and extract the tracks the
-//! server reads ([`mc_bamboo_data::timeline`]). Tracks whose values are particles, ambient
-//! particles, background music, ambient sounds, bed rules or mob spawn settings are not wired yet:
-//! the whole table then warns and keeps the core definitions.
+//! server reads ([`mc_bamboo_data::timeline`]). Keep other tracks and markers when warning
+//! about a server-only attribute without a reader.
+
+mod ambient;
 
 use mc_bamboo_data::timeline::{
     ACTIVITIES, Attribute, EASE_NAMES, Ease, MOON_PHASES, Marker, Modifier, Timeline, Track, Value,
@@ -28,6 +28,10 @@ enum Kind {
     Argb,
     MoonPhase,
     Activity,
+    Particle,
+    AmbientParticles,
+    Music,
+    AmbientSounds,
     /// 还没接的复杂类型。 / A complex type not wired yet.
     Complex,
 }
@@ -80,14 +84,19 @@ const ATTRIBUTES: [(&str, Kind, Range, bool); 51] = [
     ("visual/ambient_light_color", Kind::Rgb, None, true),
     (
         "visual/default_dripstone_particle",
-        Kind::Complex,
+        Kind::Particle,
         None,
         true,
     ),
-    ("visual/ambient_particles", Kind::Complex, None, true),
-    ("audio/background_music", Kind::Complex, None, true),
+    (
+        "visual/ambient_particles",
+        Kind::AmbientParticles,
+        None,
+        true,
+    ),
+    ("audio/background_music", Kind::Music, None, true),
     ("audio/music_volume", Kind::Float, UNIT, true),
-    ("audio/ambient_sounds", Kind::Complex, None, true),
+    ("audio/ambient_sounds", Kind::AmbientSounds, None, true),
     ("audio/firefly_bush_sounds", Kind::Boolean, None, true),
     (
         "gameplay/sky_light_level",
@@ -367,7 +376,12 @@ fn track_of(
         ),
         Some(other) => return Err(format!("modifier: Not a string: {other}")),
     };
-    if !allowed(kind, modifier) {
+    let valid = match (kind, modifier) {
+        (Kind::AmbientParticles, Modifier::Other) => modifier_name == "append",
+        (Kind::Rgb | Kind::Argb, Modifier::Other) => modifier_name == "blend_to_gray",
+        _ => allowed(kind, modifier),
+    };
+    if !valid {
         return Err(format!("Modifier {modifier_name} is not valid for {name}"));
     }
     let ease = match fields.get("ease") {
@@ -603,6 +617,10 @@ fn argument(
             }
             other => Err(format!("Not a string: {other}")),
         },
+        (Kind::Particle, _) => super::enchantment::particle(value).map(|tag| (None, tag)),
+        (Kind::AmbientParticles, _) => ambient::particles(value).map(|tag| (None, tag)),
+        (Kind::Music, _) => ambient::music(value).map(|tag| (None, tag)),
+        (Kind::AmbientSounds, _) => ambient::sounds(value).map(|tag| (None, tag)),
         (Kind::Complex, _) => Err("unwired attribute type".to_owned()),
     }
 }
