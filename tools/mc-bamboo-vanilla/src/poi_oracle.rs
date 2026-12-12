@@ -26,8 +26,8 @@ use serde_json::{Value, json};
 
 const USAGE: &str = "usage: poi-oracle <java> [--show N] [--break-self-test NAME]";
 const DEFAULT_SHOW: usize = 8;
-/// 四处改坏自检的名字；`counts` 模拟「漏维护村庄计数」。
-const BREAK_TESTS: [&str; 4] = ["tickets", "meeting", "remove", "counts"];
+/// 五处改坏自检的名字；`counts` 模拟「漏维护村庄计数」。
+const BREAK_TESTS: [&str; 5] = ["tickets", "meeting", "remove", "counts", "ties"];
 
 struct Options {
     show: usize,
@@ -239,6 +239,41 @@ fn build_scenario() -> Scenario {
             }));
         }
     }
+    // 段内四个等距目标。第 13 条记录触发扩容，拆两条再放回一条不会缩容。
+    // Four equidistant points. The thirteenth entry grows the set. Removing two
+    // and adding one back must preserve the new bucket order.
+    for (name, y) in [("lightning_rod", 64), ("meeting", 96)] {
+        let state = first_state(name);
+        let mut change = |x, z, add| {
+            let (old, new) = if add {
+                (blocks::AIR, state)
+            } else {
+                (state, blocks::AIR)
+            };
+            ops.push(json!({"at": pos(x, y, z), "old": old, "new": new}));
+        };
+        for (x, z) in [(8, 11), (5, 8), (11, 8), (8, 5)] {
+            change(x, z, true);
+        }
+        for x in 1..=9 {
+            change(x, 1, true);
+        }
+        change(1, 1, false);
+        change(2, 1, false);
+        change(1, 1, true);
+        change(5, 8, false);
+        change(5, 8, true);
+        for kind in ["getInRange", "findClosest", "find"] {
+            queries.push(json!({"kind": kind, "poi": format!("minecraft:{name}"),
+                "center": pos(8, y, 8), "radius": 4, "occupancy": "ANY"}));
+        }
+        if name == "lightning_rod" {
+            queries.push(
+                json!({"kind":"findClosest", "poi":"minecraft:lightning_rod",
+                "covered":pos(5, y, 8), "center":pos(8, y, 8), "radius":128, "occupancy":"ANY"}),
+            );
+        }
+    }
     let mut sections = Vec::new();
     for x in -2..=9 {
         for y in -6..=-1 {
@@ -386,7 +421,7 @@ fn occupancy(name: &str) -> Occupancy {
     }
 }
 
-fn answer_query(store: &PoiStore, query: &Value) -> Value {
+fn answer_query(store: &PoiStore, query: &Value, reverse_ties: bool) -> Value {
     let kind = query["kind"].as_str().unwrap_or("");
     let name = query["poi"].as_str().unwrap_or("");
     let kind_id = poi::poi_type_id(name).unwrap_or(u8::MAX);
@@ -435,10 +470,32 @@ fn answer_query(store: &PoiStore, query: &Value) -> Value {
                 })
                 .collect(),
         ),
-        "findClosest" => match store.find_closest(predicate, |_| true, center, radius, occupancy) {
-            Some(at) => pos(at.x, at.y, at.z),
-            None => Value::Null,
-        },
+        "findClosest" | "find" => {
+            let covered = query.get("covered").map(json_pos);
+            let exposed = |at| Some(at) != covered;
+            let found = if kind == "find" {
+                store
+                    .get_in_range(predicate, center, radius, occupancy)
+                    .into_iter()
+                    .map(|record| record.pos)
+                    .find(|at| exposed(*at))
+            } else if reverse_ties {
+                store
+                    .get_in_range(predicate, center, radius, occupancy)
+                    .into_iter()
+                    .rev()
+                    .map(|record| record.pos)
+                    .filter(|at| exposed(*at))
+                    .min_by_key(|at| {
+                        (at.x - center.x).pow(2)
+                            + (at.y - center.y).pow(2)
+                            + (at.z - center.z).pow(2)
+                    })
+            } else {
+                store.find_closest(predicate, exposed, center, radius, occupancy)
+            };
+            found.map_or(Value::Null, |at| pos(at.x, at.y, at.z))
+        }
         "findClosestWithType" => {
             match store.find_closest_with_type(predicate, center, radius, occupancy) {
                 Some((kind, at)) => json!([
@@ -509,7 +566,7 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
                 }
                 let q = line["query"].as_u64().unwrap_or(0) as usize;
                 let query = &scenario.queries[q];
-                let ours = answer_query(&store, query);
+                let ours = answer_query(&store, query, sabotage == Some("ties"));
                 report.check(
                     &ours,
                     &line["value"],

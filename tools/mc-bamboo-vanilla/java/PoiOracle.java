@@ -300,8 +300,11 @@ public final class PoiOracle {
                         });
                 answer.add("value", pairs);
             }
+            case "find" -> answer.add("value", poi.find(predicate, pos -> true, center, radius, occupancy)
+                    .map(PoiOracle::posArray).orElse(null));
             case "findClosest" -> {
-                answer.add("value", poi.findClosest(predicate, pos -> true, center, radius, occupancy)
+                BlockPos covered = query.has("covered") ? blockPos(query.getAsJsonArray("covered")) : null;
+                answer.add("value", poi.findClosest(predicate, pos -> !pos.equals(covered), center, radius, occupancy)
                         .map(PoiOracle::posArray).orElse(null));
             }
             case "findClosestWithType" -> {
