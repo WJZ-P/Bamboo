@@ -4,7 +4,7 @@
 //! 用 `enabled = false` 关掉整套判断，查询恒为真）。等级只从 Director 发来的消息来：
 //! `Deliver` 的 `desired`、`LevelChanged` 的新值、收回。region 不查票表。
 //!
-//! 两个集合按下面的定义增量维护，查询是常数时间：
+//! 方块集合和实体所需的邻居计数按下面的定义增量维护，查询是常数时间：
 //!
 //! - 方块逻辑：两套等级都 ≤32，且自己和周围 8 个区块都已交付；
 //! - 实体：两套等级都 ≤31，且自己和周围两圈（5×5）都已交付。
@@ -31,7 +31,21 @@ use mc_bamboo_world::{
 type ChunkSet = HashSet<ChunkPos, ChunkHasherBuilder>;
 /// 档位表：换档、邻居查询都按坐标单点查，用便宜哈希；`random_chunks` 需要
 /// 有序遍历，单独维护一份有序集合。
-type TierMap = HashMap<ChunkPos, ChunkTiers, ChunkHasherBuilder>;
+type TierMap = HashMap<ChunkPos, Delivered, ChunkHasherBuilder>;
+
+#[derive(Debug)]
+struct Delivered {
+    tiers: ChunkTiers,
+    /// 周围两圈还缺多少不同的区块，中心本身已经交付。最大值 24。
+    /// Distinct missing neighbours within two chunks. The centre is present, so at most 24.
+    missing: u8,
+}
+
+impl Delivered {
+    fn has_entity_status(&self) -> bool {
+        self.missing == 0 && self.tiers.loading == TickTier::Entity
+    }
+}
 
 /// 一套等级里和 tick 有关的三档。跨档才会收到通知，所以记档位就够了。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -122,7 +136,7 @@ fn absorb_ordered(into: &mut BTreeSet<ChunkPos>, mut from: BTreeSet<ChunkPos>) {
 const BLOCK_RADIUS: i32 = 1;
 const ENTITY_RADIUS: i32 = 2;
 
-/// 每个已交付区块的档位，以及增量维护出来的三个集合。
+/// 每个已交付区块的档位、实体邻域缺口和增量维护的方块集合。
 #[derive(Debug, Default)]
 pub(crate) struct TickLevels {
     /// 已交付区块的档位。`tiers` 里的键就是「已交付」这一事实。
@@ -140,8 +154,6 @@ pub(crate) struct TickLevels {
     /// 同一加载档内已完成后处理，可以向玩家发首包。
     /// Prepared chunks in the current loading tier, eligible for sending.
     ready: ChunkSet,
-    /// 能跑实体的区块，同上。
-    entities: ChunkSet,
     /// 逐区块 tick 的区块：属于 `blocks`，且模拟等级 ≤31。
     random: BTreeSet<ChunkPos>,
     /// 已加载模式才启用；无限超平坦模式的查询恒为真。
@@ -171,7 +183,6 @@ impl TickLevels {
         self.blocks.clear();
         self.preparing.clear();
         self.ready.clear();
-        self.entities.clear();
         self.random.clear();
     }
 
@@ -218,7 +229,10 @@ impl TickLevels {
     }
 
     pub(crate) fn chunk_ticks_entities(&self, pos: ChunkPos) -> bool {
-        !self.enabled || self.entities.contains(&pos)
+        !self.enabled
+            || self.tiers.get(&pos).is_some_and(|entry| {
+                entry.tiers.simulation == TickTier::Entity && entry.has_entity_status()
+            })
     }
 
     /// `FullChunkStatus.ENTITY_TICKING` 看加载票，不看独立的模拟距离；
@@ -228,12 +242,10 @@ impl TickLevels {
     /// `ChunkMap.prepareEntityTickingChunk` requires a radius of two FULL chunks.
     pub(crate) fn has_entity_ticking_status(&self, pos: ChunkPos) -> bool {
         !self.enabled
-            || (self
+            || self
                 .tiers
                 .get(&pos)
-                .is_some_and(|tiers| tiers.loading == TickTier::Entity)
-                && neighborhood(pos, ENTITY_RADIUS)
-                    .all(|neighbor| self.tiers.contains_key(&neighbor)))
+                .is_some_and(Delivered::has_entity_status)
     }
 
     /// `LevelChunk.getFullStatus().isOrAfter(BLOCK_TICKING)`：只看加载票的等级（≤ 32），不看邻居。
@@ -244,7 +256,7 @@ impl TickLevels {
             || self
                 .tiers
                 .get(&pos)
-                .is_some_and(|tiers| tiers.loading != TickTier::Loaded)
+                .is_some_and(|entry| entry.tiers.loading != TickTier::Loaded)
     }
 
     /// 逐区块 tick 的范围，按坐标排序。无限模式返回空集合，调用方走自己的老路径。
@@ -263,12 +275,16 @@ impl TickLevels {
     /// The entity-ticking chunks in coordinate order, for tests.
     #[cfg(test)]
     pub(crate) fn entity_chunks(&self) -> BTreeSet<ChunkPos> {
-        self.entities.iter().copied().collect()
+        self.tiers
+            .keys()
+            .copied()
+            .filter(|&pos| self.chunk_ticks_entities(pos))
+            .collect()
     }
 
     #[cfg(test)]
     pub(crate) fn tiers(&self, pos: ChunkPos) -> Option<ChunkTiers> {
-        self.tiers.get(&pos).copied()
+        self.tiers.get(&pos).map(|entry| entry.tiers)
     }
 
     /// Director 交付一批区块。一次只重算这批位置和它们半径 1 / 2 的邻居。
@@ -278,7 +294,20 @@ impl TickLevels {
         }
         let mut positions = Vec::new();
         for (pos, desired) in delivered {
-            self.tiers.insert(pos, ChunkTiers::of_desired(desired));
+            let tiers = ChunkTiers::of_desired(desired);
+            if let Some(entry) = self.tiers.get_mut(&pos) {
+                entry.tiers = tiers;
+            } else {
+                let mut missing = 0;
+                for neighbor in entity_neighbors(pos) {
+                    if let Some(entry) = self.tiers.get_mut(&neighbor) {
+                        entry.missing -= 1;
+                    } else {
+                        missing += 1;
+                    }
+                }
+                self.tiers.insert(pos, Delivered { tiers, missing });
+            }
             positions.push(pos);
         }
         self.recompute_around(positions);
@@ -293,8 +322,8 @@ impl TickLevels {
         let mut positions = Vec::with_capacity(changes.len());
         for &change in changes {
             let pos = change.pos;
-            if let Some(tiers) = self.tiers.get_mut(&pos) {
-                *tiers = ChunkTiers::of_change(change);
+            if let Some(entry) = self.tiers.get_mut(&pos) {
+                entry.tiers = ChunkTiers::of_change(change);
                 positions.push(pos);
             }
         }
@@ -308,18 +337,24 @@ impl TickLevels {
         }
         let mut changed = Vec::new();
         for &pos in positions {
-            self.tiers.remove(&pos);
+            if self.tiers.remove(&pos).is_some() {
+                for neighbor in entity_neighbors(pos) {
+                    if let Some(entry) = self.tiers.get_mut(&neighbor) {
+                        entry.missing += 1;
+                    }
+                }
+            }
             changed.push(pos);
         }
         self.recompute_around(changed);
     }
 
-    /// 岛拆分（岛的实施计划 3.3）：`chunks` 的档位、三个集合和还没交出去的成员变化整批
+    /// 岛拆分（岛的实施计划 3.3）：`chunks` 的档位、邻居计数、集合和还没交出去的成员变化整批
     /// 搬进一份新表，不重算。方块逻辑看半径 1、实体看半径 2 的邻居是否已交付，所以要求
     /// 两部分的已交付区块切比雪夫距离至少 3（调用方断言；分区器保证至少隔 8 个区块），
     /// 这时没有一个中心的邻域跨两部分，拆前算好的集合两边都还对。
     ///
-    /// Island split: move the tiers, the three sets and the pending membership
+    /// Island split: move the tiers, neighbour counts, sets and pending membership
     /// changes of `chunks` into a new table without recomputing. Block logic
     /// looks at radius 1 and entities at radius 2, so the two parts' delivered
     /// chunks must be at least 3 apart (asserted by the caller), and then no
@@ -333,7 +368,6 @@ impl TickLevels {
             for (from, to) in [
                 (&mut self.blocks, &mut out.blocks),
                 (&mut self.ready, &mut out.ready),
-                (&mut self.entities, &mut out.entities),
             ] {
                 if from.remove(&pos) {
                     to.insert(pos);
@@ -359,7 +393,6 @@ impl TickLevels {
         self.blocks.extend(other.blocks);
         self.ready.extend(other.ready);
         absorb_ordered(&mut self.preparing, other.preparing);
-        self.entities.extend(other.entities);
         absorb_ordered(&mut self.random, other.random);
         self.block_tick_changes.extend(other.block_tick_changes);
     }
@@ -370,24 +403,18 @@ impl TickLevels {
         self.tiers.keys().copied().collect()
     }
 
-    /// 只重算受影响的中心：一个位置换档或改了「已交付」状态，只会影响它自己
-    /// 和把它当邻居的那些位置，方块集合半径 1、实体集合半径 2。
+    /// 方块集合只重算周围一圈。两圈内的缺口只在交付或收回时变，换档不用更新。
+    /// Recompute the block ring. Tier changes do not affect the missing-neighbour count.
     fn recompute_around(&mut self, positions: Vec<ChunkPos>) {
         // 受影响的中心按坐标去重、有序输出；集合本身也用快速哈希。
         let mut block_centers = ChunkSet::default();
-        let mut entity_centers = ChunkSet::default();
         for pos in positions {
             for center in neighborhood(pos, BLOCK_RADIUS) {
                 block_centers.insert(center);
             }
-            for center in neighborhood(pos, ENTITY_RADIUS) {
-                entity_centers.insert(center);
-            }
         }
         let mut block_centers: Vec<ChunkPos> = block_centers.into_iter().collect();
         block_centers.sort_unstable();
-        let mut entity_centers: Vec<ChunkPos> = entity_centers.into_iter().collect();
-        entity_centers.sort_unstable();
         for center in block_centers {
             let full_ring = self.loading_ready(center);
             if !full_ring {
@@ -396,7 +423,7 @@ impl TickLevels {
             } else if !self.ready.contains(&center) {
                 self.preparing.insert(center);
             }
-            let eligible = full_ring && self.tiers[&center].simulation <= TickTier::Block;
+            let eligible = full_ring && self.tiers[&center].tiers.simulation <= TickTier::Block;
             let random = eligible && self.ticks_randomly(center);
             let was = self.blocks.contains(&center);
             if was != eligible {
@@ -405,14 +432,10 @@ impl TickLevels {
             set_member(&mut self.blocks, center, eligible);
             set_member_ordered(&mut self.random, center, random);
         }
-        for center in entity_centers {
-            let eligible = self.entities_eligible(center);
-            set_member(&mut self.entities, center, eligible);
-        }
     }
 
     fn loading_ready(&self, pos: ChunkPos) -> bool {
-        let Some(tiers) = self.tiers.get(&pos) else {
+        let Some(Delivered { tiers, .. }) = self.tiers.get(&pos) else {
             return false;
         };
         if tiers.loading > TickTier::Block {
@@ -421,8 +444,9 @@ impl TickLevels {
         neighborhood(pos, BLOCK_RADIUS).all(|neighbor| self.tiers.contains_key(&neighbor))
     }
 
+    #[cfg(test)]
     fn entities_eligible(&self, pos: ChunkPos) -> bool {
-        let Some(tiers) = self.tiers.get(&pos) else {
+        let Some(Delivered { tiers, .. }) = self.tiers.get(&pos) else {
             return false;
         };
         if !matches!(tiers.loading, TickTier::Entity)
@@ -436,7 +460,7 @@ impl TickLevels {
     fn ticks_randomly(&self, pos: ChunkPos) -> bool {
         self.tiers
             .get(&pos)
-            .is_some_and(|tiers| tiers.ticks_randomly())
+            .is_some_and(|entry| entry.tiers.ticks_randomly())
     }
 
     /// 从头按定义算一遍，给测试和调试用。不在每刻跑。
@@ -450,7 +474,7 @@ impl TickLevels {
         let mut positions: Vec<ChunkPos> = self.tiers.keys().copied().collect();
         positions.sort_unstable();
         for pos in positions {
-            if self.loading_ready(pos) && self.tiers[&pos].simulation <= TickTier::Block {
+            if self.loading_ready(pos) && self.tiers[&pos].tiers.simulation <= TickTier::Block {
                 blocks.insert(pos);
                 if self.ticks_randomly(pos) {
                     random.insert(pos);
@@ -463,7 +487,7 @@ impl TickLevels {
         (blocks, entities, random)
     }
 
-    /// 测试断言：增量维护出的三个集合和从头算的一致。
+    /// 测试断言：增量维护的结果和从头算的一致。
     #[cfg(test)]
     pub(crate) fn assert_invariants(&self) {
         let (blocks, entities, random) = self.recompute_all();
@@ -487,6 +511,15 @@ fn set_member_ordered(set: &mut BTreeSet<ChunkPos>, pos: ChunkPos, member: bool)
     } else {
         set.remove(&pos);
     }
+}
+
+/// 坐标边界处收窄区间，饱和后的重复坐标只能计一次。
+/// Clip the ranges at coordinate limits so saturated positions count only once.
+fn entity_neighbors(pos: ChunkPos) -> impl Iterator<Item = ChunkPos> {
+    let range = |n: i32| n.saturating_sub(ENTITY_RADIUS)..=n.saturating_add(ENTITY_RADIUS);
+    range(pos.x)
+        .flat_map(move |x| range(pos.z).map(move |z| ChunkPos::new(x, z)))
+        .filter(move |&other| other != pos)
 }
 
 /// 以 `pos` 为中心、`radius` 为半径的方形（含中心）。坐标加减用饱和算术，
@@ -615,6 +648,44 @@ mod tests {
         assert!(!levels.chunk_ticks_blocks(center));
         assert!(levels.chunk_ticks_blocks(ChunkPos::new(1, 0)));
         levels.assert_invariants();
+    }
+
+    #[test]
+    fn entity_status_tracks_repeated_deliveries_reclaims_and_coordinate_limits() {
+        for pos in [
+            ChunkPos::new(0, 0),
+            ChunkPos::new(i32::MIN, i32::MAX),
+            ChunkPos::new(i32::MAX - 1, i32::MIN),
+        ] {
+            let mut levels = TickLevels::new(true);
+            let field: Vec<_> = neighborhood(pos, 2).collect();
+            let check = |levels: &TickLevels| {
+                for &at in &field {
+                    let ready = levels
+                        .tiers(at)
+                        .is_some_and(|t| t.loading == TickTier::Entity)
+                        && neighborhood(at, 2).all(|p| levels.tiers(p).is_some());
+                    assert_eq!(levels.has_entity_ticking_status(at), ready, "{at:?}");
+                }
+                levels.assert_invariants();
+            };
+            for &at in &field {
+                levels.deliver([(at, desired(31, 33)), (at, desired(31, 33))]);
+                check(&levels);
+            }
+            assert!(levels.has_entity_ticking_status(pos));
+            assert!(!levels.chunk_ticks_entities(pos));
+            levels.level_changed(&[change(pos, 31, 31)]);
+            assert!(levels.chunk_ticks_entities(pos));
+            levels.level_changed(&[change(pos, 32, 31)]);
+            check(&levels);
+            levels.deliver([(pos, desired(31, 31))]);
+            check(&levels);
+            for at in field.iter().rev() {
+                levels.reclaim([at, at]);
+                check(&levels);
+            }
+        }
     }
 
     #[test]
