@@ -99,47 +99,46 @@ struct WaterMobState {
     dimensions: [i32; 3],
 }
 
-impl WaterMobCase {
-    fn level(&self) -> MobLevel {
-        MobLevel {
-            raid: None,
-            blocks: self
-                .blocks
-                .iter()
-                .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
-                .collect(),
-            random: LevelRandom::new(1),
-            loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
-            looting: Vec::new(),
-            rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
-            facts: ZombieFacts {
-                difficulty: 2,
-                ..ZombieFacts::default()
-            },
-            redstone: mc_bamboo_blocks::RedstoneMemory::default(),
-            block_entities: BlockEntities::default(),
-            block_events: BlockEvents::default(),
-            game_event_listeners: Default::default(),
-            warden_warnings: Default::default(),
-            darkness_ticks: 0,
-            poi: mc_bamboo_world::poi::PoiStore::new(),
-            entities: Entities::with_next_id(self.first_id),
-            players: Vec::new(),
-            game: None,
-            inhabited: Default::default(),
-            mob_teams: Default::default(),
-            ignore_bed_monsters: false,
-            short_hunger: false,
-            wrong_was_hurt: false,
-            containers: Default::default(),
-            container_open_counts: Default::default(),
-            explosion_break: 0,
-            shoulder: Default::default(),
-            natural_spawn: None,
-            biome: None,
-        }
+pub(super) fn water_level(first_id: i32, blocks: &[[i32; 4]]) -> MobLevel {
+    MobLevel {
+        raid: None,
+        blocks: blocks
+            .iter()
+            .map(|&[x, y, z, state]| (BlockPos::new(x, y, z), BlockState(state as u32)))
+            .collect(),
+        random: LevelRandom::new(1),
+        loot_sequences: mc_bamboo_loot::RandomSequences::new(0),
+        looting: Vec::new(),
+        rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
+        facts: ZombieFacts {
+            difficulty: 2,
+            ..ZombieFacts::default()
+        },
+        redstone: mc_bamboo_blocks::RedstoneMemory::default(),
+        block_entities: BlockEntities::default(),
+        block_events: BlockEvents::default(),
+        game_event_listeners: Default::default(),
+        warden_warnings: Default::default(),
+        darkness_ticks: 0,
+        poi: mc_bamboo_world::poi::PoiStore::new(),
+        entities: Entities::with_next_id(first_id),
+        players: Vec::new(),
+        game: None,
+        inhabited: Default::default(),
+        mob_teams: Default::default(),
+        ignore_bed_monsters: false,
+        short_hunger: false,
+        wrong_was_hurt: false,
+        containers: Default::default(),
+        container_open_counts: Default::default(),
+        explosion_break: 0,
+        shoulder: Default::default(),
+        natural_spawn: None,
+        biome: None,
     }
+}
 
+impl WaterMobCase {
     fn mob_type(&self) -> MobType {
         if self.dolphin {
             MobType::Dolphin
@@ -329,7 +328,7 @@ impl Report {
         let broken = self.break_test.as_deref() == Some("water_mob");
         let broken_goals = self.break_test.as_deref() == Some("dolphin_goals");
         let broken_brain = self.break_test.as_deref() == Some("axolotl_brain");
-        let mut level = case.level();
+        let mut level = water_level(case.first_id, &case.blocks);
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let id = case.spawn(
@@ -458,19 +457,7 @@ const GRACE_PLAYER: Vec3 = Vec3::new(4.5, 63.0, 0.5);
 
 impl DolphinGraceCase {
     fn level(&self) -> MobLevel {
-        let water = WaterMobCase {
-            name: self.name.clone(),
-            first_id: self.first_id,
-            blocks: self.blocks.clone(),
-            start: [0.5, 63.0, 0.5],
-            dolphin: true,
-            baby: false,
-            variant: 0,
-            registered: Vec::new(),
-            brain: None,
-            frames: Vec::new(),
-        };
-        let mut level = water.level();
+        let mut level = water_level(self.first_id, &self.blocks);
         if self.treasure {
             level.facts.locates_structures = true;
             return level;

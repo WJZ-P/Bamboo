@@ -459,11 +459,9 @@ fn validate_play_dead(cx: &mut Cx) -> bool {
     if ticks <= 0 {
         cx.memories.erase(PlayDeadTicks);
         cx.memories.erase(HurtByEntity);
-        // `brain.useDefaultActivity()`：回到 `IDLE`。这一刻随后的 `update_activity`
-        // 会重新挑第一个有效活动，装死记忆已经清掉，结果一致。
-        // `brain.useDefaultActivity()` goes back to `IDLE`; the `update_activity` that
-        // follows this tick re-picks the first valid activity, and the play-dead memory
-        // is already gone, so the outcome is the same.
+        // updateActivity 在装死时跳过选活动，必须在这里恢复。
+        // updateActivity skips selection during play-dead, so resume here.
+        cx.use_default_activity();
     } else {
         cx.memories.set(PlayDeadTicks, MemoryValue::Int(ticks - 1));
     }
@@ -864,6 +862,34 @@ mod tests {
         assert!(brain.memories.is_registered(PlayDeadTicks));
         assert!(brain.memories.is_registered(MemoryType::HuntingCooldown));
         assert!(brain.memories.is_registered(AttackCoolingDown));
+    }
+
+    #[test]
+    fn axolotl_resumes_idle_one_tick_after_the_flag_clears() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut entity = Entity::by_mob_type(MobType::Axolotl, Vec3::new(0.5, 64.0, 0.5));
+        entity.in_water = true;
+        entity.with_mob(|me, mob| {
+            mob.brain
+                .as_mut()
+                .unwrap()
+                .memories
+                .set(PlayDeadTicks, MemoryValue::Int(2));
+            for (tick, activity, playing) in [
+                (1, Activity::PlayDead, true),
+                (2, Activity::PlayDead, false),
+                (3, Activity::Idle, false),
+            ] {
+                ticks.set_time(tick);
+                let mut world = World::new(&mut level, &mut ticks);
+                custom_server_ai_step(me, mob, &mut PreciseCtx::new(&mut world, me.id));
+                super::super::sync_playing_dead(mob);
+                assert_eq!(mob.axolotl.playing_dead, playing);
+                assert!(mob.brain.as_ref().unwrap().is_active(activity));
+            }
+        });
     }
 
     /// 攻击目标被玩家打死：第一刻切进战斗，第二刻 `StopAttackingIfTargetInvalid` 清掉目标并跑

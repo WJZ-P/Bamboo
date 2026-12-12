@@ -48,6 +48,7 @@ mod arrow_deflect;
 mod arrow_left_owner;
 mod attached_followups;
 mod attack_target;
+mod axolotl_brain;
 mod bat;
 mod bee;
 mod bee_ai;
@@ -358,6 +359,7 @@ enum Line {
     Fish(Box<fish::FishCase>),
     PhantomSpawn(Box<phantom::PhantomSpawnCase>),
     Phantom(Box<phantom::PhantomCase>),
+    AxolotlBrain(Box<axolotl_brain::Case>),
     WaterMob(Box<water_mob::WaterMobCase>),
     DolphinGrace(Box<water_mob::DolphinGraceCase>),
     /// 传送山羊时头部朝向相对身体的夹角：身体、目标朝向、官方夹出来的头部朝向（原始位）。
@@ -3109,6 +3111,7 @@ impl Report {
                     self.replay_phantom(&case);
                     self.label_break(before, &[("phantom_cat", "phantom_cat")], case.name());
                 }
+                Line::AxolotlBrain(case) => self.replay_axolotl_brain(&case),
                 Line::WaterMob(case) => self.replay_water_mob(&case),
                 Line::DolphinGrace(case) => self.replay_dolphin_grace(&case),
                 Line::GoatHead { rows } => {

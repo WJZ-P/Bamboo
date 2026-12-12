@@ -729,6 +729,12 @@ public final class MobOracle {
                 playPhantom(official, out, name);
                 cases++;
             }
+            for (String name : List.of("axolotl_brain_idle", "axolotl_brain_baby", "axolotl_brain_fight",
+                    "axolotl_brain_cooldown", "axolotl_brain_hostile", "axolotl_brain_recover")) {
+                if (!selected(out, only, name)) continue;
+                playAxolotlBrain(official, out, name);
+                cases++;
+            }
             for (String name : List.of("dolphin_water", "dolphin_land", "dolphin_baby",
                     "dolphin_goals",
                     "axolotl_water", "axolotl_land", "axolotl_variant", "axolotl_baby")) {
@@ -16672,6 +16678,86 @@ public final class MobOracle {
                 + (dolphin ? "" : ",\"brain\":" + brainTable(mob))
                 + ",\"frames\":" + frames + "]}\n");
         out.flush();
+    }
+
+    /**
+     * 单独跑美西螈的 customServerAiStep。位置、同伴和流体固定，不推进移动和效果计时，
+     * 这样能直接看见传感器、装死结束和捕猎冷却的边界。
+     * Run only the axolotl brain step. Fixed neighbours, fluid and positions isolate sensor,
+     * play-dead and hunting-cooldown transitions from movement and effect ticking.
+     */
+    private static void playAxolotlBrain(Official official, Writer out, String name) throws Exception {
+        var level = FakeLevel.create(official);
+        ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
+        level.nextId = FIRST_ID;
+        for (BlockPos pos : BlockPos.betweenClosed(-8, 60, -8, 8, 65, 8)) {
+            level.blocks.put(pos.asLong(), (pos.getY() == 60 ? Blocks.STONE : Blocks.WATER).defaultBlockState());
+        }
+        var mob = EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
+        mob.snapTo(0.5, 62, 0.5, 0, 0);
+        setRandom(mob, 0x5EED_5EEDL);
+        BrainOracle.fixSensorDelays(mob, 1L);
+        BrainOracle.reseedShuffles(mob, randomSeed(mob));
+        level.tracked.add(mob);
+        var fluid = Entity.class.getDeclaredMethod("updateFluidInteraction");
+        fluid.setAccessible(true);
+        fluid.invoke(mob);
+        var step = mob.getClass().getDeclaredMethod("customServerAiStep", ServerLevel.class);
+        step.setAccessible(true);
+        boolean baby = name.endsWith("_baby");
+        boolean cooldown = name.endsWith("_cooldown");
+        boolean dead = name.endsWith("_recover");
+        boolean fight = name.endsWith("_fight");
+        boolean hostile = name.endsWith("_hostile");
+        Mob other = null;
+        if (baby) {
+            mob.setAge(-24000);
+            other = EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
+        } else if (hostile) {
+            other = EntityTypes.GUARDIAN.create(level, EntitySpawnReason.COMMAND);
+        } else if (fight || cooldown || dead) {
+            other = EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
+        }
+        if (other != null) {
+            other.snapTo(dead ? 9.5 : 5.5, 62, 0.5, 0, 0);
+            level.tracked.add(other);
+            fluid.invoke(other);
+        }
+        if (cooldown || hostile) {
+            mob.getBrain().setMemoryWithExpiry(
+                    net.minecraft.world.entity.ai.memory.MemoryModuleType.HAS_HUNTING_COOLDOWN, true, 40L);
+        }
+        StringBuilder frames = new StringBuilder();
+        for (int tick = 0; tick <= 240; tick++) {
+            level.gameTime = 1000L + tick;
+            if (dead && tick == 5) {
+                mob.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.HURT_BY_ENTITY, other);
+                mob.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.PLAY_DEAD_TICKS, 200);
+            }
+            if (fight && tick == 55) other.setHealth(0);
+            if (tick > 0) step.invoke(mob, level);
+            var regen = mob.getEffect(net.minecraft.world.effect.MobEffects.REGENERATION);
+            frames.append(tick == 0 ? "" : ",")
+                    .append("{\"brain\":").append(jsonString(BrainOracle.dump(mob)))
+                    .append(",\"sensors\":").append(BrainOracle.sensorDelays(mob))
+                    .append(",\"playing\":").append(mob.isPlayingDead())
+                    .append(",\"regen\":").append(regen == null ? 0 : regen.getDuration())
+                    .append(",\"seed\":").append(randomSeed(mob))
+                    .append(",\"levelSeed\":").append(randomSeed(level.getRandom()));
+            var path = mob.getNavigation().getPath();
+            if (path != null) {
+                frames.append(",\"path\":[").append(path.getNextNodeIndex());
+                for (int n = 0; n < path.getNodeCount(); n++) {
+                    Node node = path.getNode(n);
+                    frames.append(',').append(node.x).append(',').append(node.y).append(',').append(node.z);
+                }
+                frames.append(']');
+            }
+            frames.append('}');
+        }
+        out.write("{\"type\":\"axolotlBrain\",\"name\":" + jsonString(name)
+                + ",\"firstId\":" + FIRST_ID + ",\"blocks\":" + blockArray(level.blocks)
+                + ",\"frames\":[" + frames + "]}\n");
     }
 
     /**
