@@ -302,3 +302,37 @@ fn replacing_a_pending_container_does_not_wake_its_replacement() {
     tick(&mut region);
     assert!(region.containers[&pos].loot_table.is_some());
 }
+
+#[test]
+fn bulk_edits_preserve_late_deadlines_and_empty_slots_across_moves() {
+    let mut region = Region::new(2, 20, false);
+    let pos = |i| BlockPos::new(i, -60, 0);
+    for i in 0..128 {
+        let mut entry = ContainerEntry::new(ContainerKind::Chest);
+        entry.slots[0] = ItemStack::new(1, 64);
+        region.containers.insert(pos(i), entry);
+    }
+    region.containers.get_mut(&pos(1)).unwrap().slots[0] = ItemStack::empty();
+    for i in 2..128 {
+        region.containers.get_mut(&pos(i)).unwrap().slots[0].count = 63;
+    }
+    region.containers.get_mut(&pos(120)).unwrap().slots[0] = ItemStack::empty();
+    let deadline = region.tick.plus(5);
+    region.containers.get_mut(&pos(123)).unwrap().recheck_at = Some(deadline);
+    let moved = region
+        .containers
+        .split_off_chunks(&[pos(123).chunk()].into_iter().collect());
+    region.containers.absorb(moved);
+    tick(&mut region);
+    assert_eq!(region.containers.len(), 126);
+    assert!(!region.containers.contains_key(&pos(1)));
+    assert!(!region.containers.contains_key(&pos(120)));
+    assert_eq!(
+        region
+            .containers
+            .candidates()
+            .map(|(p, e)| (p, e.recheck_at))
+            .collect::<Vec<_>>(),
+        [(pos(123), Some(deadline))]
+    );
+}
