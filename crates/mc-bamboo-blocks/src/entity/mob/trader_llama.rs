@@ -22,7 +22,7 @@ pub const DEFAULT_DESPAWN_DELAY: i32 = 47999;
 /// The trader llama's own state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TraderLlama {
-    /// `despawnDelay`：被拴在商人身上时跟随商人的倒计时，否则自己递减。
+    /// `despawnDelay`：被拴在商人身上时跟随商人的倒计时，没有牵引者时自己递减。
     /// `despawnDelay`: follows the trader's countdown while leashed, otherwise ticks down.
     pub despawn_delay: i32,
 }
@@ -81,29 +81,51 @@ pub(in crate::entity::mob) fn targets() -> GoalSelector {
     selector
 }
 
-/// `TraderLlama.canDespawn()`：锁龄、要求持久或有玩家骑乘时不消失。
-/// 官方还会挡住「被拴到商人之外的东西」和已驯服两种情形；Bamboo 里行商羊驼
-/// 只由刷新器拴在商人身上，玩家重拴与驯服未建模，故不在此判定。
-///
-/// `TraderLlama.canDespawn()`: no despawn while age-locked, persistence-required
-/// or ridden. Vanilla also blocks being leashed to something other than the trader
-/// and being tamed; neither path is modelled here (only the spawner leashes them).
-fn can_despawn(mob: &Mob, empty: bool) -> bool {
-    !mob.persistence_required && !mob.age_locked && empty
+/// `Entity.countPlayerPassengers` 统计整棵乘客树，包括骑在另一名乘客上的玩家。
+/// Count players throughout the passenger tree, including riders of other passengers.
+fn exactly_one_player(me: &Entity, ctx: &dyn EntityCtx) -> bool {
+    use crate::entity::FIRST_ENTITY_ID;
+    if me.passengers.is_empty() {
+        return false;
+    }
+    let mut count = 0;
+    let mut pending = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut visit = |riders: &[i32], pending: &mut Vec<i32>| {
+        for &uid in riders {
+            if uid < FIRST_ENTITY_ID {
+                count += 1;
+            } else if seen.insert(uid) {
+                pending.push(uid);
+            }
+        }
+    };
+    visit(&me.passengers, &mut pending);
+    while let Some(uid) = pending.pop() {
+        ctx.with_other(uid, &mut |row| visit(&row.passengers, &mut pending));
+    }
+    count == 1
+}
+
+fn can_despawn(mob: &Mob, one_player: bool) -> bool {
+    !mob.persistence_required
+        && !mob.age_locked
+        && !one_player
+        && !mob.equine.as_ref().is_some_and(|state| state.tame)
 }
 
 /// `TraderLlama.maybeDespawn()`：`aiStep()` 末尾每刻跑一次。
 /// 被拴在流浪商人身上时按官方 `holder.getDespawnDelay() - 1` 取牵引者的倒计时；
-/// 否则自己递减。`getLeashHolder()` 的公开行里带着商人的 `despawnDelay`。
+/// 没有牵引者时自己递减。`getLeashHolder()` 的公开行里带着商人的 `despawnDelay`。
 ///
 /// `TraderLlama.maybeDespawn()`, run once per tick at the end of `aiStep()`.
 /// While leashed to a wandering trader it follows the holder's
-/// `getDespawnDelay() - 1`; otherwise it ticks down its own counter.
+/// `getDespawnDelay() - 1`; an unbound llama ticks down its own counter.
 pub fn maybe_despawn(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
-    if !can_despawn(mob, me.passengers.is_empty()) {
+    if !can_despawn(mob, exactly_one_player(me, ctx)) {
         return;
     }
-    let holder_delay = leash::leash_holder(mob).and_then(|uid| {
+    let holder_delay = if let Some(uid) = leash::leash_holder(mob) {
         let mut delay = None;
         ctx.with_other(uid, &mut |public| {
             if let crate::entity::KindPublic::Mob(holder) = &public.kind
@@ -112,8 +134,13 @@ pub fn maybe_despawn(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
                 delay = Some(holder.trader_despawn_delay);
             }
         });
-        delay
-    });
+        // baseTick 已经解开断绳；这里仍拴着但牵引者不是商人时暂停倒计时。
+        // baseTick already broke distant leads. A remaining non-trader lead pauses the timer.
+        let Some(delay) = delay else { return };
+        Some(delay)
+    } else {
+        None
+    };
     if tick_despawn_delay(mob, holder_delay) {
         leash::remove_leash(mob);
         me.discard();
@@ -127,8 +154,8 @@ pub fn maybe_despawn(me: &mut Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
 /// `getDespawnDelay() - 1` or its own `despawnDelay - 1`.
 fn tick_despawn_delay(mob: &mut Mob, holder_delay: Option<i32>) -> bool {
     mob.trader_llama.despawn_delay = match holder_delay {
-        Some(delay) => delay - 1,
-        None => mob.trader_llama.despawn_delay - 1,
+        Some(delay) => delay.wrapping_sub(1),
+        None => mob.trader_llama.despawn_delay.wrapping_sub(1),
     };
     mob.trader_llama.despawn_delay <= 0
 }
@@ -169,9 +196,33 @@ mod tests {
     }
 
     #[test]
+    fn only_a_single_player_anywhere_in_the_riding_tree_stops_the_clock() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut me = Entity::by_mob_type(MobType::TraderLlama, Default::default());
+        let rider = world.spawn_entity(Entity::cow(Default::default()));
+        me.passengers.push(rider);
+        let mut mob = llama();
+        mob.trader_llama.despawn_delay = 5;
+        for (n, expected) in [(0, 4), (1, 4), (2, 3)] {
+            world.with_entity_mut(rider, &mut |e| {
+                e.passengers.clear();
+                e.passengers.extend(1..=n);
+            });
+            let ctx = PreciseCtx::new(&mut world, me.id);
+            maybe_despawn(&mut me, &mut mob, &ctx);
+            assert_eq!(mob.trader_llama.despawn_delay, expected);
+        }
+        assert!(!tick_despawn_delay(&mut mob, Some(i32::MIN)));
+        assert_eq!(mob.trader_llama.despawn_delay, i32::MAX);
+    }
+
+    #[test]
     fn persistence_required_blocks_despawn() {
         let mut mob = llama();
         mob.persistence_required = true;
-        assert!(!can_despawn(&mob, true));
+        assert!(!can_despawn(&mob, false));
     }
 }

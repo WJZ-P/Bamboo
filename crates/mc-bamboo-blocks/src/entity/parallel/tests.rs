@@ -2762,3 +2762,59 @@ fn hanging_bat_keeps_the_old_box_until_its_next_move() {
         }
     }
 }
+
+#[test]
+fn trader_llama_checks_the_remaining_lead_after_base_tick() {
+    use crate::entity::mob::{MobType, leash};
+    for parallel in [false, true] {
+        for (holder_kind, distance, tame, separate, expected) in [
+            (MobType::WanderingTrader, 3.0, false, false, 122),
+            (MobType::WanderingTrader, 49.0, false, false, 6),
+            (MobType::WanderingTrader, 49.0, false, true, 6),
+            (MobType::Cow, 3.0, false, false, 7),
+            (MobType::Cow, 49.0, true, false, 7),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut llama = Entity::by_mob_type(MobType::TraderLlama, Vec3::new(0.5, 65.0, 0.5));
+            llama.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.trader_llama.despawn_delay = 7;
+                mob.equine.as_mut().unwrap().tame = tame;
+            });
+            let uid = world.spawn_entity(llama);
+            let mut holder = Entity::by_mob_type(holder_kind, Vec3::new(0.5 + distance, 65.0, 0.5));
+            holder.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.wandering_trader.despawn_delay = 123;
+            });
+            let id = world.spawn_entity(holder);
+            let uuid = world.entity(id).unwrap().uuid;
+            world.with_entity_mut(uid, &mut |e| {
+                e.with_mob(|_, mob| {
+                    leash::set_leashed_to(mob, id, leash::LeashDelayed::Entity(uuid))
+                });
+            });
+            let _remote = separate.then(|| {
+                world
+                    .level_mut()
+                    .entities_table_mut()
+                    .split_off(&[ChunkPos::new(3, 0)].into(), 7)
+                    .unwrap()
+            });
+            if parallel {
+                tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let llama = world.entity(uid).unwrap();
+            let mob = llama.kind.mob().unwrap();
+            assert_eq!(leash::is_leashed(mob), distance < 12.0);
+            assert_eq!(
+                mob.trader_llama.despawn_delay, expected,
+                "{parallel} {holder_kind:?} {distance} {separate}"
+            );
+        }
+    }
+}
