@@ -236,6 +236,8 @@ public final class MobOracle {
     private static final Unsafe UNSAFE = loadUnsafe();
     /** 新实体从岛种子源取到的初始种子，按实体 ID 记下给对拍用。 */
     private static final java.util.Map<Integer, Long> BORN_SEEDS = new java.util.HashMap<>();
+    /** 大脑幼崽洗牌种子和传感器延迟取数前的随机源状态。 / Brain calves' state before shuffle and sensor draws. */
+    private static final java.util.Map<Integer, Long> BORN_BRAIN_SEEDS = new java.util.HashMap<>();
     private static ServerStatsCounter stats;
     private static PlayerAdvancements advancements;
 
@@ -3091,6 +3093,18 @@ public final class MobOracle {
             horn.player(-13.5, 64.0, -13.5, Items.AIR);
             horn.hurts.add(new double[] {36, 1, 100.0, 0});
             scenes.add(horn);
+            // 繁殖：两只成年山羊各喂一把小麦，`AnimalMakeLove` 走到一起生下小羊；带
+            // `drops()` 时新生的小羊也进逐刻比对。
+            // Breeding: feed each adult goat wheat, `AnimalMakeLove` brings them together
+            // and a kid is born; with `drops()` the newborn kid is compared every tick too.
+            Scene breed = new Scene("goat_breed").ticks(300).drops();
+            Scenes.ground(breed, 15);
+            breed.mob(14, 0.5, 64.0, 0.5, 0.0F, 83L, 0);
+            breed.mob(14, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
+            breed.player(-0.5, 64.0, 3.5, Items.WHEAT);
+            breed.interact(30, 0, 0, wheat, 0);
+            breed.interact(32, 1, 0, wheat, 0);
+            scenes.add(breed);
         }
 
         /**
@@ -5045,6 +5059,20 @@ public final class MobOracle {
             shallow.fill(0, 64, 0, 0, 64, 0, Scenes.WATER);
             shallow.mob(8, 0.5, 64.0, 0.5, 0.0F, 82L, 0);
             scenes.add(shallow);
+            // 繁殖：两只驯服的狼各喂一块牛肉，`BreedGoal` 生下狼崽（主人跟着父母）；
+            // 带 `drops()` 时狼崽也进逐刻比对。
+            // Breeding: feed each of two tamed wolves beef, `BreedGoal` makes a pup (owned
+            // like its parents); with `drops()` the pup is compared every tick too.
+            Scene breed = new Scene("wolf_breed").ticks(300).drops();
+            Scenes.ground(breed, 15);
+            breed.mob(8, 0.5, 64.0, 0.5, 0.0F, 97L, 0);
+            breed.mob(8, -1.5, 64.0, 1.5, 0.0F, 101L, 0);
+            breed.player(-0.5, 64.0, 3.5, Items.BEEF);
+            breed.tamedWolf(0);
+            breed.tamedWolf(1);
+            breed.interact(30, 0, 0, beef, 0);
+            breed.interact(32, 1, 0, beef, 0);
+            scenes.add(breed);
             Scene puppy = new Scene("wolf_puppy").ticks(300);
             Scenes.ground(puppy, 15);
             puppy.mob(8, 0.5, 64.0, 0.5, 0.0F, 91L, -24000);
@@ -39715,7 +39743,19 @@ public final class MobOracle {
             players.add(player);
             zombieSinks.add(sink);
         }
-        if (netherIds || scene.name.startsWith("fox_egg_")) level.nextId = idsBeforePlayers;
+        // 繁殖场景同理：新生幼崽和经验球的 ID 从「最后一只生物 + 1」接着编，和 Bamboo 一样；
+        // 父母大脑里记的幼崽 ID 才对得上。
+        // Breeding scenes likewise number the newborn and its orb from "last mob + 1" as
+        // Bamboo does, so the newborn id remembered in the parents' brains lines up.
+        boolean bornInIdOrder = BORN_IN_ID_ORDER.contains(scene.name);
+        if (netherIds || scene.name.startsWith("fox_egg_") || bornInIdOrder) {
+            level.nextId = idsBeforePlayers;
+        }
+        level.bornBrainReplay = bornInIdOrder;
+        // 新生幼崽的随机源要从场景的种子源接着取，不然官方用 `System.nanoTime()` 起的随机源。
+        // Newborns draw their random from the scene's seed source, not a nanoTime-seeded one.
+        if (bornInIdOrder) level.dropUuids = true;
+        BORN_BRAIN_SEEDS.clear();
         if (netherIds) level.trackOrbs = true;
         level.playersList().addAll(players);
         // 野生动物场景要用 `getEntitiesOfClass(Player.class, ...)` 找到玩家（躲避目标）；
@@ -40768,6 +40808,14 @@ public final class MobOracle {
                 if (mobs.get(1).getTarget() == players.get(0)) horseChaseTargeted = true;
             }
             if (spawns != null) {
+                // 繁殖时官方先 `addFreshEntity` 经验球、再加幼崽（幼崽的 ID 更小）；Bamboo 的实体表
+                // 按编号排，同一刻生成的实体按编号进表、发包。只差同一刻里两者的先后，这里按 ID 排。
+                // Breeding adds the orb before the calf (which has the smaller id); Bamboo's entity
+                // table is ordered by id, so same-tick spawns enter and are sent in id order. Only
+                // the order within the tick differs, so sort by id here.
+                if (bornInIdOrder) {
+                    level.spawned.sort(java.util.Comparator.comparingInt(Entity::getId));
+                }
                 // 按 `addFreshEntity` 顺序收集，不做 id 排序：Bamboo 一侧也按生成顺序
                 // 记录，两边逐项对齐。实体 id 是内部编号，假世界玩家会占掉一个号。
                 // Collect in `addFreshEntity` order without sorting by id: Bamboo also
@@ -42995,6 +43043,10 @@ public final class MobOracle {
         level.newbornCows.clear();
     }
 
+    /** 新生幼崽按 ID 对齐、按 ID 顺序收集的繁殖场景。 / Breeding scenes collected in id order. */
+    private static final java.util.Set<String> BORN_IN_ID_ORDER =
+            java.util.Set.of("goat_breed", "wolf_breed");
+
     private static String spawnJson(Entity entity) throws Exception {
         StringBuilder out = new StringBuilder("{\"id\":").append(entity.getId());
         Vec3 pos = entity.position();
@@ -43011,6 +43063,8 @@ public final class MobOracle {
             // 幼崽的构造随机数和朝向在生成时定下，作为场景起点交给 Bamboo。
             out.append(",\"kind\":\"cow\",\"value\":").append(calf.getAge());
             out.append(",\"seed\":").append(randomSeed(calf));
+            Long brainSeed = BORN_BRAIN_SEEDS.get(calf.getId());
+            if (brainSeed != null) out.append(",\"brainSeed\":").append(brainSeed);
             out.append(",\"hr\":").append(Float.floatToRawIntBits(calf.getYHeadRot()));
             // 身体朝向：幼崽是 0，哞菇剪成的牛抄哞菇的。
             // Body yaw: 0 for a calf, copied from the mooshroom for a converted cow.
@@ -47273,6 +47327,23 @@ public final class MobOracle {
                 RandomSource random = calf.getRandom();
                 calf.setUUID(Mth.createInsecureUUID(random));
                 random.nextFloat();
+                // 大脑幼崽（小山羊）：再照 Bamboo `prepare_entity` 重放洗牌种子和传感器起始延迟。
+                // A brain calf (a goat kid): also replay Bamboo's `prepare_entity` shuffle seeds
+                // and sensor start delays.
+                if (bornBrainReplay && !calf.getBrain().isBrainDead()) {
+                    try {
+                        BORN_BRAIN_SEEDS.put(calf.getId(), randomSeed(calf));
+                        BrainOracle.reseedShuffles(calf, randomSeed(calf));
+                        java.lang.reflect.Field sensorsField =
+                                net.minecraft.world.entity.ai.Brain.class.getDeclaredField("sensors");
+                        sensorsField.setAccessible(true);
+                        for (Object sensor : ((java.util.Map<?, ?>) sensorsField.get(calf.getBrain())).values()) {
+                            ((net.minecraft.world.entity.ai.sensing.Sensor<?>) sensor).randomlyDelayStart(random);
+                        }
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
                 return;
             }
             if (entity instanceof net.minecraft.world.entity.item.ItemEntity
@@ -47345,6 +47416,8 @@ public final class MobOracle {
         List<Entity> spawned;
         /** 死亡场景给掉落物和球用确定性 UUID。 */
         boolean dropUuids;
+        /** 繁殖场景：新生的大脑幼崽也重放洗牌种子和传感器延迟。 */
+        boolean bornBrainReplay;
         /** 交互/繁殖场景新生成的幼崽，由 `play` 收进牛名单继续 tick。 */
         List<Animal> newbornCows;
 

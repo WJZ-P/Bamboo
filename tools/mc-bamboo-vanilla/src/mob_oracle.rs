@@ -968,6 +968,11 @@ struct Spawn {
     /// 幼崽的构造随机数、头部朝向和 UUID，作为场景起点原样交给 Bamboo。
     #[serde(default)]
     seed: Option<i64>,
+    /// 大脑幼崽在洗牌种子和传感器起始延迟取数之前的随机源状态。
+    ///
+    /// A brain calf's random state before the shuffle seeds and sensor start delays.
+    #[serde(default, rename = "brainSeed")]
+    brain_seed: Option<i64>,
     #[serde(default)]
     hr: Option<i32>,
     /// 身体朝向：幼崽是 0，哞菇剪成的牛抄哞菇的。
@@ -6650,6 +6655,7 @@ impl Report {
                         count,
                         value,
                         seed: None,
+                        brain_seed: None,
                         hr: None,
                         yr: None,
                         uuid: None,
@@ -7385,6 +7391,7 @@ fn spawn_snapshot(
                 count,
                 value,
                 seed: None,
+                brain_seed: None,
                 hr: None,
                 yr: None,
                 uuid: None,
@@ -7477,6 +7484,14 @@ fn apply_born_setup(world: &mut World, uid: i32, setup: &Spawn) -> bool {
             mob.panda.main_gene = panda::Gene::from_id(i32::from(main));
             mob.panda.hidden_gene = panda::Gene::from_id(i32::from(hidden));
             panda::set_attributes(mob);
+        }
+        // 大脑幼崽：照 `prepare_entity` 的顺序用官方的状态重新播洗牌种子、抽传感器延迟。
+        // Brain calf: reseed the shuffles and redraw the sensor delays from the official
+        // state, in `prepare_entity` order.
+        if let (Some(base), Some(brain)) = (setup.brain_seed, mob.brain.as_mut()) {
+            let mut random = JavaRandom::from_state(base);
+            brain.seed_shuffles(base);
+            brain.randomly_delay_start(&mut random);
         }
         mob.y_head_rot = hr;
         mob.y_head_rot_o = hr;
