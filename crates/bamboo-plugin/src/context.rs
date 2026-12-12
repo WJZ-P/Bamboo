@@ -762,7 +762,7 @@ pub enum EventData<'a> {
     PlayerHarvestBlock(abi::PlayerHarvestBlock),
     /// 玩家剪实体前 / PlayerShearEntity.
     PlayerShearEntity(abi::PlayerShearEntity),
-    /// 玩家抛竿或收竿前 / PlayerFish.
+    /// 抛竿、浮漂刻和收竿 / PlayerFish.
     PlayerFish(abi::PlayerFish),
     /// 玩家上床前 / PlayerBedEnter.
     PlayerBedEnter(abi::PlayerBedEnter),
@@ -1258,7 +1258,8 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
     Ok(Event {
         network_reply,
         can_cancel: abi::cancellable(header.kind)
-            && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0),
+            && !matches!(&data, EventData::EntityRide(v) if v.can_cancel == 0)
+            && !matches!(&data, EventData::PlayerFish(v) if v.state == abi::FISH_FAILED_ATTEMPT),
         player,
         data,
         cancelled: header.flags & abi::CANCELLED != 0,

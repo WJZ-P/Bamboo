@@ -1379,6 +1379,9 @@ typedef struct BambooPlayerFish {
 #define BAMBOO_FISH_CAUGHT_ENTITY ((uint8_t)2)
 #define BAMBOO_FISH_IN_GROUND ((uint8_t)3)
 #define BAMBOO_FISH_REEL_IN ((uint8_t)4)
+#define BAMBOO_FISH_BITE ((uint8_t)5)
+#define BAMBOO_FISH_FAILED_ATTEMPT ((uint8_t)6)
+#define BAMBOO_FISH_LURED ((uint8_t)7)
 #define BAMBOO_PLAYER_BED_ENTER ((uint16_t)101)
 typedef struct BambooPlayerBedEnter {
     BambooEventHeader header;

@@ -549,7 +549,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 if let Some(dy) = biting_plunge {
                     me.delta = me.delta.add(Vec3::new(0.0, dy, 0.0));
                 }
-                catching_fish(me, ctx.blocks(), block_pos, &mut effects);
+                catching_fish(me, &owner, ctx.blocks(), block_pos, &mut effects);
             } else if let EntityKind::FishingHook(hook) = &mut me.kind {
                 hook.out_of_water_time = (hook.out_of_water_time + 1).min(MAX_OUT_OF_WATER_TIME);
             }
@@ -804,6 +804,7 @@ fn resolve_hooked_position(ctx: &dyn EntityCtx, target_uid: EntityUid) -> Option
 /// `FishingHook.catchingFish(BlockPos)`。
 fn catching_fish(
     me: &mut Entity,
+    owner: &PlayerView,
     blocks: &dyn BlockView,
     block_pos: BlockPos,
     effects: &mut Vec<FishingEffect>,
@@ -820,6 +821,26 @@ fn catching_fish(
     let pos = me.position;
     let width = me.dimensions.0;
 
+    use super::hooks::{self, EntityEvent, Subject};
+    use crate::block_hooks::FishState;
+    let refused = |state| {
+        hooks::active(hooks::FISH) && {
+            let hand = if owner.main_hand == items::FISHING_ROD {
+                mc_bamboo_core::Hand::Main
+            } else {
+                mc_bamboo_core::Hand::Off
+            };
+            hooks::detached(
+                Subject {
+                    uid: me.id,
+                    uuid: me.uuid,
+                    kind: mc_bamboo_data::registries::entity_type::FISHING_BOBBER,
+                    position: pos,
+                },
+                EntityEvent::Fish(owner.uid, hand, state),
+            )
+        }
+    };
     let mut biting_changed_to_true = false;
     {
         let EntityKind::FishingHook(hook) = &mut me.kind else {
@@ -831,6 +852,7 @@ fn catching_fish(
                 hook.time_until_lured = 0;
                 hook.time_until_hooked = 0;
                 hook.biting = false;
+                refused(FishState::FailedAttempt);
             }
         } else if hook.time_until_hooked > 0 {
             hook.time_until_hooked -= rate;
@@ -871,6 +893,9 @@ fn catching_fish(
                     });
                 }
             } else {
+                if refused(FishState::Bite) {
+                    return;
+                }
                 let pitch = 1.0 + (me.random.next_float() - me.random.next_float()) * 0.4;
                 effects.push(FishingEffect::SplashSound {
                     position: pos,
@@ -933,6 +958,9 @@ fn catching_fish(
             if hook.time_until_lured <= 0 {
                 hook.fish_angle = next_float_range(&mut me.random, 0.0_f32, 360.0_f32);
                 hook.time_until_hooked = next_int_inclusive(&mut me.random, 20, 80);
+                if refused(FishState::Lured) {
+                    hook.time_until_hooked = 0;
+                }
             }
         } else {
             hook.time_until_lured = next_int_inclusive(&mut me.random, 100, 600);

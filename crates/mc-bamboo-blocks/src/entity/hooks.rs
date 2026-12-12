@@ -135,6 +135,12 @@ pub enum EntityEvent<'a> {
     Teleport(Vec3),
     /// 实体着火之前的原因、来源和刻数 / Cause, source and duration before ignition.
     Combust(CombustCause, Option<EntityUid>, i32),
+    /// 浮漂刻里的钓鱼状态 / Fishing transition during the bobber tick.
+    Fish(
+        EntityUid,
+        mc_bamboo_core::Hand,
+        crate::block_hooks::FishState,
+    ),
     /// 掉落物到期 / Ground item reaching its lifetime.
     ItemDespawn(&'a mc_bamboo_protocol::item::ItemStack),
     /// 来源堆要并入的目标、来源物品、目标数量 / Destination, source stack and destination count.
@@ -251,6 +257,8 @@ pub const COMBUST: u32 = 4096;
 pub const ITEM_DESPAWN: u32 = 1 << 13;
 /// 掉落物合并 / Ground item merge.
 pub const ITEM_MERGE: u32 = 1 << 14;
+/// 浮漂刻里的钓鱼状态 / Fishing transitions during the bobber tick.
+pub const FISH: u32 = 1 << 15;
 
 /// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
 /// 拒绝、这次不着火。`kind` 是实体类型。只有精确驱动绑定了监听位才会问，没人听时只测一位。
@@ -520,6 +528,7 @@ pub(crate) mod testing {
                 EntityEvent::Pickup(..) => "pickup",
                 EntityEvent::Teleport(_) => "teleport",
                 EntityEvent::Combust(..) => "combust",
+                EntityEvent::Fish(..) => "fish",
                 EntityEvent::ItemDespawn(_) => "item_despawn",
                 EntityEvent::ItemMerge(..) => "item_merge",
             };

@@ -2574,9 +2574,9 @@ macro_rules! records {
                 /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
                 hand: u8,
             });
-        number!(/// 玩家抛竿或收竿前 / Player about to cast or reel in.
+        number!(/// 玩家钓鱼 / Player fishing.
             PLAYER_FISH: u16 = 100);
-        record!(/// 玩家拿钓鱼竿抛出浮漂之前，或收竿结算之前（Paper 的 PlayerFishEvent）；钓到东西时收获物用 event_items 读写 / Before a player casts a bobber or settles a reel-in; caught items via event_items.
+        record!(/// 抛竿、浮漂刻和收竿。登记后本岛实体阶段使用精确驱动，钓到东西时用 event_items 读写收获物 / Cast, bobber tick and reel-in. Listeners require precise entity ticks. Catches use event_items.
             PlayerFish {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,
@@ -2603,6 +2603,12 @@ macro_rules! records {
             FISH_IN_GROUND: u8 = 3);
         number!(/// 空收 / Reeled in empty.
             FISH_REEL_IN: u8 = 4);
+        number!(/// 即将咬钩 / About to bite.
+            FISH_BITE: u8 = 5);
+        number!(/// 咬钩期结束，鱼已跑掉，只通知 / Missed bite, notification only.
+            FISH_FAILED_ATTEMPT: u8 = 6);
+        number!(/// 已引来鱼，开始接近浮漂 / A fish starts approaching the bobber.
+            FISH_LURED: u8 = 7);
         number!(/// 玩家上床前 / Player about to get into bed.
             PLAYER_BED_ENTER: u16 = 101);
         record!(/// 玩家右键床、官方算完能不能睡（时间、怪物、距离、遮挡）之后、躺下和设重生点之前（Paper 的 PlayerBedEnterEvent）；能不能睡用 event_amount 读写，0 或 1 / After a player's bed click computes whether sleep is possible and before lying down or setting spawn; the verdict via event_amount, 0 or 1.

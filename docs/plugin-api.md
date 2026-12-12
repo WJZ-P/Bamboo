@@ -128,7 +128,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 | 已登记的监听 | 本岛的实体阶段 |
 | --- | --- |
-| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
+| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
 | 仅登记其余事件，含玩家攻击 31、手持格 38、消耗 39、拖拽 40、合成 41 | 保留配置的实体并行度 |
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
@@ -188,7 +188,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 97 | `BlockCanBuild` | 玩家或发射器用方块物品放方块，算出要放的状态和官方的能否放置判断之后（Paper 的 `BlockCanBuildEvent`）。普通方块是 `BlockItem.canPlace`（站得住、不被实体挡住；脚手架不要求站得住）；火把、告示牌、旗帜、头颅这类分立式和挂墙式的物品找到放得住的朝向之后再看是否被挡住，找不到朝向时不发本事件。`player` 在发射器放时为零，`state` 是要放的状态，`buildable` 是官方的判定。普通监听器用 `Api::set_event_amount` 写 0 或 1 改判定：写 1 时实体挡着、放不住也照样放 | 不可取消，只能改判定；判为不能放时这次放置失败，物品不扣 |
 | 98 | `PlayerHarvestBlock` | 玩家右键收获，算出收获物之后、掉出来之前（Paper 的 `PlayerHarvestBlockEvent`）：空手摘熟透或半熟的甜浆果（`harvest/sweet_berry_bush`）、摘洞穴藤蔓的发光浆果（`harvest/cave_vine`）、用剪刀从满蜜的蜂巢或蜂箱剪下蜜脾。`hand` 是用的手，`state` 是收获前的状态。普通监听器用 `Api::event_items` 读收获物、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样。玻璃瓶装蜂蜜换的是手里的物品，不经过本事件 | 什么都不发生：不掉东西、不出声、方块不变、剪刀不掉耐久，这次右键仍算成功，和 Paper 一样 |
 | 99 | `PlayerShearEntity` | 玩家拿剪刀右键能剪的羊、哞菇、沼骸、雪傀儡或硫磺立方（拴着的先剪拴绳，不经过本事件），算好要掉的东西之后、剪之前（Paper 的 `PlayerShearEntityEvent`）。`hand` 是用的手，`tool` 是剪刀物品编号。掉落的读写和 87 一样。犰狳用刷子刷鳞甲不经过本事件 | 什么都不发生：不出声、不掉东西、剪刀不掉耐久，这次右键算 `PASS`，和 Paper 一样 |
-| 100 | `PlayerFish` | 玩家拿钓鱼竿抛出浮漂之前（`state` 为 `FISH_CAST`，`hook` 为零），或收竿结算之前按 Paper 的先后只问一次：钩住实体 `FISH_CAUGHT_ENTITY`（`caught` 是那只实体）、咬钩时钓到东西 `FISH_CAUGHT_FISH`、浮漂在地上 `FISH_IN_GROUND`、空收 `FISH_REEL_IN`（Paper 的 `PlayerFishEvent`）。钓到东西时战利品已经算好，普通监听器用 `Api::event_items` 读、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样；清空时不生成物品也不生成经验球。Paper 的 `BITE`、`FAILED_ATTEMPT`、`LURED` 是浮漂自己的刻，在实体并行段里，不做 | 抛竿：不出声、不生成浮漂、不记统计。收竿：浮漂放回、仍挂在玩家身上，不拉实体、不掉东西、钓竿不掉耐久，收竿声照放，和 Paper 一样 |
+| 100 | `PlayerFish` | 玩家拿钓鱼竿抛出浮漂之前（`state` 为 `FISH_CAST`，`hook` 为零），或收竿结算之前按 Paper 的先后只问一次：钩住实体 `FISH_CAUGHT_ENTITY`（`caught` 是那只实体）、咬钩时钓到东西 `FISH_CAUGHT_FISH`、浮漂在地上 `FISH_IN_GROUND`、空收 `FISH_REEL_IN`（Paper 的 `PlayerFishEvent`）。钓到东西时战利品已经算好，普通监听器用 `Api::event_items` 读、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样；清空时不生成物品也不生成经验球。浮漂刻里还有三种状态，见下表 | 抛竿：不出声、不生成浮漂、不记统计。收竿：浮漂放回、仍挂在玩家身上，不拉实体、不掉东西、钓竿不掉耐久，收竿声照放，和 Paper 一样 |
 | 101 | `PlayerBedEnter` | 玩家右键床、官方算完能不能睡（`result` 是 `BED_*`：能睡、不是时候、不安全、太远、被挡住、已经睡着或不在人世）之后，躺下、占床和设重生点之前（Paper 的 `PlayerBedEnterEvent`）。普通监听器用 `Api::event_amount` 读能不能睡（0 或 1），用 `Api::set_event_amount` 改：「不是时候」「不安全」改成 1 就照样睡下（Paper 的 `ALLOW`），能睡改成 0 就不睡也不提示（`DENY`），其余结果改了不起作用。床被别人占着、床在下界和末地爆炸都在问之前就结束，不触发 | 什么都不发生：不躺下、不占床、不设重生点、没有提示 |
 | 102 | `PlayerBedLeave` | 睡着的玩家离开床、床的占用解除之前（Paper 的 `PlayerBedLeaveEvent`）。`forced` 是官方的 `wakeImmediately`：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 | 只通知，不能取消 |
 | 103 | `ExplosionPrime` | 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`），在发爆炸游戏事件、算射线、伤实体和毁方块之前，所以拒绝时这次爆炸什么都不发生。在实体自己的刻里决定爆炸的来源（TNT、TNT 矿车引信烧完或撞墙、苦力怕、硫磺方块怪、凋灵出生）在那一刻问，这需要精确驱动：登记本事件的岛，实体阶段退回精确驱动（见[实体事件和岛线程](#实体事件和岛线程)），回调拿到实体事件的访问权。在串行世界里决定的来源（恶魂火球和凋灵之首命中、末影水晶和 TNT 矿车受伤）在那里问，回调可以读本岛方块。`source_type` 是实体类型编号，`power` 是爆炸强度，`fire` 是会不会放火，都只读。风弹、重生锚、床和龙重生柱的爆炸不经过本事件（没有爆炸实体，或者不毁方块） | 爆炸不发生，爆炸源照 Paper：TNT、火球、凋灵之首照样消失；苦力怕留下，膨胀清零、熄掉点燃，重新计时；TNT 矿车留下，引信熄掉（-1），受伤触发的接着按普通伤害结算；末影水晶留下，这一下伤害返回假；硫磺方块怪不死、不松拴绳，引信熄掉；凋灵照常出生 |
@@ -196,7 +196,15 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 107 | `PlayerItemDamage` | 玩家手上的工具或武器按耐久附魔取完数、算出这次要扣的耐久之后、写进物品之前（Paper 的 `PlayerItemDamageEvent`）。覆盖经过「玩家两只手」这条路径的扣耐久：挖方块、近战攻击、剪刀、打火石、刷子、锄铲斧的右键、钓竿、三叉戟和弓弩这类武器。`original` 是附魔前的扣减量，普通监听器用 `Api::event_amount` 读附魔后的扣减量，用 `Api::set_event_amount` 改（不小于 0）。创造模式不扣，也不触发。盔甲、盾牌、鞘翅、荆棘反伤和发射器里的物品走别的路径，还没有接 | 这次不扣耐久 |
 | 108 | `PlayerItemBreak` | 同一条路径上物品耐久用尽、数量减一之后（Paper 的 `PlayerItemBreakEvent`） | 只通知，不能取消 |
 
-除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，其中 103 的实体刻入口要求精确驱动，其余方块写入无需回退。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、钓鱼（100）、上床下床（101、102）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段；实体穿传送门（104）在实体阶段之后由游戏层的换维度流程串行分发。
+只要登记 100，整岛的实体阶段就退回精确驱动，与 103、109–113 相同，岛内失去实体并行，岛之间仍能并行。浮漂刻中的回调运行在浮漂所属岛，使用实体事件的访问权限。`hook` 是浮漂句柄，`caught` 为零，`hand` 取主人当前拿竿的手，双手都拿竿时取主手。
+
+| 100 的浮漂状态 | 时点 | 取消效果 |
+| --- | --- | --- |
+| `FISH_LURED`（7） | 等待结束，已经抽出鱼游来的角度和 20–80 刻的接近时间 | 接近时间归零，下一次重新等待 |
+| `FISH_BITE`（5） | 鱼到达浮漂，溅水声、粒子和 20–40 刻咬钩计时之前 | 跳过这次咬钩，浮漂不下沉，下一次重新等待 |
+| `FISH_FAILED_ATTEMPT`（6） | 咬钩期结束，计时和咬钩标志已经清除 | 只通知，不能取消 |
+
+除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，其中 100、103 的实体刻入口要求精确驱动，其余方块写入无需回退。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、抛竿与收竿（100）、上床下床（101、102）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段；实体穿传送门（104）在实体阶段之后由游戏层的换维度流程串行分发。
 
 没有监听时每个事件点只测一次本岛的监听位，不构造载荷，也不改变随机数的取法和次数。拒绝发生在本次随机数取完之后，被拒绝的变化不写方块、不发声音和粒子，其余逻辑照常。岛上有人登记方块逻辑里分发的方块事件时，该岛的计划刻、方块事件和方块实体阶段不用红石缓存：缓存命中会直接重放写入，绕过事件点。只由玩家动作、实体或游戏层换维度流程分发的事件（95、96、98–104、107、108）碰不到缓存重放，只登记它们时缓存照常可用。
 
@@ -319,7 +327,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `SignChangeEvent` | 11 `SignEdit` |
 | `PlayerHarvestBlockEvent` | 98 `PlayerHarvestBlock` |
 | `PlayerShearEntityEvent` | 99 `PlayerShearEntity` |
-| `PlayerFishEvent` | 100 `PlayerFish`：抛竿和收竿结算；咬钩、鱼跑掉、引诱这几种状态发生在浮漂自己的实体刻里（并行实体刻），没接 |
+| `PlayerFishEvent` | 100 `PlayerFish`，包括抛竿、收竿、引诱、咬钩和鱼跑掉 |
 | `PlayerBedEnterEvent`、`PlayerBedLeaveEvent` | 101 `PlayerBedEnter`、102 `PlayerBedLeave` |
 | `PlayerToggleSneakEvent`、`PlayerToggleSprintEvent`、`PlayerToggleFlightEvent` | 105 `PlayerToggle`（见[玩家状态事件](#玩家状态事件)） |
 | `PlayerItemDamageEvent`、`PlayerItemBreakEvent` | 107 `PlayerItemDamage`、108 `PlayerItemBreak`：只覆盖手上的工具和武器；盔甲、盾牌、鞘翅和荆棘各有自己的扣耐久路径，还没有接 |
@@ -428,8 +436,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–113 以及实体刻内的 103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–99 和同一边界的事件 100–104、107、108 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–113 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–99 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107、108 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。

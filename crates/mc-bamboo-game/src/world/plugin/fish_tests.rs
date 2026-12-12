@@ -35,8 +35,21 @@ impl Plugin for Angler {
         let EventData::PlayerFish(fish) = event.data else {
             return Ok(());
         };
-        SEEN.lock().unwrap().push(fish.state);
+        let mut seen = SEEN.lock().unwrap();
+        let first = !seen.contains(&fish.state);
+        seen.push(fish.state);
+        drop(seen);
         match fish.state {
+            abi::FISH_LURED | abi::FISH_BITE | abi::FISH_FAILED_ATTEMPT => {
+                assert_ne!(fish.hook, 0);
+                assert_eq!(fish.caught, 0);
+                assert_eq!(fish.hand, Hand::Off as u8);
+                if fish.state == abi::FISH_FAILED_ATTEMPT {
+                    assert_eq!(event.set_cancelled(true), Status::INVALID);
+                } else if first {
+                    assert_eq!(event.set_cancelled(true), Status::OK);
+                }
+            }
             abi::FISH_CAST => {
                 assert_eq!(fish.hook, 0);
                 if CASTS.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -164,5 +177,61 @@ fn a_real_plugin_shapes_fishing() {
         ]
     );
     assert!(matches!(seen[4], abi::FISH_REEL_IN | abi::FISH_IN_GROUND));
+    // 浮漂还在，换手后每次只推进一个边界。第一次引诱和咬钩都被拒绝。
+    // Keep the bobber, change hands and cross one boundary per tick. Refuse each first attempt.
+    let inv = &mut region.players.get_mut(&client.id).unwrap().inventory;
+    let off = inv.hand_slot(Hand::Off);
+    inv.slots.swap(slot, off);
+    let water = mc_bamboo_core::BlockPos::containing(pos).above().above();
+    region
+        .chunks
+        .set_block(water, mc_bamboo_data::blocks::WATER);
+    let mut step = |lured, hooked, nibble| {
+        let mut row = region.entities.take(hook_uid).unwrap();
+        row.position = Vec3::new(
+            f64::from(water.x) + 0.5,
+            f64::from(water.y) + 0.5,
+            f64::from(water.z) + 0.5,
+        );
+        row.delta = Vec3::default();
+        row.on_ground = false;
+        let EntityKind::FishingHook(hook) = &mut row.kind else {
+            unreachable!()
+        };
+        hook.state = FishHookState::Bobbing;
+        hook.time_until_lured = lured;
+        hook.time_until_hooked = hooked;
+        hook.nibble = nibble;
+        hook.biting = nibble > 0;
+        region.entities.put(row);
+        region.advance_tick();
+        region.block_ticks.set_time(region.tick.game_time());
+        assert!(crate::interaction::run_entity_ticks_with_mode(4, region, None).1);
+        let row = region.entities.get(hook_uid).unwrap();
+        let EntityKind::FishingHook(hook) = &row.kind else {
+            unreachable!()
+        };
+        (
+            hook.time_until_lured,
+            hook.time_until_hooked,
+            hook.nibble,
+            hook.biting,
+        )
+    };
+    assert_eq!(step(1, 0, 0), (0, 0, 0, false));
+    assert!(matches!(step(1, 0, 0), (0, 20..=80, 0, false)));
+    assert_eq!(step(0, 1, 0), (0, 0, 0, false));
+    assert!(matches!(step(0, 1, 0), (0, 0, 20..=40, true)));
+    assert_eq!(step(2, 3, 1), (0, 0, 0, false));
+    assert_eq!(
+        *SEEN.lock().unwrap(),
+        [
+            abi::FISH_LURED,
+            abi::FISH_LURED,
+            abi::FISH_BITE,
+            abi::FISH_BITE,
+            abi::FISH_FAILED_ATTEMPT
+        ]
+    );
     h.world.plugins.as_ref().unwrap().hooks.disable();
 }

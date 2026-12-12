@@ -239,6 +239,12 @@ pub enum FishState {
     InGround = 3,
     /// 空收 / Reeled in empty.
     ReelIn = 4,
+    /// 即将咬钩 / About to bite.
+    Bite = 5,
+    /// 鱼跑掉 / Missed bite.
+    FailedAttempt = 6,
+    /// 鱼开始接近浮漂 / Fish approaching the bobber.
+    Lured = 7,
 }
 
 /// 传送门生成的原因，编号和 ABI 的 `PORTAL_*` 一致。

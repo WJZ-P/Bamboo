@@ -202,6 +202,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_COMBUST, hooks::COMBUST),
         (abi::ITEM_DESPAWN, hooks::ITEM_DESPAWN),
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
+        (abi::PLAYER_FISH, hooks::FISH),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             mask |= bit;
@@ -503,6 +504,19 @@ impl BlockHooks for Bound {
                         hooks::CombustCause::Fireball => abi::COMBUST_FIREBALL,
                         hooks::CombustCause::Zombie => abi::COMBUST_ZOMBIE,
                     },
+                },
+            ),
+            EntityEvent::Fish(player, hand, state) => hooks.dispatch(
+                owner,
+                subject,
+                abi::PlayerFish {
+                    header: header::<abi::PlayerFish>(),
+                    player: handle(PlayerId(player)),
+                    hook: subject.entity,
+                    caught: 0,
+                    dimension: subject.location.dimension,
+                    state: state as u8,
+                    hand: hand as u8,
                 },
             ),
             EntityEvent::ItemDespawn(stack) => hooks.dispatch(

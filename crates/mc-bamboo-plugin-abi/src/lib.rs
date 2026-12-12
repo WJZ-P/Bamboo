@@ -179,4 +179,5 @@ pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_HURT)
     | (1 << ENTITY_TELEPORT)
     | (1 << ENTITY_COMBUST)
     | (1 << ITEM_DESPAWN)
-    | (1 << ITEM_MERGE);
+    | (1 << ITEM_MERGE)
+    | (1 << PLAYER_FISH);

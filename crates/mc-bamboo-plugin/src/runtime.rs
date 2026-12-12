@@ -1060,6 +1060,16 @@ impl HookTable {
 mod sealed {
     pub trait Sealed {}
 }
+impl sealed::Sealed for abi::PlayerFish {}
+impl Event for abi::PlayerFish {
+    const KIND: u16 = abi::PLAYER_FISH;
+    fn header(&mut self) -> &mut abi::EventHeader {
+        &mut self.header
+    }
+    fn can_cancel(&self) -> bool {
+        self.state != abi::FISH_FAILED_ATTEMPT
+    }
+}
 impl sealed::Sealed for abi::EntityRide {}
 impl Event for abi::EntityRide {
     const KIND: u16 = abi::ENTITY_RIDE;
@@ -1178,7 +1188,6 @@ BlockDamageAbort:BLOCK_DAMAGE_ABORT,
 BlockCanBuild:BLOCK_CAN_BUILD,
 PlayerHarvestBlock:PLAYER_HARVEST_BLOCK,
 PlayerShearEntity:PLAYER_SHEAR_ENTITY,
-PlayerFish:PLAYER_FISH,
 PlayerBedEnter:PLAYER_BED_ENTER,
 PlayerBedLeave:PLAYER_BED_LEAVE,
 ExplosionPrime:EXPLOSION_PRIME,
