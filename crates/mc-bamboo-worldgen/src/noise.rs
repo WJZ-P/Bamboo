@@ -295,30 +295,30 @@ impl PerlinColumnYCache {
         if self.floor_y != floor_y {
             let (rx, rx1, rz, rz1) = relative;
             let z1 = floor_z.wrapping_add(1);
-            let xy00 = base.permute(perm_x0.wrapping_add(floor_y));
-            let xy01 = base.permute(perm_x0.wrapping_add(floor_y).wrapping_add(1));
-            let xy10 = base.permute(perm_x1.wrapping_add(floor_y));
-            let xy11 = base.permute(perm_x1.wrapping_add(floor_y).wrapping_add(1));
-            let gradients = [
-                base.permute_to_grad(xy00.wrapping_add(floor_z)),
-                base.permute_to_grad(xy10.wrapping_add(floor_z)),
-                base.permute_to_grad(xy01.wrapping_add(floor_z)),
-                base.permute_to_grad(xy11.wrapping_add(floor_z)),
-                base.permute_to_grad(xy00.wrapping_add(z1)),
-                base.permute_to_grad(xy10.wrapping_add(z1)),
-                base.permute_to_grad(xy01.wrapping_add(z1)),
-                base.permute_to_grad(xy11.wrapping_add(z1)),
-            ];
-            self.dots = [
-                (grad_dot_xz(gradients[0], rx, rz), gradients[0][1] as f32),
-                (grad_dot_xz(gradients[1], rx1, rz), gradients[1][1] as f32),
-                (grad_dot_xz(gradients[2], rx, rz), gradients[2][1] as f32),
-                (grad_dot_xz(gradients[3], rx1, rz), gradients[3][1] as f32),
-                (grad_dot_xz(gradients[4], rx, rz1), gradients[4][1] as f32),
-                (grad_dot_xz(gradients[5], rx1, rz1), gradients[5][1] as f32),
-                (grad_dot_xz(gradients[6], rx, rz1), gradients[6][1] as f32),
-                (grad_dot_xz(gradients[7], rx1, rz1), gradients[7][1] as f32),
-            ];
+            let plane = |y: i32| {
+                let x0 = base.permute(perm_x0.wrapping_add(y));
+                let x1 = base.permute(perm_x1.wrapping_add(y));
+                let corner = |xy: i32, z: i32, x: f32, rz: f32| {
+                    let gradient = base.permute_to_grad(xy.wrapping_add(z));
+                    (grad_dot_xz(gradient, x, rz), gradient[1] as f32)
+                };
+                [
+                    corner(x0, floor_z, rx, rz),
+                    corner(x1, floor_z, rx1, rz),
+                    corner(x0, z1, rx, rz1),
+                    corner(x1, z1, rx1, rz1),
+                ]
+            };
+            // 同列向上跨一格时，旧顶面和新底面的梯度、水平偏移都相同。
+            // Moving up one cell keeps both gradients and horizontal offsets on the shared face.
+            let [a, b, c, d] =
+                if self.floor_y != i32::MIN && floor_y == self.floor_y.wrapping_add(1) {
+                    [self.dots[2], self.dots[3], self.dots[6], self.dots[7]]
+                } else {
+                    plane(floor_y)
+                };
+            let [e, f, g, h] = plane(floor_y.wrapping_add(1));
+            self.dots = [a, b, e, f, c, d, g, h];
             self.floor_y = floor_y;
         }
         &self.dots
