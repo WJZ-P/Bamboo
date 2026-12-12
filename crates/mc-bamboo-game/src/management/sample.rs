@@ -113,10 +113,20 @@ impl Sample {
             "saving" => ("server/saving", None),
             "saved" => ("server/saved", None),
             "activity" => ("server/activity", None),
-            "upgrade_started" => ("world/upgrade_started", None),
-            "upgrade_progress" => ("world/upgrade_progress", Some(json!(0.25))),
-            "upgrade_finished" => ("world/upgrade_finished", None),
-            "upgrade_failed" => ("world/upgrade_failed", Some(json!("interrupted"))),
+            "upgrade_started" | "upgrade_progress" | "upgrade_finished" | "upgrade_failed" => {
+                let phase = match name {
+                    "upgrade_started" => WorldUpgrade::Started,
+                    "upgrade_progress" => WorldUpgrade::Progress(0.25),
+                    "upgrade_finished" => WorldUpgrade::Finished,
+                    _ => WorldUpgrade::Failed("interrupted"),
+                };
+                self.global
+                    .management
+                    .as_ref()
+                    .unwrap()
+                    .world_upgrade(phase);
+                return Ok(());
+            }
             _ => return Err(format!("unknown event {name}")),
         };
         self.global.management.as_ref().unwrap().notify(path, arg);

@@ -60,6 +60,18 @@ pub enum Event {
     Settings(NetworkSettings),
 }
 
+/// 存档升级器报告的阶段。 / Phases supplied by a world upgrader.
+pub enum WorldUpgrade<'a> {
+    /// 开始。 / Started.
+    Started,
+    /// 已处理的比例。 / Fraction processed.
+    Progress(f32),
+    /// 成功。 / Completed.
+    Finished,
+    /// 错误说明。 / Failure message.
+    Failed(&'a str),
+}
+
 /// 管理功能启用时才创建。 / Only installed when management is enabled.
 pub struct Service {
     saves: std::collections::BTreeMap<PlayerId, Reply>,
@@ -97,6 +109,17 @@ impl Service {
         } else {
             false
         }
+    }
+
+    /// 只转发实际收到的升级事件。 / Forward only reported upgrade events.
+    pub fn world_upgrade(&self, event: WorldUpgrade<'_>) {
+        let (path, value) = match event {
+            WorldUpgrade::Started => ("world/upgrade_started", None),
+            WorldUpgrade::Progress(fraction) => ("world/upgrade_progress", Some(json!(fraction))),
+            WorldUpgrade::Finished => ("world/upgrade_finished", None),
+            WorldUpgrade::Failed(reason) => ("world/upgrade_failed", Some(json!(reason))),
+        };
+        self.notify(path, value);
     }
 
     pub(crate) fn notify(&self, path: &str, arg: Option<Value>) {

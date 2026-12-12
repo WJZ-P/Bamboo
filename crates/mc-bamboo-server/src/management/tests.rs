@@ -102,7 +102,7 @@ async fn mixed_batch_keeps_explicit_null_id_and_skips_notifications() {
         {"id":true,"method":"players"},
     ]);
     let mut calls = Vec::new();
-    let reply = protocol::respond(&batch.to_string(), |name, arg| {
+    let reply = protocol::respond(true, &batch.to_string(), |name, arg| {
         calls.push(name);
         std::future::ready(Ok(arg))
     })

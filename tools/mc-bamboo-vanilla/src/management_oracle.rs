@@ -16,6 +16,7 @@ fn request(method: &str, arg: Option<Value>) -> Value {
 
 fn cases() -> Vec<Value> {
     let mut cases = vec![json!({"jsonrpc":"2.0","method":"rpc.discover"})];
+    cases.push(request("server/status", None));
     for event in [
         "started",
         "activity",
@@ -169,15 +170,16 @@ fn read(file: &Path) -> Result<Value, String> {
     serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
 }
 
-fn step(sample: &mut Sample, dir: &Path, input: &Value) -> Result<Value, String> {
+fn step(ready: bool, sample: &mut Sample, dir: &Path, input: &Value) -> Result<Value, String> {
     let mut row = json!({});
     if let Some(event) = input["event"].as_str() {
         sample.event(event)?;
     } else {
         let method = input["method"].as_str().unwrap();
-        row["response"] =
-            mc_bamboo_server::management_sample(input, |name, arg| sample.invoke(name, &arg))
-                .unwrap_or_default();
+        row["response"] = mc_bamboo_server::management_sample(ready, input, |name, arg| {
+            sample.invoke(name, &arg)
+        })
+        .unwrap_or_default();
         if matches!(
             method.split('/').next(),
             Some(
@@ -249,8 +251,10 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
     let mut file_checks = 0;
     let mut rule_checks = 0;
     let mut actual = Vec::new();
+    let mut ready = false;
     for (input, want) in script.iter().zip(rows) {
-        let mut got = step(&mut sample, &bamboo, input)?;
+        ready |= input["event"] == "started";
+        let mut got = step(ready, &mut sample, &bamboo, input)?;
         if let Some(name) = input["method"].as_str()
             && want["response"].get("result").is_some()
         {
@@ -271,6 +275,9 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
                     if got["response"]["result"] == 55 =>
                 {
                     got["response"]["result"] = json!(32)
+                }
+                Some("minecraft:server/status") if !ready => {
+                    got["response"]["error"]["code"] = json!(-32602)
                 }
                 Some("rpc.discover") => {
                     got["response"]["result"]["methods"][0]["name"] = json!("changed")

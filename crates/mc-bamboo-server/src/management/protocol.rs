@@ -40,6 +40,7 @@ fn argument(key: Option<&str>, params: Option<&Value>) -> Result<Value, String> 
 }
 
 async fn dispatch<F: Future<Output = Result<Value, String>>>(
+    ready: bool,
     item: &Value,
     id: &Value,
     name: &str,
@@ -70,6 +71,13 @@ async fn dispatch<F: Future<Output = Result<Value, String>>>(
                 continue;
             };
             if method == path && m.get("result").is_some() {
+                if !ready {
+                    return Err(error(
+                        id,
+                        -32600,
+                        format!("Method cannot be dispatched pre server initialization: {name}"),
+                    ));
+                }
                 let param = argument(m["params"][0]["name"].as_str(), params)
                     .map_err(|e| error(id, -32602, e))?;
                 return call(method, param).await.map_err(|e| error(id, -32602, e));
@@ -80,6 +88,7 @@ async fn dispatch<F: Future<Output = Result<Value, String>>>(
 }
 
 async fn single<F: Future<Output = Result<Value, String>>>(
+    ready: bool,
     v: &Value,
     call: &mut impl FnMut(&'static str, Value) -> F,
 ) -> Option<Value> {
@@ -100,7 +109,7 @@ async fn single<F: Future<Output = Result<Value, String>>>(
             "Invalid request id - only String, Number and NULL supported",
         ));
     }
-    let response = dispatch(v, id, method, call).await;
+    let response = dispatch(ready, v, id, method, call).await;
     v.get("id")?;
     Some(match response {
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
@@ -109,6 +118,7 @@ async fn single<F: Future<Output = Result<Value, String>>>(
 }
 
 pub(super) async fn respond<F: Future<Output = Result<Value, String>>>(
+    ready: bool,
     input: &str,
     mut call: impl FnMut(&'static str, Value) -> F,
 ) -> Option<String> {
@@ -116,7 +126,7 @@ pub(super) async fn respond<F: Future<Output = Result<Value, String>>>(
         Ok(Value::Array(batch)) => {
             let mut result = String::from("[");
             for item in batch {
-                if let Some(value) = single(&item, &mut call).await {
+                if let Some(value) = single(ready, &item, &mut call).await {
                     if result.len() > 1 {
                         result.push(',');
                     }
@@ -129,7 +139,7 @@ pub(super) async fn respond<F: Future<Output = Result<Value, String>>>(
             result.push(']');
             Some(result)
         }
-        Ok(item) => single(&item, &mut call).await.map(|v| v.to_string()),
+        Ok(item) => single(ready, &item, &mut call).await.map(|v| v.to_string()),
         Err(_) => Some(error(&Value::Null, -32700, "").to_string()),
     }
 }
@@ -137,12 +147,13 @@ pub(super) async fn respond<F: Future<Output = Result<Value, String>>>(
 #[cfg(feature = "oracle-samples")]
 /// 在内存世界里同步运行一次请求。 / Run one request against a synchronous in-memory world.
 pub fn management_sample(
+    ready: bool,
     input: &Value,
     mut handler: impl FnMut(&str, Value) -> Result<Value, String>,
 ) -> Option<Value> {
     use std::task::{Context, Poll, Waker};
     let mut call = |method: &'static str, arg| std::future::ready(handler(method, arg));
-    let mut task = std::pin::pin!(single(input, &mut call));
+    let mut task = std::pin::pin!(single(ready, input, &mut call));
     let Poll::Ready(output) = task.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         unreachable!("同步请求不等待")
     };

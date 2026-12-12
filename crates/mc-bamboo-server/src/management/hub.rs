@@ -9,7 +9,10 @@ use mc_bamboo_game::{
 };
 use serde_json::Value;
 use std::{
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -23,6 +26,7 @@ pub(crate) struct Hub {
     events: OnceLock<mpsc::UnboundedSender<Event>>,
     notices: broadcast::Sender<Arc<str>>,
     login: tokio::sync::Notify,
+    ready: AtomicBool,
 }
 
 impl Shared {
@@ -41,10 +45,16 @@ impl Hub {
             events: OnceLock::new(),
             notices: broadcast::channel(256).0,
             login: tokio::sync::Notify::new(),
+            ready: AtomicBool::new(false),
         }
     }
 
+    pub(super) fn ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
     pub(crate) fn service(&self) -> Service {
+        self.ready.store(true, Ordering::Release);
         let config = self.config.borrow();
         let network = NetworkSettings {
             motd: config.motd.clone(),
@@ -119,7 +129,7 @@ impl Hub {
                     }
                     ()=until(next)=>{
                         next=heartbeat(seconds);
-                        if hub.notices.receiver_count()>0 {
+                        if hub.ready() && hub.notices.receiver_count()>0 {
                             let sender=hub.events.get().cloned();
                             let _=shared.inbox.send(Inbound::Management(Box::new(Request{
                                 method:"server/status",argument:Value::Null,

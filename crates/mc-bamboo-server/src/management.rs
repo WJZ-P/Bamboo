@@ -167,8 +167,10 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: &Shared) ->
             Event::Close(bytes) => return websocket::write(&mut output, 8, &bytes).await,
             Event::Ping(bytes) => websocket::write(&mut output, 10, &bytes).await?,
             Event::Text(text) => {
-                if let Some(reply) =
-                    protocol::respond(&text, |name, arg| hub::invoke(shared, name, arg)).await
+                if let Some(reply) = protocol::respond(hub.ready(), &text, |name, arg| {
+                    hub::invoke(shared, name, arg)
+                })
+                .await
                 {
                     websocket::write(&mut output, 1, reply.as_bytes()).await?;
                 }

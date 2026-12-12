@@ -147,7 +147,6 @@ public final class ManagementOracle {
 
     ManagementOracle(Path path) throws Exception {
         dir = path;
-        events.setServer(host);
         host.lists = lists;
         host.rules = rules;
         host.autosave = true;
@@ -194,7 +193,7 @@ public final class ManagementOracle {
         var row = new JsonObject();
         if (input.has("event")) {
             switch (input.get("event").getAsString()) {
-                case "started" -> events.serverStarted();
+                case "started" -> { events.setServer(host); events.serverStarted(); }
                 case "stopping" -> events.serverShuttingDown();
                 case "saving" -> events.serverSaveStarted();
                 case "saved" -> events.serverSaveCompleted();
