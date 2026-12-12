@@ -793,3 +793,160 @@ fn index_of(timelines: &[Timeline], key: &str) -> Option<usize> {
     let key = identifier(key);
     timelines.iter().position(|timeline| timeline.key == key)
 }
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_blocks::{sky, timeline};
+    use mc_bamboo_data::{
+        dimension::{DimId, DimensionFacts},
+        timeline::{ACTIVITIES, Attribute, MOON_PHASES, Value},
+    };
+
+    /// 核心时间线喂给通用采样器，逐刻和 [`sky`] 的快路径逐位相同：覆盖日、月、早期游戏和村民
+    /// 日程四条，跨一个完整月相周期再多一天，也跨过早期游戏的 120000 刻；下界和末地只叠
+    /// `#universal`，停在维度层的值上。
+    ///
+    /// The core timelines fed to the generic sampler match the [`sky`] fast path bit for bit at
+    /// every tick: day, moon, early game and villager schedule, over a full moon cycle plus a day
+    /// and past the early-game tick 120000; the Nether and the End only layer `#universal` and keep
+    /// their dimension values.
+    #[test]
+    fn core_timelines_match_the_fast_path_at_every_tick() {
+        let set = super::timeline_set(
+            Some(&super::core_timelines()),
+            &mc_bamboo_data::tag_snapshot::TagSnapshot::default(),
+        )
+        .expect("a pack table always builds a set");
+        assert_eq!(set.timelines.len(), 4);
+        let overworld = DimensionFacts::of(DimId::Overworld);
+        let in_overworld = set.for_dimension(overworld.type_key).count();
+        assert_eq!(in_overworld, 4);
+        let at = |dimension: &DimensionFacts, attribute, base, ticks| {
+            timeline::apply(&set, dimension.type_key, attribute, base, ticks)
+        };
+        let float = |value: Value| match value {
+            Value::Float(value) => value.to_bits(),
+            other => panic!("{other:?}"),
+        };
+        let boolean = |value: Value| match value {
+            Value::Bool(value) => value,
+            other => panic!("{other:?}"),
+        };
+        for ticks in -1_000..=sky::MOON_PERIOD + sky::DAY_PERIOD {
+            let o = overworld;
+            let sky_light = at(o, Attribute::SkyLightLevel, Value::Float(15.0), ticks);
+            assert_eq!(
+                float(sky_light),
+                (sky::MAX_SKY_LIGHT * sky::day_sky_light_factor(ticks)).to_bits(),
+                "sky light {ticks}"
+            );
+            assert_eq!(
+                boolean(at(o, Attribute::MonstersBurn, Value::Bool(false), ticks)),
+                sky::monsters_burn(ticks),
+                "monsters burn {ticks}"
+            );
+            assert_eq!(
+                boolean(at(o, Attribute::BeesStayInHive, Value::Bool(false), ticks)),
+                sky::bees_stay_in_hive(ticks),
+                "bees {ticks}"
+            );
+            assert_eq!(
+                boolean(at(o, Attribute::CreakingActive, Value::Bool(false), ticks)),
+                sky::creaking_active(ticks),
+                "creaking {ticks}"
+            );
+            assert_eq!(
+                at(o, Attribute::EyeblossomOpen, Value::TriState(None), ticks),
+                Value::TriState(Some(sky::eyeblossom_open(ticks))),
+                "eyeblossom {ticks}"
+            );
+            assert_eq!(
+                float(at(
+                    o,
+                    Attribute::CatWakingUpGiftChance,
+                    Value::Float(0.0),
+                    ticks
+                )),
+                sky::cat_waking_up_gift_chance_in(o, ticks).to_bits(),
+                "cat gift {ticks}"
+            );
+            assert_eq!(
+                float(at(
+                    o,
+                    Attribute::SurfaceSlimeSpawnChance,
+                    Value::Float(0.0),
+                    ticks
+                )),
+                sky::surface_slime_spawn_chance(ticks).to_bits(),
+                "slime {ticks}"
+            );
+            let night_hatch = (21_062..21_905).contains(&ticks.rem_euclid(sky::DAY_PERIOD));
+            assert_eq!(
+                float(at(
+                    o,
+                    Attribute::TurtleEggHatchChance,
+                    Value::Float(0.002),
+                    ticks
+                )),
+                if night_hatch { 1.0_f32 } else { 0.002 }.to_bits(),
+                "turtle egg {ticks}"
+            );
+            assert_eq!(
+                boolean(at(
+                    o,
+                    Attribute::CanPillagerPatrolSpawn,
+                    Value::Bool(true),
+                    ticks
+                )),
+                mc_bamboo_blocks::entity::mob::patrol::can_patrol_spawn_at(ticks, -1),
+                "patrol {ticks}"
+            );
+            let Value::Index(phase) = at(o, Attribute::MoonPhase, Value::Index(0), ticks) else {
+                panic!("moon phase {ticks}");
+            };
+            assert_eq!(
+                MOON_PHASES[usize::from(phase)],
+                MOON_PHASES[(ticks.rem_euclid(sky::MOON_PERIOD) / sky::DAY_PERIOD) as usize],
+                "moon {ticks}"
+            );
+            assert_eq!(
+                float(at(o, Attribute::SunAngle, Value::Float(0.0), ticks)),
+                sky::sun_angle(ticks).to_bits(),
+                "sun {ticks}"
+            );
+            for (attribute, fast) in [
+                (Attribute::VillagerActivity, sky::villager_activity(ticks)),
+                (
+                    Attribute::BabyVillagerActivity,
+                    sky::baby_villager_activity(ticks),
+                ),
+            ] {
+                let idle = ACTIVITIES.iter().position(|name| *name == "minecraft:idle");
+                let base = Value::Index(idle.expect("idle") as u8);
+                let Value::Index(index) = at(o, attribute, base, ticks) else {
+                    panic!("{attribute:?} {ticks}");
+                };
+                assert_eq!(
+                    ACTIVITIES[usize::from(index)],
+                    format!("minecraft:{}", fast.name()),
+                    "{attribute:?} {ticks}"
+                );
+            }
+        }
+        for dim in [DimId::Nether, DimId::End] {
+            let facts = DimensionFacts::of(dim);
+            let base = facts.attributes.sky_light_level;
+            for ticks in [0, 6_000, 13_000, 18_000, 100_000] {
+                assert_eq!(
+                    at(facts, Attribute::SkyLightLevel, Value::Float(base), ticks),
+                    Value::Float(base),
+                    "{dim:?} {ticks}"
+                );
+                assert_eq!(
+                    at(facts, Attribute::MonstersBurn, Value::Bool(false), ticks),
+                    Value::Bool(false)
+                );
+            }
+        }
+    }
+}

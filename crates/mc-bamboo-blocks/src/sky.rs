@@ -301,7 +301,7 @@ const BISECT_LIMIT: usize = 256;
 ///
 /// `EasingType.CubicBezier.apply`: solve `t` on the x curve with Newton's method, falling
 /// back to bisection, then sample the y curve, in separate `f32` steps like the JVM.
-fn cubic_bezier(controls: [f32; 4], x: f32) -> f32 {
+pub(crate) fn cubic_bezier(controls: [f32; 4], x: f32) -> f32 {
     let [x1, y1, x2, y2] = controls;
     let x_curve = CubicCurve::from_controls(x1, x2);
     let y_curve = CubicCurve::from_controls(y1, y2);
