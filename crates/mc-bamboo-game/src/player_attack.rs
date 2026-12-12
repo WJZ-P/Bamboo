@@ -936,6 +936,21 @@ struct AttackPlan {
     mace_targets: Vec<MaceTarget>,
 }
 
+/// 在入站阶段用当前碰撞盒核对攻击距离，不实际扣血。
+/// Sample the live attack reach check at inbound without causing damage.
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn check_reach(player: &Player, bounds: Aabb) -> bool {
+    let feet = player.position();
+    let eye = Vec3::new(feet.x, feet.y + player.eye_height(), feet.z);
+    let reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
+    attack_range(player.inventory.held(Hand::Main), reach).is_in_range(
+        eye,
+        bounds,
+        ATTACK_RANGE_BUFFER,
+        player.game_mode == GameMode::Creative,
+    )
+}
+
 /// 客户端左键攻击实体：官方 `ServerGamePacketListenerImpl.handleAttack` + `Player.attack`。
 ///
 /// A client left-click attack, vanilla `ServerGamePacketListenerImpl.handleAttack` +

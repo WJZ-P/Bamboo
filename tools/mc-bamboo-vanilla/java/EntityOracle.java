@@ -150,7 +150,7 @@ public final class EntityOracle {
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
-            run(log, Arrays.asList(args).contains("--include-piston-reentry"));
+            run(log, Arrays.asList(args));
         } catch (Exception error) {
             error.printStackTrace(log);
             System.exit(1);
@@ -158,7 +158,7 @@ public final class EntityOracle {
         System.exit(0);
     }
 
-    private static void run(PrintStream log, boolean includePistonReentry) throws Exception {
+    private static void run(PrintStream log, List<String> options) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
         SharedConstants.tryDetectVersion();
@@ -201,6 +201,11 @@ public final class EntityOracle {
             cases += itemMergeIntoLater(official, out);
             cases += mergeTracking(official, out, false);
             cases += mergeTracking(official, out, true);
+            if (options.contains("--include-tick-boundaries")) {
+                for (String name : List.of("range", "sand", "pickup", "delay")) {
+                    cases += tickBoundaries(official, out, name);
+                }
+            }
             cases += fallingBlockTracking(official, out);
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
@@ -215,7 +220,7 @@ public final class EntityOracle {
             cases += movingPistonCollision(official, out);
             cases += blockEntityPushes(official, out);
             cases += pushTargetOrder(official, out);
-            if (includePistonReentry) {
+            if (options.contains("--include-piston-reentry")) {
                 cases += pushTargetReentry(official, out);
             }
             cases += dynamicShapeCollision(official, out);
@@ -1773,15 +1778,11 @@ public final class EntityOracle {
         }
     }
 
-    /** 真实的下落方块和跟踪者走同一条连接，按发送顺序收下落地包和移除包。 */
+    /** 把一个观察者放进真实跟踪表，移除和跟踪同步共用其收包端。
+     * Use the same tracking observer for removal and regular synchronization. */
     @SuppressWarnings("unchecked")
-    private static int fallingBlockTracking(Official official, Writer out) throws Exception {
-        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
-        var pos = new BlockPos(2, -60, 0);
-        level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
-        var sand = FallingBlockEntity.fall(level, pos, Blocks.SAND.defaultBlockState());
-        sand.setId(FIRST_ITEM_ID);
-        var packets = new DecorPackets(official.registries);
+    private static net.minecraft.server.level.ServerEntity watch(FakeLevel level, Entity entity,
+            DecorPackets packets) throws Exception {
         var connection = allocate(MergeListener.class);
         connection.packets = packets;
         var viewer = allocate(ServerPlayer.class);
@@ -1791,19 +1792,82 @@ public final class EntityOracle {
         set(type, tracked, "seenBy", java.util.Set.of(connection));
         var map = (Int2ObjectOpenHashMap<Object>) getField(ChunkMap.class,
                 level.getChunkSource().chunkMap, "entityMap");
-        map.put(sand.getId(), tracked);
-        var tracker = new net.minecraft.server.level.ServerEntity(level, sand,
-                net.minecraft.world.entity.UpdateInterval.periodic(sand.getType().updateInterval()),
-                sand.getType().trackDeltas(), packets);
+        map.put(entity.getId(), tracked);
+        var tracker = new net.minecraft.server.level.ServerEntity(level, entity,
+                net.minecraft.world.entity.UpdateInterval.periodic(entity.getType().updateInterval()),
+                entity.getType().trackDeltas(), packets);
         tracker.sendPairingData(viewer, packets::add);
-        packets.take();
-        sand.setLevelCallback(new net.minecraft.world.level.entity.EntityInLevelCallback() {
+        entity.setLevelCallback(new net.minecraft.world.level.entity.EntityInLevelCallback() {
             public void onMove() {}
             public void onRemove(Entity.RemovalReason reason) {
-                map.remove(sand.getId());
+                map.remove(entity.getId());
                 tracker.removePairing(viewer);
             }
         });
+        return tracker;
+    }
+
+    /** 按整刻取包。前一刻的配对和首次同步都已结束。
+     * Capture whole ticks after the initial pairing and synchronization. */
+    private static int tickBoundaries(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var player = new CushionPlayer(level, new com.mojang.authlib.GameProfile(new UUID(1, 2), "Picker"));
+        player.setId(2);
+        player.setPos(2.5, -60, 0.5);
+        Entity entity;
+        if (name.equals("range")) {
+            entity = EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+            entity.snapTo(2.5, -28, 0.5, 0, 0);
+        } else if (name.equals("sand")) {
+            entity = FallingBlockEntity.fall(level, new BlockPos(2, -28, 0), Blocks.SAND.defaultBlockState());
+        } else {
+            var item = new ItemEntity(level, 2.5, name.equals("delay") ? -60 : -28, 0.5, new ItemStack(Items.GRAVEL));
+            item.setPickUpDelay(name.equals("delay") ? 2 : 0);
+            entity = item;
+        }
+        entity.setDeltaMovement(Vec3.ZERO);
+        entity.setYRot(0);
+        entity.setId(FIRST_ITEM_ID);
+        level.live = true;
+        level.tracked = new ArrayList<>(List.of(entity));
+        var packets = new DecorPackets(official.registries);
+        var tracker = watch(level, entity, packets);
+        tracker.sendChanges();
+        packets.take();
+        out.write("{\"type\":\"tickBoundary\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        int ticks = switch (name) {
+            case "delay" -> 4;
+            case "range" -> 29;
+            default -> 45;
+        };
+        for (int tick = 1; tick <= ticks; tick++) {
+            if (tick > 1) out.write(",");
+            long y = entity.isRemoved() ? 0 : Double.doubleToRawLongBits(entity.getY());
+            boolean reach = name.equals("range") && !entity.isRemoved()
+                    && player.isWithinAttackRange(ItemStack.EMPTY, entity.getBoundingBox(), 3.0);
+            if (!entity.isRemoved()) {
+                tracker.sendChanges();
+                entity.commonTick();
+                entity.tick();
+            }
+            if (entity instanceof ItemEntity && !entity.isRemoved()) player.aiStep();
+            out.write("{\"y\":" + y + ",\"reach\":" + reach + ",\"packets\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 真实的下落方块和跟踪者走同一条连接，按发送顺序收下落地包和移除包。 */
+    private static int fallingBlockTracking(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var pos = new BlockPos(2, -60, 0);
+        level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+        var sand = FallingBlockEntity.fall(level, pos, Blocks.SAND.defaultBlockState());
+        sand.setId(FIRST_ITEM_ID);
+        var packets = new DecorPackets(official.registries);
+        watch(level, sand, packets);
+        packets.take();
         sand.commonTick();
         sand.tick();
         var sent = packets.take();

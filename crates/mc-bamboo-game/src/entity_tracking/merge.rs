@@ -1,5 +1,6 @@
 //! 合并及下落方块落地时分别采集实体阶段和紧随其后的跟踪同步发给同一观察者的全部包。
-//! Capture the entity phase and the following tracking pass separately for one viewer.
+//! 也可按完整岛刻记录移动、距离判定与拾取。
+//! Record immediate and subsequent tracking packets or a whole island tick for one viewer.
 
 use std::sync::{Arc, Mutex};
 
@@ -137,9 +138,139 @@ pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
     packets
 }
 
+/// 从入站到刷出队列的一刻。 / One tick from inbound to flushing the queue.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BoundaryStep {
+    /// 入站时目标脚底的 Y 坐标原始位，目标已移除时为零。
+    /// Raw feet Y at inbound, zero once the target is gone.
+    pub y: i64,
+    /// 空手攻击的距离检查。 / Empty-hand attack reach check.
+    pub reach: bool,
+    /// 观察者收到的目标实体包。 / Target entity packets at the observer.
+    pub packets: Vec<Vec<u8>>,
+}
+
+/// 在配对后的同一个刻边界开始，按正式岛驱动顺序记录一个自由落体或延迟拾取场景。
+/// Start at a paired tick boundary and capture a free fall or delayed pickup in live phase order.
+pub fn replay_boundaries(name: &str, threads: usize, ticks: usize) -> Vec<BoundaryStep> {
+    use mc_bamboo_data::packets::play::clientbound as packet;
+    use mc_bamboo_protocol::codec::Reader;
+
+    let (mut region, capture) = scene();
+    let id = PlayerId(2);
+    region.insert_player(Player::new(
+        id,
+        Uuid::from_u128(2),
+        "Picker".into(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(2.5, -60.0, 0.5),
+    ));
+    let entity = if name == "range" {
+        Entity::by_mob_type(
+            mc_bamboo_blocks::entity::mob::MobType::ArmorStand,
+            Vec3::new(2.5, -28.0, 0.5),
+        )
+    } else if name == "sand" {
+        Entity::falling_block(
+            BlockPos::new(2, -28, 0),
+            BlockState(mc_bamboo_data::blocks::SAND),
+        )
+    } else {
+        let mut item = Entity::ground_item(
+            Vec3::new(2.5, if name == "delay" { -60.0 } else { -28.0 }, 0.5),
+            ItemStack::new(items::GRAVEL, 1),
+        );
+        if name == "delay"
+            && let EntityKind::Item(data) = &mut item.kind
+        {
+            data.pickup_delay = 2;
+        }
+        item
+    };
+    let target = region.entities.spawn_row(entity.split());
+    sync(&mut region);
+    capture.take(&mut region);
+    let mut island = crate::island::Island::new(0, region, Default::default());
+    island.entity_threads = threads;
+    let mut steps = Vec::new();
+    for _ in 0..ticks {
+        let region = &island.region;
+        let (y, reach) = region.entities.public_at(target).map_or((0, false), |row| {
+            (
+                row.position.y.to_bits() as i64,
+                name == "range"
+                    && crate::player_attack::check_reach(&region.players[&id], row.bounding_box()),
+            )
+        });
+        crate::world::replay_island_tick(&mut island);
+        let mut packets = capture.take(&mut island.region);
+        // 完整岛刻还会同步玩家、时间、区块。只比本题唯一的非玩家实体。
+        // A whole tick also sends players, time and chunks. Keep the sole non-player target.
+        packets.retain(|bytes| {
+            let mut input = Reader::new(bytes);
+            match input.varint().unwrap() {
+                packet::REMOVE_ENTITIES => {
+                    let count = input.varint().unwrap();
+                    (0..count).any(|_| input.varint().unwrap() == target)
+                }
+                packet::ADD_ENTITY
+                | packet::ENTITY_POSITION_SYNC
+                | packet::MOVE_ENTITY_POS
+                | packet::MOVE_ENTITY_POS_ROT
+                | packet::MOVE_ENTITY_ROT
+                | packet::ROTATE_HEAD
+                | packet::SET_ENTITY_DATA
+                | packet::SET_ENTITY_MOTION
+                | packet::SET_PASSENGERS
+                | packet::TAKE_ITEM_ENTITY
+                | packet::TELEPORT_ENTITY => input.varint().unwrap() == target,
+                _ => false,
+            }
+        });
+        steps.push(BoundaryStep { y, reach, packets });
+    }
+    if threads != 0 {
+        interaction::release_local_entity_pool();
+    }
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tick_boundaries_cover_motion_reach_and_pickup_with_both_drivers() {
+        use mc_bamboo_data::packets::play::clientbound as packet;
+
+        for (name, ticks) in [("range", 29), ("sand", 45), ("pickup", 45), ("delay", 4)] {
+            let steps = replay_boundaries(name, 0, ticks);
+            assert_eq!(steps, replay_boundaries(name, 2, ticks), "{name}");
+            assert_eq!(steps.len(), ticks);
+            if name == "range" {
+                assert!(steps[..28].iter().all(|step| !step.reach));
+                assert!(steps[28].reach);
+            }
+            if name == "sand" {
+                assert_ne!(steps[19].y, steps[20].y);
+                assert_eq!(steps[19].packets[1][0], packet::MOVE_ENTITY_POS as u8);
+                assert_eq!(steps[39].packets[1][0], packet::ENTITY_POSITION_SYNC as u8);
+            }
+            if matches!(name, "pickup" | "delay") {
+                let take = steps
+                    .iter()
+                    .filter(|s| {
+                        s.packets
+                            .first()
+                            .is_some_and(|p| p[0] == packet::TAKE_ITEM_ENTITY as u8)
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(take.len(), 1);
+                assert_eq!(take[0].packets[1][0], packet::REMOVE_ENTITIES as u8);
+            }
+        }
+    }
 
     #[test]
     fn landing_updates_only_viewers_before_discard_and_anvil_event() {

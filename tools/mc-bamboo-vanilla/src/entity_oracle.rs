@@ -62,6 +62,10 @@ enum Line {
     FallingBlockTracking {
         packets: Vec<String>,
     },
+    TickBoundary {
+        name: String,
+        steps: Vec<BoundaryStep>,
+    },
     MergeTracking {
         orb: bool,
         steps: Vec<MergeStep>,
@@ -74,6 +78,13 @@ enum Line {
         feet: Vec<[f64; 3]>,
         order: Vec<usize>,
     },
+}
+
+#[derive(Debug, Deserialize)]
+struct BoundaryStep {
+    y: i64,
+    reach: bool,
+    packets: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -800,6 +811,10 @@ impl Report {
                         packets.len()
                     );
                 }
+                Line::TickBoundary { name, steps } => {
+                    self.cases += 1;
+                    self.replay_boundaries(&name, &steps);
+                }
                 Line::MergeTracking { orb, steps } => {
                     self.cases += 1;
                     self.replay_merge_tracking(orb, &steps);
@@ -862,6 +877,55 @@ impl Report {
             ));
         }
         Ok(())
+    }
+
+    fn replay_boundaries(&mut self, name: &str, steps: &[BoundaryStep]) {
+        for threads in [0, 2] {
+            let ours = mc_bamboo_game::entity_tracking::merge::replay_boundaries(
+                name,
+                threads,
+                steps.len(),
+            );
+            let mut different = 0;
+            let mut in_range = None;
+            let mut positions = 0;
+            let mut reach = 0;
+            for (index, (want, got)) in steps.iter().zip(&ours).enumerate() {
+                if want.reach && in_range.is_none() {
+                    in_range = Some(index + 1);
+                }
+                let label = format!("boundary {name} threads={threads} tick {}", index + 1);
+                let packets: Vec<_> = want.packets.iter().map(|s| decor::decode(s)).collect();
+                if !packets.is_empty()
+                    || !got.packets.is_empty()
+                    || want.reach != got.reach
+                    || want.y != got.y
+                {
+                    let show = |frames: &[Vec<u8>]| {
+                        frames.iter().map(|p| decor::hex(p)).collect::<Vec<_>>()
+                    };
+                    println!(
+                        "{label} y={}/{} reach={}/{} packets={:?}/{:?}",
+                        f64::from_bits(want.y as u64),
+                        f64::from_bits(got.y as u64),
+                        want.reach,
+                        got.reach,
+                        show(&packets),
+                        show(&got.packets)
+                    );
+                }
+                different += usize::from(packets != got.packets);
+                positions += usize::from(want.y != got.y);
+                reach += usize::from(want.reach != got.reach);
+                self.compare_packets(&label, &want.packets, &got.packets);
+                self.field(&label, "y", want.y, got.y);
+                self.field(&label, "reach", want.reach, got.reach);
+            }
+            println!(
+                "boundary {name} threads={threads} ticks={} differing ticks: packets={different} y={positions} reach={reach} first official reach={in_range:?}",
+                steps.len()
+            );
+        }
     }
 
     fn replay_merge_tracking(&mut self, orb: bool, steps: &[MergeStep]) {

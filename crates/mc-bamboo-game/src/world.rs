@@ -5766,6 +5766,14 @@ fn run_island_simulation(
     run_island_players(island, master, entity_pool);
 }
 
+/// 对拍以完整岛刻为界，复用正式的世界段和玩家段。
+/// Keep both live simulation segments in the same measured island tick.
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn replay_island_tick(island: &mut Island) {
+    island.region.advance_tick();
+    run_island_simulation(island, None, None);
+}
+
 /// 岛一刻的世界段（多维度设计稿 3.2）：函数、跳早叫醒、划分、计划刻、袭击和
 /// `chunkSource.tick`、方块事件、实体、方块实体。对上官方一个 `ServerLevel.tick`。
 ///
