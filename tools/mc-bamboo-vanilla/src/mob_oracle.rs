@@ -1361,6 +1361,7 @@ struct ZombieFacts {
     locates_structures: bool,
     halloween: bool,
     single_chunk: bool,
+    empty_egg_gift: bool,
     non_ticking_chunk: Option<mc_bamboo_core::ChunkPos>,
     /// 主世界时钟（真实时间模式逐刻推进，否则 0）。
     clock: i64,
@@ -2461,6 +2462,9 @@ impl Level for MobLevel {
         request: mc_bamboo_blocks::entity::mob::EntityLootRequest,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
         use mc_bamboo_loot::{EntityLootParams, EntityView, LootStack, Position};
+        if self.facts.empty_egg_gift && request.table == "minecraft:gameplay/chicken_lay" {
+            return Vec::new();
+        }
         let mut entity = EntityView::new(request.kind.entity_type());
         entity.is_living = true;
         let origin = Position::new(request.origin.x, request.origin.y, request.origin.z);
@@ -3649,6 +3653,7 @@ impl Report {
                 ("loaded_columns", "enderman_day_unloaded"),
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
                 ("drowned_night", "drowned_day_"),
+                ("chicken_empty", "chicken_lay_empty"),
                 ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
@@ -3756,6 +3761,8 @@ impl Report {
             facts: ZombieFacts {
                 locates_structures: false,
                 halloween: false,
+                empty_egg_gift: case.name == "chicken_lay_empty"
+                    && self.break_test.as_deref() != Some("chicken_empty"),
                 single_chunk: matches!(
                     case.name.as_str(),
                     "enderman_day_unloaded" | "zombie_turtle_ai_unloaded"

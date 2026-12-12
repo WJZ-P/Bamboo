@@ -6741,6 +6741,12 @@ public final class MobOracle {
             }
             {
                 // 下蛋：计时设成 20，到点按礼物表掉蛋、放下蛋声、发 ENTITY_PLACE 并重抽计时。
+                Scene empty = new Scene("chicken_lay_empty").ticks(80).drops().packets().gameEvents();
+                ground(empty, 6);
+                empty.eggTime = 20;
+                empty.cow(0.5, 64.0, 0.5, 0.0F, 81L);
+                empty.player(3.5, 64.0, 0.5, Items.AIR);
+                scenes.add(empty);
                 Scene lay = new Scene("chicken_lay").ticks(80).drops().packets().gameEvents();
                 ground(lay, 6);
                 lay.eggTime = 20;
@@ -9559,6 +9565,7 @@ public final class MobOracle {
             boolean tamedWolf = scene.tamedWolves.containsKey(i);
             Animal cow = tamedWolf
                     ? EntityTypes.WOLF.create(level, EntitySpawnReason.COMMAND)
+                    : scene.name.equals("chicken_lay_empty") ? new EmptyGiftChicken(level)
                     : animalType(animalScene).create(level, EntitySpawnReason.COMMAND);
             double[] at = scene.cows.get(i);
             // Bamboo 生成这头牛时从种子源取过一个数，随后被场景的种子盖掉；这里照样消耗一个。
@@ -44920,6 +44927,21 @@ public final class MobOracle {
     }
 
     /** 场景名前缀决定动物种类：pig_ / sheep_ / chicken_，其余是牛。 */
+    // 保留 Chicken.aiStep 的整个调用链，只替换礼物表键。
+    // Keep the whole Chicken.aiStep call chain and replace only the gift table key.
+    private static final class EmptyGiftChicken extends Chicken {
+        EmptyGiftChicken(Level level) {
+            super(EntityTypes.CHICKEN, level);
+        }
+
+        @Override
+        public boolean dropFromGiftLootTable(ServerLevel level, ResourceKey<LootTable> key,
+                java.util.function.BiConsumer<ServerLevel, ItemStack> drop) {
+            return super.dropFromGiftLootTable(level, ResourceKey.create(Registries.LOOT_TABLE,
+                    Identifier.withDefaultNamespace("empty")), drop);
+        }
+    }
+
     private static EntityType<? extends Animal> animalType(String scene) {
         if (scene.startsWith("pig_")) return EntityTypes.PIG;
         if (scene.startsWith("sheep_")) return EntityTypes.SHEEP;
@@ -45661,7 +45683,8 @@ public final class MobOracle {
                 || animal instanceof net.minecraft.world.entity.monster.Strider) {
             return "";
         }
-        Method sound = animal.getClass().getDeclaredMethod("getSoundVariant");
+        Class<?> type = animal instanceof Chicken ? Chicken.class : animal.getClass();
+        Method sound = type.getDeclaredMethod("getSoundVariant");
         sound.setAccessible(true);
         Holder<?> soundVariant = (Holder<?>) sound.invoke(animal);
         return soundVariant.unwrapKey().orElseThrow().identifier().toString();

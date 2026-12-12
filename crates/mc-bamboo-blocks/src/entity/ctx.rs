@@ -2575,9 +2575,12 @@ pub enum Command {
         pos: mc_bamboo_core::BlockPos,
         grass_below: bool,
     },
-    /// `dropFromGiftLootTable(.., spawnAtLocation)`：鸡下蛋这类礼物表，掉在原点。
+    /// 先求鸡蛋礼物表再决定音效和事件。
+    /// Resolve the egg gift before deciding on sound and events.
+    LayEgg,
+    /// `dropFromGiftLootTable(.., spawnAtLocation)`：普通礼物表，掉在原点。
     ///
-    /// `dropFromGiftLootTable(.., spawnAtLocation)`: gift tables such as egg laying, dropped at
+    /// `dropFromGiftLootTable(.., spawnAtLocation)`: unconditional gift drops, dropped at
     /// the origin.
     DropEntityLoot(super::mob::EntityLootRequest),
     /// `dropFromGiftLootTable(.., (level, stack) -> addFreshEntity(new ItemEntity(level, x, y, z,
@@ -4062,6 +4065,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             target,
         } => {
             super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target, thrower);
+        }
+        Command::LayEgg => {
+            me.with_mob(|me, mob| super::mob::chicken::lay_egg(me, mob, world));
         }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;
