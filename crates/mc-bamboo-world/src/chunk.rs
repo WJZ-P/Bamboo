@@ -1223,7 +1223,7 @@ impl Chunk {
                 PaletteView::Indirect(ids) => ids[0],
                 PaletteView::Global => 0,
             };
-            let mut new = PalettedContainer::biomes(first);
+            let mut new = old.filled_like(first);
             let base_y = self.height.min_y() + section_index as i32 * 16;
             for x in 0..4 {
                 for y in 0..4 {

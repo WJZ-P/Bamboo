@@ -253,6 +253,15 @@ impl ChunkColumn {
     /// 光照的 `sectionStates` 只按「这一柱」重建：跨到相邻区块柱的邻居计数这里
     /// 看不到，放进 `ChunkStore` 时由 `insert_column` 按目标世界的方块重新登记。
     pub fn from_parts(parts: ChunkColumnParts) -> Result<Self, ColumnPartsError> {
+        Self::from_parts_with_biome_count(parts, biome::TOTAL)
+    }
+
+    /// 按世界的群系数校验段并选择全局调色板位宽。
+    /// Validate sections and select the global palette width using the world's biome count.
+    pub fn from_parts_with_biome_count(
+        parts: ChunkColumnParts,
+        biome_count: u32,
+    ) -> Result<Self, ColumnPartsError> {
         let height = parts.height;
         if parts.sections.len() != height.section_count() {
             return Err(ColumnPartsError::WrongSectionCount {
@@ -279,7 +288,7 @@ impl ChunkColumn {
                 }
             }
             for &id in &section.biome_palette {
-                if id >= biome::TOTAL {
+                if id >= biome_count {
                     return Err(ColumnPartsError::UnknownBiome(id));
                 }
             }
@@ -287,8 +296,11 @@ impl ChunkColumn {
                 section.block_palette,
                 section.block_data,
             )?;
-            let biomes =
-                PalettedContainer::from_biomes_disk(section.biome_palette, section.biome_data)?;
+            let biomes = PalettedContainer::from_biomes_disk(
+                section.biome_palette,
+                section.biome_data,
+                biome_count,
+            )?;
             sections.push(Section::from_disk(blocks, biomes, &counts));
         }
         let mut chunk = Chunk::from_sections(height, sections, &parts.heightmaps)?;
@@ -1299,6 +1311,19 @@ mod tests {
             }
         }
         assert_eq!(target.block(LAMP), Some(blocks::GLOWSTONE));
+    }
+
+    #[test]
+    fn column_checks_biomes_against_the_world_registry() {
+        let mut store = ChunkStore::flat();
+        let mut parts = ChunkColumnParts::read_from(&take(&mut store, CENTER));
+        parts.sections[0].biome_palette = vec![128];
+        assert!(matches!(
+            ChunkColumn::from_parts_with_biome_count(parts.clone(), 128),
+            Err(ColumnPartsError::UnknownBiome(128))
+        ));
+        let column = ChunkColumn::from_parts_with_biome_count(parts, 129).unwrap();
+        assert_eq!(column.chunk().sections()[0].biomes().get(0), 128);
     }
 
     /// 磁盘数据一律不可信：段数、调色板、long 数组、状态 ID、坐标错了都要报错。
