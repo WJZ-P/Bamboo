@@ -461,6 +461,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
 
+137 `AdvancementCriterion` 在自然触发和命令授予尚未取得的判据前触发。取消只阻止这一条，保留后续触发机会，不计入命令成功数。138 `AdvancementDone` 是完成后、发奖励和公告前的只读通知，撤销后重新完成会再通知。没有判据的自动奖励只经过 138。进度键和判据名仅在回调中借用，玩家视图只读，无需切换实体驱动。
+
 139 `PlayerOpenSign` 在放置或右键打开编辑器、登记编辑者前触发。`side` 和 11 相同。取消保留原有方块和编辑权记录，不发送打开界面包。提交文字仍走 11。监听使用方块回调，停用红石求值缓存，无需切换实体驱动。
 
 140 `PlayerItemCooldown` 覆盖使用组件、吹角、破盾启动或替换的计时，含物品编号、刻数和最终生效的组键。取消只保留旧计时，原本发送冷却包的入口改发剩余时间，没有旧计时则为零。消耗、投掷、停止格挡等照常。每刻倒数和到期不触发。玩家视图只读，无需切换实体驱动。
@@ -470,8 +472,6 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 143 `EntityUnleash` 只读，限实体刻中距离过远（`UNLEASH_DISTANCE`）、任一端不可交互（`UNLEASH_INVALID`）、加载后找不到原实体超过 100 刻（`UNLEASH_TIMEOUT`，牵引者为零）。不包括玩家操作、烟花或发射器剪绳。登记后整岛实体阶段使用精确驱动，岛内失去实体并行。
 
 144 `EntityPotionEffect` 在玩家或生物状态变化前提供只读 `subject`、`previous` 和 `proposed`。缺失的效果用编号 -1 表示。首次施加 `POTION_ADD`、同种合并尝试 `POTION_UPDATE` 在免疫检查后，后者提供传入值，允许后仍按原规则决定是否覆盖或隐藏。`POTION_REMOVE` 是单项移除，`POTION_CLEAR` 按每个清除目标独立裁定。`POTION_EXPIRE` 和 `POTION_RESTORE` 在倒数后、移除或恢复隐藏层之前触发。取消保留原效果，已归零的当前层回到 1 刻，下刻再问，已发生的本刻效果不回滚。瞬时结算、加载存档和周期同步不触发。使用实体事件访问范围。登记后整岛实体阶段退回精确驱动，岛内失去实体并行。
-
-137 `AdvancementCriterion` 在自然触发和命令授予尚未取得的判据前触发。取消只阻止这一条，保留后续触发机会，不计入命令成功数。138 `AdvancementDone` 是完成后、发奖励和公告前的只读通知，撤销后重新完成会再通知。没有判据的自动奖励只经过 138。进度键和判据名仅在回调中借用，玩家视图只读，无需切换实体驱动。
 
 136 `PlayerKick` 在已入服玩家收到世界侧踢出决定后、清理链路前，只读通知一次，先于 `PlayerQuit`。注册在进服时生效。只有监听者需要保留断开包的文本组件，`reason` 是原始网络 NBT 字节，不含帧长或包号，回调结束即失效。重复踢出、普通断线、登录拒绝、连接层自行断开和不经离服处理的停服不触发。该通知不能撤销踢出。
 
@@ -503,6 +503,22 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 `Registrar::command("hello", 0, cookie)` 登记根字面量和可选的贪婪字符串参数。权限等级为 0 到 4。插件 `guard` 登记的命令也可写成 `/guard:hello`。遇到官方重名时使用带前缀的形式，插件间相同的短名由最先登记者取得。插件命令都在主控线程执行。玩家命令借用发起人的岛，控制台命令借用家岛，控制台的玩家句柄为零。`/plugins` 列出装载的插件。
 
+### 137–144 的固定工作量核对
+
+`status_path_allocations` 在同一线程上给每条路径执行 512 轮。先用相同的实体标识预热掉落物索引，再重放实体随机种子，最后确认 512 份断绳掉落物都已登记。无监听时，增量按基线与改后版本交替两次比较。以下为一次 64 位优化构建实测，计数包含游戏路径自身的分配。
+
+| 路径 | 基线 | 改后 | 基线 | 改后 |
+| --- | ---: | ---: | ---: | ---: |
+| 物品栏触发进度并撤销 | 1963540 | 1963540 | 1963540 | 1963540 |
+| 山羊角冷却 | 2584 | 2584 | 2584 | 2584 |
+| 玩家效果施加与到期 | 7690 | 7690 | 7690 | 7690 |
+| 告示牌编辑器 | 513 | 513 | 513 | 513 |
+| 生物效果施加与清除 | 5637 | 5637 | 5637 | 5637 |
+| 创造玩家系绳与解绳 | 2058 | 2058 | 2058 | 2058 |
+| 牵引者消失后断绳 | 292 | 292 | 292 | 292 |
+
+`hot_dispatch_bench` 给 137–144 各登记一个空回调，分别执行 1000000 次，单次分发耗时按编号为 12.92、13.13、12.78、12.35、13.18、12.57、13.13、13.63 ns，各自分配 0 次。这里仅计分发，构造事件、访问世界和整岛切换驱动的代价另计。
+
 ### 回调耗时和慢回调日志
 
 每种回调每 32 次抽 1 次计时，计的是自身耗时，嵌进来的别的插件回调扣掉。插件快照里的累计耗时是抽中的乘 32 的估算，次数是精确值。
@@ -527,8 +543,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `PlayerJoin`、`PlayerKick`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `AdvancementCriterion`、`AdvancementDone`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| `AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–144 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99、130、139、141–142 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 

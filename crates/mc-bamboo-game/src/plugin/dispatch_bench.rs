@@ -129,6 +129,14 @@ fn hot_dispatch_bench() {
             assert_eq!(count, 0);
         }};
     }
+    measure!(AdvancementCriterion,advancement:abi::Str::borrowed("minecraft:story/root"),criterion:abi::Str::borrowed("crafting_table"));
+    measure!(AdvancementDone,advancement:abi::Str::borrowed("minecraft:story/root"));
+    measure!(PlayerOpenSign);
+    measure!(PlayerItemCooldown,group:abi::Str::borrowed("minecraft:goat_horn"));
+    measure!(PlayerLeashEntity);
+    measure!(PlayerUnleashEntity);
+    measure!(EntityUnleash);
+    measure!(EntityPotionEffect);
     measure!(PlayerMove);
     measure!(PlayerTeleport);
     measure!(ChangeDimension);

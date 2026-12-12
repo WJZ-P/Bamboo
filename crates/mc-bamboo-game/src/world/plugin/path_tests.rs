@@ -180,3 +180,150 @@ fn hot_path_allocations() {
         "rounds={N} motion={motion} jumps={jumps} teleport_pair={teleport} input={input} options={options} hopper={push_pull} dropper={dispense} cart={suction}"
     );
 }
+
+#[test]
+fn status_path_allocations() {
+    use mc_bamboo_blocks::{
+        BlockHit,
+        entity::mob::{effects::EffectInstance, interact::MobInteractRequest, leash},
+    };
+    use mc_bamboo_core::Hand;
+    use mc_bamboo_data::registries::mob_effect::SPEED;
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    let c = h.join_and_settle("Pine");
+    let id = c.id;
+    let r = h.region();
+    let index = r
+        .global
+        .data
+        .advancements
+        .tree()
+        .index("minecraft:story/root")
+        .unwrap();
+    r.players.get_mut(&id).unwrap().inventory.slots[36] = ItemStack::new(items::CRAFTING_TABLE, 1);
+    let (_, grants) = allocations(|| {
+        for _ in 0..N {
+            crate::advancement_triggers::inventory_changed(r, id);
+            assert!(r.players.get_mut(&id).unwrap().advancements.revoke(
+                r.global.data.advancements.tree(),
+                index,
+                "crafting_table"
+            ));
+        }
+    });
+    r.players.get_mut(&id).unwrap().inventory.slots[36] = ItemStack::new(items::GOAT_HORN, 1);
+    let (_, timers) = allocations(|| {
+        for _ in 0..N {
+            r.players.get_mut(&id).unwrap().cooldowns = Default::default();
+            assert!(crate::player_horn::use_horn(r, id, Hand::Main));
+            assert!(
+                r.players[&id]
+                    .cooldowns
+                    .is_on_cooldown(items::GOAT_HORN, None)
+            );
+        }
+    });
+    r.players.get_mut(&id).unwrap().inventory.slots[36] = ItemStack::empty();
+    let (_, potions) = allocations(|| {
+        for _ in 0..N {
+            assert!(crate::player_effects::give(
+                r,
+                id,
+                EffectInstance::new(SPEED, 1)
+            ));
+            crate::player_effects::tick(r);
+            assert!(!r.players[&id].effects.has(SPEED));
+        }
+    });
+    let actor = crate::interaction::actor_of(&r.players[&id], id);
+    let pos = BlockPos::new(6, -60, 8);
+    let hit = BlockHit {
+        pos,
+        face: Direction::Up,
+        location: Vec3::new(6.5, -59., 8.5),
+        inside: false,
+    };
+    let cow = r.entities.spawn(Entity::cow(Vec3::new(9.5, -60., 8.5)));
+    // UUID 索引的分片散列每个进程不同。用这批掉落物预热分片，再回放同一组实体种子。
+    // Warm UUID shards with the same drops and replay their seeds across process-specific hashes.
+    let drop_pos = Vec3::new(4.5, -60., 8.5);
+    r.entities.set_entity_seeds(1234);
+    let drops: Vec<_> = (0..N)
+        .map(|_| {
+            let drop = r
+                .entities
+                .prepare(Entity::ground_item(drop_pos, leash::lead_item()));
+            assert!(r.entities.claim_uuid(drop.uuid, drop.id));
+            (drop.uuid, drop.id)
+        })
+        .collect();
+    for &(uuid, uid) in &drops {
+        r.entities.release_uuid(uuid, uid);
+    }
+    r.entities.set_entity_seeds(1234);
+    let hooks = r.entities.hooks.clone();
+    let (mut level, ticks) = r.block_level();
+    World::new(&mut level, ticks).set_block(pos, BlockState(blocks::OAK_SIGN), UPDATE_ALL);
+    let (_, signs) = allocations(|| {
+        for _ in 0..N {
+            let outcome =
+                mc_bamboo_blocks::use_item_on(&mut level, ticks, &actor, Hand::Main, &hit);
+            assert!(
+                outcome
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e, mc_bamboo_blocks::level::Effect::OpenSignEditor { .. }))
+            );
+        }
+    });
+    let mut world = World::new(&mut level, ticks);
+    let (_, mob) = allocations(|| {
+        for _ in 0..N {
+            assert!(world.add_mob_effect(cow, EffectInstance::new(SPEED, 10)));
+            assert!(world.clear_mob_effects(cow, None));
+        }
+    });
+    let lead = MobInteractRequest {
+        player_uid: id.0,
+        player_uuid: actor.uuid,
+        hand: Hand::Main,
+        held: ItemStack::new(items::LEAD, 1),
+        other_item: items::AIR,
+        creative: true,
+        position: actor.position,
+        player_height: 1.8,
+        sneaking: false,
+        difficulty: 2,
+        hit_pos: None,
+        spectator: false,
+    };
+    let (_, ties) = allocations(|| {
+        for _ in 0..N {
+            assert!(world.interact_mob(cow, &lead).result.consumes_action());
+            assert!(world.interact_mob(cow, &lead).result.consumes_action());
+        }
+    });
+    let mut row = Entity::cow(drop_pos);
+    row.id = 900_000;
+    let mut ctx = ctx::PreciseCtx::new(&mut world, row.id);
+    let (_, breaks) = hooks.scope(|| {
+        allocations(|| {
+            for _ in 0..N {
+                row.with_mob(|me, mob| {
+                    leash::set_leashed_to(mob, 900_001, leash::LeashDelayed::Entity([7; 16]));
+                    leash::tick_leash(me, mob, &mut ctx);
+                    assert_eq!(leash::leash_holder(mob), None);
+                })
+                .unwrap();
+            }
+        })
+    });
+    assert!(
+        drops
+            .iter()
+            .all(|(uuid, _)| r.entities.registered_uid(uuid).is_some())
+    );
+    println!(
+        "rounds={N} grants={grants} timers={timers} potions={potions} signs={signs} mob={mob} ties={ties} breaks={breaks}"
+    );
+}
