@@ -11,12 +11,13 @@
 //! sounds, animations, durability and exhaustion follow vanilla 26.3's order.
 
 use mc_bamboo_blocks::{
-    CollisionContext, EntityContext, ExplosionStyle, World,
+    CollisionContext, EntityContext, ExplosionStyle, LegacyRandom, World,
+    enchantment::attack::level_draw,
     entity::{
         arrow::{clip_entity, clip_including_border},
         mob::{DamageSource, MobType, PostAttack},
         post_attack::{self, Victim},
-        weapon::{damage_bonus, post_attack_effects},
+        weapon::post_attack_effects,
     },
 };
 use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3, mth};
@@ -320,6 +321,7 @@ fn armor_effectiveness(
     held: &ItemStack,
     entity_type: i32,
     kind: mc_bamboo_blocks::entity::mob::DamageKind,
+    random: &LegacyRandom,
 ) -> f32 {
     mc_bamboo_blocks::enchantment::attack::armor_effectiveness_offset(
         held,
@@ -327,7 +329,17 @@ fn armor_effectiveness(
             entity_type,
         )),
         kind,
+        &mut level_draw(random),
     )
+}
+
+/// `EnchantmentHelper.modifyDamage` 给近战加的伤害（见 `weapon::damage_bonus`）。条件里的
+/// `random_chance` 照官方 `LootContext` 取世界随机源。
+///
+/// The damage `EnchantmentHelper.modifyDamage` adds to a melee hit (see `weapon::damage_bonus`).
+/// `random_chance` in conditions draws from the level random, as the official `LootContext` does.
+fn damage_bonus(held: &ItemStack, entity_type: i32, random: &LegacyRandom) -> f32 {
+    mc_bamboo_blocks::entity::weapon::damage_bonus(held, entity_type, &mut level_draw(random))
 }
 
 /// `EntityTypePredicate.of(entityTypes, tag)`：目标实体类型是否在标签里。
@@ -335,12 +347,13 @@ fn armor_effectiveness(
 /// `EnchantmentHelper.modifyKnockback` 的加成 + `(float) getAttributeValue(ATTACK_KNOCKBACK)`，再 `/ 2`。
 ///
 /// `EnchantmentHelper.modifyKnockback` bonus plus `(float) getAttributeValue(ATTACK_KNOCKBACK)`, then `/ 2`.
-fn attack_knockback_amount(player: &Player, held: &ItemStack) -> f32 {
+fn attack_knockback_amount(player: &Player, held: &ItemStack, random: &LegacyRandom) -> f32 {
     mc_bamboo_blocks::enchantment::attack::knockback(
         held,
         None,
         mc_bamboo_blocks::entity::mob::DamageKind::PlayerAttack,
         player.attributes.value(attribute::ATTACK_KNOCKBACK) as f32,
+        &mut level_draw(random),
     ) / 2.0
 }
 
@@ -1263,7 +1276,11 @@ fn attack_without_damage(region: &mut Region, id: PlayerId, held: &ItemStack, ti
     let s = strength_scale(ticker, delay);
     let base_damage = player.attributes.value(attribute::ATTACK_DAMAGE) as f32
         * (BASE_SCALE_MIN + s * s * BASE_SCALE_SPAN);
-    let magic_boost = s * damage_bonus(held, mc_bamboo_data::registries::entity_type::INTERACTION);
+    let magic_boost = s * damage_bonus(
+        held,
+        mc_bamboo_data::registries::entity_type::INTERACTION,
+        region.random.source(),
+    );
     // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
     player.attack_strength_ticker = 0;
     if base_damage <= 0.0 && magic_boost <= 0.0 {
@@ -1675,7 +1692,7 @@ fn plan_attack(
             .attributes
             .value(attribute::ATTACK_DAMAGE) as f32
     });
-    let magic_boost = s * damage_bonus(held, target.entity_type);
+    let magic_boost = s * damage_bonus(held, target.entity_type, region.random.source());
     let mut base_damage = base_damage_0 * (BASE_SCALE_MIN + s * s * BASE_SCALE_SPAN);
     // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
     if let Some(player) = region.players.get_mut(&id) {
@@ -1706,14 +1723,18 @@ fn plan_attack(
     // `getKnockback(target, damageSource) + (knockbackAttack ? 0.5 : 0)`:
     // `Player.attack` passes it to `causeExtraKnockback`; computed here for the
     // landing phase.
-    let extra_knockback =
-        attack_knockback_amount(player, held) + if knockback_attack { 0.5 } else { 0.0 };
+    let extra_knockback = attack_knockback_amount(player, held, region.random.source())
+        + if knockback_attack { 0.5 } else { 0.0 };
     // `weapon.getItem().getAttackDamageBonus(target, baseDamage, damageSource)`：
     // 重锤下砸加伤（含致密），在暴击前加。
     let smash = can_smash_attack(player);
     let smash_fall_distance = player.motion.fall_distance;
     if smash {
-        base_damage += mace_attack_damage_bonus(held, smash_fall_distance);
+        base_damage += mace_attack_damage_bonus(
+            held,
+            smash_fall_distance,
+            &mut level_draw(region.random.source()),
+        );
     }
     let critical = full && {
         let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
@@ -1765,7 +1786,12 @@ fn plan_attack(
         source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Mace;
     }
     // 附魔的 `armor_effectiveness`（原版破甲每级 -0.15），受击路径把它加进护甲减伤比例。
-    let offset = armor_effectiveness(held, target.entity_type, source.kind);
+    let offset = armor_effectiveness(
+        held,
+        target.entity_type,
+        source.kind,
+        region.random.source(),
+    );
     if offset != 0.0 {
         source = source.with_armor_effectiveness(offset);
     }
@@ -1946,7 +1972,7 @@ fn land_attack(
                 Some(&struck),
                 plan.source.kind,
                 &attacker,
-                &mut mc_bamboo_blocks::enchantment::attack::fallback_random(),
+                &mut level_draw(world.random()),
             );
             if let Some((radius, multiplier)) = explosion {
                 let (block_count, hit_players) =
@@ -2431,7 +2457,8 @@ fn do_sweep(
         {
             continue;
         }
-        let enchanted = (sweep_base + damage_bonus(spec.held, target.entity_type)) * spec.s;
+        let enchanted =
+            (sweep_base + damage_bonus(spec.held, target.entity_type, world.random())) * spec.s;
         let mut source = DamageSource::player(attacker.0, spec.player_position, spec.creative);
         source.post_attack = PostAttack::OnHurt;
         if !spec.held.is_empty()
@@ -2681,7 +2708,8 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
                 SpearTarget::Vehicle | SpearTarget::Fragile | SpearTarget::DragonPart => {
                     // 不在用物品：`magicBoost × s`、`base × baseDamageScaleFactor`。
                     // Not using an item: `magicBoost × s`, `base × baseDamageScaleFactor`.
-                    let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
+                    let magic =
+                        damage_bonus(&setup.held, target.entity_type, world.random()) * setup.s;
                     let base =
                         setup.base_damage * (BASE_SCALE_MIN + setup.s * setup.s * BASE_SCALE_SPAN);
                     stab_vehicle(
@@ -2811,7 +2839,7 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
     let speed = look.x * movement.x + look.y * movement.y + look.z * movement.z;
     let min_point = eye.add(look.scale(f64::from(min_reach)));
     let max_point = eye.add(look.scale(f64::from(max_reach) + speed.max(0.0)));
-    let knockback = attack_knockback_amount(player, &held);
+    let knockback = attack_knockback_amount(player, &held, region.random.source());
     Some(StabSetup {
         held,
         spec,
@@ -3102,7 +3130,7 @@ fn stab_hit(
     setup: &StabSetup,
     target: &SpearHit,
 ) -> bool {
-    let magic = damage_bonus(&setup.held, target.entity_type);
+    let magic = damage_bonus(&setup.held, target.entity_type, world.random());
     // 长矛挥击不是「正在使用」，所以 `magicBoost *= s`、`base *= baseDamageScaleFactor`。
     let magic_boost = magic * setup.s;
     let base = setup.base_damage * (BASE_SCALE_MIN + setup.s * setup.s * BASE_SCALE_SPAN);
@@ -3113,7 +3141,7 @@ fn stab_hit(
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
-    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind);
+    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind, world.random());
     if offset != 0.0 {
         source = source.with_armor_effectiveness(offset);
     }
@@ -3321,7 +3349,7 @@ fn stab_attached(
 /// 和饥饿。每个命中目标各做一遍。
 fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[SpearHit]) {
     for target in hits {
-        let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
+        let magic = damage_bonus(&setup.held, target.entity_type, region.random.source()) * setup.s;
         if magic > 0.0 {
             send_animate(region, id, target.id, Animate::MAGIC_CRITICAL_HIT);
         }
@@ -3435,7 +3463,7 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
                     };
                     let mut context = StabberContext {
                         me: &facts,
-                        random: mc_bamboo_blocks::enchantment::attack::fallback_random(),
+                        random: level_draw(region.random.source()),
                     };
                     mc_bamboo_blocks::enchantment::eval::test(condition, level, &mut context)
                 });
@@ -3763,7 +3791,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
     let movement = player.motion.known_movement;
     let speed = (look.x * movement.x + look.y * movement.y + look.z * movement.z) * 20.0;
     let base = player.attributes.base(attribute::ATTACK_DAMAGE);
-    let knockback = attack_knockback_amount(player, &held);
+    let knockback = attack_knockback_amount(player, &held, region.random.source());
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
     let range = attack_range(&held, entity_reach);
     let creative = player.game_mode == GameMode::Creative;
@@ -3877,7 +3905,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for (hit, plan) in &to_hit {
-            let magic = damage_bonus(&setup.held, hit.entity_type);
+            let magic = damage_bonus(&setup.held, hit.entity_type, world.random());
             let landed = match hit.target {
                 SpearTarget::Living => {
                     kinetic_stab_hit(&mut world, id, &setup, hit, plan).is_some()
@@ -4094,7 +4122,7 @@ fn kinetic_stab_hit(
     target: &SpearHit,
     plan: &KineticHitPlan,
 ) -> Option<f32> {
-    let magic = damage_bonus(&setup.held, target.entity_type);
+    let magic = damage_bonus(&setup.held, target.entity_type, world.random());
     let total = if plan.damage {
         plan.dmg_amt + magic
     } else {
@@ -4106,7 +4134,7 @@ fn kinetic_stab_hit(
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
-    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind);
+    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind, world.random());
     if offset != 0.0 {
         source = source.with_armor_effectiveness(offset);
     }
@@ -4182,15 +4210,15 @@ mod tests {
     #[test]
     fn mace_bonus_gates_on_fall_and_item() {
         let mace = stack(mc_bamboo_data::items::MACE);
-        assert_eq!(mace_attack_damage_bonus(&mace, 1.5), 0.0);
-        assert_eq!(mace_attack_damage_bonus(&mace, 2.0), 8.0);
+        assert_eq!(mace_attack_damage_bonus(&mace, 1.5, &mut || 0.0), 0.0);
+        assert_eq!(mace_attack_damage_bonus(&mace, 2.0, &mut || 0.0), 8.0);
         assert_eq!(
-            mace_attack_damage_bonus(&stack(mc_bamboo_data::items::STICK), 2.0),
+            mace_attack_damage_bonus(&stack(mc_bamboo_data::items::STICK), 2.0, &mut || 0.0),
             0.0
         );
         // 致密 III：3×0.5=1.5，2 格 → 8 + 1.5×2 = 11。
         let density = enchanted(mc_bamboo_data::items::MACE, "minecraft:density", 3);
-        assert_eq!(mace_attack_damage_bonus(&density, 2.0), 11.0);
+        assert_eq!(mace_attack_damage_bonus(&density, 2.0, &mut || 0.0), 11.0);
     }
 
     #[test]
@@ -4559,24 +4587,24 @@ mod tests {
             "minecraft:sharpness",
             3,
         );
-        assert_eq!(damage_bonus(&sharp, cow), 2.0);
-        assert_eq!(damage_bonus(&sharp, zombie), 2.0);
+        assert_eq!(damage_bonus(&sharp, cow, &LegacyRandom::new(0)), 2.0);
+        assert_eq!(damage_bonus(&sharp, zombie, &LegacyRandom::new(0)), 2.0);
 
         let smite = enchanted(mc_bamboo_data::items::DIAMOND_SWORD, "minecraft:smite", 2);
-        assert_eq!(damage_bonus(&smite, cow), 0.0);
-        assert_eq!(damage_bonus(&smite, zombie), 5.0);
+        assert_eq!(damage_bonus(&smite, cow, &LegacyRandom::new(0)), 0.0);
+        assert_eq!(damage_bonus(&smite, zombie, &LegacyRandom::new(0)), 5.0);
 
         let bane = enchanted(
             mc_bamboo_data::items::DIAMOND_SWORD,
             "minecraft:bane_of_arthropods",
             2,
         );
-        assert_eq!(damage_bonus(&bane, spider), 5.0);
-        assert_eq!(damage_bonus(&bane, zombie), 0.0);
+        assert_eq!(damage_bonus(&bane, spider, &LegacyRandom::new(0)), 5.0);
+        assert_eq!(damage_bonus(&bane, zombie, &LegacyRandom::new(0)), 0.0);
 
         let impaling = enchanted(mc_bamboo_data::items::TRIDENT, "minecraft:impaling", 3);
-        assert_eq!(damage_bonus(&impaling, squid), 7.5);
-        assert_eq!(damage_bonus(&impaling, cow), 0.0);
+        assert_eq!(damage_bonus(&impaling, squid, &LegacyRandom::new(0)), 7.5);
+        assert_eq!(damage_bonus(&impaling, cow, &LegacyRandom::new(0)), 0.0);
     }
 
     /// `Player.attack` 对船这样的非生物目标照样把 `getEnchantedDamage` 的附魔
@@ -4600,10 +4628,10 @@ mod tests {
             5,
         );
         let impaling = enchanted(mc_bamboo_data::items::TRIDENT, "minecraft:impaling", 5);
-        assert_eq!(damage_bonus(&sharp, boat), 2.0);
-        assert_eq!(damage_bonus(&smite, boat), 0.0);
-        assert_eq!(damage_bonus(&bane, boat), 0.0);
-        assert_eq!(damage_bonus(&impaling, boat), 0.0);
+        assert_eq!(damage_bonus(&sharp, boat, &LegacyRandom::new(0)), 2.0);
+        assert_eq!(damage_bonus(&smite, boat, &LegacyRandom::new(0)), 0.0);
+        assert_eq!(damage_bonus(&bane, boat, &LegacyRandom::new(0)), 0.0);
+        assert_eq!(damage_bonus(&impaling, boat, &LegacyRandom::new(0)), 0.0);
 
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
@@ -5704,7 +5732,8 @@ mod tests {
         assert_eq!(
             mc_bamboo_blocks::entity::weapon::damage_bonus(
                 &sword,
-                mc_bamboo_data::registries::entity_type::COW
+                mc_bamboo_data::registries::entity_type::COW,
+                &mut || 0.0
             ),
             10.0
         );
@@ -5904,7 +5933,10 @@ mod tests {
             2,
         );
         let knock_player = player_holding(GameMode::Survival, knock.clone());
-        assert_eq!(attack_knockback_amount(&knock_player, &knock), 1.0);
+        assert_eq!(
+            attack_knockback_amount(&knock_player, &knock, &LegacyRandom::new(0)),
+            1.0
+        );
         let sweeping = enchanted(
             mc_bamboo_data::items::DIAMOND_SWORD,
             "minecraft:sweeping_edge",

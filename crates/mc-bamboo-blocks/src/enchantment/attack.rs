@@ -203,17 +203,14 @@ pub fn modify_value(
     value
 }
 
-/// 没有世界随机源可用时给条件用的取数：固定种子，只影响包里写了随机条件的效果。
+/// 官方 `LootContext.Builder.create` 没指定随机源时用 `level.getRandom()`：附魔条件里的
+/// `random_chance` 都从世界随机源取。原版附魔在这些上下文里没有随机条件，不取数。
 ///
-/// The draw for conditions when no level random is at hand: a fixed seed, which only matters for
-/// pack effects with random conditions.
-pub fn fallback_random() -> impl FnMut() -> f32 {
-    let mut random: Option<LegacyRandom> = None;
-    move || {
-        random
-            .get_or_insert_with(|| LegacyRandom::new(0))
-            .next_float()
-    }
+/// Official `LootContext.Builder.create` falls back to `level.getRandom()`: `random_chance` in
+/// enchantment conditions draws from the level random. Vanilla enchantments have no random
+/// conditions in these contexts and draw nothing.
+pub fn level_draw(random: &LegacyRandom) -> impl FnMut() -> f32 + '_ {
+    move || random.next_float()
 }
 
 /// `EnchantmentHelper.modifyDamage(level, weapon, target, source, 0) `：附魔给近战加的伤害
@@ -221,12 +218,17 @@ pub fn fallback_random() -> impl FnMut() -> f32 {
 ///
 /// `EnchantmentHelper.modifyDamage(level, weapon, target, source, 0)`: the damage enchantments add
 /// to a melee hit (vanilla sharpness, smite, bane of arthropods, impaling).
-pub fn damage_bonus(held: &ItemStack, struck: &Struck, kind: DamageKind) -> f32 {
+pub fn damage_bonus(
+    held: &ItemStack,
+    struck: &Struck,
+    kind: DamageKind,
+    random: &mut dyn FnMut() -> f32,
+) -> f32 {
     modify_value(
         held,
         |effects| &effects.damage,
         &Hit::melee(Some(*struck), kind),
-        &mut fallback_random(),
+        random,
         0.0,
     )
 }
@@ -234,12 +236,18 @@ pub fn damage_bonus(held: &ItemStack, struck: &Struck, kind: DamageKind) -> f32 
 /// `EnchantmentHelper.modifyKnockback(level, weapon, target, source, base)`：原版是击退附魔。
 ///
 /// `EnchantmentHelper.modifyKnockback(level, weapon, target, source, base)`: vanilla knockback.
-pub fn knockback(held: &ItemStack, struck: Option<&Struck>, kind: DamageKind, base: f32) -> f32 {
+pub fn knockback(
+    held: &ItemStack,
+    struck: Option<&Struck>,
+    kind: DamageKind,
+    base: f32,
+    random: &mut dyn FnMut() -> f32,
+) -> f32 {
     modify_value(
         held,
         |effects| &effects.knockback,
         &Hit::melee(struck.copied(), kind),
-        &mut fallback_random(),
+        random,
         base,
     )
 }
@@ -253,12 +261,13 @@ pub fn armor_effectiveness_offset(
     held: &ItemStack,
     struck: Option<&Struck>,
     kind: DamageKind,
+    random: &mut dyn FnMut() -> f32,
 ) -> f32 {
     modify_value(
         held,
         |effects| &effects.armor_effectiveness,
         &Hit::melee(struck.copied(), kind),
-        &mut fallback_random(),
+        random,
         0.0,
     )
 }
@@ -272,12 +281,13 @@ pub fn smash_damage_per_fallen_block(
     held: &ItemStack,
     struck: Option<&Struck>,
     kind: DamageKind,
+    random: &mut dyn FnMut() -> f32,
 ) -> f32 {
     modify_value(
         held,
         |effects| &effects.smash_damage_per_fallen_block,
         &Hit::melee(struck.copied(), kind),
-        &mut fallback_random(),
+        random,
         0.0,
     )
 }

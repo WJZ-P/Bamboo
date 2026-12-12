@@ -31,7 +31,7 @@ pub fn smash_damage(fall: f64) -> f64 {
 }
 
 /// 包含致密附魔的武器加伤。 / Weapon bonus including Density.
-pub fn damage_bonus(held: &ItemStack, fall: f64) -> f32 {
+pub fn damage_bonus(held: &ItemStack, fall: f64, level_random: &mut dyn FnMut() -> f32) -> f32 {
     if held.item != items::MACE || fall <= 1.5 {
         return 0.0;
     }
@@ -39,6 +39,7 @@ pub fn damage_bonus(held: &ItemStack, fall: f64) -> f32 {
         held,
         None,
         super::DamageKind::Mace,
+        level_random,
     );
     (smash_damage(fall) + f64::from(density) * fall) as f32
 }

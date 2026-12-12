@@ -5158,7 +5158,9 @@ pub(crate) fn do_hurt_target(
         && !held.is_empty()
     {
         source.kind = DamageKind::Mace;
-        amount += super::melee_weapon::damage_bonus(held, fall);
+        amount += super::melee_weapon::damage_bonus(held, fall, &mut || {
+            ctx.blocks().level_random_float()
+        });
     }
     let victim = if ctx.blocks().player_by_uid(target).is_some_and(|p| p.alive) {
         crate::entity::post_attack::Victim::Player(target)

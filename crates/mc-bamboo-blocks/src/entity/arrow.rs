@@ -5,7 +5,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::ctx::{BlockView, Command, EntityCtx, PlayerView};
 use super::mob::{DamageKind, DamageSource, PostAttack};
 use super::{Entity, EntityKind, EntityUid, KindPublic};
-use crate::{BlockHit, BlockState, CollisionContext, World};
+use crate::{BlockHit, BlockState, CollisionContext, World, random::LegacyRandom};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Pickup {
@@ -266,12 +266,17 @@ pub(crate) fn has_foil(stack: &ItemStack) -> bool {
 ///
 /// `EnchantmentHelper.getPiercingCount(level, weapon, ammo)`: `max(0, (int) value)`, cut to a byte
 /// by `setPierceLevel((byte) i)`.
-pub fn piercing_count(weapon: &ItemStack, ammo: &ItemStack) -> i8 {
+pub fn piercing_count(
+    weapon: &ItemStack,
+    ammo: &ItemStack,
+    level_random: &mut dyn FnMut() -> f32,
+) -> i8 {
     let value = crate::enchantment::entity::modify_tool_value(
         weapon,
         ammo,
         |effects| &effects.projectile_piercing,
         0.0,
+        level_random,
     );
     (value as i32).max(0) as i8
 }
@@ -283,10 +288,12 @@ pub fn projectile_spawned_fire_ticks(
     weapon: &ItemStack,
     variant: ArrowVariant,
     position: Vec3,
+    level_random: &mut dyn FnMut() -> f32,
 ) -> i32 {
     crate::enchantment::entity::projectile_spawned_fire_ticks(
         weapon,
         &crate::enchantment::attack::Struck::at(variant.entity_type(), position),
+        level_random,
     )
 }
 
@@ -295,7 +302,7 @@ pub fn projectile_spawned_fire_ticks(
 ///
 /// `ThrownTrident.getLoyaltyFromItem`: clamp of `trident_return_acceleration` to
 /// 0..=127; the 26.3 loyalty effect value equals the enchantment level.
-pub fn loyalty_from_item(stack: &ItemStack) -> u8 {
+pub fn loyalty_from_item(stack: &ItemStack, level_random: &mut dyn FnMut() -> f32) -> u8 {
     // `EnchantmentHelper.getTridentReturnToOwnerAcceleration(level, stack, this)`：持有者是三叉戟。
     let value = crate::enchantment::entity::modify_entity_value(
         stack,
@@ -304,6 +311,7 @@ pub fn loyalty_from_item(stack: &ItemStack) -> u8 {
             mc_bamboo_data::registries::entity_type::TRIDENT,
         ),
         0.0,
+        level_random,
     );
     (value as i32).clamp(0, 127) as u8
 }
@@ -334,8 +342,8 @@ impl Entity {
     ///
     /// The inputs to one trident throw; both a player's release and a drowned's
     /// ranged attack use it.
-    pub fn trident_from_shot(shot: TridentShot) -> Self {
-        let mut entity = Self::configured_trident(&shot);
+    pub fn trident_from_shot(shot: TridentShot, level_random: &LegacyRandom) -> Self {
+        let mut entity = Self::configured_trident(&shot, level_random);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -349,7 +357,7 @@ impl Entity {
     ///
     /// Configure only. A trident reads its enchantments from the stack, which is
     /// both the pickup item and `getWeaponItem()`.
-    pub fn configured_trident(shot: &TridentShot) -> Self {
+    pub fn configured_trident(shot: &TridentShot, level_random: &LegacyRandom) -> Self {
         let mut entity = Self::trident(shot.position);
         let EntityKind::Arrow(arrow) = &mut entity.kind else {
             unreachable!()
@@ -360,7 +368,10 @@ impl Entity {
         arrow.owner = shot.owner;
         arrow.owner_uuid = shot.owner_uuid;
         arrow.base_damage = f64::from(TRIDENT_BASE_DAMAGE);
-        arrow.loyalty = loyalty_from_item(&shot.item);
+        arrow.loyalty = loyalty_from_item(
+            &shot.item,
+            &mut crate::enchantment::attack::level_draw(level_random),
+        );
         arrow.foil = has_foil(&shot.item);
         entity
     }
@@ -369,8 +380,8 @@ impl Entity {
     ///
     /// One shot's inputs. The player bow, crossbow and dispenser all use this;
     /// only ammo, weapon and pickup mode differ.
-    pub fn arrow_from_shot(shot: ArrowShot) -> Self {
-        let mut entity = Self::configured_arrow(&shot);
+    pub fn arrow_from_shot(shot: ArrowShot, level_random: &LegacyRandom) -> Self {
+        let mut entity = Self::configured_arrow(&shot, level_random);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -384,7 +395,7 @@ impl Entity {
     ///
     /// Configure only. The caller lets [`EntityStore::prepare`] draw the seed and
     /// UUID first, then shoots.
-    pub fn configured_arrow(shot: &ArrowShot) -> Self {
+    pub fn configured_arrow(shot: &ArrowShot, level_random: &LegacyRandom) -> Self {
         let mut entity = Self::arrow(shot.position);
         let EntityKind::Arrow(arrow) = &mut entity.kind else {
             unreachable!()
@@ -400,8 +411,10 @@ impl Entity {
             if weapon.item == mc_bamboo_data::items::CROSSBOW {
                 arrow.sound = mc_bamboo_data::sounds::sound_event("minecraft:item.crossbow.hit");
             }
-            arrow.pierce = piercing_count(weapon, &arrow.pickup_item);
-            let fire = projectile_spawned_fire_ticks(weapon, arrow.variant, entity.position);
+            let mut draw = crate::enchantment::attack::level_draw(level_random);
+            arrow.pierce = piercing_count(weapon, &arrow.pickup_item, &mut draw);
+            let fire =
+                projectile_spawned_fire_ticks(weapon, arrow.variant, entity.position, &mut draw);
             if fire > entity.remaining_fire_ticks {
                 entity.remaining_fire_ticks = fire;
             }
@@ -2842,19 +2855,22 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let target =
             world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(3.0, 64.0, 0.5)));
-        let arrow = Entity::arrow_from_shot(ArrowShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 6.0,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            ammo: ItemStack::new(item::SPECTRAL_ARROW, 1),
-            weapon: None,
-            critical: false,
-            pickup: Pickup::Allowed,
-        });
+        let arrow = Entity::arrow_from_shot(
+            ArrowShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 6.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                ammo: ItemStack::new(item::SPECTRAL_ARROW, 1),
+                weapon: None,
+                critical: false,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        );
         world.spawn_entity(arrow);
         world.tick_entities();
         let entity = world.entity(target).unwrap();
@@ -2882,19 +2898,22 @@ mod tests {
         let target =
             world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(3.0, 64.0, 0.5)));
         let ammo = poison_arrow_stack();
-        let arrow = Entity::arrow_from_shot(ArrowShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 6.0,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            ammo,
-            weapon: None,
-            critical: false,
-            pickup: Pickup::Allowed,
-        });
+        let arrow = Entity::arrow_from_shot(
+            ArrowShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 6.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                ammo,
+                weapon: None,
+                critical: false,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        );
         world.spawn_entity(arrow);
         world.tick_entities();
         let entity = world.entity(target).unwrap();
@@ -2988,19 +3007,22 @@ mod tests {
         let (added, removed) = patch.to_opaque();
         weapon.added = added;
         weapon.removed = removed;
-        let arrow = Entity::arrow_from_shot(ArrowShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 6.0,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            ammo: ItemStack::new(item::ARROW, 1),
-            weapon: Some(weapon),
-            critical: false,
-            pickup: Pickup::Allowed,
-        });
+        let arrow = Entity::arrow_from_shot(
+            ArrowShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 6.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                ammo: ItemStack::new(item::ARROW, 1),
+                weapon: Some(weapon),
+                critical: false,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        );
         world.spawn_entity(arrow);
         world.tick_entities();
         let entity = world.entity(target).unwrap();
@@ -3163,17 +3185,20 @@ mod tests {
     }
 
     fn trident_shot(item: ItemStack) -> Entity {
-        Entity::trident_from_shot(TridentShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 2.5,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            item,
-            pickup: Pickup::Allowed,
-        })
+        Entity::trident_from_shot(
+            TridentShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 2.5,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                item,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        )
     }
 
     fn arrow_of(entity: &Entity) -> &Arrow {

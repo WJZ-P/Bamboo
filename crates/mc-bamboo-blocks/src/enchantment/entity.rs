@@ -17,7 +17,7 @@
 use mc_bamboo_data::enchantment::{Conditional, Effects, EntityEffect, EntityTarget, ValueEffect};
 use mc_bamboo_protocol::item::ItemStack;
 
-use super::attack::{Struck, fallback_random};
+use super::attack::Struck;
 use super::eval::{self, EntityFacts, Facts};
 
 /// 实体上下文。 / Entity context.
@@ -94,12 +94,10 @@ pub fn modify_entity_value(
     select: impl Fn(&Effects) -> &[Conditional<ValueEffect>],
     holder: &Struck,
     value: f32,
+    level_random: &mut dyn FnMut() -> f32,
 ) -> f32 {
-    let mut random = fallback_random();
-    let mut facts = EntityContext {
-        holder,
-        random: &mut random,
-    };
+    let random = level_random;
+    let mut facts = EntityContext { holder, random };
     modify(held, &select, &mut facts, value)
 }
 
@@ -112,12 +110,10 @@ pub fn modify_tool_value(
     tool: &ItemStack,
     select: impl Fn(&Effects) -> &[Conditional<ValueEffect>],
     value: f32,
+    level_random: &mut dyn FnMut() -> f32,
 ) -> f32 {
-    let mut random = fallback_random();
-    let mut facts = ToolContext {
-        tool,
-        random: &mut random,
-    };
+    let random = level_random;
+    let mut facts = ToolContext { tool, random };
     modify(enchanted, &select, &mut facts, value)
 }
 
@@ -180,7 +176,11 @@ pub fn pick_highest_level<T, R>(
 /// Official `EnchantmentHelper.onProjectileSpawned`: the weapon's `projectile_spawned` effects on
 /// the new projectile (`entityContext`, `THIS_ENTITY` is the projectile). Only ignition lands; the
 /// result is how many ticks the projectile burns (0 for none).
-pub fn projectile_spawned_fire_ticks(weapon: &ItemStack, projectile: &Struck) -> i32 {
+pub fn projectile_spawned_fire_ticks(
+    weapon: &ItemStack,
+    projectile: &Struck,
+    level_random: &mut dyn FnMut() -> f32,
+) -> i32 {
     fn ignite_ticks(effect: &EntityEffect, level: i32, ticks: &mut i32) {
         match effect {
             EntityEffect::AllOf(parts) => {
@@ -196,7 +196,7 @@ pub fn projectile_spawned_fire_ticks(weapon: &ItemStack, projectile: &Struck) ->
         }
     }
     let mut ticks = 0;
-    let mut random = fallback_random();
+    let random = level_random;
     super::with_table(|table| {
         crate::entity::mob::damage::for_each_enchantment(weapon, |id, level| {
             let Some(definition) = table.get(id) else {
@@ -205,7 +205,7 @@ pub fn projectile_spawned_fire_ticks(weapon: &ItemStack, projectile: &Struck) ->
             for effect in &definition.effects.projectile_spawned {
                 let mut facts = EntityContext {
                     holder: projectile,
-                    random: &mut random,
+                    random,
                 };
                 if effect
                     .requirements

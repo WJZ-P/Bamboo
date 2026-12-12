@@ -739,7 +739,8 @@ impl ProjectileCase {
                     Pickup::Disallowed
                 },
             };
-            let mut arrow = world.prepare_entity(Entity::configured_trident(&shot));
+            let configured = Entity::configured_trident(&shot, world.random());
+            let mut arrow = world.prepare_entity(configured);
             if self.dealt_damage()
                 && let EntityKind::Arrow(data) = &mut arrow.kind
             {

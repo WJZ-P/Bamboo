@@ -227,7 +227,10 @@ fn on_use_tick(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
             loading_sound(me, mob, "minecraft:item.crossbow.loading_middle");
         }
     }
-    if percent >= 1.0 && !is_charged(&stack) && load_projectiles(mob, hand) {
+    if percent >= 1.0
+        && !is_charged(&stack)
+        && load_projectiles(mob, hand, &mut || ctx.blocks().level_random_float())
+    {
         let pitch = 1.0 / (ctx.blocks().level_random_float() * 0.5 + 1.0) + 0.2;
         mob.events.push(MobEvent::Sound {
             sound: "minecraft:item.crossbow.loading_end",
@@ -268,7 +271,11 @@ fn loading_sound(me: &Entity, mob: &mut Mob, sound: &'static str) {
 /// monster: `Monster.getProjectile` checks the off and main hand for arrows and otherwise
 /// conjures a plain arrow. The first one is real; Multishot extras carry
 /// `intangible_projectile`. An off-hand firework rocket is not modelled.
-fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
+fn load_projectiles(
+    mob: &mut Mob,
+    hand: EquipmentSlot,
+    level_random: &mut dyn FnMut() -> f32,
+) -> bool {
     let weapon = mob.equipment.get(hand).clone();
     let held = mob.equipment.held_arrow_slot();
     let projectile = held.map_or_else(
@@ -281,6 +288,7 @@ fn load_projectiles(mob: &mut Mob, hand: EquipmentSlot) -> bool {
         |effects| &effects.projectile_count,
         &crate::enchantment::attack::Struck::of_type(mob.mob_type.entity_type()),
         1.0,
+        level_random,
     ) as i32)
         .max(0);
     let mut drawn = Vec::new();
@@ -502,6 +510,7 @@ fn perform_shooting(
         |effects| &effects.projectile_spread,
         &crate::enchantment::attack::Struck::at(mob.mob_type.entity_type(), me.position),
         0.0,
+        &mut || ctx.blocks().level_random_float(),
     )
     .max(0.0);
     let step = if charged.len() == 1 {
@@ -801,7 +810,11 @@ mod tests {
     fn loading_conjures_one_arrow() {
         let mut mob = pillager_with_crossbow();
         assert!(!is_charged(mob.equipment.get(EquipmentSlot::MainHand)));
-        assert!(load_projectiles(&mut mob, EquipmentSlot::MainHand));
+        assert!(load_projectiles(
+            &mut mob,
+            EquipmentSlot::MainHand,
+            &mut || 0.0
+        ));
         let charged = charged_projectiles(mob.equipment.get(EquipmentSlot::MainHand));
         assert_eq!(charged.len(), 1);
         assert_eq!((charged[0].item, charged[0].count), (items::ARROW, 1));

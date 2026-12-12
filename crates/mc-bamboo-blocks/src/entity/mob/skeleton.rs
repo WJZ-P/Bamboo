@@ -370,9 +370,16 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
     // weapon's `projectile_spawned` (vanilla flame, `igniteForSeconds(100)`); the wither
     // skeleton's `getArrow` then calls `igniteForSeconds(100)`.
     let variant = crate::entity::arrow::ArrowVariant::of_ammo(&ammo);
-    arrow.pierce = crate::entity::arrow::piercing_count(&weapon, &ammo);
-    let mut fire =
-        crate::entity::arrow::projectile_spawned_fire_ticks(&weapon, variant, entity.position);
+    let mut fire = {
+        let mut draw = crate::enchantment::attack::level_draw(world.random());
+        arrow.pierce = crate::entity::arrow::piercing_count(&weapon, &ammo, &mut draw);
+        crate::entity::arrow::projectile_spawned_fire_ticks(
+            &weapon,
+            variant,
+            entity.position,
+            &mut draw,
+        )
+    };
     if ignite {
         fire = fire.max(2000);
     }

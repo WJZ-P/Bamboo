@@ -5046,7 +5046,8 @@ impl<'a> World<'a> {
     /// Spawns one fired arrow: the id and random seed first (the UUID draw of the
     /// official constructor), then the spread of `Projectile.shoot`.
     pub fn spawn_arrow_shot(&mut self, shot: crate::entity::arrow::ArrowShot) -> i32 {
-        let mut entity = self.prepare_entity(Entity::configured_arrow(&shot));
+        let configured = Entity::configured_arrow(&shot, self.random());
+        let mut entity = self.prepare_entity(configured);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -5062,7 +5063,8 @@ impl<'a> World<'a> {
     /// `Projectile.spawnProjectileFromRotation(ThrownTrident::new, ...)`: like an
     /// arrow it goes through `prepare` (seed / UUID), then shoots by rotation.
     pub fn spawn_trident_shot(&mut self, shot: crate::entity::arrow::TridentShot) -> i32 {
-        let mut entity = self.prepare_entity(Entity::configured_trident(&shot));
+        let configured = Entity::configured_trident(&shot, self.random());
+        let mut entity = self.prepare_entity(configured);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,

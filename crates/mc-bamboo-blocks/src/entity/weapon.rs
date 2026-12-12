@@ -20,11 +20,16 @@ use mc_bamboo_protocol::item::ItemStack;
 /// and impaling) evaluated in damage context. Returns the sum added to `baseDamage`. A non-living
 /// target such as a boat still goes through the same target-type conditions: vanilla
 /// `Player.attack` does not skip `magicBoost` for entities that are not `LivingEntity`.
-pub fn damage_bonus(held: &ItemStack, entity_type: i32) -> f32 {
+pub fn damage_bonus(
+    held: &ItemStack,
+    entity_type: i32,
+    level_random: &mut dyn FnMut() -> f32,
+) -> f32 {
     crate::enchantment::attack::damage_bonus(
         held,
         &Struck::of_type(entity_type),
         crate::entity::mob::DamageKind::PlayerAttack,
+        level_random,
     )
 }
 

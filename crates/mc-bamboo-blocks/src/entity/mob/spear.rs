@@ -483,8 +483,14 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
             }
             source.disable_blocking_seconds = crate::shield::weapon_disable_seconds(held);
             source.post_attack = super::PostAttack::OnHurt;
+            let mut draw = || ctx.blocks().level_random_float();
             source = source.with_armor_effectiveness(
-                crate::enchantment::attack::armor_effectiveness_offset(held, None, source.kind),
+                crate::enchantment::attack::armor_effectiveness_offset(
+                    held,
+                    None,
+                    source.kind,
+                    &mut draw,
+                ),
             );
             let amount = crate::enchantment::attack::knockback(
                 held,
@@ -493,6 +499,7 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
                 mob.attributes
                     .value(mc_bamboo_data::registries::attribute::ATTACK_KNOCKBACK)
                     as f32,
+                &mut draw,
             );
             let attacker = hits.iter().any(|hit| hit.player && hit.damage).then(|| {
                 let mut whole = me.clone();
@@ -569,7 +576,13 @@ impl Hits {
         let mut feedback = false;
         for hit in self.hits {
             let hurt = if hit.damage {
-                let amount = hit.amount + crate::entity::weapon::damage_bonus(&self.held, hit.kind);
+                let random = world.random();
+                let amount = hit.amount
+                    + crate::entity::weapon::damage_bonus(
+                        &self.held,
+                        hit.kind,
+                        &mut crate::enchantment::attack::level_draw(random),
+                    );
                 if hit.player {
                     world.hurt_player_from_mob(
                         hit.uid,

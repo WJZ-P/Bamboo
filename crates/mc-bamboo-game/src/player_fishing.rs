@@ -106,8 +106,8 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
         };
         let (owner_yaw, owner_pitch) = player_rotation(region, id);
         let holder = Struck::at(entity_type::PLAYER, owner_pos);
-        let lure_speed = fishing_lure_ticks(&stack, &holder);
-        let luck = fishing_luck_bonus(&stack, &holder);
+        let lure_speed = fishing_lure_ticks(&stack, &holder, region.random.source());
+        let luck = fishing_luck_bonus(&stack, &holder, region.random.source());
         let cast = FishingHookCast {
             owner: owner_uid,
             owner_uuid,
@@ -452,12 +452,17 @@ fn item_name(item_id: i32) -> &'static str {
 /// `EnchantmentHelper.getFishingTimeReduction(level, rod, player) * 20.0F` 取整。
 ///
 /// `lure.json`：`fishing_time_reduction` 为线性 `5.0 * level` 秒，换算成刻即 `100 * level`。
-pub(crate) fn fishing_lure_ticks(stack: &ItemStack, holder: &Struck) -> i32 {
+pub(crate) fn fishing_lure_ticks(
+    stack: &ItemStack,
+    holder: &Struck,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> i32 {
     let seconds = mc_bamboo_blocks::enchantment::entity::modify_entity_value(
         stack,
         |effects| &effects.fishing_time_reduction,
         holder,
         0.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
     )
     .max(0.0);
     (seconds * 20.0_f32) as i32
@@ -466,12 +471,17 @@ pub(crate) fn fishing_lure_ticks(stack: &ItemStack, holder: &Struck) -> i32 {
 /// `EnchantmentHelper.getFishingLuckBonus(level, rod, player)`。
 ///
 /// `luck_of_the_sea`：`fishing_luck_bonus` 为线性 `1.0 * level`。
-pub(crate) fn fishing_luck_bonus(stack: &ItemStack, holder: &Struck) -> i32 {
+pub(crate) fn fishing_luck_bonus(
+    stack: &ItemStack,
+    holder: &Struck,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> i32 {
     (mc_bamboo_blocks::enchantment::entity::modify_entity_value(
         stack,
         |effects| &effects.fishing_luck_bonus,
         holder,
         0.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
     ) as i32)
         .max(0)
 }
@@ -650,12 +660,24 @@ pub(crate) mod tests {
     fn lure_and_luck_enchantments_match_vanilla_values() {
         let plain = ItemStack::new(items::FISHING_ROD, 1);
         let holder = Struck::of_type(entity_type::PLAYER);
-        assert_eq!(fishing_lure_ticks(&plain, &holder), 0);
-        assert_eq!(fishing_luck_bonus(&plain, &holder), 0);
+        assert_eq!(
+            fishing_lure_ticks(&plain, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            0
+        );
+        assert_eq!(
+            fishing_luck_bonus(&plain, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            0
+        );
 
         let rod = enchanted_rod(&[("minecraft:lure", 3), ("minecraft:luck_of_the_sea", 2)]);
-        assert_eq!(fishing_lure_ticks(&rod, &holder), 300);
-        assert_eq!(fishing_luck_bonus(&rod, &holder), 2);
+        assert_eq!(
+            fishing_lure_ticks(&rod, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            300
+        );
+        assert_eq!(
+            fishing_luck_bonus(&rod, &holder, &mc_bamboo_blocks::LegacyRandom::new(0)),
+            2
+        );
     }
 
     #[test]

@@ -195,23 +195,23 @@ fn attack_effects_follow_the_definitions() {
         items::IRON_SWORD,
         &[("minecraft:knockback", 2), ("minecraft:smite", 3)],
     );
-    assert_eq!(knockback(&sword, None, kind, 0.5), 2.5);
+    assert_eq!(knockback(&sword, None, kind, 0.5, &mut no_draw), 2.5);
     let zombie = Struck::of_type(entity_type::ZOMBIE);
     let cow = Struck::of_type(entity_type::COW);
-    assert_eq!(damage_bonus(&sword, &zombie, kind), 7.5);
-    assert_eq!(damage_bonus(&sword, &cow, kind), 0.0);
+    assert_eq!(damage_bonus(&sword, &zombie, kind, &mut no_draw), 7.5);
+    assert_eq!(damage_bonus(&sword, &cow, kind, &mut no_draw), 0.0);
     let mace = enchanted(
         items::MACE,
         &[("minecraft:breach", 3), ("minecraft:density", 2)],
     );
-    assert!((armor_effectiveness_offset(&mace, None, kind) + 0.45).abs() < 1e-6);
+    assert!((armor_effectiveness_offset(&mace, None, kind, &mut no_draw) + 0.45).abs() < 1e-6);
     assert_eq!(
-        smash_damage_per_fallen_block(&mace, None, DamageKind::Mace),
+        smash_damage_per_fallen_block(&mace, None, DamageKind::Mace, &mut no_draw),
         1.0
     );
     let plain = mc_bamboo_protocol::item::ItemStack::new(items::IRON_SWORD, 1);
-    assert_eq!(knockback(&plain, None, kind, 0.5), 0.5);
-    assert_eq!(damage_bonus(&plain, &zombie, kind), 0.0);
+    assert_eq!(knockback(&plain, None, kind, 0.5, &mut no_draw), 0.5);
+    assert_eq!(damage_bonus(&plain, &zombie, kind, &mut no_draw), 0.0);
 }
 
 /// 实体 / 物品上下文的值效果按定义求值，数值来自官方数据包：多重射击 `projectile_count`
@@ -242,11 +242,23 @@ fn entity_and_item_context_effects_follow_the_definitions() {
         ],
     );
     assert_eq!(
-        modify_entity_value(&crossbow, |e| &e.projectile_count, &player, 1.0),
+        modify_entity_value(
+            &crossbow,
+            |e| &e.projectile_count,
+            &player,
+            1.0,
+            &mut no_draw
+        ),
         3.0
     );
     assert_eq!(
-        modify_entity_value(&crossbow, |e| &e.projectile_spread, &player, 0.0),
+        modify_entity_value(
+            &crossbow,
+            |e| &e.projectile_spread,
+            &player,
+            0.0,
+            &mut no_draw
+        ),
         10.0
     );
     assert_eq!(
@@ -255,7 +267,13 @@ fn entity_and_item_context_effects_follow_the_definitions() {
     );
     let arrow = ItemStack::new(items::ARROW, 1);
     assert_eq!(
-        modify_tool_value(&crossbow, &arrow, |e| &e.projectile_piercing, 0.0),
+        modify_tool_value(
+            &crossbow,
+            &arrow,
+            |e| &e.projectile_piercing,
+            0.0,
+            &mut no_draw
+        ),
         4.0
     );
 
@@ -272,7 +290,8 @@ fn entity_and_item_context_effects_follow_the_definitions() {
             &trident,
             |e| &e.trident_return_acceleration,
             &Struck::of_type(entity_type::TRIDENT),
-            0.0
+            0.0,
+            &mut no_draw
         ),
         3.0
     );
@@ -293,13 +312,16 @@ fn entity_and_item_context_effects_follow_the_definitions() {
         &[("minecraft:infinity", 1), ("minecraft:flame", 1)],
     );
     let spectral = ItemStack::new(items::SPECTRAL_ARROW, 1);
-    assert_eq!(modify_tool_value(&bow, &arrow, |e| &e.ammo_use, 1.0), 0.0);
     assert_eq!(
-        modify_tool_value(&bow, &spectral, |e| &e.ammo_use, 1.0),
+        modify_tool_value(&bow, &arrow, |e| &e.ammo_use, 1.0, &mut no_draw),
+        0.0
+    );
+    assert_eq!(
+        modify_tool_value(&bow, &spectral, |e| &e.ammo_use, 1.0, &mut no_draw),
         1.0
     );
     assert_eq!(
-        projectile_spawned_fire_ticks(&bow, &Struck::of_type(entity_type::ARROW)),
+        projectile_spawned_fire_ticks(&bow, &Struck::of_type(entity_type::ARROW), &mut no_draw),
         2000
     );
 
@@ -308,11 +330,17 @@ fn entity_and_item_context_effects_follow_the_definitions() {
         &[("minecraft:lure", 3), ("minecraft:luck_of_the_sea", 2)],
     );
     assert_eq!(
-        modify_entity_value(&rod, |e| &e.fishing_time_reduction, &player, 0.0),
+        modify_entity_value(
+            &rod,
+            |e| &e.fishing_time_reduction,
+            &player,
+            0.0,
+            &mut no_draw
+        ),
         15.0
     );
     assert_eq!(
-        modify_entity_value(&rod, |e| &e.fishing_luck_bonus, &player, 0.0),
+        modify_entity_value(&rod, |e| &e.fishing_luck_bonus, &player, 0.0, &mut no_draw),
         2.0
     );
 }
@@ -668,4 +696,10 @@ fn killer_programs_follow_the_definitions() {
         mob_experience_program([(EquipmentSlot::MainHand, &sword)], &cow, &mut no_draw);
     assert_eq!(experience, ValueProgram::EMPTY);
     assert_eq!(experience.apply(7.0, &mut no_draw), 7.0);
+}
+
+/// 原版附魔在这些上下文里没有随机条件：一次也不该从世界随机源取数。
+/// Vanilla enchantments have no random conditions in these contexts: never draw from the level.
+fn no_draw() -> f32 {
+    panic!("vanilla enchantments draw nothing here")
 }

@@ -268,7 +268,7 @@ fn load_projectiles(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let Some(ammo) = find_projectile(player, true) else {
         return false;
     };
-    let (drawn, consumed) = draw_ammo(player, &stack, ammo);
+    let (drawn, consumed) = draw_ammo(player, &stack, ammo, region.random.source());
     if drawn.is_empty() {
         return false;
     }
@@ -555,7 +555,7 @@ fn release_bow(region: &mut Region, id: PlayerId, hand: Hand, power: f32) {
     let Some(ammo) = find_projectile(player, false) else {
         return;
     };
-    let (drawn, consumed) = draw_ammo(player, &weapon, ammo);
+    let (drawn, consumed) = draw_ammo(player, &weapon, ammo, region.random.source());
     let Some(projectile) = drawn.into_iter().next() else {
         return;
     };
@@ -641,7 +641,7 @@ fn shoot_crossbow(region: &mut Region, id: PlayerId, hand: Hand) {
         player.position().y + f64::from(player.eye_height() as f32) - f64::from(0.15_f32),
         player.position().z,
     );
-    let spread = projectile_spread(&weapon, player);
+    let spread = projectile_spread(&weapon, player, region.random.source());
     let angle_step = if projectiles.len() == 1 {
         0.0
     } else {
@@ -868,15 +868,16 @@ fn draw_ammo(
     player: &mut Player,
     weapon: &ItemStack,
     ammo: (usize, ItemStack),
+    level_random: &mc_bamboo_blocks::LegacyRandom,
 ) -> (Vec<ItemStack>, Option<usize>) {
-    let count = projectile_count(weapon, player);
+    let count = projectile_count(weapon, player, level_random);
     let (slot, projectile) = ammo;
     let mut drawn = Vec::new();
     let mut consumed = None;
     for index in 0..count {
         let source = projectile.clone();
         let force_infinite = index > 0;
-        let used = use_ammo(player, weapon, source, slot, force_infinite);
+        let used = use_ammo(player, weapon, source, slot, force_infinite, level_random);
         if !used.is_empty() {
             if !force_infinite
                 && slot != usize::MAX
@@ -899,10 +900,11 @@ fn use_ammo(
     projectile: ItemStack,
     slot: usize,
     force_infinite: bool,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
 ) -> ItemStack {
     let creative = player.game_mode == GameMode::Creative;
     let ammo_to_use = if !force_infinite && !creative {
-        ammo_use(weapon, &projectile, 1)
+        ammo_use(weapon, &projectile, 1, level_random)
     } else {
         0
     };
@@ -932,7 +934,12 @@ fn use_ammo(
 /// `EnchantmentHelper.processAmmoUse`：无限附魔只对普通箭把消耗降到 0。
 ///
 /// `EnchantmentHelper.processAmmoUse`: Infinity only zeroes plain arrows.
-fn ammo_use(weapon: &ItemStack, projectile: &ItemStack, count: i32) -> i32 {
+fn ammo_use(
+    weapon: &ItemStack,
+    projectile: &ItemStack,
+    count: i32,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> i32 {
     // 物品上下文，`TOOL` 是弹药；结果 `(int) value`，不夹。
     // Item context with the ammo as `TOOL`; the result is `(int) value`, unclamped.
     mc_bamboo_blocks::enchantment::entity::modify_tool_value(
@@ -940,18 +947,24 @@ fn ammo_use(weapon: &ItemStack, projectile: &ItemStack, count: i32) -> i32 {
         projectile,
         |effects| &effects.ammo_use,
         count as f32,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
     ) as i32
 }
 
 /// `EnchantmentHelper.processProjectileCount`：多重射击每级 +2。
 ///
 /// `processProjectileCount`: Multishot adds 2 per level.
-fn projectile_count(weapon: &ItemStack, player: &Player) -> usize {
+fn projectile_count(
+    weapon: &ItemStack,
+    player: &Player,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> usize {
     let value = mc_bamboo_blocks::enchantment::entity::modify_entity_value(
         weapon,
         |effects| &effects.projectile_count,
         &holder(player),
         1.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
     );
     usize::try_from(value as i32).unwrap_or(0)
 }
@@ -967,12 +980,17 @@ fn holder(player: &Player) -> mc_bamboo_blocks::enchantment::attack::Struck {
 /// `EnchantmentHelper.processProjectileSpread`：多重射击每级 +10 度。
 ///
 /// `processProjectileSpread`: Multishot adds 10 degrees per level.
-fn projectile_spread(weapon: &ItemStack, player: &Player) -> f32 {
+fn projectile_spread(
+    weapon: &ItemStack,
+    player: &Player,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> f32 {
     mc_bamboo_blocks::enchantment::entity::modify_entity_value(
         weapon,
         |effects| &effects.projectile_spread,
         &holder(player),
         0.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
     )
     .max(0.0)
 }
