@@ -197,8 +197,7 @@ pub trait BlockView {
         self.chunk_ticks_entities(chunk)
     }
 
-    /// 这一格有没有活的蜂巢方块实体，以及它是不是已满（3 只）。
-    /// 并行只读视图没有方块实体表，按「存在且未满」回答。
+    /// 这一格的蜂巢是否已满（3 只）。 / Whether the hive at this cell is full (three bees).
     fn beehive_full(&self, _pos: BlockPos) -> bool {
         false
     }

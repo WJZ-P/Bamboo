@@ -708,6 +708,7 @@ impl Region {
             redstone_cache: mc_bamboo_blocks::cache::RedstoneCache::new(
                 *self.redstone_cache.config(),
             ),
+            cube_signals: Vec::new(),
             block_change_stamp,
             structure_spawn_index,
             due_functions: self.due_functions.clone(),
@@ -950,6 +951,7 @@ impl Region {
             game_event_listeners,
             random,
             redstone_cache: _,
+            cube_signals: _,
             block_change_stamp: _,
             structure_spawn_index,
             due_functions,

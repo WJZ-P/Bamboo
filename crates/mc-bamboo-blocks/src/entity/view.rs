@@ -141,6 +141,21 @@ pub trait BlockSource {
         }
     }
 
+    /// 这一格是否还有方块实体。 / Whether the cell still has a block entity.
+    fn has_block_entity(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
+    /// 蜂巢是否已满。 / Whether the hive is full.
+    fn beehive_full(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
+    /// 硫磺方块怪移动前脚下的信号。 / Signal at a sulfur cube's position before movement.
+    fn best_own_or_neighbour_signal(&self, _pos: BlockPos) -> i32 {
+        0
+    }
+
     /// `Level.getBlockEntity(...) instanceof ShulkerBoxEntity` 的盖子状态。
     /// 默认没有方块实体；带方块实体表的视图要覆盖它，`isFaceSturdy` 才准。
     fn shulker_box_open(&self, _pos: BlockPos) -> bool {
@@ -242,7 +257,6 @@ pub trait BlockSource {
 
     /// 官方 `PoiManager.getInRange(#bee_home, ...)` 的全部位置，供
     /// `BeeLocateHiveGoal` 用；有 POI 表的视图覆盖它，没有 POI 数据的默认返回空。
-    /// 并行视图没有方块实体表，`beehive_full` 按未满处理。
     fn beehives_near(&self, _center: BlockPos, _radius: i32) -> Vec<BlockPos> {
         Vec::new()
     }
@@ -816,6 +830,18 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn game_time(&self) -> i64 {
         self.0.facts().game_time
+    }
+
+    fn has_block_entity(&self, pos: BlockPos) -> bool {
+        self.0.has_block_entity(pos)
+    }
+
+    fn beehive_full(&self, pos: BlockPos) -> bool {
+        self.0.beehive_full(pos)
+    }
+
+    fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
+        self.0.best_own_or_neighbour_signal(pos)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {

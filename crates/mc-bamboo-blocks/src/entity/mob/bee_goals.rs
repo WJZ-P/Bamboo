@@ -1234,7 +1234,7 @@ pub fn apply_enter_hive(
     saved_flower: Option<BlockPos>,
 ) {
     let stored = world.with_block_entity::<BeehiveEntity, _>(hive, |entity, world| {
-        if entity.is_full() {
+        if !entity.can_accept_bee() {
             return false;
         }
         // 官方 `BeehiveBlockEntity.addOccupant`：蜂和巢都有记住的花时才抽 `nextBoolean()`。

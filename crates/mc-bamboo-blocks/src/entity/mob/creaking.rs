@@ -216,8 +216,7 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     }
     mob.creaking.can_move = can_move;
     if let Some(home) = mob.creaking.home_pos {
-        // `BlockView` 的并行快照没有方块实体表；精确视图用 `has_block_entity` 认出心还在。
-        // 拆解流程由 `removeProtector(null)` 自己置位，这里不误判成心消失。
+        // 拆解流程由 `removeProtector(null)` 自己置位。 / `removeProtector(null)` starts teardown itself.
         if !ctx.blocks().has_block_entity(home) && !mob.creaking.tearing_down {
             mob.health = 0.0;
             mob.dead = true;

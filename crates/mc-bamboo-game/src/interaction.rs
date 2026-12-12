@@ -417,6 +417,7 @@ pub(crate) fn parallel_entity_ticks(
         .expect("上面二选一必有执行器");
 
     region.entities.begin_tick();
+    sample_cube_signals(region);
     let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
     region.profiler.lap(crate::profiler::Phase::EntityCompute);
     let (effects, deferred_paths) = {
@@ -436,6 +437,37 @@ pub(crate) fn parallel_entity_ticks(
     activations
 }
 
+// `SulfurCube.tick` 在移动前读一次信号。只给能点燃的个体采样，复用完整的红石查询。
+// `SulfurCube.tick` reads power before movement. Sample only eligible cubes with the full signal query.
+fn sample_cube_signals(region: &mut Region) {
+    use mc_bamboo_blocks::entity::{KindState, mob::sulfur_cube};
+    use mc_bamboo_data::registries::entity_type;
+
+    let signals = &mut region.cube_signals;
+    signals.clear();
+    let entities = &region.entities;
+    for uid in entities.uids_of_type(entity_type::SULFUR_CUBE) {
+        if let Some(row) = entities.row_of(uid).and_then(|i| entities.row_at(i))
+            && let KindState::Mob(mob) = &row.state.kind
+            && sulfur_cube::can_explode(mob)
+        {
+            signals.push((BlockPos::containing(row.public.position), 0));
+        }
+    }
+    if signals.is_empty() {
+        return;
+    }
+    let mut signals = mem::take(signals);
+    signals.sort_unstable_by_key(|&(pos, _)| pos);
+    signals.dedup_by_key(|(pos, _)| *pos);
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    for (pos, signal) in &mut signals {
+        *signal = world.best_own_or_neighbour_signal(*pos);
+    }
+    region.cube_signals = signals;
+}
+
 fn with_entity_view<R>(
     region: &mut Region,
     run: impl FnOnce(
@@ -451,6 +483,7 @@ fn with_entity_view<R>(
         poi,
         entities,
         block_entities,
+        cube_signals,
         containers,
         global,
         tick_levels,
@@ -519,6 +552,8 @@ fn with_entity_view<R>(
         tick_levels,
         facts,
         dimension,
+        block_entities: block_entities.lookup(),
+        cube_signals,
         open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
         moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
         shulker_box_shapes: block_entity_shapes.shulker_box_shapes,

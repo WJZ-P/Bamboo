@@ -240,7 +240,7 @@ impl BeehiveEntity {
 
     /// `addOccupant(Bee)`：把一只真的蜜蜂收进巢，返回成功后调用方可以丢弃它。
     pub fn add_bee(&mut self, row: &EntityRow, keep_flower: bool) -> bool {
-        if self.is_full() {
+        if !self.can_accept_bee() {
             return false;
         }
         let Some(occupant) = Occupant::of(row) else {
@@ -258,8 +258,15 @@ impl BeehiveEntity {
         self.bees.is_empty()
     }
 
+    /// `isFull` 只认恰好三只，读盘可以超出这个数。
+    /// `isFull` checks for exactly three bees, even if the save contains more.
     pub fn is_full(&self) -> bool {
-        self.bees.len() >= MAX_OCCUPANTS
+        self.bees.len() == MAX_OCCUPANTS
+    }
+
+    /// `addOccupant` 只允许少于三只时入巢。 / `addOccupant` requires fewer than three bees.
+    pub fn can_accept_bee(&self) -> bool {
+        self.bees.len() < MAX_OCCUPANTS
     }
 
     pub fn occupant_count(&self) -> usize {

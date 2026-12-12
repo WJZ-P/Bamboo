@@ -353,6 +353,8 @@ pub(crate) struct Region {
     pub(crate) lecterns: crate::lectern::Tables,
     /// 活塞这类会动的方块实体。实体算阶段要按位置读盖子开着的潜影盒。
     pub(crate) block_entities: BlockEntities,
+    /// 实体算阶段复用的信号缓冲。 / Reusable signal buffer for parallel entity computation.
+    pub(crate) cube_signals: Vec<(BlockPos, i32)>,
     /// 等这一刻末尾处理的方块事件，官方的 `Level.blockEvents`。
     block_events: BlockEvents,
     /// 这一岛的游戏事件监听者，按区段登记。
@@ -734,6 +736,7 @@ impl Region {
             menus: BTreeMap::new(),
             lecterns: crate::lectern::Tables::default(),
             block_entities: BlockEntities::default(),
+            cube_signals: Vec::new(),
             block_events: BlockEvents::default(),
             game_event_listeners: Default::default(),
             random: LevelRandom::new(unique_seed()),

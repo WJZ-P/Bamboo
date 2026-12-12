@@ -101,6 +101,68 @@ fn recording_preserves_live_region_queries_and_writes() {
     assert!(!Recording::new(&mut unloaded).chunk_is_loaded(ABOVE.chunk()));
 }
 
+#[test]
+fn parallel_view_reads_live_hives_and_power_before_movement() {
+    use mc_bamboo_blocks::{
+        behaviour::machines::beehive_entity::{BeehiveEntity, Occupant},
+        entity::{
+            Entity,
+            ctx::BlockView,
+            mob::{MobType, sulfur_cube},
+        },
+    };
+
+    let (mut server, _client) = settled();
+    let region = server.region();
+    let at = BlockPos::new(10, -60, 8);
+    for count in 2..=4 {
+        let pos = BlockPos::new(count, -60, 8);
+        let mut hive = BeehiveEntity::new(pos);
+        for _ in 0..count {
+            hive.store(Occupant::generated(0));
+        }
+        assert_eq!(hive.can_accept_bee(), count < 3);
+        region.block_entities.insert(Box::new(hive));
+    }
+    region.block_entities.remove(BlockPos::new(2, -60, 8));
+    region.chunks.set_block(ABOVE, blocks::REDSTONE_BLOCK);
+    let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(10.5, -60.0, 8.5));
+    cube.with_mob(|_, mob| {
+        mob.no_ai = true;
+        sulfur_cube::collect_equipment_changes(mob, ItemStack::new(items::TNT, 1));
+    });
+    let uid = region.entities.spawn(cube);
+    super::sample_cube_signals(region);
+    let check = |blocks: &dyn BlockView| {
+        for count in 2..=4 {
+            let pos = BlockPos::new(count, -60, 8);
+            assert_eq!(blocks.has_block_entity(pos), count != 2);
+            assert_eq!(blocks.beehive_full(pos), count == 3);
+        }
+        assert_eq!(blocks.best_own_or_neighbour_signal(at), 15);
+    };
+    super::with_entity_view(region, |view, _| {
+        check(view);
+        let mut calls = 0;
+        view.with_batch_view(&mut |batch| {
+            batch.with_parallel_entity_view(uid, &mut |inner| {
+                check(inner);
+                calls += 1;
+            });
+        });
+        assert_eq!(calls, 1);
+    });
+    let (mut level, ticks) = region.entity_level();
+    check(&mc_bamboo_blocks::World::new(&mut level, ticks));
+
+    super::parallel_entity_ticks(1, region, None);
+    let cube = region.entities.get(uid).unwrap();
+    let mob = cube.kind.mob().unwrap();
+    assert!(sulfur_cube::is_primed(&mob.sulfur_cube));
+    super::sample_cube_signals(region);
+    assert!(region.cube_signals.is_empty());
+}
+
 fn frame_of<P: ClientboundPacket>(packet: &P) -> Frame {
     Frame {
         id: P::ID,

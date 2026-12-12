@@ -4,9 +4,8 @@
 //! 同时借出一个可变世界和一个只读世界，所以这里单独做一份 `BlockView + Sync`。
 //! 它和精确模式的 `World` 共用 `mc_bamboo_blocks::entity::view` 的查询实现。
 //!
-//! 方块实体表不是 `Sync`（里面是 `Box<dyn BlockEntity>`），所以算阶段只带
-//! 「哪些格子的潜影盒是开着的」和「移动中活塞的碰撞形状」这两份按位置拷出来的
-//! 只读事实，不借整张表。
+//! 方块实体只借按位置查询的部分。碰撞形状在算阶段前算一次，线程间共享。
+//! Only the position lookup is shared. Workers reuse shapes computed before the batch.
 //!
 //! 读方块分两种视图，查询实现是同一份（[`WorldReads`]）：
 //!
@@ -62,7 +61,9 @@ pub(crate) struct ReadOnlyWorld<'a> {
     ///
     /// The island's dimension facts.
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
-    /// 盖子开着的潜影盒位置。`isFaceSturdy` 要读，别的方块实体数据算阶段用不到。
+    pub(crate) block_entities: mc_bamboo_blocks::block_entity::BlockEntityLookup<'a>,
+    pub(crate) cube_signals: &'a [(BlockPos, i32)],
+    /// 盖子开着的潜影盒位置。`isFaceSturdy` 要读。
     pub(crate) open_shulker_boxes: BTreeSet<BlockPos>,
     /// 移动中活塞的碰撞形状。`isFaceSturdy` 读它，和精确驱动从方块实体表里
     /// 读到的形状必须一致。
@@ -237,6 +238,23 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
         i32::from(self.chunks.light_value(layer, pos))
+    }
+
+    fn has_block_entity(&self, pos: BlockPos) -> bool {
+        self.block_entities.contains(pos)
+    }
+
+    fn beehive_full(&self, pos: BlockPos) -> bool {
+        use mc_bamboo_blocks::behaviour::machines::beehive_entity::BeehiveEntity;
+        self.block_entities
+            .get::<BeehiveEntity>(pos)
+            .is_some_and(BeehiveEntity::is_full)
+    }
+
+    fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
+        self.cube_signals
+            .binary_search_by_key(&pos, |&(at, _)| at)
+            .map_or(0, |i| self.cube_signals[i].1)
     }
 
     fn shulker_box_open(&self, pos: BlockPos) -> bool {
@@ -615,6 +633,8 @@ mod tests {
             tick_levels: &region.tick_levels,
             facts,
             dimension: region.facts,
+            block_entities: region.block_entities.lookup(),
+            cube_signals: &region.cube_signals,
             open_shulker_boxes: BTreeSet::new(),
             moving_piston_shapes: BTreeMap::new(),
             shulker_box_shapes: BTreeMap::new(),
