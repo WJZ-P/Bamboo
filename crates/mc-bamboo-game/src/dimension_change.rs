@@ -353,7 +353,11 @@ pub(crate) fn common_spawn_info(
         region.facts.sea_level
     };
     CommonPlayerSpawnInfo {
-        dimension_type: region.facts.type_id,
+        dimension_type: mc_bamboo_data::keyed::from_core(
+            "minecraft:dimension_type",
+            region.facts.type_id,
+        )
+        .unwrap_or(region.facts.type_id),
         dimension: region.facts.key,
         hashed_seed: region.global.hashed_seed(),
         game_mode,

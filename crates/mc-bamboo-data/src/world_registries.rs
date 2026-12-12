@@ -88,6 +88,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:worldgen/flat_level_generator_preset",
     "minecraft:worldgen/world_preset",
     "minecraft:dimension",
+    "minecraft:dimension_type",
     "minecraft:worldgen/processor_list",
     "minecraft:worldgen/template_pool",
 ];

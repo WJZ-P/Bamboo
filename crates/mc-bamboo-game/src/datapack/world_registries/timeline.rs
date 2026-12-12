@@ -359,19 +359,11 @@ pub(super) fn world_clock(value: &Json) -> Result<((), Tag), String> {
     }
 }
 
-/// `AttributeTrack.createCodec`：服务端视图（服务端不读的属性也照样解出来，调用方丢掉）和网络 NBT。
-/// `AttributeTrack.createCodec`: the server view and the network NBT.
-fn track_of(
+fn modifier_for(
     name: &str,
     kind: Kind,
-    range: Range,
-    period: Option<i32>,
-    value: &Json,
-    beds: &mut Vec<mc_bamboo_data::timeline::BedFrame>,
-) -> Result<(Option<Track>, Tag), String> {
-    let Json::Object(fields) = value else {
-        return Err(format!("Not a JSON object: {value}"));
-    };
+    fields: &serde_json::Map<String, Json>,
+) -> Result<(Modifier, String), String> {
     let (modifier, modifier_name) = match fields.get("modifier") {
         None => (Modifier::Override, "override".to_owned()),
         Some(Json::String(id)) => (
@@ -388,6 +380,66 @@ fn track_of(
     if !valid {
         return Err(format!("Modifier {modifier_name} is not valid for {name}"));
     }
+    Ok((modifier, modifier_name))
+}
+
+/// 维度类型和群系的可同步环境属性，按注册名排序后写入复合标签。
+/// Syncable dimension and biome attributes, inserted by sorted registry name.
+pub(super) fn network_attributes(value: &Json) -> Result<Option<Tag>, String> {
+    let attributes = value.as_object().ok_or("expected environment attributes")?;
+    let mut result = Vec::new();
+    for (name, value) in attributes {
+        let name = identifier(name);
+        let Some(&(_, kind, range, sync)) = ATTRIBUTES
+            .iter()
+            .find(|(key, ..)| name.strip_prefix("minecraft:") == Some(*key))
+        else {
+            return Err(format!("unknown environment attribute {name}"));
+        };
+        if kind == Kind::Complex {
+            continue;
+        }
+        let (modifier, modifier_name, argument_value) = match value.as_object() {
+            Some(fields) if fields.contains_key("modifier") => {
+                let (m, n) = modifier_for(&name, kind, fields)?;
+                (
+                    m,
+                    n,
+                    fields.get("argument").ok_or("missing attribute argument")?,
+                )
+            }
+            _ => (Modifier::Override, String::new(), value),
+        };
+        let (_, mut tag) = argument(kind, range, modifier, argument_value, &mut Vec::new())?;
+        if !sync {
+            continue;
+        }
+        if modifier != Modifier::Override {
+            tag = Tag::Compound(vec![
+                ("modifier".into(), Tag::String(modifier_name)),
+                ("argument".into(), tag),
+            ]);
+        }
+        result.push((name, tag));
+    }
+    result.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((!result.is_empty()).then(|| hash_order(Tag::Compound(result))))
+}
+
+/// `AttributeTrack.createCodec`：服务端视图（服务端不读的属性也照样解出来，调用方丢掉）和网络 NBT。
+/// `AttributeTrack.createCodec`: the server view and the network NBT.
+fn track_of(
+    name: &str,
+    kind: Kind,
+    range: Range,
+    period: Option<i32>,
+    value: &Json,
+    beds: &mut Vec<mc_bamboo_data::timeline::BedFrame>,
+) -> Result<(Option<Track>, Tag), String> {
+    let Json::Object(fields) = value else {
+        return Err(format!("Not a JSON object: {value}"));
+    };
+    let (modifier, modifier_name) = modifier_for(name, kind, fields)?;
     let ease = match fields.get("ease") {
         None => (Ease::Linear, None),
         Some(value) => ease(value)?,

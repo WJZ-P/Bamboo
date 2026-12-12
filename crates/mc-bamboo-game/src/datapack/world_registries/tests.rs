@@ -235,6 +235,12 @@ fn core_definitions_encode_to_the_official_frames() {
             "minecraft:overworld".to_owned(),
             "minecraft:the_end".to_owned(),
         ];
+        let (frame, _) = frame_of(
+            "minecraft:dimension_type",
+            |v| dimension_type::decode(v, &clocks, &[]),
+            full,
+        );
+        assert_eq!(frame, core_frame("minecraft:dimension_type", full));
         let (frame, timelines) = frame_of(
             "minecraft:timeline",
             |value| {
@@ -2511,4 +2517,68 @@ fn flat_world_preset_uses_explicit_layers_only_for_the_flat_key() {
             .to_string()
             .contains("Missing overworld dimension")
     );
+}
+
+#[test]
+fn dimension_types_renumber_common_spawn_info_and_sync_visuals() {
+    use mc_bamboo_protocol::packet::play::GameMode;
+    let packs = Packs::new("dimension-types");
+    packs.pack("sky");
+    let registry = "minecraft:dimension_type";
+    let (_, mut overworld) = core_values(registry)
+        .into_iter()
+        .find(|(k, _)| k == "minecraft:overworld")
+        .unwrap();
+    packs.write(
+        "sky/data/probe/dimension_type/aaa.json",
+        &overworld.to_string(),
+    );
+    let replace = |value: &Value| {
+        packs.write(
+            "sky/data/minecraft/dimension_type/overworld.json",
+            &value.to_string(),
+        );
+        load(&packs.resources(&["vanilla", "file/sky"]))
+    };
+    overworld["attributes"]["minecraft:visual/sky_color"] = Value::String("#ff0099".into());
+    overworld["ambient_light"] = serde_json::json!(0.625);
+    let loaded = replace(&overworld).unwrap();
+    assert!(loaded.unsupported.is_empty(), "{:?}", loaded.unsupported);
+    let world = loaded.world.unwrap();
+    let data = mc_bamboo_data::WorldData {
+        tags: Arc::clone(mc_bamboo_data::TagSet::built_in()),
+        registries: mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+            .unwrap()
+            .map(Arc::new),
+    };
+    let region = crate::region::Region::new(8, 20, false);
+    let info =
+        || crate::dimension_change::common_spawn_info(&region, GameMode::Survival, None, None, 0);
+    let before = info().dimension_type;
+    {
+        let _bound = data.bind();
+        assert_eq!(info().dimension_type, before + 1);
+    }
+    assert_eq!(info().dimension_type, before);
+    for confirmed in [false, true] {
+        let frames = world.frames.frames(confirmed);
+        assert!(frames.windows(7).any(|window| window == b"#ff0099"));
+    }
+    overworld["coordinate_scale"] = serde_json::json!(3.0);
+    assert_eq!(replace(&overworld).unwrap().unsupported.len(), 1);
+    for (key, value) in [
+        ("min_y", -63),
+        ("height", 383),
+        ("logical_height", 385),
+        ("monster_spawn_block_light_limit", 16),
+    ] {
+        let mut bad = overworld.clone();
+        bad[key] = serde_json::json!(value);
+        assert!(
+            replace(&bad)
+                .unwrap_err()
+                .to_string()
+                .contains("minecraft:overworld")
+        );
+    }
 }

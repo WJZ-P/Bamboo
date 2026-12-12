@@ -773,6 +773,22 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
                 changed.push((table.name, decoded.entries));
             }
+            dimension_type::REGISTRY => {
+                let clocks = effective(&resources, "minecraft:world_clock")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect::<Vec<_>>();
+                let tracks = effective(&resources, "minecraft:timeline");
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    dimension_type::decode(value, &clocks, &tracks)
+                });
+                dimension_type::guard(&resources, &files, &mut unsupported);
+                let keys = decoded.values.into_iter().map(|(key, ())| key).collect();
+                tables
+                    .keyed
+                    .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                changed.push((table.name, decoded.entries));
+            }
             "minecraft:dimension" | "minecraft:worldgen/world_preset" => {
                 dimensions.collect(
                     &resources,
@@ -978,6 +994,7 @@ fn dialog_tags(resources: &ResourceManager) -> Vec<String> {
     tags
 }
 
+mod dimension_type;
 mod enchantment;
 mod flat;
 pub(crate) mod generation;
