@@ -1285,30 +1285,119 @@ pub fn prime_on_hurt(
     false
 }
 
-/// `SulfurCube.applyContactDamage` 的玩家那一半：HOT 原型在真被推到时
-/// 造成 1 点 `sulfur_cube_hot` 伤害。`attributeToSource=false` 时给玩家
-/// 归因到这只立方体，其它实体不归因。
-///
-/// The player half of `SulfurCube.applyContactDamage`: the HOT archetype deals
-/// one point of `sulfur_cube_hot` damage on contact.
+fn archetype_sound(me: &Entity, mob: &mut Mob, sound: SoundRef) {
+    if mob.silent {
+        return;
+    }
+    match sound {
+        SoundRef::Registered(name) => super::living::play_sound(me, mob, name, 1.0, 1.0),
+        SoundRef::Inline { id, range } => mob.events.push(super::MobEvent::InlineSound {
+            sound: id,
+            range,
+            position: me.position,
+        }),
+    }
+}
+
+fn player_push(
+    me: &mut Entity,
+    mob: &mut Mob,
+    position: Vec3,
+    height: f32,
+    speed: Vec3,
+    riding: bool,
+) -> bool {
+    if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
+        return false;
+    }
+    let horizontal = me.position.subtract(position).multiply(1.0, 0.0, 1.0);
+    if horizontal.length() >= f64::from(1.3_f32)
+        || position.y > me.position.y + f64::from(me.dimensions.1)
+        || position.y + f64::from(height) <= me.position.y
+    {
+        return false;
+    }
+    let response = (1.0 - mob.attributes.value(attribute::KNOCKBACK_RESISTANCE)).max(0.0);
+    let direction = horizontal.normalize().scale(response);
+    let up = if me.on_ground {
+        response * f64::from(0.3_f32)
+    } else {
+        0.0
+    };
+    let scale = if riding { 0.16_f32 } else { 0.3_f32 };
+    let impulse = Vec3::new(direction.x, up, direction.z)
+        .scale((speed.length() * 2.0 * f64::from(scale)).clamp(0.0, 0.5));
+    if !impulse.length_sqr().is_finite() {
+        return false;
+    }
+    mob.knockback_sync = true;
+    if mob.sulfur_cube.push_sound_cooldown <= 0
+        && let Some((sound, cooldown)) = mob.sulfur_cube.with_sound_settings(|settings| {
+            let threshold = settings.push_sound_impulse_threshold;
+            (impulse.length_sqr() > f64::from(threshold * threshold)).then(|| {
+                (
+                    settings.push_sound.clone(),
+                    (settings.push_sound_cooldown * 20.0) as i32,
+                )
+            })
+        })
+    {
+        mob.sulfur_cube.push_sound_cooldown = cooldown;
+        archetype_sound(me, mob, sound);
+    }
+    me.delta = me.delta.add(impulse);
+    true
+}
+
+/// 玩家推动立方体，距离按根载具计算，速度按玩家或直接载具计算。
+/// Push from the root vehicle's position at the player's or direct vehicle's known speed.
 pub fn contact_player_touch(
     world: &mut crate::world::World<'_>,
     uid: crate::entity::EntityUid,
     player: crate::entity::EntityUid,
 ) -> bool {
     use crate::entity::mob::DamageSource;
+    let Some(view) = world.level().player_view(player) else {
+        return false;
+    };
+    let mut position = view.position;
+    let mut height = view.height;
+    let mut speed = view.combat.known_movement;
+    let mut vehicle = view.combat.vehicle;
+    for depth in 0..64 {
+        let Some(id) = vehicle.take() else { break };
+        world.level().with_entity_public(id, &mut |other| {
+            position = other.position;
+            height = other.kind.dimensions().1;
+            if depth == 0 {
+                speed = super::living::rider_input_for(other, |id| world.level().player_view(id))
+                    .unwrap_or(other.known_speed);
+            }
+            vehicle = other.vehicle;
+        });
+    }
+    let mut damages = false;
+    world.with_entity_mut(uid, &mut |entity| {
+        entity.with_mob(|me, mob| {
+            damages = player_push(
+                me,
+                mob,
+                position,
+                height,
+                speed,
+                view.combat.vehicle.is_some(),
+            ) && !mob.sulfur_cube.contact_damages.is_empty();
+        });
+    });
+    if !damages {
+        return false;
+    }
     let Some(entity) = world.entity(uid) else {
         return false;
     };
     let Some(mob) = entity.kind.mob() else {
         return false;
     };
-    if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
-        return false;
-    }
-    if mob.sulfur_cube.contact_damages.is_empty() {
-        return false;
-    }
     let attacker = entity.clone().split().public;
     let mut hurt = false;
     for entry in &mob.sulfur_cube.contact_damages {
@@ -1355,6 +1444,40 @@ pub fn contact_player_touch(
 mod tests {
     use super::*;
     use mc_bamboo_data::items;
+
+    #[test]
+    fn player_push_applies_the_distance_gate_speed_cap_and_sound_cooldown() {
+        let mut me = Entity::by_mob_type(MobType::SulfurCube, Vec3::default());
+        let mut mob = Mob::new(MobType::SulfurCube);
+        let at = Vec3::new(-1.0, 0.0, 0.0);
+        let speed = Vec3::new(0.0, 0.0, 2.0);
+        assert!(!player_push(&mut me, &mut mob, at, 1.8, speed, false));
+        equip_item(&mut me, &mut mob, &ItemStack::new(items::DIRT, 1)).unwrap();
+        mob.events.clear();
+        me.on_ground = true;
+        for excluded in [
+            Vec3::new(f64::from(1.3_f32), 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+        ] {
+            assert!(!player_push(&mut me, &mut mob, excluded, 1.0, speed, false));
+        }
+        assert!(player_push(&mut me, &mut mob, at, 1.8, speed, false));
+        assert_eq!(me.delta, Vec3::new(1.0, f64::from(0.3_f32), 0.0));
+        assert_eq!(mob.sulfur_cube.push_sound_cooldown, 10);
+        assert!(mob.knockback_sync);
+        me.on_ground = false;
+        let moving = Vec3::new(0.0, 0.0, 1.0);
+        assert!(player_push(&mut me, &mut mob, at, 1.8, moving, true));
+        assert_eq!(me.delta.x, 1.0 + 4.0 * f64::from(0.16_f32));
+        assert_eq!(me.delta.y, f64::from(0.3_f32));
+        assert!(matches!(
+            mob.events.as_slice(),
+            [super::super::MobEvent::Sound {
+                sound: "minecraft:entity.sulfur_cube.regular.push",
+                ..
+            }]
+        ));
+    }
 
     #[test]
     fn archetype_table_matches_the_bootstrap_constants() {

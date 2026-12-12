@@ -4549,6 +4549,13 @@ pub enum MobEvent {
         position: Vec3,
         volume: f32,
     },
+    /// 中立生物发出的内联音效，保留可选的固定听距。
+    /// An inline neutral sound including its optional fixed range.
+    InlineSound {
+        sound: String,
+        range: Option<f32>,
+        position: Vec3,
+    },
     /// `Entity.playSound`：在实体当时的位置放一个音效（已经排除了静音的情况）。
     ///
     /// `Entity.playSound` at the entity's position at the time (silent mobs excluded).

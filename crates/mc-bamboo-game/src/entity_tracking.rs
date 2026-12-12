@@ -3759,6 +3759,7 @@ enum EventPacket {
     ///
     /// Sent to the players within the sound's range (vanilla `PlayerList.broadcast`).
     Sound(mc_bamboo_protocol::packet::play::Sound),
+    InlineSound(mc_bamboo_protocol::packet::play::Sound, Option<f32>),
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
     /// `ServerLevel.sendParticles`: sent to the players whose block centre is within 32
@@ -3776,6 +3777,7 @@ impl EventPacket {
         match self {
             Self::Tracking(body) => Some(body.clone()),
             Self::Sound(sound) => Some(packet_body(sound)),
+            Self::InlineSound(sound, range) => Some(packet_body(&sound.at_range(*range))),
             Self::Particles { body, .. } => Some(body.clone()),
             Self::Nothing => None,
         }
@@ -3903,6 +3905,24 @@ fn event_packet(
                 position: None,
             }))
         }
+        MobEvent::InlineSound {
+            sound,
+            range,
+            position,
+        } => EventPacket::InlineSound(
+            Sound {
+                sound: 0,
+                inline: Some(sound.clone()),
+                source: mc_bamboo_data::sounds::NEUTRAL,
+                x: position.x,
+                y: position.y,
+                z: position.z,
+                volume: 1.0,
+                pitch: 1.0,
+                seed: sound_seed(),
+            },
+            *range,
+        ),
         MobEvent::Sound {
             sound,
             volume,
@@ -4044,6 +4064,13 @@ pub(crate) fn send_mob_events(
                     }
                 }
                 EventPacket::Sound(sound) => crate::interaction::send_sound(region, None, &sound),
+                EventPacket::InlineSound(sound, range) => crate::interaction::send_ranged_sound(
+                    &region.players,
+                    &mut region.links,
+                    None,
+                    &sound,
+                    range,
+                ),
                 EventPacket::Particles { body, position } => {
                     send_particles(region, &body, position)
                 }

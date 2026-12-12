@@ -215,14 +215,8 @@ fn slime_touch(region: &mut Region, id: PlayerId, slime: mc_bamboo_blocks::entit
     }
 }
 
-/// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家
-/// 发一次 `PUFFER_FISH_STING` 游戏事件（客户端播蜇刺声）。官方在 `Player.aiStep` 的
-/// `touch(entity)` 里调，没有近战范围判定。
-///
-/// `Pufferfish.playerTouch`: hurt and poison a player touching an inflated pufferfish,
-/// then send the `PUFFER_FISH_STING` game event to that player unless silenced. Vanilla
-/// calls it from `touch(entity)` in `Player.aiStep` with no melee-range check.
-/// `SulfurCube.playerTouch` 里 HOT 原型的接触伤害。
+/// 推动吞了方块的硫磺立方体并结算接触伤害。
+/// Push a loaded sulfur cube and apply contact damage.
 fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::entity::EntityUid) {
     let alive = region
         .players
@@ -236,6 +230,13 @@ fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::
     mc_bamboo_blocks::entity::mob::sulfur_cube::contact_player_touch(&mut world, cube, id.0);
 }
 
+/// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家
+/// 发一次 `PUFFER_FISH_STING` 游戏事件（客户端播蜇刺声）。官方在 `Player.aiStep` 的
+/// `touch(entity)` 里调，没有近战范围判定。
+///
+/// `Pufferfish.playerTouch`: hurt and poison a player touching an inflated pufferfish,
+/// then send the `PUFFER_FISH_STING` game event to that player unless silenced. Vanilla
+/// calls it from `touch(entity)` in `Player.aiStep` with no melee-range check.
 fn puffer_touch(
     region: &mut Region,
     id: PlayerId,
@@ -651,6 +652,41 @@ mod tests {
             replay_arrow_pickup(2, Pickup::Allowed, true, 0, true, Some(63)),
             (true, 64, 2),
         );
+    }
+
+    #[test]
+    fn a_player_pushes_a_loaded_sulfur_cube_before_its_tick() {
+        use mc_bamboo_blocks::entity::mob::{MobType, sulfur_cube};
+        let id = PlayerId(104);
+        let mut region = Region::new(2, 20, false);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let mut player = Player::new(
+            id,
+            Uuid::nil(),
+            "Pusher".to_owned(),
+            GameMode::Survival,
+            ClientInformation::default(),
+            at,
+        );
+        player.motion.mark_loaded();
+        player.motion.known_movement = Vec3::new(0.5, 0.0, 0.0);
+        region.insert_player(player);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(1.0, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            sulfur_cube::equip_item(
+                me,
+                mob,
+                &mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIRT, 1),
+            )
+        })
+        .unwrap()
+        .unwrap();
+        let uid = region.entities.spawn(cube);
+        pickup_before_entities(&mut region);
+        let entity = region.entities.get(uid).unwrap();
+        assert_eq!(entity.delta.x, 2.0 * f64::from(0.3_f32));
+        let mob = entity.kind.mob().unwrap();
+        assert_eq!(mob.sulfur_cube.push_sound_cooldown, 10);
     }
 
     /// 膨胀到最高一档的河豚：玩家碰到它时掉血并中毒 120 刻。测试区域的难度是简单，

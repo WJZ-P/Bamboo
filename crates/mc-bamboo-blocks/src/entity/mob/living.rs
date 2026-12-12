@@ -531,7 +531,10 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 
 /// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
 fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
-    let rider = ctx.player(uid)?;
+    rider_input(kind, ctx.player(uid)?)
+}
+
+fn rider_input(kind: MobType, rider: crate::entity::ctx::PlayerView) -> Option<Vec3> {
     let stick = match kind {
         MobType::Pig => mc_bamboo_data::items::CARROT_ON_A_STICK,
         MobType::Strider => mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
@@ -566,15 +569,22 @@ pub(super) fn public_rider_movement(
     entity: &crate::entity::EntityPublic,
     ctx: &dyn EntityCtx,
 ) -> Option<Vec3> {
+    rider_input_for(entity, |id| ctx.player(id))
+}
+
+pub(super) fn rider_input_for(
+    entity: &crate::entity::EntityPublic,
+    player: impl FnOnce(EntityUid) -> Option<crate::entity::ctx::PlayerView>,
+) -> Option<Vec3> {
     let first = *entity.passengers.first()?;
     match &entity.kind {
         crate::entity::KindPublic::Boat(_) if !entity.removed => {
-            ctx.player(first).map(|p| p.combat.known_movement)
+            player(first).map(|p| p.combat.known_movement)
         }
         crate::entity::KindPublic::Mob(mob)
             if !entity.removed && mob.first_passenger_controls && mob.is_alive() =>
         {
-            rider_movement(mob.mob_type, first, ctx)
+            rider_input(mob.mob_type, player(first)?)
         }
         _ => None,
     }
