@@ -143,6 +143,11 @@ fn view_difference(previous: Option<ChunkView>, next: ChunkView) -> (Vec<ChunkPo
 pub(crate) struct PlayerChunkSender {
     /// 值为进入待发送集合的墙上时刻，用来算区块延迟。
     pending: BTreeMap<ChunkPos, Instant>,
+    /// 中心和待发集合没变时复用距离顺序。交付状态每批重查。
+    /// Reuse distance order until the center or pending membership changes.
+    /// Readiness is checked again for each batch.
+    ordered_for: Option<ChunkPos>,
+    ordered: Vec<ChunkPos>,
     /// `pending` 每变一次加一。实体配对拿它判断「已发区块」变没变（见
     /// [`ChunkTracker::pairing_state`]）。
     ///
@@ -170,6 +175,8 @@ impl Default for PlayerChunkSender {
     fn default() -> Self {
         Self {
             pending: BTreeMap::new(),
+            ordered_for: None,
+            ordered: Vec::new(),
             changes: 0,
             tracked_log: Vec::new(),
             tracked_log_full: false,
@@ -191,6 +198,7 @@ impl PlayerChunkSender {
     fn mark_pending(&mut self, pos: ChunkPos) {
         self.changes += 1;
         self.log_tracked(pos);
+        self.ordered_for = None;
         self.pending.entry(pos).or_insert(self.now);
     }
 
@@ -198,6 +206,7 @@ impl PlayerChunkSender {
     fn drop_chunk(&mut self, pos: ChunkPos) -> bool {
         self.changes += 1;
         self.log_tracked(pos);
+        self.ordered_for = None;
         self.pending.remove(&pos).is_none()
     }
 
@@ -209,6 +218,8 @@ impl PlayerChunkSender {
         self.tracked_log_full = true;
         self.tracked_log.clear();
         self.pending.clear();
+        self.ordered_for = None;
+        self.ordered = Vec::new();
     }
 
     /// 记下一个已发状态可能变了的区块。
@@ -287,7 +298,7 @@ impl PlayerChunkSender {
 
     /// 取出这一 tick 要发的区块，近的在前。`center` 是玩家此刻所在的区块。
     ///
-    /// 只在 `is_ready` 的候选中排序：已加载模式下视野里有些区块还没交付，
+    /// 只取 `is_ready` 的候选：已加载模式下视野里有些区块还没交付，
     /// 近处没加载不能把远处已加载的卡住；近处一旦交付又会排在远处前面。
     fn next_batch(
         &mut self,
@@ -327,15 +338,34 @@ impl PlayerChunkSender {
         is_ready: impl Fn(ChunkPos) -> bool,
         profiler: &mut Profiler,
     ) -> Vec<ChunkPos> {
-        let mut nearest: Vec<ChunkPos> = self
-            .pending
-            .keys()
-            .copied()
-            .filter(|&pos| is_ready(pos))
-            .collect();
-        // 排序是稳定的，距离相同的区块保持 `pending` 里的顺序，结果是确定的。
-        nearest.sort_by_key(|&pos| distance_squared(center, pos));
-        nearest.truncate(count);
+        if count == 0
+            || (self.ordered_for != Some(center) && !self.pending.keys().copied().any(&is_ready))
+        {
+            self.changes += 1;
+            return Vec::new();
+        }
+        if self.ordered_for != Some(center) {
+            self.ordered.clear();
+            self.ordered.extend(self.pending.keys().copied());
+            // 同距沿用待发表的坐标顺序。 / Preserve map order for equal distances.
+            self.ordered
+                .sort_by_key(|&pos| distance_squared(center, pos));
+            self.ordered_for = Some(center);
+        }
+        let mut nearest = Vec::new();
+        for pos in self
+            .ordered
+            .extract_if(.., |pos| is_ready(*pos))
+            .take(count)
+        {
+            if nearest.is_empty() {
+                nearest.reserve(count.min(self.pending.len()));
+            }
+            nearest.push(pos);
+        }
+        if self.ordered.is_empty() {
+            self.ordered = Vec::new();
+        }
         self.record_batch(&nearest, profiler);
         for &pos in &nearest {
             self.pending.remove(&pos);
@@ -1215,6 +1245,53 @@ mod tests {
             }
         }
         sender
+    }
+
+    #[test]
+    fn pending_order_matches_a_fresh_sort_after_moves_and_late_delivery() {
+        let mut sender = PlayerChunkSender::default();
+        let mut pending = BTreeSet::new();
+        let mut profiler = Profiler::default();
+        for step in 0..80 {
+            let center = chunk(step / 10, 0);
+            if step % 10 == 0 {
+                let next = view(center.x, 0, 8);
+                pending.retain(|&pos| {
+                    if next.contains(pos) {
+                        true
+                    } else {
+                        assert!(!sender.drop_chunk(pos));
+                        false
+                    }
+                });
+                for pos in next.chunks() {
+                    if pending.insert(pos) {
+                        sender.mark_pending(pos);
+                    }
+                }
+            }
+            if step % 10 == 6 {
+                sender.mark_pending(center);
+                pending.insert(center);
+            }
+            let ready = |p: ChunkPos| (p.x + p.z * 5 + step).rem_euclid(4) == 1;
+            let count = (step % 9) as usize;
+            let mut expected: Vec<_> = pending.iter().copied().filter(|&p| ready(p)).collect();
+            expected.sort_by_key(|&p| distance_squared(center, p));
+            expected.truncate(count);
+            assert_eq!(
+                sender.take_nearest(center, count, ready, &mut profiler),
+                expected
+            );
+            for pos in expected {
+                pending.remove(&pos);
+            }
+            assert!(sender.pending.keys().copied().eq(pending.iter().copied()));
+            if step == 38 {
+                sender.clear_pending();
+                pending.clear();
+            }
+        }
     }
 
     /// `chunks-movement.md` 7.4 的推演表。
