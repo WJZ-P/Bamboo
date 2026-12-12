@@ -1212,6 +1212,198 @@ pub fn prime(me: &mut Entity, mob: &mut Mob, short_fuse: bool) -> bool {
     true
 }
 
+/// `SulfurCube.knockback` 里读的攻击者（`DamageSource.getEntity()`）：`getEyePosition()`、
+/// `getLookAngle()` 和 `position()`。
+///
+/// The attacker (`DamageSource.getEntity()`) that `SulfurCube.knockback` reads: its
+/// `getEyePosition()`, `getLookAngle()` and `position()`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hitter {
+    pub eye: Vec3,
+    pub look: Vec3,
+    pub position: Vec3,
+}
+
+impl Hitter {
+    /// 按 uid 找攻击者：玩家读玩家视图，实体读公共行（生物带俯仰和自己的眼高，别的实体
+    /// 俯仰按 0、眼高按类型）。找不到时 `None`（官方这时 `getEntity()` 为空，走默认击退）。
+    ///
+    /// Look the attacker up by uid: players from the player view, entities from their public
+    /// row (mobs with their pitch and eye height, others with pitch 0 and the type's eye
+    /// height). `None` when absent, which takes the default knockback like a null entity.
+    pub fn of(
+        ctx: &dyn crate::entity::ctx::EntityCtx,
+        uid: crate::entity::EntityUid,
+    ) -> Option<Self> {
+        if let Some(player) = ctx.player(uid) {
+            return Some(Self::of_player(&player));
+        }
+        let mut found = None;
+        ctx.with_other(uid, &mut |public| {
+            let (pitch, eye_height) = match &public.kind {
+                crate::entity::KindPublic::Mob(mob) => (mob.x_rot, mob.eye_height),
+                kind => {
+                    let facts = usize::try_from(kind.entity_type())
+                        .ok()
+                        .and_then(|index| entity_types::FACTS.get(index));
+                    (0.0, facts.map_or(0.0, |facts| facts.eye_height))
+                }
+            };
+            found = Some(Self {
+                eye: public
+                    .position
+                    .add(Vec3::new(0.0, f64::from(eye_height), 0.0)),
+                look: Vec3::view_vector(public.yaw, pitch),
+                position: public.position,
+            });
+        });
+        found
+    }
+
+    /// 玩家攻击者：眼睛在脚下加眼高，视线是 `calculateViewVector(pitch, yaw)`。
+    ///
+    /// A player attacker: eyes at the feet plus the eye height, looking along
+    /// `calculateViewVector(pitch, yaw)`.
+    pub fn of_player(player: &crate::entity::ctx::PlayerView) -> Self {
+        Self {
+            eye: player
+                .position
+                .add(Vec3::new(0.0, f64::from(player.eye_height), 0.0)),
+            look: player.look_direction,
+            position: player.position,
+        }
+    }
+}
+
+/// `Vec2.rotate(angle)`：先算 `Mth.cos` / `Mth.sin`，在 `float` 上转。
+///
+/// `Vec2.rotate(angle)`: `Mth.cos` / `Mth.sin` first, rotated in `float`.
+fn rotate(x: f32, y: f32, angle: f64) -> (f32, f32) {
+    let (cos, sin) = (mth::cos(angle), mth::sin(angle));
+    (x * cos - y * sin, y * cos + x * sin)
+}
+
+/// `Mth.clampedMap(value, fromMin, fromMax, toMin, toMax)`。
+fn clamped_map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let t = (value - from_min) / (from_max - from_min);
+    if t < 0.0 {
+        to_min
+    } else if t > 1.0 {
+        to_max
+    } else {
+        mth::lerp(t, to_min, to_max)
+    }
+}
+
+/// `SulfurCube.knockback(strength, x, z, source, amount, extra)` 吞了方块、攻击者不为空时的
+/// 覆写：按攻击者视线和挨打位置把水平方向转 `1.6 ×` 夹角，再把水平 / 竖直力度按打在上半还是
+/// 下半挪 0.5、按两者高度差转 `0.8 ×` 仰角（不超过原型的力度），乘 `sqrt(amount)`（附加击退
+/// 再乘 `strength × 0.25`）和 `1 − 击退抗性`，水平乘 0.4、两个都夹到 ±128，最后
+/// `setDeltaMovement(dx − 推.x, dy + 竖直 × 1.2, dz − 推.z)` 并放原型的受击声。
+/// 没吞方块时返回假，调用方照默认击退。
+///
+/// The `SulfurCube.knockback(strength, x, z, source, amount, extra)` override for a cube
+/// holding a block with a non-null attacker: rotate the horizontal direction by `1.6 ×` the
+/// angle between the attacker's look and the hit, shift the horizontal / vertical power by up
+/// to 0.5 for a top or bottom hit, rotate by `0.8 ×` the elevation between the two (capped at
+/// the archetype's power), scale by `sqrt(amount)` (times `strength × 0.25` for extra
+/// knockback) and `1 − knockback resistance`, horizontal times 0.4, both clamped to ±128, then
+/// `setDeltaMovement(dx − push.x, dy + vertical × 1.2, dz − push.z)` and the archetype's hit
+/// sound. Returns false without a body item, leaving the default knockback to the caller.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_knockback(
+    me: &mut Entity,
+    mob: &mut Mob,
+    hitter: &Hitter,
+    strength: f64,
+    x: f64,
+    z: f64,
+    amount: f32,
+    extra: bool,
+) -> bool {
+    if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
+        return false;
+    }
+    let modifiers = mob.sulfur_cube.knockback_modifiers;
+    let (h0, v0) = (modifiers.horizontal_power, modifiers.vertical_power);
+    let look = hitter.look.normalize();
+    let bounds = me.bounding_box();
+    let center = bounds.center();
+    // `applyHorizontalHitAngleScale(1.6, Vec2(x, z), eye, look, center)`。
+    let to_center = center.subtract(hitter.eye).normalize();
+    let angle = f64::atan2(
+        look.x * to_center.z - look.z * to_center.x,
+        look.x * to_center.x + look.z * to_center.z,
+    ) as f32;
+    let (dir_x, dir_z) = rotate(x as f32, z as f32, f64::from(angle * 1.6));
+    // `applyVerticalHitAnglePowerTransfer(0.5, h, v, eye, look, center, bbHeight)`。
+    let half = 0.5 * me.dimensions.1;
+    let top = center
+        .add(Vec3::new(0.0, f64::from(half), 0.0))
+        .subtract(hitter.eye)
+        .normalize();
+    let bottom = center
+        .add(Vec3::new(0.0, f64::from(-half), 0.0))
+        .subtract(hitter.eye)
+        .normalize();
+    let t = clamped_map(look.y, top.y, bottom.y, -1.0, 1.0) as f32;
+    let mut shift = (t * 0.5).abs();
+    if t < 0.0 {
+        shift = -shift;
+    }
+    let (h, v) = (h0 * (1.0 - shift), v0 * (1.0 + shift));
+    // `applyVerticalPositionAnglePowerRotation(0.8, h, v, h0, v0, hitter.position(), position())`。
+    let offset = me.position.subtract(hitter.position);
+    // `horizontalDistance()` 是 `Math.sqrt(x * x + z * z)`，不是 `hypot`。
+    let horizontal = (offset.x * offset.x + offset.z * offset.z).sqrt();
+    let elevation = f64::atan2(-offset.y, horizontal) as f32;
+    let (mut h, mut v) = rotate(h, v, f64::from(-elevation * 0.8));
+    let sx = if h0 > 0.0 { h.abs() / h0 } else { 0.0 };
+    let sy = if v0 > 0.0 { v.abs() / v0 } else { 0.0 };
+    let over = sx.max(sy);
+    if over > 1.0 {
+        h *= 1.0 / over;
+        v *= 1.0 / over;
+    }
+    let power = mth::sqrt_f32(amount) * if extra { strength as f32 * 0.25 } else { 1.0 };
+    h *= power;
+    v *= power;
+    let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE);
+    h *= (1.0 - resistance) as f32;
+    v *= (1.0 - resistance) as f32;
+    mob.knockback_sync = true;
+    let delta = me.delta;
+    let h = (h * 0.4).clamp(-128.0, 128.0);
+    let v = v.clamp(-128.0, 128.0);
+    let push = Vec3::new(f64::from(dir_x), 0.0, f64::from(dir_z))
+        .normalize()
+        .scale(f64::from(h));
+    me.delta = Vec3::new(
+        delta.x - push.x,
+        delta.y + f64::from(v) * 1.2,
+        delta.z - push.z,
+    );
+    let sound = mob.sulfur_cube.sound_settings.hit_sound;
+    crate::entity::mob::living::play_sound(me, mob, sound, 1.0, 1.0);
+    true
+}
+
+/// `SulfurCube.hurtServer` 吞了方块时对 `#sulfur_cube_with_block_immune_to` 的免疫：
+/// 不掉血、不进受伤流程，只照 `dealDefaultKnockback(source, amount, true)` 挨一下击退
+/// （`#no_knockback` 的伤害连击退也没有），`hurtServer` 返回真。
+///
+/// `SulfurCube.hurtServer`'s immunity to `#sulfur_cube_with_block_immune_to` while holding a
+/// block: no health loss and none of the hurt flow, just the
+/// `dealDefaultKnockback(source, amount, true)` push (none for `#no_knockback`), and
+/// `hurtServer` returns true.
+pub fn immune_with_block(mob: &Mob, source: &super::DamageSource) -> bool {
+    mob.mob_type == MobType::SulfurCube
+        && has_body_item(mob)
+        && source
+            .kind
+            .in_tag("minecraft:sulfur_cube_with_block_immune_to")
+}
+
 /// `SulfurCube.hurtServer` 的点燃分支：装了方块且能爆炸、未点燃时，
 /// 火焰 / 着火箭 -> 普通引信，爆炸伤害 -> 短引信。
 pub fn prime_on_hurt(
@@ -1365,6 +1557,130 @@ mod tests {
             world.entity(cube).is_some(),
             styles,
         )
+    }
+
+    /// 一只吞了石头的硫磺方块怪和一个与它中心同高、正对着它、从 -x 一侧打来的攻击者。
+    fn cube_and_hitter(look_at_top: bool) -> (Entity, Hitter) {
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            assert!(equip_item(me, mob, &ItemStack::new(items::STONE, 1)).is_some());
+        });
+        let center = cube.bounding_box().center();
+        let eye = center.subtract(Vec3::new(3.0, 0.0, 0.0));
+        let half = f64::from(0.5 * cube.dimensions.1);
+        let look = if look_at_top {
+            center
+                .add(Vec3::new(0.0, half, 0.0))
+                .subtract(eye)
+                .normalize()
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
+        // 脚和方块怪同高：竖直仰角为 0。
+        let position = Vec3::new(eye.x, cube.position.y, eye.z);
+        (
+            cube,
+            Hitter {
+                eye,
+                look,
+                position,
+            },
+        )
+    }
+
+    /// `SulfurCube.knockback` 正对中心打：方向不转、力度照原型，`sqrt(amount)`、水平再乘 0.4、
+    /// 竖直乘 1.2，往远离攻击者的方向推，放原型受击声。空着的方块怪不走覆写。
+    ///
+    /// `SulfurCube.knockback` aimed at the centre: no turn, the archetype's powers, times
+    /// `sqrt(amount)`, horizontal times 0.4 and vertical times 1.2, pushed away from the
+    /// attacker with the archetype's hit sound. An empty cube keeps the default knockback.
+    #[test]
+    fn a_cube_holding_a_block_takes_the_archetype_knockback() {
+        let (mut cube, hitter) = cube_and_hitter(false);
+        cube.with_mob(|me, mob| {
+            let modifiers = mob.sulfur_cube.knockback_modifiers;
+            let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE) as f32;
+            mob.events.clear();
+            me.delta = Vec3::default();
+            assert!(hit_knockback(me, mob, &hitter, 0.4, -3.0, 0.0, 4.0, false));
+            let h = modifiers.horizontal_power * 2.0 * (1.0 - resistance) * 0.4;
+            let v = modifiers.vertical_power * 2.0 * (1.0 - resistance);
+            assert_eq!(me.delta, Vec3::new(f64::from(h), f64::from(v) * 1.2, 0.0));
+            assert!(mob.knockback_sync);
+            assert!(mob.events.iter().any(|event| matches!(
+                event,
+                crate::entity::mob::MobEvent::Sound { sound, .. }
+                    if *sound == mob.sulfur_cube.sound_settings.hit_sound
+            )));
+            // 附加击退（`extra`）再乘 `strength × 0.25`。
+            me.delta = Vec3::default();
+            assert!(hit_knockback(me, mob, &hitter, 2.0, -3.0, 0.0, 4.0, true));
+            assert_eq!(
+                me.delta,
+                Vec3::new(f64::from(h * 0.5), f64::from(v * 0.5) * 1.2, 0.0)
+            );
+            mob.equipment.set(EquipmentSlot::Body, ItemStack::empty());
+            assert!(!hit_knockback(me, mob, &hitter, 0.4, -3.0, 0.0, 4.0, false));
+        });
+    }
+
+    /// 打在顶上：`applyVerticalHitAnglePowerTransfer` 把竖直力度挪一半给水平（1.5 / 0.5），
+    /// 超过原型力度后按比例缩回，水平回到原型值、竖直剩三分之一。
+    ///
+    /// A hit on the top: `applyVerticalHitAnglePowerTransfer` moves half the vertical power to
+    /// the horizontal (1.5 / 0.5), then the cap scales back so the horizontal returns to the
+    /// archetype's value and the vertical keeps a third.
+    #[test]
+    fn a_hit_on_the_top_trades_lift_for_push_within_the_cap() {
+        let (mut cube, hitter) = cube_and_hitter(true);
+        cube.with_mob(|me, mob| {
+            let modifiers = mob.sulfur_cube.knockback_modifiers;
+            let resistance = mob.attributes.value(attribute::KNOCKBACK_RESISTANCE);
+            me.delta = Vec3::default();
+            assert!(hit_knockback(me, mob, &hitter, 0.4, -3.0, 0.0, 1.0, false));
+            let h = f64::from(modifiers.horizontal_power) * (1.0 - resistance) * 0.4;
+            let v = f64::from(modifiers.vertical_power) / 3.0 * (1.0 - resistance) * 1.2;
+            assert!((me.delta.x - h).abs() < 1e-6, "{} vs {h}", me.delta.x);
+            assert!((me.delta.y - v).abs() < 1e-6, "{} vs {v}", me.delta.y);
+            assert_eq!(me.delta.z, 0.0);
+        });
+    }
+
+    /// `SulfurCube.hurtServer`：吞了方块时对 `#sulfur_cube_with_block_immune_to`（摔落）
+    /// 不掉血但返回真；空着时照常掉血。
+    ///
+    /// `SulfurCube.hurtServer`: holding a block, `#sulfur_cube_with_block_immune_to` (a fall)
+    /// costs no health yet returns true; an empty cube takes the damage.
+    #[test]
+    fn a_block_makes_the_cube_immune_to_its_damage_tag() {
+        use crate::entity::mob::{DamageKind, DamageSource};
+        use crate::{BlockTicks, World};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for holding in [true, false] {
+            let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+            cube.with_mob(|me, mob| {
+                if holding {
+                    assert!(equip_item(me, mob, &ItemStack::new(items::STONE, 1)).is_some());
+                }
+            });
+            let uid = world.spawn_entity(cube);
+            let before = world
+                .entity(uid)
+                .and_then(|mut e| e.with_mob(|_, mob| mob.health))
+                .unwrap();
+            assert!(world.hurt_mob(uid, DamageSource::environment(DamageKind::Fall), 2.0));
+            let after = world
+                .entity(uid)
+                .and_then(|mut e| e.with_mob(|_, mob| mob.health))
+                .unwrap();
+            if holding {
+                assert_eq!(after, before, "吞了方块时摔落不掉血");
+            } else {
+                assert!(after < before, "空着时照常掉血");
+            }
+        }
     }
 
     /// 吞了方块的硫磺方块怪：`maxUpStep` 为 0；`getFluidJumpThreshold` 是 `getBbHeight() * 0.2`；

@@ -6468,6 +6468,50 @@ impl<'a> World<'a> {
         found
     }
 
+    /// 带攻击者的 `LivingEntity.knockback(strength, x, z, source, amount, extra)`：玩家
+    /// `causeExtraKnockback`（`extra` 为真）和横扫（为假）用。只有吞了方块的硫磺方块怪会读
+    /// 攻击者和伤害量，别的生物和 [`Self::knockback_mob`] 一样。
+    ///
+    /// `LivingEntity.knockback(strength, x, z, source, amount, extra)` with the attacker, for
+    /// the player's `causeExtraKnockback` (`extra` true) and sweep (false). Only a sulfur cube
+    /// holding a block reads the attacker and amount; other mobs behave as
+    /// [`Self::knockback_mob`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn knockback_mob_from_player(
+        &mut self,
+        id: i32,
+        strength: f64,
+        dx: f64,
+        dz: f64,
+        player: crate::entity::EntityUid,
+        amount: f32,
+        extra: bool,
+    ) -> bool {
+        let Some(mut entity) = self.level.take_entity(id) else {
+            return false;
+        };
+        let view = self.level.player_view(player);
+        let found = entity
+            .with_mob(|me, mob| {
+                crate::entity::mob::living::knockback_from(
+                    me,
+                    mob,
+                    || {
+                        view.as_ref()
+                            .map(crate::entity::mob::sulfur_cube::Hitter::of_player)
+                    },
+                    strength,
+                    dx,
+                    dz,
+                    amount,
+                    extra,
+                );
+            })
+            .is_some();
+        self.level.put_entity(entity);
+        found
+    }
+
     /// `Entity.igniteForTicks`：火焰附加把目标点着的刻数，只在比现有着火更久时覆盖。
     ///
     /// `Entity.igniteForTicks`: Fire Aspect's ignite ticks, applied only when longer

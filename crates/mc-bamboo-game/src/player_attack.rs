@@ -1854,6 +1854,7 @@ fn land_attack(
                     plan.extra_knockback,
                     plan.yaw,
                     hits_player,
+                    (id, plan.total_damage, true),
                 );
             } else {
                 push_non_living(&mut world, entity_id, plan.extra_knockback, plan.yaw);
@@ -2242,12 +2243,20 @@ fn is_attackable(kind: &mc_bamboo_blocks::entity::KindPublic) -> bool {
 /// `getKnockback + (sprint ? 0.5 : 0)`; a non-living target (vehicle, end crystal, shulker
 /// bullet) takes [`push_non_living`] instead. The attacker's own velocity damp and
 /// sprint cancellation land separately in [`damp_attacker`] after the hit.
+///
+/// `hit` 是 `causeExtraKnockback` 透传给 `LivingEntity.knockback` 的攻击者、伤害量和
+/// `extra`（`attack` 和第二下刺击为真，第一下 0.4 的刺击为假），只有吞了方块的硫磺方块怪读。
+///
+/// `hit` is the attacker, damage and `extra` flag that `causeExtraKnockback` passes on to
+/// `LivingEntity.knockback` (true for `attack` and the second stab push, false for the first
+/// 0.4 stab push); only a sulfur cube holding a block reads them.
 fn apply_extra_knockback(
     world: &mut World<'_>,
     entity_id: i32,
     amount: f32,
     yaw: f32,
     is_player: bool,
+    hit: (PlayerId, f32, bool),
 ) {
     if amount <= 0.0 {
         return;
@@ -2258,7 +2267,16 @@ fn apply_extra_knockback(
     if is_player {
         world.knock_back_player(entity_id, f64::from(amount), (f64::from(dx), f64::from(dz)));
     } else {
-        world.knockback_mob(entity_id, f64::from(amount), f64::from(dx), f64::from(dz));
+        let (attacker, damage, extra) = hit;
+        world.knockback_mob_from_player(
+            entity_id,
+            f64::from(amount),
+            f64::from(dx),
+            f64::from(dz),
+            attacker.0,
+            damage,
+            extra,
+        );
     }
 }
 
@@ -2427,7 +2445,15 @@ fn do_sweep(
                     (f64::from(dx), f64::from(dz)),
                 );
             } else {
-                world.knockback_mob(target.id, f64::from(0.4_f32), f64::from(dx), f64::from(dz));
+                world.knockback_mob_from_player(
+                    target.id,
+                    f64::from(0.4_f32),
+                    f64::from(dx),
+                    f64::from(dz),
+                    attacker.0,
+                    enchanted,
+                    false,
+                );
             }
             // 官方 `doSweepAttack` 对每个打中的 nearby 也调一次 `doPostAttackEffects`。
             // Vanilla `doSweepAttack` also calls `doPostAttackEffects` on each hurt nearby.
@@ -3097,13 +3123,21 @@ fn stab_hit(
     };
     if setup.spec.deals_knockback {
         // `causeExtraKnockback(0.4)` 再 `causeExtraKnockback(getKnockback)`。
-        apply_extra_knockback(world, target.id, 0.4, setup.yaw, target.is_player);
+        apply_extra_knockback(
+            world,
+            target.id,
+            0.4,
+            setup.yaw,
+            target.is_player,
+            (attacker, total, false),
+        );
         apply_extra_knockback(
             world,
             target.id,
             setup.knockback,
             setup.yaw,
             target.is_player,
+            (attacker, total, true),
         );
     }
     if hit {
@@ -3905,13 +3939,21 @@ fn kinetic_stab_hit(
         world.hurt_mob(target.id, source, total)
     };
     if plan.knockback {
-        apply_extra_knockback(world, target.id, 0.4, setup.yaw, target.is_player);
+        apply_extra_knockback(
+            world,
+            target.id,
+            0.4,
+            setup.yaw,
+            target.is_player,
+            (attacker, total, false),
+        );
         apply_extra_knockback(
             world,
             target.id,
             setup.knockback,
             setup.yaw,
             target.is_player,
+            (attacker, total, true),
         );
     }
     if hurt || plan.knockback {

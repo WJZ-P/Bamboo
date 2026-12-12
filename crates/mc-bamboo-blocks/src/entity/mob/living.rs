@@ -4333,6 +4333,29 @@ pub(crate) fn hurt_server(
                 me,
             );
         }
+        // 吞了方块时对 `#sulfur_cube_with_block_immune_to` 免疫：只挨
+        // `dealDefaultKnockback(source, amount, true)`，`hurtServer` 返回真。
+        // Holding a block makes it immune to `#sulfur_cube_with_block_immune_to`: only the
+        // `dealDefaultKnockback(source, amount, true)` push, and `hurtServer` returns true.
+        if super::sulfur_cube::immune_with_block(mob, &source) {
+            if !source.kind.no_knockback() {
+                let (dx, dz) = source
+                    .knockback_direction(me.position)
+                    .unwrap_or((0.0, 0.0));
+                let attacker = source.attacker;
+                knockback_from(
+                    me,
+                    mob,
+                    || attacker.and_then(|uid| super::sulfur_cube::Hitter::of(&*ctx, uid)),
+                    f64::from(0.4_f32),
+                    dx,
+                    dz,
+                    amount,
+                    false,
+                );
+            }
+            return true;
+        }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
     // 放行前把破坏方块倒计时和空闲射击计数推进。
@@ -4625,7 +4648,17 @@ fn hurt_living(
             let (dx, dz) = source
                 .knockback_direction(me.position)
                 .unwrap_or((0.0, 0.0));
-            knockback(me, mob, f64::from(0.4_f32), dx, dz);
+            let attacker = source.attacker;
+            knockback_from(
+                me,
+                mob,
+                || attacker.and_then(|uid| super::sulfur_cube::Hitter::of(&*ctx, uid)),
+                f64::from(0.4_f32),
+                dx,
+                dz,
+                amount,
+                false,
+            );
         }
     }
     if mob.is_dead_or_dying() {
@@ -5080,6 +5113,34 @@ pub(crate) fn registered_sound_name(
 }
 
 /// `LivingEntity.knockback`。
+/// `LivingEntity.knockback(strength, x, z, source, amount, extra)`：吞了方块的硫磺方块怪在
+/// 攻击者（`source.getEntity()`）存在时走 [`super::sulfur_cube::hit_knockback`]，其余照
+/// [`knockback`]。`hitter` 只在前一种情况下才会被读。
+///
+/// `LivingEntity.knockback(strength, x, z, source, amount, extra)`: a sulfur cube holding a
+/// block with an attacker (`source.getEntity()`) takes [`super::sulfur_cube::hit_knockback`],
+/// everything else [`knockback`]. `hitter` is only read in the first case.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn knockback_from(
+    me: &mut Entity,
+    mob: &mut Mob,
+    hitter: impl FnOnce() -> Option<super::sulfur_cube::Hitter>,
+    strength: f64,
+    dx: f64,
+    dz: f64,
+    amount: f32,
+    extra: bool,
+) {
+    if mob.mob_type == super::MobType::SulfurCube
+        && super::sulfur_cube::has_body_item(mob)
+        && let Some(hitter) = hitter()
+        && super::sulfur_cube::hit_knockback(me, mob, &hitter, strength, dx, dz, amount, extra)
+    {
+        return;
+    }
+    knockback(me, mob, strength, dx, dz);
+}
+
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
     if mob.mob_type == super::MobType::EnderDragon && super::ender_dragon::ignores_knockback(mob) {
