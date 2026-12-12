@@ -732,7 +732,6 @@ impl LevelView for CommandLevel<'_> {
         self.region
             .global
             .clocks()
-            .into_iter()
             .find(|(name, _)| *name == clock)
             .map(|(_, instance)| instance.total_ticks)
     }

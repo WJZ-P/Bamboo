@@ -710,6 +710,15 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                         keyed::Content::Enchantment(tag) => enchantments.push(tag),
                     }
                 }
+                // 三个内置维度类型引用的时钟必须能绑定。
+                // The clocks referenced by the built-in dimension types must resolve.
+                if name == mc_bamboo_data::keyed::WORLD_CLOCK {
+                    for clock in mc_bamboo_data::registries::world_clock::NAMES {
+                        if !keys.iter().any(|key| key == clock) {
+                            errors.push(format!("{name}: missing dimension clock {clock}"));
+                        }
+                    }
+                }
                 let data = match name {
                     mc_bamboo_data::keyed::JUKEBOX_SONG => KeyedData::Songs(songs),
                     mc_bamboo_data::keyed::INSTRUMENT => KeyedData::Instruments(instruments),
@@ -743,10 +752,6 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                         .map_err(|error| format!("{key}: {error}"))
                 });
                 trades.get_or_insert_with(FrozenTrades::default).trades = layer;
-            }
-            "minecraft:world_clock" => {
-                let decoded = decode_table(table.name, &files, &mut errors, timeline::world_clock);
-                changed.push((table.name, decoded.entries));
             }
             "minecraft:timeline" => {
                 let clocks: Vec<String> = effective(&resources, "minecraft:world_clock")

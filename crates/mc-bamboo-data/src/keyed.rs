@@ -34,6 +34,7 @@ pub const KEYED_TABLES: &[&str] = &[
     JUKEBOX_SONG,
     TRIM_MATERIAL,
     TRIM_PATTERN,
+    WORLD_CLOCK,
 ];
 
 /// `minecraft:banner_pattern`。
@@ -54,6 +55,8 @@ pub const JUKEBOX_SONG: &str = "minecraft:jukebox_song";
 pub const TRIM_MATERIAL: &str = "minecraft:trim_material";
 /// `minecraft:trim_pattern`。
 pub const TRIM_PATTERN: &str = "minecraft:trim_pattern";
+/// `minecraft:world_clock`。
+pub const WORLD_CLOCK: &str = "minecraft:world_clock";
 /// `minecraft:trial_spawner`：试炼刷怪笼配置。只在服务端用，不同步给客户端，所以不在
 /// [`KEYED_TABLES`] 里。
 ///

@@ -13,6 +13,7 @@
 
 pub use mc_bamboo_core::DimId;
 
+#[cfg(test)]
 use crate::registries::world_clock;
 
 pub use crate::generated::dimensions::{END, NETHER, OVERWORLD};
@@ -87,7 +88,8 @@ impl DimensionFacts {
 
     /// 缺省时钟在 `minecraft:world_clock` 注册表里的编号。
     pub fn default_clock_id(&self) -> Option<i32> {
-        self.default_clock.and_then(world_clock::by_name)
+        self.default_clock
+            .and_then(|name| crate::keyed::id(crate::keyed::WORLD_CLOCK, name))
     }
 
     /// 官方 `Level.canHaveWeather()`：有天空光、没有顶、而且不是末地。

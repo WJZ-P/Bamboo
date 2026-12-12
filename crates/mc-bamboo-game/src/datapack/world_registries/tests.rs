@@ -933,6 +933,7 @@ fn keyed_packs_renumber_their_tables_and_the_server_follows() {
             "enchantment/aaa.json",
             r##"{"description":"Probe","supported_items":"#minecraft:enchantable/weapon","weight":1,"max_level":3,"min_cost":{"base":1,"per_level_above_first":10},"max_cost":{"base":21,"per_level_above_first":10},"anvil_cost":2,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":1,"per_level_above_first":1}}}]}}"##,
         ),
+        ("world_clock/aaa.json", "{}"),
         (
             "damage_type/aaa.json",
             r#"{"message_id":"probe","scaling":"never","exhaustion":0.5,"effects":"freezing"}"#,

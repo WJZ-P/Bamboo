@@ -281,6 +281,9 @@ fn damage_type(fields: &Map<String, Value>) -> Result<(DamageType, Vec<(String, 
 /// The direct codec of one keyed table: what the server needs and the network NBT. Dialogs decode
 /// in [`dialog`].
 pub(super) fn decode(registry: &str, value: &Value) -> Result<(Content, Tag), String> {
+    if registry == keyed::WORLD_CLOCK {
+        return super::timeline::world_clock(value).map(|((), tag)| (Content::Keys, tag));
+    }
     if registry == keyed::ENCHANTMENT {
         let tag = super::enchantment::decode(value)?;
         return Ok((Content::Enchantment(tag.clone()), tag));

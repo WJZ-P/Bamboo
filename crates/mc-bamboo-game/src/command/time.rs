@@ -11,7 +11,6 @@ use mc_bamboo_command::{ParsedCommand, Value, argument::suggest_identifier};
 use mc_bamboo_core::DimId;
 use mc_bamboo_data::{
     dimension::DimensionFacts,
-    registries::world_clock,
     timeline::{TimelineSet, occurs_at, resolve_marker},
 };
 use mc_bamboo_protocol::text::{Component, TranslateArg};
@@ -198,10 +197,10 @@ pub(crate) fn suggest_timelines(arguments: &[(String, Value)], lower: &str, out:
 }
 
 fn notify_jump(global: &mut Global, clock: &str, previous: i64, time: i64) {
-    let dim = if clock == THE_END {
-        DimId::End
-    } else {
-        DimId::Overworld
+    let dim = match clock {
+        THE_END => DimId::End,
+        OVERWORLD => DimId::Overworld,
+        _ => return,
     };
     crate::plugin::world_events::time(global, dim, previous, time);
 }
@@ -537,10 +536,9 @@ fn publish(global: &Global, region: &mut Region, name: &str) {
         return;
     };
     let advance_time = global.rules().bool(mc_bamboo_data::gamerules::ADVANCE_TIME);
-    if name == THE_END {
-        region.broadcast_clock(global.time(), world_clock::THE_END, clock, advance_time);
-    } else {
-        region.broadcast_time(global.time(), clock, advance_time);
+    global.publish_clock_ticks();
+    if let Some(id) = global.clock_id(name) {
+        region.broadcast_clock(global.time(), id, clock, advance_time);
     }
 }
 

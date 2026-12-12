@@ -900,6 +900,7 @@ impl World {
         // channel; the compute and Director threads started below take the current
         // generation from the same cell.
         global.packs.adopt_shared(inbox.world_data());
+        global.init_clocks();
         let _bound = global.packs.data.bound.ensure();
         let authoritative_admin = admin.is_some();
         if let Some(init) = admin {
@@ -2903,12 +2904,16 @@ impl World {
             if clock_moved {
                 // `ServerClockManager.modifyClock` 只发被改的那一个时钟。
                 let time = self.master.global.time();
-                let clock = self.master.global.clocks()[0].1;
+                let clock = self.master.global.clock();
                 let frames =
                     crate::links::encode_frames(&mc_bamboo_protocol::packet::play::SetTime {
                         game_time: time.0,
                         clocks: &[mc_bamboo_protocol::packet::play::ClockState {
-                            clock: mc_bamboo_data::registries::world_clock::OVERWORLD,
+                            clock: self
+                                .master
+                                .global
+                                .clock_id("minecraft:overworld")
+                                .expect("主世界时钟已绑定"),
                             ticks: clock.total_ticks,
                             partial: clock.partial_tick,
                             rate: clock.network_rate(advance_time),

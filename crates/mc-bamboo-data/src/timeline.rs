@@ -15,7 +15,10 @@
 //! the attribute tracks the server reads are kept; client-only tracks (sky colours, fog...) only go
 //! into the configuration frames.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, AtomicI64, Ordering},
+};
 
 /// 服务端从时间线上读的环境属性。
 ///
@@ -257,14 +260,62 @@ impl Timeline {
 /// One world's timelines: the whole table (indexed by world id) and which ones each dimension
 /// type layers (official `DimensionType.timelines()`, expanded from its tag when the world opens
 /// and fixed across `/reload`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub struct TimelineSet {
     pub timelines: Vec<Timeline>,
     /// （维度类型键，按标签顺序的时间线下标）。 / (Dimension type key, timeline indexes in tag order).
     pub dimensions: Vec<(String, Vec<usize>)>,
+    // 非主世界时钟的读数只在主控推进或跳时后发布。岛不需要接触可写的时钟实例。
+    // Publish other clock readings after ticks and jumps. Islands never access writable clocks.
+    readings: BTreeMap<String, AtomicI64>,
+}
+
+impl PartialEq for TimelineSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.timelines == other.timelines && self.dimensions == other.dimensions
+    }
 }
 
 impl TimelineSet {
+    /// 绑定维度的轨道，并为它们使用的其他时钟保留读数。
+    /// Bind dimension tracks and keep readings for the other clocks they use.
+    pub fn new(timelines: Vec<Timeline>, dimensions: Vec<(String, Vec<usize>)>) -> Self {
+        let readings = timelines
+            .iter()
+            .filter(|timeline| timeline.clock != "minecraft:overworld")
+            .map(|timeline| (timeline.clock.clone(), AtomicI64::new(0)))
+            .collect();
+        Self {
+            timelines,
+            dimensions,
+            readings,
+        }
+    }
+
+    /// 主控在发布岛的快照前更新非主世界时钟。
+    /// Update non-overworld clocks before publishing island snapshots.
+    pub fn publish_clocks<'a>(&self, clocks: impl Iterator<Item = (&'a str, i64)>) {
+        if !self.readings.is_empty() {
+            for (key, ticks) in clocks {
+                if let Some(reading) = self.readings.get(key) {
+                    reading.store(ticks, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// 取轨道选中的时钟。主世界时钟来自调用方的快照。
+    /// Read the track's clock. The caller supplies the overworld snapshot.
+    pub fn ticks(&self, clock: &str, overworld: i64) -> i64 {
+        if clock == "minecraft:overworld" {
+            overworld
+        } else {
+            self.readings
+                .get(clock)
+                .map_or(0, |reading| reading.load(Ordering::Relaxed))
+        }
+    }
+
     /// 按时钟和标记名取标记的刻和周期。隐藏标记也参与游戏逻辑。
     /// Look up ticks and period by clock and marker, including hidden markers.
     pub fn marker(&self, clock: &str, name: &str) -> Option<(i64, Option<i64>)> {

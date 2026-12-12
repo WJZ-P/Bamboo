@@ -19,11 +19,11 @@ use mc_bamboo_data::{
 };
 
 /// 包改了时间线时这个维度上属性的值；没改时是 `None`，调用方走快路径。`base` 是维度层之后的值，
-/// 时间线一律按主世界时钟的刻求值。
+/// 每条时间线使用自己的时钟。
 ///
 /// The attribute's value in this dimension when packs changed timelines; `None` otherwise, and
 /// the caller takes the fast path. `base` is the value after the dimension layer; timelines are
-/// sampled at the overworld clock tick.
+/// sampled on their respective clocks.
 #[inline]
 pub fn value(
     attribute: Attribute,
@@ -52,7 +52,11 @@ pub fn apply(
     let mut value = base;
     for timeline in set.for_dimension(type_key) {
         if let Some(track) = timeline.track(attribute) {
-            let argument = sample(track, timeline.period, clock_ticks);
+            let argument = sample(
+                track,
+                timeline.period,
+                set.ticks(&timeline.clock, clock_ticks),
+            );
             value = modify(track.modifier, value, argument);
         }
     }
@@ -522,16 +526,16 @@ mod tests {
             }],
             markers: Vec::new(),
         };
-        let set = TimelineSet {
-            timelines: vec![
+        let set = TimelineSet::new(
+            vec![
                 timeline("probe:a", Modifier::Or, true),
                 timeline("probe:b", Modifier::Override, false),
             ],
-            dimensions: vec![
+            vec![
                 ("minecraft:overworld".to_owned(), vec![0, 1]),
                 ("minecraft:the_nether".to_owned(), vec![0]),
             ],
-        };
+        );
         let at = |key| apply(&set, key, Attribute::MonstersBurn, Value::Bool(false), 0);
         assert_eq!(at("minecraft:overworld"), Value::Bool(false));
         assert_eq!(at("minecraft:the_nether"), Value::Bool(true));

@@ -568,7 +568,7 @@ pub(crate) fn skip_night(
     if !advance_time {
         return false;
     }
-    let previous = global.clocks()[0].1.total_ticks;
+    let previous = global.clock().total_ticks;
     // 标记缺失或已经到达时只同步时钟，不清掉小数刻。
     // Missing or current markers still sync the clock but keep its fraction.
     let next = if let Some(set) = global

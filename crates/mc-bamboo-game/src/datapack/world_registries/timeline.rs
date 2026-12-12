@@ -783,10 +783,9 @@ pub(crate) fn timeline_set(
             Some((format!("{namespace}:{name}"), list))
         })
         .collect();
-    Some(mc_bamboo_data::timeline::TimelineSet {
-        timelines,
-        dimensions,
-    })
+    Some(mc_bamboo_data::timeline::TimelineSet::new(
+        timelines, dimensions,
+    ))
 }
 
 fn index_of(timelines: &[Timeline], key: &str) -> Option<usize> {

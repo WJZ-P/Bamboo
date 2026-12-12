@@ -2249,3 +2249,143 @@ fn inserted_timeline_rebinds_dimension_tags_and_moves_the_sleep_marker() {
     crate::sleep::skip_night(&mut world.global, true, false);
     assert_eq!(world.global.clock().total_ticks, 230);
 }
+
+#[test]
+fn pack_world_clocks_tick_sync_and_resume_by_key_after_renumbering() {
+    use crate::{global::Clock, save_session::SaveSession};
+    use mc_bamboo_data::{
+        dimension::{DimId, DimensionFacts},
+        gamerules::ADVANCE_TIME,
+    };
+    use mc_bamboo_protocol::packet::play::{ClockState, SetTime};
+
+    let packs = Packs::new("world-clocks");
+    packs.pack("clocks");
+    packs.write("clocks/data/probe/world_clock/alpha.json", "{}");
+    packs.write(
+        "clocks/data/probe/timeline/short.json",
+        r#"{
+        "clock":"probe:alpha","period_ticks":20,
+        "time_markers":{"probe:start":{"ticks":3,"show_in_commands":true}},
+        "tracks":{"minecraft:gameplay/sky_light_level":{"keyframes":[
+            {"ticks":0,"value":4},{"ticks":10,"value":14}]}}
+    }"#,
+    );
+    packs.write(
+        "clocks/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values":["probe:short"]}"#,
+    );
+    let open = || {
+        let mut world = harness(&[], &[]);
+        world.global.packs =
+            PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+        world.global.init_clocks();
+        world.global.publish(&mut world.region);
+        world
+    };
+    let mut world = open();
+    let _binding = world.global.packs.data.bind();
+    let current = |world: &Harness| *world.global.clock_named("probe:alpha").unwrap();
+    assert_eq!(current(&world), Clock::default());
+    assert_eq!(
+        DimensionFacts::of(DimId::Overworld).default_clock_id(),
+        Some(1)
+    );
+    assert_eq!(DimensionFacts::of(DimId::End).default_clock_id(), Some(2));
+    world.run("time of probe:alpha set probe:start");
+    assert_eq!(current(&world).total_ticks, 3);
+    assert_eq!(world.global.sky_darken_of(DimId::Nether), 8);
+    world.run("time of probe:alpha rate 0.5");
+    world.global.tick_clocks();
+    assert_eq!(current(&world).partial_tick, 0.5);
+    world.run("time of probe:alpha add 20");
+    world.run("time of probe:alpha pause");
+    world.global.tick_clocks();
+    assert_eq!(
+        current(&world),
+        Clock {
+            total_ticks: 23,
+            partial_tick: 0.5,
+            rate: 0.5,
+            paused: true
+        }
+    );
+    assert_eq!(world.global.clock().total_ticks, 2);
+    world.run("execute store result score #ticks x run time of probe:alpha query time");
+    world.run("execute store result score #short x run time of probe:alpha query probe:short");
+    world.run(
+        "execute store result score #laps x run time of probe:alpha query probe:short repetition",
+    );
+    assert_eq!(world.score("#ticks"), Some(23));
+    assert_eq!(world.score("#short"), Some(3));
+    assert_eq!(world.score("#laps"), Some(1));
+    world.run("time query probe:short");
+    assert_eq!(world.count("commands.time.wrong_timeline_for_clock"), 1);
+    let paused = ClockState {
+        clock: 0,
+        ticks: 23,
+        partial: 0.5,
+        rate: 0.0,
+    };
+    let has_sync = |world: &Harness, clocks: &[ClockState]| {
+        let frame = crate::links::encode_frames(&SetTime {
+            game_time: 0,
+            clocks,
+        });
+        world
+            .sink
+            .0
+            .lock()
+            .unwrap()
+            .windows(frame.len())
+            .any(|bytes| bytes == frame)
+    };
+    assert!(has_sync(&world, &[paused]));
+    world.global.publish(&mut world.region);
+    world.region.send_time(world.id, world.global.time());
+    world.region.links.flush();
+    let overworld = ClockState {
+        clock: 1,
+        ticks: 2,
+        partial: 0.0,
+        rate: 1.0,
+    };
+    assert!(has_sync(
+        &world,
+        &[
+            paused,
+            overworld,
+            ClockState {
+                clock: 2,
+                ..overworld
+            }
+        ]
+    ));
+    let dir = Packs::new("clock-save");
+    let (mut save, _) = SaveSession::open(&dir.0).unwrap();
+    save.save_all(&world.global, 1234).unwrap();
+    save.close();
+
+    packs.write("clocks/data/probe/world_clock/aaa.json", "{}");
+    let mut restored = open();
+    let _restored_binding = restored.global.packs.data.bind();
+    let (save, _) = SaveSession::open(&dir.0).unwrap();
+    save.startup()
+        .apply(&mut restored.global, &mut restored.region, 0);
+    assert_eq!(restored.global.clock_id("probe:alpha"), Some(1));
+    assert_eq!(
+        restored.global.clock_named("probe:aaa"),
+        Some(&Clock::default())
+    );
+    assert_eq!(current(&restored), current(&world));
+    assert_eq!(restored.global.sky_darken_of(DimId::Nether), 8);
+    restored.run("time of probe:alpha resume");
+    restored.global.rules_mut().assign(ADVANCE_TIME, "false");
+    restored.global.tick_clocks();
+    assert_eq!(current(&restored).total_ticks, 23);
+    restored.global.rules_mut().assign(ADVANCE_TIME, "true");
+    restored.global.tick_clocks();
+    assert_eq!(current(&restored).total_ticks, 24);
+    assert_eq!(current(&restored).partial_tick, 0.0);
+    assert_eq!(restored.global.sky_darken_of(DimId::Nether), 7);
+}

@@ -16,6 +16,7 @@ use mc_bamboo_blocks::{
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
 use mc_bamboo_data::dimension::DimensionFacts;
+#[cfg(test)]
 use mc_bamboo_data::registries::world_clock;
 use mc_bamboo_protocol::components::ComponentPatch;
 use mc_bamboo_protocol::packet::play::{
@@ -1364,7 +1365,6 @@ impl Region {
         // `PlayerList.sendLevelInfo` sends `level.getRespawnData()`, the border-adjusted spawn.
         let world_spawn = self.effective_spawn();
         let (time, weather) = (self.global.time, self.global.weather);
-        let clocks = self.global.clocks();
         let border = &self.global.world_border;
         self.links.send(
             id,
@@ -1379,7 +1379,7 @@ impl Region {
                 warning_time: border.warning_time(),
             },
         );
-        self.send_time(id, time, &clocks);
+        self.send_time(id, time);
         self.links.send(
             id,
             &SetDefaultSpawnPosition {
@@ -1432,13 +1432,6 @@ impl Region {
         self.links.send(id, &self.global.ticking.step);
     }
 
-    /// 把主世界时钟的当前状态发给所有人。`/time` 改了主世界之后调用。
-    ///
-    /// Broadcasts the overworld clock. Called after `/time` changes it.
-    pub(crate) fn broadcast_time(&mut self, time: GameTime, clock: Clock, advance_time: bool) {
-        self.broadcast_clock(time, world_clock::OVERWORLD, clock, advance_time);
-    }
-
     /// 把指定注册表 ID 的时钟发给所有人：官方 `ServerClockManager.modifyClock`
     /// 只带被改的那一个时钟。
     ///
@@ -1466,19 +1459,10 @@ impl Region {
     pub(crate) fn broadcast_all_clocks(
         &mut self,
         time: GameTime,
-        clocks: &[(&'static str, Clock)],
+        clocks: impl Iterator<Item = Clock>,
         advance_time: bool,
     ) {
-        let states: Vec<_> = clocks
-            .iter()
-            .map(|(name, clock)| {
-                let id = match *name {
-                    "minecraft:the_end" => world_clock::THE_END,
-                    _ => world_clock::OVERWORLD,
-                };
-                clock_state(id, *clock, advance_time)
-            })
-            .collect();
+        let states = clock_states(clocks, advance_time);
         self.links.broadcast(&crate::links::encode_frames(&SetTime {
             game_time: time.0,
             clocks: &states,
@@ -1496,18 +1480,11 @@ impl Region {
         }));
     }
 
-    fn send_time(&mut self, id: PlayerId, time: GameTime, clocks: &[(&'static str, Clock)]) {
-        let advance_time = self.global.time_advances();
-        let states: Vec<_> = clocks
-            .iter()
-            .map(|(name, clock)| {
-                let id = match *name {
-                    "minecraft:the_end" => world_clock::THE_END,
-                    _ => world_clock::OVERWORLD,
-                };
-                clock_state(id, *clock, advance_time)
-            })
-            .collect();
+    pub(crate) fn send_time(&mut self, id: PlayerId, time: GameTime) {
+        let states = clock_states(
+            self.global.clocks().map(|(_, clock)| clock),
+            self.global.time_advances(),
+        );
         self.links.send(
             id,
             &SetTime {
@@ -1528,6 +1505,16 @@ impl Region {
     pub(crate) fn max_players(&self) -> i32 {
         self.max_players
     }
+}
+
+fn clock_states(
+    clocks: impl Iterator<Item = Clock>,
+    advance_time: bool,
+) -> Vec<mc_bamboo_protocol::packet::play::ClockState> {
+    clocks
+        .enumerate()
+        .map(|(id, clock)| clock_state(id as i32, clock, advance_time))
+        .collect()
 }
 
 /// 官方 `ClockInstance.packNetworkState` 的一项。

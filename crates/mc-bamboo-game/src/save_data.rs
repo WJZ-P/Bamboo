@@ -169,18 +169,17 @@ pub(crate) fn unmodelled_game_rules(tag: &Tag) -> Vec<(String, Tag)> {
     parse_game_rules(tag).map_or_else(Vec::new, |parsed| parsed.unmodelled)
 }
 
-/// 把两份世界时钟编成 `world_clocks.dat` 的 `data` 复合标签。
+/// 把所有世界时钟编成 `world_clocks.dat` 的 `data` 复合标签。
 /// 官方 `PackedClockStates.CODEC` 是 `Codec.unboundedMap(WorldClock.CODEC, ClockState.CODEC)`，
 /// 键是注册名字符串；`ClockState.CODEC` 必填 `total_ticks`，其余三项是可选字段。
 ///
-/// Encode both world clocks into the `data` compound of `world_clocks.dat`.
+/// Encode all registered clocks into the `data` compound of `world_clocks.dat`.
 /// Vanilla uses `Codec.unboundedMap(WorldClock.CODEC, ClockState.CODEC)` with
 /// registry-name keys; `ClockState.CODEC` requires `total_ticks` and makes the
 /// other three fields optional.
 pub(crate) fn world_clocks_tag(global: &crate::global::Global) -> Tag {
     let entries = global
-        .clocks()
-        .into_iter()
+        .registered_clocks()
         .map(|(name, clock)| {
             (
                 name.to_owned(),
@@ -203,17 +202,17 @@ pub(crate) fn world_clocks_tag(global: &crate::global::Global) -> Tag {
 /// Decode `world_clocks.dat`; any bad entry invalidates the whole file (vanilla's
 /// `resultOrPartial` plus the default constructor). Unknown registry names are
 /// rejected by the official key codec, so they invalidate it too.
-pub(crate) fn parse_world_clocks(tag: &Tag) -> Option<Vec<(&'static str, Clock)>> {
+fn parse_world_clocks<'a>(
+    tag: &'a Tag,
+    global: &crate::global::Global,
+) -> Option<Vec<(&'a str, Clock)>> {
     let Tag::Compound(entries) = tag else {
         return None;
     };
     let mut parsed = Vec::with_capacity(entries.len());
     for (name, value) in entries {
-        let clock_name = match name.as_str() {
-            "minecraft:overworld" => "minecraft:overworld",
-            "minecraft:the_end" => "minecraft:the_end",
-            _ => return None,
-        };
+        let clock_name = name.as_str();
+        global.clock_named(clock_name)?;
         let total_ticks = get_long(value, "total_ticks")?;
         let partial_tick = match get(value, "partial_tick") {
             Some(Tag::Float(v)) if v.is_finite() => *v,
@@ -566,10 +565,15 @@ impl StartupData {
             *global.world_border_mut() =
                 mc_bamboo_blocks::world_border::WorldBorder::restore(settings, game_time);
         }
-        if let Some(clocks) = self.world_clocks.as_ref().and_then(parse_world_clocks) {
+        if let Some(clocks) = self
+            .world_clocks
+            .as_ref()
+            .and_then(|tag| parse_world_clocks(tag, global))
+        {
             for (name, state) in clocks {
                 global.restore_clock(name, state);
             }
+            global.publish_clock_ticks();
         }
         if let Some(tag) = &self.wandering_trader {
             // `GlobalView` 是全服一份的权威副本，启动时读档只改它。
@@ -744,7 +748,7 @@ mod tests {
         end.total_ticks = 123;
         end.paused = true;
         let tag = world_clocks_tag(&global);
-        let parsed = parse_world_clocks(&tag).expect("合法的世界时钟存档");
+        let parsed = parse_world_clocks(&tag, &global).expect("合法的世界时钟存档");
         assert_eq!(parsed.len(), 2);
 
         let mut restored = crate::global::Global::default();
@@ -758,7 +762,7 @@ mod tests {
             "minecraft:overworld".to_owned(),
             Tag::Compound(vec![("total_ticks".to_owned(), Tag::Long(7))]),
         )]);
-        let parsed = parse_world_clocks(&minimal).expect("只带必填字段也合法");
+        let parsed = parse_world_clocks(&minimal, &global).expect("只带必填字段也合法");
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].1.total_ticks, 7);
         assert_eq!(parsed[0].1.partial_tick, 0.0);
@@ -822,7 +826,10 @@ mod tests {
             Tag::List(Vec::new()),
         ];
         for tag in bad {
-            assert!(parse_world_clocks(&tag).is_none(), "坏档 {tag:?}");
+            assert!(
+                parse_world_clocks(&tag, &crate::global::Global::default()).is_none(),
+                "坏档 {tag:?}"
+            );
         }
     }
 
