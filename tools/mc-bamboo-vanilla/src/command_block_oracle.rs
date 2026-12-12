@@ -38,6 +38,8 @@ pub(crate) const CASES: &[&str] = &[
     "say",
     "data_merge_chest_comparator",
     "clone_automatic",
+    "clone_move_neighbor",
+    "clone_move_comparator",
 ];
 
 /// 比一道 `command_block_case`：一致时 `None`，不一致时给出第一处差异。

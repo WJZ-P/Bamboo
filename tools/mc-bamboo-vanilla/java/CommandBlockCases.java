@@ -261,6 +261,29 @@ final class CommandBlockCases {
                         + " ;; @3 clone 2 -60 12 4 -60 12 2 -60 14",
                 new int[][] {{2, -60, 12}, {3, -60, 12}, {4, -60, 12}, {2, -60, 14}, {3, -60, 14}, {4, -60, 14}},
                 NONE, NONE),
+        // `clone … move` 清空源区时写空气带邻居更新：旁边的命令方块断电（`powered` 变假），
+        // 之后再通电又跑一次。
+        // `clone … move` writes air with neighbour updates while clearing the source: the
+        // command block next to it loses power (`powered` turns false) and runs again when
+        // powered anew.
+        new Case("clone_move_neighbor", 8,
+                "setblock 2 -60 12 command_block[facing=east]"
+                        + " ;; data merge block 2 -60 12 {Command:\"scoreboard players add #total result 1\"}"
+                        + " ;; @1 setblock 3 -60 12 redstone_block"
+                        + " ;; @3 clone 3 -60 12 3 -60 12 3 -60 15 replace move"
+                        + " ;; @5 setblock 1 -60 12 redstone_block",
+                new int[][] {{2, -60, 12}},
+                new int[][] {{1, -60, 12}, {3, -60, 12}, {3, -60, 15}}, NONE),
+        // 同样的邻居更新让比较器重读身后的箱子：读数不变，不会掉成 0。
+        // The same neighbour update makes a comparator read the chest behind it again: the
+        // reading stays and does not drop to 0.
+        new Case("clone_move_comparator", 7,
+                "setblock 5 -60 12 chest"
+                        + " ;; data merge block 5 -60 12 {Items:[{Slot:0b,id:\"minecraft:stone\",count:64}]}"
+                        + " ;; setblock 4 -60 12 comparator[facing=west]"
+                        + " ;; setblock 3 -60 12 stone"
+                        + " ;; @3 clone 3 -60 12 3 -60 12 3 -60 15 replace move",
+                NONE, new int[][] {{3, -60, 12}, {3, -60, 15}}, new int[][] {{4, -60, 12}}),
     };
 
     static void run(Writer out, ExecuteOracle.Official official) throws Exception {

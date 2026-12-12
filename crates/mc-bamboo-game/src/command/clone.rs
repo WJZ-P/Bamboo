@@ -43,6 +43,7 @@ enum Filter {
     Filtered,
 }
 
+#[derive(Clone, Copy)]
 struct Style {
     mode: CloneMode,
     filter: Filter,
@@ -75,19 +76,25 @@ struct Side<'a, 'w, 't> {
     tables: &'a mut EntityTables<'t>,
 }
 
-/// 官方 `clone` 的前三段：收集，清空目标区，放方块和方块实体。`to` 是目标在别的维度时的那一边
-/// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。返回放成功的格数和第四段
-/// （非 strict 时的邻居更新，`(位置, 原来的状态)`，按放的顺序）要更新的格子：邻居更新会让命令
-/// 方块、比较器读写方块实体，要等方块实体表放回 `Region` 以后由调用方做。
+/// 收集好的一次复制：按放置顺序排的格子、其中带方块实体的格子，以及 `Mode.MOVE` 要清空的
+/// 源格（官方的 `Deque`：没有方块实体也不实心的放前面）。
 ///
-/// The first three stages of vanilla `clone`: collect, clear the destination, place the
-/// blocks and block entities. `to` is the destination side when it is another dimension
-/// (`clone from … to …`); `None` within one dimension, where everything reads and writes
-/// `from`. Returns the number of placed cells and the cells stage four (the neighbour updates
-/// when not strict, `(position, previous state)` in placing order) must update: those updates
-/// make command blocks and comparators read and write block entities, so the caller runs them
-/// once the block entity tables are back in the `Region`.
-fn clone_in<'w, 't>(
+/// One collected clone: the cells in placing order, those of them with a block entity, and the
+/// source cells `Mode.MOVE` clears (vanilla's `Deque`: cells that are neither block entities
+/// nor solid go first).
+struct Plan {
+    blocks: Vec<BlockInfo>,
+    with_entity: Vec<BlockInfo>,
+    sources: VecDeque<BlockPos>,
+}
+
+/// 官方 `clone` 的第一段：检查范围和加载，再按 z、y、x 收集。`to` 是目标在别的维度时的那一边
+/// （`clone from … to …`），同一个维度时是 `None`，读写都在 `from` 上。
+///
+/// Stage one of vanilla `clone`: check the bounds and loading, then collect in z, y, x order.
+/// `to` is the destination side when it is another dimension (`clone from … to …`); `None`
+/// within one dimension, where everything reads `from`.
+fn plan_clone<'w, 't>(
     from: Side<'_, 'w, 't>,
     mut to: Option<Side<'_, 'w, 't>>,
     begin: BlockPos,
@@ -95,7 +102,7 @@ fn clone_in<'w, 't>(
     destination: BlockPos,
     filter: &SourceFilter,
     style: Style,
-) -> Result<(i32, Vec<(BlockPos, BlockState)>), CommandFail> {
+) -> Result<Plan, CommandFail> {
     let Side {
         world: source,
         tables: source_tables,
@@ -107,14 +114,6 @@ fn clone_in<'w, 't>(
             match &mut to {
                 Some(side) => &mut *side.world,
                 None => &mut *source,
-            }
-        };
-    }
-    macro_rules! target_tables {
-        () => {
-            match &mut to {
-                Some(side) => &mut *side.tables,
-                None => &mut *source_tables,
             }
         };
     }
@@ -196,39 +195,97 @@ fn clone_in<'w, 't>(
         }
     }
 
-    // 官方 `clone` 的标志：strict 时是 816 | 2，普通是 2（只通知客户端）。
-    let flags = if style.strict { 816 | 2 } else { 2 };
-    let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
-    let air = BlockState(mc_bamboo_data::blocks::AIR);
-    // 官方 `Mode.MOVE` 的清空在放目标区之前：先把源格子换成屏障（避免旧方块
-    // 掉落），再写成空气。这样源区和目标区重叠时，重叠格子上放好的新方块
-    // 不会被之后的清空抹掉。
-    if style.mode == CloneMode::Move {
-        for pos in &sources {
-            source.set_block(*pos, barrier, flags | 816);
-        }
-        let clear_flags = if style.strict { flags } else { 3 };
-        for pos in &sources {
-            source.set_block(*pos, air, clear_flags);
-            remove_entity(source_tables, *pos);
-        }
-    }
-
     let mut blocks = solid;
     blocks.extend(with_entity.iter().cloned());
     blocks.extend(other);
+    Ok(Plan {
+        blocks,
+        with_entity,
+        sources,
+    })
+}
+
+/// 官方 `clone` 的标志：strict 时是 816 | 2，普通是 2（只通知客户端）。
+///
+/// Vanilla `clone`'s flags: 816 | 2 when strict, otherwise 2 (clients only).
+fn place_flags(strict: bool) -> u32 {
+    if strict { 816 | 2 } else { 2 }
+}
+
+/// 官方 `Mode.MOVE` 的清空，在放目标区之前：先把源格子换成屏障（不掉落、不更新邻居），再
+/// 写成空气（非 strict 时带邻居更新）。调用方先把源格的方块实体拿掉，并让方块实体表留在
+/// `Region` 里：空气引起的邻居更新会让旁边的命令方块、比较器读写它们自己的方块实体。源区和
+/// 目标区重叠时，重叠格子之后会被新方块盖掉。
+///
+/// Vanilla `Mode.MOVE` clearing, before the destination: first swap the source cells for
+/// barriers (no drops, no neighbour updates), then write air (with neighbour updates when not
+/// strict). The caller removes the source block entities first and leaves the block entity
+/// tables in the `Region`: the neighbour updates from the air make nearby command blocks and
+/// comparators read and write their own block entities. Where source and destination
+/// overlap, the new blocks later cover the overlapping cells.
+fn clear_sources(world: &mut World, sources: &VecDeque<BlockPos>, strict: bool) {
+    let flags = place_flags(strict);
+    let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
+    let air = BlockState(mc_bamboo_data::blocks::AIR);
+    for pos in sources {
+        world.set_block(*pos, barrier, flags | 816);
+    }
+    let clear_flags = if strict { flags } else { 3 };
+    for pos in sources {
+        world.set_block(*pos, air, clear_flags);
+    }
+}
+
+/// 官方 `clone` 的第三段：清空目标区，放方块和方块实体。返回放成功的格数和第四段（非 strict
+/// 时的邻居更新，`(位置, 原来的状态)`，按放的顺序）要更新的格子：邻居更新会让命令方块、
+/// 比较器读写方块实体，要等方块实体表放回 `Region` 以后由调用方做。
+///
+/// Stage three of vanilla `clone`: clear the destination, place the blocks and block entities.
+/// Returns the number of placed cells and the cells stage four (the neighbour updates when not
+/// strict, `(position, previous state)` in placing order) must update: those updates make
+/// command blocks and comparators read and write block entities, so the caller runs them once
+/// the block entity tables are back in the `Region`.
+fn place_clone<'w, 't>(
+    from: Side<'_, 'w, 't>,
+    mut to: Option<Side<'_, 'w, 't>>,
+    plan: &Plan,
+    style: Style,
+) -> (i32, Vec<(BlockPos, BlockState)>) {
+    let Side {
+        world: source,
+        tables: source_tables,
+    } = from;
+    macro_rules! target {
+        () => {
+            match &mut to {
+                Some(side) => &mut *side.world,
+                None => &mut *source,
+            }
+        };
+    }
+    macro_rules! target_tables {
+        () => {
+            match &mut to {
+                Some(side) => &mut *side.tables,
+                None => &mut *source_tables,
+            }
+        };
+    }
+    let flags = place_flags(style.strict);
+    let barrier = BlockState(mc_bamboo_data::blocks::BARRIER);
     // 官方先用屏障清掉目标区（反序），再正序放新方块。
-    for info in blocks.iter().rev() {
+    // Vanilla clears the destination with barriers (in reverse), then places in order.
+    for info in plan.blocks.iter().rev() {
         target!().set_block(info.pos, barrier, flags | 816);
         remove_entity(target_tables!(), info.pos);
     }
     let mut count = 0;
-    for info in &blocks {
+    for info in &plan.blocks {
         if target!().set_block(info.pos, info.state, flags) {
             count += 1;
         }
     }
-    for info in &with_entity {
+    for info in &plan.with_entity {
         if let Some(entity) = &info.entity {
             write_entity(target_tables!(), info.pos, entity);
             if entity.command_block.is_some() {
@@ -240,17 +297,66 @@ fn clone_in<'w, 't>(
             }
         }
         // 官方为带方块实体的格子再放一次状态，触发方块实体的刷新。
+        // Vanilla sets the state again on block-entity cells to refresh the block entity.
         target!().set_block(info.pos, info.state, flags);
     }
     let updates = if style.strict {
         Vec::new()
     } else {
-        blocks
+        plan.blocks
             .iter()
             .map(|info| (info.pos, info.previous))
             .collect()
     };
-    Ok((count, updates))
+    (count, updates)
+}
+
+/// 把两边的方块实体表从 `Region` 里拿出来，各建一个方块世界交给 `work`，跑完把表放回去、
+/// 发出两边的效果。`target` 是别的维度时的目标那一边。
+///
+/// Take both sides' block entity tables out of their `Region`s, build a block world for each
+/// and hand them to `work`; afterwards put the tables back and send both sides' effects.
+/// `target` is the destination side in another dimension.
+fn with_sides<R>(
+    source: &mut Region,
+    mut target: Option<&mut Region>,
+    id: PlayerId,
+    work: impl for<'a, 'w, 't> FnOnce(Side<'a, 'w, 't>, Option<Side<'a, 'w, 't>>) -> R,
+) -> R {
+    let mut source_tables = Tables::take(source);
+    let mut target_tables = target.as_deref_mut().map(Tables::take);
+    let (result, source_effects, target_effects) = {
+        let (mut source_level, source_ticks) = source.block_level();
+        let mut source_world = World::new(&mut source_level, source_ticks);
+        let mut target_parts = target.as_deref_mut().map(Region::block_level);
+        let mut target_world = target_parts
+            .as_mut()
+            .map(|(level, ticks)| World::new(level, ticks));
+        let mut source_borrow = source_tables.borrow();
+        let mut target_borrow = target_tables.as_mut().map(Tables::borrow);
+        let result = work(
+            Side {
+                world: &mut source_world,
+                tables: &mut source_borrow,
+            },
+            match (&mut target_world, &mut target_borrow) {
+                (Some(world), Some(tables)) => Some(Side { world, tables }),
+                _ => None,
+            },
+        );
+        let source_effects = source_world.into_effects();
+        let target_effects = target_world.map(World::into_effects);
+        (result, source_effects, target_effects)
+    };
+    source_tables.put(source);
+    if let (Some(tables), Some(target)) = (target_tables, target.as_deref_mut()) {
+        tables.put(target);
+    }
+    interaction::send_effects(source, Some(id), &source_effects);
+    if let (Some(effects), Some(target)) = (target_effects, target) {
+        interaction::send_effects(target, Some(id), &effects);
+    }
+    result
 }
 
 fn intersects(a: BlockPos, b: BlockPos, c: BlockPos, d: BlockPos) -> bool {
@@ -452,45 +558,33 @@ fn clone_command(
     let result = {
         let (source, mut target) = region.pair_mut(from, to);
         let filter = SourceFilter::new(source, begin, end, filter.as_ref());
-        let mut source_tables = Tables::take(source);
-        let mut target_tables = target.as_deref_mut().map(Tables::take);
-        let result = {
-            let (mut source_level, source_ticks) = source.block_level();
-            let mut source_world = World::new(&mut source_level, source_ticks);
-            let mut target_parts = target.as_deref_mut().map(Region::block_level);
-            let mut target_world = target_parts
-                .as_mut()
-                .map(|(level, ticks)| World::new(level, ticks));
-            let mut source_borrow = source_tables.borrow();
-            let mut target_borrow = target_tables.as_mut().map(Tables::borrow);
-            let result = clone_in(
-                Side {
-                    world: &mut source_world,
-                    tables: &mut source_borrow,
-                },
-                match (&mut target_world, &mut target_borrow) {
-                    (Some(world), Some(tables)) => Some(Side { world, tables }),
-                    _ => None,
-                },
-                begin,
-                end,
-                destination,
-                &filter,
-                style,
-            );
-            let source_effects = source_world.into_effects();
-            let target_effects = target_world.map(World::into_effects);
-            (result, source_effects, target_effects)
-        };
-        source_tables.put(source);
-        if let (Some(tables), Some(target)) = (target_tables, target.as_deref_mut()) {
-            tables.put(target);
-        }
-        let (result, source_effects, target_effects) = result;
-        interaction::send_effects(source, Some(id), &source_effects);
-        if let (Some(effects), Some(target)) = (target_effects, target.as_deref_mut()) {
-            interaction::send_effects(target, Some(id), &effects);
-        }
+        let plan = with_sides(source, target.as_deref_mut(), id, |from, to| {
+            plan_clone(from, to, begin, end, destination, &filter, style)
+        });
+        // 第二段（`Mode.MOVE`）：方块实体表留在 `Region` 里清空源区，邻格的命令方块、比较器
+        // 收到的邻居更新读写得到它们自己的方块实体。
+        // Stage two (`Mode.MOVE`): clear the source with the block entity tables left in the
+        // `Region`, so neighbouring command blocks and comparators reach their own block
+        // entities from the neighbour updates.
+        let result = plan.map(|plan| {
+            if style.mode == CloneMode::Move {
+                for pos in &plan.sources {
+                    source.containers.remove(pos);
+                    source.block_items.remove(pos);
+                    source.command_blocks.remove(pos);
+                }
+                let effects = {
+                    let (mut level, ticks) = source.block_level();
+                    let mut world = World::new(&mut level, ticks);
+                    clear_sources(&mut world, &plan.sources, style.strict);
+                    world.into_effects()
+                };
+                interaction::send_effects(source, Some(id), &effects);
+            }
+            with_sides(source, target.as_deref_mut(), id, |from, to| {
+                place_clone(from, to, &plan, style)
+            })
+        });
         // 第四段：方块实体表放回去以后，在目标那一边反序更新邻居。
         // Stage four: with the block entity tables back, update neighbours on the destination
         // side in reverse.
