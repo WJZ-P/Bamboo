@@ -368,15 +368,25 @@ pub(crate) fn processor_lists() -> Result<&'static ProcessorLists, String> {
 static PRIMED_HEIGHTS: crate::worldgen_side_cache::TerrainSideCache<Heightmaps> =
     crate::worldgen_side_cache::TerrainSideCache::new(256);
 
-/// 这块地形 prime 出来的六张高度图。一块地形会出现在周围 9 个中心的地物视图里，每个
-/// 视图都从同一份方块自顶向下扫一遍；这里扫一次留着（一份 6 KB），各视图拷走自己那份
-/// 再随地物的写去改。对拍的改坏开关（`perf` 特性的 `heightmap_break`）打开时不走缓存。
-///
-/// The six heightmaps primed from this terrain. A terrain appears in the feature
-/// views of nine centers and each view scans the same blocks top-down; scan once
-/// and keep it (6 KB each), and let every view copy its own to update as features
-/// write. The oracle's break switch (`heightmap_break` under `perf`) bypasses the
-/// cache.
+// CARVERS 快照已从最终方块算过六张图。地形按 x+16*z 存首个空位，地物按
+// 16*x+z 存地面。手工构造的视图可能缺图，仍从方块重算。
+// CARVERS already computed all six maps. Convert first-free heights in x+16*z
+// order to ground heights in 16*x+z order. Synthetic views can omit the maps.
+fn terrain_heights(terrain: &GeneratedChunk) -> Option<Heightmaps> {
+    let read = |name| {
+        let map: &[i32; 256] = terrain.heightmaps.get(name)?.as_slice().try_into().ok()?;
+        Some(std::array::from_fn(|i| map[(i % 16) * 16 + i / 16] - 1))
+    };
+    Some(Heightmaps {
+        world_surface_wg: read("WORLD_SURFACE_WG")?,
+        world_surface: read("WORLD_SURFACE")?,
+        ocean_floor_wg: read("OCEAN_FLOOR_WG")?,
+        ocean_floor: read("OCEAN_FLOOR")?,
+        motion_blocking: read("MOTION_BLOCKING")?,
+        motion_blocking_no_leaves: read("MOTION_BLOCKING_NO_LEAVES")?,
+    })
+}
+
 fn primed_heights(
     config: &WorldGenConfig,
     x: i32,
@@ -388,7 +398,9 @@ fn primed_heights(
     if mc_bamboo_worldgen::perf::heightmap_break().is_some() {
         return Ok(Arc::new(prime()));
     }
-    PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || Ok(prime()))
+    PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || {
+        Ok(terrain_heights(terrain).unwrap_or_else(prime))
+    })
 }
 
 thread_local! {
@@ -1820,6 +1832,44 @@ mod tests {
         // 两次调用拿到同一个进程级实例。
         // Two calls return the same process-wide instance.
         assert!(std::ptr::eq(cached, processor_lists().unwrap()));
+    }
+
+    #[test]
+    fn converted_terrain_heights_match_a_fresh_scan() {
+        let mut chunk = crate::worldgen::generate_chunk(&normal(42), 2, -3).unwrap();
+        for row in &mut chunk.blocks {
+            row.fill(mc_bamboo_data::blocks::AIR);
+        }
+        for i in 1..256 {
+            chunk.blocks[i][i] = mc_bamboo_data::blocks::STONE;
+            chunk.blocks[i + 1][i] = mc_bamboo_data::blocks::OAK_LEAVES;
+            chunk.blocks[i + 2][i] = mc_bamboo_data::blocks::WATER;
+        }
+        for (name, map) in &mut chunk.heightmaps {
+            let top = match *name {
+                "OCEAN_FLOOR" | "OCEAN_FLOOR_WG" => 1,
+                _ => 2,
+            };
+            map[0] = MIN_Y;
+            for i in 1..256 {
+                map[(i % 16) * 16 + i / 16] = MIN_Y + i as i32 + top + 1;
+            }
+        }
+        let expected = prime_heightmaps(&chunk.blocks, MIN_Y, WORLD_HEIGHT);
+        let actual = terrain_heights(&chunk).unwrap();
+        assert_eq!(actual.world_surface_wg, expected.world_surface_wg);
+        assert_eq!(actual.world_surface, expected.world_surface);
+        assert_eq!(actual.ocean_floor_wg, expected.ocean_floor_wg);
+        assert_eq!(actual.ocean_floor, expected.ocean_floor);
+        assert_eq!(actual.motion_blocking, expected.motion_blocking);
+        assert_eq!(
+            actual.motion_blocking_no_leaves,
+            expected.motion_blocking_no_leaves
+        );
+        chunk.heightmaps.get_mut("WORLD_SURFACE").unwrap().pop();
+        assert!(terrain_heights(&chunk).is_none());
+        chunk.heightmaps.clear();
+        assert!(terrain_heights(&chunk).is_none());
     }
 
     #[test]
