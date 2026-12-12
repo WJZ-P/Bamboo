@@ -2706,6 +2706,22 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn compost_layers(&self, attempt: crate::level::CompostAttempt<'_>) -> Option<i32> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.compost_layers(attempt)
+    }
+
+    fn workstation_fuel(
+        &self,
+        pos: BlockPos,
+        items: &[ItemStack],
+        fuel: &ItemStack,
+        station: mc_bamboo_recipes::FuelStation,
+    ) -> Option<(i32, f32)> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.workstation_fuel(pos, items, fuel, station)
+    }
+
     fn block_loot_drops(
         &mut self,
         state: BlockState,

@@ -2013,7 +2013,8 @@ fn workstation_fuel_uses_the_machine_position_and_consumes_each_random_number_on
         .chunks
         .set_block(stand_pos, blocks::BREWING_STAND);
     let (mut level, ticks) = harness.region.block_level();
-    let mut world = World::new(&mut level, ticks);
+    let mut recording = mc_bamboo_blocks::recording::Recording::new(&mut level);
+    let mut world = World::new(&mut recording, ticks);
     let mut furnace = FurnaceEntity::new(pos, CookingKind::Smelting);
     furnace.bind_recipes(&recipes);
     furnace.set_item(0, ItemStack::new(items::RAW_IRON, 1));
@@ -2082,6 +2083,10 @@ fn compost_layers_follow_the_stack_and_the_interacting_entity() {
         source: None,
     };
     assert_eq!(level.compost_layers(attempt), Some(5));
+    assert_eq!(
+        mc_bamboo_blocks::recording::Recording::new(&mut level).compost_layers(attempt),
+        Some(5)
+    );
     assert_eq!(
         level.compost_layers(CompostAttempt {
             source: Some(CompostSource::Villager(actor.position)),
