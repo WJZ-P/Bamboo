@@ -630,7 +630,7 @@ fn random_spawn_mob_at(
     pos: BlockPos,
 ) -> Option<&'static MobSpawnerDef> {
     if category == MobCategory::WaterAmbient
-        && biome_tag_contains(
+        && spawn::biome_tag_contains(
             "minecraft:reduced_water_ambient_spawns",
             world.biome_id(pos),
         )
@@ -1521,16 +1521,6 @@ fn nearest_player_distance_sqr(players: &[Vec3], x: f64, y: f64, z: f64) -> Opti
             dx * dx + dy * dy + dz * dz
         })
         .reduce(f64::min)
-}
-
-/// 群系标签查询，只有刷怪相关的两个标签用得到。
-pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
-    mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .filter(|group| group.registry == "minecraft:worldgen/biome")
-        .flat_map(|group| group.tags.iter())
-        .any(|tag| tag.name == name && tag.ids.contains(&biome))
 }
 
 #[cfg(test)]
