@@ -1623,6 +1623,15 @@ typedef struct BambooRecipeDiscover {
     BambooHandle player;
     BambooStr recipe;
 } BambooRecipeDiscover;
+#define BAMBOO_RECIPE_BOOK_CLICK ((uint16_t)125)
+typedef struct BambooRecipeBookClick {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t container;
+    int32_t display;
+    BambooStr recipe;
+    uint8_t use_max_items;
+} BambooRecipeBookClick;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

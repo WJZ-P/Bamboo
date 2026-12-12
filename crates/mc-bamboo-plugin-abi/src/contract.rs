@@ -3067,6 +3067,23 @@ macro_rules! records {
                 /// 回调期内有效的配方键 / Callback-scoped recipe key.
                 recipe: Str,
             });
+        number!(/// 配方书摆料 / Recipe book placement.
+            RECIPE_BOOK_CLICK: u16 = 125);
+        record!(/// 可在移动物品前取消 / Cancellable before moving items.
+            RecipeBookClick {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 菜单编号 / Container id.
+                container: i32,
+                /// 显示编号 / Display id.
+                display: i32,
+                /// 回调期内有效的配方键 / Callback-scoped recipe key.
+                recipe: Str,
+                /// 摆尽可能多份 / Place as many as possible.
+                use_max_items: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

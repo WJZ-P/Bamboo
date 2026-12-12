@@ -1,13 +1,18 @@
 use super::super::tests::Harness;
-use crate::recipe_book;
+use crate::{menu, recipe_book};
 use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi};
+use mc_bamboo_data::{blocks, items};
+use mc_bamboo_protocol::item::ItemStack;
+use mc_bamboo_recipes::{RecipeDisplays, RecipeManager};
 use std::{path::Path, sync::Mutex};
 
 struct Recipes;
+static CLICKS: Mutex<Vec<(i32, i32, u8)>> = Mutex::new(Vec::new());
 static LEARNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 impl Plugin for Recipes {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.event(abi::RECIPE_DISCOVER, abi::NORMAL, false, 0)?;
+        reg.event(abi::RECIPE_BOOK_CLICK, abi::NORMAL, false, 0)?;
         Ok(Self)
     }
     fn on_enable(&self) -> Status {
@@ -17,6 +22,15 @@ impl Plugin for Recipes {
         Status::OK
     }
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
+        if let EventData::RecipeBookClick(e) = event.data {
+            assert_eq!(unsafe { e.recipe.as_str() }, Some("minecraft:oak_planks"));
+            CLICKS
+                .lock()
+                .unwrap()
+                .push((e.container, e.display, e.use_max_items));
+            assert_eq!(event.set_cancelled(e.use_max_items != 0), Status::OK);
+            return Ok(());
+        }
         let EventData::RecipeDiscover(e) = event.data else {
             unreachable!()
         };
@@ -61,4 +75,34 @@ fn recipe_discovery_skips_known_and_special_recipes() {
     assert!(r.players[&id].recipe_book.contains(planks.id));
     assert!(!r.players[&id].recipe_book.contains(stick.id));
     assert!(!r.players[&id].recipe_book.contains(special.id));
+
+    let display = |key| {
+        RecipeDisplays::global()
+            .ids_of(RecipeManager::global().index(key).unwrap())
+            .start as i32
+    };
+    let entry = display(planks.id);
+    r.players.get_mut(&id).unwrap().inventory.slots[36] = ItemStack::new(items::OAK_LOG, 3);
+    menu::on_place_recipe(r, id, 0, display(stick.id), false);
+    menu::on_place_recipe(r, id, 0, i32::MAX, false);
+    menu::on_place_recipe(r, id, 1, entry, false);
+    menu::on_place_recipe(r, id, 0, entry, true);
+    assert_eq!(r.players[&id].inventory.slots[36].count, 3);
+    assert!(r.players[&id].inventory.slots[0].is_empty());
+    let pos = mc_bamboo_core::BlockPos::containing(r.players[&id].position()).offset(1, 0, 0);
+    r.chunks.set_block(pos, blocks::CRAFTING_TABLE);
+    assert!(menu::station::try_open(r, id, pos));
+    let mid = r.menus[&id].container_id;
+    menu::on_place_recipe(r, id, mid, entry, true);
+    assert_eq!(r.players[&id].inventory.slots[36].count, 3);
+    menu::on_place_recipe(r, id, mid, entry, false);
+    assert_eq!(r.players[&id].inventory.slots[36].count, 2);
+    assert_eq!(
+        r.menus[&id].station.as_ref().unwrap().slot_item(0),
+        ItemStack::new(items::OAK_PLANKS, 4)
+    );
+    assert_eq!(
+        *CLICKS.lock().unwrap(),
+        [(0, entry, 1), (mid, entry, 1), (mid, entry, 0)]
+    );
 }

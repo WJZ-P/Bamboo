@@ -365,6 +365,34 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn recipe_book_click(
+    r: &mut Region,
+    id: PlayerId,
+    container: i32,
+    display: i32,
+    recipe: &str,
+    use_max_items: bool,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::RecipeBookClick {
+            header: header::<abi::RecipeBookClick>(),
+            player: handle(id),
+            container,
+            display,
+            recipe: abi::Str::borrowed(recipe),
+            use_max_items: u8::from(use_max_items),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn recipe_discover(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,

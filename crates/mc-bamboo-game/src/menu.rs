@@ -1660,7 +1660,26 @@ pub(crate) fn on_place_recipe(
     if !known || mc_bamboo_recipes::placement(recipe).is_impossible_to_place() {
         return;
     }
-    if open.is_some() {
+    let in_menu = open.is_some();
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::RECIPE_BOOK_CLICK) != 0
+        && open.is_none_or(|menu| {
+            menu.station
+                .as_ref()
+                .is_some_and(|station| station.is_recipe_book_menu())
+        })
+        && crate::plugin::recipe_book_click(
+            region,
+            id,
+            container_id,
+            display,
+            recipe.id,
+            use_max_items,
+        )
+    {
+        resend_current_menu(region, id);
+        return;
+    }
+    if in_menu {
         station::place_in_menu(region, id, recipe, entry.display_bytes(), use_max_items);
     } else {
         station::place_in_inventory(region, id, recipe, entry.display_bytes(), use_max_items);
@@ -2133,6 +2152,11 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     if drag_end {
         station::reset_drag(region, id);
     }
+    resend_current_menu(region, id);
+    true
+}
+
+fn resend_current_menu(region: &mut Region, id: PlayerId) {
     if let Some(mut menu) = region.menus.remove(&id) {
         if let Some(s) = &mut menu.station {
             station::resend(region, id, s);
@@ -2143,7 +2167,6 @@ fn refuse_click(region: &mut Region, id: PlayerId, packet: &ClickPacket) -> bool
     } else {
         station::resend_inventory(region, id);
     }
-    true
 }
 
 /// 通用点击（箱子 / 工作站 / 商人菜单的付款格和玩家物品栏）。
