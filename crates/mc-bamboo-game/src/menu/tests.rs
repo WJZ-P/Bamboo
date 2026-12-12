@@ -674,6 +674,66 @@ fn the_ender_chest_contents_belong_to_the_player() {
     assert_eq!(slots[0], ItemStack::new(items::DIAMOND, 2));
 }
 
+/// 官方 `sendChestLockedNotifications`：锁住的箱子先发 `container.isLocked`（快捷栏上方），
+/// 再在箱子中心播 `block.chest.locked`（方块类、音量和音高都是 1），菜单不开。
+///
+/// Vanilla `sendChestLockedNotifications`: a locked chest sends the `container.isLocked`
+/// overlay, then plays `block.chest.locked` at the chest centre (blocks source, volume and
+/// pitch 1); no menu opens.
+#[test]
+fn a_locked_chest_shows_the_message_and_plays_the_locked_sound() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+
+    let mut fixture = Fixture::new();
+    let pos = Fixture::chest_pos();
+    fixture.place(pos, blocks::CHEST);
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        kinds::LOCK,
+        PatchEntry::Set(ComponentValue::Lock(mc_bamboo_nbt::Tag::Compound(vec![(
+            "items".to_owned(),
+            mc_bamboo_nbt::Tag::String("minecraft:tripwire_hook".to_owned()),
+        )]))),
+    );
+    fixture.region.block_items.insert(pos, patch);
+    fixture
+        .region
+        .players
+        .get_mut(&fixture.id)
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    fixture.take_frames();
+    assert!(!open_block(&mut fixture.region, fixture.id, pos));
+    assert!(!fixture.region.menus.contains_key(&fixture.id));
+
+    let frames = fixture.take_frames();
+    let ids: Vec<i32> = frames.iter().map(|frame| frame.id).collect();
+    assert_eq!(ids, [clientbound::SYSTEM_CHAT, clientbound::SOUND]);
+    assert!(
+        frames[0]
+            .body
+            .windows(18)
+            .any(|window| window == b"container.isLocked")
+    );
+    let mut sound = frames[1].reader();
+    assert_eq!(
+        sound.varint(),
+        Ok(i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:block.chest.locked"
+        )) + 1)
+    );
+    assert_eq!(
+        sound.varint(),
+        Ok(i32::from(mc_bamboo_data::sounds::BLOCKS.id()))
+    );
+    for coordinate in [pos.x, pos.y, pos.z] {
+        assert_eq!(sound.i32(), Ok(coordinate * 8 + 4));
+    }
+    assert_eq!(sound.f32(), Ok(1.0));
+    assert_eq!(sound.f32(), Ok(1.0));
+}
+
 /// 改了名的箱子打开时标题就是那个名字，官方 `Nameable.getDisplayName`。
 #[test]
 fn a_named_chest_opens_with_its_name_as_the_title() {

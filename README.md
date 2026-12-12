@@ -1949,7 +1949,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   放下的方块实体只留官方 `applyImplicitComponents` 读的那几项，物品上多出来的组件
   （比如旗帜上的 `lore`）不进方块实体，中键也还不回来。
 - 容器的锁按 `LockCode.canUnlock` 拦人：旁观者直接开，其他人要主手物品通过 `ItemPredicate`。
-  打不开时发 `container.isLocked` 的覆盖层消息，没有开锁失败的音效包（官方这段也不发声音包）。
+  打不开时照官方 `sendChestLockedNotifications` 发 `container.isLocked` 的覆盖层消息，再在容器中心（双箱是两半的中点）
+  播 `block.chest.locked`，附近的玩家都听得到。
   双箱两边都要能开，提示用先有自定义名的那一侧，否则是 `container.chestDouble`。
   潜影盒先看头顶空间，被挡住时不提示上锁。末影箱没有这把锁。
   谓词支持物品集合、数量区间、`components` 精确匹配，以及 `DataComponentPredicates` 注册表里全部

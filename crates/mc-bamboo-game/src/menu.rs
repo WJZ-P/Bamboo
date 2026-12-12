@@ -1453,13 +1453,14 @@ fn vehicle_container_event(
     crate::interaction::send_effects(region, None, &effects);
 }
 
-/// 锁住了就发 `container.isLocked`，菜单不开。旁观者和末影箱不查锁。
+/// 锁住了就照官方 `BaseContainerBlockEntity.sendChestLockedNotifications` 发
+/// `container.isLocked`（快捷栏上方），再在容器中心（双箱是两半的中点）以无来源的
+/// `playSound` 播 `block.chest.locked`，菜单不开。旁观者和末影箱不查锁。
 ///
-/// 官方同时播 `CHEST_LOCKED`。这里没有音效包，只发快捷栏上方的提示。
-///
-/// A lock sends `container.isLocked` and does not open the menu. Spectators and
-/// ender chests skip the check. Vanilla also plays `CHEST_LOCKED`; there is no
-/// sound packet, so only the overlay is sent.
+/// A lock follows vanilla `BaseContainerBlockEntity.sendChestLockedNotifications`: the
+/// `container.isLocked` overlay, then `block.chest.locked` played with no source at the
+/// container's centre (the midpoint of both halves of a double chest); no menu opens.
+/// Spectators and ender chests skip the check.
 pub(super) fn locked_message(
     region: &mut Region,
     id: PlayerId,
@@ -1487,6 +1488,29 @@ pub(super) fn locked_message(
     //
     // Official `sendOverlayMessage` → `sendSystemMessage(message, true)`; overlay always arrives.
     crate::chat::send_system_message(region, id, &content, true);
+    let positions = target.positions();
+    let count = positions.len().max(1) as f64;
+    let (x, y, z) = positions.iter().fold((0.0, 0.0, 0.0), |(x, y, z), pos| {
+        (
+            x + f64::from(pos.x) + 0.5,
+            y + f64::from(pos.y) + 0.5,
+            z + f64::from(pos.z) + 0.5,
+        )
+    });
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.play_sound(
+            Vec3::new(x / count, y / count, z / count),
+            mc_bamboo_data::sounds::sound_event("minecraft:block.chest.locked"),
+            mc_bamboo_data::sounds::BLOCKS,
+            1.0,
+            1.0,
+            false,
+        );
+        world.into_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
     true
 }
 
