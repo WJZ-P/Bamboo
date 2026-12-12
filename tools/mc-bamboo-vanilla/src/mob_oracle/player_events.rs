@@ -46,7 +46,7 @@ pub(super) struct PlayerEventsCase {
     #[serde(default, rename = "itemSteps")]
     item_steps: Vec<[i32; 10]>,
     #[serde(default)]
-    pickups: Vec<[i32; 3]>,
+    pickups: Vec<[i32; 5]>,
     /// 场景有 `watch` 时每刻每名玩家的着火刻数。
     /// Each player's remaining fire ticks per tick, when the scene has `watch`.
     #[serde(default)]
@@ -287,6 +287,25 @@ impl Report {
                 ));
             }
         }
+        if name.starts_with("player_event_mine_") {
+            let silk = name.ends_with("_silk_touch");
+            let kind = if silk {
+                mc_bamboo_data::items::DIAMOND_ORE
+            } else {
+                mc_bamboo_data::items::DIAMOND
+            };
+            let count: i64 = case
+                .mob_drops
+                .last()
+                .into_iter()
+                .flatten()
+                .filter(|drop| drop[0] == i64::from(kind))
+                .map(|drop| drop[1])
+                .sum();
+            if count != if name.ends_with("_fortune") { 5 } else { 2 } {
+                self.mismatch(format!("{name}: unexpected official ore drops {count}"));
+            }
+        }
         if name.contains("hurt_pvp_reach_") {
             let hit = case
                 .melee_states
@@ -338,7 +357,9 @@ impl Report {
         }
         for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
-            if name.starts_with("player_event_rider_pickup_") {
+            if name.starts_with("player_event_rider_pickup_")
+                || name.starts_with("player_event_mine_")
+            {
                 let expected = case.pickups.get(index);
                 if expected.is_none() || expected != tick.pickup.as_ref() {
                     self.mismatch(format!(
@@ -482,7 +503,7 @@ impl Report {
             }
             if case
                 .scene
-                .get("traceMobHits")
+                .get("traceDrops")
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
                 && case.mob_drops.get(index) != Some(&tick.mob_drops)

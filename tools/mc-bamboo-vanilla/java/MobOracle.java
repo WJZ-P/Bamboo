@@ -36233,7 +36233,11 @@ public final class MobOracle {
 
             /** `player_action` 的 `START_DESTROY_BLOCK`。 / `player_action` `START_DESTROY_BLOCK`. */
             Sc destroy(int tick, int player, int x, int y, int z, Direction face) {
-                JsonObject a = act(tick, "destroy", player);
+                return destroy(tick, player, x, y, z, face, false);
+            }
+
+            Sc destroy(int tick, int player, int x, int y, int z, Direction face, boolean finish) {
+                JsonObject a = act(tick, finish ? "finishDestroy" : "destroy", player);
                 a.add("pos", spawnInts(x, y, z));
                 a.addProperty("face", face.get3DDataValue());
                 return this;
@@ -37489,6 +37493,20 @@ public final class MobOracle {
         }
 
         private static void gear(List<Sc> all) {
+            for (String kind : List.of("plain", "fortune", "silk_touch")) {
+                Sc sc = new Sc("mine_" + kind, 42);
+                sc.liveBlocks = true;
+                JsonObject pick = give(sc.player(), "main", Items.DIAMOND_PICKAXE, 1);
+                if (!kind.equals("plain")) enchant(pick, kind, kind.equals("fortune") ? 3 : 1);
+                sc.move(1, 0, 2.5, 64.0, 0.5, true);
+                for (int z = 0; z < 2; z++) {
+                    int start = 3 + 17 * z;
+                    sc.block(5, 64, z, Blocks.DIAMOND_ORE.defaultBlockState()).watch(5, 64, z);
+                    sc.destroy(start, 0, 5, 64, z, Direction.WEST);
+                    sc.destroy(start + 13, 0, 5, 64, z, Direction.WEST, true);
+                }
+                all.add(sc);
+            }
             for (String kind : new String[] {"dry", "wet", "efficiency", "aqua_affinity", "depth_strider",
                     "respiration", "swift_sneak", "soul_speed", "haste", "mining_fatigue", "conduit_power",
                     "breath_of_the_nautilus", "water_breathing"}) {
@@ -39258,7 +39276,8 @@ public final class MobOracle {
             world.gameEventLog = new ArrayList<>();
             world.gameEventSources = true;
             world.respawnsPlayers = true;
-            world.seedMobDrops = scene.mobHits;
+            boolean mining = scene.name.startsWith("player_event_mine_");
+            world.seedMobDrops = scene.mobHits || mining;
             world.liveBlocks = scene.liveBlocks;
             // 真的 `ServerLevel` 构造器就建好 `sleepStatus`；第二名玩家换游戏模式时
             // `updateSleepingPlayerList` 要用它。
@@ -39638,11 +39657,13 @@ public final class MobOracle {
                             connection.handleClientTickEnd(
                                     net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
                         }
-                        case "destroy" -> {
+                        case "destroy", "finishDestroy" -> {
                             JsonArray at = action.getAsJsonArray("pos");
                             connection.handlePlayerAction(
                                     new net.minecraft.network.protocol.game.ServerboundPlayerActionPacket(
-                                            net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
+                                            kind.equals("finishDestroy")
+                                                    ? net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.STOP_DESTROY_BLOCK
+                                                    : net.minecraft.network.protocol.game.ServerboundPlayerActionPacket.Action.START_DESTROY_BLOCK,
                                             new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt()),
                                             Direction.from3DDataValue(action.get("face").getAsInt()), ++sequence));
                         }
@@ -39880,11 +39901,14 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
-                if (scene.name.startsWith("player_event_rider_pickup_")) {
-                    ServerPlayer rider = players.getFirst();
-                    int gems = rider.getInventory().countItem(Items.DIAMOND);
-                    pickups.add(spawnInts(rider.isPassenger() ? 1 : 0, gems, rider.totalExperience));
-                    if (tick == scene.ticks && (!rider.isPassenger() || gems + rider.totalExperience == 0)) {
+                if (mining || scene.name.startsWith("player_event_rider_pickup_")) {
+                    ServerPlayer player = players.getFirst();
+                    int gems = player.getInventory().countItem(Items.DIAMOND);
+                    int mined = player.getInventory().countItem(Items.DIAMOND_ORE);
+                    int damage = player.getMainHandItem().getDamageValue();
+                    pickups.add(spawnInts(player.isPassenger() ? 1 : 0, gems, player.totalExperience, mined, damage));
+                    if (tick == scene.ticks && (mining ? damage != 2
+                            : !player.isPassenger() || gems + player.totalExperience == 0)) {
                         throw new IllegalStateException(scene.name);
                     }
                 }
@@ -39911,6 +39935,8 @@ public final class MobOracle {
                         throw new IllegalStateException(scene.name + " attack missed");
                     }
                     mobHits.add(hits);
+                }
+                if (scene.mobHits || mining) {
                     JsonArray drops = new JsonArray();
                     for (Entity entity : world.tracked) {
                         if (entity.isRemoved()) continue;
@@ -40159,6 +40185,9 @@ public final class MobOracle {
             if (scene.mobHits) {
                 row.addProperty("traceMobHits", true);
                 row.add("mobHits", mobHits);
+            }
+            if (scene.mobHits || mining) {
+                row.addProperty("traceDrops", true);
                 row.add("mobDrops", mobDrops);
             }
             if (scene.meleeTrace) {

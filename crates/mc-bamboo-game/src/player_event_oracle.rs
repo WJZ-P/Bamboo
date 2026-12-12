@@ -70,8 +70,9 @@ pub struct PlayerEventTick {
     /// 使用状态、手中物品、头盔、饥饿、冷却和两种效果。
     /// Use state, held stack, helmet, hunger, cooldown and two effects.
     pub item_step: Option<[i32; 10]>,
-    /// 乘客标记、背包钻石和总经验。 / Passenger flag, diamonds in inventory and total experience.
-    pub pickup: Option<[i32; 3]>,
+    /// 乘客标记、钻石、总经验、钻石矿石和工具损伤。
+    /// Passenger flag, diamonds, total experience, diamond ore and tool damage.
+    pub pickup: Option<[i32; 5]>,
     pub events: Vec<PlayerEvent>,
     /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
     /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
@@ -1400,13 +1401,17 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     )?;
                     send(player, PlayRequest::Other(serverbound::CLIENT_TICK_END))?;
                 }
-                "destroy" => {
+                "destroy" | "finishDestroy" => {
                     let [x, y, z] = ints::<3>(field(action, "pos")?)?;
                     sequence += 1;
                     send(
                         player,
                         PlayRequest::PlayerAction {
-                            action: PlayerActionKind::StartDestroyBlock,
+                            action: if kind == "finishDestroy" {
+                                PlayerActionKind::StopDestroyBlock
+                            } else {
+                                PlayerActionKind::StartDestroyBlock
+                            },
                             pos: BlockPos::new(x, y, z),
                             face: Direction::from_id(int(action, "face")?),
                             sequence,
@@ -1740,7 +1745,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         };
         let mut mob_hits = Vec::new();
         let mut mob_drops = Vec::new();
-        if scene.get("traceMobHits").and_then(Value::as_bool) == Some(true) {
+        if scene.get("traceDrops").and_then(Value::as_bool) == Some(true) {
             for entity in region.entities.iter() {
                 use mc_bamboo_blocks::entity::EntityKind;
                 let (kind, count) = match &entity.kind {
@@ -1759,6 +1764,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     entity.delta.z.to_bits() as i64,
                 ]);
             }
+        }
+        if scene.get("traceMobHits").and_then(Value::as_bool) == Some(true) {
             for &uid in &uids {
                 let Some(entity) = region.entities.get(uid) else {
                     continue;
@@ -1811,17 +1818,22 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         }
         let pickup = if scene.get("tracePickup").and_then(Value::as_bool) == Some(true) {
             let player = &region.players[&senders.first().ok_or("missing rider")?.0];
-            let gems = player
-                .inventory
-                .slots
-                .iter()
-                .filter(|stack| stack.item == mc_bamboo_data::items::DIAMOND)
-                .map(|stack| stack.count)
-                .sum();
+            let count = |item| {
+                player
+                    .inventory
+                    .slots
+                    .iter()
+                    .filter(|stack| stack.item == item)
+                    .map(|stack| stack.count)
+                    .sum()
+            };
             Some([
                 i32::from(player.riding.is_passenger()),
-                gems,
+                count(mc_bamboo_data::items::DIAMOND),
                 player.experience.total,
+                count(mc_bamboo_data::items::DIAMOND_ORE),
+                mc_bamboo_blocks::durability::damage_of(player.inventory.held(Hand::Main))
+                    .unwrap_or(0),
             ])
         } else {
             None

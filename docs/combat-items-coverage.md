@@ -20,11 +20,11 @@
 | `feather_falling` | `combat_zombie_feather_falling` | 摔落保护对摔伤和石笋的减伤 |
 | `fire_aspect` | `player_event_pve_attack_burn_husk` | 火焰附加点燃尸壳 |
 | `fire_protection` | `player_event_hurt_pvp_modifier_fire_protection` | 火焰保护的燃烧和伤害 |
-| `flame` | `shot_bow_enchanted` | 火矢点燃箭 |
-| `fortune` | 单 | 时运影响方块掉落 |
+| `flame` | 单 | 火矢点燃箭 |
+| `fortune` | `player_event_mine_fortune` | 时运 III 连挖两块钻石矿，对照普通镐的产量、经验球和工具损伤 |
 | `frost_walker` | `frost_walker_2` | 牛穿冰霜行者 II 靴子，水面结冰 |
 | `impaling` | `player_event_pve_attack_bonus_impaling_turtle` | 穿刺对海龟加伤 |
-| `infinity` | `shot_bow_infinity` | 无限弓的普通箭消耗和拾取模式 |
+| `infinity` | 单 | 无限弓的普通箭消耗和拾取模式 |
 | `knockback` | `player_event_pve_attack_resistance_armored_husk` | 击退与盔甲击退抗性叠加 |
 | `looting` | `player_event_pve_attack_looting_cow_3` | 抢夺 III 的物品与经验球 |
 | `loyalty` | `trident_loyalty` | 忠诚三叉戟返航 |
@@ -32,17 +32,17 @@
 | `lunge` | `player_attack_spear_stab_lunge` | 突进的冲量、耐久和饥饿消耗 |
 | `lure` | `fishing_bite_catch` | 饵钓 III 咬钩和收竿 |
 | `mending` | `orb_pickup_3` | 实体夹具，经验球修补受损的剑 |
-| `multishot` | `shot_crossbow_multishot` | 多重射击的弹道与弹药 |
-| `piercing` | `shot_crossbow_piercing` | 穿透箭的发射和等级 |
+| `multishot` | 单 | 多重射击的弹道与弹药 |
+| `piercing` | 单 | 穿透箭的发射和等级 |
 | `power` | `arrow_power_punch_hit` | 力量加伤 |
 | `projectile_protection` | `player_event_hurt_pvp_modifier_projectile_protection` | 弹射物保护的减伤 |
 | `protection` | `player_event_hurt_pvp_modifier_protection` | 保护的减伤 |
 | `punch` | `arrow_power_punch_hit` | 冲击的额外击退 |
-| `quick_charge` | `shot_crossbow_quick_charge` | 快速装填时间 |
+| `quick_charge` | 单 | 快速装填时间 |
 | `respiration` | `player_event_gear_respiration` | 水下呼吸的耗氧概率 |
 | `riptide` | `trident_riptide` | 激流自旋命中 |
 | `sharpness` | `player_attack_enchant_sharpness` | 锋利 III 的近战伤害 |
-| `silk_touch` | 单 | 精准采集影响矿石掉落 |
+| `silk_touch` | `player_event_mine_silk_touch` | 精准采集掉落矿石，不生成经验球 |
 | `smite` | `player_event_pve_attack_bonus_smite_husk` | 亡灵杀手对尸壳的加伤 |
 | `soul_speed` | `player_event_gear_soul_speed` | 灵魂疾行进出灵魂土时的速度和移动效率 |
 | `sweeping_edge` | `player_attack_sweeping_edge` | 横扫之刃的副目标伤害 |
