@@ -37701,6 +37701,13 @@ public final class MobOracle {
             Sc disc = click("use_on_jukebox", Items.MUSIC_DISC_CAT, Blocks.JUKEBOX.defaultBlockState(), Direction.WEST);
             disc.players.getFirst().getAsJsonArray("items").get(0).getAsJsonObject().addProperty("label", "Song");
             all.add(disc.useItemOn(3, 0, MAIN, 5, 64, 0, Direction.WEST));
+            Sc song = new Sc("use_on_jukebox_finish", 1448);
+            song.liveBlocks = true;
+            song.block(5, 64, 0, Blocks.JUKEBOX.defaultBlockState()).watch(5, 64, 0);
+            song.block(6, 64, 0, Blocks.REDSTONE_LAMP.defaultBlockState()).watch(6, 64, 0);
+            give(song.player(), "main", Items.MUSIC_DISC_11, 1);
+            song.useItemOn(2, 0, MAIN, 5, 64, 0, Direction.WEST);
+            all.add(song);
             all.add(click("use_on_spawner", Items.SKELETON_SPAWN_EGG, Blocks.SPAWNER.defaultBlockState(), Direction.WEST));
             all.add(click("use_on_trial", Items.BREEZE_SPAWN_EGG, Blocks.TRIAL_SPAWNER.defaultBlockState(), Direction.WEST));
             all.add(spawnerEgg("use_on_spawner_op", Blocks.SPAWNER.defaultBlockState(), true));
@@ -39857,7 +39864,8 @@ public final class MobOracle {
             JsonArray fires = new JsonArray();
             JsonArray frozens = new JsonArray();
             JsonArray watched = new JsonArray();
-            boolean anchor = scene.name.startsWith("player_event_use_on_anchor_");
+            boolean jukebox = scene.name.equals("player_event_use_on_jukebox_finish");
+            boolean traceRandom = jukebox || scene.name.startsWith("player_event_use_on_anchor_");
             JsonArray levelSeeds = new JsonArray();
             JsonArray sounds = new JsonArray();
             JsonArray snowflakes = new JsonArray();
@@ -40272,7 +40280,7 @@ public final class MobOracle {
                         cells.add(Block.getId(world.getBlockState(new BlockPos(at[0], at[1], at[2]))));
                     }
                     watched.add(cells);
-                    if (anchor) levelSeeds.add(levelSeed(world));
+                    if (traceRandom) levelSeeds.add(levelSeed(world));
                     // 每条声音是 [ID, 声源序号, x, y, z, 音量, 音高]，数值都是原始位。
                     // Each sound is [id, source ordinal, x, y, z, volume, pitch], numbers as raw bits.
                     JsonArray heard = new JsonArray();
@@ -40325,6 +40333,12 @@ public final class MobOracle {
                                     step.add(drop.getItem().getCount());
                                 }
                             });
+                    if (jukebox) {
+                        var box = (net.minecraft.world.level.block.entity.JukeboxBlockEntity)
+                                world.getBlockEntity(new BlockPos(5, 64, 0));
+                        var song = box.getSongPlayer();
+                        step.add(song.isPlaying() ? song.getTicksSinceSongStarted() : -1);
+                    }
                     if (scene.name.endsWith("_compass")) {
                         var tracker = held.get(DataComponents.LODESTONE_TRACKER);
                         step.add(tracker != null && tracker.tracked() ? 1 : 0);
@@ -40658,7 +40672,7 @@ public final class MobOracle {
                 row.add("fires", fires);
                 row.add("frozens", frozens);
                 row.add("watched", watched);
-                if (anchor) row.add("levelSeeds", levelSeeds);
+                if (traceRandom) row.add("levelSeeds", levelSeeds);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
             }

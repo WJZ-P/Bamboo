@@ -874,6 +874,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         ),
         (cells, end) => dimension_world(receiver, cells, end, split)?,
     };
+    // 夹具直接在岛里放玩家，不经过登录。长场景也要跑过空服暂停的默认时限。
+    // Fixture players bypass login. Keep long replays running past the empty server timeout.
+    world.master.global.properties.pause_when_empty_seconds = 0;
     world
         .master
         .global
@@ -2051,6 +2054,15 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
             }
             match use_kind {
+                "jukebox_finish" => {
+                    let elapsed = region
+                        .redstone
+                        .playing_jukeboxes()
+                        .into_iter()
+                        .find_map(|(pos, ticks)| (pos == BlockPos::new(5, 64, 0)).then_some(ticks))
+                        .unwrap_or(-1);
+                    block_use.push(elapsed as i32);
+                }
                 "compass" => {
                     use mc_bamboo_data::registries::data_component_type::LODESTONE_TRACKER;
                     if let Some(ComponentValue::LodestoneTracker { tracked, target }) =

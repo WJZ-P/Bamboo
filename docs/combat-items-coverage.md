@@ -187,5 +187,5 @@
 | `spawner` | `player_event_use_on_spawner`、`player_event_use_on_spawner_op`、`player_event_use_on_spawner_guest` | 刷怪蛋改写类型，只有管理员能写入年龄 |
 | `trial_spawner` | `player_event_use_on_trial`、`player_event_use_on_trial_op`、`player_event_use_on_trial_guest` | 检查普通与不祥表的类型、年龄、权重和状态 |
 | `respawn_anchor` | `player_event_use_on_anchor_dry`、`player_event_use_on_anchor_water` | 主世界使用充能锚，逐刻核对破坏、放火、世界随机源、冲量和玩家接触火焰 |
-| `jukebox` | `player_event_use_on_jukebox` | 放入保留自定义名称、播放、弹出唱片和两次方块变化事件 |
+| `jukebox` | `player_event_use_on_jukebox`、`player_event_use_on_jukebox_finish` | 放入、自定义名称、弹出，整首播放计时、音乐事件、世界随机源和相邻红石灯 |
 | `frame_map` | `player_event_use_on_map_frame` | 把地图挂进展示框再旋转，检查地图编号和旋转档位 |

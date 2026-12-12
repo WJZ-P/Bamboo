@@ -488,7 +488,8 @@ impl Report {
                     ));
                 }
             }
-            if name.starts_with("player_event_use_on_anchor_")
+            if (name.starts_with("player_event_use_on_anchor_")
+                || name == "player_event_use_on_jukebox_finish")
                 && case.level_seeds.get(index) != Some(&tick.level_seed)
             {
                 self.mismatch(format!(
