@@ -543,6 +543,12 @@ public final class MobOracle {
                     playWitchThrow(official, out, "witch_throw_undead", 6.5, 7.0F, 911L, 110, true);
                     cases++;
                 }
+                for (String name : List.of("witch_throw_raid_healing", "witch_throw_raid_regeneration")) {
+                    if (selected(out, only, name)) {
+                        playWitchThrow(official, out, name, 24.5, 20.0F, 73L, 95, false);
+                        cases++;
+                    }
+                }
             }
             for (String name : List.of("shot_bow_short_draw", "shot_bow_half_draw", "shot_bow_full_draw",
                     "shot_bow_moving", "shot_bow_enchanted",
@@ -40774,6 +40780,16 @@ public final class MobOracle {
     private static void playWitchThrow(Official official, Writer out, String name, double playerX,
             float playerHealth, long seed, int ticks, boolean withExtras) throws Exception {
         FakeLevel world = FakeLevel.create(official);
+        try {
+            if (name.startsWith("witch_throw_raid_")) world.enableRealPoi();
+            runWitchThrow(official, out, name, playerX, playerHealth, seed, ticks, withExtras, world);
+        } finally {
+            world.closeRealPoi();
+        }
+    }
+
+    private static void runWitchThrow(Official official, Writer out, String name, double playerX,
+            float playerHealth, long seed, int ticks, boolean withExtras, FakeLevel world) throws Exception {
         world.injectedBrightOutside = false;
         world.injectedMonstersBurn = false;
         world.levelEvents = new ArrayList<>();
@@ -40814,6 +40830,25 @@ public final class MobOracle {
         witch.setYBodyRot(0.0F);
         world.tracked.add(witch);
         var extras = new ArrayList<Mob>();
+        int allyHealth = name.startsWith("witch_throw_raid_") ? (name.endsWith("_healing") ? 4 : 5) : 0;
+        if (allyHealth != 0) {
+            RaidScenes.createRaid(new int[]{0, 64, 0, 0, 1, 1, 1, 1}, world, 2);
+            witch.setCurrentRaid(world.raid);
+            witch.setWave(1);
+            var ally = EntityTypes.PILLAGER.create(world, EntitySpawnReason.LOAD);
+            world.entitySeeds.nextLong();
+            setRandom(ally, 77L);
+            ally.setUUID(new UUID(0, 2));
+            ally.snapTo(3.5, 64.0, 0.5, 0.0F, 0.0F);
+            ally.setYHeadRot(0);
+            ally.setYBodyRot(0);
+            ally.setHealth(allyHealth);
+            ally.setNoAi(true);
+            ally.setCurrentRaid(world.raid);
+            ally.setWave(1);
+            world.tracked.add(ally);
+            extras.add(ally);
+        }
         if (withExtras) {
             var cow = new net.minecraft.world.entity.animal.cow.Cow(EntityTypes.COW, world);
             world.entitySeeds.nextLong();
@@ -40920,6 +40955,13 @@ public final class MobOracle {
             zombiePlayerStep(player, playerSink, playerStates, playerPackets, lastSentHealth, tick == 0,
                     name.startsWith("zombie_husk_hunger_"), false);
         }
+        if (allyHealth != 0) {
+            var ally = extras.getFirst();
+            if (ally.hasEffect(MobEffects.REGENERATION) != (allyHealth > 4)
+                    || (allyHealth <= 4 && ally.getHealth() <= allyHealth)) {
+                throw new AssertionError(name + " missed ally " + ally.getHealth());
+            }
+        }
         if (potions.isEmpty() || totalEvents == 0) {
             throw new IllegalStateException("witch throw scenario did not exercise " + name
                     + ": potions=" + potions.size() + " events=" + totalEvents);
@@ -40928,6 +40970,7 @@ public final class MobOracle {
                 + ",\"playerId\":" + playerId + ",\"playerX\":" + playerX
                 + ",\"playerHealth\":" + Float.floatToRawIntBits(playerHealth)
                 + ",\"seed\":" + seed + ",\"withExtras\":" + withExtras
+                + ",\"allyHealth\":" + allyHealth
                 + ",\"blocks\":" + blocks + ",\"shots\":" + potions.size() + ",\"frames\":" + frames + "]"
                 + ",\"playerStates\":" + playerStates + "],\"playerPackets\":" + playerPackets + "]}\n");
     }
