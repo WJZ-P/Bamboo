@@ -689,6 +689,7 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
             return false;
         }
 
+        let source_state = world.block_state(above);
         let mut taken = ItemStack::empty();
         let taken_ok = world.silent_container(above, &mut |container| {
             taken = remove_item(container, slot, 1);
@@ -730,11 +731,15 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
                 world.defer_block_entity_read(DeferredRead::OutputSignal { pos: above, block });
             } else {
                 set_changed(world, above);
+                crate::composter::source_changed_again(world, above, source_state);
             }
             return true;
         }
 
+        // 放回去是对同一个官方容器 `setItem`，输出容器的 `setChanged` 又会清空一次。
+        // Putting it back is `setItem` on the same vanilla container, whose output `setChanged` empties again.
         world.silent_container(above, &mut |container| container.set(slot, item.clone()));
+        crate::composter::source_changed_again(world, above, source_state);
     }
     false
 }
@@ -1032,6 +1037,7 @@ fn suck_minecart_from_above(
             }) {
                 return false;
             }
+            let source_state = world.block_state(above);
             let mut taken = ItemStack::empty();
             if world
                 .silent_container(above, &mut |container| {
@@ -1044,9 +1050,13 @@ fn suck_minecart_from_above(
             let inserted = add_item(&mut Slots::new(cart_items), taken, None);
             if inserted.remaining.is_empty() {
                 set_changed(world, above);
+                crate::composter::source_changed_again(world, above, source_state);
                 return true;
             }
+            // 放回去是对同一个官方容器 `setItem`，输出容器的 `setChanged` 又会清空一次。
+            // Putting it back is `setItem` on the same vanilla container, whose output `setChanged` empties again.
             world.silent_container(above, &mut |container| container.set(slot, item.clone()));
+            crate::composter::source_changed_again(world, above, source_state);
         }
         return false;
     }
@@ -1519,12 +1529,13 @@ pub fn set_changed(world: &mut World, pos: BlockPos) {
             continue;
         }
         // 堆肥桶的容器不是方块实体：官方 `InputContainer` / `OutputContainer` 的 `setChanged`
-        // 只加层或清空（在 [`crate::composter`] 里已经做过），再调一次时槽已空或状态没变，
-        // 不会通知比较器。等级变化引起的通知走的是 `setBlock`。
+        // 只加层或清空，不通知比较器，等级变化引起的通知走的是 `setBlock`。漏斗取骨粉后的
+        // 第二次 `setChanged` 见 [`crate::composter::source_changed_again`]。
         // A composter's container is not a block entity: vanilla `InputContainer` /
-        // `OutputContainer.setChanged` only adds a layer or empties it (already done in
-        // [`crate::composter`]); a second call finds the slot empty or the state unchanged and
-        // notifies no comparator. Level changes reach comparators through `setBlock`.
+        // `OutputContainer.setChanged` only adds a layer or empties it and notifies no
+        // comparator; level changes reach comparators through `setBlock`. The second
+        // `setChanged` after a hopper takes the bone meal is
+        // [`crate::composter::source_changed_again`].
         if state.is_a(BlockAncestor::ComposterBlock) {
             continue;
         }
