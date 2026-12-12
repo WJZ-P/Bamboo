@@ -8240,6 +8240,17 @@ public final class MobOracle {
                 scenes.add(swim);
             }
             // ---- S2：玩家药水效果的状态和出站包 ----
+            // 等级 II 自然到期，再在最后一刻前主动清掉等级 I。
+            // Expire level II naturally, then remove level I just before it would expire.
+            for (var effect : List.of(MobEffects.NAUSEA, MobEffects.INVISIBILITY, MobEffects.BLINDNESS,
+                    MobEffects.NIGHT_VISION, MobEffects.HEALTH_BOOST, MobEffects.SATURATION,
+                    MobEffects.LUCK, MobEffects.UNLUCK, MobEffects.HERO_OF_THE_VILLAGE,
+                    MobEffects.RAID_OMEN, MobEffects.BREATH_OF_THE_NAUTILUS)) {
+                int id = BuiltInRegistries.MOB_EFFECT.getId(effect.value());
+                String key = BuiltInRegistries.MOB_EFFECT.getKey(effect.value()).getPath();
+                scenes.add(effectBase("effect_catalog_" + key, 12)
+                        .effectGive(1, id, 5, 1).effectGive(8, id, 4, 0).effectClear(11, id));
+            }
             scenes.add(effectBase("effect_give_600", 60)
                     .effectGive(1, 9, 600, 1));
             scenes.add(effectBase("effect_give_expire", 8)
@@ -43911,6 +43922,10 @@ public final class MobOracle {
         detect.setAccessible(true);
         detect.invoke(player);
 
+        // 效果夹具各收一份本人和旁观者的包。兆类音效没有排除施加对象。
+        // The effect fixture records both recipients. Omen sounds include the subject.
+        level.bundlePlayer = player;
+        level.bundlePlayerSoundSink = self;
         steps.get(0).add(effectStepJson(player, official));
         all.take();
         self.take();
@@ -44003,6 +44018,8 @@ public final class MobOracle {
     private static String effectStepJson(ServerPlayer player, Official official) throws Exception {
         StringBuilder out = new StringBuilder(1024);
         out.append("{\"hp\":").append(Float.floatToRawIntBits(player.getHealth()));
+        out.append(",\"max_hp\":").append(Float.floatToRawIntBits(player.getMaxHealth()));
+        out.append(",\"luck\":").append(Double.doubleToRawLongBits(player.getAttributeValue(Attributes.LUCK)));
         out.append(",\"abs\":").append(Float.floatToRawIntBits(player.getAbsorptionAmount()));
         out.append(",\"ht\":").append(player.hurtTime);
         out.append(",\"hd\":").append(player.hurtDuration);

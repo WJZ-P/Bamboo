@@ -6830,6 +6830,8 @@ struct EffectScene {
 #[derive(Debug, Deserialize, PartialEq)]
 struct PlayerEffectStepJson {
     hp: i32,
+    max_hp: i32,
+    luck: i64,
     abs: i32,
     ht: i32,
     hd: i32,
@@ -6846,6 +6848,8 @@ struct PlayerEffectStepJson {
 impl PartialEq<mc_bamboo_game::PlayerEffectStep> for PlayerEffectStepJson {
     fn eq(&self, other: &mc_bamboo_game::PlayerEffectStep) -> bool {
         self.hp == other.hp
+            && self.max_hp == other.max_hp
+            && self.luck == other.luck
             && self.abs == other.abs
             && self.ht == other.ht
             && self.hd == other.hd

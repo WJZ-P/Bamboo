@@ -3019,6 +3019,10 @@ pub struct ReplayPlayerEffects {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerEffectStep {
     pub hp: i32,
+    /// 生命上限的原始位。 / Raw maximum health bits.
+    pub max_hp: i32,
+    /// 幸运值的原始位。 / Raw luck attribute bits.
+    pub luck: i64,
     pub abs: i32,
     pub ht: i32,
     pub hd: i32,
@@ -3129,6 +3133,11 @@ pub fn replay_player_effects(
     let step_of = |player: &player::Player| -> PlayerEffectStep {
         PlayerEffectStep {
             hp: player.health.health.to_bits() as i32,
+            max_hp: player_effects::max_health(player).to_bits() as i32,
+            luck: player
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::LUCK)
+                .to_bits() as i64,
             abs: player.health.absorption.to_bits() as i32,
             ht: player.health.hurt_time,
             hd: player.health.hurt_duration,
