@@ -2232,51 +2232,9 @@ pub enum Command {
     ///
     /// Reset the other parent and spawn offspring and XP; the initiating parent is on cooldown.
     BreedAnimals {
-        variant: super::mob::CowVariant,
-        /// `AgeableMob.getLoveCause()`：官方把进度判据发给这名玩家。
-        ///
-        /// `AgeableMob.getLoveCause()`: vanilla credits this player's criterion.
-        lover: Option<[u8; 16]>,
-        wool: u8,
         partner: EntityUid,
         position: mc_bamboo_core::Vec3,
-        /// 熊猫父亲的显性 / 隐性基因（落地时父亲不在实体表里）。
-        ///
-        /// The panda father's main and hidden genes (it is not in the table when this lands).
-        father_genes: Option<(u8, u8)>,
-        /// 父亲的种类和兔子品种：落地时父亲正被拆出来跑 tick，读不到。
-        ///
-        /// The father's type and rabbit variant; it is detached while the command lands.
-        kind: super::mob::MobType,
-        father_rabbit: super::mob::rabbit::Variant,
-        /// 父亲的狐狸品种和求爱者：狐狸幼崽要信任两边的求爱者。
-        ///
-        /// The father's fox variant and love cause; a fox kit trusts both causes.
-        father_fox: super::mob::fox::Variant,
-        father_love: Option<[u8; 16]>,
-        /// 父亲的狼状态和驯服状态：幼崽的品种、主人和项圈色要用。
-        ///
-        /// The father's wolf and taming state, for the pup's variant, owner and collar.
-        father_wolf: Box<(super::mob::wolf::Wolf, super::mob::tame::Tamable)>,
-        /// 猫父亲的状态（落地时父亲正被拆出来跑 tick）。
-        ///
-        /// The cat father's state (detached while the command lands).
-        father_cat: super::mob::cat::Cat,
-        /// 父亲是不是尖叫山羊：山羊幼崽可能随它。
-        ///
-        /// Whether the father is a screaming goat; a kid may take after it.
-        father_screaming: bool,
-        /// 父亲的美西螈花色（落地时父亲不在实体表里）。
-        ///
-        /// The axolotl father's variant (it is not in the table when this lands).
-        father_axolotl: i32,
-        /// 嗅探兽这一窝经验球的数值（`mob_drops` 关着是 `None`）：tick 里已经取过，后面紧跟着
-        /// 的落蛋声音高也在 tick 里取，两次实体随机数的先后和官方一样。
-        ///
-        /// The sniffer's experience orb value (`None` with `mob_drops` off), already drawn in
-        /// the tick so the egg-plop pitch that follows can be drawn there too, keeping the
-        /// entity random order of vanilla.
-        sniffer_orb: Option<i32>,
+        parent: Box<super::mob::living::BreedFather>,
     },
     /// `HurtByTargetGoal.alertOthers` 在狼身上：别的狼 `setTarget(target)`。
     ///
@@ -3792,43 +3750,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::orb::apply_merge(me, &others, value, world)
         }
         Command::BreedAnimals {
-            variant,
-            lover,
-            wool,
             partner,
             position,
-            father_genes,
-            kind,
-            father_rabbit,
-            father_fox,
-            father_love,
-            father_wolf,
-            father_cat,
-            father_screaming,
-            father_axolotl,
-            sniffer_orb,
-        } => super::mob::living::apply_breed(
-            me,
-            partner,
-            position,
-            super::mob::living::BreedFather {
-                kind,
-                variant,
-                wool,
-                rabbit: father_rabbit,
-                fox: father_fox,
-                love: father_love,
-                wolf: father_wolf.0,
-                tame: father_wolf.1,
-                cat: father_cat,
-                screaming: father_screaming,
-                genes: father_genes,
-                axolotl: father_axolotl,
-                sniffer_orb,
-            },
-            lover,
-            world,
-        ),
+            parent,
+        } => super::mob::living::apply_breed(me, partner, position, *parent, world),
         Command::WolfAlert { others, target } => {
             super::mob::wolf_goals::apply_alert(world, &others, target);
         }

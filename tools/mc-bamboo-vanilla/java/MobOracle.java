@@ -1481,6 +1481,7 @@ public final class MobOracle {
     /** 一个场景：方块、牛、玩家和中途的伤害。 */
     static final class Scene {
         java.util.function.Predicate<Mob> witness;
+        EntityType<?> expectedBaby;
         final String name;
         final Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
         /** 靴子槽的附魔（名字、等级）；冰霜行者 / 灵魂疾行场景用。 */
@@ -8626,6 +8627,38 @@ public final class MobOracle {
             Scene ocelot = activity(scenes, "farm_ocelot_tempt", 21, 0, 11L, 100,
                     m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class));
             ocelot.player(6.5, 64.0, 0.5, Items.COD);
+            Scene tempt = activity(scenes, "bee_tempt", 29, 0, 11L, 120,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class));
+            tempt.player(6.5, 64.0, 0.5, Items.DANDELION);
+            Scene follow = activity(scenes, "bee_parent", 29, -24000, 11L, 140,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.FollowParentGoal.class));
+            follow.mob(29, 6.5, 64.0, 0.5, 0.0F, 31L, 0);
+            follow.player(20.5, 64.0, 0.5, Items.AIR);
+
+            record Pair(String name, int first, int second, Item food, EntityType<?> child) {}
+            for (Pair pair : List.of(
+                    new Pair("horse", 9, 9, Items.GOLDEN_CARROT, EntityTypes.HORSE),
+                    new Pair("donkey", 10, 10, Items.GOLDEN_APPLE, EntityTypes.DONKEY),
+                    new Pair("horse_donkey", 9, 10, Items.GOLDEN_CARROT, EntityTypes.MULE),
+                    new Pair("donkey_horse", 10, 9, Items.GOLDEN_CARROT, EntityTypes.MULE),
+                    new Pair("llama", 12, 12, Items.HAY_BLOCK, EntityTypes.LLAMA),
+                    new Pair("trader_llama", 95, 95, Items.HAY_BLOCK, EntityTypes.TRADER_LLAMA),
+                    new Pair("llama_trader", 12, 95, Items.HAY_BLOCK, EntityTypes.LLAMA),
+                    new Pair("rabbit", 6, 6, Items.CARROT, EntityTypes.RABBIT),
+                    new Pair("bee", 29, 29, Items.DANDELION, EntityTypes.BEE))) {
+                Scene breed = activity(scenes, "breed_" + pair.name, pair.first, 0, 83L, 200,
+                        m -> running(m, net.minecraft.world.entity.ai.goal.BreedGoal.class)).drops();
+                breed.expectedBaby = pair.child;
+                breed.mob(pair.second, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
+                breed.player(-0.5, 64.0, 3.5, Items.AIR);
+                if (pair.first == 95 || (pair.first >= 9 && pair.first <= 12)) {
+                    breed.tamedWolves.put(0, 0);
+                    breed.tamedWolves.put(1, 0);
+                }
+                int item = BuiltInRegistries.ITEM.getId(pair.food);
+                breed.interact(5, 0, 0, item, 0);
+                breed.interact(7, 1, 0, item, 0);
+            }
         }
 
         /**
@@ -16730,6 +16763,11 @@ public final class MobOracle {
             bee.setYRot(yaw);
             bee.yRotO = yaw;
             bee.setYHeadRot(yaw);
+            redrawBeeTimers(bee, r);
+        }
+
+        private static void redrawBeeTimers(net.minecraft.world.entity.animal.bee.Bee bee, RandomSource r)
+                throws Exception {
             // `Bee.registerGoals` 里 `ValidateHiveGoal` 与 `ValidateFlowerGoal` 各取一次 `Mth.nextInt(r, 20, 40)`。
             // `Bee.registerGoals`: `ValidateHiveGoal` and `ValidateFlowerGoal` each draw `Mth.nextInt(r, 20, 40)`.
             Field goalsField = Mob.class.getDeclaredField("goalSelector");
@@ -40201,11 +40239,11 @@ public final class MobOracle {
         // 父母大脑里记的幼崽 ID 才对得上。
         // Breeding scenes likewise number the newborn and its orb from "last mob + 1" as
         // Bamboo does, so the newborn id remembered in the parents' brains lines up.
-        boolean bornInIdOrder = BORN_IN_ID_ORDER.contains(scene.name);
+        boolean bornInIdOrder = scene.expectedBaby != null || BORN_IN_ID_ORDER.contains(scene.name);
         if (trackOrbs || scene.name.startsWith("fox_egg_") || bornInIdOrder) {
             level.nextId = idsBeforePlayers;
         }
-        level.bornBrainReplay = bornInIdOrder;
+        level.bornInIdOrder = bornInIdOrder;
         // 新生幼崽的随机源要从场景的种子源接着取，不然官方用 `System.nanoTime()` 起的随机源。
         // Newborns draw their random from the scene's seed source, not a nanoTime-seeded one.
         if (bornInIdOrder) level.dropUuids = true;
@@ -40348,6 +40386,7 @@ public final class MobOracle {
                 // 26 axolotl, 27 squid: the axolotl brain scenes.
                 case 26 -> EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
                 case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
+                case 29 -> EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
                 case 28 -> EntityTypes.NAUTILUS.create(level, EntitySpawnReason.COMMAND);
                 // 25 骷髅马（陷阱马追击场景的载具）；`isTrap` 默认 false，不召额外骑手。
                 // 25 skeleton horse (the trap-horse chase vehicle); isTrap defaults to
@@ -40380,6 +40419,9 @@ public final class MobOracle {
             long entitySeed = level.entitySeeds.nextLong();
             if (scene.name.startsWith("fall_on_pig_")) {
                 scene.seeds.set(i, entitySeed);
+            }
+            if (mob instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
+                reseedBee(bee, entitySeed);
             }
             BrainOracle.redrawConstructionTimers(mob, scene.seeds.get(i));
             setRandom(mob, scene.seeds.get(i));
@@ -40568,6 +40610,17 @@ public final class MobOracle {
             PiglinScenes.setup(scene, i, mob, level);
             if (scene.pickupLoot) {
                 mob.setCanPickUpLoot(true);
+            }
+            if (scene.tamedWolves.containsKey(i)
+                    && mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
+                horse.setTamed(true);
+                horse.setOwner(players.get(scene.tamedWolves.get(i)));
+                if (horse instanceof net.minecraft.world.entity.animal.equine.Llama llama) {
+                    Method strength = net.minecraft.world.entity.animal.equine.Llama.class
+                            .getDeclaredMethod("setStrength", int.class);
+                    strength.setAccessible(true);
+                    strength.invoke(llama, i == 0 ? 2 : 4);
+                }
             }
             if (scene.tamedWolves.containsKey(i)
                     && mob instanceof net.minecraft.world.entity.TamableAnimal tamable) {
@@ -41341,7 +41394,7 @@ public final class MobOracle {
                     // matching Bamboo's push of born mobs into `ids`.
                     if (born instanceof net.minecraft.world.entity.Mob bornMob) {
                         mobs.add(bornMob);
-                        level.tracked.add(bornMob);
+                        if (!bornInIdOrder || !(bornMob instanceof Animal)) level.tracked.add(bornMob);
                     } else if (born instanceof net.minecraft.world.entity.projectile.EvokerFangs fangs) {
                         fangsList.add(fangs);
                         level.tracked.add(fangs);
@@ -41392,8 +41445,8 @@ public final class MobOracle {
             throw new IllegalStateException(scene.name + " did not exercise its brain behavior");
         }
         if (bornInIdOrder && (mobs.size() != 3 || !mobs.get(2).isBaby()
-                || mobs.get(2).getType() != mobs.getFirst().getType())) {
-            throw new IllegalStateException(scene.name + " expected a newborn of the parents' species");
+                || mobs.get(2).getType() != (scene.expectedBaby == null ? mobs.getFirst().getType() : scene.expectedBaby))) {
+            throw new IllegalStateException(scene.name + " missing or unexpected offspring");
         }
         if (scene.rider >= 0) {
             // 防止随机种子只测到跑动，却始终没触发驯服或甩人。
@@ -41872,9 +41925,11 @@ public final class MobOracle {
                     || mob instanceof net.minecraft.world.entity.animal.wolf.Wolf
                     ? mob.getTargetUnchecked() : mob.getTarget();
             out.append(",\"target\":").append(shownTarget == null ? -1 : shownTarget.getId());
+            out.append(",\"species\":").append(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
             out.append(",\"baby\":").append((mob instanceof Zombie || mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse) && mob.isBaby());
             if (mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 out.append(",\"eq\":").append(equineFlags(horse));
+                out.append(",\"inheritance\":").append(equineState(horse));
                 out.append(",\"tmp\":").append(horse.getTemper());
                 out.append(",\"rider_count\":").append(horse.getPassengers().size());
                 if (horse.getOwnerReference() != null) {
@@ -47626,6 +47681,9 @@ public final class MobOracle {
             }
             if (entity instanceof Animal calf && dropUuids) {
                 newbornCows.add(calf);
+                // 幼崽出生当刻就能被亲本推到，自己的首次 tick 仍从下一刻开始。
+                // Parents can push the newborn immediately, before its first tick next step.
+                if (bornInIdOrder) tracked.add(calf);
             }
             if (combatScene && (entity instanceof net.minecraft.world.entity.monster.cubemob.Slime
                     || entity instanceof net.minecraft.world.entity.monster.Silverfish)) {
@@ -47934,7 +47992,7 @@ public final class MobOracle {
             return Integer.toUnsignedLong(Float.floatToRawIntBits(value));
         }
 
-        void reseedBorn(Entity entity) {
+        void reseedBorn(Entity entity) throws Exception {
             if (!dropUuids) {
                 return;
             }
@@ -47945,10 +48003,13 @@ public final class MobOracle {
                 RandomSource random = calf.getRandom();
                 calf.setUUID(Mth.createInsecureUUID(random));
                 random.nextFloat();
+                if (calf instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
+                    redrawBeeTimers(bee, random);
+                }
                 // 大脑幼崽（小山羊）：再照 Bamboo `prepare_entity` 重放洗牌种子和传感器起始延迟。
                 // A brain calf (a goat kid): also replay Bamboo's `prepare_entity` shuffle seeds
                 // and sensor start delays.
-                if (bornBrainReplay && !calf.getBrain().isBrainDead()) {
+                if (bornInIdOrder && !calf.getBrain().isBrainDead()) {
                     try {
                         BORN_BRAIN_SEEDS.put(calf.getId(), randomSeed(calf));
                         BrainOracle.reseedShuffles(calf, randomSeed(calf));
@@ -48036,7 +48097,7 @@ public final class MobOracle {
         /** 死亡场景给掉落物和球用确定性 UUID。 */
         boolean dropUuids;
         /** 繁殖场景：新生的大脑幼崽也重放洗牌种子和传感器延迟。 */
-        boolean bornBrainReplay;
+        boolean bornInIdOrder;
         /** 交互/繁殖场景新生成的幼崽，由 `play` 收进牛名单继续 tick。 */
         List<Animal> newbornCows;
 

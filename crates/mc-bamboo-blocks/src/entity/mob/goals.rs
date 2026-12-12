@@ -4711,7 +4711,10 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             let Some(other) = partner.and_then(|uid| ctx.other(uid)) else {
                 return;
             };
-            let eye = other.position.y + f64::from(mob.mob_type.dimensions(false).2);
+            let KindPublic::Mob(mate) = &other.kind else {
+                return;
+            };
+            let eye = other.position.y + f64::from(mate.eye_height);
             mob.look.set_look_at(
                 other.position.x,
                 eye,
@@ -4728,8 +4731,8 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             if *love_time >= reduced_tick_delay(60)
                 && me.position.distance_to_sqr(other.position) < 9.0
             {
-                // 生物状态此刻被从 `me.kind` 里借出来，`Command` 落地要等
-                // `living::tick` 把 `kind` 放回去之后；见 `Mob::pending_breed`。
+                // 在本刻目标选择器跑完后处理，见 `Mob::pending_breed`。
+                // Process after the goal selector in this same tick, see `Mob::pending_breed`.
                 mob.pending_breed = Some(other.uid);
             }
         }
@@ -5919,7 +5922,11 @@ fn free_partner(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> Option<EntityUid
             return;
         };
         let compatible = if mob.mob_type.is_equine() {
+            // 羊驼按自身运行时类搜索，行商羊驼只能主动找到行商羊驼。
+            // Llamas search by runtime class, so a trader llama only selects other trader llamas.
             public.can_parent_equine
+                && (mob.mob_type != super::MobType::TraderLlama
+                    || public.mob_type == super::MobType::TraderLlama)
                 && super::equine::offspring_kind(mob.mob_type, public.mob_type).is_some()
         } else {
             public.mob_type == mob.mob_type

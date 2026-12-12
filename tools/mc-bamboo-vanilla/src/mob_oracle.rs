@@ -1130,6 +1130,9 @@ struct PlayerSetup {
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 struct CowStep {
+    #[serde(default)]
+    species: i32,
+    inheritance: Option<[i64; 6]>,
     x: i64,
     y: i64,
     z: i64,
@@ -3915,6 +3918,7 @@ impl Report {
                     27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
                     // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
                     28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+                    29 => mc_bamboo_blocks::entity::mob::MobType::Bee,
                     25 => mc_bamboo_blocks::entity::mob::MobType::SkeletonHorse,
                     15 => mc_bamboo_blocks::entity::mob::MobType::Panda,
                     16 => mc_bamboo_blocks::entity::mob::MobType::PolarBear,
@@ -4132,6 +4136,13 @@ impl Report {
                             && kind == mc_bamboo_blocks::entity::mob::MobType::Creeper
                         {
                             mob.goals.remove_avoid_goals_for_oracle();
+                        }
+                        if cow.owner >= 0 && let Some(state) = mob.equine.as_mut() {
+                            state.tame = true;
+                            if kind.is_llama() {
+                                state.strength = if index == 0 { 2 } else { 4 };
+                            }
+                            state.owner = Some(((1_u128 << 64) | (2 + cow.owner as u128)).to_be_bytes());
                         }
                         if cow.owner >= 0 && mc_bamboo_blocks::entity::mob::tame::is_tamable(kind) {
                             // 和官方 `setTame(true, false)` + `setOwner(player)` 一样：只设驯服位
@@ -5649,6 +5660,10 @@ impl Report {
                 plain!(wolf_body_item);
                 plain!(wolf_body_damage);
                 plain!(wolf_body_count);
+            }
+            if name.starts_with("activity_") {
+                plain!(species);
+                plain!(inheritance);
             }
             if name.starts_with("activity_")
                 || name.starts_with("zombie_")
@@ -8191,6 +8206,8 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         values
     });
     CowStep {
+        species: mob.mob_type.entity_type(),
+        inheritance: mob.mob_type.is_equine().then(|| equine::state(entity)),
         x: entity.position.x.to_bits() as i64,
         y: entity.position.y.to_bits() as i64,
         z: entity.position.z.to_bits() as i64,

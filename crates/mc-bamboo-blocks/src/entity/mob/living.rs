@@ -2618,35 +2618,33 @@ pub(crate) fn breed_with(
         .flatten();
     ctx.emit(
         Command::BreedAnimals {
-            variant: mob.variant,
-            lover: mob.love_cause,
-            // 哞菇借这个字节传自己的品种（落地时生物状态不在实体上）。
-            // Mooshrooms pass their type in this byte: the mob state is detached
-            // from the entity when the command lands.
-            wool: if mob.mob_type == super::MobType::Mooshroom {
-                mob.mooshroom.brown as u8
-            } else {
-                mob.wool
-            },
             partner,
             position: me.position,
-            // 熊猫父亲的基因（落地时父亲不在实体表里）。
-            // The panda father's genes (it is not in the table when this lands).
-            father_genes: (mob.mob_type == super::MobType::Panda).then(|| {
-                (
-                    mob.panda.main_gene.id() as u8,
-                    mob.panda.hidden_gene.id() as u8,
-                )
+            parent: Box::new(BreedFather {
+                kind: mob.mob_type,
+                variant: mob.variant,
+                wool: if mob.mob_type == super::MobType::Mooshroom {
+                    u8::from(mob.mooshroom.brown)
+                } else {
+                    mob.wool
+                },
+                genes: (mob.mob_type == super::MobType::Panda).then(|| {
+                    (
+                        mob.panda.main_gene.id() as u8,
+                        mob.panda.hidden_gene.id() as u8,
+                    )
+                }),
+                rabbit: mob.rabbit.variant,
+                fox: mob.fox.variant,
+                love: mob.love_cause,
+                wolf: mob.wolf,
+                tame: mob.tame,
+                cat: mob.cat,
+                screaming: mob.goat.screaming,
+                axolotl: mob.axolotl.variant,
+                equine: super::equine::Inheritance::of(mob),
+                sniffer_orb,
             }),
-            kind: mob.mob_type,
-            father_rabbit: mob.rabbit.variant,
-            father_fox: mob.fox.variant,
-            father_love: mob.love_cause,
-            father_wolf: Box::new((mob.wolf, mob.tame)),
-            father_cat: mob.cat,
-            father_screaming: mob.goat.screaming,
-            father_axolotl: mob.axolotl.variant,
-            sniffer_orb,
         },
         me,
     );
@@ -6060,33 +6058,34 @@ pub(crate) fn base_experience_reward(mob: &Mob, random: &mut crate::entity::Java
 /// 父亲那一份繁殖数据（落地时父亲被拆出来，读不到）。
 ///
 /// The father's breeding data; the father is detached when the command lands.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct BreedFather {
-    pub(crate) kind: super::MobType,
-    pub(crate) variant: super::CowVariant,
-    pub(crate) wool: u8,
-    pub(crate) rabbit: super::rabbit::Variant,
-    pub(crate) fox: super::fox::Variant,
-    pub(crate) love: Option<[u8; 16]>,
-    pub(crate) wolf: super::wolf::Wolf,
-    pub(crate) tame: super::tame::Tamable,
-    pub(crate) cat: super::cat::Cat,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BreedFather {
+    equine: Option<super::equine::Inheritance>,
+    kind: super::MobType,
+    variant: super::CowVariant,
+    wool: u8,
+    rabbit: super::rabbit::Variant,
+    fox: super::fox::Variant,
+    love: Option<[u8; 16]>,
+    wolf: super::wolf::Wolf,
+    tame: super::tame::Tamable,
+    cat: super::cat::Cat,
     /// 山羊父亲是否尖叫。
     ///
     /// Whether the goat father is screaming.
-    pub(crate) screaming: bool,
+    screaming: bool,
     /// 熊猫父亲的显性 / 隐性基因。
     ///
     /// The panda father's main and hidden genes.
-    pub(crate) genes: Option<(u8, u8)>,
+    genes: Option<(u8, u8)>,
     /// 美西螈父亲的花色。
     ///
     /// The axolotl father's variant.
-    pub(crate) axolotl: i32,
+    axolotl: i32,
     /// 嗅探兽在 tick 里取好的经验球数值。
     ///
     /// The sniffer's experience orb value, drawn in the tick.
-    pub(crate) sniffer_orb: Option<i32>,
+    sniffer_orb: Option<i32>,
 }
 /// `LivingEntity.dropAllDeathLoot` 的动物分支：战利品表、`Mob.dropCustomDeathLoot`
 /// 按槽位顺序掉装备（鞍），最后 `Animal.getBaseExperienceReward` 取 `1 + nextInt(3)`。
@@ -6162,7 +6161,6 @@ pub(crate) fn apply_breed(
     partner: crate::entity::EntityUid,
     position: Vec3,
     parent: BreedFather,
-    lover: Option<[u8; 16]>,
     world: &mut crate::world::World,
 ) {
     let kind = parent.kind;
@@ -6184,21 +6182,12 @@ pub(crate) fn apply_breed(
         super::sniffer::breed(partner, position, parent.sniffer_orb, world);
         return;
     }
-    let mother = world.entity(partner).and_then(|entity| {
-        entity
-            .kind
-            .mob()
-            .map(|mob| (mob.rabbit.variant, mob.fox.variant, mob.love_cause))
-    });
-    let mother_wolf = world
-        .entity(partner)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.wolf));
-    let mother_cat = world
-        .entity(partner)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.cat));
-    let mother_axolotl = world
-        .entity(partner)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.axolotl.variant));
+    let mate = world.entity(partner);
+    let mate_mob = mate.as_ref().and_then(|entity| entity.kind.mob());
+    let mother = mate_mob.map(|mob| (mob.rabbit.variant, mob.fox.variant, mob.love_cause));
+    let mother_wolf = mate_mob.map(|mob| mob.wolf);
+    let mother_cat = mate_mob.map(|mob| mob.cat);
+    let mother_axolotl = mate_mob.map(|mob| mob.axolotl.variant);
     let mut rabbit_variant = super::rabbit::Variant::default();
     let mut fox = None;
     let mut wolf = None;
@@ -6207,25 +6196,28 @@ pub(crate) fn apply_breed(
     // Mooshrooms draw their own type (`getOffspringVariant`) instead of the cow `nextBoolean`.
     let calf_brown = (kind == super::MobType::Mooshroom).then(|| {
         let mine = parent.wool != 0;
-        let mut mate = false;
-        world.with_entity_mut(partner, &mut |entity| {
-            mate = entity.kind.mob().is_some_and(|mob| mob.mooshroom.brown);
-        });
-        super::mooshroom::offspring_brown(mine, mate, &mut me.random)
+        let brown = mate_mob.is_some_and(|mob| mob.mooshroom.brown);
+        super::mooshroom::offspring_brown(mine, brown, &mut me.random)
     });
     // 马科的 `getBreedOffspring` 自己取数（属性遗传和花色），也不取 `nextBoolean`。
     // Equine `getBreedOffspring` makes its own draws instead of `nextBoolean`.
+    let mut mate_kind = kind;
+    let mut child_kind = kind;
     let foal = if kind.is_equine() {
-        let Some(first) = me.kind.mob() else {
+        let Some(first) = parent.equine else {
             return;
         };
-        let Some(second) = world.entity(partner) else {
+        let Some(second) = mate_mob else {
             return;
         };
-        let Some(second) = second.kind.mob() else {
+        mate_kind = second.mob_type;
+        let Some(offspring) = super::equine::offspring_kind(kind, mate_kind) else {
             return;
         };
-        let Some(child) = super::equine::offspring(&mut me.random, first, second, position) else {
+        child_kind = offspring;
+        let Some(child) =
+            super::equine::inherit(&mut me.random, first, second, position, offspring)
+        else {
             return;
         };
         Some(child)
@@ -6243,7 +6235,7 @@ pub(crate) fn apply_breed(
                 super::panda::Gene::from_id(i32::from(hidden)),
             )
         });
-        let mother = world.entity(partner).and_then(|entity| {
+        let mother = mate.as_ref().and_then(|entity| {
             entity.kind.mob().map(|mob| {
                 (
                     (mob.panda.main_gene, mob.panda.hidden_gene),
@@ -6305,6 +6297,7 @@ pub(crate) fn apply_breed(
         // `Nautilus.getBreedOffspring` draws nothing either; it only hands a tame father's
         // owner and tame flag to the baby.
         | super::MobType::Strider
+        | super::MobType::Bee
         | super::MobType::Nautilus => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`
@@ -6449,12 +6442,13 @@ pub(crate) fn apply_breed(
         entity.y_rot = 0.0;
     });
     // `Animal.finalizeSpawnChildFromBreeding`：给求爱者发 BRED_ANIMALS，
-    // 三个实体分别是父亲、母亲、幼崽（种类相同）。
+    // 马和驴杂交时，三个实体的种类各不相同。
+    // Crossbreeding a horse with a donkey yields three distinct entity types.
     world.push_effect(crate::level::Effect::BredAnimals {
         father: kind.name(),
-        mother: kind.name(),
-        child: kind.name(),
-        lover,
+        mother: mate_kind.name(),
+        child: child_kind.name(),
+        lover: parent.love,
         position,
     });
     if mob_drops {

@@ -4221,7 +4221,8 @@ pub struct Mob {
     pub knockback_sync: bool,
     /// `hurtMarked`：速度要强制同步一次。
     pub hurt_marked: bool,
-    /// 这一刻 `BreedGoal` 决定生小牛；`living::tick` 在把 `kind` 放回实体之后落地。
+    /// 目标选择器跑完后在同一刻处理的繁殖对象。
+    /// Breeding partner to process after the goal selector in this tick.
     pub pending_breed: Option<EntityUid>,
     /// 这一刻刚被 `ejectPassengers` 甩下来的乘客，供同一刻的 `push_entities` 跳过
     /// （官方甩人时同步把骑手挪到载具旁边，Bamboo 的 `riding::tick` 在实体阶段后才挪）。
