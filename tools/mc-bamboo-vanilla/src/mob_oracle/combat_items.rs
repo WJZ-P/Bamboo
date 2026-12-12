@@ -49,7 +49,8 @@ fn combat_items_matrix_matches_registries() {
     }
     assert!(!uses.is_empty());
     let mut blocks = BTreeSet::new();
-    for (key, _) in rows("物品对方块使用") {
+    for (key, scenes) in rows("物品对方块使用") {
+        assert!(scenes.starts_with("`player_event_"), "no scene for {key}");
         assert!(blocks.insert(key), "duplicate {key}");
     }
     assert_eq!(
@@ -142,6 +143,16 @@ fn combat_items_matrix_names_exist() {
             .filter(|key| key.ends_with("Item"))
             .collect::<BTreeSet<_>>();
         assert_eq!(overrides, listed);
+        let documented = rows("物品对方块使用")
+            .flat_map(|(_, scenes)| scenes.split('、'))
+            .map(|s| s.trim_matches('`'))
+            .collect::<BTreeSet<_>>();
+        for scene in names
+            .iter()
+            .filter(|s| s.starts_with("player_event_use_on_"))
+        {
+            assert!(documented.contains(scene.as_str()), "unlisted {scene}");
+        }
     }
     let movement = include_str!("../../java/MovementOracle.java");
     let entity = include_str!("../../java/EntityOracle.java");

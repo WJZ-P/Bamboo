@@ -1,6 +1,6 @@
 # 26.3 战斗和物品逐刻对拍覆盖
 
-附魔和状态效果分别按注册表列出 43 项和 40 项，行名省略命名空间。物品按用法列出 34 项。表中使用完整场景名，多场景以顿号分隔。移动和实体夹具在观察列另注。
+附魔和状态效果分别按注册表列出 43 项和 40 项，行名省略命名空间。物品用法列出 36 项，物品对方块使用另列 42 项。表中使用完整场景名，多场景以顿号分隔。移动和实体夹具在观察列另注。
 
 有场景名表示逐刻比较了观察列所写的分支。**单** 表示目前有单元测试或单次调用对照，**缺** 表示还要补逐刻样本，**—** 表示该行为不适用。覆盖一条分支不等于测过全部等级和条件。客户端画面和选敌、寻路不计入本表。
 
@@ -131,6 +131,7 @@
 | `pearl_riding` | `player_event_pearl_order_riding_pearl_first`、`player_event_pearl_order_riding_arrow_first` | 骑乘者珍珠和箭同刻命中 |
 | `pearl_portal_cooldown` | `player_event_pearl_order_portal_pearl_first`、`player_event_pearl_order_portal_arrow_first` | 传送门冷却中的珍珠和箭同刻命中 |
 | `rider_pickup` | `player_event_rider_pickup_edge`、`player_event_rider_pickup_above`、`player_event_rider_pickup_orb`、`player_event_rider_pickup_return`、`player_event_rider_pickup_dismount`、`player_event_rider_pickup_destroyed` | 移船后、主动下船和船被摧毁当刻的物品与经验拾取 |
+| `vertical_bounce` | `player_event_vertical_bounce_stone`、`player_event_vertical_bounce_slime`、`player_event_vertical_bounce_honey`、`player_event_vertical_bounce_sneak` | 箭击后碰顶、落地反弹、蜂蜜块和潜行抑制 |
 | `wind_charge` | `player_event_hurt_pvp_shot_wind_charge` | 命中玩家的冲量 |
 | `experience_bottle` | `thrown_experience_bottle` | 命中后生成经验球 |
 | `mace` | `player_event_hurt_pvp_mace_smash` | 重锤下砸 |
