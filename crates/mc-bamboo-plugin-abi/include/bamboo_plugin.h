@@ -1617,6 +1617,12 @@ typedef struct BambooPrepareResult {
     int32_t map_id;
     BambooStr recipe;
 } BambooPrepareResult;
+#define BAMBOO_RECIPE_DISCOVER ((uint16_t)124)
+typedef struct BambooRecipeDiscover {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr recipe;
+} BambooRecipeDiscover;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -3056,6 +3056,17 @@ macro_rules! records {
                 /// 合成或锻造配方键，其余为空 / Crafting or smithing recipe key, otherwise empty.
                 recipe: Str,
             });
+        number!(/// 学习配方 / Learn a recipe.
+            RECIPE_DISCOVER: u16 = 124);
+        record!(/// 可在学习和高亮前取消 / Cancellable before learning and highlighting.
+            RecipeDiscover {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 回调期内有效的配方键 / Callback-scoped recipe key.
+                recipe: Str,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

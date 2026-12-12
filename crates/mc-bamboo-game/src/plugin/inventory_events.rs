@@ -365,6 +365,26 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn recipe_discover(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    recipe: &str,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::RecipeDiscover {
+            header: header::<abi::RecipeDiscover>(),
+            player: handle(p.id),
+            recipe: abi::Str::borrowed(recipe),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn prepare_result(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,

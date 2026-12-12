@@ -700,6 +700,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "StonecutterSelect",
     "LoomSelect",
     "PrepareResult",
+    "RecipeDiscover",
     "command",
     "suggestion",
     "task",
@@ -1220,7 +1221,8 @@ TradeSelect:TRADE_SELECT,
 PlayerTrade:PLAYER_TRADE,
 StonecutterSelect:STONECUTTER_SELECT,
 LoomSelect:LOOM_SELECT,
-PrepareResult:PREPARE_RESULT);
+PrepareResult:PREPARE_RESULT,
+RecipeDiscover:RECIPE_DISCOVER);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

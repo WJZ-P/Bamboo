@@ -217,3 +217,4 @@ record_layout!(PlayerTrade; header: EventHeader, player: Handle, merchant: Handl
 record_layout!(StonecutterSelect; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, index: i32, item: i32, recipe: Str);
 record_layout!(LoomSelect; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, index: i32, pattern: i32, banner: i32, dye: i32);
 record_layout!(PrepareResult; header: EventHeader, player: Handle, container: i32, menu_type: i32, slot: i32, item: i32, count: i32, cost: i32, addition: i32, map_id: i32, recipe: Str);
+record_layout!(RecipeDiscover; header: EventHeader, player: Handle, recipe: Str);

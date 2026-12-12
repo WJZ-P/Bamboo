@@ -435,6 +435,9 @@ mod inventory_tests;
 #[path = "plugin/preview_tests.rs"]
 mod preview_tests;
 #[cfg(test)]
+#[path = "plugin/recipe_tests.rs"]
+mod recipe_tests;
+#[cfg(test)]
 #[path = "plugin/selection_tests.rs"]
 mod selection_tests;
 #[cfg(test)]

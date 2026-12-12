@@ -810,6 +810,8 @@ pub enum EventData<'a> {
     LoomSelect(abi::LoomSelect),
     /// 工作站结果预览 / Workstation result preview.
     PrepareResult(abi::PrepareResult),
+    /// 学习配方 / Learn a recipe.
+    RecipeDiscover(abi::RecipeDiscover),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1304,6 +1306,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PREPARE_RESULT => {
             let e = record!(abi::PrepareResult);
             (e.player, EventData::PrepareResult(e))
+        }
+        abi::RECIPE_DISCOVER => {
+            let e = record!(abi::RecipeDiscover);
+            (e.player, EventData::RecipeDiscover(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
