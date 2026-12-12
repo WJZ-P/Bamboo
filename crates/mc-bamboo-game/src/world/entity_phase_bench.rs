@@ -1077,3 +1077,6 @@ fn section_entry_cost() {
         }
     });
 }
+
+#[path = "entity_phase_bench/registration.rs"]
+mod registration;

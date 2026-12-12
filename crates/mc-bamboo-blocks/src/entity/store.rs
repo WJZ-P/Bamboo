@@ -1823,16 +1823,28 @@ impl RowBox {
     pub(crate) fn passes(&self, area: Aabb, types: Option<&[i32]>) -> bool {
         self.bounds.intersects(area) && types.is_none_or(|types| types.contains(&self.entity_type))
     }
+
+    /// 实体在覆盖的每个段都有一行索引。每轴只取查询起点和实体起点中较大的段，
+    /// 其余段的命中无需写进候选缓冲。段的遍历顺序不影响结果。
+    ///
+    /// Each axis starts at the later of the query and box sections. Collect the row
+    /// only there, independent of the order in which the grid is visited.
+    #[inline]
+    pub(crate) fn first_overlap(&self, first: (i32, i32, i32), here: (i32, i32, i32)) -> bool {
+        let starts = |low, section, min| {
+            low == section || min >= f64::from(section) * f64::from(SECTION_SIZE)
+        };
+        starts(first.0, here.0, self.bounds.min_x)
+            && starts(first.1, here.1, self.bounds.min_y)
+            && starts(first.2, here.2, self.bounds.min_z)
+    }
 }
 
-/// 范围查询的候选缓冲：段里读出的行号、过了筛的（uid，行号），以及按所在段排序用的
-/// （段的打包键，uid，行号）。
+/// 范围查询只暂存通过筛选的行，按 uid 或所在段排序。
 ///
-/// Range-query scratch: row numbers read from the sections, the filtered (uid, row)
-/// pairs, and the (packed home-section key, uid, row) triples sorted by home section.
+/// Keep only matches, ordered by uid or by home section.
 #[derive(Default)]
 pub(crate) struct QueryScratch {
-    pub(crate) rows: Vec<usize>,
     pub(crate) found: Vec<(EntityUid, usize)>,
     pub(crate) homed: Vec<(i64, EntityUid, usize)>,
 }
@@ -1855,7 +1867,6 @@ pub(crate) fn with_query_scratch<R>(query: impl FnOnce(&mut QueryScratch) -> R) 
         .ok()
         .flatten()
         .unwrap_or_default();
-    scratch.rows.clear();
     scratch.found.clear();
     scratch.homed.clear();
     let result = query(&mut scratch);
@@ -2853,25 +2864,22 @@ impl EntityStore {
             coord(area.max_z + 2.0),
         );
         with_query_scratch(|scratch| {
-            self.for_each_grid_section_in(first, last, &mut |_, slice| {
-                scratch.rows.extend_from_slice(slice);
+            self.for_each_grid_section_in(first, last, &mut |&key, slice| {
+                for &row in slice {
+                    let recorded = &self.boxes[row];
+                    if !recorded.passes(area, types) || !recorded.first_overlap(first, key) {
+                        continue;
+                    }
+                    let Some(entry) = self.slots.get(row).and_then(Option::as_ref) else {
+                        continue;
+                    };
+                    let block = entry.public.block_position();
+                    let home = (block.x >> 4, block.y >> 4, block.z >> 4);
+                    if in_section_box(home, low, high) {
+                        scratch.homed.push((section_key(home), recorded.uid, row));
+                    }
+                }
             });
-            scratch.rows.sort_unstable();
-            scratch.rows.dedup();
-            for &row in &scratch.rows {
-                let recorded = &self.boxes[row];
-                if !recorded.passes(area, types) {
-                    continue;
-                }
-                let Some(entry) = self.slots.get(row).and_then(Option::as_ref) else {
-                    continue;
-                };
-                let block = entry.public.block_position();
-                let home = (block.x >> 4, block.y >> 4, block.z >> 4);
-                if in_section_box(home, low, high) {
-                    scratch.homed.push((section_key(home), recorded.uid, row));
-                }
-            }
             scratch.homed.sort_unstable();
             for &(_, _, row) in &scratch.homed {
                 if let Some(entry) = self.slots.get(row).and_then(Option::as_ref) {
@@ -2879,6 +2887,43 @@ impl EntityStore {
                 }
             }
         });
+    }
+
+    fn collect_matches(
+        &self,
+        first: (i32, i32, i32),
+        last: (i32, i32, i32),
+        area: Aabb,
+        types: Option<&[i32]>,
+        found: &mut Vec<(EntityUid, usize)>,
+    ) {
+        // 只按记着的碰撞箱、uid 和类型筛，不碰那一大行；行在不在（tick 中被拿出去的
+        // 不算）到访问时再看，不在的跳过、不算数，访问序列和先筛掉它完全相同。
+        // Filter on the recorded box, uid and type alone without touching the large
+        // row; whether the row is present (a row taken out for its tick is not) is
+        // checked when visiting, where an absent row is skipped and not counted,
+        // leaving the visit sequence exactly as if it had been filtered out here.
+        let mut consider = |row: usize, key| {
+            let recorded = &self.boxes[row];
+            if recorded.passes(area, types) && recorded.first_overlap(first, key) {
+                found.push((recorded.uid, row));
+            }
+        };
+        if first == last {
+            if let Some(rows) = self.grid.get(&first) {
+                let slice = rows.as_slice();
+                note_grid_rows_read(slice.len());
+                for &row in slice {
+                    consider(row, first);
+                }
+            }
+        } else {
+            self.for_each_grid_section_in(first, last, &mut |&key, slice| {
+                for &row in slice {
+                    consider(row, key);
+                }
+            });
+        }
     }
 
     /// 空间索引：和 `area` 相交、类型在 `types` 里（`None` 不限）的实体整行借读，按 uid 升序。
@@ -2896,30 +2941,7 @@ impl EntityStore {
             return;
         }
         with_query_scratch(|scratch| {
-            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
-                let recorded = &self.boxes[row];
-                if recorded.passes(area, types) {
-                    found.push((recorded.uid, row));
-                }
-            };
-            if first == last {
-                if let Some(rows) = self.grid.get(&first) {
-                    let slice = rows.as_slice();
-                    note_grid_rows_read(slice.len());
-                    for &row in slice {
-                        consider(row, &mut scratch.found);
-                    }
-                }
-            } else {
-                self.for_each_grid_section_in(first, last, &mut |_, slice| {
-                    scratch.rows.extend_from_slice(slice);
-                });
-                scratch.rows.sort_unstable();
-                scratch.rows.dedup();
-                for &row in &scratch.rows {
-                    consider(row, &mut scratch.found);
-                }
-            }
+            self.collect_matches(first, last, area, types, &mut scratch.found);
             visit_in_uid_order(&mut scratch.found, usize::MAX, |row| {
                 if let Some(entry) = self.slots.get(row).and_then(Option::as_ref) {
                     visit(entry);
@@ -2953,12 +2975,10 @@ impl EntityStore {
         self.visit_matching_in(area, limit, None, visit);
     }
 
-    /// 空间查询的共享快路径：单段直接哈希直达，候选行与匹配结果优先放在栈上小缓冲，
-    /// 避免每次范围查询都分配两个临时 `Vec`。结果仍严格按 uid 升序访问。
+    /// 单段直接查表，跨段只暂存首次命中的行，复用线程缓冲。按 uid 升序访问。
     ///
-    /// Shared fast path for spatial queries: single-section direct lookup and
-    /// stack-backed buffers for candidate rows and matches to avoid per-query
-    /// heap allocations. Still visits matches strictly in ascending uid order.
+    /// Look up a single section directly. For larger queries, collect each hit once
+    /// in thread-local scratch and visit in ascending uid order.
     fn visit_matching_in(
         &self,
         area: Aabb,
@@ -2971,36 +2991,7 @@ impl EntityStore {
             return;
         }
         with_query_scratch(|scratch| {
-            // 只按记着的碰撞箱、uid 和类型筛，不碰那一大行；行在不在（tick 中被拿出去的
-            // 不算）到访问时再看，不在的跳过、不算数，访问序列和先筛掉它完全相同。
-            // Filter on the recorded box, uid and type alone without touching the large
-            // row; whether the row is present (a row taken out for its tick is not) is
-            // checked when visiting, where an absent row is skipped and not counted,
-            // leaving the visit sequence exactly as if it had been filtered out here.
-            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
-                let recorded = &self.boxes[row];
-                if recorded.passes(area, types) {
-                    found.push((recorded.uid, row));
-                }
-            };
-            if first == last {
-                if let Some(rows) = self.grid.get(&first) {
-                    let slice = rows.as_slice();
-                    note_grid_rows_read(slice.len());
-                    for &row in slice {
-                        consider(row, &mut scratch.found);
-                    }
-                }
-            } else {
-                self.for_each_grid_section_in(first, last, &mut |_, slice| {
-                    scratch.rows.extend_from_slice(slice);
-                });
-                scratch.rows.sort_unstable();
-                scratch.rows.dedup();
-                for &row in &scratch.rows {
-                    consider(row, &mut scratch.found);
-                }
-            }
+            self.collect_matches(first, last, area, types, &mut scratch.found);
             visit_in_uid_order(&mut scratch.found, limit, |row| {
                 self.slots
                     .get(row)
@@ -6838,6 +6829,28 @@ mod grid_box_tests {
             checked += expected.len();
         }
         assert!(checked > 10_000);
+    }
+
+    #[test]
+    fn first_overlap_selects_one_section_even_on_negative_and_exact_boundaries() {
+        let row = RowBox {
+            bounds: Aabb::new(-16.01, -16.0, 0.0, 32.0, 16.0, 32.0),
+            ..RowBox::EMPTY
+        };
+        let (min, max) = section_range(&row.bounds);
+        for first in [(-3, -2, -1), (-1, -1, 1), (0, 1, 2), (2, 1, 2)] {
+            let mut hits = Vec::new();
+            for x in min.0.max(first.0)..=max.0 {
+                for y in min.1.max(first.1)..=max.1 {
+                    for z in min.2.max(first.2)..=max.2 {
+                        if row.first_overlap(first, (x, y, z)) {
+                            hits.push((x, y, z));
+                        }
+                    }
+                }
+            }
+            assert_eq!(hits, [(first.0.max(-2), first.1.max(-1), first.2.max(0))]);
+        }
     }
 
     /// 实体表的限量查询（推挤用）和「全取、按 uid 排、够数就停」逐项相同：几百头牛挤在

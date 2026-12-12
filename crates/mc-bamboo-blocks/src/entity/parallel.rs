@@ -572,16 +572,19 @@ impl Shared<'_> {
             // Filter on the table's recorded box, uid and type alone without touching the
             // large row; presence is checked when visiting (see
             // `EntityStore::visit_matching_in`).
-            let consider = |row: usize, found: &mut Vec<(EntityUid, usize)>| {
+            let mut consider = |row: usize, key| {
                 let recorded = self.entities.row_box(row);
-                if recorded.uid != exclude && recorded.passes(area, types) {
-                    found.push((recorded.uid, row));
+                if recorded.uid != exclude
+                    && recorded.passes(area, types)
+                    && recorded.first_overlap(first, key)
+                {
+                    scratch.found.push((recorded.uid, row));
                 }
             };
             if first == last {
                 if let Some(rows) = self.entities.grid_section(first) {
                     for &row in rows {
-                        consider(row, &mut scratch.found);
+                        consider(row, first);
                     }
                 }
             } else {
@@ -589,15 +592,12 @@ impl Shared<'_> {
                     for y in first.1..=last.1 {
                         for z in first.2..=last.2 {
                             if let Some(rows) = self.entities.grid_section((x, y, z)) {
-                                scratch.rows.extend_from_slice(rows);
+                                for &row in rows {
+                                    consider(row, (x, y, z));
+                                }
                             }
                         }
                     }
-                }
-                scratch.rows.sort_unstable();
-                scratch.rows.dedup();
-                for &row in &scratch.rows {
-                    consider(row, &mut scratch.found);
                 }
             }
             visit_in_uid_order(&mut scratch.found, limit, |row| {
