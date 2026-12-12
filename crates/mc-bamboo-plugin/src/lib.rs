@@ -72,10 +72,29 @@ pub struct Plugin {
     slow: slow::SlowLog,
 }
 
-/// 宿主内部的事件监听位，第 n 位是 ABI 事件编号 n。只在宿主里用，不进 ABI。
-/// Host-internal event bits; bit n is ABI event kind n. Never crosses the ABI.
+/// 宿主内事件 0–127 的监听位。 / Host-only subscription bits for events 0–127.
 pub type HookMask = u128;
-const _: () = assert!(abi::EVENT_COUNT <= HookMask::BITS as usize);
+const _: () = assert!(abi::EVENT_COUNT <= 256);
+
+/// 事件 128–255 的监听位，随岛复制。 / Subscription bits for events 128–255, copied per island.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct ExtendedHooks([u64; 2]);
+
+impl ExtendedHooks {
+    fn insert(&mut self, kind: u16) {
+        let index = usize::from(kind) - 128;
+        self.0[index / 64] |= 1 << (index % 64);
+    }
+
+    /// 仅检查扩展区，区外返回假。 / Test an extended bit, returning false outside the extension.
+    #[inline]
+    pub fn contains(&self, kind: u16) -> bool {
+        let index = usize::from(kind.wrapping_sub(128));
+        self.0
+            .get(index / 64)
+            .is_some_and(|word| word & (1 << (index % 64)) != 0)
+    }
+}
 
 /// 回调耗时每多少次抽一次。 / One timed callback in this many.
 pub const TIMING_SAMPLE: u64 = 32;
@@ -614,18 +633,22 @@ impl Loader {
             self.listeners
                 .partition_point(|registration| usize::from(registration.kind) < kind)
         });
-        let hook_mask = self
-            .listeners
-            .iter()
-            .fold(self.channels.mask(), |mask, listener| {
-                mask | (1 << listener.kind)
-            });
+        let mut hook_mask = self.channels.mask();
+        let mut extended = ExtendedHooks::default();
+        for listener in &self.listeners {
+            if listener.kind < 128 {
+                hook_mask |= 1 << listener.kind;
+            } else {
+                extended.insert(listener.kind);
+            }
+        }
         Some(HookTable {
             frozen: Arc::new(Frozen {
                 channels: self.channels,
                 executor: Default::default(),
                 offsets,
                 hook_mask,
+                extended,
                 plugins: self.plugins.into_boxed_slice(),
                 listeners: self.listeners.into_boxed_slice(),
                 commands: self.commands.into_boxed_slice(),
@@ -803,6 +826,7 @@ struct Frozen {
     executor: executor::Executor,
     offsets: [usize; abi::EVENT_COUNT + 1],
     hook_mask: HookMask,
+    extended: ExtendedHooks,
     plugins: Box<[Arc<Plugin>]>,
     listeners: Box<[Registration]>,
     commands: Box<[Command]>,
@@ -845,10 +869,24 @@ impl HookTable {
         &self.frozen.listeners
     }
 
-    /// 至少有一个已登记监听器的事件位，在建岛时复制。
-    /// Bits for events with registered listeners, copied when creating a region.
+    /// 低 128 位，在建岛时复制。 / Low 128 bits, copied when creating a region.
     pub fn hook_mask(&self) -> HookMask {
         self.frozen.hook_mask
+    }
+
+    /// 扩展监听位，在建岛时复制。 / Extended bits, copied when creating a region.
+    pub fn extended_hooks(&self) -> ExtendedHooks {
+        self.frozen.extended
+    }
+
+    /// 查询任意事件的监听位。 / Test a subscription by event number.
+    #[inline]
+    pub fn listens(&self, kind: u16) -> bool {
+        if kind < 128 {
+            self.frozen.hook_mask & (1 << kind) != 0
+        } else {
+            self.frozen.extended.contains(kind)
+        }
     }
 
     /// 指定事件的有序监听器；未知种类返回空切片。

@@ -245,6 +245,7 @@ impl ClockParts {
 /// 世界的一块区域。`players` 和 `links` 是两个字段，遍历玩家时可以写链路。
 pub(crate) struct Region {
     pub(crate) hook_mask: mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
     /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
     ///
@@ -774,6 +775,7 @@ impl Region {
             service_keys,
             clock_millis: None,
             hook_mask: 0,
+            extended_hooks: Default::default(),
             plugins: None,
             global: crate::global::GlobalView::default(),
             broadcast_console_to_ops: true,
@@ -818,6 +820,7 @@ impl Region {
             self.service_keys.clone(),
         );
         blank.hook_mask = self.hook_mask;
+        blank.extended_hooks = self.extended_hooks;
         blank.plugins = self.plugins.as_ref().map(|p| p.blank());
         crate::plugin::bind_entities(&mut blank);
         blank.global = self.global.clone();

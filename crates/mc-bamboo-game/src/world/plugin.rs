@@ -23,6 +23,7 @@ impl World {
         });
         let install = |r: &mut Region| {
             r.hook_mask = session.hooks.hook_mask();
+            r.extended_hooks = session.hooks.extended_hooks();
             r.plugins = Some(IslandPlugins::new(session.clone()));
             crate::plugin::bind_entities(r);
         };

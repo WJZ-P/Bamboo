@@ -205,7 +205,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_RESURRECT, hooks::RESURRECT),
         (abi::PLAYER_FISH, hooks::FISH),
     ] {
-        if r.hook_mask & (1 << kind) != 0 {
+        if local.session.hooks.listens(kind) {
             mask |= bit;
         }
     }
@@ -268,7 +268,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::PLAYER_ITEM_DAMAGE, block_hooks::ITEM_DAMAGE),
         (abi::PLAYER_ITEM_BREAK, block_hooks::ITEM_BREAK),
     ] {
-        if r.hook_mask & (1 << kind) != 0 {
+        if local.session.hooks.listens(kind) {
             blocks |= bit;
         }
     }

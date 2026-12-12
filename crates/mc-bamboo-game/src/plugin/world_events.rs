@@ -119,7 +119,7 @@ fn global_event<E: Event>(global: &mut Global, make: impl FnOnce() -> E) -> bool
     let Some(session) = &global.plugin_session else {
         return false;
     };
-    if session.hooks.hook_mask() & (1 << E::KIND) == 0 {
+    if !session.hooks.listens(E::KIND) {
         return false;
     }
     let mut context = Call::global(global.time().0, super::GlobalSnapshot::from_global(global));

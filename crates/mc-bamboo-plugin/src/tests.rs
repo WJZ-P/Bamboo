@@ -145,6 +145,17 @@ fn registration_is_transactional_and_disable_continues_in_reverse_order() {
 }
 
 #[test]
+fn extended_hook_bits_are_disjoint_and_bounded() {
+    let mut bits = ExtendedHooks::default();
+    for k in [128, 191, 193, 255] {
+        bits.insert(k);
+    }
+    for k in 0..=u16::MAX {
+        assert_eq!(bits.contains(k), matches!(k, 128 | 191 | 193 | 255));
+    }
+}
+
+#[test]
 fn frozen_event_ranges_include_only_committed_registrations() {
     unsafe extern "C" fn register(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
         let (id, _) = current_callback().unwrap();
