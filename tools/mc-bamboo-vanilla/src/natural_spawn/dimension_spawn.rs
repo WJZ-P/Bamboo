@@ -160,6 +160,9 @@ impl Coverage {
             "fortress_outside",
             "end_main",
             "end_outer",
+            "river",
+            "frozen_river",
+            "ocean",
         ] {
             if self.dimensions.get(name).is_none_or(Vec::is_empty) {
                 return Err(format!("dimension spawn fixture {name} had no spawns"));

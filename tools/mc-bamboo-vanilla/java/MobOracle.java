@@ -10194,6 +10194,12 @@ public final class MobOracle {
                 Blocks.END_STONE, "", false, MobCategory.MONSTER);
         writeDimensionSpawns(out, official, "end_outer", "end_highlands", Level.END, new ChunkPos(81, -13),
                 Blocks.END_STONE, "", false, MobCategory.MONSTER);
+        // 河流和冻河限制水生环境生物，海洋作为不带标签的对照。
+        // River and frozen river reduce water ambient spawns. Ocean is the untagged control.
+        for (String biome : List.of("river", "frozen_river", "ocean")) {
+            writeDimensionSpawns(out, official, biome, biome, Level.OVERWORLD, new ChunkPos(0, 0),
+                    Blocks.WATER, "", false, MobCategory.WATER_AMBIENT);
+        }
         writePortalSpawns(out, official);
     }
 
@@ -10225,7 +10231,9 @@ public final class MobOracle {
         int x0 = here.getMinBlockX();
         int z0 = here.getMinBlockZ();
         boolean nether = dim == Level.NETHER;
-        int[] floors = nether ? new int[] {32, 48, 64, 80, 96, 112} : new int[] {63};
+        int[] floors = nether ? new int[] {32, 48, 64, 80, 96, 112}
+                : floor == Blocks.WATER ? java.util.stream.IntStream.rangeClosed(49, 63).toArray()
+                : new int[] {63};
         int bottom = floors[0] + 1;
         for (int x = x0 - 32; x < x0 + 48; x++) {
             for (int z = z0 - 32; z < z0 + 48; z++) {
@@ -10259,7 +10267,7 @@ public final class MobOracle {
         }
         var map = dimensionSpawnPlayer(official, level, x0 - 32.0, bottom, z0 + 8.5);
         level.naturalRespawn = LevelData.RespawnData.of(Level.OVERWORLD,
-                new BlockPos(x0 + 8, bottom, z0 + 8), 0.0F, 0.0F);
+                new BlockPos(x0 + (dim == Level.OVERWORLD ? 160 : 8), bottom, z0 + 8), 0.0F, 0.0F);
         level.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
         if (charged) {
             Mob enderman = EntityTypes.ENDERMAN.create(level, EntitySpawnReason.NATURAL);
@@ -10269,7 +10277,8 @@ public final class MobOracle {
         long seed = 42;
         level.getRandom().setSeed(seed);
         var ticks = new JsonArray();
-        for (int step = 0; step < 256; step++) {
+        int steps = floor == Blocks.WATER ? 1024 : 256;
+        for (int step = 0; step < steps; step++) {
             level.spawned.clear();
             var state = NaturalSpawner.createState(289, level,
                     (key, consumer) -> consumer.accept(level.chunkSource.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key))),

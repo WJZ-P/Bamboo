@@ -1380,7 +1380,7 @@ fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
     use mc_bamboo_data::{TagSet, WorldData, registries::biome, tag_set::built_in_table};
 
     const GROUP: &str = "minecraft:worldgen/biome";
-    const NAME: &str = "minecraft:reduced_water_ambient_spawns";
+    const NAME: &str = "minecraft:reduce_water_ambient_spawns";
     let check = || {
         let tags = mc_bamboo_data::active_tags();
         for tag in &tags.group(GROUP).unwrap().tags {
@@ -1397,6 +1397,9 @@ fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
     };
     let _built_in = WorldData::built_in().bind();
     check();
+    assert!(biome_tag_contains(NAME, biome::RIVER));
+    assert!(biome_tag_contains(NAME, biome::FROZEN_RIVER));
+    assert!(!biome_tag_contains(NAME, biome::OCEAN));
     let original = biome_tag_contains(NAME, biome::PLAINS);
     let mut table = built_in_table();
     let group = table

@@ -639,10 +639,7 @@ fn random_spawn_mob_at(
     pos: BlockPos,
 ) -> Option<&'static MobSpawnerDef> {
     if category == MobCategory::WaterAmbient
-        && spawn::biome_tag_contains(
-            "minecraft:reduced_water_ambient_spawns",
-            world.biome_id(pos),
-        )
+        && spawn::biome_tag_contains("minecraft:reduce_water_ambient_spawns", world.biome_id(pos))
         && world.random().next_float() < 0.98
     {
         return None;

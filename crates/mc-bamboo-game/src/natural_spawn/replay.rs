@@ -128,6 +128,11 @@ pub fn replay_dimension_spawns(
     scene: &DimensionSpawnScene,
 ) -> Result<Vec<NaturalSpawnSample>, String> {
     let mut region = region(scene.dim, scene.seed);
+    if scene.dim == DimId::Overworld {
+        // 水域场景从空柱铺水，海平面为 63。门的单格场景仍用超平坦模板。
+        // Water scenes start with empty columns at sea level 63. The portal keeps its flat template.
+        region.global.world_gen.level_type = crate::world_options::LevelType::Normal;
+    }
     region.global.difficulty = Difficulty::Normal;
     let chunk = scene.chunk;
     let x0 = chunk.x * 16;
@@ -183,6 +188,15 @@ pub fn replay_dimension_spawns(
     }
     for x in x0 - 32..x0 + 48 {
         for z in z0 - 32..z0 + 48 {
+            if scene.dim == DimId::Overworld {
+                let surface = region
+                    .chunks
+                    .world_surface_y(BlockPos::new(x, 0, z))
+                    .unwrap();
+                for y in region.chunks.height().min_y()..surface {
+                    region.chunks.set_block(BlockPos::new(x, y, z), blocks::AIR);
+                }
+            }
             for &y in &scene.floors {
                 region.chunks.set_block(BlockPos::new(x, y, z), scene.floor);
             }
@@ -199,9 +213,14 @@ pub fn replay_dimension_spawns(
         &mut region,
         Vec3::new(f64::from(x0) - 32.0, y, f64::from(z0) + 8.5),
     );
-    // 出生点在相同坐标的主世界，刷怪距离在当前维度不受它影响。
-    // The overworld spawn at these coordinates is outside this dimension.
-    region.global.spawn.pos = BlockPos::new(x0 + 8, first_floor + 1, z0 + 8);
+    // 主世界内把出生点移到刷怪区外，其他维度不受主世界出生点影响。
+    // Keep the spawn point away from the overworld fixture. Other dimensions ignore it.
+    let offset = if scene.dim == DimId::Overworld {
+        160
+    } else {
+        8
+    };
+    region.global.spawn.pos = BlockPos::new(x0 + offset, first_floor + 1, z0 + 8);
     if scene.charged {
         let (mut level, ticks) = region.block_level();
         World::new(&mut level, ticks).spawn_entity(Entity::by_mob_type(
