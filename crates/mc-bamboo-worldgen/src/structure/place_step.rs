@@ -11,7 +11,7 @@
 //! loop: structs are grouped by `structure.step().ordinal()`, seeded with a per-step
 //! local index, and `StructureStart.placeInChunk` runs before the step's features.
 
-use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
 
@@ -28,6 +28,7 @@ use crate::{
         jigsaw::{self},
         piece_place::{self, PieceLevel},
         pieces::{self, Piece, intersects},
+        pipeline::{StartPieces as GeneratedPieces, WorldStructureStarts},
         post_process,
         processor::{BlockSetRef, BlockStateSpec, ProcessorListRef, ProcessorLists},
         processor_apply::{self, PlaceSettings as ProcessorPlaceSettings},
@@ -243,8 +244,32 @@ pub struct PlaceOptions<'a> {
 pub enum StartPieces {
     Layout(Vec<Piece>),
     Jigsaw(Vec<jigsaw::Piece>),
+    /// 生成期共享来源区块的起点，按 `StartInput::structure` 取出原始结构件列表。
+    /// Share the source chunk's starts and resolve the original list by structure name.
+    Shared(Arc<WorldStructureStarts>),
     /// 读盘只恢复了基类字段：不能放，标 unsupported 跳过。
     Sparse,
+}
+
+enum PieceView<'a> {
+    Layout(&'a [Piece]),
+    Jigsaw(&'a [jigsaw::Piece]),
+    Sparse,
+}
+
+impl StartInput {
+    fn pieces(&self) -> PieceView<'_> {
+        match &self.pieces {
+            StartPieces::Layout(pieces) => PieceView::Layout(pieces),
+            StartPieces::Jigsaw(pieces) => PieceView::Jigsaw(pieces),
+            StartPieces::Sparse => PieceView::Sparse,
+            StartPieces::Shared(starts) => match starts.get(&self.structure).map(|s| &s.pieces) {
+                Some(GeneratedPieces::Layout(pieces)) => PieceView::Layout(pieces),
+                Some(GeneratedPieces::Jigsaw(pieces)) => PieceView::Jigsaw(pieces),
+                Some(GeneratedPieces::Sparse(_)) | None => PieceView::Sparse,
+            },
+        }
+    }
 }
 
 /// 一个 step 的结构放置统计，对拍用它确认每类结构至少真的被放了一次。
@@ -419,8 +444,8 @@ fn place_start(
         chunk_bb[1] -= 1;
         chunk_bb[4] += 1;
     }
-    match &start.pieces {
-        StartPieces::Jigsaw(pieces) => {
+    match start.pieces() {
+        PieceView::Jigsaw(pieces) => {
             // `StructureStart.placeInChunk`：`referencePos` 是第一件包围盒的中心 X/Z 加它的
             // `minY`，所有结构件共用；`AxisAlignedLinearPosTest`（堡垒遗迹的 `high_rampart`）
             // 按它算距离。
@@ -466,7 +491,7 @@ fn place_start(
                     .or_default() += world.write_count.saturating_sub(before);
             }
         }
-        StartPieces::Layout(pieces) => {
+        PieceView::Layout(pieces) => {
             let kind = layout_kind(&start.type_id);
             if kind.is_none() || !PLACEABLE_TYPES.contains(&start.type_id.as_str()) {
                 stats.unsupported_pieces += pieces.len();
@@ -569,7 +594,7 @@ fn place_start(
                 pieces::woodland_mansion::after_place(pieces, &mut adapter, &chunk_bb);
             }
         }
-        StartPieces::Sparse => stats.unsupported_pieces += 1,
+        PieceView::Sparse => stats.unsupported_pieces += 1,
     }
     Ok(())
 }
@@ -1350,6 +1375,35 @@ mod tests {
         ] {
             assert!(PLACEABLE_TYPES.contains(&id), "{id} must be placeable");
         }
+    }
+
+    #[test]
+    fn placement_reads_the_original_piece_list() {
+        use crate::structure::pipeline::WorldStructureStart;
+
+        let mut starts = WorldStructureStarts::default();
+        let layout = vec![Piece::plain("room", [0; 6], 0)];
+        let original = layout.as_ptr();
+        starts.insert(WorldStructureStart {
+            structure: "mine".into(),
+            chunk_x: 4,
+            chunk_z: 0,
+            references: 0,
+            terrain_adaptation: false,
+            pieces: GeneratedPieces::Layout(layout),
+        });
+        let start = StartInput {
+            structure: "mine".into(),
+            type_id: "minecraft:mineshaft".into(),
+            source_x: 4,
+            source_z: 0,
+            pieces: StartPieces::Shared(Arc::new(starts)),
+        };
+        let PieceView::Layout(pieces) = start.pieces() else {
+            panic!("expected a layout");
+        };
+        assert_eq!(pieces.as_ptr(), original);
+        assert_eq!(pieces[0].id, "room");
     }
 
     #[test]

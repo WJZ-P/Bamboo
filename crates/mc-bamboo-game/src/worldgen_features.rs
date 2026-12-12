@@ -36,7 +36,6 @@ use mc_bamboo_worldgen::{
         world::prime_heightmaps,
     },
     structure::{
-        pipeline::StartPieces,
         place_step::{StartInput, StartPieces as PlacePieces, StepStructure, StructurePlacement},
         processor::ProcessorLists,
     },
@@ -469,7 +468,7 @@ fn run_features_filtered(
     } else {
         Default::default()
     };
-    let mut starts: Vec<StartInput> = Vec::new();
+    let mut by_name = std::collections::BTreeMap::<&str, Vec<StartInput>>::new();
     if config.generate_structures {
         for (structure, keys) in &references {
             let Some(type_id) = crate::worldgen_structures::structure_type(config, structure)
@@ -479,20 +478,15 @@ fn run_features_filtered(
             for &packed in keys {
                 let (sx, sz) = crate::worldgen_structures::unpack_chunk_pos(packed);
                 let rich = crate::worldgen_structures::structure_starts(config, sx, sz)?;
-                let Some(start) = rich.get(structure) else {
+                if rich.get(structure).is_none() {
                     continue;
-                };
-                let pieces = match &start.pieces {
-                    StartPieces::Layout(pieces) => PlacePieces::Layout(pieces.clone()),
-                    StartPieces::Jigsaw(pieces) => PlacePieces::Jigsaw(pieces.clone()),
-                    StartPieces::Sparse(_) => PlacePieces::Sparse,
-                };
-                starts.push(StartInput {
+                }
+                by_name.entry(structure).or_default().push(StartInput {
                     structure: structure.clone(),
                     type_id: type_id.clone(),
                     source_x: sx,
                     source_z: sz,
-                    pieces,
+                    pieces: PlacePieces::Shared(rich),
                 });
             }
         }
@@ -503,14 +497,6 @@ fn run_features_filtered(
     // Vanilla's `structuresByStep` groups the **whole** STRUCTURE registry by
     // `step().ordinal()`: the local index counts every structure at the step,
     // referenced or not, so every registry structure gets a group.
-    let mut by_name: std::collections::BTreeMap<String, Vec<StartInput>> =
-        std::collections::BTreeMap::new();
-    for start in starts {
-        by_name
-            .entry(start.structure.clone())
-            .or_default()
-            .push(start);
-    }
     // 没有起点时，整个结构分支都不会写方块或消耗地物的随机源。
     // With no starts, structure placement writes nothing and uses no feature randoms.
     let names = if by_name.is_empty() {
@@ -526,7 +512,7 @@ fn run_features_filtered(
             .map(|name| StepStructure {
                 structure: name,
                 step: crate::worldgen_structures::structure_step(config, name).unwrap_or(4),
-                starts: by_name.get(name).map_or(&[], Vec::as_slice),
+                starts: by_name.get(name.as_str()).map_or(&[], Vec::as_slice),
             })
             .collect();
         let mut placement =
