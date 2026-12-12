@@ -277,6 +277,7 @@ impl SaveSession {
             stopwatches: read_saved_data(&dir, "minecraft:stopwatches"),
             scoreboard: read_saved_data(&dir, "minecraft:scoreboard"),
             boss_bars: read_saved_data(&dir, "minecraft:custom_boss_events"),
+            random_sequences: read_saved_data(&dir, "minecraft:random_sequences"),
             weather: read_saved_data(&dir, "minecraft:weather"),
             scheduled_events: read_saved_data(&dir, "minecraft:scheduled_events"),
             chunk_tickets: read_saved_data_at(&dir.chunk_tickets(mc_bamboo_core::DimId::Overworld)),
@@ -543,6 +544,19 @@ impl SaveSession {
             backup: None,
             bytes: encode_saved_data(&global.boss_bars().to_saved_tag())?,
         });
+        // `RandomSequences.TYPE`：全局一份 `data/minecraft/random_sequences.dat`，脏了才写（开服
+        // 新建时脏，读档后要等有序列被取数）。
+        // `RandomSequences.TYPE`: one global `data/minecraft/random_sequences.dat`, written only
+        // when dirty (dirty when created at start-up; after a load, once a sequence is drawn).
+        if global.random_sequences.take_dirty() {
+            files.push(EncodedFile {
+                path: self.dir.saved_data("minecraft:random_sequences"),
+                backup: None,
+                bytes: encode_saved_data(&crate::save_data::random_sequences_tag(
+                    &global.random_sequences,
+                ))?,
+            });
+        }
         // `Stopwatches.TYPE`：全局一份 `data/minecraft/stopwatches.dat`，读数按此刻算。
         // `Stopwatches.TYPE`: one global `data/minecraft/stopwatches.dat`, read now.
         if global.stopwatches.needs_saving() {
@@ -1354,6 +1368,54 @@ mod tests {
             crate::save_data::parse_weather(&broken),
             crate::world_state::Weather::default()
         );
+    }
+
+    /// `/random` 的按名序列跨重启接着取数：开服时新建的那份照官方 `computeIfAbsent` 标脏，第一次
+    /// 存盘就写；读回来的不脏，`reset` 也不标脏，取数之后才再写。
+    ///
+    /// `/random`'s named sequences continue after a restart: a fresh set is dirty like vanilla's
+    /// `computeIfAbsent` and written on the first save; a loaded set is clean, `reset` does not
+    /// dirty it, and only a draw makes the next save write it again.
+    #[test]
+    fn random_sequences_round_trip_through_save_session() {
+        use mc_bamboo_blocks::random::RandomSource;
+        let tmp = TempDir::new("random-sequences");
+        let path = |session: &SaveSession| session.dir().saved_data("minecraft:random_sequences");
+        let mut global = Global::default();
+        global.random_sequences.set_world_seed(1234);
+        global.random_sequences.set_seed_defaults(5, true, false);
+        let first = global.random_sequences.get("minecraft:dice").next_long();
+        {
+            let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+            session.save_all(&global, 1).unwrap();
+            assert!(path(&session).exists());
+            session.close();
+        }
+        let expected = global.random_sequences.get("minecraft:dice").next_long();
+        assert_ne!(first, expected);
+
+        let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
+        let mut restored = Global::default();
+        let mut region = crate::region::Region::new(2, 20, false);
+        session.startup().apply(&mut restored, &mut region, 0);
+        restored.random_sequences.set_world_seed(1234);
+        assert_eq!(restored.random_sequences.seed_defaults(), (5, true, false));
+        // 读回来不脏、`reset` 也不脏：这次存盘不写（删掉文件看它会不会回来）。
+        // Clean after loading and after `reset`: this save does not write (delete the file
+        // and see whether it comes back).
+        restored.random_sequences.reset("minecraft:other");
+        std::fs::remove_file(path(&session)).unwrap();
+        session.save_all(&restored, 2).unwrap();
+        assert!(!path(&session).exists());
+        // 接着上次的状态取数，取过之后再存就写。
+        // Draws continue the saved state, and a save after a draw writes again.
+        assert_eq!(
+            restored.random_sequences.get("minecraft:dice").next_long(),
+            expected
+        );
+        session.save_all(&restored, 3).unwrap();
+        assert!(path(&session).exists());
+        session.close();
     }
 
     /// 官方服务器写出的 `command_storage.dat` 也要能读回来：额外直接写一份

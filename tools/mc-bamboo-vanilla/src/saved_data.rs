@@ -540,6 +540,76 @@ fn check_weather(java: &str, dir: &Path) -> Result<(), String> {
     )
 }
 
+/// random_sequences.dat 双向对拍，做法同 [`check_scoreboard`]；另外两边都从读回的序列里按名字
+/// 各取一个 `nextLong`（存过的接着取，没存过的按读回的默认参数新建），必须一样。
+///
+/// Bidirectional random_sequences.dat check, the same way as [`check_scoreboard`]; both sides
+/// also draw one `nextLong` per name from the loaded sequences (saved ones continue, missing
+/// ones are created from the loaded defaults), which must match.
+fn check_random_sequences(java: &str, dir: &Path) -> Result<(), String> {
+    const SEED: i64 = -4_172_144_997_891_168_315;
+    const NAMES: [&str; 4] = [
+        "minecraft:dice",
+        "minecraft:coins",
+        "pack:cards",
+        "minecraft:fresh",
+    ];
+    let sample = mc_bamboo_game::random_sequences_sample(SEED);
+    let bamboo_path = dir.join("random_sequences.dat");
+    let again_path = dir.join("random_sequences_again.dat");
+    let official_path = dir.join("official_random_sequences.dat");
+    let draws_path = dir.join("random_sequences_draws.txt");
+    write_saved_data_at(&bamboo_path, &sample)
+        .map_err(|error| format!("cannot write random_sequences.dat: {error}"))?;
+    let output = crate::official_program(java, SOURCE)?
+        .arg("random_sequences")
+        .arg(&bamboo_path)
+        .arg(&again_path)
+        .arg(&official_path)
+        .arg(&draws_path)
+        .arg(SEED.to_string())
+        .args(NAMES)
+        .output()
+        .map_err(|error| format!("cannot run java: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "official codec rejected random_sequences.dat: {}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let again = read_saved_data_at(&again_path)
+        .ok_or("official re-encoded random_sequences.dat missing")?;
+    if !nbt_semantic_eq(&again, &sample) {
+        return Err(format!(
+            "official re-encoding of Bamboo's random_sequences.dat differs: {sample:?} vs {again:?}"
+        ));
+    }
+    let official_draws: Vec<i64> = fs::read_to_string(&draws_path)
+        .map_err(|error| format!("cannot read official draws: {error}"))?
+        .lines()
+        .map(|line| {
+            line.parse::<i64>()
+                .map_err(|error| format!("bad draw {line}: {error}"))
+        })
+        .collect::<Result<_, _>>()?;
+    let ours = mc_bamboo_game::random_sequences_draws(&sample, SEED, &NAMES);
+    if ours != official_draws {
+        return Err(format!(
+            "draws after loading random_sequences.dat differ: official {official_draws:?}, Bamboo {ours:?}"
+        ));
+    }
+    let official = read_saved_data_at(&official_path)
+        .ok_or("official random_sequences.dat missing or unreadable")?;
+    let back = mc_bamboo_game::random_sequences_round_trip(&official);
+    if !nbt_semantic_eq(&back, &official) {
+        return Err(format!(
+            "official -> Bamboo random_sequences.dat round-trip differs: {official:?} vs {back:?}"
+        ));
+    }
+    Ok(())
+}
+
 /// 官方解码 Bamboo 写的 `<name>.dat` 再编码，必须和原文件一样；Bamboo 读回官方写的那份再写回，
 /// 也必须一样。
 ///
@@ -1009,9 +1079,13 @@ pub fn run(java: &str) -> Result<(), String> {
     // 9. Bidirectional custom_boss_events.dat comparison.
     check_boss_events(java, &dir)?;
 
+    // 10. random_sequences.dat 双向对拍，外加读档后的取数。
+    // 10. Bidirectional random_sequences.dat comparison, plus draws after loading.
+    check_random_sequences(java, &dir)?;
+
     let _ = fs::remove_dir_all(&dir);
     println!(
-        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat, weather.dat, custom_boss_events.dat and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
+        "SAVED-DATA RESULT: game_rules.dat, world_border.dat, world_clocks.dat, raids.dat, wandering_trader.dat, scheduled_events.dat, chunk_tickets.dat, scoreboard.dat, weather.dat, custom_boss_events.dat, random_sequences.dat (with draws after loading) and the flat, Bamboo flat and three noise world_gen_settings.dat (all three LevelStems) match the official codecs; broken keys, broken raid status, broken noise generator and a missing end stem rejected"
     );
     Ok(())
 }

@@ -1000,7 +1000,11 @@ impl World {
                 &radius.to_string(),
             );
         }
-        global.random_sequences = mc_bamboo_loot::RandomSequences::new(world_gen.seed);
+        // 读档时 `random_sequences.dat` 已经由 `StartupData::apply` 装进来，这里只补上种子：
+        // 种子只影响之后新建的序列。
+        // `StartupData::apply` already loaded `random_sequences.dat`; only the seed is set here,
+        // and it only affects sequences created from now on.
+        global.random_sequences.set_world_seed(world_gen.seed);
         // `ServerLevel.isFlat()` / `ChunkGenerator.getSeaLevel()` 和落脚点搜索
         // 都从发布的全局快照读这份参数（存档优先，见上面的 world_gen）。
         // `ServerLevel.isFlat()`, `ChunkGenerator.getSeaLevel()` and the landing

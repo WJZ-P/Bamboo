@@ -338,7 +338,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   但世界线程不等待 IO）；`/save-all` 和匀速保存都用 `BorrowedParts` 从 `&Region` 只读拍快照，
   **不取出/放回盒子、不算完待算光照、不动区块包缓存、不改运行态表的顺序和版本号**。
 - 火把抖动表、容器开合状态与计数、方块实体的 `dead` / `recheck_at` 等瞬时状态不存；
-  世界随机源 / 随机序列也不存档（沿用原有限制）；计分板和队伍写进 `data/minecraft/scoreboard.dat`，Boss 栏写进 `custom_boss_events.dat`。
+  `/random` 和 `/loot` 命令用的按名随机序列照官方 `RandomSequences` 写进 `data/minecraft/random_sequences.dat`（`salt`、两个开关和每条序列的 Xoroshiro 状态；开服新建的第一次存盘就写，读回后要等有序列被取数才再写），重启后接着取数，`saved-data` 双向对拍并比较读档后的取数；世界随机源，以及方块掉落、容器战利品、钓鱼等用的岛上序列（每座岛一份，和官方全服一份不同）不存档；计分板和队伍写进 `data/minecraft/scoreboard.dat`，Boss 栏写进 `custom_boss_events.dat`。
 
 （2026-11-14 按实现更新：`docs/m3-storage.md` 第 14 节 `外置区块和非 full 的 ProtoChunk`、
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
@@ -2274,7 +2274,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
   流体、群系、结构、`slots`）和官方逐条一致，另加了一道乘客谓词整命令。
-  随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
+  命令用的按名随机序列存进 `random_sequences.dat`，`salt`、`includeWorldSeed`、`includeSequenceId` 由 `/random reset` 改；方块掉落、容器战利品等用的是每座岛一份的序列，不存档。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
 - 工作台（含玩家物品栏里的 2×2）、合成器、切石机、锻造台、熔炉、高炉、烟熏炉、酿造台、织布机、
   砂轮、附魔台、铁砧和制图台已经接上菜单。
   合成、烧炼、切石、锻造、酿造、织布和砂轮会查配方或组件。纹饰、染色、药水、烟花、书复制、修复、盾牌装饰、

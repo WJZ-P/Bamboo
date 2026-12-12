@@ -112,6 +112,8 @@ public final class SavedDataOracle {
                 runBossEvents(args, log);
             } else if (args.length > 0 && args[0].equals("weather")) {
                 runWeather(args, log);
+            } else if (args.length > 0 && args[0].equals("random_sequences")) {
+                runRandomSequences(args, log);
             } else if (args.length > 0 && args[0].equals("scoreboard")) {
                 runScoreboard(args, log);
             } else if (args.length > 0 && args[0].equals("tickets")) {
@@ -165,6 +167,53 @@ public final class SavedDataOracle {
         Tag map = com.mojang.serialization.Codec.unboundedMap(Identifier.CODEC, CustomBossEvent.Packed.CODEC)
                 .encodeStart(NbtOps.INSTANCE, packed).getOrThrow();
         CustomBossEvents official = codec.parse(NbtOps.INSTANCE, map).getOrThrow();
+        CompoundTag out = new CompoundTag();
+        out.put("data", codec.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
+        NbtIo.writeCompressed(out, Path.of(args[3]));
+    }
+
+    /**
+     * 用官方 `RandomSequences.TYPE.codec()` 双向对拍 `random_sequences.dat`：解码 Bamboo 写出的
+     * 文件再编码写到第二个路径；按给出的世界种子从读回的序列里每个名字取一个 `nextLong`，写到
+     * 第四个路径；再拼一份官方的序列（取过数、改过默认、单独重设过）写到第三个路径。
+     *
+     * Round-trip `random_sequences.dat` through the official `RandomSequences.TYPE.codec()`:
+     * decode Bamboo's file and write the re-encoded data to the second path; draw one
+     * `nextLong` per given name from the loaded sequences with the given world seed and write
+     * them to the fourth path; then build an official set (drawn from, new defaults, one reset)
+     * and write it to the third path.
+     */
+    private static void runRandomSequences(String[] args, PrintStream log) throws Exception {
+        if (args.length < 6) {
+            throw new IllegalArgumentException(
+                    "usage: SavedDataOracle random_sequences <bamboo file> <re-encoded out> <official out> <draws out> <world seed> [names...]");
+        }
+        System.setOut(log);
+        SharedConstants.tryDetectVersion();
+        Bootstrap.bootStrap();
+        var codec = net.minecraft.world.RandomSequences.TYPE.codec();
+        long seed = Long.parseLong(args[5]);
+        CompoundTag root = NbtIo.readCompressed(Path.of(args[1]), NbtAccounter.unlimitedHeap());
+        Tag data = root.get("data");
+        if (data == null) {
+            throw new IllegalStateException("random_sequences.dat has no data tag");
+        }
+        net.minecraft.world.RandomSequences parsed = codec.parse(NbtOps.INSTANCE, data).getOrThrow();
+        CompoundTag again = new CompoundTag();
+        again.put("data", codec.encodeStart(NbtOps.INSTANCE, parsed).getOrThrow());
+        NbtIo.writeCompressed(again, Path.of(args[2]));
+        StringBuilder draws = new StringBuilder();
+        for (int i = 6; i < args.length; i++) {
+            draws.append(parsed.get(Identifier.parse(args[i]), seed).nextLong()).append('\n');
+        }
+        java.nio.file.Files.writeString(Path.of(args[4]), draws.toString());
+        var official = new net.minecraft.world.RandomSequences();
+        var roll = official.get(Identifier.parse("minecraft:roll"), seed);
+        roll.nextLong();
+        roll.nextInt(20);
+        official.setSeedDefaults(-17, false, true);
+        official.get(Identifier.parse("pack:deck"), seed).nextLong();
+        official.reset(Identifier.parse("minecraft:plain"), seed, 0, false, false);
         CompoundTag out = new CompoundTag();
         out.put("data", codec.encodeStart(NbtOps.INSTANCE, official).getOrThrow());
         NbtIo.writeCompressed(out, Path.of(args[3]));

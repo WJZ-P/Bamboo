@@ -7,7 +7,7 @@
 //! 序列名会先经 MD5 搅成 128 位，再和种子异或。这是官方 `seedFromHashOf`
 //! 的做法，必须一模一样，否则同一种子下第一个 `nextLong` 就对不上。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -63,6 +63,15 @@ pub struct RandomSequences {
     salt: i32,
     include_world_seed: bool,
     include_sequence_id: bool,
+    /// 官方 `SavedData.isDirty`：新建时就脏（`computeIfAbsent` 新建后 `setDirty`），从存档
+    /// 读回来的不脏；取数时标脏（`DirtyMarkingRandomSource`）。`reset`、`clear`、
+    /// `setSeedDefaults` 官方都不标脏。
+    ///
+    /// Vanilla `SavedData.isDirty`: dirty when created (`computeIfAbsent` calls `setDirty`
+    /// after creating), clean when loaded from the save, dirtied by draws
+    /// (`DirtyMarkingRandomSource`). Vanilla's `reset`, `clear` and `setSeedDefaults` do not
+    /// dirty it.
+    dirty: Cell<bool>,
 }
 
 impl RandomSequences {
@@ -73,11 +82,66 @@ impl RandomSequences {
             salt: 0,
             include_world_seed: true,
             include_sequence_id: true,
+            dirty: Cell::new(true),
         }
     }
 
     pub fn world_seed(&self) -> i64 {
         self.world_seed
+    }
+
+    /// 换世界种子：只影响之后新建的序列，已有的接着原来的状态走。
+    ///
+    /// Change the world seed: only sequences created from now on use it; existing ones keep
+    /// their state.
+    pub fn set_world_seed(&mut self, world_seed: i64) {
+        self.world_seed = world_seed;
+    }
+
+    /// 当前的 `(salt, includeWorldSeed, includeSequenceId)`。
+    ///
+    /// The current `(salt, includeWorldSeed, includeSequenceId)`.
+    pub fn seed_defaults(&self) -> (i32, bool, bool) {
+        (self.salt, self.include_world_seed, self.include_sequence_id)
+    }
+
+    /// 每条序列的名字和 Xoroshiro 的两个种子，按名字排序。
+    ///
+    /// Each sequence's name and its two Xoroshiro seeds, sorted by name.
+    pub fn states(&self) -> Vec<(String, (i64, i64))> {
+        let mut states: Vec<_> = self
+            .cache
+            .borrow()
+            .iter()
+            .map(|(key, source)| (key.clone(), source.seed()))
+            .collect();
+        states.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        states
+    }
+
+    /// 读档：放回一条序列的状态（`XoroshiroRandomSource(seedLo, seedHi)`）。
+    ///
+    /// Loading: put back one sequence's state (`XoroshiroRandomSource(seedLo, seedHi)`).
+    pub fn restore(&mut self, key: &str, seed_lo: i64, seed_hi: i64) {
+        self.cache.borrow_mut().insert(
+            key.to_owned(),
+            Rc::new(XoroshiroRandom::new(seed_lo, seed_hi)),
+        );
+    }
+
+    /// 存盘：要不要写，并把脏标记清掉（官方 `SavedDataStorage` 收集脏数据时 `setDirty(false)`）。
+    ///
+    /// Saving: whether to write, clearing the dirty mark (vanilla `SavedDataStorage` calls
+    /// `setDirty(false)` when it collects dirty data).
+    pub fn take_dirty(&self) -> bool {
+        self.dirty.replace(false)
+    }
+
+    /// 读档成功：从存档读回来的数据不脏。
+    ///
+    /// A successful load: data read back from the save is clean.
+    pub fn mark_clean(&self) {
+        self.dirty.set(false);
     }
 
     /// 复制后台求值所用的序列。调度方按原顺序交回结果。
@@ -93,17 +157,25 @@ impl RandomSequences {
             salt: self.salt,
             include_world_seed: self.include_world_seed,
             include_sequence_id: self.include_sequence_id,
+            dirty: Cell::new(false),
         }
     }
 
     /// 从后台求值接回已推进的序列。
     /// Commit the evaluated streams.
     pub fn accept_named(&self, result: Self) {
+        self.dirty.set(true);
         self.cache.borrow_mut().extend(result.cache.into_inner());
     }
 
-    /// `RandomSequences.get(key)`：没有就按当前默认参数创建。
+    /// `RandomSequences.get(key)`：没有就按当前默认参数创建。拿到的序列会被取数，照官方
+    /// `DirtyMarkingRandomSource` 标脏。
+    ///
+    /// `RandomSequences.get(key)`: created with the current defaults when missing. The
+    /// returned sequence is drawn from, so it is marked dirty like vanilla's
+    /// `DirtyMarkingRandomSource`.
     pub fn get(&self, key: &str) -> Rc<XoroshiroRandom> {
+        self.dirty.set(true);
         if let Some(source) = self.cache.borrow().get(key) {
             return Rc::clone(source);
         }
@@ -220,5 +292,41 @@ mod tests {
         assert_eq!(sequences.len(), 1);
         sequences.get("minecraft:blocks/dirt");
         assert_eq!(sequences.len(), 2);
+    }
+
+    /// 脏标记照官方：新建就脏，读档后干净，`reset` / `clear` / 改默认不标脏，取数才标脏；
+    /// 放回的状态接着取数。
+    ///
+    /// Dirtiness follows vanilla: dirty when new, clean after loading, untouched by `reset` /
+    /// `clear` / new defaults, dirtied by draws; a restored state continues drawing.
+    #[test]
+    fn dirtiness_and_restored_state_follow_vanilla() {
+        let mut sequences = RandomSequences::new(42);
+        assert!(sequences.take_dirty());
+        assert!(!sequences.take_dirty());
+        sequences.reset("minecraft:a");
+        sequences.reset_with("minecraft:b", 3, false, true);
+        sequences.set_seed_defaults(7, true, false);
+        sequences.clear();
+        assert!(!sequences.take_dirty());
+
+        // 新默认：盐 7、带世界种子、不带序列名。
+        // The new defaults: salt 7, with the world seed, without the sequence name.
+        let control = RandomSequence::create(42 ^ 7, None);
+        let source = sequences.get("minecraft:a");
+        assert!(sequences.take_dirty());
+        assert_eq!(source.next_long(), control.source().next_long());
+        let (key, (lo, hi)) = sequences.states().remove(0);
+        assert_eq!(key, "minecraft:a");
+
+        let mut loaded = RandomSequences::new(42);
+        loaded.restore("minecraft:a", lo, hi);
+        loaded.mark_clean();
+        assert!(!loaded.take_dirty());
+        assert_eq!(
+            loaded.get("minecraft:a").next_long(),
+            control.source().next_long()
+        );
+        assert!(loaded.take_dirty());
     }
 }

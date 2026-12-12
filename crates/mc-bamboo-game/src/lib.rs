@@ -4859,3 +4859,55 @@ pub fn boss_bars_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
     bars.load_saved(tag);
     bars.to_saved_tag()
 }
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：取过数、改过默认、单独重设过的一组按名随机序列编成的
+/// `random_sequences.dat` `data` 复合标签。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: the `random_sequences.dat` `data`
+/// compound of named random sequences that were drawn from, given new defaults and reset one
+/// by one. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn random_sequences_sample(world_seed: i64) -> mc_bamboo_nbt::Tag {
+    use mc_bamboo_blocks::random::RandomSource;
+    let mut sequences = mc_bamboo_loot::RandomSequences::new(world_seed);
+    let dice = sequences.get("minecraft:dice");
+    for _ in 0..3 {
+        dice.next_long();
+    }
+    sequences.set_seed_defaults(9, true, false);
+    sequences.get("minecraft:coins").next_int(6);
+    sequences.reset_with("pack:cards", 4, false, true);
+    save_data::random_sequences_tag(&sequences)
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：用 Bamboo 读一份 `random_sequences.dat` `data`
+/// 复合标签，再写回。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: read a `random_sequences.dat` `data`
+/// compound with Bamboo and write it back. Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn random_sequences_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    let mut sequences = mc_bamboo_loot::RandomSequences::new(0);
+    save_data::load_random_sequences(tag, &mut sequences);
+    save_data::random_sequences_tag(&sequences)
+}
+
+/// 供 `mc-bamboo-vanilla saved-data` 对拍：读档后每个序列名取一个 `nextLong`（没存过的按读回的
+/// 默认参数和世界种子新建）。只在 `oracle-samples` feature 下编进库里。
+///
+/// For the `mc-bamboo-vanilla saved-data` comparison: after loading, draw one `nextLong` per
+/// sequence name (names not in the file are created from the loaded defaults and the world
+/// seed). Gated behind `oracle-samples`.
+#[cfg(feature = "oracle-samples")]
+pub fn random_sequences_draws(
+    tag: &mc_bamboo_nbt::Tag,
+    world_seed: i64,
+    keys: &[&str],
+) -> Vec<i64> {
+    use mc_bamboo_blocks::random::RandomSource;
+    let mut sequences = mc_bamboo_loot::RandomSequences::new(world_seed);
+    save_data::load_random_sequences(tag, &mut sequences);
+    keys.iter()
+        .map(|key| sequences.get(key).next_long())
+        .collect()
+}

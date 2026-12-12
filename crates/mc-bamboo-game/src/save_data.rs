@@ -328,6 +328,95 @@ pub(crate) fn parse_weather(tag: &Tag) -> crate::world_state::Weather {
     read().unwrap_or_default()
 }
 
+/// `RandomSequences.CODEC`：`salt` 必填，两个开关缺省为真、等于缺省时不写，`sequences` 是
+/// 序列名到 `{source: [seedLo, seedHi]}` 的映射（`XoroshiroRandomSource.CODEC` 只存两个种子，
+/// 不存高斯缓存）。
+///
+/// `RandomSequences.CODEC`: `salt` is required, the two switches default to true and are left
+/// out at the default, and `sequences` maps each name to `{source: [seedLo, seedHi]}`
+/// (`XoroshiroRandomSource.CODEC` keeps only the two seeds, not the Gaussian cache).
+pub(crate) fn random_sequences_tag(sequences: &mc_bamboo_loot::RandomSequences) -> Tag {
+    let (salt, include_world_seed, include_sequence_id) = sequences.seed_defaults();
+    let mut entries = vec![("salt".to_owned(), Tag::Int(salt))];
+    if !include_world_seed {
+        entries.push(("include_world_seed".to_owned(), Tag::Byte(0)));
+    }
+    if !include_sequence_id {
+        entries.push(("include_sequence_id".to_owned(), Tag::Byte(0)));
+    }
+    let map = sequences
+        .states()
+        .into_iter()
+        .map(|(key, (seed_lo, seed_hi))| {
+            (
+                key,
+                Tag::Compound(vec![(
+                    "source".to_owned(),
+                    Tag::LongArray(vec![seed_lo, seed_hi]),
+                )]),
+            )
+        })
+        .collect();
+    entries.push(("sequences".to_owned(), Tag::Compound(map)));
+    Tag::Compound(entries)
+}
+
+/// 把 `random_sequences.dat` 装进 `sequences`。缺 `salt` / `sequences` 或开关不是数值时整份
+/// 作废（官方读不出就 `computeIfAbsent` 新建一份，新建的是脏的）；单条序列名或种子坏了只丢
+/// 那一条（`resultOrPartial` 留下解得开的）。读成功后不脏。
+///
+/// Load `random_sequences.dat` into `sequences`. A missing `salt` / `sequences` or a
+/// non-numeric switch voids the whole file (vanilla's `computeIfAbsent` then creates a fresh,
+/// dirty set); a bad sequence name or seed drops only that entry (`resultOrPartial` keeps the
+/// decodable ones). A successful load is clean.
+pub(crate) fn load_random_sequences(tag: &Tag, sequences: &mut mc_bamboo_loot::RandomSequences) {
+    let flag = |key: &str| -> Option<bool> {
+        match get(tag, key) {
+            None => Some(true),
+            Some(value) => Some(number(value)? as i8 != 0),
+        }
+    };
+    let Some(salt) = get(tag, "salt").and_then(number) else {
+        return;
+    };
+    let (Some(include_world_seed), Some(include_sequence_id)) =
+        (flag("include_world_seed"), flag("include_sequence_id"))
+    else {
+        return;
+    };
+    let Some(Tag::Compound(map)) = get(tag, "sequences") else {
+        return;
+    };
+    sequences.set_seed_defaults(salt as i32, include_world_seed, include_sequence_id);
+    sequences.clear();
+    for (key, entry) in map {
+        let Some(id) = mc_bamboo_command::Identifier::parse(key) else {
+            continue;
+        };
+        let Some([seed_lo, seed_hi]) = get(entry, "source").and_then(long_pair) else {
+            continue;
+        };
+        sequences.restore(&id.to_registry_name(), seed_lo, seed_hi);
+    }
+    sequences.mark_clean();
+}
+
+/// `Codec.LONG_STREAM` 加 `Util.fixedSize(…, 2)`：NBT 里的长整数组，或全是数值的列表 / 数组，
+/// 必须正好两个。
+///
+/// `Codec.LONG_STREAM` with `Util.fixedSize(…, 2)`: an NBT long array, or any list / array of
+/// numbers, with exactly two elements.
+fn long_pair(tag: &Tag) -> Option<[i64; 2]> {
+    let values: Vec<i64> = match tag {
+        Tag::LongArray(values) => values.clone(),
+        Tag::IntArray(values) => values.iter().map(|v| i64::from(*v)).collect(),
+        Tag::ByteArray(values) => values.iter().map(|v| i64::from(*v)).collect(),
+        Tag::List(values) => values.iter().map(number).collect::<Option<_>>()?,
+        _ => return None,
+    };
+    values.try_into().ok()
+}
+
 /// `NbtOps.getNumberValue`：任何数值标签，取整数部分。
 ///
 /// `NbtOps.getNumberValue`: any numeric tag, integral part.
@@ -595,6 +684,12 @@ pub(crate) struct StartupData {
     /// The `data` compound of the global `data/minecraft/custom_boss_events.dat` (command-made
     /// boss bars).
     pub(crate) boss_bars: Option<Tag>,
+    /// 全局 `data/minecraft/random_sequences.dat` 的 `data` 复合标签（`/random` 和 `/loot` 用的
+    /// 按名随机序列）。
+    ///
+    /// The `data` compound of the global `data/minecraft/random_sequences.dat` (the named
+    /// random sequences of `/random` and `/loot`).
+    pub(crate) random_sequences: Option<Tag>,
     /// 全局 `data/minecraft/scheduled_events.dat` 的 `data` 复合标签（`/schedule` 的队列）。
     ///
     /// The `data` compound of the global `data/minecraft/scheduled_events.dat` (the
@@ -672,6 +767,9 @@ impl StartupData {
         }
         if let Some(tag) = &self.boss_bars {
             global.boss_bars_mut().load_saved(tag);
+        }
+        if let Some(tag) = &self.random_sequences {
+            load_random_sequences(tag, &mut global.random_sequences);
         }
         if let Some(tag) = &self.scheduled_events {
             global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);
