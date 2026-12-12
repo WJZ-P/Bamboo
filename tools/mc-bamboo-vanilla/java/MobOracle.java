@@ -7373,6 +7373,21 @@ public final class MobOracle {
                 scenes.add(look);
             }
             {
+                for (int kind : new int[]{0, 3, 4, 5}) {
+                    var food = kind == 3 ? Items.CARROT : kind == 5 ? Items.WHEAT_SEEDS : Items.WHEAT;
+                    String animal = switch (kind) {
+                        case 3 -> "pig";
+                        case 4 -> "sheep";
+                        case 5 -> "chicken";
+                        default -> "cow";
+                    };
+                    Scene last = new Scene("tempt_last_" + animal).ticks(112);
+                    ground(last, 12);
+                    last.mob(kind, 0.5, 64, 0.5, 0, 25L, 0);
+                    last.player(4.5, 64, 0.5, food);
+                    last.interact(14, 0, 0, BuiltInRegistries.ITEM.getId(food), 0);
+                    scenes.add(last);
+                }
                 Scene tempt = new Scene("tempt_wheat").ticks(800);
                 ground(tempt, 12);
                 tempt.cow(0.5, 64.0, 0.5, 0.0F, 25L);
@@ -9491,6 +9506,8 @@ public final class MobOracle {
             watcherPackets.add(new ArrayList<>());
         }
         level.nextId = sceneNextId;
+        String animalScene = scene.name.startsWith("tempt_last_")
+                ? scene.name.substring("tempt_last_".length()) + "_tempt" : scene.name;
         List<Animal> cows = new ArrayList<>();
         int playerIds = level.nextId;
         /** 逐刻的出站包字节；外层数组是刻，内层是那一刻这一头牛的全部包。 */
@@ -9527,7 +9544,7 @@ public final class MobOracle {
             boolean tamedWolf = scene.tamedWolves.containsKey(i);
             Animal cow = tamedWolf
                     ? EntityTypes.WOLF.create(level, EntitySpawnReason.COMMAND)
-                    : animalType(scene.name).create(level, EntitySpawnReason.COMMAND);
+                    : animalType(animalScene).create(level, EntitySpawnReason.COMMAND);
             double[] at = scene.cows.get(i);
             // Bamboo 生成这头牛时从种子源取过一个数，随后被场景的种子盖掉；这里照样消耗一个。
             // Bamboo draws one seed when spawning it before the scene seed overrides it.
@@ -9649,7 +9666,7 @@ public final class MobOracle {
             line.append(",\"yaw\":").append(Float.floatToRawIntBits(scene.yaws.get(i)[0]));
             line.append(",\"seed\":").append(scene.seeds.get(i));
             line.append(",\"kind\":").append(scene.tamedWolves.containsKey(i)
-                    ? 8 : animalKind(scene.name));
+                    ? 8 : animalKind(animalScene));
             line.append(",\"owner\":").append(scene.tamedWolves.getOrDefault(i, -1));
             line.append(",\"chest\":").append(i == 0 ? scene.targetChest : 0);
             line.append(",\"chestThorns\":").append(i == 0 ? scene.targetChestThorns : 0);
@@ -9781,6 +9798,10 @@ public final class MobOracle {
                 interactions.get(tick).add(one.toString());
                 putBoolean(net.minecraft.world.entity.player.Abilities.class, actor.getAbilities(),
                         "instabuild", false);
+                if (scene.name.startsWith("tempt_last_")) {
+                    if (!actor.getMainHandItem().isEmpty()) throw new AssertionError(scene.name);
+                    continue;
+                }
                 // 交互完换回场景给的那件，Bamboo 一侧的玩家视图手里一直是它。
                 // Restore the scene's held item after interaction to match Bamboo's player view.
                 actor.setItemInHand(InteractionHand.MAIN_HAND,

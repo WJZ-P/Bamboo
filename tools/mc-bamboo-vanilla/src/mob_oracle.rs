@@ -3634,6 +3634,7 @@ impl Report {
                 ("frog_drop", "frog_tongue_"),
                 ("loaded_columns", "enderman_day_unloaded"),
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
+                ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
                 ("brain_sensors", ""),
@@ -4772,6 +4773,15 @@ impl Report {
                     });
                 }
             }
+            if case.name.starts_with("tempt_last_")
+                && self.break_test.as_deref() != Some("tempt_hold")
+            {
+                for &[tick, _, player, _, _] in &case.interact_actions {
+                    if tick == index as i32 {
+                        level.players[player as usize].main_hand = mc_bamboo_data::items::AIR;
+                    }
+                }
+            }
             if index == 3 && case.name.starts_with("wolf_forgive_") {
                 for (i, &uid) in ids.iter().enumerate() {
                     let uuid = level.players[usize::from(i == 2)].uuid;
@@ -4941,6 +4951,12 @@ impl Report {
                     } else {
                         held.clone()
                     };
+                    if case.name.starts_with("tempt_last_") && !after.is_empty() {
+                        self.mismatch(format!(
+                            "{} tick {index}: final food was not consumed",
+                            case.name
+                        ));
+                    }
                     ours_interactions.push(Interaction {
                         result: result.to_owned(),
                         item: if after.is_empty() { 0 } else { after.item },
