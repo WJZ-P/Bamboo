@@ -442,12 +442,12 @@ pub(crate) fn on_player_loaded(region: &mut Region, id: PlayerId) {
 ///
 /// End of one server tick: the load timeout, inside-block effects, flying, and the next tick's origin.
 pub(crate) fn finish_tick(region: &mut Region) {
-    finish_tick_with(region, true);
+    finish_tick_with::<true>(region, true);
 }
 
 /// 同 [`finish_tick`]；`inside` 为假时不分发方块内效果。对拍样本开场那一刻用它：
 /// 官方夹具直接从第一刻之后开始，那一刻的 `applyEffectsFromBlocks` 没跑。
-fn finish_tick_with(region: &mut Region, inside: bool) {
+fn finish_tick_with<const FULL_TICK: bool>(region: &mut Region, inside: bool) {
     let ids: Vec<PlayerId> = region
         .players
         .iter()
@@ -455,7 +455,7 @@ fn finish_tick_with(region: &mut Region, inside: bool) {
         .map(|(&id, _)| id)
         .collect();
     for id in ids {
-        finish_player(region, id, inside);
+        finish_player::<FULL_TICK>(region, id, inside);
     }
 }
 
@@ -479,7 +479,7 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, position: Vec3) {
     player.motion.received_position_this_tick = false;
 }
 
-fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
+fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, inside: bool) {
     let splashed = {
         let Region {
             players,
@@ -534,7 +534,8 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     if player.riding.is_passenger() {
         player.motion.delta = riding_travel_delta(player);
         player.motion.travel_active = false;
-    } else if player.motion.travel_active
+    } else if FULL_TICK
+        && player.motion.travel_active
         && let Some((step, at)) = travel_velocity(
             player,
             &PlayerBlocks::new(&region.chunks, &region.block_entities),
@@ -553,7 +554,7 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     if inside {
         player_environment::settle_freeze(region, id);
     }
-    if check_push && region.players.len() > 1 {
+    if FULL_TICK && check_push && region.players.len() > 1 {
         push_players(region, id, end);
     }
     let Some(player) = region.players.get_mut(&id) else {
@@ -2694,7 +2695,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     //
     // Official `tickCount` leaves 0 after the first `tickPlayer`. The sample starts there.
     region.advance_tick();
-    finish_tick_with(&mut region, false);
+    finish_tick_with::<false>(&mut region, false);
 
     let landing_observer = landing_fall_damage.map(|fall_damage| {
         std::sync::Arc::make_mut(&mut region.global.rules).set_saved(
@@ -2880,7 +2881,9 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
                     crate::riding::tick(&mut region);
                 }
                 crate::player_glide::tick(&mut region);
-                finish_tick(&mut region);
+                // 移动夹具只在滑翔时调用 travel，不跑 aiStep 的玩家互推。观察者只收包。
+                // The movement fixture travels only while gliding and skips aiStep pushes. Observers only receive packets.
+                finish_tick_with::<false>(&mut region, true);
             }
         }
         if let Some(uid) = vehicle {
@@ -3399,7 +3402,7 @@ mod inside_tests {
                     expected.source().next_double();
                 }
             }
-            finish_player(&mut region, id, true);
+            finish_player::<true>(&mut region, id, true);
             assert_eq!(
                 region.random.source().seed(),
                 expected.source().seed(),
@@ -3569,7 +3572,7 @@ mod inside_tests {
             ClientInformation::default(),
             Vec3::new(1.5, 64.0, 0.5),
         ));
-        finish_player(&mut region, id, false);
+        finish_player::<true>(&mut region, id, false);
         assert_eq!(
             region
                 .block_entities
@@ -3580,7 +3583,7 @@ mod inside_tests {
 
         // 下一刻走进水格：发 `SPLASH`。
         place_player(&mut region, id, Vec3::new(0.5, 64.0, 0.5));
-        finish_player(&mut region, id, false);
+        finish_player::<true>(&mut region, id, false);
         let candidate = region
             .block_entities
             .get::<SculkSensorEntity>(sensor)
