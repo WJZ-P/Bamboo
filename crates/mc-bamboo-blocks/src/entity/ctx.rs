@@ -455,10 +455,10 @@ pub trait BlockView {
     }
 
     /// `SnowLayerBlock.canSurvive`：脚下不能托住一层雪时返回假。
-    /// 默认按方块表里的碰撞形状判断，带动态方块实体的视图可覆盖。
+    /// 移动活塞和潜影盒用当前时刻的碰撞形状。
     ///
-    /// `SnowLayerBlock.canSurvive`: false when the block below cannot support
-    /// a snow layer. The default reads the generated collision shape table.
+    /// `SnowLayerBlock.canSurvive` checks the live collision face for moving
+    /// pistons and shulker boxes.
     fn snow_layer_can_survive(&self, pos: BlockPos) -> bool {
         use mc_bamboo_core::Direction;
         let below_pos = pos.below();
@@ -468,6 +468,16 @@ pub trait BlockView {
         }
         if below.is_tagged(mc_bamboo_data::tags::block_tags::SUPPORT_OVERRIDE_SNOW_LAYER) {
             return true;
+        }
+        if below.is(mc_bamboo_data::blocks::MOVING_PISTON) {
+            return self
+                .moving_piston_shape(below_pos)
+                .is_some_and(|shape| crate::shape::is_face_full(&shape, Direction::Up));
+        }
+        if below.is_a(mc_bamboo_data::BlockAncestor::ShulkerBoxBlock) {
+            return self
+                .shulker_box_shape(below_pos)
+                .is_none_or(|shape| crate::shape::is_face_full(&[shape], Direction::Up));
         }
         let boxes =
             crate::shape::collision_boxes(below, below_pos, crate::shape::CollisionContext::Empty);
