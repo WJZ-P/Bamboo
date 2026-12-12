@@ -5133,7 +5133,10 @@ impl World {
             return;
         };
         let hooks = &region.extended_hooks;
-        if hooks.contains(abi::CLIENT_OPTIONS) | hooks.contains(abi::LOCALE_CHANGE) {
+        if hooks.contains(abi::CLIENT_OPTIONS)
+            | hooks.contains(abi::LOCALE_CHANGE)
+            | hooks.contains(abi::PLAYER_CHANGED_MAIN_HAND)
+        {
             crate::plugin::client_options(
                 &mut region.plugins,
                 region.global.time.0,

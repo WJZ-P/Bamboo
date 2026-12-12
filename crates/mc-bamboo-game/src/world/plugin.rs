@@ -466,6 +466,9 @@ mod mount_jump_tests;
 #[path = "plugin/path_tests.rs"]
 mod path_tests;
 #[cfg(test)]
+#[path = "plugin/player_action_tests.rs"]
+mod player_action_tests;
+#[cfg(test)]
 #[path = "plugin/precision_bench.rs"]
 mod precision_bench;
 #[cfg(test)]

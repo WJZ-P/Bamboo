@@ -12,7 +12,10 @@
 
 use mc_bamboo_blocks::{
     World,
-    entity::arrow::{ArrowShot, Pickup, TridentShot},
+    entity::{
+        arrow::{ArrowShot, Pickup, TridentShot},
+        hooks::{self, EntityEvent},
+    },
 };
 use mc_bamboo_core::{Hand, Vec3, mth};
 use mc_bamboo_data::{items, registries::data_component_type as kinds, sounds, tags::item_tags};
@@ -281,6 +284,15 @@ fn load_projectiles(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let Some(ammo) = find_projectile(player, true) else {
         return false;
     };
+    let hooks = &region.entities.hooks;
+    if hooks.mask & hooks::READY_ARROW != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::ReadyArrow(hand, stack.item, ammo.1.item, ammo.1.count),
+        )
+    {
+        return false;
+    }
     let (drawn, consumed) = draw_ammo(player, &stack, ammo);
     if drawn.is_empty() {
         return false;
@@ -580,6 +592,15 @@ fn release_bow(region: &mut Region, id: PlayerId, hand: Hand, power: f32) {
     let Some(ammo) = find_projectile(player, false) else {
         return;
     };
+    let hooks = &region.entities.hooks;
+    if hooks.mask & hooks::READY_ARROW != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::ReadyArrow(hand, weapon.item, ammo.1.item, ammo.1.count),
+        )
+    {
+        return;
+    }
     let (drawn, consumed) = draw_ammo(player, &weapon, ammo);
     let Some(projectile) = drawn.into_iter().next() else {
         return;

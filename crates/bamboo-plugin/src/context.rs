@@ -946,6 +946,14 @@ pub enum EventData<'a> {
     EntityEnterLoveMode(abi::EntityEnterLoveMode),
     /// 释放法术前，可取消 / Before casting, cancellable.
     EntitySpellCast(abi::EntitySpellCast),
+    /// 惯用手变更，只读 / Preferred hand changed, read only.
+    PlayerChangedMainHand(abi::PlayerChangedMainHand),
+    /// 取用弹药前，可取消 / Before drawing ammunition, cancellable.
+    PlayerReadyArrow(abi::PlayerReadyArrow),
+    /// 施加速度前，可取消 / Before applying velocity, cancellable.
+    PlayerVelocity(abi::PlayerVelocity),
+    /// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
+    PlayerFlowerPotManipulate(abi::PlayerFlowerPotManipulate),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1657,6 +1665,22 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             EventData::EntityEnterLoveMode(record!(abi::EntityEnterLoveMode)),
         ),
         abi::ENTITY_SPELL_CAST => (0, EventData::EntitySpellCast(record!(abi::EntitySpellCast))),
+        abi::PLAYER_CHANGED_MAIN_HAND => {
+            let e = record!(abi::PlayerChangedMainHand);
+            (e.player, EventData::PlayerChangedMainHand(e))
+        }
+        abi::PLAYER_READY_ARROW => {
+            let e = record!(abi::PlayerReadyArrow);
+            (e.player, EventData::PlayerReadyArrow(e))
+        }
+        abi::PLAYER_VELOCITY => {
+            let e = record!(abi::PlayerVelocity);
+            (e.player, EventData::PlayerVelocity(e))
+        }
+        abi::PLAYER_FLOWER_POT_MANIPULATE => {
+            let e = record!(abi::PlayerFlowerPotManipulate);
+            (e.player, EventData::PlayerFlowerPotManipulate(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

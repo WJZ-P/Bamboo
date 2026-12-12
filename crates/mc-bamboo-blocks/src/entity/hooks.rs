@@ -138,6 +138,12 @@ pub enum EntityEvent<'a> {
     Potion(PotionChange<'a>),
     /// 抗性生效后的力度和目标速度 / Effective strength and proposed velocity.
     Knockback(f64, Vec3),
+    /// 玩家取用弹药 / Player drawing ammunition.
+    ReadyArrow(mc_bamboo_core::Hand, i32, i32, i32),
+    /// 玩家将获得的新速度 / Proposed player velocity.
+    Velocity(Vec3),
+    /// 位置、原状态、拟生效状态和是否种入 / Position, old and new states, and whether planting.
+    FlowerPot(mc_bamboo_core::BlockPos, u32, u32, bool),
     /// 实体掉落一堆物品 / An entity drops a stack.
     DropItem(&'a mc_bamboo_protocol::item::ItemStack),
     /// 滑翔切换 / Gliding transition.
@@ -385,6 +391,12 @@ pub const JUMP: u64 = 1 << 39;
 pub const LOVE: u64 = 1 << 40;
 /// 释放法术前，可取消 / Before casting, cancellable.
 pub const SPELL: u64 = 1 << 41;
+/// 玩家取用弹药 / Player drawing ammunition.
+pub const READY_ARROW: u64 = 1 << 42;
+/// 玩家速度变化 / Player velocity.
+pub const VELOCITY: u64 = 1 << 43;
+/// 花盆交互 / Flower pot interaction.
+pub const FLOWER_POT: u64 = 1 << 44;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
@@ -735,6 +747,9 @@ pub(crate) mod testing {
                 EntityEvent::Potion(_) => "potion",
                 EntityEvent::Teleport(_) => "teleport",
                 EntityEvent::Knockback(..) => "knockback",
+                EntityEvent::ReadyArrow(..) => "ready_arrow",
+                EntityEvent::Velocity(..) => "velocity",
+                EntityEvent::FlowerPot(..) => "flower_pot",
                 EntityEvent::DropItem(..) => "drop_item",
                 EntityEvent::Glide(..) => "glide",
                 EntityEvent::Splash(..) => "splash",

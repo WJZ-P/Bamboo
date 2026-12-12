@@ -753,6 +753,10 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "HorseJump",
     "EntityEnterLoveMode",
     "EntitySpellCast",
+    "PlayerChangedMainHand",
+    "PlayerReadyArrow",
+    "PlayerVelocity",
+    "PlayerFlowerPotManipulate",
     "command",
     "suggestion",
     "task",
@@ -1326,7 +1330,11 @@ VillagerAcquireTrade:VILLAGER_ACQUIRE_TRADE,
 VillagerReplenishTrade:VILLAGER_REPLENISH_TRADE,
 HorseJump:HORSE_JUMP,
 EntityEnterLoveMode:ENTITY_ENTER_LOVE_MODE,
-EntitySpellCast:ENTITY_SPELL_CAST);
+EntitySpellCast:ENTITY_SPELL_CAST,
+PlayerChangedMainHand:PLAYER_CHANGED_MAIN_HAND,
+PlayerReadyArrow:PLAYER_READY_ARROW,
+PlayerVelocity:PLAYER_VELOCITY,
+PlayerFlowerPotManipulate:PLAYER_FLOWER_POT_MANIPULATE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

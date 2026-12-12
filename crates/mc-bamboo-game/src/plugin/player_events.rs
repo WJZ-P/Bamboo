@@ -656,6 +656,19 @@ pub(crate) fn client_options(
             },
         );
     }
+    if hooks.contains(abi::PLAYER_CHANGED_MAIN_HAND) && p.client.main_hand != next.main_hand {
+        subject_event(
+            local,
+            now,
+            p,
+            abi::PlayerChangedMainHand {
+                header: header::<abi::PlayerChangedMainHand>(),
+                player: handle(p.id),
+                previous: p.client.main_hand as u8,
+                current: next.main_hand as u8,
+            },
+        );
+    }
     if hooks.contains(abi::LOCALE_CHANGE) && p.client.language != next.language {
         subject_event(
             local,

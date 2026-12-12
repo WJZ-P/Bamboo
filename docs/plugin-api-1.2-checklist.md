@@ -151,6 +151,10 @@
 | 174 | `HORSE_JUMP` | `HorseJump` | 88 / 8 | `subject@8 EntitySubject` `rider@72 Handle` `scale@80 i32` | 可取消 |
 | 175 | `ENTITY_ENTER_LOVE_MODE` | `EntityEnterLoveMode` | 88 / 8 | `subject@8 EntitySubject` `player@72 Handle` `ticks@80 i32` | 可取消 |
 | 176 | `ENTITY_SPELL_CAST` | `EntitySpellCast` | 80 / 8 | `subject@8 EntitySubject` `spell@72 i32` | 可取消 |
+| 177 | `PLAYER_CHANGED_MAIN_HAND` | `PlayerChangedMainHand` | 24 / 8 | `player@8 Handle` `previous@16 u8` `current@17 u8` | 只读 |
+| 178 | `PLAYER_READY_ARROW` | `PlayerReadyArrow` | 32 / 8 | `player@8 Handle` `hand@16 u8` `weapon@20 i32` `ammo@24 i32` `count@28 i32` | 可取消 |
+| 179 | `PLAYER_VELOCITY` | `PlayerVelocity` | 40 / 8 | `player@8 Handle` `x@16 f64` `y@24 f64` `z@32 f64` | 可取消 |
+| 180 | `PLAYER_FLOWER_POT_MANIPULATE` | `PlayerFlowerPotManipulate` | 64 / 8 | `player@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `previous@40 Handle` `current@48 Handle` `planting@56 u8` | 可取消 |
 
 ## 监听位
 

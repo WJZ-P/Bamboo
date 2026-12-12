@@ -270,3 +270,7 @@ record_layout!(VillagerReplenishTrade; header: EventHeader, subject: EntitySubje
 record_layout!(HorseJump; header: EventHeader, subject: EntitySubject, rider: Handle, scale: i32);
 record_layout!(EntityEnterLoveMode; header: EventHeader, subject: EntitySubject, player: Handle, ticks: i32);
 record_layout!(EntitySpellCast; header: EventHeader, subject: EntitySubject, spell: i32);
+record_layout!(PlayerChangedMainHand; header: EventHeader, player: Handle, previous: u8, current: u8);
+record_layout!(PlayerReadyArrow; header: EventHeader, player: Handle, hand: u8, weapon: i32, ammo: i32, count: i32);
+record_layout!(PlayerVelocity; header: EventHeader, player: Handle, x: f64, y: f64, z: f64);
+record_layout!(PlayerFlowerPotManipulate; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, previous: Handle, current: Handle, planting: u8);

@@ -2044,6 +2044,40 @@ typedef struct BambooEntitySpellCast {
     BambooEntitySubject subject;
     int32_t spell;
 } BambooEntitySpellCast;
+#define BAMBOO_PLAYER_CHANGED_MAIN_HAND ((uint16_t)177)
+typedef struct BambooPlayerChangedMainHand {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t previous;
+    uint8_t current;
+} BambooPlayerChangedMainHand;
+#define BAMBOO_PLAYER_READY_ARROW ((uint16_t)178)
+typedef struct BambooPlayerReadyArrow {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t hand;
+    int32_t weapon;
+    int32_t ammo;
+    int32_t count;
+} BambooPlayerReadyArrow;
+#define BAMBOO_PLAYER_VELOCITY ((uint16_t)179)
+typedef struct BambooPlayerVelocity {
+    BambooEventHeader header;
+    BambooHandle player;
+    double x;
+    double y;
+    double z;
+} BambooPlayerVelocity;
+#define BAMBOO_PLAYER_FLOWER_POT_MANIPULATE ((uint16_t)180)
+typedef struct BambooPlayerFlowerPotManipulate {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle previous;
+    BambooHandle current;
+    uint8_t planting;
+} BambooPlayerFlowerPotManipulate;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

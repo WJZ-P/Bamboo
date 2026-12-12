@@ -632,8 +632,12 @@ pub(crate) fn knock_back_player(
 pub(crate) fn push_player(parts: &mut HurtParts<'_>, id: PlayerId, push: Vec3) -> Option<Vec3> {
     let movement = {
         let player = parts.players.get_mut(&id)?;
-        player.motion.delta = player.motion.delta.add(push);
-        player.motion.delta
+        let next = player.motion.delta.add(push);
+        if rejects_velocity(&parts.entities.hooks, player, next) {
+            return None;
+        }
+        player.motion.delta = next;
+        next
     };
     let packet = crate::links::encode_frames(&SetEntityMotion {
         entity_id: id.0,
@@ -649,7 +653,11 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     };
     let resistance = knockback_resistance(player);
     if let Some(push) = source.arrow_push(resistance) {
-        player.motion.delta = player.motion.delta.add(push);
+        let next = player.motion.delta.add(push);
+        if rejects_velocity(&parts.entities.hooks, player, next) {
+            return;
+        }
+        player.motion.delta = next;
         let packet = crate::links::encode_frames(&SetEntityMotion {
             entity_id: id.0,
             movement: player.motion.delta,
@@ -1367,6 +1375,16 @@ fn knockback(
 }
 
 #[inline]
+pub(crate) fn rejects_velocity(
+    hooks: &hooks::EntityHooks,
+    player: &Player,
+    velocity: Vec3,
+) -> bool {
+    hooks.mask & hooks::VELOCITY != 0
+        && hooks.notify(player.entity_subject(), EntityEvent::Velocity(velocity))
+}
+
+#[inline]
 fn rejects_knockback(
     hooks: &hooks::EntityHooks,
     player: &Player,
@@ -1378,6 +1396,7 @@ fn rejects_knockback(
             player.entity_subject(),
             EntityEvent::Knockback(strength, velocity),
         )
+        || rejects_velocity(hooks, player, velocity)
 }
 
 /// 官方 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` 的入口。

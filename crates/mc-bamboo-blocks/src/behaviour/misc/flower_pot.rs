@@ -34,6 +34,27 @@ fn is_empty(state: BlockState) -> bool {
     field_bool(state.block(), "isEmpty()")
 }
 
+fn vetoed(
+    world: &World,
+    ctx: &UseContext,
+    previous: BlockState,
+    next: BlockState,
+    planting: bool,
+) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    hooks.mask & hooks::FLOWER_POT != 0
+        && hooks.notify(
+            Subject {
+                uid: ctx.actor.uid,
+                uuid: ctx.actor.uuid,
+                position: ctx.actor.position,
+                kind: mc_bamboo_data::registries::entity_type::PLAYER,
+            },
+            EntityEvent::FlowerPot(ctx.clicked_pos(), previous.0, next.0, planting),
+        )
+}
+
 impl Behaviour for FlowerPot {
     fn update_shape(
         &self,
@@ -62,6 +83,9 @@ impl Behaviour for FlowerPot {
         if !is_empty(state) {
             return InteractionResult::Consume;
         }
+        if vetoed(world, ctx, state, potted, true) {
+            return InteractionResult::Fail;
+        }
         world.set_block_and_update(ctx.clicked_pos(), potted);
         // `level.gameEvent(player, BLOCK_CHANGE, pos)`：没有受影响状态。
         world.game_event_at_block(
@@ -82,7 +106,11 @@ impl Behaviour for FlowerPot {
         if is_empty(state) {
             return InteractionResult::Consume;
         }
-        world.set_block_and_update(ctx.clicked_pos(), BlockState(blocks::FLOWER_POT));
+        let empty = BlockState(blocks::FLOWER_POT);
+        if vetoed(world, ctx, state, empty, false) {
+            return InteractionResult::Fail;
+        }
+        world.set_block_and_update(ctx.clicked_pos(), empty);
         world.game_event_at_block(
             crate::game_event::GameEvent::BlockChange,
             ctx.clicked_pos(),

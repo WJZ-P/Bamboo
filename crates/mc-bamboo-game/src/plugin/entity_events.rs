@@ -211,6 +211,9 @@ pub(crate) fn bind_borrowed_entities(
         (abi::VILLAGER_ACQUIRE_TRADE, hooks::ACQUIRE),
         (abi::VILLAGER_REPLENISH_TRADE, hooks::REPLENISH),
         (abi::HORSE_JUMP, hooks::JUMP),
+        (abi::PLAYER_READY_ARROW, hooks::READY_ARROW),
+        (abi::PLAYER_VELOCITY, hooks::VELOCITY),
+        (abi::PLAYER_FLOWER_POT_MANIPULATE, hooks::FLOWER_POT),
         (abi::ENTITY_ENTER_LOVE_MODE, hooks::LOVE),
         (abi::ENTITY_SPELL_CAST, hooks::SPELL),
         (abi::SHEEP_DYE_WOOL, hooks::DYE),
@@ -557,6 +560,42 @@ impl BlockHooks for Bound {
                     },
                 )
             }
+            EntityEvent::ReadyArrow(hand, weapon, ammo, count) => hooks.dispatch(
+                owner,
+                subject,
+                abi::PlayerReadyArrow {
+                    header: header::<abi::PlayerReadyArrow>(),
+                    player: subject.entity,
+                    hand: hand as u8,
+                    weapon,
+                    ammo,
+                    count,
+                },
+            ),
+            EntityEvent::Velocity(v) => hooks.dispatch(
+                owner,
+                subject,
+                abi::PlayerVelocity {
+                    header: header::<abi::PlayerVelocity>(),
+                    player: subject.entity,
+                    x: v.x,
+                    y: v.y,
+                    z: v.z,
+                },
+            ),
+            EntityEvent::FlowerPot(pos, previous, current, planting) => hooks.dispatch(
+                owner,
+                subject,
+                abi::PlayerFlowerPotManipulate {
+                    header: header::<abi::PlayerFlowerPotManipulate>(),
+                    player: subject.entity,
+                    dimension: subject.location.dimension,
+                    pos: position(pos),
+                    previous: u64::from(previous),
+                    current: u64::from(current),
+                    planting: planting.into(),
+                },
+            ),
             EntityEvent::Knockback(strength, v) => hooks.dispatch(
                 owner,
                 subject,

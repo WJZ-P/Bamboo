@@ -3857,6 +3857,70 @@ macro_rules! records {
                 /// 法术编号 / Spell id.
                 spell: i32,
             });
+        number!(/// 惯用手变更，只读 / Preferred hand changed, read only.
+            PLAYER_CHANGED_MAIN_HAND: u16 = 177);
+        record!(/// 惯用手变更，只读 / Preferred hand changed, read only.
+            PlayerChangedMainHand {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 原惯用手，左 0 右 1 / Previous arm, left 0 or right 1.
+                previous: u8,
+                /// 新惯用手 / New arm.
+                current: u8,
+            });
+        number!(/// 取用弹药前，可取消 / Before drawing ammunition, cancellable.
+            PLAYER_READY_ARROW: u16 = 178);
+        record!(/// 取用弹药前，可取消 / Before drawing ammunition, cancellable.
+            PlayerReadyArrow {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 武器物品编号 / Weapon item ID.
+                weapon: i32,
+                /// 弹药物品编号 / Ammunition item ID.
+                ammo: i32,
+                /// 取用前的数量 / Stack size before drawing.
+                count: i32,
+            });
+        number!(/// 施加速度前，可取消 / Before applying velocity, cancellable.
+            PLAYER_VELOCITY: u16 = 179);
+        record!(/// 施加速度前，可取消 / Before applying velocity, cancellable.
+            PlayerVelocity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 新速度 x / Proposed velocity x.
+                x: f64,
+                /// 新速度 y / Proposed velocity y.
+                y: f64,
+                /// 新速度 z / Proposed velocity z.
+                z: f64,
+            });
+        number!(/// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
+            PLAYER_FLOWER_POT_MANIPULATE: u16 = 180);
+        record!(/// 放入或取出盆栽前，可取消 / Before planting or emptying a flower pot, cancellable.
+            PlayerFlowerPotManipulate {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 花盆位置 / Pot position.
+                pos: BlockPos,
+                /// 原状态 / Previous block state.
+                previous: Handle,
+                /// 拟生效状态 / Proposed block state.
+                current: Handle,
+                /// 种入 1，取出 0 / Plant 1, take 0.
+                planting: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–176 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–180 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -281,6 +281,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 157–162 | `PotionSplash`、`LingeringPotionSplash`、`AreaEffectCloudApply`、`ExpBottle`、`FireworkExplode`、`EntityPlace` |
 | 163–169 | `SheepDyeWool`、`SheepRegrowWool`、`SlimeSplit`、`CreeperPower`、`PigZap`、`StriderTemperatureChange`、`BatToggleSleep` |
 | 170–176 | `PiglinBarter`、`VillagerCareerChange`、`VillagerAcquireTrade`、`VillagerReplenishTrade`、`HorseJump`、`EntityEnterLoveMode`、`EntitySpellCast` |
+| 177–180 | `PlayerChangedMainHand`、`PlayerReadyArrow`、`PlayerVelocity`、`PlayerFlowerPotManipulate` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -398,12 +399,12 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerEditBookEvent` | 128 `BookEdit` |
 | `PlayerOpenSignEvent` | 139 `PlayerOpenSign` |
 | `PlayerItemFrameChangeEvent`、`PlayerNameEntityEvent` | 150、151 |
-| `PlayerFlowerPotManipulateEvent` | 还没有，可以先用 8 拦 |
+| `PlayerFlowerPotManipulateEvent` | 180 |
 | `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent` | 141 `PlayerLeashEntity`、142 `PlayerUnleashEntity` |
 | `EntityUnleashEvent` | 143 `EntityUnleash` |
 | `PlayerItemCooldownEvent` | 140 `PlayerItemCooldown` |
 | `PlayerRiptideEvent`、`PlayerElytraBoostEvent`、`PlayerArmorChangeEvent`、`PlayerSetSpawnEvent`、`PlayerStopUsingItemEvent` | 152–156 |
-| `PlayerReadyArrowEvent`、`PlayerChangedMainHandEvent`、`PlayerVelocityEvent` | 还没有 |
+| `PlayerReadyArrowEvent`、`PlayerChangedMainHandEvent`、`PlayerVelocityEvent` | 178、177、179 |
 | `PlayerStatisticIncrementEvent` | 不接：走路、游泳这类统计每刻都在加，是热路径 |
 
 
@@ -559,6 +560,14 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 174 仅对上鞍、正蓄力的马类起跳询问，取消不扬蹄、不发跳跃声，骆驼等冲刺不在内。175 取消时不进入 600 刻求爱状态，独立的喂食治疗仍可发生。176 在法术预热结束时询问，取消阻止施法效果与施法音，原冷却照常。法术 1–5 依次为召唤恼鬼、尖牙、染羊、隐身和致盲。
 
+### 惯用手、弹药、速度和花盆
+
+177 只读。收到客户端设置后，只有惯用手确实改变时通知，左 0、右 1。178–180 只提供事件快照，可取消，均不要求整岛切换精确驱动。
+
+- 178 弓有效松手、弩装填选定弹药后各问一次，包含烟花和创造模式补出的箭。取消时不取弹、不装填、不射击。弩保持满蓄力且未装填时，下刻或松手前最后一次更新重试时会再询问。已装填的弩发射时不再问。
+- 179 玩家击退在 145 放行后询问。音波、箭附加推力、重锤下砸和矛突进按各自的新速度询问。取消只拦这一笔速度和相应的运动包，伤害、消耗和下砸清零摔落距离照常。常规移动、追踪同步和爆炸包的击退不在内。
+- 180 仅对有效种入、取出询问，给出坐标和前后方块状态。取消保留原盆，返回交互失败。
+
 ### 137–144 的固定工作量核对
 
 `status_path_allocations` 在同一线程上给每条路径执行 512 轮。先用相同的实体标识预热掉落物索引，再重放实体随机种子，最后确认 512 份断绳掉落物都已登记。无监听时，增量按基线与改后版本交替两次比较。以下为一次 64 位优化构建实测，计数包含游戏路径自身的分配。
@@ -599,8 +608,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `PlayerJoin`、`PlayerKick`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| 152–156、`AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–148、157–161、163–176 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 152–156、177、`AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–148、157–161、163–176、178–180 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99、130、139、141–142、149–151、162 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 

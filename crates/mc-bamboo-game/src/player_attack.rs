@@ -2082,14 +2082,19 @@ fn finish_hit(
         && target.enemy.is_some()
         && let Some(player) = region.players.get_mut(&id)
     {
-        player.motion.delta.y = SMASH_IMPULSE_Y;
         player.motion.fall_distance = 0.0;
-        let movement = player.motion.delta;
-        let packet = encode_frames(&SetEntityMotion {
-            entity_id: id.0,
-            movement,
-        });
-        region.links.send_frames(id, &packet);
+        let movement = Vec3 {
+            y: SMASH_IMPULSE_Y,
+            ..player.motion.delta
+        };
+        if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+            player.motion.delta = movement;
+            let packet = encode_frames(&SetEntityMotion {
+                entity_id: id.0,
+                movement,
+            });
+            region.links.send_frames(id, &packet);
+        }
     }
     // 风爆 `wind_burst` 的 `pushFromExplosion` 在 `hurtEnemy` 之后：爆炸包发给 64 格内
     // 每名玩家（被推开的各带自己那份击退，客户端由它拿击退），攻击者再只改服务端速度，
@@ -3458,17 +3463,16 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
     // `LevelBasedValue`, widened to `double`.
     let magnitude = f64::from(0.458_f32 + 0.458_f32 * (lunge - 1) as f32);
     let impulse = Vec3::new(setup.look.x * magnitude, 0.0, setup.look.z * magnitude);
-    let movement = {
-        let player = region.players.get_mut(&id).expect("玩家");
-        player.motion.delta = player.motion.delta.add(impulse);
-        player.motion.delta
-    };
-    // `ServerPlayer` 补发 `set_entity_motion`（`ApplyEntityImpulse` 同款）。
-    let packet = encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
-    });
-    region.links.send_frames(id, &packet);
+    let player = region.players.get_mut(&id).expect("玩家");
+    let movement = player.motion.delta.add(impulse);
+    if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+        player.motion.delta = movement;
+        let packet = encode_frames(&SetEntityMotion {
+            entity_id: id.0,
+            movement,
+        });
+        region.links.send_frames(id, &packet);
+    }
     // `change_item_damage`（1 点）和 `apply_exhaustion`（linear 4.0 / +4.0）。
     durability::run(region, id, Hand::Main, |region| {
         let (mut level, ticks) = region.block_level();
