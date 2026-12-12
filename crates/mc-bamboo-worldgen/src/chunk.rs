@@ -81,7 +81,7 @@ enum Biomes {
 /// 六条密度函数和所有噪声实例共用一个 [`Compiler`]，所以 `cache` 编号也共用。
 #[derive(Debug)]
 pub struct Generator {
-    flat_columns: Option<(&'static str, i32, i32)>,
+    flat_columns: Option<(std::borrow::Cow<'static, str>, i32, i32)>,
     noises: Arc<NoiseRegistry>,
     settings: Arc<Settings>,
     biomes: Biomes,
@@ -331,6 +331,12 @@ impl Generator {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// 结构生成与地形共用的群系表。
+    /// The biome table shared by terrain and structure generation.
+    pub fn biome_registry(&self) -> Option<&crate::biome_registry::BiomeRegistry> {
+        self.features.biomes.as_deref()
     }
 
     /// 本生成器使用的群系源和编号。
@@ -968,7 +974,7 @@ impl Generator {
     /// `OceanFloorWg` variant separately.
     pub fn set_flat_columns(
         &mut self,
-        biome: &'static str,
+        biome: impl Into<std::borrow::Cow<'static, str>>,
         min_y: i32,
         height: i32,
         layers: &[(u32, i32)],
@@ -992,7 +998,7 @@ impl Generator {
                 }
             }
         }
-        self.flat_columns = Some((biome, surface, floor));
+        self.flat_columns = Some((biome.into(), surface, floor));
     }
 
     /// `NoiseBasedChunkGenerator.getFirstOccupiedHeight(x, z, WORLD_SURFACE_WG, ...)`。
@@ -1125,8 +1131,8 @@ impl Generator {
         max_quart_y: i32,
     ) -> Result<Vec<String>, String> {
         let count = max_quart_y - min_quart_y + 1;
-        if let Some((biome, _, _)) = self.flat_columns {
-            return Ok(vec![biome.to_owned(); count.max(0) as usize]);
+        if let Some((ref biome, _, _)) = self.flat_columns {
+            return Ok(vec![biome.to_string(); count.max(0) as usize]);
         }
         let source = match self.biome_source() {
             BiomeSource::MultiNoise(source) => source,

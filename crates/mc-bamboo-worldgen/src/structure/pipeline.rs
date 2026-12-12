@@ -19,7 +19,7 @@ use std::{
     sync::Arc,
 };
 
-use mc_bamboo_data::BIOME_CLIMATES;
+use crate::biome_registry;
 use serde_json::Value;
 
 use crate::{
@@ -31,12 +31,12 @@ use crate::{
         BoundingBox, StructureDef, StructureStart, StructureStarts, Structures,
         jigsaw::{self, JigsawStructures, TemplatePools},
         pieces::{self, Piece},
-        rings::{BiomeResolver, resolve_allowed_biomes},
+        rings::{BiomeResolver, resolve_allowed},
         single,
         start::StructurePiece,
         start_point::{self, PointKind, Site},
         templated,
-        validity::{allowed_biome_names, column_has_valid_biome, is_valid_biome_at},
+        validity::{allowed_names, column_has_valid_biome, is_valid_biome_at},
     },
 };
 
@@ -314,16 +314,15 @@ impl WorldStructureState {
         let all_sets = crate::structure::StructureSets::parse(
             raw.get("structure_set").ok_or("missing structure_set")?,
         )?;
-        let structures = Structures::parse(raw.get("structure").ok_or("missing structure")?)?;
+        let registry = worldgen.biome_registry();
+        let structures = Structures::parse_with_biomes(
+            raw.get("structure").ok_or("missing structure")?,
+            registry,
+        )?;
         // `BiomeSource.possibleBiomes()`：预设参数表里实际出现的群系（去重）。
         // `BiomeSource.possibleBiomes()`: the distinct biomes in the preset's parameter list.
         let possible: HashSet<i32> = if let Some((biome, _)) = flat {
-            BIOME_CLIMATES
-                .iter()
-                .position(|entry| entry.name == biome)
-                .map(|id| id as i32)
-                .into_iter()
-                .collect()
+            [biome_registry::resolve(registry, biome)? as i32].into()
         } else {
             let names: Vec<&str> = match dimension.biome_source() {
                 BiomeSourceKind::MultiNoise(preset) => worldgen
@@ -337,13 +336,8 @@ impl WorldStructureState {
             };
             names
                 .into_iter()
-                .filter_map(|name| {
-                    BIOME_CLIMATES
-                        .iter()
-                        .position(|biome| biome.name == name)
-                        .map(|id| id as i32)
-                })
-                .collect()
+                .map(|name| biome_registry::resolve(registry, name).map(|id| id as i32))
+                .collect::<Result<_, _>>()?
         };
         let allowed_sets =
             crate::structure::possible_structure_sets(&all_sets, &structures, &possible);
@@ -378,7 +372,7 @@ impl WorldStructureState {
                 ),
                 _ => (32, 3, 128, "#minecraft:stronghold_biased_to".to_owned()),
             };
-            let allowed = resolve_allowed_biomes(&tag)?;
+            let allowed = resolve_allowed(&tag, registry)?;
             let positions = if let Some((biome, _)) = flat {
                 crate::structure::rings::flat_ring_positions(
                     biome,
@@ -403,7 +397,7 @@ impl WorldStructureState {
             flat_order,
             possible_biomes: possible
                 .into_iter()
-                .map(|id| BIOME_CLIMATES[id as usize].name.to_owned())
+                .filter_map(|id| biome_registry::name(registry, id).map(str::to_owned))
                 .collect(),
         })
     }
@@ -471,7 +465,7 @@ impl StartContext<'_> {
         let Some(def) = self.state.structures.get(structure_id) else {
             return Ok(None);
         };
-        let allowed = allowed_biome_names(def)?;
+        let allowed = allowed_names(def, self.generator.biome_registry())?;
         if allowed.is_disjoint(&self.state.possible_biomes) {
             return Ok(None);
         }
@@ -490,7 +484,7 @@ impl StartContext<'_> {
         let Some(def) = self.state.structures.get(structure_id) else {
             return false;
         };
-        let Ok(allowed) = allowed_biome_names(def) else {
+        let Ok(allowed) = allowed_names(def, self.generator.biome_registry()) else {
             return false;
         };
         if allowed.is_disjoint(&self.state.possible_biomes) {
@@ -528,9 +522,12 @@ impl StartContext<'_> {
         let Some(def) = self.state.structures.get(structure_id) else {
             return Ok(None);
         };
-        let allowed = mc_bamboo_data::registries::biome::NAMES
-            .iter()
-            .map(|&name| name.to_owned())
+        let registry = self.generator.biome_registry();
+        let count = registry.map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
+            table.count()
+        });
+        let allowed = (0..count)
+            .filter_map(|id| biome_registry::name(registry, id as i32).map(str::to_owned))
             .collect();
         self.generate_start_with_biomes(resolver, def, chunk, &allowed)
     }

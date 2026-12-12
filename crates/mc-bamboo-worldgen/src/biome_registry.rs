@@ -81,3 +81,10 @@ pub(crate) fn climate(registry: Option<&BiomeRegistry>, id: u32) -> BiomeClimate
         None => BiomeClimate::of(id as i32),
     }
 }
+
+pub(crate) fn name(registry: Option<&BiomeRegistry>, id: i32) -> Option<&str> {
+    match registry {
+        Some(table) => table.name(id as u32),
+        None => mc_bamboo_data::registries::biome::name_of(id),
+    }
+}

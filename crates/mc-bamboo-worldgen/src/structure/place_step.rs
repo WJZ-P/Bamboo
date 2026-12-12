@@ -521,9 +521,17 @@ fn place_start(
                     continue;
                 }
                 let before = world.write_count;
-                if let Some(data) =
-                    place_layout_piece(world, original, updated, kind, &chunk_bb, options.random)?
-                {
+                if let Some(data) = place_layout_piece(
+                    world,
+                    original,
+                    updated,
+                    kind,
+                    &chunk_bb,
+                    options.random,
+                    options
+                        .feature_ctx
+                        .and_then(|ctx| ctx.registry.biomes.as_deref()),
+                )? {
                     pyramid_after = Some(data);
                 }
                 *stats
@@ -792,6 +800,7 @@ fn place_layout_piece(
     kind: &str,
     chunk_bb: &[i32; 6],
     random: &WorldgenRandom,
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
 ) -> Result<Option<post_process::pyramid_after::PyramidAfterData>, String> {
     // 模板结构件的 `postProcess` 已经在 `FeatureWorld` 上跑（它们就按这个类型写的）；
     // 多件式结构的 `postProcess` 走 `PieceLevel`，这里给 `FeatureWorld` 加一层适配。
@@ -825,7 +834,7 @@ fn place_layout_piece(
             Ok(None)
         }
         "mineshaft" | "stronghold" | "monument" | "mansion" => {
-            place_code_piece(&mut adapter, piece, kind, chunk_bb, random)?;
+            place_code_piece(&mut adapter, piece, kind, chunk_bb, random, biomes)?;
             Ok(None)
         }
         "end_city" => {
@@ -938,6 +947,7 @@ fn place_code_piece(
     kind: &str,
     chunk_bb: &[i32; 6],
     random: &WorldgenRandom,
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
 ) -> Result<(), String> {
     if kind == "mansion" {
         let mut collected = Vec::new();
@@ -973,7 +983,7 @@ fn place_code_piece(
         } else {
             pieces::mineshaft_place::ShaftType::Normal
         };
-        let biome_blocking = mineshaft_biome_blocking(level.world, &piece.bb, chunk_bb)?;
+        let biome_blocking = mineshaft_biome_blocking(level.world, &piece.bb, chunk_bb, biomes)?;
         let mut sp = pieces::mineshaft_place::ShaftPiece {
             ctx: ctx.with_can_replace(shaft.can_replace_fn()),
             shaft,
@@ -999,6 +1009,7 @@ fn mineshaft_biome_blocking(
     world: &FeatureWorld<'_>,
     piece_bb: &[i32; 6],
     chunk_bb: &[i32; 6],
+    biomes: Option<&crate::biome_registry::BiomeRegistry>,
 ) -> Result<bool, String> {
     thread_local! {
         static BLOCKING: Vec<i32> = crate::structure::registry::resolve_biome_holders(
@@ -1012,6 +1023,11 @@ fn mineshaft_biome_blocking(
     let biome = world
         .get_noise_biome(corner.0, corner.1, corner.2)
         .ok_or_else(|| format!("mineshaft biome probe ({x},{y},{z}) left the 3x3"))?;
+    if let Some(table) = biomes {
+        return Ok(table
+            .tag("minecraft:mineshaft_blocking")
+            .is_some_and(|ids| ids.contains(&(biome as i32))));
+    }
     Ok(BLOCKING.with(|ids| ids.contains(&(biome as i32))))
 }
 
