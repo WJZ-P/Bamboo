@@ -4451,6 +4451,22 @@ pub fn custom_sound_name(index: u32) -> String {
         .expect("custom sound index")
 }
 
+/// 核心群系中启用火焰烧尽加成的八项。 / The eight core biomes with increased fire burnout.
+pub fn core_fire_burnout(id: i32) -> bool {
+    use mc_bamboo_data::registries::biome;
+    matches!(
+        id,
+        biome::BAMBOO_JUNGLE
+            | biome::FROZEN_PEAKS
+            | biome::JAGGED_PEAKS
+            | biome::JUNGLE
+            | biome::MANGROVE_SWAMP
+            | biome::MUSHROOM_FIELDS
+            | biome::SNOWY_SLOPES
+            | biome::SWAMP
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4856,20 +4872,4 @@ mod tests {
         }
         assert!(caught, "skipping the torch-toggle rebase went unnoticed");
     }
-}
-
-/// 核心群系中启用火焰烧尽加成的八项。 / The eight core biomes with increased fire burnout.
-pub fn core_fire_burnout(id: i32) -> bool {
-    use mc_bamboo_data::registries::biome;
-    matches!(
-        id,
-        biome::BAMBOO_JUNGLE
-            | biome::FROZEN_PEAKS
-            | biome::JAGGED_PEAKS
-            | biome::JUNGLE
-            | biome::MANGROVE_SWAMP
-            | biome::MUSHROOM_FIELDS
-            | biome::SNOWY_SLOPES
-            | biome::SWAMP
-    )
 }
