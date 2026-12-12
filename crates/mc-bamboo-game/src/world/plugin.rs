@@ -400,6 +400,10 @@ mod wear_tests;
 mod mend_tests;
 
 #[cfg(test)]
+#[path = "plugin/creative_tests.rs"]
+mod creative_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

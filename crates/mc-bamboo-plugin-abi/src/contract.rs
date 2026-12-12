@@ -2888,6 +2888,21 @@ macro_rules! records {
                 /// 装备槽，沿用 PlayerItemDamage.hand / Equipment slot as in PlayerItemDamage.hand.
                 slot: u8,
             });
+        number!(/// 创造物品栏操作 / Creative inventory action.
+            INVENTORY_CREATIVE: u16 = 116);
+        record!(/// 创造模式设槽或向外丢弃物品前 / Before a creative slot write or drop outside the inventory.
+            InventoryCreative {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品栏槽 1 至 45，拖出为负 / Inventory slot 1 through 45, negative for a drop.
+                slot: i32,
+                /// 新物品编号，清空为零 / New item id, zero when clearing.
+                item: i32,
+                /// 新数量 / New count.
+                count: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

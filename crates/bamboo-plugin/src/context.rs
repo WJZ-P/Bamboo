@@ -794,6 +794,8 @@ pub enum EventData<'a> {
     EntityResurrect(abi::EntityResurrect),
     /// 经验修补前，修补量用 [`crate::Api::event_amount`] 读写 / Before mending, with editable repair amount.
     PlayerItemMend(abi::PlayerItemMend),
+    /// 创造模式设槽或拖出 / Creative slot write or drop.
+    InventoryCreative(abi::InventoryCreative),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1256,6 +1258,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_ITEM_MEND => {
             let e = record!(abi::PlayerItemMend);
             (e.player, EventData::PlayerItemMend(e))
+        }
+        abi::INVENTORY_CREATIVE => {
+            let e = record!(abi::InventoryCreative);
+            (e.player, EventData::InventoryCreative(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

@@ -209,3 +209,4 @@ record_layout!(ItemDespawn; header: EventHeader, subject: EntitySubject, item_id
 record_layout!(ItemMerge; header: EventHeader, subject: EntitySubject, target: Handle, item_id: i32, count: i32, target_count: i32);
 record_layout!(EntityResurrect; header: EventHeader, subject: EntitySubject, player: Handle, item_id: i32, hand: u8);
 record_layout!(PlayerItemMend; header: EventHeader, player: Handle, orb: Handle, item: i32, experience: i32, original: i32, slot: u8);
+record_layout!(InventoryCreative; header: EventHeader, player: Handle, slot: i32, item: i32, count: i32);

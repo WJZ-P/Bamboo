@@ -32,6 +32,34 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
 }
 #[cold]
 #[inline(never)]
+pub(crate) fn inventory_creative(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    slot: i16,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+) -> bool {
+    let (item, count) = if stack.is_empty() {
+        (0, 0)
+    } else {
+        (stack.item, stack.count)
+    };
+    subject_event(
+        local,
+        now,
+        p,
+        abi::InventoryCreative {
+            header: header::<abi::InventoryCreative>(),
+            player: handle(p.id),
+            slot: i32::from(slot),
+            item,
+            count,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn inventory_click(
     r: &mut Region,
     id: PlayerId,

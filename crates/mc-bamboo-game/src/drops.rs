@@ -80,7 +80,12 @@ pub(crate) fn drop_held(region: &mut Region, id: PlayerId, all: bool) {
 /// 创造模式把物品拖出界面。限流没过才生成实体。
 ///
 /// Creative mode dragging a stack outside the screen. An entity is spawned only under the throttle.
-pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: ItemStack) {
+pub(crate) fn creative_drop_outside(
+    region: &mut Region,
+    id: PlayerId,
+    slot: i16,
+    stack: ItemStack,
+) {
     if stack.is_empty() {
         return;
     }
@@ -89,6 +94,17 @@ pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: It
             return;
         };
         if player.game_mode != GameMode::Creative || player.drop_spam >= CREATIVE_DROP_THRESHOLD {
+            return;
+        }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CREATIVE) != 0
+            && crate::plugin::inventory_creative(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                slot,
+                &stack,
+            )
+        {
             return;
         }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
