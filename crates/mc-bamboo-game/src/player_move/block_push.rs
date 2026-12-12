@@ -97,7 +97,7 @@ impl PushPlayers for RegionLevel<'_> {
                     player,
                     delta,
                     &blocks,
-                    &self.world_border,
+                    self.world_border,
                     Some(source),
                 );
                 let end = start.add(simulated.movement);
