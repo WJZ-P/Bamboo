@@ -28,6 +28,36 @@ use crate::{
 use super::{reference::sync_reference, *};
 
 #[test]
+fn projectile_power_accompanies_regular_velocity_only() {
+    use mc_bamboo_blocks::entity::{
+        Entity, EntityKind,
+        wind_charge::{WindCharge, WindChargeVariant},
+    };
+    let mut charge = WindCharge::new(WindChargeVariant::Breeze);
+    charge.acceleration_power = 0.25;
+    let mut row = Entity::new(EntityKind::WindCharge(Box::new(charge)), Vec3::default()).split();
+    row.public.uid = 300;
+    let snapshot = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&snapshot);
+    let power = vec![0x8a, 0x01, 0xac, 0x02, 0x3f, 0xd0, 0, 0, 0, 0, 0, 0];
+    assert!(
+        tracked
+            .pairing_packets(&snapshot)
+            .iter()
+            .all(|p| !p.starts_with(&[0x8a, 1]))
+    );
+    row.public.delta = Vec3::new(0.0, 0.5, 0.0);
+    let snapshot = Snapshot::of(&row.public);
+    let motion = packet_body(&SetEntityMotion {
+        entity_id: 300,
+        movement: snapshot.delta,
+    });
+    let bundle = [vec![0], motion.clone(), power, vec![0]];
+    assert!(tracked.step(&snapshot, true, false).starts_with(&bundle));
+    assert_eq!(tracked.step(&snapshot, true, true), vec![motion]);
+}
+
+#[test]
 fn generic_custom_name_is_paired_and_cleared_in_slot_two() {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_nbt::Tag;
@@ -54,6 +84,7 @@ fn generic_custom_name_is_paired_and_cleared_in_slot_two() {
 fn dangerous_wither_skull_syncs_metadata() {
     use mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic;
     let skull = |dangerous| WitherSkullPublic {
+        acceleration_power: 0.1,
         owner: None,
         dangerous,
         pitch: 0.0,
@@ -2475,6 +2506,7 @@ fn non_mob_metadata_resets_use_matching_serializers() {
         Some(EntityData::ExperienceValue(0))
     );
     let skull = WitherSkullPublic {
+        acceleration_power: 0.1,
         owner: None,
         dangerous: false,
         pitch: 0.0,

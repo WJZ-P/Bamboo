@@ -126,6 +126,7 @@ impl WindCharge {
 
     pub(crate) fn public(&self, fire: i32) -> WindChargePublic {
         WindChargePublic {
+            acceleration_power: self.acceleration_power,
             variant: self.variant,
             owner: self.owner,
             pitch: self.pitch,
@@ -139,6 +140,8 @@ impl WindCharge {
 /// 同步层要读的那一半。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindChargePublic {
+    /// 随速度一起同步的加速度。 / Acceleration sent with velocity updates.
+    pub acceleration_power: f64,
     pub variant: WindChargeVariant,
     pub owner: Option<EntityUid>,
     pub pitch: f32,

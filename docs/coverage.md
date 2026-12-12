@@ -321,7 +321,7 @@
 | 135 | `update_mob_effect` | `player_effects`、`riding` |
 | 136 | `update_recipes` | `recipe_book` |
 | 137 | `update_tags` | `datapack/network` |
-| 138 | `projectile_power` | 不发，见 3.1 |
+| 138 | `projectile_power` | `entity_tracking` 在火球类射弹的速度变化时与 `set_entity_motion` 同组发送 |
 | 139 | `custom_report_details` | 不发，见 3.3 |
 | 140 | `server_links` | Play 里不发。官方也只在配置阶段发（`ServerConfigurationPacketListenerImpl.startConfiguration`，2.2） |
 | 141 | `waypoint` | `command/waypoint`、`waypoints` |
@@ -337,7 +337,6 @@
 | 包 | 官方什么时候发 | Bamboo |
 |---|---|---|
 | `add_transient_block` | 下落方块落地放成方块时（`FallingBlockEntity.tick`），先给跟踪这个实体的玩家发 `block_update`，再发这个包，然后实体才消失 | 不发。方块变化在这一刻末尾随区块广播发出（`block_update`），先于实体消失 |
-| `projectile_power` | 火球类（`AbstractHurtingProjectile`）的速度变了时，`ServerEntity.sendChanges` 把它和 `set_entity_motion` 打成一个 bundle | 不发 |
 | `low_disk_space_warning` | 存档时发现磁盘空间不足（`DedicatedServer.sendLowDiskSpaceWarning`），只发给 OP | 不发。Bamboo 不查磁盘剩余空间 |
 
 ### 3.2 只影响调试界面或开发环境

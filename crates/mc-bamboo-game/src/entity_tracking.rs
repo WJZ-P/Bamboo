@@ -28,8 +28,9 @@ use mc_bamboo_protocol::{
     packet::play::{
         AddEntity, AttributeModifier, AttributeOperation, AttributeSnapshot, BundleDelimiter,
         ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
-        MoveEntityRot, PositionDelta, PositionPath, RemoveEntities, RotateHead, SetEntityData,
-        SetEntityMotion, SetPassengers, TakeItemEntity, UpdateAttributes, VecDelta, pack_degrees,
+        MoveEntityRot, PositionDelta, PositionPath, ProjectilePower, RemoveEntities, RotateHead,
+        SetEntityData, SetEntityMotion, SetPassengers, TakeItemEntity, UpdateAttributes, VecDelta,
+        pack_degrees,
     },
 };
 use uuid::Uuid;
@@ -796,10 +797,21 @@ impl TrackedEntity {
                 let diff = snapshot.delta.distance_to_sqr(self.last_movement);
                 if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0) {
                     self.last_movement = snapshot.delta;
-                    out.put(&SetEntityMotion {
+                    let motion = SetEntityMotion {
                         entity_id: snapshot.id,
                         movement: snapshot.delta,
-                    });
+                    };
+                    if let Some(acceleration_power) = snapshot.data.acceleration_power() {
+                        out.put(&BundleDelimiter);
+                        out.put(&motion);
+                        out.put(&ProjectilePower {
+                            entity_id: snapshot.id,
+                            acceleration_power,
+                        });
+                        out.put(&BundleDelimiter);
+                    } else {
+                        out.put(&motion);
+                    }
                 }
             }
             if let Some(movement) = movement {
@@ -1313,6 +1325,8 @@ impl<'a> Snapshot<'a> {
                     fireball.needs_sync
                 }
                 KindPublic::WindCharge(charge) => charge.needs_sync,
+                KindPublic::DragonFireball(ball) => ball.needs_sync,
+                KindPublic::WitherSkull(skull) => skull.needs_sync,
                 KindPublic::FireworkRocket(firework) => firework.needs_sync,
                 KindPublic::FishingHook(hook) => hook.needs_sync,
                 KindPublic::Painting(painting) => painting.needs_sync,
@@ -1328,6 +1342,8 @@ impl<'a> Snapshot<'a> {
                     fireball.sync_velocity
                 }
                 KindPublic::WindCharge(charge) => charge.sync_velocity,
+                KindPublic::DragonFireball(ball) => ball.sync_velocity,
+                KindPublic::WitherSkull(skull) => skull.sync_velocity,
                 KindPublic::FireworkRocket(firework) => firework.sync_velocity,
                 KindPublic::FishingHook(hook) => hook.sync_velocity,
                 _ => false,
@@ -1433,6 +1449,16 @@ impl<'a> KindData<'a> {
         match self {
             Self::Painting(painting) => Some(painting.pos.corner()),
             Self::ItemFrame(frame) => Some(frame.pos.corner()),
+            _ => None,
+        }
+    }
+
+    fn acceleration_power(&self) -> Option<f64> {
+        match self {
+            Self::SmallFireball(ball) | Self::LargeFireball(ball) => Some(ball.acceleration_power),
+            Self::WindCharge(charge) => Some(charge.acceleration_power),
+            Self::WitherSkull(skull) => Some(skull.acceleration_power),
+            Self::DragonFireball(ball) => Some(ball.acceleration_power),
             _ => None,
         }
     }
