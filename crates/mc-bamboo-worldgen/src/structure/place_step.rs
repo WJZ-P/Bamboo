@@ -757,7 +757,13 @@ fn place_single_pool_element(
     // Template entities (villagers, bastion piglins / hoglins, ...) are handed out with
     // the placement; creating them, `finalizeSpawn` and chunk ownership are up to the
     // caller.
-    world.template_entities.extend(placed.entities);
+    let preceding_mobs = world.entities.len();
+    world
+        .template_entities
+        .extend(placed.entities.into_iter().map(|mut template| {
+            template.preceding_mobs = preceding_mobs;
+            template
+        }));
     Ok(())
 }
 

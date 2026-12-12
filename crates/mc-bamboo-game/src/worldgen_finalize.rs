@@ -335,23 +335,11 @@ pub fn template_entity_entries(
     structure_entity_entries(config, cx, cz, &[], entities).1
 }
 
-/// 区块 `(cx, cz)` 跑 FEATURES 时结构放下的生物：结构件代码直接建的（远古守卫者、女巫小屋的
-/// 女巫和猫、林地府邸的唤魔者 / 卫道士 / 悦灵、海底废墟的溺尸）先依次跑
-/// `finalizeSpawn(STRUCTURE)` 写成实体条目，模板实体（[`template_entity_entries`]）接在后面，
-/// 共用这一区块的区域随机源。末地城的潜影贝官方不跑 `finalizeSpawn`，和游戏层不认识的种类
-/// 一起原样还给调用方（第一项）。
+/// 按结构件实际放置顺序交错处理直接生成的生物和模板实体，共用区块的区域随机源。
+/// 不调用 `finalizeSpawn` 的末地城潜影贝和未识别的类型原样返回在首项。
 ///
-/// 两类在官方是按各结构件 `addFreshEntityWithPassengers` 的先后交错的；这里先结构件生物、后
-/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别。
-///
-/// The mobs structures place while chunk `(cx, cz)` runs FEATURES. Those
-/// built by piece code (elder guardians, the swamp hut's witch and cat, the
-/// mansion's evokers / vindicators / allays, ocean ruin drowned) run
-/// `finalizeSpawn(STRUCTURE)` in turn and become entries, followed by the
-/// template entities, sharing the chunk's region random. End city shulkers
-/// skip `finalizeSpawn` in vanilla and come back unchanged (first item) with
-/// unmodelled kinds. Vanilla interleaves both kinds in piece order; only a
-/// chunk holding both, with a bit-exact region random, could tell.
+/// Interleave piece-created mobs and template entities in placement order on one
+/// region random. Return end city shulkers and unknown types unchanged in the first list.
 pub fn structure_entity_entries(
     config: &WorldGenConfig,
     cx: i32,
@@ -370,17 +358,12 @@ pub(crate) fn structure_entries_at(
     templates: &[PlacedEntity],
     time: GenerationTime,
 ) -> (Vec<GeneratedEntity>, Vec<Tag>) {
-    let (finalized, kept): (Vec<_>, Vec<_>) = mobs.iter().partition(|mob| {
+    let finalize = |mob: &GeneratedEntity| {
         MobType::by_entity_type(mob.entity_type).is_some_and(|kind| kind != MobType::Shulker)
-    });
-    let kept: Vec<GeneratedEntity> = kept.into_iter().copied().collect();
-    if finalized.is_empty() && templates.is_empty() {
-        return (kept, Vec::new());
+    };
+    if templates.is_empty() && !mobs.iter().any(finalize) {
+        return (mobs.to_vec(), Vec::new());
     }
-    let entries: Vec<Tag> = templates
-        .iter()
-        .map(crate::worldgen_entities::template_entity_tag)
-        .collect();
     let built = with_generator(config, |generator| {
         let chunk = ChunkPos::new(cx, cz);
         let mut level = RegionLevel::new(
@@ -392,25 +375,34 @@ pub(crate) fn structure_entries_at(
             time,
         );
         let mut ticks = BlockTicks::new();
-        let mut out = Vec::with_capacity(finalized.len() + entries.len());
-        out.extend(
-            finalized
-                .iter()
-                .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob)),
-        );
-        for entry in &entries {
-            out.push(
-                finalize_entry(&mut level, &mut ticks, entry).unwrap_or_else(|| entry.clone()),
-            );
+        let mut out = Vec::with_capacity(mobs.len() + templates.len());
+        let mut kept = Vec::new();
+        let mut pending = templates.iter().peekable();
+        for i in 0..=mobs.len() {
+            while let Some(template) = pending.next_if(|t| t.preceding_mobs <= i || i == mobs.len())
+            {
+                let entry = crate::worldgen_entities::template_entity_tag(template);
+                out.push(finalize_entry(&mut level, &mut ticks, &entry).unwrap_or(entry));
+            }
+            if let Some(mob) = mobs.get(i) {
+                if finalize(mob) {
+                    out.extend(finalize_structure_mob(&mut level, &mut ticks, mob));
+                } else {
+                    kept.push(*mob);
+                }
+            }
         }
-        Ok(out)
+        Ok((kept, out))
     });
-    match built {
-        Ok(out) => (kept, out),
-        // 生成器建不出来时（不会发生）退回旧做法：模板条目原样、结构件生物不 finalize。
-        // Should the generator fail (it does not), fall back to the old path.
-        Err(_) => (mobs.to_vec(), entries),
-    }
+    built.unwrap_or_else(|_| {
+        (
+            mobs.to_vec(),
+            templates
+                .iter()
+                .map(crate::worldgen_entities::template_entity_tag)
+                .collect(),
+        )
+    })
 }
 
 /// 结构件代码建的一只生物：`create(STRUCTURE)` → 持久 / 满血 →
@@ -664,6 +656,60 @@ mod tests {
                 assert_eq!(follow_bonus(&entry), Some(&Tag::Double(bonus)));
             }
             assert_eq!(level.mob_spawn_random().next_long(), expected.next_long());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn mixed_structure_pieces_keep_their_placement_and_random_order() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(101);
+        let piece = GeneratedEntity {
+            entity_type: entity_type::ELDER_GUARDIAN,
+            pos: (2, 50, 3),
+            persistence_required: true,
+            full_health: true,
+        };
+        let template = |preceding_mobs| PlacedEntity {
+            preceding_mobs,
+            block_pos: (1, 50, 1),
+            x: 1.5,
+            y: 50.0,
+            z: 1.5,
+            y_rot: 0.0,
+            x_rot: 0.0,
+            raw_y_rot: 0.0,
+            tag: Tag::Compound(vec![(
+                "id".into(),
+                Tag::String("minecraft:guardian".into()),
+            )]),
+        };
+        let (kept, entries) = structure_entity_entries(
+            &config,
+            0,
+            0,
+            &[piece; 2],
+            &[template(0), template(1), template(1)],
+        );
+        assert!(kept.is_empty());
+        let elder = "minecraft:elder_guardian";
+        let guard = "minecraft:guardian";
+        assert_eq!(
+            entries.iter().map(|e| string(e, "id")).collect::<Vec<_>>(),
+            [guard, elder, guard, guard, elder]
+        );
+        with_generator(&config, |generator| {
+            let random = generator.region_random_at(0, 0);
+            for entry in &entries {
+                let amount =
+                    (random.next_double() - random.next_double()) * 0.114_850_000_000_000_01;
+                assert_eq!(follow_bonus(entry), Some(&Tag::Double(amount)));
+                assert_eq!(
+                    field(entry, "LeftHanded"),
+                    Some(&Tag::Byte(i8::from(random.next_float() < 0.05)))
+                );
+            }
             Ok(())
         })
         .unwrap();

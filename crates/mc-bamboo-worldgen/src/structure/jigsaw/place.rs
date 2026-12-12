@@ -267,6 +267,7 @@ pub fn place_entities(
         let delta = mirror_value_f32(mirror, base) - y_rot_nbt;
         let y_rot = rotated + delta;
         out.push(PlacedEntity {
+            preceding_mobs: 0,
             block_pos,
             x: pos.0,
             y: pos.1,
@@ -376,6 +377,9 @@ fn transform_double(pos: (f64, f64, f64), mirror: u32, rotation: u32) -> (f64, f
 /// `entity.rotate(rotation) + entity.mirror(mirror) - entity.getYRot()`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlacedEntity {
+    /// 放置该模板时，结构件代码已经直接放下的生物数量。两组共用区域随机源。
+    /// Number of piece-created mobs preceding this template on the shared region source.
+    pub preceding_mobs: usize,
     /// `transform(entityInfo.blockPos, mirror, rotation, pivot).offset(position)`，整数。
     /// 既用于包围盒判定，也是 `block_pos` 改写后的值。
     ///
