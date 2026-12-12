@@ -53,7 +53,7 @@
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有 26 张表按包的内容生效，称为接入表。其中 23 张同步给客户端，`villager_trade`、`trade_set`、`trial_spawner` 只在服务端用，不进配置帧。
+目前有 31 张表按包的内容生效，称为接入表。其中 27 张同步给客户端，`villager_trade`、`trade_set`、`trial_spawner`、`enchantment_provider` 只在服务端用，不进配置帧。
 
 | 表 | 服务端读者 |
 |---|---|
@@ -62,13 +62,18 @@
 | `cat_variant`、`wolf_variant`、`frog_variant`、`pig_variant`、`cow_variant`、`chicken_variant`、`zombie_nautilus_variant` | 生成时按 `spawn_conditions`（群系、结构件、月相，取最高优先级里的随机一个）选花色，缺省花色（`getDefaultOrAny`），繁殖、刷怪蛋和桶里的花色，存档和组件里的键，实体元数据里的 ID，进度和战利品谓词里的 `*/variant` |
 | `cat_sound_variant`、`wolf_sound_variant`、`pig_sound_variant`、`cow_sound_variant`、`chicken_sound_variant` | 生成时在表里随机抽叫声；叫声、受伤、死亡、脚步等音效按条目的声音集播放。内联音效（`{sound_id, range}`）服务端不能当注册表音效发，退回原版经典叫声的同一槽 |
 | `banner_pattern`、`decorated_pot_pattern`、`trim_pattern`、`trim_material`、`dialog` | 只按键使用：织布机的可选图案（按标签）、不祥旗帜写死的图案、锻造配方的纹饰和配方展示、纹饰材料物品的默认组件、`/dialog show` 和文本点击事件里的对话框；对话框能引用同一批里的新对话框和包里的对话框标签 |
-| `enchantment` | 物品组件、存档、标签里的 ID；附魔台、铁砧、砂轮、`/enchant` 和战利品附魔函数读的定义字段；保护、免疫、耐久（`item_damage`）、经验修补（`repair_with_xp`）、方块经验、属性和被打一方 `post_attack` 按效果组件执行。其余效果组件还按原版写死 |
+| `enchantment` | 物品组件、存档和标签里的 ID，附魔台、铁砧、砂轮、`/enchant` 和战利品函数用的定义。效果组件控制保护、免疫、攻击、击退、耐久、弹射物、三叉戟、钓鱼、属性、经验、掉落和位置变化等行为 |
+| `enchantment_provider`（服务端） | 刷怪装备、掠夺者的弩、袭击各波次的武器、末影人搬运方块掉落时的工具。支持 `single`、`by_cost` 和 `by_cost_with_difficulty`，附魔候选标签随重载更新 |
+| `world_clock` | 按键保存和恢复总刻数、小数刻、流速、暂停状态。`/time of`、时间谓词和状态同步使用本世界的时钟 |
+| `timeline` | 维度标签选择时间线，每条时间线按自己的时钟采样。服务端读取光照、太阳角度、月相、村民日程、刷怪和生物行为等 13 项属性。时间标记用于 `/time`、睡醒和村庄围城 |
+| `sulfur_cube_archetype` | 吞下物品和读档时按注册顺序匹配原型。叠加临时属性和接触伤害，任一原型提供浮力就漂浮，最后一个带爆炸参数的原型决定爆炸 |
+| `block_transformer` | 手中物品的默认组件和组件补丁决定使用哪组转换。按点击面和谓词选择首条可用规则，先用旧状态和工具结算交互掉落再扣耐久、改方块、发声音和粒子 |
 | `damage_type` | 伤害事件和谓词里的 ID；难度缩放（`scaling`）、饥饿消耗、玩家受伤声（`effects`）、死亡消息的 `message_id` 和分支。包新加的类型没有服务端行为，`/damage` 用它时按 `generic` 结算 |
 | `jukebox_song`、`instrument` | 唱片机的比较器输出和 1010 事件里的歌曲 ID、山羊角的吹奏时长、听距、耐久消耗和音效、`set_instrument` 战利品函数 |
 | `villager_trade`、`trade_set`（服务端） | 村民和流浪商人按交易集抽交易；交易集的 `trades` 按这一代的 `tags/villager_trade` 展开，标签随 `/reload` 换，交易和交易集不换 |
 | `trial_spawner`（服务端） | 试炼刷怪笼 `normal_config` / `ominous_config` 里的注册表引用，在方块实体第一次运行时按本世界的表解析；引用找不到时整份配置退回默认（官方 `FullConfig.DEFAULT`） |
 
-物品默认组件（唱片的 `jukebox_playable`、纹饰材料的 `provides_trim_material`、山羊角的 `instrument`）是按核心编号生成的。官方在开世界时按键把它们绑到这个世界的注册表；这里在读这三个组件的地方按键把核心 ID 换成本世界的 ID，核心条目被过滤器藏掉时当作没有这个组件。
+物品默认组件（唱片的 `jukebox_playable`、纹饰材料的 `provides_trim_material`、山羊角的 `instrument`、斧锄锹的 `block_transformer`）是按核心编号生成的。官方在开世界时按键把它们绑到这个世界的注册表；这里在读这四个组件的地方按键把核心 ID 换成本世界的 ID，核心条目被过滤器藏掉时当作没有这个组件。
 
 接入表的定义按官方直接 codec 的形状校验，核心定义经本端编码后和官方的核心帧逐字节相同（`core_definitions_encode_to_the_official_frames`）。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
 
@@ -79,6 +84,10 @@
 标签的成员 ID 按世界表的编号计算。包只改了画的定义、没有改标签文件时，`#painting_variant/placeable` 的成员也会跟着新编号重算并发给客户端。
 
 ## 实现上的取舍
+
+- 时间线没有包改动时，核心维度保留原有快速计算。通用采样器的回归测试从第 -1000 刻逐刻比较到第 216000 刻，覆盖一个完整月相周期。若包加入未支持的复合属性（如床的规则、环境粒子或自然刷怪设置），会警告并整表沿用核心时间线。
+- 方块转换支持内联固定状态、属性复制、条件规则、加权状态和随机方块集合。`worldgen/block_state_provider` 命名引用及其他提供器还未接入，使用这些写法的转换定义无法加载。
+- 自定义附魔爆炸的粒子和音效按定义读取，方块交互、点火和免疫方块等参数仍沿用风爆逻辑。
 
 - 没有上下文的编解码读者（实体元数据、物品组件、存档里的画）经线程绑定读本世界的编号：给这个世界干活的线程在入口绑上它这一代的启动表视图和标签（`mc_bamboo_data::world_data`，见[数据包设计](datapack-design.md) 10.5），连接任务每解码一帧绑一次。视图归世界所有，随世界释放；同一个进程里几个世界各读各的，第二个表不同的世界照常打开。没绑定的线程读到的是核心表（调试构建里工作线程没绑定就读会 panic）。
 - 过滤器把服务端按键使用的七个聊天类型之一藏掉时，打开世界就报错。官方到第一次使用时才抛异常。
