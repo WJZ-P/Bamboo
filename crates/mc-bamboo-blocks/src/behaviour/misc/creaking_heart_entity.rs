@@ -124,16 +124,10 @@ impl CreakingHeartEntity {
         self.emitter_target = None;
     }
 
-    /// 读盘后按 UUID 找实体；找不到且过了 30 刻就清掉绑定。
-    fn resolve_creaking(&mut self, world: &World) {
-        let Some(uuid) = self.creaking.filter(|_| self.loading) else {
-            return;
-        };
-        if world.has_mob_uuid(&uuid_bytes(uuid)) {
-            self.loading = false;
-        } else if self.ticks_existed >= 30 {
-            self.clear_creaking_info();
-        }
+    /// 活体在自己这一刻已从实体表取出。用它的身份解析存档引用，不能等到心的下一刻。
+    /// A ticking creaking is out of the store. Match its identity even before the heart's first tick.
+    pub fn protects_creaking(&self, uuid: &[u8; 16]) -> bool {
+        self.creaking == Some(uuid_ints(uuid))
     }
 
     /// `isProtector(Creaking)`：官方按引用比较；Bamboo 按 UUID 比较。
@@ -184,12 +178,22 @@ impl CreakingHeartEntity {
     /// `CreakingHeartBlockEntity.serverTick`。
     pub fn server_tick(&mut self, world: &mut World) {
         self.ticks_existed = self.ticks_existed.saturating_add(1);
-        self.resolve_creaking(world);
+        let protector = self.protector(world);
+        if let Some(uuid) = self.creaking {
+            if protector.is_some() {
+                self.loading = false;
+            } else if !self.loading {
+                // 原引用离场后退回 UUID，重新给它 30 刻的装入时间。
+                // A removed reference becomes a UUID again with a fresh 30-tick grace period.
+                self.set_creaking_info(uuid, true);
+            } else if self.ticks_existed >= 30 {
+                self.clear_creaking_info();
+            }
+        }
         if self.emitter > 0 {
             self.tick_emitter(world);
         }
         // 绑定的嘎枝每刻把距离交给心，比较器按 15 - floor(d/32*15) 读。
-        let protector = self.protector(world);
         let distance = protector.map(|(_, position, _)| {
             position
                 .distance_to_sqr(Vec3::new(
@@ -433,7 +437,9 @@ impl CreakingHeartEntity {
             return;
         }
         emit_particles_random(world, 20);
-        if world.block_state(self.pos).get(CREAKING_HEART_STATE) == CreakingHeartState::Awake {
+        if world.block_state(self.pos).try_get(CREAKING_HEART_STATE)
+            == Some(CreakingHeartState::Awake)
+        {
             let count = world.random().next_int_between_inclusive(2, 3);
             for _ in 0..count {
                 if let Some(at) = spread_resin(world, self.pos) {
@@ -765,6 +771,80 @@ mod tests {
             heart.additional()
         );
         assert_eq!(uuid_ints(&uuid_bytes(uuid)), uuid);
+    }
+
+    #[test]
+    fn creaking_protector_only_notifies_its_own_heart_on_player_credit() {
+        for (own, player, emitter) in [(true, true, 100), (false, true, 0), (true, false, 0)] {
+            let (mut level, mut ticks) = level(heart(), 12600);
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut heart = CreakingHeartEntity::new(POS);
+            let uuid = [1, 2, 3, 4];
+            heart.set_creaking_info(if own { uuid } else { [0; 4] }, true);
+            world.set_block_entity(Box::new(heart));
+            let mut mob =
+                crate::entity::Entity::by_mob_type(MobType::Creaking, Vec3::new(1.5, 61.0, 0.5));
+            mob.set_uuid(uuid_bytes(uuid));
+            mob.kind.mob_mut().unwrap().creaking.home_pos = Some(POS);
+            let id = world.spawn_entity(mob);
+            let mut hit = crate::entity::mob::DamageSource::player(1, Vec3::default(), false);
+            if !player {
+                hit.kind = crate::entity::mob::DamageKind::Arrow;
+                hit.attacker_is_player = false;
+            }
+            assert!(world.hurt_mob(id, hit, 1.0));
+            assert_eq!(
+                world
+                    .block_entity::<CreakingHeartEntity>(POS)
+                    .unwrap()
+                    .emitter,
+                emitter
+            );
+        }
+    }
+
+    #[test]
+    fn creaking_protector_requires_the_right_type_and_retries_for_thirty_ticks() {
+        let (mut level, mut ticks) = level(heart(), 12600);
+        let mut world = World::new(&mut level, &mut ticks);
+        let uuid = [11, 12, 13, 14];
+        let mut cow = crate::entity::Entity::cow(Vec3::new(1.5, 61.0, 0.5));
+        cow.set_uuid(uuid_bytes(uuid));
+        world.spawn_entity(cow);
+        let mut heart = CreakingHeartEntity::new(POS);
+        heart.set_creaking_info(uuid, true);
+        for _ in 1..30 {
+            heart.server_tick(&mut world);
+            assert_eq!(heart.creaking_uuid(), Some(uuid));
+            assert!(!heart.is_protector(uuid));
+        }
+        heart.server_tick(&mut world);
+        assert_eq!(heart.creaking_uuid(), None);
+    }
+
+    #[test]
+    fn creaking_protector_reconnects_after_the_live_entity_leaves() {
+        let (mut level, mut ticks) = level(heart(), 12600);
+        let mut world = World::new(&mut level, &mut ticks);
+        let uuid = [21, 22, 23, 24];
+        let spawn = |world: &mut World| {
+            let mut mob =
+                crate::entity::Entity::by_mob_type(MobType::Creaking, Vec3::new(1.5, 61.0, 0.5));
+            mob.set_uuid(uuid_bytes(uuid));
+            world.spawn_entity(mob)
+        };
+        let mut heart = CreakingHeartEntity::new(POS);
+        heart.set_creaking_info(uuid, true);
+        let id = spawn(&mut world);
+        heart.server_tick(&mut world);
+        assert!(heart.is_protector(uuid));
+        world.remove_entity(id);
+        heart.server_tick(&mut world);
+        assert!(!heart.is_protector(uuid));
+        assert_eq!(heart.creaking_uuid(), Some(uuid));
+        spawn(&mut world);
+        heart.server_tick(&mut world);
+        assert!(heart.is_protector(uuid));
     }
 
     #[test]

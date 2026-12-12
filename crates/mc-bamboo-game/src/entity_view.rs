@@ -240,6 +240,13 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         i32::from(self.chunks.light_value(layer, pos))
     }
 
+    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
+        use mc_bamboo_blocks::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        self.block_entities
+            .get::<CreakingHeartEntity>(pos)
+            .is_some_and(|heart| heart.protects_creaking(uuid))
+    }
+
     fn has_block_entity(&self, pos: BlockPos) -> bool {
         self.block_entities.contains(pos)
     }

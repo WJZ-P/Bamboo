@@ -207,6 +207,12 @@ pub trait BlockView {
         false
     }
 
+    /// 该位置是否有绑定这只嘎枝的心，包含读盘后尚未跑过方块实体刻的心。
+    /// Whether the heart here protects this creaking, including immediately after load.
+    fn protects_creaking(&self, _pos: BlockPos, _uuid: &[u8; 16]) -> bool {
+        false
+    }
+
     /// 官方 `PoiManager.getInRange(#bee_home, center, radius, ANY)` 的全部位置，
     /// 保持官方遍历序；有 POI 数据的视图覆盖它，没有的默认返回空。
     fn beehives_near(&self, _center: BlockPos, _radius: i32) -> Vec<BlockPos> {
@@ -1036,6 +1042,12 @@ impl BlockView for World<'_> {
     fn beehive_full(&self, pos: BlockPos) -> bool {
         self.block_entity::<crate::behaviour::machines::beehive_entity::BeehiveEntity>(pos)
             .is_some_and(|hive| hive.is_full())
+    }
+
+    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
+        use crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        self.block_entity::<CreakingHeartEntity>(pos)
+            .is_some_and(|heart| heart.protects_creaking(uuid))
     }
 
     fn has_block_entity(&self, pos: BlockPos) -> bool {
@@ -3346,7 +3358,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.with_block_entity::<
                 crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity,
                 _,
-            >(home, |heart, world| heart.creaking_hurt(world));
+            >(home, |heart, world| {
+                if heart.protects_creaking(&me.uuid) {
+                    heart.creaking_hurt(world);
+                }
+            });
         }
         Command::FreezeWater { cells } => {
             let ice = BlockState(mc_bamboo_data::blocks::FROSTED_ICE);

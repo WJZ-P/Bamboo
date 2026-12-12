@@ -5456,3 +5456,80 @@ fn real_explosion_block_experience_requires_player_indirect_source_and_chains_th
         "an ownerless blast leaves the chained TNT without an igniter"
     );
 }
+
+/// 读盘后实体先于方块实体刻。只有读回相同 UUID 的心能保住这只嘎枝。
+/// Entities tick before block entities on load. The heart must name this creaking.
+#[test]
+fn creaking_protector_survives_reload_only_with_its_own_heart() {
+    use mc_bamboo_blocks::{
+        behaviour::{
+            machines::beehive_entity::BeehiveEntity,
+            misc::creaking_heart_entity::{CreakingHeartEntity, uuid_ints},
+        },
+        entity::{
+            Entity,
+            mob::{MobType, creaking, nbt},
+        },
+    };
+    use mc_bamboo_nbt::Tag;
+
+    for threads in [0, 1] {
+        let (mut server, _client) = settled();
+        let region = server.region();
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let home = BlockPos::new(4 + i * 2, -59, 8);
+            let mut mob = Entity::by_mob_type(
+                MobType::Creaking,
+                Vec3::new(f64::from(home.x) + 0.5, -60.0, 10.5),
+            );
+            let uuid = (i as u128 + 90).to_be_bytes();
+            mob.set_uuid(uuid);
+            mob.with_mob(|_, mob| {
+                mob.no_ai = true;
+                if i != 4 {
+                    creaking::bind(mob, home);
+                }
+            });
+            let saved = nbt::write_mob(&mob.split()).unwrap();
+            let row = nbt::read_mob(&saved, "minecraft:creaking", 0)
+                .unwrap()
+                .unwrap();
+            ids.push(region.entities.spawn_row(row));
+            if i == 3 {
+                region
+                    .block_entities
+                    .insert(Box::new(BeehiveEntity::new(home)));
+            } else if i != 4 {
+                let mut heart = CreakingHeartEntity::new(home);
+                match i {
+                    0 => heart.set_creaking_info(uuid_ints(&uuid), false),
+                    1 => heart.set_creaking_info([4, 3, 2, 1], false),
+                    _ => {}
+                }
+                let tag = Tag::Compound(heart.additional());
+                region
+                    .block_entities
+                    .insert(Box::new(CreakingHeartEntity::read(home, &tag)));
+            }
+        }
+        for tick in 1..=20 {
+            super::run_entity_ticks(threads, region, None);
+            for (i, &uid) in ids.iter().enumerate() {
+                let valid = matches!(i, 0 | 4);
+                let entity = region.entities.get(uid);
+                if !valid && tick == 20 {
+                    assert!(entity.is_none());
+                    continue;
+                }
+                let mob = entity.as_ref().unwrap().kind.mob().unwrap();
+                assert_eq!(
+                    mob.health,
+                    if valid { 1.0 } else { 0.0 },
+                    "case {i} tick {tick}"
+                );
+                assert_eq!(mob.death_time, if valid { 0 } else { tick });
+            }
+        }
+    }
+}

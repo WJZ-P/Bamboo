@@ -146,6 +146,12 @@ pub trait BlockSource {
         false
     }
 
+    /// 该位置是否有绑定这只嘎枝的心，包含读盘后尚未跑过方块实体刻的心。
+    /// Whether the heart here protects this creaking, including immediately after load.
+    fn protects_creaking(&self, _pos: BlockPos, _uuid: &[u8; 16]) -> bool {
+        false
+    }
+
     /// 蜂巢是否已满。 / Whether the hive is full.
     fn beehive_full(&self, _pos: BlockPos) -> bool {
         false
@@ -830,6 +836,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn game_time(&self) -> i64 {
         self.0.facts().game_time
+    }
+
+    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
+        self.0.protects_creaking(pos, uuid)
     }
 
     fn has_block_entity(&self, pos: BlockPos) -> bool {

@@ -814,6 +814,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.beehive_full(pos)
     }
 
+    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
+        self.inner.protects_creaking(pos, uuid)
+    }
+
     fn has_block_entity(&self, pos: BlockPos) -> bool {
         self.inner.has_block_entity(pos)
     }

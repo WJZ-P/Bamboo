@@ -102,7 +102,7 @@ pub(super) enum CreakingHurt {
     /// 绑定心且命中：不掉血，由家里的心（`isProtector` 时）`creakingHurt()` 放树脂和连线。
     /// Heart-bound hit: no damage; the home heart runs `creakingHurt()` (when `isProtector`)
     /// to spread resin and link particles.
-    Hurt { home: BlockPos },
+    Hurt { notify: Option<BlockPos> },
 }
 
 /// `source.getDirectEntity()` 是否是 `LivingEntity` 或 `Projectile`（官方 `Creaking.hurtServer`）。
@@ -139,12 +139,8 @@ fn direct_is_living_or_projectile(source: &DamageSource, ctx: &dyn EntityCtx) ->
     )
 }
 
-/// `Creaking.hurtServer`：绑定心、非无视无敌时永不掉血，命中就通知心放树脂和连线
-/// （官方的 `heart.creakingHurt()` 不看是谁打的）。
-///
-/// `Creaking.hurtServer`: a heart-bound creaking takes no damage unless the source bypasses
-/// invulnerability; a hit notifies the heart to emit particles and spread resin (vanilla's
-/// `heart.creakingHurt()` does not care who struck).
+/// 受击动画独立于心的反馈。只有玩家归责的命中才触发树脂。
+/// The hit animation is independent of heart feedback. Only player credit triggers resin.
 pub(super) fn hurt_server(
     me: &mut Entity,
     mob: &mut Mob,
@@ -171,15 +167,25 @@ pub(super) fn hurt_server(
     // a living entity or a projectile: the blame is recorded even for a rejected hit, and a
     // later blast death reads it for the kill credit.
     living::blame_source_for_damage(me, mob, ctx, source);
-    let player_credit = source.attacker_is_player;
+    let player_credit = source.attacker_is_player
+        || source.owner_credit.is_some_and(|uuid| {
+            ctx.registered_uid(&uuid)
+                .and_then(|id| ctx.player(id))
+                .is_some()
+        });
     if !player_credit && !direct_is_living_or_projectile(source, &*ctx) {
         return CreakingHurt::Rejected;
     }
     mob.creaking.invulnerability_animation = 8;
     mob.events.push(super::MobEvent::EntityEvent { event: 66 });
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
-    living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
-    CreakingHurt::Hurt { home }
+    let protector = ctx.blocks().protects_creaking(home, &me.uuid);
+    if protector {
+        living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
+    }
+    CreakingHurt::Hurt {
+        notify: (protector && player_credit).then_some(home),
+    }
 }
 
 /// `Creaking.aiStep`：被玩家看着时 `CAN_MOVE=false`，看着的玩家走开后解冻。
@@ -215,13 +221,6 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
     }
     mob.creaking.can_move = can_move;
-    if let Some(home) = mob.creaking.home_pos {
-        // 拆解流程由 `removeProtector(null)` 自己置位。 / `removeProtector(null)` starts teardown itself.
-        if !ctx.blocks().has_block_entity(home) && !mob.creaking.tearing_down {
-            mob.health = 0.0;
-            mob.dead = true;
-        }
-    }
 }
 
 /// `isLookingAtMe(player, 0.5, false, true, [eyeY, y+0.5, mid])` 的 Bamboo 版。
