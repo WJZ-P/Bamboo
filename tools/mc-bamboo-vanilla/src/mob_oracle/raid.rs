@@ -31,6 +31,8 @@ pub(super) struct Case {
     start_cooldown: Option<i32>,
     #[serde(default)]
     omens: Vec<[i64; 5]>,
+    #[serde(default)]
+    listeners: Vec<[f64; 3]>,
     steps: Vec<Step>,
 }
 
@@ -44,6 +46,8 @@ struct Step {
     #[serde(rename = "heroAmplifier")]
     hero_amplifier: i32,
     spawned: Vec<[i32; 6]>,
+    #[serde(default)]
+    sounds: Vec<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -98,6 +102,7 @@ impl Report {
         self.cases += 1;
         let scene = mc_bamboo_game::raid::ReplayRaidScene {
             difficulty: case.difficulty,
+            listeners: case.listeners.clone(),
             omen_level: case.omen_level,
             raids_rule: case.raids_rule,
             seed: case.seed,
@@ -146,6 +151,13 @@ impl Report {
                     step.state.cooldown_ticks = 0;
                 }
             }
+            Some("raid_no_horn") => {
+                for step in &mut ours {
+                    for sounds in &mut step.sounds {
+                        sounds.clear();
+                    }
+                }
+            }
             Some("raid_no_spawn") => {
                 for step in &mut ours {
                     step.spawned.clear();
@@ -167,8 +179,8 @@ impl Report {
         }
         let label = match break_test {
             Some(
-                test
-                @ ("raid_no_cooldown" | "raid_no_spawn" | "raid_no_victory" | "raid_fake_hero"),
+                test @ ("raid_no_horn" | "raid_no_cooldown" | "raid_no_spawn" | "raid_no_victory"
+                | "raid_fake_hero"),
             ) => format!("{test}: {}", case.name),
             _ => case.name.clone(),
         };
@@ -186,6 +198,22 @@ impl Report {
                 self.mismatch(format!(
                     "{} tick {index}: official tick {}, out of order",
                     label, expected.tick
+                ));
+            }
+            let sounds: Result<Vec<Vec<Vec<u8>>>, _> = expected
+                .sounds
+                .iter()
+                .map(|packets| {
+                    packets
+                        .iter()
+                        .map(|p| super::base64_stub::decode(p))
+                        .collect()
+                })
+                .collect();
+            if sounds.as_ref().ok() != Some(&actual.sounds) {
+                self.mismatch(format!(
+                    "{label} tick {index} sounds: official {sounds:?}, Bamboo {:?}",
+                    actual.sounds
                 ));
             }
             let ours_row = row(&actual.state);

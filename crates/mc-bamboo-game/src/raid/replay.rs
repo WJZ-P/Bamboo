@@ -29,6 +29,8 @@ pub struct ReplayRaidScene {
     pub spawn_y: i32,
     pub spawn_z: i32,
     pub victory: bool,
+    /// 逐人记录号角的听众坐标。
+    pub listeners: Vec<[f64; 3]>,
     /// 由玩家身上的不祥之兆触发，并在真实平地上选择波次位置。
     pub flow: bool,
     /// 首波后失去最后一个村庄兴趣点。
@@ -90,6 +92,8 @@ pub struct ReplayRaidStep {
     pub spawned: Vec<ReplayRaidSpawn>,
     /// 村庄英雄效果的持续时间和等级。
     pub hero: (i32, i32),
+    /// 逐个听众收到的声音包，含包 ID。
+    pub sounds: Vec<Vec<Vec<u8>>>,
 }
 
 /// 玩家效果阶段和袭击阶段的逐刻结果。
@@ -184,6 +188,23 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
         Vec3::new(0.5, -60.0, 0.5),
     );
     region.insert_player(player);
+    let mut listeners = Vec::new();
+    for (index, &[x, y, z]) in scene.listeners.iter().enumerate() {
+        let target = PlayerId(index as i32 + 1);
+        if target != id {
+            region.insert_player(Player::new(
+                target,
+                Uuid::from_u64_pair(1, index as u64 + 2),
+                format!("Listener{index}"),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(x, y, z),
+            ));
+        }
+        let capture = crate::replay_players::Capture::default();
+        region.links.add(target, Box::new(capture.clone()));
+        listeners.push(capture);
+    }
     let bell = BlockPos::new(0, -62, 0);
     let meeting = mc_bamboo_data::poi::poi_type_id("meeting").unwrap();
     region.poi.add(bell, meeting);
@@ -310,10 +331,27 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
                 });
             }
         }
+        if !listeners.is_empty() {
+            region.links.flush();
+        }
+        let sounds = listeners
+            .iter()
+            .map(|listener| {
+                listener
+                    .take_packets()
+                    .into_iter()
+                    .filter(|packet| {
+                        mc_bamboo_protocol::codec::Reader::new(packet).varint().ok()
+                            == Some(mc_bamboo_data::packets::play::clientbound::SOUND)
+                    })
+                    .collect()
+            })
+            .collect();
         let hero = region.players[&id]
             .effects
             .get(mob_effect::HERO_OF_THE_VILLAGE);
         out.steps.push(ReplayRaidStep {
+            sounds,
             hero: hero.map_or((0, -1), |e| (e.duration, e.amplifier)),
             state: snapshot(&region.raids, raid_id, scene.omen_level),
             spawned,

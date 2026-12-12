@@ -11377,7 +11377,7 @@ public final class MobOracle {
                 "raid_trigger_normal", "raid_trigger_easy",
                 "raid_bonus_wave", "raid_victory", "raid_gamerule_off",
                 "raid_wave7_hard", "raid_flow_easy", "raid_flow_normal_reload",
-                "raid_flow_hard_bonus", "raid_flow_loss");
+                "raid_flow_hard_bonus", "raid_flow_loss", "raid_horn_range");
         int count = 0;
         for (String name : names) {
             if (!selected(out, only, name)) continue;
@@ -11406,6 +11406,25 @@ public final class MobOracle {
         }
     }
 
+    private static ServerPlayer raidPlayer(Official official, FakeLevel level, double[] at, int index)
+            throws Exception {
+        ServerPlayer player = new ServerPlayer(official.server, level,
+                new GameProfile(new UUID(1L, index + 2L), index == 0 ? "RaidOracle" : "Listener" + index), ClientInformation.createDefault());
+        player.setPos(at[0], at[1], at[2]);
+        player.setGameMode(GameType.SURVIVAL);
+        level.playersList().add(player);
+        // ServerBossEvent.addPlayer 要给玩家的 connection.send 发包，装一个只收包的桩。
+        RecordingListener connection = allocate(RecordingListener.class);
+        put(ServerGamePacketListenerImpl.class, connection, "player", player);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                connection, "server", official.server);
+        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+        connection.bytes = new Bytes(official.registries);
+        put(ServerPlayer.class, player, "connection", connection);
+        return player;
+    }
+
     private static String runRaid(Official official, String name, FakeLevel level) throws Exception {
         boolean flow = name.startsWith("raid_flow_");
         boolean loss = name.endsWith("_loss");
@@ -11429,20 +11448,23 @@ public final class MobOracle {
         level.spawnDifficulty = new DifficultyInstance(Difficulty.byId(difficulty), 0L, 0L, 0.0F);
         setRule(official, GameRules.RAIDS, !name.endsWith("off"));
 
-        ServerPlayer player = new ServerPlayer(official.server, level,
-                new GameProfile(new UUID(1L, 2L), "RaidOracle"), ClientInformation.createDefault());
-        player.setPos(0.5, -60.0, 0.5);
-        player.setGameMode(GameType.SURVIVAL);
-        level.playersList().add(player);
-        // ServerBossEvent.addPlayer 要给玩家的 connection.send 发包，装一个只收包的桩。
-        RecordingListener connection = allocate(RecordingListener.class);
-        put(ServerGamePacketListenerImpl.class, connection, "player", player);
-        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
-                connection, "server", official.server);
-        put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
-                connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
-        connection.bytes = new Bytes(official.registries);
-        put(ServerPlayer.class, player, "connection", connection);
+        boolean horn = name.equals("raid_horn_range");
+        // 首领栏远端、64 格边界、界外、水平重合、负坐标斜向投影和另一名远端玩家。
+        // A bar viewer, boundary, outside, zero distance, diagonal projection and distant non-viewer.
+        double[][] positions = horn ? new double[][] {
+            {0.5, -60, 0.5}, {168.5, 190.25, 4.5}, {168.625, -60, 4.5},
+            {104.5, 200, 4.5}, {124.25, -12.875, -20.125}, {-180.5, 64, -1.5}
+        } : new double[][] {{0.5, -60, 0.5}};
+        var listeners = new ArrayList<Bytes>();
+        for (int i = 0; i < positions.length; i++) {
+            var listener = raidPlayer(official, level, positions[i], i);
+            if (horn) {
+                Bytes bytes = ((RecordingListener) listener.connection).bytes;
+                bytes.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundSoundPacket;
+                listeners.add(bytes);
+            }
+        }
+        ServerPlayer player = level.playersList().getFirst();
         official.server.levels = java.util.Map.of(Level.OVERWORLD, level);
 
         // 固定随机源：官方 Raid 构造里抽两次 nextLong 造 bossbar UUID，之后是刷怪点的取数。
@@ -11499,6 +11521,10 @@ public final class MobOracle {
             empty.add("steps", new JsonArray());
             return empty.toString();
         }
+        if (horn) {
+            level.setRaid(raid);
+            put(Raid.class, raid, "raidCooldownTicks", 20);
+        }
         boolean wave7 = name.equals("raid_wave7_hard");
         put(net.minecraft.world.entity.raid.Raid.class, raid, "random", RandomSource.create(raidSeed));
         if (!flow) put(Raid.class, raid, "raidOmenLevel", omenLevel);
@@ -11512,9 +11538,9 @@ public final class MobOracle {
         }
         // 旧场景固定出怪点，流程场景让袭击自己找点。
         // Use a fixed spot in the isolated cases and real selection in the full raids.
-        BlockPos spawnAt = new BlockPos(3, -61, 4);
+        BlockPos spawnAt = new BlockPos(horn ? 104 : 3, -61, 4);
         JsonArray steps = new JsonArray();
-        int ticks = flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
+        int ticks = horn ? 22 : flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
                 + (omenLevel > 1 ? 1 : 0)) + 50) : wave7 ? 10 : name.startsWith("raid_victory") ? 60 : 340;
         int wave7Ravagers = 0;
         int wave7EvokerRiders = 0;
@@ -11549,6 +11575,15 @@ public final class MobOracle {
             var row = new JsonObject();
             row.addProperty("tick", tick);
             row.add("raids", raidStateJson(raids, raid));
+            if (horn) {
+                var sounds = new JsonArray();
+                for (Bytes listener : listeners) {
+                    var packets = new JsonArray();
+                    for (String packet : listener.take()) packets.add(packet);
+                    sounds.add(packets);
+                }
+                row.add("sounds", sounds);
+            }
             var hero = player.getEffect(MobEffects.HERO_OF_THE_VILLAGE);
             row.addProperty("heroTicks", hero == null ? 0 : hero.getDuration());
             row.addProperty("heroAmplifier", hero == null ? -1 : hero.getAmplifier());
@@ -11590,6 +11625,10 @@ public final class MobOracle {
         }
         var scene = new JsonObject();
         scene.add("omens", omens);
+        if (horn) {
+            scene.add("listeners", new com.google.gson.Gson().toJsonTree(positions));
+            scene.addProperty("startCooldown", 20);
+        }
         scene.addProperty("type", "raidScene");
         scene.addProperty("created", true);
         scene.addProperty("name", name);

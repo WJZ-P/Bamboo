@@ -226,19 +226,27 @@ fn stop_bar(raid: &mut Raid, out: &mut Vec<(PlayerId, Vec<u8>)>) {
 }
 
 /// 每波刷出时的号角：`ClientboundSoundPacket(RAID_HORN, NEUTRAL, 64, 1, seed)`。
-fn raid_horn(pos: BlockPos, seed: i64) -> Vec<u8> {
-    let sound = Sound {
+fn raid_horn(pos: BlockPos, listener: Vec3, watching: bool, seed: i64) -> Option<Sound> {
+    let dx = f64::from(pos.x) + 0.5 - listener.x;
+    let dz = f64::from(pos.z) + 0.5 - listener.z;
+    let distance = (dx * dx + dz * dz).sqrt();
+    if distance > 64.0 && !watching {
+        return None;
+    }
+    // 同一水平位置时，官方把两个 NaN 坐标编码为 0。
+    // At zero horizontal distance both NaN coordinates encode as zero.
+    let scale = 13.0 / distance;
+    Some(Sound {
         sound: i32::from(sounds::sound_event("minecraft:event.raid.horn")),
         inline: None,
         source: sounds::NEUTRAL,
-        x: f64::from(pos.x),
-        y: f64::from(pos.y),
-        z: f64::from(pos.z),
+        x: listener.x + scale * dx,
+        y: listener.y,
+        z: listener.z + scale * dz,
         volume: 64.0,
         pitch: 1.0,
         seed,
-    };
-    encode_frames(&sound)
+    })
 }
 
 /// `BadOmenMobEffect.applyEffectTick`：玩家带不祥之兆时每刻调用。进村、非和平、
@@ -412,7 +420,7 @@ pub(crate) fn tick(region: &mut Region) {
     let mut plans = Vec::new();
     let mut rewards: Vec<([u8; 16], i32)> = Vec::new();
     let mut frames: Vec<(PlayerId, Vec<u8>)> = Vec::new();
-    let mut horns: Vec<(BlockPos, i64)> = Vec::new();
+    let mut horns: Vec<(i32, BlockPos, i64)> = Vec::new();
     let active: Vec<(i32, BlockPos)> = raids
         .raids
         .iter()
@@ -474,12 +482,15 @@ pub(crate) fn tick(region: &mut Region) {
     raids.raids.retain(|_, raid| !raid.is_stopped());
     region.raids = raids;
     crate::interaction::send_effects(region, None, &effects);
-    // 每波号角：按官方 `playSound` 对附近玩家发一份 seed 相同的包。
-    for (pos, seed) in horns {
-        let frame = raid_horn(pos, seed);
-        for id in region.players.keys() {
-            if region.links.is_open(*id) {
-                region.links.send_frames(*id, &frame);
+    for (raid_id, pos, seed) in horns {
+        let raid = region.raids.raids.get(&raid_id);
+        for (&id, player) in &region.players {
+            if !region.links.is_open(id) {
+                continue;
+            }
+            let watching = raid.is_some_and(|r| r.boss_players.binary_search(&id.0).is_ok());
+            if let Some(sound) = raid_horn(pos, player.position(), watching, seed) {
+                region.links.send(id, &sound);
             }
         }
     }
@@ -504,7 +515,7 @@ fn step_one(
     plans: &mut Vec<SpawnPlan>,
     rewards: &mut Vec<([u8; 16], i32)>,
     frames: &mut Vec<(PlayerId, Vec<u8>)>,
-    horns: &mut Vec<(BlockPos, i64)>,
+    horns: &mut Vec<(i32, BlockPos, i64)>,
 ) {
     if raid.status == RaidStatus::Ongoing {
         let was_active = raid.active;
@@ -604,7 +615,7 @@ fn step_one(
                     // The horn draws nextLong from the raid RNG before the next wave.
                     let high = i64::from(raid.next_bits(32)) << 32;
                     let seed = high.wrapping_add(i64::from(raid.next_bits(32)));
-                    horns.push((pos, seed));
+                    horns.push((raid_id, pos, seed));
                     first_sound = true;
                 }
             } else {
@@ -1589,6 +1600,20 @@ mod tests {
         );
         // 观众集合里记着玩家。
         assert_eq!(region.raids.raids[&raid_id].boss_players, vec![id.0]);
+    }
+
+    #[test]
+    fn horn_projects_from_each_listener_and_includes_distant_bar_viewers() {
+        let pos = BlockPos::new(104, -61, 4);
+        let boundary = Vec3::new(168.5, 190.25, 4.5);
+        let horn = raid_horn(pos, boundary, false, 123).unwrap();
+        assert_eq!(
+            (horn.x, horn.y, horn.z, horn.seed),
+            (155.5, 190.25, 4.5, 123)
+        );
+        let far = Vec3::new(168.625, -60.0, 4.5);
+        assert!(raid_horn(pos, far, false, 123).is_none());
+        assert_eq!(raid_horn(pos, far, true, 123).unwrap().x, 155.625);
     }
 
     /// 首波刷出时：号角音效 + 血条进度变满；progress 用刷出的总血量算。
