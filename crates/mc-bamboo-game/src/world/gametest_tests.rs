@@ -419,3 +419,149 @@ fn create_locate_and_clear_follow_vanilla() {
     assert_eq!(region.chunks.block(base), Some(blocks::AIR));
     server.shut_down();
 }
+
+#[test]
+fn gametest_batches_load_their_own_dimensions_and_report_to_the_source() {
+    use mc_bamboo_core::{BlockPos, DimId};
+    use mc_bamboo_world::chunk::HeightmapKind;
+
+    let dir = WorldDir::new("gametest_dimensions");
+    pack(&dir);
+    for (name, dim) in [
+        ("nether", "minecraft:the_nether"),
+        ("end", "minecraft:the_end"),
+        ("missing", "probe:missing"),
+    ] {
+        dir.write(
+            &format!("datapacks/probe/data/probe/test_instance/dims_{name}.json"),
+            &format!(
+                r#"{{"type":"minecraft:function","function":"minecraft:always_pass",
+                "environment":"minecraft:default","structure":"minecraft:empty",
+                "dimension":"{dim}","max_ticks":5,"setup_ticks":2}}"#
+            ),
+        );
+    }
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    let player = player_mut(&mut server, client.id);
+    player.permission_level = 4;
+    let base = BlockPos::containing(player.position());
+    client.take_frames();
+
+    command(&mut server, &client, "test run probe:dims_*");
+    let mut seen = Vec::new();
+    let mut found = [false; 2];
+    for _ in 0..200 {
+        server.tick();
+        seen.extend(messages(&client.take_frames()));
+        for island in server.world.islands.parked() {
+            let region = &island.region;
+            let Some(surface) =
+                region
+                    .chunks
+                    .column_height(HeightmapKind::WorldSurface, base.x, base.z)
+            else {
+                continue;
+            };
+            let pos = BlockPos::new(base.x, surface, base.z + 3);
+            if let Some(data) = crate::test_block_editor::get(region, pos) {
+                let (index, name) = match region.dim {
+                    DimId::Nether => (0, "probe:dims_nether"),
+                    DimId::End => (1, "probe:dims_end"),
+                    DimId::Overworld => panic!("测试不应放到来源维度"),
+                };
+                assert_eq!(data.test.as_deref(), Some(name));
+                found[index] |= data.status == 2;
+            }
+        }
+        if seen
+            .iter()
+            .any(|text| text.contains("commands.test.summary.all_required_passed"))
+        {
+            break;
+        }
+    }
+    position(
+        &seen,
+        "Could not resolve level for dimension: probe:missing",
+    );
+    position(&seen, "probe:dims_nether passed!");
+    position(&seen, "probe:dims_end passed!");
+    position(&seen, "commands.test.summary.all_required_passed");
+    assert_eq!(found, [true, true]);
+    assert_eq!(
+        seen.iter()
+            .filter(|s| s.contains("commands.test.batch.starting"))
+            .count(),
+        2
+    );
+    assert!(!server.global().game_tests.active());
+    for dim in DimId::ALL {
+        assert!(server.global().forced_in(dim).is_empty());
+    }
+    server.shut_down();
+}
+
+#[test]
+fn gametest_stop_and_in_place_runs_use_the_active_dimension() {
+    use mc_bamboo_core::{BlockPos, DimId};
+    use mc_bamboo_protocol::packet::play::TestInstanceData;
+
+    let dir = WorldDir::new("gametest_in_place");
+    pack(&dir);
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/remote.json",
+        r#"{"type":"minecraft:function","function":"minecraft:always_pass",
+            "environment":{"type":"minecraft:difficulty","difficulty":"hard"},
+            "structure":"minecraft:empty","dimension":"minecraft:the_end",
+            "max_ticks":5,"setup_ticks":10}"#,
+    );
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    let difficulty = server.global().state().difficulty;
+    client.take_frames();
+
+    command(&mut server, &client, "test run probe:remote");
+    tick_until(&mut server, &client, "commands.test.batch.starting");
+    assert_eq!(
+        server.global().state().difficulty,
+        crate::world_state::Difficulty::Hard
+    );
+    assert!(!server.global().forced_in(DimId::End).is_empty());
+    command(&mut server, &client, "test stop");
+    server.tick();
+    assert!(!server.global().game_tests.active());
+    assert!(server.global().forced_in(DimId::End).is_empty());
+    assert_eq!(server.global().state().difficulty, difficulty);
+
+    // 已有方块用 GlobalPos 所在的维度，即使定义指定了末地。
+    // An existing block uses its GlobalPos dimension even if the definition specifies the End.
+    command(
+        &mut server,
+        &client,
+        "setblock 0 -60 0 minecraft:test_instance_block",
+    );
+    server.tick();
+    client.take_frames();
+    let pos = BlockPos::new(0, -60, 0);
+    crate::test_block_editor::set(
+        region_of(&mut server, client.id),
+        pos,
+        &TestInstanceData {
+            test: Some("probe:remote".to_owned()),
+            size: [1, 1, 1],
+            rotation: 0,
+            ignore_entities: false,
+            status: 0,
+            error_message: None,
+        },
+    );
+    command(&mut server, &client, "test runclosest");
+    tick_until(&mut server, &client, "probe:remote passed!");
+    let block = crate::test_block_editor::get(region_of(&mut server, client.id), pos)
+        .expect("原地测试方块");
+    assert_eq!(block.status, 2);
+    assert_eq!(server.global().state().difficulty, difficulty);
+    server.shut_down();
+}

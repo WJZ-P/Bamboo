@@ -2691,8 +2691,21 @@ impl World {
     /// Vanilla `GameTestTicker.tick` after `tickChildren` in `tickServer`: with tests running
     /// it borrows the whole world for one step, otherwise it does nothing.
     fn tick_game_tests(&mut self) {
-        if self.master.global.game_tests.active() {
-            self.run_functions(crate::gametest::runner::tick);
+        if !self.master.global.game_tests.active() {
+            return;
+        }
+        fn run(world: &mut World) {
+            let home = world.islands.template().unwrap_or(HOME_REGION);
+            world.on_master_world(
+                home,
+                Borrow::World(BorrowClass::Other),
+                crate::gametest::runner::tick,
+            );
+        }
+        if self.islands.all_parked() {
+            run(self);
+        } else if self.hybrid() {
+            self.run_or_hold(Box::new(run));
         }
     }
 
@@ -5029,7 +5042,7 @@ impl World {
                     .get(&player)
                     .is_some_and(crate::command_block::player_can_use)
                 {
-                    self.on_master(
+                    self.on_master_world(
                         island,
                         Borrow::World(BorrowClass::Other),
                         |global, region| {

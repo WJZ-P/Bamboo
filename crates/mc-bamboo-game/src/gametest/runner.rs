@@ -2,17 +2,17 @@
 //! `MultipleTestTracker`、`StructureGridSpawner`，以及 `TestInstanceBlockEntity` 放结构的那一半。
 //!
 //! 测试都在主控上推进：没有在跑的测试时 [`Tests::active`] 为假，主控一刻里什么也不做。
-//! 有测试时每刻借整个世界跑一次 [`tick`]（和函数阶段同一条路），时机对应官方
+//! 有测试时每刻借测试所在维度跑一次 [`tick`]，时机对应官方
 //! `MinecraftServer.tickServer` 里 `tickChildren` 之后的 `GameTestTicker.tick`。
 //!
 //! Running tests: vanilla `GameTestTicker`, `GameTestRunner`, `GameTestInfo`,
 //! `ReportGameListener`, `MultipleTestTracker`, `StructureGridSpawner`, and the structure
 //! placing half of `TestInstanceBlockEntity`. Tests advance on the master: with nothing running
-//! [`Tests::active`] is false and the master does nothing. Otherwise it borrows the whole world
-//! once a tick to run [`tick`] (the path the function phase takes), matching vanilla's
+//! [`Tests::active`] is false and the master does nothing. Otherwise it borrows the test dimension
+//! once a tick to run [`tick`], matching vanilla's
 //! `GameTestTicker.tick` after `tickChildren` in `MinecraftServer.tickServer`.
 
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use mc_bamboo_blocks::{
     Aabb, BlockState, World,
@@ -20,16 +20,17 @@ use mc_bamboo_blocks::{
     state::{TEST_BLOCK_MODE, TestBlockMode},
     world::UPDATE_ALL,
 };
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, ChunkPos, DimId, PerDim};
 use mc_bamboo_data::blocks;
 use mc_bamboo_protocol::{
     packet::play::TestInstanceData,
     text::{Color, Component, TranslateArg},
 };
+use mc_bamboo_world::director::TicketOp;
 
 use super::registry::{Environment, EnvironmentRef, Instance, RuleValue, TestKind, WeatherKind};
 use crate::{
-    command::feedback,
+    command::{CommandWorld, feedback},
     global::Global,
     inbound::PlayerId,
     region::{Region, block_entity_cell},
@@ -103,6 +104,9 @@ impl Retry {
 pub(crate) struct Request {
     pub(crate) name: String,
     pub(crate) instance: Arc<Instance>,
+    /// 新测试的定义维度，或已有方块所在的维度。
+    /// The declared dimension for a new test or the dimension of an existing block.
+    pub(crate) dim: DimId,
     /// 已有测试实例方块的位置；`None` 时按网格新放。
     ///
     /// The existing test instance block; `None` places a new one on the grid.
@@ -119,9 +123,9 @@ pub(crate) struct Run {
     pub(crate) source: PlayerId,
     pub(crate) tests: Vec<Request>,
     pub(crate) retry: Retry,
-    /// 网格的起点和每行个数（`StructureGridSpawner`）；`None` 时新测试不放（`NOT_SET`）。
+    /// 来源脚下的格和每行个数（`StructureGridSpawner`）；`None` 时新测试不放（`NOT_SET`）。
     ///
-    /// The grid origin and tests per row (`StructureGridSpawner`); `None` leaves new tests
+    /// The source cell and tests per row (`StructureGridSpawner`); `None` leaves new tests
     /// unplaced (`NOT_SET`).
     pub(crate) grid: Option<(BlockPos, i32)>,
 }
@@ -129,11 +133,15 @@ pub(crate) struct Run {
 /// `GameTestTicker.clear`：停下当前的运行，不报告。
 ///
 /// `GameTestTicker.clear`: stop the current run without reporting.
-pub(crate) fn stop(global: &mut Global, region: &mut Region) {
+pub(crate) fn stop(global: &mut Global, world: &mut CommandWorld<'_>) {
     if let Some(mut runner) = global.game_tests.runner.take() {
-        runner.ticking.clear();
-        let mut cx = Cx { global, region };
-        runner.stop(&mut cx);
+        let dim = runner.batches[runner.current].dim;
+        if runner.environment.is_some() {
+            world.with_dim(dim, |region| {
+                runner.end_environment(&mut Cx { global, region })
+            });
+        }
+        runner.release_chunks(global, dim);
     }
 }
 
@@ -141,32 +149,47 @@ pub(crate) fn stop(global: &mut Global, region: &mut Region) {
 ///
 /// Start a run (`trackAndStartRunner` → `GameTestRunner.start`). The caller stops any previous
 /// run first.
-pub(crate) fn start(global: &mut Global, region: &mut Region, run: Run) {
+pub(crate) fn start(global: &mut Global, world: &mut CommandWorld<'_>, run: Run) {
     let mut runner = Runner::new(run);
-    let mut cx = Cx { global, region };
-    runner.run_batch(&mut cx, 0);
-    cx.global.game_tests.runner = Some(runner);
+    if !runner.batches.is_empty() {
+        runner.prepare_batch(global, world);
+        global.game_tests.runner = Some(runner);
+    }
 }
 
 /// 主控每刻一次：官方 `GameTestTicker.tick`。
 ///
 /// Once per master tick: vanilla `GameTestTicker.tick`.
-pub(crate) fn tick(global: &mut Global, region: &mut Region) {
+pub(crate) fn tick(global: &mut Global, world: &mut CommandWorld<'_>) {
     let Some(mut runner) = global.game_tests.runner.take() else {
         return;
     };
-    let mut cx = Cx { global, region };
-    // 官方的表是写时复制的：这一轮里新加的测试（重跑、下一批）下一刻才推进。
-    // Vanilla's list is copy-on-write: tests added during this round (reruns, the next batch)
-    // advance from the next tick.
-    let round = runner.ticking.clone();
-    for index in round {
-        runner.tick_info(&mut cx, index);
+    let dim = runner.batches[runner.current].dim;
+    if runner.environment.is_some() && world.has(dim) {
+        world.with_dim(dim, |region| runner.tick_batch(&mut Cx { global, region }));
     }
-    runner.ticking.retain(|&index| !runner.infos[index].done);
-    if !(runner.stopped && runner.ticking.is_empty() && runner.rerun.is_empty()) {
-        cx.global.game_tests.runner = Some(runner);
+    // 新加的测试（重跑、下一批）下一刻才推进，下一批可能在另一个维度。
+    // New tests (reruns, the next batch) tick next time, possibly in another dimension.
+    if runner.current < runner.batches.len() {
+        if runner.environment.is_none() {
+            runner.prepare_batch(global, world);
+        }
+        global.game_tests.runner = Some(runner);
     }
+}
+
+/// `TestCommand.createTestPositionAround`：在目标维度取来源那一列的地表高度，再往南 3 格。
+/// Use the source column's surface in the target dimension, then move three blocks south.
+pub(crate) fn grid_origin(region: &Region, base: BlockPos) -> BlockPos {
+    let surface = region
+        .chunks
+        .column_height(
+            mc_bamboo_world::chunk::HeightmapKind::WorldSurface,
+            base.x,
+            base.z,
+        )
+        .unwrap_or(base.y);
+    BlockPos::new(base.x, surface, base.z.saturating_add(3))
 }
 
 struct Cx<'a> {
@@ -370,6 +393,7 @@ struct Chain {
 /// 官方 `GameTestInfo`。 / Vanilla `GameTestInfo`.
 #[derive(Debug, Clone)]
 struct Info {
+    dim: DimId,
     name: String,
     instance: Arc<Instance>,
     extra_rotation: u8,
@@ -380,7 +404,6 @@ struct Info {
     tick: i32,
     started: bool,
     placed: bool,
-    chunks_loaded: bool,
     done: bool,
     error: Option<Failure>,
     /// `onEachTick` 排下的检查：下一个要跑的刻和截止（不含）。
@@ -394,6 +417,7 @@ struct Info {
 impl Info {
     fn new(request: &Request, chain: usize) -> Self {
         Self {
+            dim: request.dim,
             name: request.name.clone(),
             instance: request.instance.clone(),
             extra_rotation: request.rotation,
@@ -411,7 +435,6 @@ impl Info {
             tick: 0,
             started: false,
             placed: false,
-            chunks_loaded: false,
             done: false,
             error: None,
             checks: None,
@@ -425,6 +448,7 @@ impl Info {
     /// `copyReset`: the same test at the same place, from scratch.
     fn copy_reset(&self) -> Self {
         let request = Request {
+            dim: self.dim,
             name: self.name.clone(),
             instance: self.instance.clone(),
             pos: self.pos,
@@ -456,6 +480,7 @@ impl Info {
 /// One batch: the same environment and dimension (`GameTestBatch`).
 #[derive(Debug, Clone)]
 struct Batch {
+    dim: DimId,
     environment: EnvironmentRef,
     index: usize,
     infos: Vec<usize>,
@@ -473,6 +498,32 @@ struct Grid {
 }
 
 impl Grid {
+    fn advance(&mut self, layout: Layout) {
+        let (min, max) = layout.test_box();
+        let bounds = [
+            f64::from(min.x),
+            f64::from(min.y),
+            f64::from(min.z),
+            f64::from(max.x) + 1.0,
+            f64::from(max.y) + 1.0,
+            f64::from(max.z) + 1.0,
+        ];
+        for axis in 0..3 {
+            self.row[axis] = self.row[axis].min(bounds[axis]);
+            self.row[axis + 3] = self.row[axis + 3].max(bounds[axis + 3]);
+        }
+        let x_size = (self.row[3] - self.row[0]) as i32;
+        self.next.x += x_size + 5;
+        self.row_count += 1;
+        if self.row_count >= self.per_row {
+            self.row_count = 0;
+            let z_size = (self.row[5] - self.row[2]) as i32;
+            self.next.z += z_size + 6;
+            self.next.x = self.first.x;
+            self.row = Grid::unit(self.next);
+        }
+    }
+
     fn unit(pos: BlockPos) -> [f64; 6] {
         let (x, y, z) = (f64::from(pos.x), f64::from(pos.y), f64::from(pos.z));
         [x, y, z, x + 1.0, y + 1.0, z + 1.0]
@@ -518,21 +569,18 @@ struct Runner {
     chains: Vec<Chain>,
     batches: Vec<Batch>,
     current: usize,
-    /// 当前这批放出来的测试（批次的 `MultipleTestTracker`）。
-    ///
-    /// This batch's placed tests (the batch's `MultipleTestTracker`).
-    batch_tests: Vec<usize>,
-    /// `GameTestTicker` 里的测试。 / The tests in `GameTestTicker`.
-    ticking: Vec<usize>,
     /// `scheduledForRerun`。
     rerun: Vec<usize>,
     /// 汇总用的 `MultipleTestTracker`：所有测试，含重跑。
     ///
     /// The summary's `MultipleTestTracker`: every test, reruns included.
     tracked: Vec<usize>,
-    grid: Option<Grid>,
+    origin: Option<(BlockPos, i32)>,
+    grids: PerDim<Option<Grid>>,
+    /// 本批等候的区块，值为真时强制票是本批加的，收尾时才撤。
+    /// Chunks needed by this batch. Only remove forced tickets added by the batch.
+    chunks: BTreeMap<ChunkPos, bool>,
     environment: Option<Activation>,
-    stopped: bool,
 }
 
 impl Runner {
@@ -544,19 +592,12 @@ impl Runner {
             chains: Vec::with_capacity(run.tests.len()),
             batches: Vec::new(),
             current: 0,
-            batch_tests: Vec::new(),
-            ticking: Vec::new(),
             rerun: Vec::new(),
             tracked: Vec::new(),
-            grid: run.grid.map(|(first, per_row)| Grid {
-                first,
-                next: first,
-                per_row,
-                row_count: 0,
-                row: Grid::unit(first),
-            }),
+            origin: run.grid,
+            grids: PerDim::default(),
+            chunks: BTreeMap::new(),
             environment: None,
-            stopped: false,
         };
         for request in &run.tests {
             let chain = runner.chains.len();
@@ -574,29 +615,28 @@ impl Runner {
     /// `GameTestBatchFactory.fromGameTestInfo`: group by environment and dimension (first seen
     /// first), then split each group into fifties.
     fn batch(&self, infos: &[usize]) -> Vec<Batch> {
-        let mut groups: Vec<(EnvironmentRef, String, Vec<usize>)> = Vec::new();
+        let mut groups: Vec<(EnvironmentRef, DimId, Vec<usize>)> = Vec::new();
         for &index in infos {
+            let dim = self.infos[index].dim;
             let instance = &self.infos[index].instance;
             let same = |environment: &EnvironmentRef| match (environment, &instance.environment) {
                 (EnvironmentRef::Named(a), EnvironmentRef::Named(b)) => a == b,
                 (EnvironmentRef::Inline(a), EnvironmentRef::Inline(b)) => Arc::ptr_eq(a, b),
                 _ => false,
             };
-            match groups.iter_mut().find(|(environment, dimension, _)| {
-                same(environment) && *dimension == instance.dimension
-            }) {
+            match groups
+                .iter_mut()
+                .find(|(environment, dimension, _)| same(environment) && *dimension == dim)
+            {
                 Some((_, _, members)) => members.push(index),
-                None => groups.push((
-                    instance.environment.clone(),
-                    instance.dimension.clone(),
-                    vec![index],
-                )),
+                None => groups.push((instance.environment.clone(), dim, vec![index])),
             }
         }
         let mut batches = Vec::new();
-        for (environment, _, members) in groups {
+        for (environment, dim, members) in groups {
             for (index, chunk) in members.chunks(BATCH_SIZE).enumerate() {
                 batches.push(Batch {
+                    dim,
                     environment: environment.clone(),
                     index,
                     infos: chunk.to_vec(),
@@ -606,29 +646,109 @@ impl Runner {
         batches
     }
 
-    /// `GameTestRunner.stop`。
-    fn stop(&mut self, cx: &mut Cx<'_>) {
-        self.stopped = true;
-        self.end_environment(cx);
+    fn hold_chunk(&mut self, global: &mut Global, dim: DimId, pos: ChunkPos) {
+        self.chunks.entry(pos).or_insert_with(|| {
+            let added = global.forced_in_mut(dim).insert(pos);
+            if added {
+                global
+                    .dim_ticket_requests
+                    .push((dim, TicketOp::Forced { pos, forced: true }));
+            }
+            added
+        });
+    }
+
+    fn release_chunks(&mut self, global: &mut Global, dim: DimId) {
+        for (pos, added) in std::mem::take(&mut self.chunks) {
+            if added && global.forced_in_mut(dim).remove(&pos) {
+                global
+                    .dim_ticket_requests
+                    .push((dim, TicketOp::Forced { pos, forced: false }));
+            }
+        }
+    }
+
+    /// `StructureGridSpawner` 每个维度有自己的网格。先等地表高度，再等各结构和屏障的区块
+    /// 交付，避免在尚未挂载的维度里写入临时区域。
+    ///
+    /// Each dimension has its own grid. Wait for the surface, then for the structures and
+    /// barriers to load, so nothing is written to a stand-in for an unmounted dimension.
+    fn prepare_batch(&mut self, global: &mut Global, world: &mut CommandWorld<'_>) {
+        let dim = self.batches[self.current].dim;
+        if self.grids[dim].is_none()
+            && let Some((base, per_row)) = self.origin
+            && self.batches[self.current]
+                .infos
+                .iter()
+                .any(|&i| self.infos[i].pos.is_none())
+        {
+            self.hold_chunk(global, dim, base.chunk());
+            if !world.has(dim) || !world.region_or_blank(dim).chunks.is_loaded(base.chunk()) {
+                return;
+            }
+            let first = grid_origin(world.region_or_blank(dim), base);
+            self.grids[dim] = Some(Grid {
+                first,
+                next: first,
+                per_row,
+                row_count: 0,
+                row: Grid::unit(first),
+            });
+        }
+        for n in 0..self.batches[self.current].infos.len() {
+            let index = self.batches[self.current].infos[n];
+            let info = &mut self.infos[index];
+            if info.layout.is_some() {
+                continue;
+            }
+            let in_place = info.pos.is_some();
+            let Some(pos) = info
+                .pos
+                .or_else(|| self.grids[dim].as_ref().map(|grid| grid.next))
+            else {
+                continue;
+            };
+            info.pos = Some(pos);
+            info.data.size =
+                global
+                    .packs
+                    .templates
+                    .get(&info.instance.structure)
+                    .map_or([1, 1, 1], |found| {
+                        let (x, y, z) = found.template().size;
+                        [x, y, z]
+                    });
+            let layout = layout_of(pos, &info.data, Some(&info.instance));
+            info.layout = Some(layout);
+            if !in_place && let Some(grid) = &mut self.grids[dim] {
+                grid.advance(layout);
+            }
+            let (min, max) = layout.test_box();
+            let (min, max) = (min.offset(-1, 0, -1).chunk(), max.offset(1, 0, 1).chunk());
+            for x in min.x..=max.x {
+                for z in min.z..=max.z {
+                    self.hold_chunk(global, dim, ChunkPos::new(x, z));
+                }
+            }
+        }
+        if world.has(dim) {
+            world.with_dim(dim, |region| {
+                if self.chunks.keys().all(|&pos| region.chunks.is_loaded(pos)) {
+                    self.run_batch(&mut Cx { global, region });
+                }
+            });
+        }
     }
 
     /// `runBatch`。
-    fn run_batch(&mut self, cx: &mut Cx<'_>, index: usize) {
-        if index >= self.batches.len() {
-            self.end_environment(cx);
-            self.run_scheduled_reruns(cx);
-            return;
+    fn run_batch(&mut self, cx: &mut Cx<'_>) {
+        for n in 0..self.batches[self.current].infos.len() {
+            let index = self.batches[self.current].infos[n];
+            self.prepare(cx, index);
+            self.start_execution(index);
         }
-        self.current = index;
-        let batch = self.batches[index].clone();
-        let mut placed = Vec::with_capacity(batch.infos.len());
-        for &info in &batch.infos {
-            if self.spawn(cx, info) {
-                placed.push(info);
-            }
-        }
-        self.end_environment(cx);
-        self.environment = Some(self.activate(cx, &batch.environment));
+        let batch = &self.batches[self.current];
+        self.environment = Some(Self::activate(cx, &batch.environment));
         // `TestBatchSummaryDisplayer.testBatchStarting`。
         let name = batch.environment.registered_name();
         feedback::success(
@@ -640,84 +760,38 @@ impl Runner {
             ),
             true,
         );
-        self.batch_tests.clone_from(&placed);
-        self.ticking.extend(placed);
     }
 
-    /// `runScheduledRerunTests`。
-    fn run_scheduled_reruns(&mut self, cx: &mut Cx<'_>) {
-        if self.rerun.is_empty() {
-            self.batches.clear();
-            self.stopped = true;
+    /// `GameTestRunner$1.testCompleted`：这一批结束后才能切换维度和环境。
+    /// Finish the entire batch before changing dimension and environment.
+    fn tick_batch(&mut self, cx: &mut Cx<'_>) {
+        for n in 0..self.batches[self.current].infos.len() {
+            let index = self.batches[self.current].infos[n];
+            self.tick_info(cx, index);
+        }
+        let batch = &self.batches[self.current];
+        if batch.infos.iter().any(|&index| !self.infos[index].done) {
             return;
         }
-        let scheduled = std::mem::take(&mut self.rerun);
-        self.batches = self.batch(&scheduled);
-        self.stopped = false;
-        self.run_batch(cx, 0);
+        self.release_chunks(cx.global, batch.dim);
+        self.end_environment(cx);
+        self.current += 1;
+        if self.current == self.batches.len() && !self.rerun.is_empty() {
+            let scheduled = std::mem::take(&mut self.rerun);
+            self.batches = self.batch(&scheduled);
+            self.current = 0;
+        }
     }
 
-    /// `rerunTest`：复制一份排进重跑；整轮已经跑完时立刻开跑。
-    ///
-    /// `rerunTest`: schedule a copy; start it at once when the run has finished.
-    fn rerun_test(&mut self, cx: &mut Cx<'_>, index: usize) {
+    /// `rerunTest`：复制一份排进重跑。
+    /// Schedule a copy for a rerun.
+    fn rerun_test(&mut self, index: usize) {
         let copy = self.infos[index].copy_reset();
         let copy_index = self.infos.len();
         self.infos.push(copy);
         // `TestSummaryDisplayer.testAddedForRerun` → `addTestToTrack`。
         self.tracked.push(copy_index);
         self.rerun.push(copy_index);
-        if self.stopped {
-            self.run_scheduled_reruns(cx);
-        }
-    }
-
-    /// `spawn`：没有位置的按网格放，有位置的原地放（`IN_PLACE`）。
-    ///
-    /// `spawn`: no position places on the grid, a position places in place (`IN_PLACE`).
-    fn spawn(&mut self, cx: &mut Cx<'_>, index: usize) -> bool {
-        if self.infos[index].pos.is_some() {
-            if !self.prepare(cx, index) {
-                return false;
-            }
-            self.start_execution(index);
-            return true;
-        }
-        let Some(mut grid) = self.grid.take() else {
-            return false;
-        };
-        self.infos[index].pos = Some(grid.next);
-        let placed = self.prepare(cx, index);
-        if placed {
-            self.start_execution(index);
-            if let Some(layout) = self.infos[index].layout {
-                let (min, max) = layout.test_box();
-                let bounds = [
-                    f64::from(min.x),
-                    f64::from(min.y),
-                    f64::from(min.z),
-                    f64::from(max.x) + 1.0,
-                    f64::from(max.y) + 1.0,
-                    f64::from(max.z) + 1.0,
-                ];
-                for axis in 0..3 {
-                    grid.row[axis] = grid.row[axis].min(bounds[axis]);
-                    grid.row[axis + 3] = grid.row[axis + 3].max(bounds[axis + 3]);
-                }
-            }
-            let x_size = (grid.row[3] - grid.row[0]) as i32;
-            grid.next.x += x_size + 5;
-            grid.row_count += 1;
-            if grid.row_count >= grid.per_row {
-                grid.row_count = 0;
-                let z_size = (grid.row[5] - grid.row[2]) as i32;
-                grid.next.z += z_size + 6;
-                grid.next.x = grid.first.x;
-                grid.row = Grid::unit(grid.next);
-            }
-        }
-        self.grid = Some(grid);
-        placed
     }
 
     /// `startExecution(1)`：等 `setup_ticks + 1` 刻再开始。
@@ -731,9 +805,9 @@ impl Runner {
     /// `prepareTestStructure`：放测试实例方块、写数据，再放结构。
     ///
     /// `prepareTestStructure`: place the test instance block, write its data, then the structure.
-    fn prepare(&mut self, cx: &mut Cx<'_>, index: usize) -> bool {
+    fn prepare(&mut self, cx: &mut Cx<'_>, index: usize) {
         let Some(pos) = self.infos[index].pos else {
-            return false;
+            return;
         };
         set_block(
             cx.region,
@@ -742,30 +816,10 @@ impl Runner {
             UPDATE_ALL,
         );
         if block_entity_cell::type_name(cx.region, pos) != Some("minecraft:test_instance_block") {
-            return false;
+            return;
         }
-        let instance = self.infos[index].instance.clone();
-        let template_size = cx
-            .region
-            .global
-            .templates
-            .get(&instance.structure)
-            .map(|found| {
-                let (x, y, z) = found.template().size;
-                [x, y, z]
-            });
-        let info = &mut self.infos[index];
-        info.data.size = template_size.unwrap_or([1, 1, 1]);
-        crate::test_block_editor::set(cx.region, pos, &info.data);
-        info.layout = Some(Layout {
-            block: pos,
-            size: info.data.size,
-            rotation: (instance.rotation + info.extra_rotation) % 4,
-            padding: instance.padding,
-            sky_access: instance.sky_access,
-        });
+        crate::test_block_editor::set(cx.region, pos, &self.infos[index].data);
         self.place_structure(cx, index);
-        true
     }
 
     /// `GameTestInfo.placeStructure`。
@@ -807,23 +861,9 @@ impl Runner {
         }
         if self.infos[index].error.is_some() {
             self.finish(cx, index);
-        } else if !self.infos[index].chunks_loaded {
-            let Some(layout) = self.infos[index].layout else {
-                return;
-            };
-            let (min, max) = layout.structure_box();
-            let (min_chunk, max_chunk) = (min.chunk(), max.chunk());
-            for cx_chunk in min_chunk.x..=max_chunk.x {
-                for cz_chunk in min_chunk.z..=max_chunk.z {
-                    let chunk = mc_bamboo_core::ChunkPos::new(cx_chunk, cz_chunk);
-                    if !cx.region.chunks.is_loaded(chunk) {
-                        return;
-                    }
-                }
-            }
-            self.infos[index].chunks_loaded = true;
+        } else {
+            self.tick_internal(cx, index);
         }
-        self.tick_internal(cx, index);
         if self.infos[index].done {
             if self.infos[index].error.is_some() {
                 self.test_failed(cx, index);
@@ -1040,13 +1080,12 @@ impl Runner {
                 Color::Green,
                 &format!("Flaky test {name} succeeded, attempt: {attempts} successes: {successes}"),
             );
-            self.rerun_test(cx, index);
+            self.rerun_test(index);
         }
         self.show_summary(cx);
         if let Some(layout) = self.infos[index].layout {
             remove_barriers(cx.region, &layout);
         }
-        self.test_completed(cx);
     }
 
     /// 测试失败时各个监听依次做的事，`FailedTestTracker` 记下这个测试。
@@ -1082,7 +1121,7 @@ impl Runner {
             }
             say(cx.region, Color::Yellow, &text);
             if instance.max_attempts - attempts + successes >= instance.required_successes {
-                self.rerun_test(cx, index);
+                self.rerun_test(index);
             } else {
                 let message = format!(
                     "Not enough successes: {successes} out of {attempts} attempts. Required successes: {}. max attempts: {}.",
@@ -1098,7 +1137,6 @@ impl Runner {
         if !failed.iter().any(|(known, _)| *known == name) {
             failed.push((name, instance));
         }
-        self.test_completed(cx);
     }
 
     /// `handleRetry`。
@@ -1128,7 +1166,7 @@ impl Runner {
             say(cx.region, Color::Red, &text);
         }
         if self.retry.has_tries_left(attempts, successes) {
-            self.rerun_test(cx, index);
+            self.rerun_test(index);
         }
     }
 
@@ -1218,25 +1256,11 @@ impl Runner {
         }
     }
 
-    /// `GameTestRunner$1.testCompleted`：这批全完了就跑下一批。
-    ///
-    /// `GameTestRunner$1.testCompleted`: run the next batch once this one is done.
-    fn test_completed(&mut self, cx: &mut Cx<'_>) {
-        if self.stopped {
-            return;
-        }
-        if self.batch_tests.iter().all(|&index| self.infos[index].done) {
-            let next = self.current + 1;
-            self.batch_tests.clear();
-            self.run_batch(cx, next);
-        }
-    }
-
     /// `TestEnvironmentDefinition.activate`：按定义改世界，记下旧值。
     ///
     /// `TestEnvironmentDefinition.activate`: change the world as defined and save the old
     /// values.
-    fn activate(&mut self, cx: &mut Cx<'_>, environment: &EnvironmentRef) -> Activation {
+    fn activate(cx: &mut Cx<'_>, environment: &EnvironmentRef) -> Activation {
         let registry = cx.global.packs.data.game_tests().clone();
         activate(cx, &registry, environment)
     }
@@ -1468,10 +1492,11 @@ fn test_block_message(region: &Region, pos: BlockPos) -> String {
 /// `ReportGameListener.say`: one coloured line to every online player.
 fn say(region: &mut Region, color: Color, text: &str) {
     let line = Component::text(text.to_owned()).color(color);
-    let players: Vec<PlayerId> = region.players.keys().copied().collect();
-    for player in players {
-        crate::chat::send_system_message(region, player, &line, false);
-    }
+    let frames = crate::links::encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
+        content: &line,
+        overlay: false,
+    });
+    crate::chat::broadcast_system_message(region, &frames, None);
 }
 
 pub(crate) fn with_world<T>(region: &mut Region, work: impl FnOnce(&mut World<'_>) -> T) -> T {

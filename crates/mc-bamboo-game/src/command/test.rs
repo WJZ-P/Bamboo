@@ -2,14 +2,14 @@
 //!
 //! 测试的选法照 `TestFinder`：按注册名通配（`ResourceSelectorArgument`）、上一轮失败的
 //! （`FailedTestTracker`）、最近的、看着的和附近的测试实例方块（`StructureUtils` 走 POI 找）。
-//! 测试只在主世界跑：测试的 `dimension` 不是主世界时照官方找不到维度的路径报失败。
+//! 新放的测试用定义的维度，原地运行用测试实例方块所在的维度。
 //!
 //! `/test`: vanilla `TestCommand` (the part registered on a dedicated server; `export*` is only
 //! registered in development and is not done). Tests are chosen as `TestFinder` does: by
 //! registered-name wildcard (`ResourceSelectorArgument`), last run's failures
 //! (`FailedTestTracker`), and the nearest, looked-at and nearby test instance blocks
-//! (`StructureUtils` searches the POI). Tests only run in the overworld; a test whose
-//! `dimension` is another one fails like vanilla's missing-level path.
+//! (`StructureUtils` searches the POI). New tests use the declared dimension, in-place tests
+//! use the test instance block's dimension.
 
 use std::sync::Arc;
 
@@ -63,11 +63,6 @@ fn int(parsed: &ParsedCommand, name: &str) -> Option<i32> {
 
 fn boolean(parsed: &ParsedCommand, name: &str) -> Option<bool> {
     parsed.get(name).and_then(Value::as_bool)
-}
-
-/// 测试都在主世界的岛上跑。 / Tests run on the overworld island.
-fn overworld<'a>(world: &'a mut CommandWorld<'_>) -> &'a mut Region {
-    world.region_or_blank(DimId::Overworld)
 }
 
 /// Apache `FilenameUtils.wildcardMatch(name, pattern)`（区分大小写）：`*` 配任意串，`?` 配
@@ -299,24 +294,6 @@ fn structure_exists(region: &mut Region, id: PlayerId, structure: &str) -> bool 
     false
 }
 
-/// 测试的维度不是主世界时照官方 `getLevel == null` 报失败。
-///
-/// A test outside the overworld fails like vanilla's `getLevel == null`.
-fn dimension_ok(region: &mut Region, id: PlayerId, instance: &Instance) -> bool {
-    if instance.dimension == "minecraft:overworld" {
-        return true;
-    }
-    feedback::send_failure(
-        region,
-        id,
-        &Component::text(format!(
-            "Could not resolve level for dimension: {}",
-            instance.dimension
-        )),
-    );
-    false
-}
-
 /// `TestCommand.createGameTestInfo`：一格测试实例方块变成一个要跑的测试。
 ///
 /// `TestCommand.createGameTestInfo`: one test instance block becomes a test to run.
@@ -353,9 +330,6 @@ fn request_at(
         );
         return None;
     };
-    if !dimension_ok(region, id, &instance) {
-        return None;
-    }
     // `be.getRotation()`：测试的旋转再转上方块数据的旋转。
     // `be.getRotation()`: the test's rotation turned by the block data's.
     let rotation = (instance.rotation + data.rotation) % 4;
@@ -363,6 +337,7 @@ fn request_at(
         return None;
     }
     Some(Request {
+        dim: region.dim,
         name,
         instance,
         pos: Some(pos),
@@ -393,11 +368,22 @@ fn requests_of(
 ) -> Vec<Request> {
     let mut out = Vec::with_capacity(tests.len());
     for (name, instance) in tests {
-        if !structure_exists(region, id, &instance.structure) || !dimension_ok(region, id, instance)
-        {
+        if !structure_exists(region, id, &instance.structure) {
             continue;
         }
+        let Some(dim) = DimId::from_key(&instance.dimension) else {
+            feedback::send_failure(
+                region,
+                id,
+                &Component::text(format!(
+                    "Could not resolve level for dimension: {}",
+                    instance.dimension
+                )),
+            );
+            continue;
+        };
         out.push(Request {
+            dim,
             name: name.clone(),
             instance: instance.clone(),
             pos: None,
@@ -407,27 +393,12 @@ fn requests_of(
     out
 }
 
-/// `TestCommand.createTestPositionAround`：来源脚下那一列的 `WORLD_SURFACE` 高度，往南 3 格。
-///
-/// `TestCommand.createTestPositionAround`: the `WORLD_SURFACE` height of the source's column,
-/// 3 blocks south.
-fn test_position_around(region: &Region, id: PlayerId) -> BlockPos {
-    let base = match source_view(region, id) {
-        Some((player, ..)) => region.players.get(&player).map_or_else(
-            || source_cell(region, id),
-            |state| BlockPos::containing(state.position()),
-        ),
-        None => source_cell(region, id),
-    };
-    let surface = region
-        .chunks
-        .column_height(
-            mc_bamboo_world::chunk::HeightmapKind::WorldSurface,
-            base.x,
-            base.z,
-        )
-        .unwrap_or(base.y);
-    BlockPos::new(base.x, surface, base.z + 3)
+fn test_base(world: &CommandWorld<'_>, id: PlayerId) -> BlockPos {
+    let source = source::of(world, id);
+    BlockPos::containing(match source.entity {
+        Some(source::Entity::Player(player)) => source::original(world, player).position,
+        _ => source.position,
+    })
 }
 
 /// `TestCommand.run`：停下之前的，没有测试时报 `no_tests`，否则清掉失败记录、报开跑并按网格放。
@@ -448,8 +419,8 @@ fn run(
         per_row,
     } = plan;
     let registry = registry(global);
-    let region = overworld(world);
-    runner::stop(global, region);
+    runner::stop(global, world);
+    let region: &mut Region = world;
     let rotation = u8::try_from(rotation_steps)
         .ok()
         .filter(|steps| *steps < 4)
@@ -481,10 +452,10 @@ fn run(
         ),
         false,
     );
-    let origin = test_position_around(region, id);
+    let origin = test_base(world, id);
     runner::start(
         global,
-        region,
+        world,
         Run {
             source: id,
             tests: requests,
@@ -680,8 +651,8 @@ pub(super) fn verify(
     parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
     let tests = selected(global, parsed)?;
-    let region = overworld(world);
-    runner::stop(global, region);
+    runner::stop(global, world);
+    let region: &mut Region = world;
     let base = requests_of(region, id, &tests, 0);
     global.game_tests.failed.clear();
     let mut requests = Vec::with_capacity(base.len() * 400);
@@ -705,10 +676,10 @@ pub(super) fn verify(
         feedback::set_result(0);
         return Ok(());
     }
-    let origin = test_position_around(region, id);
+    let origin = test_base(world, id);
     runner::start(
         global,
-        region,
+        world,
         Run {
             source: id,
             tests: requests,
@@ -730,7 +701,7 @@ pub(super) fn stop(
     _id: PlayerId,
     _parsed: &ParsedCommand,
 ) -> Result<(), CommandFail> {
-    runner::stop(global, overworld(world));
+    runner::stop(global, world);
     feedback::set_result(1);
     Ok(())
 }
@@ -776,11 +747,12 @@ pub(crate) fn reset_test(region: &mut Region, registry: &Registry, id: PlayerId,
 /// without retries.
 pub(crate) fn run_test_block(
     global: &mut Global,
-    region: &mut Region,
+    world: &mut CommandWorld<'_>,
     registry: &Registry,
     player: PlayerId,
     pos: BlockPos,
 ) {
+    let region: &mut Region = world;
     let Some(data) = crate::test_block_editor::get(region, pos) else {
         return;
     };
@@ -804,16 +776,18 @@ pub(crate) fn run_test_block(
         return;
     }
     clear_error_markers(region, pos);
-    runner::stop(global, region);
+    let dim = region.dim;
+    runner::stop(global, world);
     global.game_tests.failed.clear();
     let content = Component::translate("test_instance_block.starting", [name.as_str().into()]);
-    crate::chat::send_system_message(region, player, &content, false);
+    crate::chat::send_system_message(world, player, &content, false);
     runner::start(
         global,
-        region,
+        world,
         Run {
             source: super::console::SOURCE,
             tests: vec![Request {
+                dim,
                 name,
                 instance,
                 pos: Some(pos),
@@ -844,8 +818,8 @@ fn reset(
     how: Positions,
 ) -> Result<(), CommandFail> {
     let registry = registry(global);
-    let region = overworld(world);
-    runner::stop(global, region);
+    runner::stop(global, world);
+    let region: &mut Region = world;
     let mut count = 0;
     for pos in find_positions(region, &registry, id, how) {
         if request_at(region, &registry, id, pos).is_some() {
@@ -908,8 +882,8 @@ fn clear(
     how: Positions,
 ) -> Result<(), CommandFail> {
     let registry = registry(global);
-    let region = overworld(world);
-    runner::stop(global, region);
+    runner::stop(global, world);
+    let region: &mut Region = world;
     let mut count = 0;
     for pos in find_positions(region, &registry, id, how) {
         let Some(layout) = block_layout(region, &registry, pos) else {
@@ -994,8 +968,8 @@ pub(super) fn create(
             [MAX_CREATE_SIZE.into()],
         ));
     }
-    let region = overworld(world);
-    let pos = test_position_around(region, id);
+    let pos = runner::grid_origin(world, test_base(world, id));
+    let region: &mut Region = world;
     let data = mc_bamboo_protocol::packet::play::TestInstanceData {
         test: Some(name.clone()),
         size: [width, height, depth],
@@ -1051,7 +1025,7 @@ pub(super) fn pos(
         .and_then(Value::as_str)
         .unwrap_or("pos")
         .to_owned();
-    let region = overworld(world);
+    let region: &mut Region = world;
     let (player, eye, yaw, pitch) =
         source_view(region, id).ok_or_else(|| fail("permissions.requires.player"))?;
     // `player.pick(10, 0, false)`：方块轮廓，不算流体；没打中时是射线终点那格。
@@ -1150,7 +1124,7 @@ pub(super) fn locate(
 ) -> Result<(), CommandFail> {
     let tests = selected(global, parsed)?;
     let registry = registry(global);
-    let region = overworld(world);
+    let region: &mut Region = world;
     feedback::send_system(
         region,
         id,
@@ -1184,7 +1158,8 @@ pub(super) fn locate(
             _ => (-3, 0, -90),
         };
         let command = format!(
-            "/execute in minecraft:overworld run tp @s {} {} {} {yaw} 0",
+            "/execute in {} run tp @s {} {} {} {yaw} 0",
+            region.dim.key(),
             pos.x + dx,
             pos.y,
             pos.z + dz
@@ -1196,7 +1171,7 @@ pub(super) fn locate(
             "chat.coordinates",
             [pos.x.into(), pos.y.into(), pos.z.into()],
         )
-        .extra(Component::text(" ->[overworld]"));
+        .extra(Component::text(format!(" ->[{}]", region.dim.path())));
         let wrapped = Component::translate("chat.square_brackets", [coordinates.into()])
             .color(Color::Green)
             .suggest_command(&command)

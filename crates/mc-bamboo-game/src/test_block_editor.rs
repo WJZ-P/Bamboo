@@ -157,7 +157,7 @@ pub(crate) fn on_test_instance_action(
 /// (structures may cross islands, and a run needs the server-wide test state).
 pub(crate) fn on_test_instance_edit(
     global: &mut Global,
-    region: &mut Region,
+    region: &mut crate::command::CommandWorld<'_>,
     player: PlayerId,
     request: TestInstanceBlockAction,
 ) {
@@ -618,7 +618,7 @@ mod tests {
         scene.run("setblock 0 -60 0 test_instance_block");
         on_test_instance_edit(
             &mut scene.global,
-            &mut scene.region,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
             op,
             TestInstanceBlockAction {
                 pos,
@@ -644,7 +644,7 @@ mod tests {
         scene.players[0].1.take_frames();
         on_test_instance_edit(
             &mut scene.global,
-            &mut scene.region,
+            &mut crate::command::CommandWorld::single(&mut scene.region),
             op,
             TestInstanceBlockAction {
                 pos,

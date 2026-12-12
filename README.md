@@ -2019,8 +2019,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   测试照 `GameTestRunner` 分批（同一环境最多 50 个），按网格摆放（`StructureGridSpawner`）、清场放结构、加屏障外壳，
   每刻在主控上推进；`block_based` 测试照 `BlockBasedTestInstance` 读开始 / 日志 / 接受 / 失败方块，`function` 测试只有官方内置的
   `always_pass`。重试、`untilFailed`、可选测试、`runfailed`、结果广播（`ReportGameListener`）和汇总照官方。
-  环境的七种定义都会生效和收尾（`timeline_attributes` 没有环境属性层可改，不做事）。测试只在主世界跑，
-  `dimension` 写别的维度时照官方找不到维度报失败。
+  环境的七种定义都会生效和收尾（`timeline_attributes` 没有环境属性层可改，不做事）。新放的测试按 `dimension` 在主世界、下界或末地独立排布，
+  等该维度的区块就绪后放结构。原地运行沿用测试方块所在的维度，未知维度报找不到维度。
 - **命令方块（分支 `command-blocks`）**：照 26.3 字节码（`CommandBlock`、`CommandBlockEntity`、`BaseCommandBlock`、`handleSetCommandBlock`）实现编辑和执行。
   - 脉冲型在红石信号的上升沿排 1 刻，到期执行一次；循环型通电或自动时每刻执行；连锁型沿朝向一格格传下去，最多 `max_command_sequence_length` 格（缺省 65536），通电或自动的才跑，同一刻已经跑过的那一格（`LastExecution` 等于这一刻）让整条停下，`UpdateLastExecution` 关掉时绕回来的连锁一直跑到上限。条件型看身后那一格命令方块的 `SuccessCount > 0`，不满足时自己的 `SuccessCount` 清零、不跑。自动（`auto`）由编辑界面和 `/data merge block` 设置（从假变真、没通电、不是连锁型时排第一刻）；连锁型的新方块实体本来就是自动的（`newBlockEntity` 里 `setAutomatic(true)`），`/setblock` 放下的也一样。
   - `SuccessCount` 是命令结果回调里成功的次数，比较器读它；`LastOutput` 是最后一条发给来源的消息，前面加本地时间 `[HH:mm:ss] `；`TrackOutput` 关掉时来源是 `CommandSource.NULL`，不记输出也不广播。游戏规则 `command_block_output` 为真、跟踪输出、`send_command_feedback` 也为真时，成功反馈以灰色斜体 `chat.type.admin` 发给其他 OP。`Searge` 彩蛋照官方（Java `equalsIgnoreCase`，`ſearge` 也算）。输出捕获和成功计数和命令方块矿车共用一份（`base_command_block.rs`）。
