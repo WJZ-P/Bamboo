@@ -2219,7 +2219,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   **统计的已知限制**：官方 `ServerStatsCounter.parse` 会跑 DataFixer（默认版本 1343），Bamboo 没有 DataFixer，旧 `DataVersion` 文件直接照收。玩家伤害生物时，抗性挡掉的伤害计入 `damage_dealt_resisted`，吸收血量挡掉的伤害计入 `damage_dealt_absorbed`，两项均按十分之一点四舍五入，同时更新对应的计分板目标。骑炽足兽移动已计入 `strider_one_cm`。`damage_blocked_by_shield` 和不死图腾的 `used` 已接（见「盾牌和不死图腾」）。容器开合的守卫里，`isChestBlockedAt` 还看「猫坐在箱子上」，Bamboo 只查上方红石导体（猫坐箱子的行为未建模）。玩家离线时分数保留，别人侧边栏上仍能看到。
   目标只有被 `setdisplay` 显示出来时才给客户端发 `set_objective` / `set_display_objective` / `set_score`，进服时会补发正在显示的目标、全部分数和全部队伍。
   `/team` 支持 `list|add|remove|empty|join|leave|modify`（`displayName`、`color`、`friendlyFire`、`seeFriendlyInvisibles`、`nametagVisibility`、`deathMessageVisibility`、`collisionRule`、`prefix`、`suffix`），
-  队伍颜色、前后缀会用在聊天显示名和命令反馈里；Tab 列表的 `display_name` 仍是空的，客户端按队伍自己画名字。
+  队伍颜色、前后缀会用在聊天显示名和命令反馈里；Tab 列表的 `display_name` 和官方一样是空的（`ServerPlayer.getTabListDisplayName` 返回 null），客户端按队伍自己画名字。
   `/bossbar` 支持 `add|remove|list|set (name|color|style|value|max|visible|players)|get (value|max|visible|players)`，
   玩家加入、离开和重连按官方 `ServerBossEvent` 发 add/remove 包。命令反馈用官方翻译键，`send_command_feedback` 照旧管自己的系统消息。
   `/trigger <目标> [add|set <值>]` 照官方 `TriggerCommand`：不要权限等级，只有玩家能用；目标要是 `trigger` 准则，并且这名玩家的分数先被 `/scoreboard players enable` 解锁，用一次就重新上锁；补全只列出自己已解锁的目标。
