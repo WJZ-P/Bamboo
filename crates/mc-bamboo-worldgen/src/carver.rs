@@ -7,7 +7,7 @@
 //! `WorldgenRandom` 是旧随机源；隧道内部用 `SingleThreadedRandomSource`，和
 //! `LegacyRandomSource` 的取数序列完全一致，只是 `setSeed` 的常量不同。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
 use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag, blocks};
@@ -44,9 +44,9 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
 /// `generateCarvers` 用到的全部配置，按种子无关，可以放进 `Generator`。
 #[derive(Debug)]
 pub struct Carvers {
-    configs: HashMap<String, Carver>,
-    /// 群系注册表 ID → carver ID 列表。
-    per_biome: Vec<Vec<String>>,
+    // 各群系按声明顺序共享定义，下标决定随机种子。
+    // Biomes share definitions in declaration order. The index determines the seed.
+    per_biome: Vec<Vec<Arc<Carver>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -476,8 +476,8 @@ impl Carvers {
         let mut parsed = HashMap::with_capacity(configs.len());
         for (id, value) in configs {
             parsed.insert(
-                id.clone(),
-                Carver::parse(value).map_err(|e| format!("carver {id}: {e}"))?,
+                id.as_str(),
+                Arc::new(Carver::parse(value).map_err(|e| format!("carver {id}: {e}"))?),
             );
         }
         let count = registry.map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
@@ -491,17 +491,16 @@ impl Carvers {
                 .ok_or("biome carvers must be a list")?
                 .iter()
                 .map(|item| {
-                    item.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "carver id must be a string".to_owned())
+                    let key = item.as_str().ok_or("carver id must be a string")?;
+                    parsed
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown carver {key}"))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             per_biome[id] = list;
         }
-        Ok(Self {
-            configs: parsed,
-            per_biome,
-        })
+        Ok(Self { per_biome })
     }
 
     /// `generateCarvers` 加 `applyCarvingMask`。
@@ -560,11 +559,7 @@ impl Carvers {
                     .get(biome as usize)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                for (index, id) in list.iter().enumerate() {
-                    let carver = self
-                        .configs
-                        .get(id)
-                        .ok_or_else(|| format!("unknown carver {id}"))?;
+                for (index, carver) in list.iter().enumerate() {
                     worldgen_random.set_large_feature_seed(
                         seed.wrapping_add(index as i64),
                         neighbor_x,
@@ -1189,4 +1184,37 @@ fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, S
         .and_then(Value::as_i64)
         .and_then(|value| i32::try_from(value).ok())
         .ok_or_else(|| format!("missing field {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_data::registries::biome;
+
+    #[test]
+    fn biome_carvers_bind_shared_holders_in_seed_order() {
+        let data = crate::Worldgen::shared().unwrap();
+        let mut root = serde_json::Map::new();
+        root.insert("carver".into(), data.raw()["carver"].clone());
+        root.insert(
+            "biome_carvers".into(),
+            serde_json::json!({
+                "minecraft:plains": ["minecraft:canyon", "minecraft:cave"],
+                "minecraft:desert": ["minecraft:cave", "minecraft:canyon"]
+            }),
+        );
+        let bound = Carvers::compile(&root).unwrap();
+        let plains = &bound.per_biome[biome::PLAINS as usize];
+        let desert = &bound.per_biome[biome::DESERT as usize];
+        assert!(matches!(*plains[0], Carver::Canyon { .. }));
+        assert!(matches!(*plains[1], Carver::Cave { .. }));
+        assert!(Arc::ptr_eq(&plains[0], &desert[1]));
+        assert!(Arc::ptr_eq(&plains[1], &desert[0]));
+        root["biome_carvers"]["minecraft:desert"][0] = "probe:missing".into();
+        assert!(
+            Carvers::compile(&root)
+                .unwrap_err()
+                .contains("probe:missing")
+        );
+    }
 }
