@@ -30,7 +30,7 @@ pub(super) enum Content {
     Enchantment(Tag),
 }
 
-fn float(fields: &Map<String, Value>, name: &str) -> Result<f32, String> {
+pub(super) fn float(fields: &Map<String, Value>, name: &str) -> Result<f32, String> {
     let value = fields.get(name).ok_or_else(|| format!("No key {name}"))?;
     match value {
         Value::Number(number) => Ok(number.as_f64().unwrap_or(0.0) as f32),

@@ -64,6 +64,7 @@ pub use recipe::{
     RecipeType, Stack, has_dye_component, is_damageable,
 };
 
+pub mod sulfur;
 pub mod tag_set;
 pub mod tag_snapshot;
 pub mod timeline;

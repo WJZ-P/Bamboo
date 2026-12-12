@@ -55,6 +55,8 @@ pub const JUKEBOX_SONG: &str = "minecraft:jukebox_song";
 pub const TRIM_MATERIAL: &str = "minecraft:trim_material";
 /// `minecraft:trim_pattern`。
 pub const TRIM_PATTERN: &str = "minecraft:trim_pattern";
+/// `minecraft:sulfur_cube_archetype`。
+pub const SULFUR_CUBE: &str = "minecraft:sulfur_cube_archetype";
 /// `minecraft:world_clock`。
 pub const WORLD_CLOCK: &str = "minecraft:world_clock";
 /// `minecraft:trial_spawner`：试炼刷怪笼配置。只在服务端用，不同步给客户端，所以不在
@@ -153,6 +155,8 @@ pub enum KeyedData {
     /// 试炼刷怪笼配置的 JSON 原文（已按官方 `DIRECT_CODEC` 校验）。
     /// The JSON text of trial spawner configs (checked with the official `DIRECT_CODEC`).
     TrialSpawners(Vec<String>),
+    /// 按注册顺序匹配的硫磺方块怪原型。 / Sulfur cube archetypes in registry order.
+    SulfurCubes(Vec<crate::sulfur::Archetype>),
     /// 解析好的附魔表（已按官方 `DIRECT_CODEC` 校验）。
     /// The parsed enchantment table (checked with the official `DIRECT_CODEC`).
     Enchantments(std::sync::Arc<crate::enchantment::EnchantmentTable>),
@@ -472,4 +476,13 @@ mod tests {
         let table = KeyedTable::new(DIALOG, keys, KeyedData::Keys);
         assert_eq!(table.from_core, [1, -1, 2]);
     }
+}
+
+/// 包改了原型表时读整张表。 / Read the entire archetype table when packs changed it.
+pub fn with_sulfur_cubes<R>(read: impl FnOnce(&[crate::sulfur::Archetype]) -> R) -> Option<R> {
+    let world = world()?;
+    let KeyedData::SulfurCubes(entries) = &world.keyed(SULFUR_CUBE)?.data else {
+        return None;
+    };
+    Some(read(entries))
 }

@@ -209,6 +209,16 @@ fn core_definitions_encode_to_the_official_frames() {
     // Clocks and timelines: network NBT equal to the official core frames byte for byte (timelines
     // keep only syncable tracks).
     for full in [false, true] {
+        let (frame, _) = frame_of(
+            "minecraft:sulfur_cube_archetype",
+            |value| {
+                super::sulfur::decode(value, |key| {
+                    mc_bamboo_data::keyed::core_keys("minecraft:damage_type").contains(&key)
+                })
+            },
+            full,
+        );
+        assert_eq!(frame, core_frame("minecraft:sulfur_cube_archetype", full));
         let (frame, _) = frame_of("minecraft:world_clock", super::timeline::world_clock, full);
         assert_eq!(frame, core_frame("minecraft:world_clock", full));
         let clocks = [
@@ -1513,4 +1523,95 @@ fn pack_timelines_decode_freeze_and_validate() {
         let message = message.to_string();
         assert!(message.contains(error), "{body}: {message}");
     }
+}
+
+#[test]
+fn sulfur_cube_packs_stack_in_registry_order_and_reapply_on_load() {
+    use mc_bamboo_blocks::entity::{
+        Entity,
+        mob::{DamageKind, MobType, nbt, sulfur_cube},
+    };
+    use mc_bamboo_data::{items, registries::attribute, variant::SoundRef};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let packs = Packs::new("sulfur");
+    packs.pack("magma");
+    let first = r#"{
+        "items":["minecraft:tnt"],
+        "attribute_modifiers":[{"id":"probe:jump","attribute":"minecraft:bounciness","operation":"add_value","amount":0.25}],
+        "buoyant":true,
+        "contact_damage":{"damage_type":"minecraft:cactus","amount":3.5,"attribute_to_source":true},
+        "explosion":{"fuse":7,"power":2,"causes_fire":true},
+        "knockback_modifiers":{"horizontal_power":1,"vertical_power":2},
+        "sound_settings":{"hit_sound":"minecraft:entity.cow.hurt","push_sound":"minecraft:entity.cow.step","push_sound_impulse_threshold":0.1,"push_sound_cooldown":0.5}
+    }"#;
+    let last = r##"{
+        "items":"#minecraft:sulfur_cube_archetype/explosive",
+        "attribute_modifiers":[],
+        "contact_damage":{"damage_type":"minecraft:in_fire","amount":1.5,"attribute_to_source":false},
+        "knockback_modifiers":{"horizontal_power":3,"vertical_power":4},
+        "sound_settings":{"hit_sound":{"sound_id":"probe:pop","range":6},"push_sound":"minecraft:entity.cow.step","push_sound_impulse_threshold":0.2,"push_sound_cooldown":1}
+    }"##;
+    packs.write("magma/data/probe/sulfur_cube_archetype/aaa.json", first);
+    packs.write(
+        "magma/data/minecraft/sulfur_cube_archetype/explosive.json",
+        last,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/magma"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let frames = read_frames(world.frames.frames(true));
+    let (_, entries) = frames
+        .iter()
+        .find(|(key, _)| key == "minecraft:sulfur_cube_archetype")
+        .unwrap();
+    assert_eq!(entries.len(), 13);
+    assert_eq!(entries[0].0, "probe:aaa");
+    assert!(entries[0].1.is_some() && entries[1].1.is_none() && entries[2].1.is_some());
+    let data = mc_bamboo_data::WorldData {
+        registries: world_registries::WorldRegistries::new(&world.tables)
+            .unwrap()
+            .map(Arc::new),
+        ..Default::default()
+    };
+    let _bound = data.bind();
+    let mut me = Entity::by_mob_type(MobType::SulfurCube, Default::default());
+    me.with_mob(|me, mob| {
+        assert!(sulfur_cube::equip_item(me, mob, &ItemStack::new(items::TNT, 1)).is_some());
+        assert_eq!(mob.sulfur_cube.archetypes, [0, 2]);
+        assert!(mob.sulfur_cube.floats_in_liquids);
+        assert_eq!(mob.sulfur_cube.knockback_modifiers.vertical_power, 4.0);
+        assert_eq!(
+            mob.sulfur_cube.sound_settings.hit_sound,
+            SoundRef::Inline {
+                id: "probe:pop".into(),
+                range: Some(6.0)
+            }
+        );
+        let hits = &mob.sulfur_cube.contact_damages;
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].damage_type, DamageKind::Cactus);
+        assert_eq!(hits[1].damage_type, DamageKind::InFire);
+        assert_eq!(mob.attributes.value(attribute::BOUNCINESS), 0.25);
+    })
+    .unwrap();
+    let saved = nbt::write_mob(&me.split()).unwrap();
+    let mut loaded = Entity::by_mob_type(MobType::SulfurCube, Default::default());
+    nbt::load_into(&mut loaded, &saved).unwrap();
+    loaded
+        .with_mob(|me, mob| {
+            assert_eq!(mob.attributes.value(attribute::BOUNCINESS), 0.25);
+            assert!(sulfur_cube::prime(me, mob, false));
+            assert_eq!(mob.sulfur_cube.max_fuse, 7);
+            sulfur_cube::collect_equipment_changes(mob, ItemStack::empty());
+            assert_eq!(mob.attributes.value(attribute::BOUNCINESS), 0.0);
+            assert!(mob.sulfur_cube.contact_damages.is_empty());
+        })
+        .unwrap();
+    packs.write(
+        "magma/data/probe/sulfur_cube_archetype/aaa.json",
+        &first.replace("\"fuse\":7", "\"fuse\":0"),
+    );
+    assert!(load(&packs.resources(&["vanilla", "file/magma"])).is_err());
 }

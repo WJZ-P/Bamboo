@@ -70,6 +70,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:villager_trade",
     "minecraft:trade_set",
     "minecraft:trial_spawner",
+    "minecraft:sulfur_cube_archetype",
     "minecraft:world_clock",
     "minecraft:timeline",
 ];

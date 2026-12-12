@@ -535,7 +535,7 @@ fn level_value(value: &Value) -> R<Tag> {
 
 /// 官方 `FloatProviders.CODEC`：常量写成裸 `float`，`constant` 类型也折成裸数。
 /// Official `FloatProviders.CODEC`: a constant is a bare `float`, the `constant` type folds into it.
-fn float_provider(value: &Value) -> R<Tag> {
+pub(super) fn float_provider(value: &Value) -> R<Tag> {
     if !value.is_object() {
         return float(value);
     }
