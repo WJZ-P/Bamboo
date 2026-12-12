@@ -999,6 +999,14 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockLanded { entity, pos, state } => {
+                let update = block_update(pos, state.0);
+                let transient = mc_bamboo_protocol::packet::play::AddTransientBlock(update);
+                for id in region.entity_tracking.tracking_players(entity) {
+                    region.links.send(id, &update);
+                    region.links.send(id, &transient);
+                }
+            }
             Effect::FallingBlockData { pos, ref data } => {
                 crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
             }

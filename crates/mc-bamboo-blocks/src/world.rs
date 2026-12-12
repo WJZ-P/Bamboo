@@ -8230,6 +8230,7 @@ mod tests {
                 | Effect::NetherPortalTransit { .. }
                 | Effect::EndPortalTransit { .. }
                 | Effect::EndGatewayTransit { .. }
+                | Effect::FallingBlockLanded { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::SpearDismountPlayer { .. }

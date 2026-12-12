@@ -49,6 +49,19 @@ impl ClientboundPacket for BlockUpdate {
     }
 }
 
+/// 下落实体放好方块后的短暂显示，与单格更新使用相同的负载。
+/// Briefly display a landed falling block with the same payload as a single block update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddTransientBlock(pub BlockUpdate);
+
+impl ClientboundPacket for AddTransientBlock {
+    const ID: i32 = clientbound::ADD_TRANSIENT_BLOCK;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        self.0.write_body(out);
+    }
+}
+
 /// 让客户端播放方块动画，官方的 `ClientboundBlockEventPacket`。活塞伸出、收回靠它。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockEvent {

@@ -4116,6 +4116,47 @@ fn entity_bytes(threads: usize) -> Vec<u8> {
 }
 
 #[test]
+fn transient_block_follows_the_landing_update_before_entity_removal() {
+    use mc_bamboo_blocks::{BlockState, entity::Entity};
+    for threads in [0, 4] {
+        let mut server = Harness::new(2);
+        let client = server.join_and_settle("Tester");
+        client.take_frames();
+        server.set_entity_threads(threads);
+        let pos = BlockPos::new(8, -60, 8);
+        server.set_block(pos.below(), blocks::STONE);
+        server.spawn_entity(Entity::falling_block(
+            pos.above().offset(0, 5, 0),
+            BlockState(blocks::SAND),
+        ));
+        let mut frames = Vec::new();
+        for _ in 0..30 {
+            server.tick();
+            frames.extend(client.take_frames());
+        }
+        let transient = frames
+            .iter()
+            .position(|f| f.id == clientbound::ADD_TRANSIENT_BLOCK)
+            .expect("落沙临时方块");
+        assert_eq!(
+            frames_with_id(&frames, clientbound::ADD_TRANSIENT_BLOCK).len(),
+            1
+        );
+        assert_eq!(frames[transient - 1].id, clientbound::BLOCK_UPDATE);
+        assert_eq!(frames[transient - 1].body, frames[transient].body);
+        let mut reader = Reader::new(&frames[transient].body);
+        assert_eq!(reader.block_pos().unwrap(), pos);
+        assert_eq!(reader.varint().unwrap(), blocks::SAND as i32);
+        reader.finish().unwrap();
+        assert!(
+            frames[transient + 1..]
+                .iter()
+                .any(|f| f.id == clientbound::REMOVE_ENTITIES)
+        );
+    }
+}
+
+#[test]
 fn one_and_four_entity_threads_emit_identical_bytes() {
     let one = entity_bytes(1);
     let four = entity_bytes(4);

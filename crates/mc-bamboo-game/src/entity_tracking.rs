@@ -270,11 +270,17 @@ impl EntityTracking {
         }
     }
 
-    pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
+    /// 当前跟踪实体的玩家。 / Players currently tracking this entity.
+    pub(crate) fn tracking_players(&self, id: i32) -> impl Iterator<Item = PlayerId> + '_ {
         self.tracked
             .get(&id)
-            .map(|entry| entry.seen_by.iter().copied().collect())
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|entry| entry.seen_by.iter().copied())
+    }
+
+    /// 需要改动跟踪表时用的玩家名单。 / Snapshot for callers that mutate tracking.
+    pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
+        self.tracking_players(id).collect()
     }
 
     /// 这名玩家还看着哪个实体（跨岛搬玩家之前要等它为假）。

@@ -3887,6 +3887,13 @@ pub enum Effect {
     /// the game layer sends it to the end platform, or from the end back to
     /// the world spawn (`EndPortalBlock.getPortalDestination`).
     EndPortalTransit { entity: crate::entity::EntityUid },
+    /// 落地成功且还未调用落地回调时的方块状态，发给跟踪下落实体的玩家。
+    /// State after placement but before the landing callback, for players tracking the entity.
+    FallingBlockLanded {
+        entity: EntityUid,
+        pos: BlockPos,
+        state: BlockState,
+    },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

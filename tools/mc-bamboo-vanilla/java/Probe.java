@@ -142,6 +142,7 @@ import net.minecraft.network.protocol.configuration.ServerboundFinishConfigurati
 import net.minecraft.network.protocol.configuration.ServerboundSelectKnownPacks;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundAddTransientBlockPacket;
 import net.minecraft.network.protocol.game.ClientboundAwardStatsPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -503,6 +504,7 @@ public final class Probe {
             "handleTagQueryPacket",
             "handleAddEntity",
             "handleAddObjective",
+            "handleAddTransientBlockPacket",
             "handleSetDisplayObjective",
             "handleSetObjective",
             "handleSetScore",
@@ -2941,6 +2943,8 @@ public final class Probe {
             BlockState sand = Blocks.SAND.defaultBlockState();
             await("falling: the sand lands", 15_000, () -> sand.equals(observer.blocks.get(landing)));
             await("falling: the entity is removed", 10_000, () -> !observer.remotes.containsKey(fallingId));
+            check("falling: the landing update precedes a matching transient block",
+                    sand.equals(observer.transientBlocks.get(landing)));
             actor.edits.add(new Edit(landing, sand));
 
             BlockPos tntGround = feet.offset(0, -1, 20);
@@ -5520,6 +5524,7 @@ public final class Probe {
         final Map<String, Map<String, Integer>> scores = new HashMap<>();
         final Map<Integer, Map<Integer, Object>> metadata = new HashMap<>();
         final Map<BlockPos, BlockState> blocks = new HashMap<>();
+        final Map<BlockPos, BlockState> transientBlocks = new HashMap<>();
         final Map<BlockPos, BlockEntityType<?>> blockEntities = new HashMap<>();
         /** 方块实体数据里的 NBT，告示牌的文字在这里。 */
         final Map<BlockPos, CompoundTag> blockEntityTags = new HashMap<>();
@@ -6207,6 +6212,12 @@ public final class Probe {
             handlers.put("handleRotateMob", value -> onRotateHead((ClientboundRotateHeadPacket) value));
             handlers.put("handleSwingAnimation", value -> onSwing((ClientboundSwingAnimationPacket) value));
             handlers.put("handleSetEquipment", value -> onEquipment((ClientboundSetEquipmentPacket) value));
+            handlers.put("handleAddTransientBlockPacket", value -> {
+                ClientboundAddTransientBlockPacket block = (ClientboundAddTransientBlockPacket) value;
+                if (block.getBlockState().equals(blocks.get(block.getPos()))) {
+                    transientBlocks.put(block.getPos(), block.getBlockState());
+                }
+            });
             handlers.put("handleBlockUpdate", value -> onBlockUpdate((ClientboundBlockUpdatePacket) value));
             handlers.put("handleChunkBlocksUpdate",
                     value -> onSectionBlocksUpdate((ClientboundSectionBlocksUpdatePacket) value));

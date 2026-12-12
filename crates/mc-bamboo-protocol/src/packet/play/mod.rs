@@ -1011,6 +1011,7 @@ mod tests {
             (BlockEntityData::ID, 6),
             (BlockEvent::ID, 7),
             (BlockUpdate::ID, 8),
+            (AddTransientBlock::ID, 37),
             (CommandSuggestions::ID, 15),
             (CommandTree::ID, 16),
             (ContainerClose::ID, 17),

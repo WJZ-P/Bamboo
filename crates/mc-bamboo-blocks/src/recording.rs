@@ -923,6 +923,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::TakeItemEntity { .. } => 60,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
+        Effect::FallingBlockLanded { .. } => 71,
         Effect::FallingBlockData { .. } => 46,
         Effect::AwardCustomStat { .. } => 47,
         Effect::ExtinguishPlayer { .. } => 48,
@@ -957,6 +958,9 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
+        }
+        Effect::FallingBlockLanded { entity, pos, state } => {
+            (entity, pos, state.0).hash(&mut hasher);
         }
         Effect::FallingBlockData { pos, ref data } => {
             pos.hash(&mut hasher);

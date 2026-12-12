@@ -147,6 +147,11 @@ pub(crate) fn land_falling_block(
             }
         }
         if world.set_block_and_update(pos, placed) {
+            world.push_effect(crate::Effect::FallingBlockLanded {
+                entity: me.id,
+                pos,
+                state: world.block_state(pos),
+            });
             data.state = placed;
             let block_data = data.block_data.clone();
             me.kind = EntityKind::FallingBlock(data);
