@@ -749,15 +749,6 @@ fn write_score(
         && let Some(ScoreHolderSpec::Text(name)) =
             parsed.get("targets").and_then(Value::as_score_holder)
     {
-        let value = if action.add {
-            global
-                .scoreboard()
-                .score_value(name, objective)
-                .unwrap_or(0)
-                .wrapping_add(action.delta)
-        } else {
-            action.delta
-        };
         // 仅当前岛和权威表持有它时，暂时放下岛的引用。此处只写已校验的
         // 字面名字并通知连接，不执行选择器或回调，也不改目标和队伍。
         // Release this island's reference when it is the only other owner.
@@ -769,9 +760,13 @@ fn write_score(
         if reuse {
             region.global.scoreboard = Arc::clone(&EMPTY);
         }
-        global
-            .scoreboard_mut()
-            .set_named_score(name, objective, value, region);
+        let value = global.scoreboard_mut().write_named_score(
+            name,
+            objective,
+            action.delta,
+            action.add,
+            region,
+        );
         if reuse {
             region.global.scoreboard = Arc::clone(global.scoreboard());
         }
