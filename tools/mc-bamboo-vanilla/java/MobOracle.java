@@ -37628,6 +37628,7 @@ public final class MobOracle {
             var player = sc.player();
             var held = give(player, "main", item, 1);
             if (item == Items.POTION) potion(held, net.minecraft.world.item.alchemy.Potions.WATER);
+            if (item == Items.FILLED_MAP) held.addProperty("mapId", 7);
             if (item == Items.DEBUG_STICK) {
                 player.addProperty("op", true);
                 player.addProperty("mode", 1);
@@ -37638,6 +37639,33 @@ public final class MobOracle {
         }
 
         private static void blockItems(List<Sc> all) {
+            all.add(click("use_on_compass", Items.COMPASS, Blocks.LODESTONE.defaultBlockState(), Direction.WEST));
+            Sc lead = new Sc("use_on_lead", 4);
+            lead.block(5, 64, 0, Blocks.OAK_FENCE.defaultBlockState()).watch(5, 64, 0);
+            lead.entity("adult:cow", 4.5, 64.0, 1.5);
+            give(lead.player(), "main", Items.LEAD, 2);
+            lead.interact(2, 0, 0, MAIN, false).useItemOn(3, 0, MAIN, 5, 64, 0, Direction.WEST);
+            all.add(lead);
+            for (String name : List.of("use_on_name", "use_on_name_blank", "use_on_name_creative")) {
+                Sc tag = new Sc(name, 3);
+                tag.entity("adult:cow", 4.5, 64.0, 0.5);
+                var owner = tag.player();
+                if (name.endsWith("_creative")) owner.addProperty("mode", 1);
+                var item = give(owner, "main", Items.NAME_TAG, 1);
+                if (!name.endsWith("_blank")) item.addProperty("label", "Fern");
+                tag.interact(2, 0, 0, MAIN, false);
+                all.add(tag);
+            }
+            Sc banner = click("use_on_map_banner", Items.FILLED_MAP,
+                    BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("red_banner")).defaultBlockState(),
+                    Direction.WEST);
+            all.add(banner.useItemOn(3, 0, MAIN, 5, 64, 0, Direction.WEST));
+            Sc frame = new Sc("use_on_map_frame", 4);
+            frame.block(5, 64, 0, Blocks.STONE.defaultBlockState()).watch(5, 64, 0);
+            frame.entity("map_frame", 4.96875, 64.5, 0.5);
+            give(frame.player(), "main", Items.FILLED_MAP, 1).addProperty("mapId", 7);
+            frame.interact(2, 0, 0, MAIN, false).interact(3, 0, 0, MAIN, false);
+            all.add(frame);
             Item red = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace("red_dye"));
             for (Item item : List.of(red, Items.GLOW_INK_SAC, Items.INK_SAC, Items.HONEYCOMB)) {
                 String name = item == red ? "use_on_sign_dye" : item == Items.GLOW_INK_SAC
@@ -39226,6 +39254,7 @@ public final class MobOracle {
                 stack.set(DataComponents.POTION_CONTENTS, new net.minecraft.world.item.alchemy.PotionContents(
                         BuiltInRegistries.POTION.get(potion).orElseThrow()));
             }
+            if (item.has("mapId")) stack.set(DataComponents.MAP_ID, new net.minecraft.world.level.saveddata.maps.MapId(item.get("mapId").getAsInt()));
             if (item.has("label")) stack.set(DataComponents.CUSTOM_NAME, Component.literal(item.get("label").getAsString()));
             if (item.has("blindnessTicks")) {
                 var entry = new net.minecraft.world.item.component.SuspiciousStewEffects.Entry(
@@ -39311,6 +39340,7 @@ public final class MobOracle {
                     orb.setDeltaMovement(Vec3.ZERO);
                     yield orb;
                 }
+                case "map_frame" -> new net.minecraft.world.entity.decoration.ItemFrame(world, new BlockPos(4,64,0), Direction.WEST);
                 case "oak_boat" -> new net.minecraft.world.entity.vehicle.boat.Boat(
                         EntityTypes.OAK_BOAT, world, () -> Items.OAK_BOAT);
                 case "minecart" -> new net.minecraft.world.entity.vehicle.minecart.Minecart(
@@ -39537,6 +39567,13 @@ public final class MobOracle {
                 }
             }
 
+            if (scene.name.equals("player_event_use_on_compass")) {
+                ((EmptyPoi) world.emptyPoi).lodestone = new BlockPos(5,64,0);
+            }
+            if (scene.name.startsWith("player_event_use_on_map_")) {
+                world.sceneMap = net.minecraft.world.level.saveddata.maps.MapItemSavedData.createFresh(
+                        0, 0, (byte)0, true, false, Level.OVERWORLD).locked();
+            }
             JsonArray blocks = new JsonArray();
             for (Object[] entry : scene.blocks) {
                 BlockPos pos = (BlockPos) entry[0];
@@ -40172,6 +40209,39 @@ public final class MobOracle {
                                     step.add(drop.getItem().getCount());
                                 }
                             });
+                    if (scene.name.endsWith("_compass")) {
+                        var tracker = held.get(DataComponents.LODESTONE_TRACKER);
+                        step.add(tracker != null && tracker.tracked() ? 1 : 0);
+                        if (tracker != null) tracker.target().ifPresent(at -> {
+                            step.add(at.dimension() == Level.OVERWORLD ? 1 : 0);
+                            step.add(at.pos().getX());
+                            step.add(at.pos().getY());
+                            step.add(at.pos().getZ());
+                        });
+                    }
+                    if (scene.name.endsWith("_lead") || scene.name.startsWith("player_event_use_on_name")) {
+                        var cow = (Mob) entities.getFirst();
+                        var holder = cow.getLeashHolder();
+                        step.add(holder == null ? 0 : holder == players.getFirst() ? 1 :
+                                holder.getType() == EntityTypes.LEASH_KNOT ? 2 : -1);
+                        step.add(Component.literal("Fern").equals(cow.getCustomName()) ? 1 : 0);
+                        step.add(cow.isPersistenceRequired() ? 1 : 0);
+                    }
+                    if (scene.name.endsWith("_map_frame")) {
+                        var frame = (net.minecraft.world.entity.decoration.ItemFrame) entities.getFirst();
+                        var id = frame.getItem().get(DataComponents.MAP_ID);
+                        step.add(id == null ? -1 : id.id());
+                        step.add(frame.getRotation());
+                    } else if (scene.name.endsWith("_map_banner")) {
+                        var markers = world.sceneMap.getBanners();
+                        step.add(markers.size());
+                        for (var banner : markers) {
+                            step.add(banner.pos().getX());
+                            step.add(banner.pos().getY());
+                            step.add(banner.pos().getZ());
+                            step.add(banner.color().getId());
+                        }
+                    }
                     var be = world.getBlockEntity(new BlockPos(5, 64, 0));
                     if (be instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign) {
                         for (var slot : net.minecraft.world.level.block.entity.SignTextSlot.values()) {
@@ -40482,6 +40552,7 @@ public final class MobOracle {
             }
             if (!blockUses.isEmpty()) {
                 row.addProperty("traceBlockUse", true);
+                row.addProperty("blockUseKind", scene.name.substring("player_event_use_on_".length()));
                 if (scene.name.startsWith("player_event_use_on_sign_")) {
                     row.addProperty("glowingSign", scene.name.endsWith("_ink"));
                 }
@@ -48239,6 +48310,7 @@ public final class MobOracle {
     private static final class EmptyPoi extends net.minecraft.world.entity.ai.village.poi.PoiManager {
         @SuppressWarnings("unused")
         EmptyPoi() { super(null, null, null, false, null, null, null); }
+        BlockPos lodestone;
 
         @Override
         public java.util.stream.Stream<net.minecraft.world.entity.ai.village.poi.PoiRecord> getInRange(
@@ -48316,7 +48388,7 @@ public final class MobOracle {
         public boolean existsAtPosition(
                 net.minecraft.resources.ResourceKey<net.minecraft.world.entity.ai.village.poi.PoiType> key,
                 BlockPos pos) {
-            return false;
+            return pos.equals(lodestone) && key == net.minecraft.world.entity.ai.village.poi.PoiTypes.LODESTONE;
         }
 
         @Override
@@ -48337,6 +48409,14 @@ public final class MobOracle {
     }
 
     private static final class FakeLevel extends ServerLevel {
+        net.minecraft.world.level.saveddata.maps.MapItemSavedData sceneMap;
+
+        @Override
+        public net.minecraft.world.level.saveddata.maps.MapItemSavedData getMapData(net.minecraft.world.level.saveddata.maps.MapId id) {
+            if (sceneMap != null && id.id() == 7) return sceneMap;
+            return super.getMapData(id);
+        }
+
         List<long[]> projectileExtinguishes;
         /** 末影珍珠 / 三叉戟场景：这一刻 `playSound` 的原始参数（音效 ID、音源、坐标位、音量位、音高位）。 */
         List<long[]> soundLog;

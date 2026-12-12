@@ -149,7 +149,7 @@
 | `BlockItem` | `player_event_use_on_place` | 放置圆石 |
 | `BoneMealItem` | `player_event_use_on_bone_meal`、`player_event_use_on_water_meal` | 小麦催熟和水下长海草 |
 | `BrushItem` | `player_event_brush`、`player_event_brush_air` | 开始刷扫和未瞄准方块 |
-| `CompassItem` | 缺 | 绑定磁石 |
+| `CompassItem` | `player_event_use_on_compass` | 绑定磁石，检查追踪标志、维度和位置 |
 | `CushionItem` | `player_event_use_on_cushion` | 放置坐垫 |
 | `DebugStickItem` | `player_event_use_on_debug` | 创造模式切换原木轴向 |
 | `EndCrystalItem` | `player_event_use_on_crystal` | 黑曜石上放末地水晶 |
@@ -159,8 +159,8 @@
 | `FlintAndSteelItem` | `player_event_use_on_ignite` | 打火石在石头上生火 |
 | `HangingEntityItem` | `player_event_use_on_frame` | 放置物品展示框 |
 | `HoneycombItem` | `player_event_use_on_wax`、`player_event_use_on_creative`、`player_event_use_on_no_wax` | 铜块上蜡、创造模式与无效目标 |
-| `LeadItem` | 缺 | 把牵引的动物拴到栅栏 |
-| `MapItem` | 缺 | 旗帜标记 |
+| `LeadItem` | `player_event_use_on_lead` | 把牵引的动物拴到栅栏 |
+| `MapItem` | `player_event_use_on_map_banner` | 锁定地图添加和移除红色旗帜标记 |
 | `MinecartItem` | `player_event_use_on_minecart` | 铁轨上放矿车 |
 | `PlaceOnWaterBlockItem` | `player_event_use_on_lily` | 睡莲浮在水面 |
 | `PotionItem` | `player_event_use_on_mud` | 水瓶浇土成泥并返回玻璃瓶 |
@@ -179,11 +179,11 @@
 | `honey_bottle` | `player_event_use_on_honey` | 装瓶取蜜和蜜量重置 |
 | `bucket` | `player_event_use_on_fill`、`player_event_use_on_pour` | 舀水和倒水 |
 | `water_bottle` | `player_event_use_on_bottle` | 玻璃瓶装水 |
-| `name_tag` | 缺 | 命名生物 |
+| `name_tag` | `player_event_use_on_name`、`player_event_use_on_name_creative`、`player_event_use_on_name_blank` | 生存与创造命名、持久化、空白命名牌不生效 |
 | `sign_dye` | `player_event_use_on_sign_dye` | 告示牌染色 |
 | `sign_glow` | `player_event_use_on_sign_glow`、`player_event_use_on_sign_ink` | 告示牌发光 |
 | `sign_wax` | `player_event_use_on_sign_wax` | 告示牌打蜡 |
 | `spawner` | `player_event_use_on_spawner` | 刷怪蛋修改刷怪笼 |
 | `trial_spawner` | `player_event_use_on_trial` | 旋风人刷怪蛋重写普通和不祥刷怪表，检查权重及状态 |
 | `jukebox` | `player_event_use_on_jukebox` | 放入保留自定义名称、播放、弹出唱片和两次方块变化事件 |
-| `frame_map` | 缺 | 地图挂展示框 |
+| `frame_map` | `player_event_use_on_map_frame` | 把地图挂进展示框再旋转，检查地图编号和旋转档位 |

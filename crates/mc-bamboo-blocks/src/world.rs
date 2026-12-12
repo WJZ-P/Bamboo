@@ -5988,18 +5988,17 @@ impl<'a> World<'a> {
                 {
                     mob.persistence_required = true;
                 }
-                // `Mob.interact`：活着时先走 `checkAndHandleImportantInteractions` 的
-                // 刷怪蛋分支（`spawnOffspringFromSpawnEgg`），再到 `Entity.interact` 的
-                // 拴绳分支，最后 `mobInteract`。
-                // `Mob.interact`: while alive, the spawn-egg branch of
-                // `checkAndHandleImportantInteractions` (`spawnOffspringFromSpawnEgg`)
-                // runs first, then the leash branch of `Entity.interact`, then
-                // `mobInteract`.
-                if crate::dispense::is_spawn_egg(request.held.item)
+                // 命名牌和刷怪蛋先于拴绳处理。
+                // Mob.checkAndHandleImportantInteractions runs before leash interactions.
+                let naming = request.held.item == mc_bamboo_data::items::NAME_TAG;
+                if (naming || crate::dispense::is_spawn_egg(request.held.item))
                     && let Some(mob) = mob.mob_mut()
                     && crate::entity::mob::living::is_alive(me, mob)
-                    && let Some(outcome) =
+                    && let Some(outcome) = if naming {
+                        crate::entity::mob::interact::name_tag(mob, request)
+                    } else {
                         crate::entity::mob::spawn::spawn_from_egg(self, me, mob, request)
+                    }
                 {
                     self.game_event(
                         crate::game_event::GameEvent::EntityInteract,

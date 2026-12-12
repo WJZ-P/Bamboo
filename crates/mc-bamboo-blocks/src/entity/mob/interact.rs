@@ -194,6 +194,24 @@ impl MobInteraction {
     }
 }
 
+/// 命名牌优先于拴绳和物种交互。盔甲架与假人不是 Mob，无需设置持久化。
+/// Name tags precede leash and species interactions. Only mobs need persistence.
+pub(crate) fn name_tag(mob: &mut Mob, req: &MobInteractRequest) -> Option<MobInteraction> {
+    if req.spectator || req.held.is_empty() {
+        return None;
+    }
+    mob.custom_name = Some(crate::entity::hanging::stack_custom_name(&req.held)?);
+    if !matches!(mob.mob_type, MobType::ArmorStand | MobType::Mannequin) {
+        mob.persistence_required = true;
+    }
+    mob.needs_sync = true;
+    Some(MobInteraction {
+        result: InteractionResult::Success,
+        shrink_held: !req.creative,
+        ..MobInteraction::pass()
+    })
+}
+
 /// `Animal.isFood`：各种动物认的食物。
 ///
 /// `Animal.isFood` per species.

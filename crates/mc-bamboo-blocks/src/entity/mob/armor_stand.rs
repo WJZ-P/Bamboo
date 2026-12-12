@@ -14,9 +14,7 @@
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::items;
 use mc_bamboo_nbt::Tag;
-use mc_bamboo_protocol::{
-    components::ComponentValue, item::ItemStack, packet::play::EquipmentSlot,
-};
+use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
 
 use crate::{
     InteractionResult,
@@ -332,7 +330,7 @@ pub fn interact(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> Mob
         if req.spectator {
             return MobInteraction::pass();
         }
-        return name_tag_interact(mob, req);
+        return super::interact::name_tag(mob, req).unwrap_or_else(MobInteraction::pass);
     }
     // `isMarker()` → `LivingEntity.interact`：`PASS`，不做装备交互。
     // `isMarker()` → `LivingEntity.interact`: `PASS`, no equipment change.
@@ -385,32 +383,6 @@ pub fn interact(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> Mob
         return out;
     }
     MobInteraction::pass()
-}
-
-/// `NameTagItem.interactLivingEntity`：手里是带 `CUSTOM_NAME` 组件的命名牌时给盔甲架
-/// 命名，生存模式消耗一个命名牌。盔甲架是 `LivingEntity` 而非 `Mob`，官方的
-/// `setPersistenceRequired` 分支不触发；`EntityType.canSerialize()` 对盔甲架恒真，
-/// Bamboo 不另查。没有该组件时按官方返回 `PASS`。
-///
-/// `NameTagItem.interactLivingEntity`: a name tag carrying a `CUSTOM_NAME` component
-/// names the stand and spends one tag outside creative mode. An armour stand is a
-/// `LivingEntity`, not a `Mob`, so vanilla's `setPersistenceRequired` branch does not
-/// fire; `EntityType.canSerialize()` is always true for it and Bamboo does not re-check.
-/// Without the component the result is `PASS`, as in vanilla.
-fn name_tag_interact(mob: &mut Mob, req: &MobInteractRequest) -> MobInteraction {
-    let patch = req.held.patch();
-    let Some(ComponentValue::CustomName(name)) =
-        patch.get(mc_bamboo_data::registries::data_component_type::CUSTOM_NAME)
-    else {
-        return MobInteraction::pass();
-    };
-    mob.custom_name = Some(name.tag().clone());
-    mob.needs_sync = true;
-    MobInteraction {
-        result: InteractionResult::Success,
-        shrink_held: !req.creative,
-        ..MobInteraction::pass()
-    }
 }
 
 const fn slot_bit(slot: EquipmentSlot) -> i32 {

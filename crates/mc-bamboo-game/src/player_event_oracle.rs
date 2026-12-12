@@ -443,6 +443,9 @@ fn hand(action: &Value) -> Result<Hand, String> {
 }
 
 fn stack(item: &Value) -> Result<ItemStack, String> {
+    if item.get("mapId").is_some() {
+        return Ok(crate::map::make_filled_map(int(item, "mapId")?));
+    }
     let mut stack = ItemStack::new(int(item, "item")?, int(item, "count")?);
     let potion = int(item, "potion")?;
     if potion >= 0 {
@@ -540,6 +543,7 @@ fn entity(spec: &Value) -> Result<Entity, String> {
         return Ok(entity);
     }
     Ok(match kind {
+        "map_frame" => Entity::item_frame(BlockPos::new(4, 64, 0), Direction::West, false),
         "diamond" | "delayed_diamond" => {
             let mut drop = Entity::ground_item_with_delta(
                 at,
@@ -940,6 +944,21 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             ..Default::default()
         });
     }
+    let use_kind = scene
+        .get("blockUseKind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if use_kind.starts_with("map_") {
+        let map = crate::map::MapItemSavedData::create_fresh(
+            0.0,
+            0.0,
+            0,
+            true,
+            false,
+            "minecraft:overworld",
+        );
+        world.master.global.maps_mut().insert(7, map.locked());
+    }
     world.master.global.restore_game_time(START_TIME);
     let time = world.master.global.time();
     for island in world.islands.parked_mut() {
@@ -998,6 +1017,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             };
             use mc_bamboo_data::blocks;
             let block = mc_bamboo_blocks::BlockState(state);
+            if let Some(kind) = mc_bamboo_world::poi::poi_for_state(state) {
+                region.poi.add(pos, kind);
+            }
             if block.is(blocks::SPAWNER) {
                 region
                     .block_entities
@@ -1974,6 +1996,84 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 if let mc_bamboo_blocks::entity::EntityKind::Item(drop) = &entity.kind {
                     block_use.extend([drop.stack.item, drop.stack.count]);
                 }
+            }
+            match use_kind {
+                "compass" => {
+                    use mc_bamboo_data::registries::data_component_type::LODESTONE_TRACKER;
+                    if let Some(ComponentValue::LodestoneTracker { tracked, target }) =
+                        hand.patch().get(LODESTONE_TRACKER)
+                    {
+                        block_use.push(i32::from(*tracked));
+                        if let Some(at) = target {
+                            block_use.extend([
+                                i32::from(at.dimension == "minecraft:overworld"),
+                                at.pos.x,
+                                at.pos.y,
+                                at.pos.z,
+                            ]);
+                        }
+                    } else {
+                        block_use.push(0);
+                    }
+                }
+                "lead" | "name" | "name_creative" | "name_blank" => {
+                    let entity = region
+                        .entities
+                        .get(*uids.first().ok_or("missing cow")?)
+                        .ok_or("cow vanished")?;
+                    let cow = entity.kind.mob().ok_or("not a cow")?;
+                    let holder = match mc_bamboo_blocks::entity::mob::leash::leash_holder(cow) {
+                        None => 0,
+                        Some(uid) if uid == player.id.0 => 1,
+                        Some(uid)
+                            if region.entities.public_at(uid).is_some_and(|entity| {
+                                entity.kind.entity_type()
+                                    == mc_bamboo_data::registries::entity_type::LEASH_KNOT
+                            }) =>
+                        {
+                            2
+                        }
+                        _ => -1,
+                    };
+                    let name = mc_bamboo_protocol::text::Component::text("Fern");
+                    block_use.extend([
+                        holder,
+                        i32::from(cow.custom_name.as_ref() == Some(name.tag())),
+                        i32::from(cow.persistence_required),
+                    ]);
+                }
+                "map_frame" => {
+                    let entity = region
+                        .entities
+                        .get(*uids.first().ok_or("missing frame")?)
+                        .ok_or("frame vanished")?;
+                    let mc_bamboo_blocks::entity::EntityKind::ItemFrame(frame) = entity.kind else {
+                        return Err("not a frame".into());
+                    };
+                    block_use.extend([
+                        crate::map::stack_map_id(&frame.item).unwrap_or(-1),
+                        frame.rotation,
+                    ]);
+                }
+                "map_banner" => {
+                    let markers = world
+                        .master
+                        .global
+                        .maps()
+                        .get(7)
+                        .ok_or("missing map")?
+                        .banner_markers();
+                    block_use.push(markers.len() as i32);
+                    for marker in markers.values() {
+                        block_use.extend([
+                            marker.pos.x,
+                            marker.pos.y,
+                            marker.pos.z,
+                            i32::from(marker.color),
+                        ]);
+                    }
+                }
+                _ => {}
             }
             let pos = BlockPos::new(5, 64, 0);
             use mc_bamboo_blocks::behaviour::{
