@@ -453,6 +453,18 @@ impl ServerSettings {
     }
 }
 
+/// 启动前按桌面默认路径找服务器目录。自定义应用目录仍交给运行时解析。
+/// Resolve the default desktop path before startup. Let the runtime handle directory overrides.
+pub(crate) fn early_server_directory(
+    config: &tauri::Config,
+    data: Option<PathBuf>,
+) -> Option<PathBuf> {
+    if config.app.app_directories_override.is_some() {
+        return None;
+    }
+    Some(data?.join(&config.identifier).join(SERVER_SUBDIRECTORY))
+}
+
 /// APP 自己的数据目录下面的 `server/`，命令行版用 `--server-dir` 指到这里即可共用。
 pub fn server_directory(app: &AppHandle) -> Result<PathBuf, String> {
     let directory = app
