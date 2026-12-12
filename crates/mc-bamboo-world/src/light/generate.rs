@@ -259,14 +259,16 @@ fn light_of(
 
     // `ChunkStatusTasks.light`：逐个点亮光源（先方块光后天空光），再跑到底。
     // `light`: propagate sources (block then sky), then drain the queue.
-    let positions: Vec<ChunkPos> = edited.keys().copied().collect();
     let sources_scope = mc_bamboo_core::scope_profile::scope("light.sources");
-    for pos in positions {
+    for &pos in edited.keys() {
         engines.propagate_light_sources(&view, pos);
     }
     drop(sources_scope);
     let run_scope = mc_bamboo_core::scope_profile::scope("light.run");
-    engines.run_light_updates(&view);
+    engines.block.run_generation_block_light(&view, center);
+    if let Some(sky) = &mut engines.sky {
+        sky.run_light_updates(&view, &mut 0, usize::MAX);
+    }
     drop(run_scope);
     let _scope = mc_bamboo_core::scope_profile::scope("light.extract");
 
@@ -474,6 +476,68 @@ mod tests {
                 .any(|layer| *layer != DataLayer::Filled(0)),
             "the sample must contain block light"
         );
+    }
+
+    #[test]
+    fn generation_block_light_matches_full_propagation_at_cutoff() {
+        use mc_bamboo_data::blocks;
+        let height = LevelHeight::OVERWORLD;
+        let air = Chunk::empty(0);
+        let center = ChunkPos::new(-2, 1);
+        let mut chunks = ChunkMap::default();
+        let mut seed = 73;
+        for x in -3..=-1 {
+            for z in 0..=2 {
+                let mut chunk = air.clone();
+                for y in 0..32 {
+                    for dz in 0..16 {
+                        for dx in 0..16 {
+                            let state = match next(&mut seed) % 23 {
+                                0 => blocks::GLOWSTONE,
+                                1 => blocks::WATER,
+                                2 => blocks::TORCH,
+                                3 => blocks::MAGMA_BLOCK,
+                                4..=7 => blocks::STONE,
+                                _ => blocks::AIR,
+                            };
+                            chunk.set_block_for_light(dx, y, dz, state);
+                        }
+                    }
+                }
+                if (x, z) == (-3, 1) {
+                    chunk.set_block_for_light(2, 52, 7, blocks::GLOWSTONE);
+                }
+                chunks.insert(ChunkPos::new(x, z), chunk);
+            }
+        }
+        let view = Chunks::new(&air, &chunks);
+        let run = |clipped| {
+            let mut engines = Engines::new(
+                None,
+                LightStorage::for_generation(LightLayer::Block, height),
+            );
+            for (&pos, chunk) in &chunks {
+                engines.initialize_chunk(chunk, pos);
+            }
+            engines.run_light_updates(&view);
+            for &pos in chunks.keys() {
+                engines.propagate_light_sources(&view, pos);
+            }
+            if clipped {
+                engines.block.run_generation_block_light(&view, center);
+            } else {
+                engines.run_light_updates(&view);
+            }
+            engines
+                .block
+                .storage
+                .column_at(center)
+                .lit()
+                .into_layers(height)
+        };
+        let expected = run(false);
+        assert_eq!(expected[8].as_ref().unwrap().get(0, 4, 7), 1);
+        assert_eq!(expected, run(true));
     }
 
     /// 结果是纯函数：同一输入连跑两遍逐段相同。

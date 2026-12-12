@@ -189,6 +189,26 @@ impl LightEngine {
         true
     }
 
+    /// 生成期只读取中心柱。方块光每走一步至少减一，亮度不够走到中心柱的
+    /// 队列项可以跳过。这里没有变暗或方块修改，也不走天空光跨空段的逻辑。
+    ///
+    /// Only the center column is read. Block light loses at least one level per
+    /// step. Generation has no decreases, block edits or sky gap propagation here.
+    pub(super) fn run_generation_block_light(&mut self, chunks: &Chunks<'_>, center: ChunkPos) {
+        debug_assert_eq!(self.layer(), LightLayer::Block);
+        debug_assert!(self.nodes_to_check.is_empty() && self.decrease.is_empty());
+        let x = center.x.wrapping_mul(16);
+        let z = center.z.wrapping_mul(16);
+        while let Some((node, data)) = self.increase.pop_front() {
+            let dx = node.x.abs_diff(node.x.clamp(x, x + 15));
+            let dz = node.z.abs_diff(node.z.clamp(z, z + 15));
+            if dx.saturating_add(dz) < u32::from(entry::from_level(data)) {
+                self.propagate_increase(chunks, node, data);
+            }
+        }
+        self.storage.mark_new_inconsistencies();
+    }
+
     /// `propagateLightSources`：一个刚生成的区块第一次算光照。
     pub(crate) fn propagate_light_sources(&mut self, chunks: &Chunks<'_>, pos: ChunkPos) {
         match self.layer() {
