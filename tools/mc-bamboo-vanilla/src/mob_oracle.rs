@@ -528,6 +528,9 @@ struct Case {
     /// Grazing scenes: the current state id of every `blocks` cell per tick, same order.
     #[serde(default)]
     block_steps: Option<Vec<Vec<u32>>>,
+    /// 蛙卵放下的刻和坐标。 / Tick and position of the frogspawn placement.
+    #[serde(default)]
+    laid_spawn: Option<[i32; 4]>,
     /// 整个场景刻循环里发出的游戏事件（`名字@x,y,z|来源|状态`，见 [`game_event_line`]），
     /// 只有打开比对的场景才有。
     ///
@@ -3583,8 +3586,10 @@ impl Report {
             &[
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("nautilus_breed_owner", "nautilus_breed"),
+                ("frog_drop", "frog_tongue_"),
                 ("brain_sensors", ""),
                 ("brain_shuffle", ""),
+                ("sniffer_drop", "sniffer_"),
                 ("cat_gift_timer", "cat_relax_"),
                 ("zombie_pickup_off", "zombie_pickup_"),
                 // 命中后附魔（荆棘）的改坏确认：僵尸打穿荆棘甲的玩家、山羊撞穿荆棘甲的牛。
@@ -5092,14 +5097,16 @@ impl Report {
             // 死亡场景：逐刻比新生成的掉落物和经验球（种类、数量、位置）。
             if let Some(expected_spawns) = &case.spawns {
                 let mut ours_spawns = spawn_snapshot(&level, &spawn_public);
-                // 改坏确认：把挖出来的种子数量改错，证明掉落比较没放松。
-                // Deliberate breakage: corrupt the dug-up seed count to prove the
-                // spawn comparison is not relaxed.
-                if self.break_test.as_deref() == Some("sniffer_drop")
-                    && case.name.starts_with("sniffer_")
+                // 改坏掉落物数量。 / Corrupt the item count.
+                if (self.break_test.as_deref() == Some("sniffer_drop")
+                    && case.name.starts_with("sniffer_"))
+                    || (self.break_test.as_deref() == Some("frog_drop")
+                        && case.name.starts_with("frog_tongue_"))
                 {
                     for spawn in &mut ours_spawns {
-                        spawn.count = spawn.count.wrapping_add(1);
+                        if spawn.kind == "item" {
+                            spawn.count = spawn.count.wrapping_add(1);
+                        }
                     }
                 }
                 compare_spawns(
@@ -5347,6 +5354,21 @@ impl Report {
     ///
     /// Grazing scenes: every scene cell holds the official block state this tick.
     fn compare_blocks(&mut self, case: &Case, level: &MobLevel, index: usize) {
+        if let Some([tick, x, y, z]) = case.laid_spawn {
+            let pos = BlockPos::new(x, y, z);
+            let expected = index >= tick as usize;
+            let mut spawn = level
+                .blocks
+                .iter()
+                .filter(|(_, state)| state.0 == mc_bamboo_data::blocks::FROGSPAWN)
+                .map(|(pos, _)| *pos);
+            if spawn.next() != expected.then_some(pos) || spawn.next().is_some() {
+                self.mismatch(format!(
+                    "{} tick {index}: expected frogspawn at {pos:?} from tick {tick}",
+                    case.name
+                ));
+            }
+        }
         let Some(expected) = case.block_steps.as_ref().and_then(|all| all.get(index)) else {
             return;
         };

@@ -2958,6 +2958,10 @@ public final class MobOracle {
                     mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.LONG_JUMPING;
                 case "goat_ram_turn_180", "goat_ram_player" -> mobs.getFirst().getBrain()
                         .hasMemoryValue(MemoryModuleType.RAM_TARGET);
+                case "frog_tongue_close", "frog_tongue_53", "frog_tongue_59" ->
+                    mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.USING_TONGUE;
+                case "frog_breed", "frog_breed_bank" -> mobs.stream()
+                        .anyMatch(mob -> mob.getBrain().hasMemoryValue(MemoryModuleType.IS_PREGNANT));
                 case "goat_ram_cow" -> mobs.get(1).getHealth() < mobs.get(1).getMaxHealth();
                 default -> true;
             };
@@ -4255,6 +4259,12 @@ public final class MobOracle {
                 eat.mob(90, 5.5, 64.0, 1.5, 0.0F, seed + 200, 1);
                 scenes.add(eat);
             }
+            Scene close = new Scene("frog_tongue_close").ticks(100).difficulty(2).drops();
+            Scenes.ground(close, 8);
+            close.sensorDelay = 1;
+            close.mob(18, 0.5, 64.0, 0.5, 0.0F, 53L, 0);
+            close.mob(50, 0.5, 64.0, 1.75, 0.0F, 153L, 1);
+            scenes.add(close);
             // 大小 2 的史莱姆不吃；玻璃罩里的小史莱姆看得见、走不到，记进够不到的名单。
             // A size-2 slime is not food; a tiny slime under glass is visible but
             // unreachable and ends up on the unreachable list.
@@ -4291,6 +4301,15 @@ public final class MobOracle {
             breed.interact(30, 0, 0, slimeBall, 0);
             breed.interact(32, 1, 0, slimeBall, 0);
             scenes.add(breed);
+            Scene bank = new Scene("frog_breed_bank").ticks(900).gameEvents();
+            Scenes.ground(bank, 12);
+            bank.fill(-9, 63, -4, -3, 63, 4, Scenes.WATER);
+            bank.mob(18, 0.5, 64.0, 0.5, 0.0F, 67L, 0);
+            bank.mob(18, -1.5, 64.0, 1.5, 0.0F, 71L, 0);
+            bank.player(-0.5, 64.0, 3.5, Items.SLIME_BALL);
+            bank.interact(30, 0, 0, slimeBall, 0);
+            bank.interact(32, 1, 0, slimeBall, 0);
+            scenes.add(bank);
             // 挨打：惊慌逃跑；从高处掉下来：摔落伤害少算 5 点。
             // Hurt: panic; dropped from a height: five points less fall damage.
             Scene hurt = new Scene("frog_hurt").ticks(300);
@@ -40442,6 +40461,8 @@ public final class MobOracle {
         boolean wolfAvoidedLlama = false;
         boolean foxDefended = false;
         boolean brainExercised = false;
+        int slimeBalls = 0;
+        int[] laidSpawn = null;
         // 只记刻循环里发出的游戏事件。
         // Record only the game events emitted by the tick loop.
         if (scene.gameEvents) {
@@ -40848,6 +40869,21 @@ public final class MobOracle {
             }
             line.append(',').append(zombieStepJson(mobs, players, level));
             brainExercised = brainExercised || BrainOracle.exercised(scene.name, mobs);
+            // 计划孵化最早要等 3600 刻，产下的唯一一块蛙卵应留到场景结束。
+            // Hatching takes at least 3600 ticks. The single clutch should stay in place.
+            if (scene.name.startsWith("frog_breed")) {
+                boolean found = false;
+                for (var entry : level.blocks.long2ObjectEntrySet()) {
+                    if (!entry.getValue().is(Blocks.FROGSPAWN)) continue;
+                    BlockPos at = BlockPos.of(entry.getLongKey());
+                    if (laidSpawn == null) laidSpawn = new int[] {tick, at.getX(), at.getY(), at.getZ()};
+                    if (found || !at.equals(new BlockPos(laidSpawn[1], laidSpawn[2], laidSpawn[3]))) {
+                        throw new IllegalStateException(scene.name + " unexpected frogspawn at " + at);
+                    }
+                    found = true;
+                }
+                if (!found && laidSpawn != null) throw new IllegalStateException(scene.name + " lost frogspawn");
+            }
             if (scene.name.startsWith("fox_defend_") && mobs.get(0).getTarget() == players.get(1)) foxDefended = true;
             if (horseChase) {
                 for (Entity fresh : level.spawned) {
@@ -40877,6 +40913,10 @@ public final class MobOracle {
                 for (Entity born : level.spawned) {
                     level.reseedBorn(born);
                     spawns.get(tick).add(spawnJson(born));
+                    if (born instanceof net.minecraft.world.entity.item.ItemEntity drop
+                            && drop.getItem().is(Items.SLIME_BALL)) {
+                        slimeBalls += drop.getItem().getCount();
+                    }
                     // 唤魔者召唤的恼鬼要逐刻比它自己的行为：加进 `mobs` 和 `tracked`，
                     // 和 Bamboo 一侧把新生生物加进 `ids` 对齐。
                     // A summoned vex is compared per tick: add it to `mobs` and `tracked`,
@@ -41108,6 +41148,15 @@ public final class MobOracle {
             if (!held.is(expected) || held.getCount() != 1) {
                 throw new IllegalStateException(scene.name + " did not finish the stew");
             }
+        }
+        if (scene.name.startsWith("frog_breed")) {
+            if (laidSpawn == null) throw new IllegalStateException(scene.name + " never laid frogspawn");
+            line.append(",\"laidSpawn\":").append(Arrays.toString(laidSpawn));
+        }
+        if (scene.name.startsWith("frog_tongue_") && spawns != null
+                && mobs.get(1).getType() == EntityTypes.SLIME
+                && (!mobs.get(1).isRemoved() || slimeBalls != 1)) {
+            throw new IllegalStateException(scene.name + " expected one slime ball, got " + slimeBalls);
         }
         if (scene.name.startsWith("frog_spawn_")) {
             boolean survived = level.getBlockState(new BlockPos(0, 64, 0)).is(Blocks.FROGSPAWN);
