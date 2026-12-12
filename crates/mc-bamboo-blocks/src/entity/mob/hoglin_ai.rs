@@ -781,14 +781,7 @@ fn broadcast(cx: &mut Cx, others: Vec<EntityUid>, target: &LivingView, retreat: 
 /// `HoglinSpecificSensor.doTick`: the nearest repellent (Manhattan order in an 8×4×8 box
 /// around the mob), then the visible adult piglins and hoglins.
 pub(in crate::entity::mob) fn sense_specific(cx: &mut Cx) {
-    let origin = cx.me.block_position();
-    let repellent = {
-        let view = cx.ctx.blocks();
-        within_box_by_manhattan(origin, (8, 4, 8), &mut |pos| {
-            view.block_state(pos)
-                .is_tagged(block_tags::HOGLIN_REPELLENTS)
-        })
-    };
+    let repellent = find_nearest_repellent(cx.ctx.blocks(), cx.me.block_position());
     cx.memories
         .set_or_erase(NearestRepellent, repellent.map(MemoryValue::BlockPos));
     cx.mob.hoglin.nearest_repellent = repellent;
@@ -818,6 +811,16 @@ pub(in crate::entity::mob) fn sense_specific(cx: &mut Cx) {
         .set(VisibleAdultPiglinCount, MemoryValue::Int(piglins));
     cx.memories
         .set(VisibleAdultHoglinCount, MemoryValue::Int(count));
+}
+
+pub(super) fn find_nearest_repellent(
+    view: &dyn crate::entity::ctx::BlockView,
+    origin: BlockPos,
+) -> Option<BlockPos> {
+    within_box_by_manhattan(origin, (8, 4, 8), &mut |pos| {
+        view.block_state(pos)
+            .is_tagged(block_tags::HOGLIN_REPELLENTS)
+    })
 }
 
 /// `BlockPos.withinBoxByManhattanDistance(origin, rx, ry, rz)`：按曼哈顿距离从近到远，

@@ -1950,7 +1950,7 @@ fn flags_of(player: &PlayerView) -> PlayerFlags {
 
 /// `PiglinSpecificSensor.doTick`。
 pub(super) fn sense_piglin_specific(cx: &mut Cx) {
-    let repellent = find_nearest_repellent(cx);
+    let repellent = find_nearest_repellent(cx.ctx.blocks(), cx.me.block_position());
     cx.memories
         .set_or_erase(NearestRepellent, repellent.map(MemoryValue::BlockPos));
     let players = player_flags(&*cx.ctx);
@@ -2091,9 +2091,8 @@ fn find_nearby_adult_piglins(cx: &mut Cx) -> Vec<EntityUid> {
 
 /// `PiglinSpecificSensor.findNearestRepellent`：曼哈顿距离 8（竖直 4）内的第一个
 /// `#piglin_repellents`，灵魂营火要点着。
-fn find_nearest_repellent(cx: &Cx) -> Option<BlockPos> {
-    let view = cx.ctx.blocks();
-    super::hoglin_ai::within_box_by_manhattan(cx.me.block_position(), (8, 4, 8), &mut |pos| {
+pub(super) fn find_nearest_repellent(view: &dyn BlockView, origin: BlockPos) -> Option<BlockPos> {
+    super::hoglin_ai::within_box_by_manhattan(origin, (8, 4, 8), &mut |pos| {
         let state = view.block_state(pos);
         if !state.is_tagged(block_tags::PIGLIN_REPELLENTS) {
             return false;

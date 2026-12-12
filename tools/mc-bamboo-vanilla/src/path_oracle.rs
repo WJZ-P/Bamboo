@@ -14,7 +14,7 @@ use mc_bamboo_blocks::{
             MobType,
             path::{
                 PathRequest, enable_break_doors_for_oracle, find_path_with_nodes,
-                inputs_for_oracle, walk_samples_for_oracle,
+                inputs_for_oracle, walk_samples_for_oracle, walk_targets_for_oracle,
             },
         },
         view::{BlockSource, SourceView, ViewFacts},
@@ -52,8 +52,16 @@ struct Case {
     limit: i32,
     multiplier: f32,
     breaker: bool,
-    samples: Vec<[i32; 5]>,
+    sample: bool,
+    #[serde(flatten)]
+    facts: Facts,
     result: Option<Answer>,
+}
+
+#[derive(Default, Debug, PartialEq, Deserialize)]
+struct Facts {
+    samples: Vec<[i32; 5]>,
+    targets: Vec<i64>,
 }
 
 #[derive(Deserialize)]
@@ -90,7 +98,7 @@ impl BlockSource for Terrain {
 }
 
 impl Case {
-    fn replay(&self, samples: &mut Vec<[i32; 5]>) -> Result<Option<Answer>, String> {
+    fn replay(&self, facts: &mut Facts) -> Result<Option<Answer>, String> {
         let mut states = HashMap::new();
         for &[x, y, z, end_x, end_y, end_z, state] in &self.fills {
             for i in x..=end_x {
@@ -128,8 +136,18 @@ impl Case {
             max_visited_nodes: self.limit,
             max_visited_nodes_multiplier: self.multiplier,
         };
-        if !self.samples.is_empty() {
-            *samples = walk_samples_for_oracle(
+        if self.name.starts_with("nether_") {
+            facts.targets = walk_targets_for_oracle(
+                &view,
+                &mut entity,
+                [7, 8, 14, 15, 16, 22, 23]
+                    .into_iter()
+                    .map(|x| BlockPos::new(x, 60, 2)),
+            )
+            .ok_or("missing target scorer")?;
+        }
+        if self.sample {
+            facts.samples = walk_samples_for_oracle(
                 &view,
                 &request,
                 (14..=16).flat_map(|x| (59..=61).map(move |y| BlockPos::new(x, y, 2))),
@@ -212,8 +230,8 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         if !case.name.starts_with(prefix) || !names.insert(case.name.clone()) {
             return Err(format!("unexpected case {}", case.name));
         }
-        let mut samples = Vec::new();
-        let mut actual = case.replay(&mut samples)?;
+        let mut facts = Facts::default();
+        let mut actual = case.replay(&mut facts)?;
         if let Some(expected) = &case.result {
             nodes += expected.nodes.len();
             reached += usize::from(expected.reached);
@@ -221,10 +239,10 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         }
         if break_test
             && actual == case.result
-            && samples == case.samples
+            && facts == case.facts
             && let Some(path) = &mut actual
         {
-            if let Some(sample) = samples.get_mut(4) {
+            if let Some(sample) = facts.samples.get_mut(4) {
                 sample[4] ^= 1;
             } else if path.truncated {
                 path.truncated = false;
@@ -233,11 +251,11 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
             broken += 1;
         }
-        if samples != case.samples {
+        if facts != case.facts {
             if mismatches < show {
                 println!(
                     "{} cells: official {:?}, Bamboo {:?}",
-                    case.name, case.samples, samples
+                    case.name, case.facts, facts
                 );
             }
             mismatches += 1;

@@ -370,6 +370,32 @@ pub fn enable_break_doors_for_oracle(mob: &mut super::Mob) {
     super::zombie_spawn::set_can_break_doors(mob, true);
 }
 
+/// 分别取传感器找到的驱赶物和候选目标的评分。
+/// Sample the sensed repellent and the walk-target scores independently of path costs.
+#[cfg(feature = "oracle-samples")]
+pub fn walk_targets_for_oracle(
+    view: &dyn BlockView,
+    entity: &mut crate::entity::Entity,
+    targets: impl Iterator<Item = BlockPos>,
+) -> Option<Vec<i64>> {
+    let origin = entity.block_position();
+    let mob = entity.kind.mob_mut()?;
+    let repellent = match mob.mob_type {
+        super::MobType::Hoglin => {
+            mob.hoglin.nearest_repellent = super::hoglin_ai::find_nearest_repellent(view, origin);
+            mob.hoglin.nearest_repellent
+        }
+        super::MobType::Piglin => super::piglin_ai::find_nearest_repellent(view, origin),
+        _ => None,
+    };
+    let mut values = vec![repellent.map_or(i64::MIN, BlockPos::pack)];
+    values
+        .extend(targets.map(|pos| {
+            i64::from(super::goals::walk_target_value(mob, view, pos).to_bits() as i32)
+        }));
+    Some(values)
+}
+
 /// 寻路请求：起点由生物快照决定，终点一个格子。以后独立的寻路阶段按它去重。
 ///
 /// A path request; a later dedicated pathfinding phase can deduplicate on it.

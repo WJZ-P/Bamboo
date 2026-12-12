@@ -16,6 +16,11 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Mob;
+import net.minecraft.world.entity.PathfinderMob;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
+import net.minecraft.world.entity.ai.sensing.HoglinSpecificSensor;
+import net.minecraft.world.entity.ai.sensing.PiglinSpecificSensor;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.PathNavigationRegion;
@@ -63,6 +68,7 @@ public final class PathOracle {
                 oracle.walls();
                 oracle.aerial();
                 oracle.doors();
+                oracle.nether();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -78,7 +84,8 @@ public final class PathOracle {
             boolean truncated, List<int[]> nodes) {}
     private record Case(String name, String mob, List<int[]> fills, int[] missing,
             int[] start, boolean grounded, int[] goal, float distance, int range,
-            int limit, float multiplier, boolean breaker, List<int[]> samples, Result result) {}
+            int limit, float multiplier, boolean breaker, boolean sample, List<int[]> samples,
+            List<Long> targets, Result result) {}
 
     private static int bits(float value) {
         return Float.floatToRawIntBits(value);
@@ -154,6 +161,7 @@ public final class PathOracle {
         update.setAccessible(true);
         update.invoke(mob);
         var region = new PathNavigationRegion(level, new BlockPos(-16, 38, -32), new BlockPos(47, 84, 31));
+        List<Long> targets = name.startsWith("nether_") ? walkTargets(level, (PathfinderMob) mob) : List.of();
         var evaluator = mob.getNavigation().getNodeEvaluator();
         List<int[]> samples = new ArrayList<>();
         if (terrain.sample) {
@@ -176,7 +184,7 @@ public final class PathOracle {
                 distance, range, multiplier);
         out.println(JSON.toJson(new Case(name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
                 terrain.fills, terrain.missing, start, grounded, goal, distance, range,
-                limit, multiplier, terrain.breaker, samples, snapshot(path))));
+                limit, multiplier, terrain.breaker, terrain.sample, samples, targets, snapshot(path))));
         cases++;
     }
 
@@ -312,6 +320,60 @@ public final class PathOracle {
                     special("doors_" + actor + "_" + key + (open ? "_open" : "_closed"), type, terrain);
                 }
             }
+        }
+    }
+
+    // 驱赶物在大脑里影响选点。与 A* 的节点惩罚分开核对。
+    // Repellents affect goal selection separately from the A* node penalty.
+    private static List<Long> walkTargets(MobOracle.FakeLevel level, PathfinderMob mob) throws Exception {
+        long repellent = Long.MIN_VALUE;
+        if (mob.getType() != EntityTypes.STRIDER) {
+            var sensor = mob.getType() == EntityTypes.HOGLIN ? new HoglinSpecificSensor() : new PiglinSpecificSensor();
+            var scan = sensor.getClass().getDeclaredMethod("doTick", net.minecraft.server.level.ServerLevel.class, LivingEntity.class);
+            scan.setAccessible(true);
+            scan.invoke(sensor, level, mob);
+            repellent = mob.getBrain().getMemory(MemoryModuleType.NEAREST_REPELLENT)
+                    .map(BlockPos::asLong).orElse(Long.MIN_VALUE);
+        }
+        var first = Entity.class.getDeclaredField("firstTick");
+        first.setAccessible(true);
+        first.setBoolean(mob, false);
+        List<Long> targets = new ArrayList<>();
+        targets.add(repellent);
+        for (int x : new int[]{7, 8, 14, 15, 16, 22, 23}) {
+            targets.add((long) bits(mob.getWalkTargetValue(new BlockPos(x, 60, 2))));
+        }
+        return targets;
+    }
+
+    private void nether() throws Exception {
+        for (var type : List.of(EntityTypes.PIGLIN, EntityTypes.HOGLIN)) {
+            String name = "nether_" + BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath() + "_";
+            for (Block block : List.of(Blocks.WARPED_FUNGUS, Blocks.CRIMSON_FUNGUS, Blocks.NETHER_PORTAL,
+                    Blocks.RESPAWN_ANCHOR, Blocks.SOUL_FIRE, Blocks.SOUL_TORCH, Blocks.SOUL_LANTERN,
+                    Blocks.SOUL_CAMPFIRE, Blocks.AIR)) {
+                var terrain = new Terrain().fill(6, 59, 1, 24, 59, 4, Blocks.CRIMSON_NYLIUM.defaultBlockState())
+                        .fill(15, 60, 2, 15, 60, 2, block.defaultBlockState());
+                special(name + BuiltInRegistries.BLOCK.getKey(block).getPath(), type, terrain);
+            }
+            special(name + "unlit", type, new Terrain().barrier(Blocks.SOUL_CAMPFIRE.defaultBlockState()
+                    .setValue(BlockStateProperties.LIT, false)));
+            special(name + "nearest", type, new Terrain().barrier(Blocks.WARPED_FUNGUS.defaultBlockState())
+                    .fill(10, 60, 0, 10, 60, 0, Blocks.SOUL_TORCH.defaultBlockState())
+                    .fill(13, 60, 2, 13, 60, 2, Blocks.RESPAWN_ANCHOR.defaultBlockState()));
+        }
+        for (int depth : new int[]{1, 3}) {
+            Terrain sea = new Terrain().fill(7, 58, -2, 24, 59 + depth, 6, Blocks.LAVA.defaultBlockState());
+            sea.sample = true;
+            check("nether_strider_sea_" + depth, EntityTypes.STRIDER, sea, START, true,
+                    new int[]{20, 59 + depth, 2}, 20, 0, 224, 1);
+            sea.fill(15, 58, 0, 16, 60 + depth, 4, Blocks.BASALT.defaultBlockState());
+            check("nether_strider_island_" + depth, EntityTypes.STRIDER, sea, START, true,
+                    new int[]{20, 59 + depth, 2}, 20, 0, 224, 1);
+        }
+        for (Block block : List.of(Blocks.LAVA, Blocks.FIRE, Blocks.MAGMA_BLOCK, Blocks.WATER)) {
+            special("nether_strider_" + BuiltInRegistries.BLOCK.getKey(block).getPath(), EntityTypes.STRIDER,
+                    new Terrain().barrier(block.defaultBlockState()));
         }
     }
 }
