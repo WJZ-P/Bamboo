@@ -132,6 +132,7 @@ import net.minecraft.network.protocol.configuration.ServerboundFinishConfigurati
 import net.minecraft.network.protocol.configuration.ServerboundSelectKnownPacks;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
 import net.minecraft.network.protocol.game.ClientboundAddEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundAddTransientBlockPacket;
 import net.minecraft.network.protocol.game.ClientboundAwardStatsPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockChangedAckPacket;
 import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
@@ -490,6 +491,7 @@ public final class Probe {
             "handleServerData",
             "handleTagQueryPacket",
             "handleAddEntity",
+            "handleAddTransientBlockPacket",
             "handleAddObjective",
             "handleSetDisplayObjective",
             "handleSetObjective",
@@ -2915,6 +2917,10 @@ public final class Probe {
             BlockState sand = Blocks.SAND.defaultBlockState();
             await("falling: the sand lands", 15_000, () -> sand.equals(observer.blocks.get(landing)));
             await("falling: the entity is removed", 10_000, () -> !observer.remotes.containsKey(fallingId));
+            String placed = landing.toShortString() + " " + Block.getId(sand);
+            check("falling: update and transient block precede removal at the landing position",
+                    java.util.Collections.indexOfSubList(observer.events, List.of(
+                            "block " + placed, "transient " + placed, "remove " + fallingId)) >= 0);
             actor.edits.add(new Edit(landing, sand));
 
             BlockPos tntGround = feet.offset(0, -1, 20);
@@ -6010,6 +6016,10 @@ public final class Probe {
             handlers.put("handleRotateMob", value -> onRotateHead((ClientboundRotateHeadPacket) value));
             handlers.put("handleSwingAnimation", value -> onSwing((ClientboundSwingAnimationPacket) value));
             handlers.put("handleSetEquipment", value -> onEquipment((ClientboundSetEquipmentPacket) value));
+            handlers.put("handleAddTransientBlockPacket", value -> {
+                var packet = (ClientboundAddTransientBlockPacket) value;
+                events.add("transient " + packet.getPos().toShortString() + " " + Block.getId(packet.getBlockState()));
+            });
             handlers.put("handleBlockUpdate", value -> onBlockUpdate((ClientboundBlockUpdatePacket) value));
             handlers.put("handleChunkBlocksUpdate",
                     value -> onSectionBlocksUpdate((ClientboundSectionBlocksUpdatePacket) value));
