@@ -113,7 +113,7 @@ pub struct PushBody {
 pub trait PushPlayers {
     /// 蜂蜜带动用自己的查询谓词，可以包含着地的旁观者。
     /// Honey uses its own query predicate, which can include grounded spectators.
-    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32));
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, u64));
     /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
     fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
     /// 当场移动并更新索引，返回活塞沿途要结算的访问（方块和流体，带步号）。
@@ -315,7 +315,12 @@ impl World<'_> {
                 _ => false,
             };
             if !row.removed && !ignores_push {
-                collect(row.position, row.uid, row.uid, false);
+                collect(
+                    row.position,
+                    self.level.entities_table().section_order(row.uid),
+                    row.uid,
+                    false,
+                );
             }
         });
         if let Some(players) = self.level.push_players() {
@@ -323,8 +328,8 @@ impl World<'_> {
                 collect(feet, joined, uid, true)
             });
         }
-        // 官方按最近一次进入该段的顺序访问。这里保留索引内顺序，实体离段再返回也保留原排序键。
-        // Vanilla orders by the most recent entry into the section. The index keeps its original key on reentry.
+        // 推动前取一次名单，段内按最近一次进入的先后。
+        // Snapshot the targets before pushing in order of last entry into each section.
         targets.sort_unstable();
         targets.into_iter().map(|(_, _, uid, player)| (uid, player))
     }

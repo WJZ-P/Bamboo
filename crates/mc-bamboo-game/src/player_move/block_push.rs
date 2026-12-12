@@ -20,7 +20,7 @@ pub(super) fn push_bounds(player: &Player) -> Aabb {
 }
 
 impl PushPlayers for RegionLevel<'_> {
-    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32)) {
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, u64)) {
         let Some(side) = &self.player_side else {
             return;
         };
@@ -304,6 +304,29 @@ mod tests {
         World,
         state::{BED_PART, BedPart, FACING, HORIZONTAL_FACING, OCCUPIED, POWERED},
     };
+
+    #[test]
+    fn piston_player_order_tracks_the_feet_section() {
+        let mut region = Region::new(2, 2, false);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        for n in [1, 2] {
+            region.insert_player(Player::new(
+                PlayerId(n),
+                Uuid::from_u128(n as u128),
+                format!("Walker{n}"),
+                GameMode::Survival,
+                Default::default(),
+                at,
+            ));
+        }
+        let order = region.players[&PlayerId(2)].push_order;
+        let player = region.players.get_mut(&PlayerId(1)).unwrap();
+        player.set_position(&mut region.player_grid, Vec3::new(1.5, 64.0, 0.5));
+        assert!(player.push_order < order);
+        player.set_position(&mut region.player_grid, Vec3::new(1.5, 63.99, 0.5));
+        player.set_position(&mut region.player_grid, at);
+        assert!(player.push_order > order);
+    }
 
     #[test]
     fn piston_moves_the_player_grid_and_presses_the_plate_before_player_tick() {

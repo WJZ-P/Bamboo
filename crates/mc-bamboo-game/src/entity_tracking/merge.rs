@@ -461,6 +461,11 @@ mod tests {
             .map(|id| packet_body(&RemoveEntities { entity_ids: &[id] }));
         for threads in [0, 2] {
             assert_eq!(replay_piston_removals(threads, false), removals);
+            let [first, second] = &removals;
+            assert_eq!(
+                replay_piston_removals(threads, true),
+                [second.clone(), first.clone()]
+            );
         }
     }
 
