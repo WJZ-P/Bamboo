@@ -84,7 +84,7 @@ pub fn random_teleport_target(
 ) -> Option<Vec3> {
     let clamped = view.world_border().clamp_vec3(wanted);
     let mut pos = BlockPos::containing(clamped);
-    if !view.is_loaded(pos) {
+    if !view.has_chunk(pos.chunk()) {
         return None;
     }
     let mut y = wanted.y;

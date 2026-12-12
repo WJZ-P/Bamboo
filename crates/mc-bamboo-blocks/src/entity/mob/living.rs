@@ -769,6 +769,16 @@ pub(crate) fn nav_mob_own(me: &Entity, mob: &Mob, view: &dyn BlockView) -> NavMo
     }
 }
 
+/// `Entity.getLightLevelDependentMagicValue` 在未加载列返回零。
+/// `Entity.getLightLevelDependentMagicValue` returns zero in unloaded columns.
+pub(super) fn light_magic(view: &dyn BlockView, eye: BlockPos) -> f32 {
+    if !view.has_chunk(eye.chunk()) {
+        return 0.0;
+    }
+    let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
+    raw / (4.0 - 3.0 * raw)
+}
+
 /// `Mob.isSunBurnTick`：官方 `nextFloat` 在 `magic > 0.5` 之后取，
 /// 且 `MONSTERS_BURN` 为假时在取数之前就短路。
 fn sun_burn_tick(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) -> bool {
@@ -778,8 +788,7 @@ fn sun_burn_tick(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) -> bool {
         return false;
     }
     let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
-    let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
-    let magic = raw / (4.0 - 3.0 * raw);
+    let magic = light_magic(view, eye);
     if magic <= 0.5 {
         return false;
     }
@@ -1953,13 +1962,12 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     if mob.mob_type.is_monster_class() {
         let view = ctx.blocks();
         let eye = BlockPos::containing(Vec3::new(me.position.x, eye_y(me, mob), me.position.z));
-        let raw = view.max_local_raw_brightness(eye, view.sky_darken()) as f32 / 15.0;
         // `Blaze.getLightLevelDependentMagicValue()` 覆写成恒 1。
         // `Blaze.getLightLevelDependentMagicValue()` is overridden to always be 1.
         let magic = if mob.mob_type == super::MobType::Blaze {
             super::blaze::LIGHT_LEVEL_DEPENDENT_MAGIC_VALUE
         } else {
-            raw / (4.0 - 3.0 * raw)
+            light_magic(view, eye)
         };
         // `Raider.updateNoActionTime` 覆写成无条件加 2，不看亮度。
         // `Raider.updateNoActionTime` overrides it to an unconditional +2.

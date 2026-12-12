@@ -1360,6 +1360,7 @@ struct End {
 struct ZombieFacts {
     locates_structures: bool,
     halloween: bool,
+    single_chunk: bool,
     non_ticking_chunk: Option<mc_bamboo_core::ChunkPos>,
     /// 主世界时钟（真实时间模式逐刻推进，否则 0）。
     clock: i64,
@@ -1652,6 +1653,10 @@ impl EntityTables for MobLevel {
 impl Level for MobLevel {
     fn locates_structures(&self) -> bool {
         self.facts.locates_structures
+    }
+
+    fn chunk_is_loaded(&self, chunk: mc_bamboo_core::ChunkPos) -> bool {
+        !self.facts.single_chunk || chunk == mc_bamboo_core::ChunkPos::new(0, 0)
     }
 
     fn chunk_ticks_entities(&self, chunk: mc_bamboo_core::ChunkPos) -> bool {
@@ -3627,6 +3632,8 @@ impl Report {
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("nautilus_breed_owner", "nautilus_breed"),
                 ("frog_drop", "frog_tongue_"),
+                ("loaded_columns", "enderman_day_unloaded"),
+                ("loaded_columns", "zombie_turtle_ai_unloaded"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
                 ("brain_sensors", ""),
@@ -3733,6 +3740,10 @@ impl Report {
             facts: ZombieFacts {
                 locates_structures: false,
                 halloween: false,
+                single_chunk: matches!(
+                    case.name.as_str(),
+                    "enderman_day_unloaded" | "zombie_turtle_ai_unloaded"
+                ) && self.break_test.as_deref() != Some("loaded_columns"),
                 non_ticking_chunk: None,
                 clock: 0,
                 world_seed: 0,

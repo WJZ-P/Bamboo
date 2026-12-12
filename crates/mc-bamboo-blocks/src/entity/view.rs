@@ -655,6 +655,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         state.is_face_sturdy(face, support)
     }
 
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.0.chunk_loaded(chunk)
+    }
+
     fn is_loaded(&self, pos: BlockPos) -> bool {
         let facts = self.0.facts();
         (facts.min_y..=facts.max_y).contains(&pos.y)

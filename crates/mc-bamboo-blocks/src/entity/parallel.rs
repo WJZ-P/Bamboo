@@ -762,6 +762,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.is_face_sturdy(pos, face, support)
     }
 
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.inner.has_chunk(chunk)
+    }
+
     fn is_loaded(&self, pos: BlockPos) -> bool {
         self.inner.is_loaded(pos)
     }

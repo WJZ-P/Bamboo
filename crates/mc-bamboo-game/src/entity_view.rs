@@ -409,6 +409,10 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         })
     }
 
+    fn chunk_loaded(&self, chunk: ChunkPos) -> bool {
+        self.chunks.is_loaded(chunk)
+    }
+
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         self.tick_levels.chunk_ticks_entities(chunk)
     }

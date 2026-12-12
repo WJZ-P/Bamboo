@@ -144,6 +144,11 @@ pub trait BlockView {
     }
     fn is_face_sturdy(&self, pos: BlockPos, face: Direction, support: SupportType) -> bool;
     fn is_loaded(&self, pos: BlockPos) -> bool;
+    /// `LevelReader.hasChunk` 只看水平区块，不检查候选方块的高度。
+    /// `LevelReader.hasChunk` tests the column independently of the candidate's height.
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.is_loaded(BlockPos::new(chunk.x << 4, self.min_y(), chunk.z << 4))
+    }
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool;
     fn min_y(&self) -> i32;
     fn max_y(&self) -> i32;
@@ -913,6 +918,10 @@ impl BlockView for World<'_> {
 
     fn is_face_sturdy(&self, pos: BlockPos, face: Direction, support: SupportType) -> bool {
         World::is_face_sturdy(self, pos, face, support)
+    }
+
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.level().chunk_is_loaded(chunk)
     }
 
     fn is_loaded(&self, pos: BlockPos) -> bool {

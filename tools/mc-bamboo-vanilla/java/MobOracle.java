@@ -5379,6 +5379,11 @@ public final class MobOracle {
             swim.fill(-10, 56, -10, 10, 62, 10, Scenes.WATER);
             swim.mob(60, 0.5, 59.0, 0.5, 0.0F, 31L, 0);
             scenes.add(swim);
+            Scene edge = new Scene("zombie_turtle_ai_unloaded").ticks(400);
+            edge.fill(-10, 55, -10, 10, 55, 10, Scenes.STONE);
+            edge.fill(-10, 56, -10, 10, 62, 10, Scenes.WATER);
+            edge.mob(60, 0.5, 59.0, 0.5, 0.0F, 31L, 0);
+            scenes.add(edge);
             // 带蛋的海龟：家就在脚下的沙子里，过一会儿找一块沙子产下 1–4 枚蛋。
             // 逐刻比带蛋 / 正在产卵 / 产卵计数 / 家方块，蛋放下那一刻方块表散列 `bh` 会变。
             // A turtle carrying an egg: home is the sand underfoot; after a while it finds
@@ -6366,6 +6371,13 @@ public final class MobOracle {
                 day.mob(43, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
                 day.player(11.5, 64.0, 0.5, Items.AIR);
                 scenes.add(day);
+                Scene edge = new Scene("enderman_day_unloaded").ticks(1200).difficulty(2);
+                edge.clockStart = 1000;
+                edge.monstersBurn = true;
+                edge.fill(-12, 63, -12, 12, 63, 12, bedrock);
+                edge.mob(43, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+                edge.player(11.5, 64.0, 0.5, Items.AIR);
+                scenes.add(edge);
                 // 夜里淋雨：每刻 1 点溺水伤害，偶尔传送躲雨。
                 // In the rain at night: 1 drown damage a tick and the occasional dodge.
                 Scene rain = new Scene("enderman_rain").ticks(80).difficulty(2);
@@ -41143,6 +41155,8 @@ public final class MobOracle {
             official.server.sequences = new RandomSequences();
         }
         FakeLevel level = FakeLevel.create(official);
+        level.singleChunk = scene.name.endsWith("_unloaded") && (scene.name.startsWith("enderman_day_")
+                || scene.name.startsWith("zombie_turtle_ai_"));
         // `EntityReference` 找不到实体时会查所有维度（被炸的牛记着已经消失的苦力怕）。
         // `EntityReference` falls back to every dimension when the entity is gone.
         java.util.Map<Object, Object> levels = new java.util.LinkedHashMap<>();
@@ -48594,6 +48608,7 @@ public final class MobOracle {
         }
 
         private boolean raidSurface;
+        private boolean singleChunk;
         private ChunkPos nonTickingChunk;
 
         @Override
@@ -48672,7 +48687,7 @@ public final class MobOracle {
 
         @Override
         public boolean hasChunk(int chunkX, int chunkZ) {
-            return true;
+            return !singleChunk || (chunkX == 0 && chunkZ == 0);
         }
 
         @Override
