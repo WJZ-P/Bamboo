@@ -27327,7 +27327,8 @@ public final class MobOracle {
             "nether_fireball_cow_no_grief",
             "nether_hoglin_idle_11", "nether_hoglin_idle_23", "nether_hoglin_player",
             "nether_hoglin_baby_player", "nether_hoglin_repellent", "nether_hoglin_zombify",
-            "nether_hoglin_retaliate", "nether_hoglin_kill", "nether_zoglin_cow",
+            "nether_hoglin_retaliate", "nether_hoglin_hit_clear", "nether_hoglin_hit_wall",
+            "nether_hoglin_hit_far", "nether_hoglin_kill", "nether_zoglin_cow",
             "nether_hoglin_baby_flee", "nether_zoglin_player", "nether_zoglin_kill",
             "nether_hoglin_piglin_hunt", "nether_hoglin_piglin_retreat", "nether_hoglin_piglin_ride");
 
@@ -27480,6 +27481,16 @@ public final class MobOracle {
                 // The overworld: a zoglin with 200 ticks of nausea on tick 301.
                 spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 341, 0});
                 ticks = 340;
+            }
+            case "nether_hoglin_hit_clear", "nether_hoglin_hit_wall", "nether_hoglin_hit_far" -> {
+                spawns.add(new double[] {4, 0.5, 64.0, 0.5, 0, 0, 0, 311, 0});
+                playerSpec = new double[] {name.endsWith("_far") ? 17.5 : 6.5, 64.0, 0.5, 90.0, 0.0};
+                if (name.endsWith("_wall")) {
+                    for (int y = 64; y <= 67; y++) for (int z = -6; z <= 6; z++) {
+                        level.blocks.put(BlockPos.asLong(3, y, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                ticks = 32;
             }
             case "nether_hoglin_retaliate" -> {
                 // 僵尸疣猪兽打旁边的成年疣猪兽：挨打的还手并叫同伴一起打，互相顶飞。
@@ -27682,6 +27693,9 @@ public final class MobOracle {
                 if (player != null) {
                     if (player.damageCooldownTime > 0) player.damageCooldownTime--;
                     if (player.hurtTime > 0) player.hurtTime--;
+                }
+                if (tick == 1 && name.startsWith("nether_hoglin_hit_")) {
+                    ticking.getFirst().hurtServer(level, level.damageSources().playerAttack(player), 1.0F);
                 }
                 if ((name.equals("nether_blaze_kill") || name.equals("nether_ghast_kill")
                         || name.equals("nether_hoglin_kill") || name.equals("nether_zoglin_kill")) && tick == 1) {
