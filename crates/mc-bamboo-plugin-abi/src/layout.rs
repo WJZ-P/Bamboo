@@ -224,3 +224,7 @@ record_layout!(LecternTake; header: EventHeader, player: Handle, dimension: Hand
 record_layout!(BookEdit; header: EventHeader, player: Handle, slot: i32, signing: u8, title: Str, pages: *const Str, count: usize);
 record_layout!(PlayerMove; header: EventHeader, player: Handle, from: Location, to: Location, from_yaw: f32, from_pitch: f32, yaw: f32, pitch: f32, on_ground: u8);
 record_layout!(InventorySearch; header: EventHeader, dimension: Handle, origin: BlockPos, target: BlockPos, cart: Handle, container: Handle, found: u8, pull: u8, dropper: u8);
+record_layout!(ClientOptions; header: EventHeader, player: Handle, language: Str, view_distance: i32, chat_visibility: u8, chat_colors: u8, model_customisation: u8, main_hand: u8, text_filtering: u8, allows_listing: u8, particle_status: u8);
+record_layout!(LocaleChange; header: EventHeader, player: Handle, previous: Str, language: Str);
+record_layout!(ResourcePackStatus; header: EventHeader, player: Handle, pack: Uuid, action: u8);
+record_layout!(PlayerInput; header: EventHeader, player: Handle, previous: u8, flags: u8);

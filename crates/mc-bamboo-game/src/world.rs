@@ -5123,9 +5123,21 @@ impl World {
         id: PlayerId,
         information: ClientInformation,
     ) {
-        let Some(player) = self.region_of(island).players.get_mut(&id) else {
+        use mc_bamboo_plugin::abi;
+        let region = self.region_of(island);
+        let Some(player) = region.players.get_mut(&id) else {
             return;
         };
+        let hooks = &region.extended_hooks;
+        if hooks.contains(abi::CLIENT_OPTIONS) | hooks.contains(abi::LOCALE_CHANGE) {
+            crate::plugin::client_options(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                &information,
+                hooks,
+            );
+        }
         player.client = information;
 
         let show = player.shows_hat();

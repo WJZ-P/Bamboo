@@ -105,6 +105,10 @@
 | 128 | `BOOK_EDIT` | `BookEdit` | 56 / 8 | `player@8 Handle` `slot@16 i32` `signing@20 u8` `title@24 Str` `pages@40 *const Str` `count@48 usize` | 可取消 |
 | 129 | `PLAYER_MOVE` | `PlayerMove` | 104 / 8 | `player@8 Handle` `from@16 Location` `to@48 Location` `from_yaw@80 f32` `from_pitch@84 f32` `yaw@88 f32` `pitch@92 f32` `on_ground@96 u8` | 可取消 |
 | 130 | `INVENTORY_SEARCH` | `InventorySearch` | 64 / 8 | `dimension@8 Handle` `origin@16 BlockPos` `target@28 BlockPos` `cart@40 Handle` `container@48 Handle` `found@56 u8` `pull@57 u8` `dropper@58 u8` | 可取消 |
+| 131 | `CLIENT_OPTIONS` | `ClientOptions` | 48 / 8 | `player@8 Handle` `language@16 Str` `view_distance@32 i32` `chat_visibility@36 u8` `chat_colors@37 u8` `model_customisation@38 u8` `main_hand@39 u8` `text_filtering@40 u8` `allows_listing@41 u8` `particle_status@42 u8` | 只读 |
+| 132 | `LOCALE_CHANGE` | `LocaleChange` | 48 / 8 | `player@8 Handle` `previous@16 Str` `language@32 Str` | 只读 |
+| 133 | `RESOURCE_PACK_STATUS` | `ResourcePackStatus` | 40 / 8 | `player@8 Handle` `pack@16 Uuid` `action@32 u8` | 只读 |
+| 134 | `PLAYER_INPUT` | `PlayerInput` | 24 / 8 | `player@8 Handle` `previous@16 u8` `flags@17 u8` | 只读 |
 
 ## 监听位
 

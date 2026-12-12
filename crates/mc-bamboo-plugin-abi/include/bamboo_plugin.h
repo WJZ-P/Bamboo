@@ -1692,6 +1692,41 @@ typedef struct BambooInventorySearch {
     uint8_t pull;
     uint8_t dropper;
 } BambooInventorySearch;
+#define BAMBOO_CLIENT_OPTIONS ((uint16_t)131)
+typedef struct BambooClientOptions {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr language;
+    int32_t view_distance;
+    uint8_t chat_visibility;
+    uint8_t chat_colors;
+    uint8_t model_customisation;
+    uint8_t main_hand;
+    uint8_t text_filtering;
+    uint8_t allows_listing;
+    uint8_t particle_status;
+} BambooClientOptions;
+#define BAMBOO_LOCALE_CHANGE ((uint16_t)132)
+typedef struct BambooLocaleChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr previous;
+    BambooStr language;
+} BambooLocaleChange;
+#define BAMBOO_RESOURCE_PACK_STATUS ((uint16_t)133)
+typedef struct BambooResourcePackStatus {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooUuid pack;
+    uint8_t action;
+} BambooResourcePackStatus;
+#define BAMBOO_PLAYER_INPUT ((uint16_t)134)
+typedef struct BambooPlayerInput {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t previous;
+    uint8_t flags;
+} BambooPlayerInput;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

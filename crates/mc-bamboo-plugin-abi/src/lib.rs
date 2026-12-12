@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = INVENTORY_SEARCH as usize + 1;
+pub const EVENT_COUNT: usize = PLAYER_INPUT as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -156,6 +156,10 @@ pub const fn cancellable(kind: u16) -> bool {
                 | PLAYER_ITEM_BREAK
                 | COOK_START
                 | FURNACE_EXTRACT
+                | CLIENT_OPTIONS
+                | LOCALE_CHANGE
+                | RESOURCE_PACK_STATUS
+                | PLAYER_INPUT
         )
 }
 

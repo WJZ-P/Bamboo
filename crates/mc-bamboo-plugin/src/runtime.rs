@@ -707,6 +707,10 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BookEdit",
     "PlayerMove",
     "InventorySearch",
+    "ClientOptions",
+    "LocaleChange",
+    "ResourcePackStatus",
+    "PlayerInput",
     "command",
     "suggestion",
     "task",
@@ -1234,7 +1238,11 @@ PrepareEnchant:PREPARE_ENCHANT,
 LecternTake:LECTERN_TAKE,
 BookEdit:BOOK_EDIT,
 PlayerMove:PLAYER_MOVE,
-InventorySearch:INVENTORY_SEARCH);
+InventorySearch:INVENTORY_SEARCH,
+ClientOptions:CLIENT_OPTIONS,
+LocaleChange:LOCALE_CHANGE,
+ResourcePackStatus:RESOURCE_PACK_STATUS,
+PlayerInput:PLAYER_INPUT);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

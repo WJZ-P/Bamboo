@@ -841,6 +841,12 @@ pub(crate) fn on_player_input(region: &mut Region, id: PlayerId, flags: u8) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_INPUT)
+    {
+        crate::plugin::player_input(&mut region.plugins, region.global.time.0, player, flags);
+    }
     player.sync.last_input_flags = flags;
     if !refused {
         set_shift_key_down(player, shift);

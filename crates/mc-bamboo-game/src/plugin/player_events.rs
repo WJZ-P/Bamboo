@@ -626,3 +626,95 @@ pub(crate) fn toggle(
         },
     )
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn client_options(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    next: &mc_bamboo_protocol::packet::play::ClientInformation,
+    hooks: &mc_bamboo_plugin::ExtendedHooks,
+) {
+    if hooks.contains(abi::CLIENT_OPTIONS) && p.client != *next {
+        subject_event(
+            local,
+            now,
+            p,
+            abi::ClientOptions {
+                header: header::<abi::ClientOptions>(),
+                player: handle(p.id),
+                language: abi::Str::borrowed(&next.language),
+                view_distance: i32::from(next.view_distance),
+                chat_visibility: next.chat_visibility as u8,
+                chat_colors: u8::from(next.chat_colors),
+                model_customisation: next.model_customisation,
+                main_hand: next.main_hand as u8,
+                text_filtering: u8::from(next.text_filtering_enabled),
+                allows_listing: u8::from(next.allows_listing),
+                particle_status: next.particle_status as u8,
+            },
+        );
+    }
+    if hooks.contains(abi::LOCALE_CHANGE) && p.client.language != next.language {
+        subject_event(
+            local,
+            now,
+            p,
+            abi::LocaleChange {
+                header: header::<abi::LocaleChange>(),
+                player: handle(p.id),
+                previous: abi::Str::borrowed(&p.client.language),
+                language: abi::Str::borrowed(&next.language),
+            },
+        );
+    }
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn resource_pack_status(
+    r: &mut Region,
+    id: PlayerId,
+    pack: uuid::Uuid,
+    action: mc_bamboo_protocol::packet::configuration::ResourcePackAction,
+) {
+    let Some(p) = r.players.get(&id) else { return };
+    let (high, low) = pack.as_u64_pair();
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::ResourcePackStatus {
+            header: header::<abi::ResourcePackStatus>(),
+            player: handle(id),
+            pack: abi::Uuid { high, low },
+            action: action as u8,
+        },
+    );
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn player_input(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    flags: u8,
+) {
+    let previous = p.sync.last_input_flags & 0x7f;
+    let flags = flags & 0x7f;
+    if previous != flags {
+        subject_event(
+            local,
+            now,
+            p,
+            abi::PlayerInput {
+                header: header::<abi::PlayerInput>(),
+                player: handle(p.id),
+                previous,
+                flags,
+            },
+        );
+    }
+}

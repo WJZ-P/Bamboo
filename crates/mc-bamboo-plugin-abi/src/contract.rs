@@ -3199,6 +3199,72 @@ macro_rules! records {
                 /// 投掷器为一 / One for a dropper.
                 dropper: u8,
             });
+        number!(/// 游戏中客户端设置变化，只读 / Changed client settings in play, read only.
+            CLIENT_OPTIONS: u16 = 131);
+        record!(/// 游戏中客户端设置变化，只读 / Changed client settings in play, read only.
+            ClientOptions {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 语言 / Language.
+                language: Str,
+                /// 请求的视距 / Requested view distance.
+                view_distance: i32,
+                /// 聊天可见性 / Chat visibility.
+                chat_visibility: u8,
+                /// 聊天颜色 / Chat colors.
+                chat_colors: u8,
+                /// 皮肤部件掩码 / Skin part mask.
+                model_customisation: u8,
+                /// 主手，右为一 / Main hand, one for right.
+                main_hand: u8,
+                /// 过滤文本 / Filter text.
+                text_filtering: u8,
+                /// 允许列出 / Allow listing.
+                allows_listing: u8,
+                /// 粒子设置 / Particle status.
+                particle_status: u8,
+            });
+        number!(/// 游戏中语言变化，只读 / Language changed in play, read only.
+            LOCALE_CHANGE: u16 = 132);
+        record!(/// 游戏中语言变化，只读 / Language changed in play, read only.
+            LocaleChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 原语言 / Previous language.
+                previous: Str,
+                /// 新语言 / New language.
+                language: Str,
+            });
+        number!(/// 游戏中资源包回应，只读 / Resource pack reply in play, read only.
+            RESOURCE_PACK_STATUS: u16 = 133);
+        record!(/// 游戏中资源包回应，只读 / Resource pack reply in play, read only.
+            ResourcePackStatus {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 资源包标识 / Pack identifier.
+                pack: Uuid,
+                /// 协议回应序号 0–7 / Protocol response ordinal 0–7.
+                action: u8,
+            });
+        number!(/// 客户端输入变化，只读 / Changed client input, read only.
+            PLAYER_INPUT: u16 = 134);
+        record!(/// 客户端输入变化，只读 / Changed client input, read only.
+            PlayerInput {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 上次输入位 / Previous input bits.
+                previous: u8,
+                /// 新输入位 / New input bits.
+                flags: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -854,6 +854,14 @@ pub enum EventData<'a> {
     PlayerMove(abi::PlayerMove),
     /// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
     InventorySearch(abi::InventorySearch),
+    /// 游戏中客户端设置变化，只读 / Changed client settings in play, read only.
+    ClientOptions(abi::ClientOptions, &'a str),
+    /// 游戏中语言变化，只读 / Language changed in play, read only.
+    LocaleChange(&'a str, &'a str),
+    /// 游戏中资源包回应，只读 / Resource pack reply in play, read only.
+    ResourcePackStatus(abi::ResourcePackStatus),
+    /// 客户端输入变化，只读 / Changed client input, read only.
+    PlayerInput(abi::PlayerInput),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1393,6 +1401,31 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (e.player, EventData::PlayerMove(e))
         }
         abi::INVENTORY_SEARCH => (0, EventData::InventorySearch(record!(abi::InventorySearch))),
+        abi::CLIENT_OPTIONS => {
+            let e = record!(abi::ClientOptions);
+            (
+                e.player,
+                EventData::ClientOptions(e, unsafe { e.language.as_str() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::LOCALE_CHANGE => {
+            let e = record!(abi::LocaleChange);
+            (
+                e.player,
+                EventData::LocaleChange(
+                    unsafe { e.previous.as_str() }.ok_or(Status::INVALID)?,
+                    unsafe { e.language.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::RESOURCE_PACK_STATUS => {
+            let e = record!(abi::ResourcePackStatus);
+            (e.player, EventData::ResourcePackStatus(e))
+        }
+        abi::PLAYER_INPUT => {
+            let e = record!(abi::PlayerInput);
+            (e.player, EventData::PlayerInput(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))
