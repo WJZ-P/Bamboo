@@ -447,13 +447,6 @@ pub trait LevelView {
         None
     }
 
-    /// 战利品表标签成员，顺序与加载后的注册表一致。空标签应返回 Some(vec![])。
-    ///
-    /// Members of a loot-table tag in registry order. A known empty tag returns Some(vec![]).
-    fn loot_table_tag(&self, _name: &str) -> Option<Vec<String>> {
-        None
-    }
-
     /// 已加载的物品修饰器；同一个注册项在一次求值中应返回同一个 Arc。缺省读这个世界
     /// 当前数据代的那一份（官方没有内置的修饰器）。
     ///

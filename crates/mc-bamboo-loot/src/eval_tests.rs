@@ -83,17 +83,6 @@ impl LevelView for TestLevel {
         }
     }
 
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        match name {
-            "minecraft:custom_pack_tag" => Some(Vec::new()),
-            "minecraft:desert_archaeology" => Some(vec![
-                "minecraft:archaeology/desert_pyramid".to_owned(),
-                "minecraft:archaeology/desert_well".to_owned(),
-            ]),
-            _ => None,
-        }
-    }
-
     fn item_modifier(&self, name: &str) -> Option<std::sync::Arc<LootFunction>> {
         static LOOP: std::sync::OnceLock<std::sync::Arc<LootFunction>> = std::sync::OnceLock::new();
         (name == "minecraft:recursive_modifier").then(|| {
@@ -1188,26 +1177,6 @@ fn entry_kinds_follow_the_official_composition() {
     assert_eq!(from_slots[0].item, items::DIAMOND);
     assert_eq!(from_slots[0].count, 3);
 
-    // `#` 战利品表标签：官方 26.3 数据包没有这类标签，空标签展开成空列表，
-    // 不再报不支持，选中后不产出物品。
-    // `#` loot table tag: vanilla 26.3 has none; an empty tag expands to nothing
-    // instead of reporting unsupported, and produces no items.
-    let tagged = LootTable::parse(&json!({
-        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": "#minecraft:custom_pack_tag"}]}]
-    }))
-    .unwrap();
-    assert!(tagged.get_random_items(&level, &random).unwrap().is_empty());
-    for expand in [false, true] {
-        let table = LootTable::parse(&json!({
-            "pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table",
-                "value": "#minecraft:desert_archaeology", "expand": expand}]}]
-        }))
-        .unwrap();
-        let products = table
-            .get_random_items(&level, &LegacyRandom::new(42))
-            .unwrap();
-        assert_eq!(products.len(), if expand { 1 } else { 2 });
-    }
     let stack = apply(
         json!("minecraft:recursive_modifier"),
         LootStack::new(items::STONE, 1),
@@ -1978,4 +1947,47 @@ fn opaque_components_resolve_on_demand() {
         all["minecraft:enchantments"],
         json!({"minecraft:fortune": 3})
     );
+}
+
+#[test]
+fn nested_table_tags_bind_in_the_loading_generation() {
+    use crate::data::{Kind, Layers};
+    let mut layers = Layers::default();
+    layers.set_tags(
+        Kind::Table,
+        [
+            ("minecraft:custom_pack_tag".to_owned(), Vec::new()),
+            (
+                "minecraft:desert_archaeology".to_owned(),
+                vec![
+                    "minecraft:archaeology/desert_pyramid".to_owned(),
+                    "minecraft:archaeology/desert_well".to_owned(),
+                ],
+            ),
+        ]
+        .into(),
+    );
+    let data = crate::LootData::new(Default::default(), layers);
+    let parse = |name: &str, expand| {
+        data.scope(|| LootTable::parse(&json!({
+        "pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": name, "expand": expand}]}]
+    })))
+    };
+    assert!(parse("#missing", false).is_err());
+    let mut params = LootParams::new(0.0);
+    params.data = Some(&data);
+    for (name, expand, count) in [
+        ("#minecraft:custom_pack_tag", false, 0),
+        ("#desert_archaeology", false, 2),
+        ("#minecraft:desert_archaeology", true, 1),
+    ] {
+        assert_eq!(
+            parse(name, expand)
+                .unwrap()
+                .get_random_items(&params, &LegacyRandom::new(42))
+                .unwrap()
+                .len(),
+            count
+        );
+    }
 }

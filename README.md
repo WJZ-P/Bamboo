@@ -2543,7 +2543,6 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - 工作站数值求值的上下文只有这种工作站的缺省方块状态和原点，没有世界视图和方块实体，随机数是这一代自己的
     流：包里的提供器用到位置、天气、容器内容或随机数时和官方不同。
   - 堆肥桶的 `compostable_*` 提供器能被引用，堆肥桶本身还读写死的概率。
-  - `minecraft:loot_table` 条目里的 `#标签` 在求值时才查。
 - 符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
   `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
 - `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。

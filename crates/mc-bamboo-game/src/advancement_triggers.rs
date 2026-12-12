@@ -276,9 +276,6 @@ impl mc_bamboo_loot::LevelView for PinnedBlock<'_> {
     fn environment_attribute(&self, name: &str, origin: Option<(i32, i32, i32)>) -> Option<Value> {
         self.inner?.environment_attribute(name, origin)
     }
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        self.inner?.loot_table_tag(name)
-    }
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
         self.inner?.command_storage(name)
     }

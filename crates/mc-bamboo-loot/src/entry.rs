@@ -60,7 +60,6 @@ enum EntryBody {
 #[derive(Debug)]
 pub(crate) enum TableValue {
     Named(String),
-    Tagged(String),
     Inline(Box<LootTable>),
 }
 
@@ -96,7 +95,6 @@ pub(crate) enum CandidateBody<'a> {
     Items(&'a [i32]),
     /// 没有展开的嵌套表：选中后依次求值这些表。
     Tables(&'a [TableValue]),
-    TaggedTable(std::sync::Arc<LootTable>),
     /// `slots`：`slot_source` 的 JSON 文本。
     ///
     /// `slots`: the JSON text of `slot_source`.
@@ -221,16 +219,6 @@ impl LootEntry {
             EntryBody::Nested { tables, expand } => {
                 if *expand {
                     for table in tables {
-                        if let TableValue::Tagged(name) = table {
-                            for name in tag_members(context, name)? {
-                                output.push(Candidate {
-                                    weight,
-                                    body: CandidateBody::TaggedTable(context.data().table(&name)?),
-                                    modifiers: outer.clone(),
-                                });
-                            }
-                            continue;
-                        }
                         output.push(Candidate {
                             weight,
                             body: CandidateBody::Tables(std::slice::from_ref(table)),
@@ -306,24 +294,12 @@ impl Candidate<'_> {
                             let table = context.data().table(name)?;
                             table.get_random_items_raw(context, depth + 1, &mut emit)?;
                         }
-                        TableValue::Tagged(name) => {
-                            for member in tag_members(context, name)? {
-                                context.data().table(&member)?.get_random_items_raw(
-                                    context,
-                                    depth + 1,
-                                    &mut emit,
-                                )?;
-                            }
-                        }
                         TableValue::Inline(table) => {
                             table.get_random_items_raw(context, depth + 1, &mut emit)?;
                         }
                     }
                 }
                 Ok(())
-            }
-            CandidateBody::TaggedTable(table) => {
-                table.get_random_items_raw(context, depth + 1, &mut emit)
             }
             CandidateBody::Slots(source) => {
                 // `SlotLoot.createItemStack`：按槽位来源取物品，跳过空堆。
@@ -394,41 +370,42 @@ fn parse_children(map: &Map<String, Value>, kind: &str) -> Result<Vec<LootEntry>
         })
 }
 
-fn tag_members(context: &LootContext<'_, '_, '_>, name: &str) -> Result<Vec<String>> {
-    context
-        .params
-        .level
-        .and_then(|level| level.loot_table_tag(name))
-        .ok_or_else(|| LootError::Unsupported(format!("unresolved loot table tag #{name}")))
-}
-
 fn parse_tables(value: &Value) -> Result<Vec<TableValue>> {
     match value {
+        Value::String(name) if name.starts_with('#') => {
+            let name = crate::entity_parts::namespaced(&name[1..]);
+            let members = crate::data::current_tag(crate::data::Kind::Table, &name)
+                .ok_or_else(|| LootError::Invalid(format!("Unknown loot table tag #{name}")))?;
+            Ok(members
+                .into_iter()
+                .map(|member| {
+                    crate::data::record(crate::data::Kind::Table, &member);
+                    TableValue::Named(member)
+                })
+                .collect())
+        }
         Value::Array(tables) => {
             let mut result = Vec::new();
             for table in tables {
-                result.extend(parse_table(table)?);
+                result.push(parse_table(table)?);
             }
             Ok(result)
         }
-        other => parse_table(other),
+        other => Ok(vec![parse_table(other)?]),
     }
 }
 
-fn parse_table(value: &Value) -> Result<Vec<TableValue>> {
+fn parse_table(value: &Value) -> Result<TableValue> {
     match value {
         Value::String(name) => {
-            if let Some(tag) = name.strip_prefix('#') {
-                return Ok(vec![TableValue::Tagged(tag.to_owned())]);
-            }
             let name = crate::entity_parts::namespaced(name);
             crate::data::record(crate::data::Kind::Table, &name);
             if !crate::data::current(|data| data.contains(crate::data::Kind::Table, &name)) {
                 return Err(LootError::UnknownTable(name));
             }
-            Ok(vec![TableValue::Named(name)])
+            Ok(TableValue::Named(name))
         }
-        Value::Object(_) => Ok(vec![TableValue::Inline(Box::new(LootTable::parse(value)?))]),
+        Value::Object(_) => Ok(TableValue::Inline(Box::new(LootTable::parse(value)?))),
         _ => Err(LootError::Invalid(
             "loot_table value must be a name, a table or a list".to_owned(),
         )),

@@ -54,6 +54,7 @@ use self::{
 /// Everything one load produces. It never changes once built; swapping generations is
 /// swapping this `Arc`.
 pub(crate) struct DataGeneration {
+    #[cfg(feature = "oracle-samples")]
     pub(crate) server_tags: reloadable_tags::ReloadableTags,
     /// 每换一代加一。
     ///
@@ -126,6 +127,7 @@ impl DataGeneration {
 impl Default for DataGeneration {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "oracle-samples")]
             server_tags: Default::default(),
             id: 0,
             functions: FunctionLibrary::default(),
@@ -364,6 +366,7 @@ fn load(
         loot.scope(|| tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission)))?;
     Ok((
         DataGeneration {
+            #[cfg(feature = "oracle-samples")]
             server_tags,
             id,
             functions,

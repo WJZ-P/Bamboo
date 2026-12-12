@@ -262,7 +262,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 
 | 类 | 目录 | 现有内部表示 | 接口 |
 |---|---|---|---|
-| 战利品表 | `loot_table/` | `mc-bamboo-loot` 的表（已能从 JSON 建） | `LevelView::loot_table` 先查覆盖层；`loot_table_tag` 接上 |
+| 战利品表 | `loot_table/` | `mc-bamboo-loot` 的表（已能从 JSON 建） | `LootData` 按这一代解析表名和表标签，标签成员参与引用环校验 |
 | 谓词 | `predicate/` | `LootCondition` | 按名引用（`execute if predicate <名字>`、`reference` 条件）查覆盖层 |
 | 物品修饰器 | `item_modifier/` | `LootFunction` | `/item modify <名字>`、`reference` 函数 |
 | 标签 | `tags/<注册表>/` | 生成的 `&'static [i32]` | 见下 |
@@ -491,7 +491,6 @@ table_overrides::build(资源, 标签快照, 六表的标签, 上一代)  DataGe
   随机数时结果和官方不同。只改常量、按方块分支的提供器一致。
 - 堆肥桶的 `compostable_*` 提供器在表里、能被引用，但堆肥桶本身还读写死的概率。
 - 内联参数在解析期检查一次、执行时再解码一次。
-- `minecraft:loot_table` 条目的 `#标签` 在求值时经 `LevelView::loot_table_tag` 查，不在解析期展开。
 - 交易集、`villager_trade` 是世界注册表（第三期），这里只让它们解析时看这一代的标签。
 
 ## 10.5 数字标签的读者按世界绑定（已实现）

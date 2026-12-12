@@ -542,14 +542,6 @@ impl LevelView for FishingLevelView<'_> {
         &self.global.data.loot
     }
 
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        self.global
-            .data
-            .server_tags
-            .get("loot_table", name)
-            .map(<[String]>::to_vec)
-    }
-
     fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
         self.global.data.recipe_source.manager()
     }
