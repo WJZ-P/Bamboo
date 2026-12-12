@@ -198,6 +198,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_DEATH, hooks::DEATH),
         (abi::EXPLOSION_PRIME, hooks::PRIME),
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
+        (abi::ENTITY_TELEPORT, hooks::TELEPORT),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             mask |= bit;
@@ -466,6 +467,20 @@ impl BlockHooks for Bound {
                     item: handle(PlayerId(item)),
                     item_id: stack.item,
                     count: stack.count,
+                },
+            ),
+            EntityEvent::Teleport(to) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityTeleport {
+                    header: header::<abi::EntityTeleport>(),
+                    subject,
+                    to: abi::Location {
+                        x: to.x,
+                        y: to.y,
+                        z: to.z,
+                        ..subject.location
+                    },
                 },
             ),
             EntityEvent::Death(s) => {

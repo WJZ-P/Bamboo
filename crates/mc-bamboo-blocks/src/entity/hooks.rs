@@ -131,6 +131,8 @@ pub enum EntityEvent<'a> {
     ExplosionPrime(f32, bool),
     /// 生物捡起地上的物品之前：掉落物、地上那堆 / Before a mob picks up an item.
     Pickup(EntityUid, &'a mc_bamboo_protocol::item::ItemStack),
+    /// 实体自己传送之前：落点 / Before an entity teleports itself: the landing.
+    Teleport(Vec3),
 }
 /// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
 pub trait BlockHooks: Send + Sync {
@@ -216,6 +218,20 @@ pub const RIDE: u32 = 256;
 pub const PRIME: u32 = 512;
 /// 生物捡物品检查 / Mob item pickup.
 pub const PICKUP: u32 = 1024;
+/// 实体自己传送检查 / Entity self-teleport.
+pub const TELEPORT: u32 = 2048;
+
+/// 非玩家实体在自己的刻里要传送到 `to` 之前问（Paper 的 `EntityTeleportEvent`），返回真
+/// 表示拒绝，调用方照 Paper 当成这次没找到落点。`kind` 是实体类型。只有精确驱动绑定了
+/// 监听位才会问，没人听时只测一位。
+///
+/// Ask before a non-player entity teleports itself to `to` in its own tick; true refuses
+/// and the caller treats it as no landing found, as in Paper. `kind` is the entity type.
+/// Only the precise drive binds the bits, so unheard it costs one bit test.
+#[inline]
+pub(crate) fn rejects_teleport(e: &Entity, kind: i32, to: Vec3) -> bool {
+    active(TELEPORT) && detached(Subject::of(e, kind), EntityEvent::Teleport(to))
+}
 
 /// 生物在自己的刻里要捡起地上的掉落物之前问（Paper 的 `EntityPickupItemEvent`），返回真
 /// 表示拒绝、这一堆跳过。`kind` 是生物类型（在 `with_mob` 里 `e.kind` 是占位）。只有
@@ -444,6 +460,7 @@ pub(crate) mod testing {
                 EntityEvent::Death(_) => "death",
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
                 EntityEvent::Pickup(..) => "pickup",
+                EntityEvent::Teleport(_) => "teleport",
             };
             self.seen.lock().unwrap().push(name);
             self.refuse

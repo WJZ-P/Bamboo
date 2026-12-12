@@ -1464,6 +1464,12 @@ typedef struct BambooEntityPickupItem {
     int32_t item_id;
     int32_t count;
 } BambooEntityPickupItem;
+#define BAMBOO_ENTITY_TELEPORT ((uint16_t)110)
+typedef struct BambooEntityTeleport {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooLocation to;
+} BambooEntityTeleport;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -961,6 +961,11 @@ fn random_teleport(
                     }
                 }
             }
+            // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时这次传送失败。
+            // The plugin event: a refusal fails this teleport.
+            if crate::entity::hooks::rejects_teleport(me, mob.mob_type.entity_type(), destination) {
+                return false;
+            }
             // `teleportTo` → `snapTo(x, y, z, yRot, xRot)`：位置和上一刻的位置、朝向一起设。
             // `teleportTo` → `snapTo(x, y, z, yRot, xRot)`: sets the position together with
             // the previous position and rotations.

@@ -429,8 +429,15 @@ fn try_teleport(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, wanted:
         let state = view.block_state(pos);
         if state.is_tagged(block_tags::ENTITIES_CAN_TELEPORT_TO) {
             let destination = Vec3::new(clamped.x, y, clamped.z);
+            // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时这次传送失败。
+            // The plugin event: a refusal fails this teleport.
             if state.is_tagged(block_tags::ENDERMAN_DOES_NOT_TELEPORT_TO)
                 || !safe_destination(me, ctx, destination)
+                || crate::entity::hooks::rejects_teleport(
+                    me,
+                    mob.mob_type.entity_type(),
+                    destination,
+                )
             {
                 return false;
             }
@@ -770,6 +777,41 @@ mod tests {
             assert_eq!(
                 event.map(|e| (e.event, e.pos, e.source_entity)),
                 success.then_some((GameEvent::Teleport, origin, Some(me.id)))
+            );
+        }
+    }
+
+    /// 实体传送事件：监听方拒绝时末影人留在原地、传送失败；放行时照常过去，监听方看到的是
+    /// 末影人和落点。
+    ///
+    /// The entity teleport event: refused, the enderman stays and the teleport fails; allowed
+    /// it goes as usual, and the listener sees the enderman and the landing.
+    #[test]
+    fn a_refused_teleport_keeps_the_enderman() {
+        use crate::entity::ctx::PreciseCtx;
+        use crate::entity::hooks::{TELEPORT, testing};
+        for refuse in [true, false] {
+            let mut level = TestLevel::new();
+            level.set(BlockPos::new(4, 63, 0), BlockState(blocks::STONE));
+            let sink = testing::listen(&mut level, TELEPORT, refuse);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let origin = Vec3::new(0.5, 64.0, 0.5);
+            let destination = Vec3::new(4.5, 64.0, 0.5);
+            let mut me = Entity::by_mob_type(MobType::Enderman, origin);
+            me.id = 77;
+            let hooks = world.level().entity_hooks().clone();
+            let moved = hooks.scope(|| {
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                me.with_mob(|me, mob| try_teleport(me, mob, &mut ctx, destination))
+            });
+            assert_eq!(moved, Some(!refuse));
+            assert_eq!(me.position, if refuse { origin } else { destination });
+            drop(world);
+            assert_eq!(testing::seen(&sink), vec!["teleport"]);
+            assert_eq!(
+                testing::kinds(&sink),
+                vec![mc_bamboo_data::registries::entity_type::ENDERMAN]
             );
         }
     }

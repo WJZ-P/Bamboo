@@ -190,6 +190,11 @@ fn maybe_teleport_to(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView, pos: 
         f64::from(pos.y),
         f64::from(pos.z) + 0.5,
     );
+    // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时这一格当成传不过去，接着试下一格。
+    // The plugin event: a refusal treats this cell as unusable and the next one is tried.
+    if crate::entity::hooks::rejects_teleport(me, mob.mob_type.entity_type(), at) {
+        return false;
+    }
     // `snapTo(x, y, z, yRot, xRot)`：位置和上一刻的位置、朝向一起设。
     // `snapTo` sets the position, the previous position and the rotations.
     me.position = at;

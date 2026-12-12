@@ -203,3 +203,4 @@ record_layout!(PlayerSwapHands; header: EventHeader, player: Handle, main_hand: 
 record_layout!(PlayerItemDamage; header: EventHeader, player: Handle, item: i32, hand: u8, original: i32);
 record_layout!(PlayerItemBreak; header: EventHeader, player: Handle, item: i32, hand: u8);
 record_layout!(EntityPickupItem; header: EventHeader, subject: EntitySubject, item: Handle, item_id: i32, count: i32);
+record_layout!(EntityTeleport; header: EventHeader, subject: EntitySubject, to: Location);

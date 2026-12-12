@@ -2764,6 +2764,17 @@ macro_rules! records {
                 /// 地上那堆的数量 / Count on the ground.
                 count: i32,
             });
+        number!(/// 非玩家实体自己传送前 / Non-player entity about to teleport itself.
+            ENTITY_TELEPORT: u16 = 110);
+        record!(/// 非玩家实体在自己的刻里找好落点、要传送过去之前：末影人、潜影贝、吃紫颂果的生物、跟丢主人的宠物、猫（Paper 的 EntityTeleportEvent）；登记它的岛实体阶段退回精确驱动 / Before a non-player entity moves to the landing it found in its own tick: endermen, shulkers, mobs eating chorus fruit, pets catching up with their owner, cats; a listening island's entity stage runs on the precise drive.
+            EntityTeleport {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 传送的实体，位置是出发点 / Teleporting entity at its start.
+                subject: EntitySubject,
+                /// 落点 / Landing.
+                to: Location,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

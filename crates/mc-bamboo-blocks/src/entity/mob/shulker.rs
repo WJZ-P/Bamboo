@@ -1081,6 +1081,19 @@ pub(crate) fn teleport_somewhere(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             }
             face
         };
+        // 插件事件（Paper 的 `EntityTeleportEvent`）：拒绝时这次传送失败。
+        // The plugin event: a refusal fails this teleport.
+        if crate::entity::hooks::rejects_teleport(
+            me,
+            mob.mob_type.entity_type(),
+            Vec3::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y),
+                f64::from(pos.z) + 0.5,
+            ),
+        ) {
+            return false;
+        }
         // `unRide()`：骑着东西的潜影贝很少见，这里只断开自己这一侧。
         // `unRide()`: a riding shulker is rare; only its own side is cleared here.
         if crate::entity::hooks::active(crate::entity::hooks::RIDE)
