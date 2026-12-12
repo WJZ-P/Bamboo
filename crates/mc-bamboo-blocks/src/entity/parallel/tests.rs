@@ -145,6 +145,57 @@ fn one_two_and_eight_threads_produce_bit_identical_results() {
     }
 }
 
+#[test]
+fn splitting_state_into_more_jobs_only_allocates_the_closures() {
+    // 在同一线程反向跑各份，计数覆盖所有任务，也能查出按领活顺序配错的行。
+    // Run jobs in reverse on one thread to count all allocations and catch misplaced rows.
+    struct Reverse(usize);
+    impl Executor for Reverse {
+        fn parallelism(&self) -> usize {
+            self.0
+        }
+
+        fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+            for job in jobs.into_iter().rev() {
+                job();
+            }
+        }
+    }
+
+    let blocks = SourceView::new(GatedSource {
+        floor_y: 64,
+        frozen: ChunkPos::new(0, 0),
+    });
+    let run = |width| {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..127 {
+            let mut item = Entity::ground_item(Vec3::new(0.5, 70.0, 0.5), ItemStack::new(1, 1));
+            item.tick_count = index;
+            world.spawn_entity(item);
+        }
+        world.begin_entity_tick();
+        let (computed, allocations) = crate::alloc_count::allocations(|| {
+            compute(&blocks, level.entities_mut_for_test(), &Reverse(width))
+        });
+        assert_eq!(computed.uids().len(), 127);
+        for (index, row) in computed.results.iter().enumerate() {
+            let entity = row.entity.as_ref().unwrap();
+            assert_eq!(entity.tick_count, index as i32);
+            assert_eq!(entity.id, computed.uids()[index]);
+        }
+        allocations
+    };
+    // 预热线程局部表。127 行分成 4 份和 8 份，最后一份都短一行。
+    // Warm thread-local tables. Both the four and eight jobs end one row short.
+    run(1);
+    let four = run(1);
+    let eight = run(8);
+    println!("four={four} eight={eight}");
+    assert!(eight <= four + 4, "four={four}, eight={eight}");
+}
+
 /// 两段式接口：算和落地之间调用方重新构造 `World`，结果和一体式包装逐位相同。
 /// 顺便钉住 `Computed` 的 uid 名单、命令条数和移除标记。
 #[test]

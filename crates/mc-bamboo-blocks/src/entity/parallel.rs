@@ -1210,7 +1210,7 @@ fn compute_timed(
     crate::entity::mob::timing::new_tick!();
     let clone_start = Instant::now();
     // 降频开着时按 uid 升序算好这一刻的计划；和精确驱动共用 `plans_for_tick`。
-    // 算阶段只能读快照，所以这一步在 `take_states_for_tick` 之前改实体表。
+    // 算阶段只能读快照，所以这一步在取出私有状态之前改实体表。
     let rules = blocks.block_game_rules();
     let config = throttle::Config::of(&rules);
     let mut players = Vec::new();
@@ -1222,7 +1222,11 @@ fn compute_timed(
     };
     // 独立寻路阶段：上一刻算好的结果先挂回实体表里的导航，算阶段 tick 时统一处理。
     entities.begin_path_tick();
-    let (uids, rows, starting_state) = entities.take_states_for_tick();
+    let (uids, rows) = entities.tick_rows();
+    // 按名单一次取出。骑乘树按行号拿走状态，普通任务直接借不相交的切片。
+    // Gather once in tick order. Riding trees take indexed slots and independent
+    // jobs borrow disjoint slices of the same buffer.
+    let mut state_slots: Vec<_> = rows.iter().map(|&row| entities.take_state(row)).collect();
     times.clone = clone_start.elapsed();
 
     let shared = Shared {
@@ -1240,8 +1244,6 @@ fn compute_timed(
     if count > 0 {
         if let Some(groups) = riding::riding_groups(&uids, &rows, entities) {
             // 存在骑乘树：按树分组拼成约 32–48 个实体的小块，一棵树不拆开。
-            let mut state_slots: Vec<Option<EntityState>> =
-                starting_state.into_iter().map(Some).collect();
             let mut tree_batches: Vec<Vec<Vec<TreeRow>>> = Vec::new();
             let mut current_batch: Vec<Vec<TreeRow>> = Vec::new();
             let mut current_entities = 0usize;
@@ -1295,28 +1297,24 @@ fn compute_timed(
                 }
             }
         } else {
-            // 无实体乘客快路径：按 32–48 个实体连续切片，直接移动私有状态并写入不相交的结果切片。
-            // Fast path without entity passengers: slice into 32–48 entity chunks,
-            // moving states and writing directly into disjoint result slices.
-            let mut state_iter = starting_state.into_iter();
             let shared_ref: &Shared<'_> = &shared;
             let plans_ref: &[ThrottlePlan] = &plans;
             let mut jobs: Vec<Box<dyn FnOnce() + Send + '_>> =
                 Vec::with_capacity(count.div_ceil(chunk_target));
-            let mut start = 0usize;
-            for result_chunk in results.chunks_mut(chunk_target) {
-                let len = result_chunk.len();
-                let states: Vec<EntityState> = state_iter.by_ref().take(len).collect();
-                let base = start;
-                start += len;
+            for (batch, (states, result_chunk)) in state_slots
+                .chunks_mut(chunk_target)
+                .zip(results.chunks_mut(chunk_target))
+                .enumerate()
+            {
+                let base = batch * chunk_target;
                 jobs.push(Box::new(move || {
                     with_batch_blocks(blocks, |blocks| {
                         for (offset, (state, result)) in
-                            states.into_iter().zip(result_chunk.iter_mut()).enumerate()
+                            states.iter_mut().zip(result_chunk).enumerate()
                         {
                             run_single_entity(
                                 base + offset,
-                                state,
+                                state.take().expect("indexed row is live"),
                                 plans_ref
                                     .get(base + offset)
                                     .copied()
