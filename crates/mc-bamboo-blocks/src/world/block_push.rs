@@ -95,6 +95,28 @@ pub enum PushFollowUp {
     },
 }
 
+/// 一次推动的结果：`Entity.move` 里 `applyMovementEmissionAndPlaySound` 发出的游戏事件（脚步声
+/// 已经由实现方发给了别的玩家），和 `applyEffectsFromBlocks(old, new)` 要结算的访问。
+///
+/// One push: the game event `applyMovementEmissionAndPlaySound` emitted inside `Entity.move`
+/// (the implementor already sent the step sounds to the other players), and the visits
+/// `applyEffectsFromBlocks(old, new)` must dispatch.
+#[derive(Default)]
+pub struct PlayerPushed {
+    /// 移动里发出的脚步 / 游泳事件、事件位置和上下文。
+    ///
+    /// The step / swim event emitted by the move, its position and context.
+    pub step: Option<(
+        crate::game_event::GameEvent,
+        Vec3,
+        crate::game_event::dispatch::EventContext,
+    )>,
+    /// 活塞沿途要结算的访问（方块和流体，带步号）。
+    ///
+    /// The visits the piston must dispatch (blocks and fluids, with their steps).
+    pub visits: Vec<crate::entity::InsideVisit>,
+}
+
 /// 推动目标在轮到它时的姿势和位置。
 /// A player's current pose and position when their turn comes.
 pub struct PushBody {
@@ -116,16 +138,10 @@ pub trait PushPlayers {
     fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32));
     /// 取当前位置，并在精筛之前赋粘液速度。 / Read the body and apply slime velocity before narrow-phase checks.
     fn body(&mut self, uid: i32, slime: Option<Direction>) -> Option<PushBody>;
-    /// 当场移动并更新索引，返回活塞沿途要结算的访问（方块和流体，带步号）。
-    /// Move and reindex immediately, returning the visits (blocks and fluids, with their
-    /// steps) the piston must dispatch.
-    fn move_player(
-        &mut self,
-        uid: i32,
-        source: PushSource,
-        now: i64,
-        delta: Vec3,
-    ) -> Vec<crate::entity::InsideVisit>;
+    /// 当场移动并更新索引，返回移动里发出的游戏事件和活塞沿途要结算的访问。
+    /// Move and reindex immediately, returning the game event the move emitted and the
+    /// visits the piston must dispatch.
+    fn move_player(&mut self, uid: i32, source: PushSource, now: i64, delta: Vec3) -> PlayerPushed;
     /// 在下一次移动之前处理这一次访问。 / Handle this visit before the next move.
     fn contact(&mut self, uid: i32, now: i64, visit: crate::entity::InsideVisit) -> PlayerContact;
     /// 这名玩家的访问都处理完了：跑收集器、雨和熄火的尾巴，交回要写世界的动作。
@@ -441,8 +457,14 @@ impl World<'_> {
         let Some(players) = self.level.push_players() else {
             return;
         };
-        let visits = players.move_player(uid, source, now, delta);
-        for visit in visits {
+        let pushed = players.move_player(uid, source, now, delta);
+        // `Entity.move` 在挪完之后、`moveEntityByPiston` 的 `applyEffectsFromBlocks` 之前发声。
+        // `Entity.move` emits after the move and before `moveEntityByPiston`'s
+        // `applyEffectsFromBlocks`.
+        if let Some((event, position, context)) = pushed.step {
+            self.game_event(event, position, context);
+        }
+        for visit in pushed.visits {
             let (pos, state) = (visit.pos, visit.state);
             let Some(players) = self.level.push_players() else {
                 return;

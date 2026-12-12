@@ -36141,6 +36141,39 @@ public final class MobOracle {
             portal.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
             portal.setBlock(3, 6, 64, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
             all.add(portal);
+
+            // 站在朝上的活塞顶上：活塞伸出，推杆把玩家往上顶一格。
+            // Standing on an upward piston: it extends and the head lifts the player one block.
+            Sc up = new Sc("piston_push_up", 16);
+            up.liveBlocks = true;
+            up.trace = true;
+            up.block(4, 63, 0, Blocks.PISTON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.piston.PistonBaseBlock.FACING, Direction.UP));
+            up.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            up.setBlock(3, 5, 63, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
+            all.add(up);
+
+            // 粘性活塞推拉脚下的蜂蜜块：伸出时蜂蜜块带着站在上面的玩家往西走一格
+            // （`moveStuckEntities`，只有蜂蜜 `isStickyForEntities`），拿掉红石块后缩回，蜂蜜块又把玩家拉回来。
+            // A sticky piston pushes and pulls the honey block underfoot: extending carries the
+            // player standing on it one block west (`moveStuckEntities`; only honey is
+            // `isStickyForEntities`); with the redstone block gone it retracts and pulls the player back.
+            Sc sticky = new Sc("piston_sticky_honey", 30);
+            sticky.liveBlocks = true;
+            sticky.trace = true;
+            // 架在地面上方两格，黏液块不会粘上地面。 / Two above the floor so the slime does not
+            // stick to it.
+            sticky.block(6, 66, 0, Blocks.STICKY_PISTON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.piston.PistonBaseBlock.FACING, Direction.WEST));
+            sticky.block(5, 66, 0, Blocks.HONEY_BLOCK.defaultBlockState());
+            // 蜂蜜块顶面在 15/16；客户端第 1 刻报站在上面（Bamboo 按客户端报的着地）。
+            // The honey top is at 15/16; on tick 1 the client reports standing on it (Bamboo goes
+            // by the reported ground).
+            sticky.player(5.5, 66.9375, 0.5, 90.0F, 0.0F);
+            sticky.move(1, 0, 5.5, 66.9375, 0.5, true);
+            sticky.setBlock(3, 7, 66, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
+            sticky.setBlock(15, 7, 66, 0, Blocks.AIR.defaultBlockState());
+            all.add(sticky);
         }
 
         /**

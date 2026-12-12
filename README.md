@@ -1858,7 +1858,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   官方的玩家假世界可以让方块活起来（`liveBlocks`：照真区块写方块、登记方块实体 ticker，每刻按 `ServerLevel.tick`
   的次序跑计划刻、方块事件和方块实体），也可以再挂一个下界假世界（自己的 `PortalForcer` 和真 POI 管理器，玩家经
   传送门换过去）；Bamboo 一侧用带下界模板的世界。场景有活塞推开站在前面的玩家、推坐着人的船、把玩家推进下界传送门
-  一直比到换到下界之后 17 刻。对拍发现玩家的 `handlePortal` 原先放在实体阶段，比官方（`ServerPlayer.doTick` →
+  一直比到换到下界之后 17 刻、朝上的活塞把站在顶上的玩家顶起来、粘性活塞推拉蜂蜜块带着上面的玩家来回。蜂蜜那题发现
+  被推的玩家不攒步距：官方 `Entity.move` 在服务端对任何移动方式都走 `applyMovementEmissionAndPlaySound`，被拉回
+  时出一次 `STEP`，已补上（脚步声发给别的玩家，事件在 `applyEffectsFromBlocks` 之前）。对拍发现玩家的 `handlePortal` 原先放在实体阶段，比官方（`ServerPlayer.doTick` →
   `Entity.baseTick`，连接阶段、方块实体之后）早一段，被活塞推进门的玩家晚一刻换维度，已挪到玩家段开头。
   同一段内，官方按最近一次入段的顺序推动，Bamboo 按索引内顺序推动。两个目标同处一段时，先到的目标离段再返回，官方会把它排到另一个目标之后，Bamboo 保留原顺序。
   `entity-oracle java --include-piston-reentry` 可复现这处已知差异。

@@ -82,12 +82,23 @@ pub(super) fn check_support(
     player.motion.supporting_block = support;
 }
 
+/// 要发的游戏事件和它的受影响方块。 / A game event to emit and its affected block.
+type StepEvent = (GameEvent, Option<BlockState>);
+
 pub(super) struct Emission {
     sounds: Vec<(u16, f32, f32)>,
-    event: Option<(GameEvent, Option<BlockState>)>,
+    event: Option<StepEvent>,
 }
 
 impl Emission {
+    /// 拆成要放的声音和要发的游戏事件，给不能直接拿整个区域的调用方（被推的玩家）。
+    ///
+    /// Split into the sounds to play and the game event to emit, for callers without the
+    /// whole region (a pushed player).
+    pub(super) fn into_parts(self) -> (Vec<(u16, f32, f32)>, Option<StepEvent>) {
+        (self.sounds, self.event)
+    }
+
     pub(super) fn send(self, region: &mut Region, id: PlayerId, position: Vec3) {
         for (sound, volume, pitch) in self.sounds {
             let packet = Sound {
