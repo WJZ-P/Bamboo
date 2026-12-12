@@ -1,14 +1,7 @@
-//! 女巫：官方 `Raider` → `Witch`。Bamboo 没有袭击系统，所以 `Raider` 的四个目标和
-//! 「治疗袭击者」目标只保留注册顺序和官方那一次 `nextBoolean` 取数。
+//! 袭击中的女巫会寻找队友，投出治疗或再生药水，冷却期间不主动找玩家。
 //!
-//! 自己的行为：主手拿药水喝（水下呼吸 / 抗火 / 治疗 / 速度），喝的时候移速 -0.25；
-//! 每 60 刻朝目标扔一瓶喷溅药水（伤害 / 缓慢 / 中毒 / 虚弱）；魔法和荆棘伤害只吃 15%。
-//!
-//! Witch: vanilla `Raider` → `Witch`. Bamboo has no raids, so the four `Raider` goals and
-//! the heal-raiders goal only keep their registration order and vanilla's `nextBoolean`
-//! draw. Its own behaviour: drink a potion (water breathing, fire resistance, healing,
-//! swiftness) with a -0.25 speed modifier while drinking; throw a splash potion at the
-//! target every 60 ticks; magic and thorns damage is cut to 15%.
+//! Witches in raids select allies for healing or regeneration and suspend player
+//! targeting during the cooldown.
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{
