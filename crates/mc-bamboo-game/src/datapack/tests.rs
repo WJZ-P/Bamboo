@@ -1501,7 +1501,7 @@ fn the_commands_that_still_allocate_are_pinned() {
 ///
 /// See [`the_commands_that_still_allocate_are_pinned`].
 const EXECUTE_ALLOCATIONS: f64 = 0.0;
-const SCOREBOARD_ALLOCATIONS: f64 = 4.0;
+const SCOREBOARD_ALLOCATIONS: f64 = 0.0;
 
 /// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了
 /// （`command.unknown.command`）。`execute if function <名字>` 没有 `run` 就是这样：敲出来是解析
@@ -1951,4 +1951,27 @@ fn a_top_level_recipe_command_finishes_its_triggered_reward_before_returning() {
     world.run("recipe give @s minecraft:stick");
     assert_eq!(world.score("#count"), Some(1));
     assert!(world.region.remote_advancements.is_empty());
+}
+
+#[test]
+fn snapshot_publication_reuses_only_matching_settings() {
+    let mut world = harness(&[], &[]);
+    for dim in [
+        mc_bamboo_core::DimId::Nether,
+        mc_bamboo_core::DimId::Overworld,
+    ] {
+        world.region.dim = dim;
+        for seed in [1, 2] {
+            world.global.world_gen.seed = seed;
+            world.global.world_gen.flat.layers.push((1, 2));
+            world.global.world_gen.flat.structure_overrides = Some(vec![format!("test:{seed}")]);
+            let expected = world.global.world_gen.for_dimension(dim);
+            world.global.publish(&mut world.region);
+            assert_eq!(world.region.global.world_gen, expected);
+            let ((), count) =
+                crate::alloc_count::allocations(|| world.global.publish(&mut world.region));
+            assert_eq!(count, 0);
+            assert_eq!(world.region.global.world_gen, expected);
+        }
+    }
 }
