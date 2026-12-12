@@ -84,6 +84,11 @@ fn with_item(before: BlockState, after: BlockState, result: InteractionResult) -
             before.block_id() != after.block_id() && after.is_a(BlockAncestor::FlowerPotBlock);
         return potted.then_some(Award::Custom(custom_stat::POT_FLOWER));
     }
+    if before.is_a(BlockAncestor::BeehiveBlock) {
+        let harvested =
+            before.get(state::LEVEL_HONEY) == 5 && after.try_get(state::LEVEL_HONEY) == Some(0);
+        return harvested.then_some(Award::HeldItemUsed);
+    }
     if before.is_a(BlockAncestor::ComposterBlock) {
         return (before.get(state::LEVEL_COMPOSTER) < 7).then_some(Award::HeldItemUsed);
     }

@@ -723,6 +723,30 @@ fn a_locked_chest_still_awards_open_chest() {
     assert_eq!(custom_of(&mut server, &client, custom_stat::OPEN_CHEST), 1);
 }
 
+#[test]
+fn harvesting_honey_counts_the_original_held_item_only_on_success() {
+    use mc_bamboo_blocks::{BlockState, state};
+    use mc_bamboo_data::{blocks, items};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let (mut server, client) = settled_survival();
+    let pos = container_pos(&server, &client);
+    for (block, item) in [
+        (blocks::BEE_NEST, items::GLASS_BOTTLE),
+        (blocks::BEEHIVE, items::SHEARS),
+    ] {
+        let stat = Stat::new(StatKind::Used, item);
+        for (level, expected) in [(4, 0), (5, 1)] {
+            server.set_block(pos, BlockState(block).with(state::LEVEL_HONEY, level).0);
+            let player = server.region().players.get_mut(&client.id).unwrap();
+            let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+            player.inventory.slots[slot] = ItemStack::new(item, 1);
+            right_click(&mut server, &client, pos);
+            assert_eq!(stat_of(&mut server, &client, stat), expected);
+        }
+    }
+}
+
 /// `CauldronInteractions.emptyBucket`：水桶倒进空锅记 `fill_cauldron` 和一次
 /// `used:water_bucket`；再用空桶舀起来走 `fillBucket`，记 `use_cauldron` 和 `used:bucket`。
 ///
