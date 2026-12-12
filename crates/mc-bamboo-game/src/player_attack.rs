@@ -1881,7 +1881,11 @@ fn land_attack(
         && !plan.source.kind.no_impact()
         && (player.health.damage_cooldown <= 10 || plan.source.kind.bypasses_cooldown())
     {
-        let old = (player.motion.delta, player.on_ground);
+        let old = (
+            player.motion.delta,
+            player.on_ground,
+            player.motion.travel_active,
+        );
         (player.motion.delta, player.on_ground) =
             crate::player_move::melee_motion(&region.chunks, player);
         Some(old)
@@ -2019,12 +2023,12 @@ fn land_attack(
         interaction::send_effects(region, Some(id), &effects);
         hit
     };
-    if let Some((old, grounded)) = old_target_movement
+    if let Some((old, grounded, travel_active)) = old_target_movement
         && let Some(player) = region.players.get_mut(&PlayerId(entity_id))
     {
         // 即使没有额外击退，markHurt 也要求把默认击退发给受击者。
         // markHurt sends the victim the default knockback even without an extra impulse.
-        if hit {
+        if hit && std::mem::take(&mut player.sync.sync_velocity) {
             if plan.extra_knockback > 0.0 {
                 crate::player_hurt::apply_player_knockback(
                     player,
@@ -2041,6 +2045,7 @@ fn land_attack(
             );
         }
         player.motion.delta = old;
+        player.motion.travel_active = travel_active;
         player.on_ground = grounded;
     }
     // 风爆的爆炸包和攻击者自己弹起来的那一下速度，交给 `finish_hit` 在

@@ -38113,7 +38113,33 @@ public final class MobOracle {
             }
         }
 
+        private static void meleeAttacks(List<Sc> all) {
+            Sc crit = new Sc("hurt_pvp_critical", 30);
+            crit.meleeTrace = true;
+            crit.trace = true;
+            give(crit.player(), "main", Items.DIAMOND_SWORD, 1);
+            crit.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            crit.move(13, 0, 2.5, 64.0, 0.5, true);
+            double[] heights = {0.42, 0.75, 1.0, 1.16, 1.24, 1.24, 1.15, 0.98, 0.73, 0.41, 0.02, 0};
+            for (int i = 0; i < heights.length; i++) {
+                crit.move(14 + i, 0, 2.5, 64.0 + heights[i], 0.5, heights[i] == 0);
+            }
+            crit.attackPlayer(21, 0, 1);
+            all.add(crit);
+
+            Sc sweep = new Sc("hurt_pvp_sweep", 34);
+            sweep.meleeTrace = true;
+            sweep.trace = true;
+            give(sweep.player(), "main", Items.DIAMOND_SWORD, 1);
+            sweep.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            sweep.player(4.5, 64.0, 1.5, 90.0F, 0.0F);
+            sweep.player(6.5, 64.0, 2.5, 90.0F, 0.0F);
+            sweep.move(15, 0, 2.5, 64.0, 0.5, true).attackPlayer(20, 0, 1);
+            all.add(sweep);
+        }
+
         private static void damage(List<Sc> all) {
+            meleeAttacks(all);
             movingTargets(all);
             Sc generic = new Sc("hurt_generic", 6);
             generic.player();
@@ -39156,6 +39182,11 @@ public final class MobOracle {
                             }
                         }
                     }
+                    if (scene.name.equals("player_event_hurt_pvp_critical") && tick == 21
+                            && players.get(1).getHealth() != 9.5F) throw new IllegalStateException(scene.name);
+                    if (scene.name.equals("player_event_hurt_pvp_sweep") && tick == 20
+                            && (players.get(1).getHealth() != 13.0F || players.get(2).getHealth() != 19.0F
+                                    || players.get(3).getHealth() != 20.0F)) throw new IllegalStateException(scene.name);
                     meleeStates.add(states);
                     motionPackets.add(motions);
                 }

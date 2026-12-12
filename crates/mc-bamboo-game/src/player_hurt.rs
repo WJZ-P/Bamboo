@@ -601,25 +601,16 @@ pub(crate) fn knockback_resistance(player: &Player) -> f64 {
         .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE)
 }
 
-/// 山羊冲撞的 `LivingEntity.knockback(strength, dx, dz)`：不管这一下打没打中都推，
-/// 方向和力道由山羊给；推完把速度发给看得见的人和自己。返回这一下发出去的速度，
-/// 没推（力道归零）时是 `None`。
-///
-/// A goat ram's `LivingEntity.knockback(strength, dx, dz)`, applied whether or not the
-/// hit landed, with the goat's direction and strength; the new velocity goes to the
-/// trackers and the player. Returns the velocity sent, or `None` when nothing was pushed.
+/// 横扫、冲撞等额外击退累加后才由追踪器同步。 / Track the combined velocity after extra impulses such as sweeping or ramming.
 pub(crate) fn knock_back_player(
     parts: &mut HurtParts<'_>,
     id: PlayerId,
     strength: f64,
     direction: (f64, f64),
 ) -> Option<Vec3> {
-    let movement = apply_player_knockback(parts.players.get_mut(&id)?, strength, direction)?;
-    let packet = crate::links::encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
-    });
-    send_to_tracking_and_self(parts, id, &packet);
+    let player = parts.players.get_mut(&id)?;
+    let movement = apply_player_knockback(player, strength, direction)?;
+    player.motion.travel_active = true;
     Some(movement)
 }
 
@@ -994,6 +985,12 @@ fn hurt_player_damage(
         .is_some_and(|player| player.health.health <= 0.0 && !player.dead);
     let mut saved = false;
     if outcome.full_hit {
+        if !source.kind.no_impact()
+            && (!shield_blocked || outcome.last_hurt > 0.0)
+            && let Some(player) = parts.players.get_mut(&id)
+        {
+            player.sync.sync_velocity = true;
+        }
         // 官方 `Player.actuallyHurt` 在吸收之后 `amount == 0` 就提前 return：
         // 没有 `CombatTracker.recordDamage`，也没有饥饿消耗。
         // 进入战斗包只在那条路径里发；伤害事件、音效和击退由外层骨架发。
@@ -1376,6 +1373,7 @@ fn knockback(
         delta.y
     };
     player.sync.needs_sync = true;
+    player.motion.travel_active = true;
     player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
 }
 

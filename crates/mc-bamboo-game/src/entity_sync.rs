@@ -159,6 +159,9 @@ pub(crate) struct EntitySync {
     pub(crate) shared_flags: u8,
     /// 跳跃、击退等要求在本刻检查速度变化。 / A jump or impulse requests a velocity check this tick.
     pub(crate) needs_sync: bool,
+    /// markHurt 要求同步给自己和旁观者，近战主目标可提前消费。
+    /// markHurt requests motion for self and viewers unless melee already consumed it.
+    pub(crate) sync_velocity: bool,
     /// 观察者上次收到的速度。 / The last velocity sent to observers.
     last_sent_movement: Vec3,
     /// 元数据变了：这一 tick 进入周期，把变化发给观察者和玩家自己。
@@ -233,6 +236,7 @@ impl EntitySync {
             sleeping: false,
             shared_flags: 0,
             needs_sync: false,
+            sync_velocity: false,
             last_sent_movement: Vec3::default(),
             metadata_dirty: false,
             frozen_ticks_dirty: false,
@@ -503,6 +507,15 @@ fn send_changes(
         player.sync.needs_sync = false;
     }
     player.sync.tick_count += 1;
+    if mem::take(&mut player.sync.sync_velocity) {
+        let (movement, _) = crate::player_move::melee_motion(chunks, player);
+        let frames = encode_frames(&SetEntityMotion {
+            entity_id: player.id.0,
+            movement,
+        });
+        player.sync.send_to_viewers(links, &frames);
+        links.send_frames(player.id, &frames);
+    }
 }
 
 /// 一个周期里包的顺序是固定的：移动包、`set_entity_data`、`rotate_head`。

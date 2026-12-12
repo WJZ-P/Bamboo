@@ -1566,6 +1566,13 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
+        if self.player_side.is_some()
+            && !source.kind.no_knockback()
+            && let Some(player) = self.players.players_mut().get_mut(&PlayerId(target))
+        {
+            (player.motion.delta, player.on_ground) =
+                crate::player_move::melee_motion(&self.chunks, player);
+        }
         self.with_hurt_parts(attacker, true, |parts| {
             crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
         })
@@ -1634,10 +1641,10 @@ impl Level for RegionLevel<'_> {
         Some((blocked, std::mem::take(&mut parts.game_events)))
     }
 
-    /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场改速度、发速度包。
+    /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场累加速度，追踪时同步。
     ///
     /// A goat ramming a player in the precise driver: same borrows as the hurt hook, the
-    /// velocity changes and is sent at once.
+    /// velocity changes immediately and is sent during tracking.
     fn knock_back_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
