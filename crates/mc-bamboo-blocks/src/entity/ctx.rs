@@ -2291,6 +2291,11 @@ pub enum Command {
         source: super::mob::DamageSource,
         direction: mc_bamboo_core::Vec3,
     },
+    /// 相交时给玩家的水平推力。 / Horizontal impulse on a player at contact.
+    ContactPush {
+        target: EntityUid,
+        push: Vec3,
+    },
     /// `SonicBoom` 打中后 `target.push(dx, dy, dz)`：不走 `knockback`，只加速度。
     /// 玩家由游戏层把同样的向量加到速度上。
     ///
@@ -3848,6 +3853,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 );
             }
         }
+        Command::ContactPush { target, push } => world.push_player(target, push),
         Command::SonicBoomPush {
             target,
             player,

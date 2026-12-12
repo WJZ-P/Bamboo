@@ -148,7 +148,15 @@ impl ReplayPlayers {
     ) {
         self.region.global.ticking.runs_normally = runs_normally;
         std::mem::swap(&mut self.region.entities, entities);
-        crate::world::push_nearby_mobs(&mut self.region);
+        let positions = self
+            .region
+            .players
+            .iter()
+            .map(|(id, p)| (*id, p.position()))
+            .collect::<Vec<_>>();
+        for (id, end) in positions {
+            crate::player_move::push_nearby_mobs(&mut self.region, id, end);
+        }
         std::mem::swap(&mut self.region.entities, entities);
     }
 

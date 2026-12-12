@@ -1524,7 +1524,7 @@ fn player_melee(command: &Command) -> bool {
 fn apply_parallel_command(command: Command, me: &mut Entity, world: &mut World) {
     let players = (matches!(
         command,
-        Command::PlayerMeleeTick(_) | Command::ProjectileTick(_)
+        Command::PlayerMeleeTick(_) | Command::ProjectileTick(_) | Command::ContactPush { .. }
     ) || player_melee(&command))
         && world.level_mut().set_parallel_melee_players(true);
     ctx::apply(command, me, world);

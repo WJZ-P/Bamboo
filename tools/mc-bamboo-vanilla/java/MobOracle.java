@@ -38108,6 +38108,21 @@ public final class MobOracle {
         }
 
         private static void riding(List<Sc> all) {
+            Sc contact = new Sc("mob_push_player", 5);
+            contact.trace = contact.meleeTrace = true;
+            contact.entity("pig", 5.5, 64.0, 0.5);
+            contact.player(5.0, 64.0, 0.5, -90.0F, 0.0F);
+            all.add(contact);
+            for (String kind : List.of("edge", "overlap", "above", "spectator")) {
+                Sc push = new Sc("boat_push_" + kind, 5);
+                push.trace = push.meleeTrace = true;
+                push.entity("oak_boat", 5.5, 64.0, 0.5);
+                var player = push.player(kind.equals("edge") ? 4.4 : 4.75,
+                        kind.equals("above") ? 64.25 : 64.0, 0.5, -90.0F, 0.0F);
+                if (kind.equals("spectator")) player.addProperty("mode", 3);
+                all.add(push);
+            }
+
             // 上船，潜行下船。
             // Board a boat and sneak off.
             Sc boat = new Sc("ride_boat", 12);

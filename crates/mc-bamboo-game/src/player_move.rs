@@ -491,7 +491,12 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
         if let Some(player) = players.get_mut(&id) {
             let sample = PlayerBlocks::new(chunks, block_entities);
             update_body(player, &sample);
-            if player.motion.tick_count == 0 && crate::player_glide::on_climbable(player, &sample) {
+            // 悬空进场时还没收到移动包，重力仍会让临时落点进入推挤范围。
+            // Gravity can bring an airborne arrival into contact before the first movement packet.
+            if player.motion.tick_count == 0
+                && (crate::player_glide::on_climbable(player, &sample)
+                    || (!player.motion.no_physics && !supported(chunks, player)))
+            {
                 player.motion.travel_active = true;
             }
             let in_boat = player
@@ -573,6 +578,9 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
     if inside {
         player_environment::settle_freeze(region, id);
     }
+    if FULL_TICK {
+        push_nearby_mobs(region, id, end);
+    }
     if FULL_TICK && check_push && region.players.len() > 1 {
         push_players(region, id, end);
     }
@@ -610,6 +618,30 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
     }
+}
+
+pub(crate) fn push_nearby_mobs(region: &mut Region, id: PlayerId, end: Vec3) {
+    if !region.global.ticking.runs_normally || region.entities.is_empty() {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+        return;
+    }
+    let bounds = box_at(player, end);
+    let vehicle = player.riding.vehicle;
+    let team = region.global.scoreboard.team_index_of(&player.name);
+    let pushable = !crate::player_glide::on_climbable_for_push(
+        player,
+        &PlayerBlocks::new(&region.chunks, &region.block_entities),
+    );
+    let (mut level, ticks) = region.entity_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    entity::mob::living::push_mobs_from_player(
+        &mut world, id.0, end, bounds, vehicle, team, pushable,
+    );
 }
 
 // 每个连接在 travel 后从临时坐标推开相交玩家，后一个连接会读到前一个施加的速度。

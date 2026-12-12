@@ -3778,7 +3778,7 @@ impl PushTeams {
     /// 对方在 `their` 队时推不推得动。
     ///
     /// Whether an entity in team `their` can be pushed.
-    fn allows(&self, their: Option<u32>, view: &dyn BlockView) -> bool {
+    pub(in crate::entity) fn allows(&self, their: Option<u32>, view: &dyn BlockView) -> bool {
         if !self.restricted {
             return true;
         }
@@ -4091,8 +4091,8 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
     }
 }
 
-/// 玩家在自己的 aiStep 里推开碰撞盒相交的生物。
-/// Push intersecting mobs during the player's own aiStep.
+/// 玩家在自己的移动后推挤相交的生物和船，受力位置是临时落点。
+/// Push intersecting mobs and boats at the player's temporary travel endpoint.
 pub fn push_mobs_from_player(
     world: &mut crate::World,
     player: EntityUid,
@@ -4100,6 +4100,7 @@ pub fn push_mobs_from_player(
     bounds: crate::Aabb,
     vehicle: Option<EntityUid>,
     team: Option<u32>,
+    pushable: bool,
 ) {
     let mut pushes = Vec::new();
     {
@@ -4112,35 +4113,47 @@ pub fn push_mobs_from_player(
             bounds,
             if cap == 0 { usize::MAX } else { cap },
             &mut |other| {
-                let KindPublic::Mob(mob) = &other.kind else {
-                    return false;
-                };
                 if other.removed
-                    || !other.passengers.is_empty()
-                    || mob.no_physics
-                    || mob.mob_type == super::MobType::Shulker
+                    || !matches!(other.kind, KindPublic::Mob(_) | KindPublic::Boat(_))
                     || !crate::entity::minecart::is_pushable(other, view)
                     || !teams.allows_entity(other, view)
                     || root_vehicle(other.uid, other.vehicle, &ctx) == root
                 {
                     return false;
                 }
+                match &other.kind {
+                    KindPublic::Mob(mob)
+                        if mob.no_physics || mob.mob_type == super::MobType::Shulker =>
+                    {
+                        return true;
+                    }
+                    KindPublic::Boat(_) if bounds.min_y > other.bounding_box().min_y => {
+                        return true;
+                    }
+                    _ => {}
+                }
                 if let Some((dx, dz)) = push_amount(other.position, position) {
-                    pushes.push((other.uid, Vec3::new(-dx, 0.0, -dz)));
+                    pushes.push((other.uid, Vec3::new(dx, 0.0, dz)));
                 }
                 true
             },
         );
     }
-    for (uid, velocity) in pushes {
+    for (uid, impulse) in pushes {
+        let mut contact = false;
         world.with_entity_mut(uid, &mut |entity| {
-            entity.with_mob(|entity, mob| {
-                if !is_sleeping_for_push(mob) {
-                    entity.delta = entity.delta.add(velocity);
-                    mob.needs_sync = true;
-                }
-            });
+            if entity.kind.mob().is_some_and(is_sleeping_for_push) {
+                return;
+            }
+            contact = true;
+            if entity.passengers.is_empty() {
+                entity.delta = entity.delta.subtract(impulse);
+                entity.with_mob(|_, mob| mob.needs_sync = true);
+            }
         });
+        if contact && pushable {
+            world.push_player(player, impulse);
+        }
     }
 }
 
@@ -4231,13 +4244,10 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
         false
     });
-    // `getPushableEntities` 也收玩家（旁观者除外）；玩家那一侧的推力服务端不生效，
-    // 这里只算生物自己被推开的那一半。跳过自己的乘客和这一刻刚甩掉的骑手。
-    // Players count as pushable too (not spectators); only the mob's half applies.
+    // 跳过自己的乘客和这一刻刚甩掉的骑手。
     // Skip own passengers and a rider just ejected this tick.
     let ejected = mob.ejected_passenger.take();
     let mut players = Vec::new();
-    let mut pushed_players = Vec::new();
     ctx.blocks().for_each_player(&mut |player| {
         if player.alive
             && !player.spectator
@@ -4247,8 +4257,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             && !ctx.blocks().player_on_climbable(player)
             && teams.allows(player.team, ctx.blocks())
         {
-            players.push(player.position);
-            pushed_players.push((player.uid, player.position));
+            players.push((player.uid, player.position));
         }
     });
     // `maxEntityCramming` 的伤害判定用的是**没截断**的名单：Paper 的
@@ -4294,7 +4303,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // `Warden.doPush` runs before the pushes, in the entity-then-player iteration order.
     if mob.mob_type == super::MobType::Warden {
         let mut pushed: Vec<_> = others.iter().map(|(uid, pos)| (*uid, *pos)).collect();
-        pushed.extend_from_slice(&pushed_players);
+        pushed.extend_from_slice(&players);
         super::warden_ai::do_push(me, mob, &pushed, ctx);
     }
     // `Entity.push(Entity)` 只有 `!entity.isVehicle()` 才推得动自己这一半；载具和它的
@@ -4323,7 +4332,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         });
     // `Parrot.doPush` 碰到玩家直接返回：鹦鹉不被玩家推开。
     // `Parrot.doPush` returns early for players: a parrot is not pushed away from them.
-    let pushed_by_players = pushable_self && mob.mob_type != super::MobType::Parrot;
+    let touches_players = mob.mob_type != super::MobType::Parrot;
     // 玩家排在生物后面（官方先实体后玩家）；上限只保留前面的名额。
     let mut handled = 0;
     // `IronGolem.doPush` 在挤压伤害那次取数之后、逐个推开时取 `nextInt(20)`；
@@ -4334,15 +4343,22 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     for (uid, public) in golem_pushed.iter().take(golem_limit) {
         super::iron_golem::do_push(me, mob, public, *uid);
     }
-    for position in players {
+    for (uid, position) in players {
         if handled >= remaining {
             break;
         }
-        if pushed_by_players && let Some((dx, dz)) = push_amount(position, me.position) {
-            me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
-            // `Entity.push(Entity)` 推开自己那一半时也置 `needsSync`。
-            // The self half of `Entity.push(Entity)` also sets `needsSync`.
-            mob.needs_sync = true;
+        if touches_players && let Some((dx, dz)) = push_amount(position, me.position) {
+            ctx.emit(
+                Command::ContactPush {
+                    target: uid,
+                    push: Vec3::new(-dx, 0.0, -dz),
+                },
+                me,
+            );
+            if pushable_self {
+                me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
+                mob.needs_sync = true;
+            }
         }
         handled += 1;
     }
