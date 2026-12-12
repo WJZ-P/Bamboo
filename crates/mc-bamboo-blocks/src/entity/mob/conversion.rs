@@ -379,7 +379,7 @@ pub(crate) fn apply_convert(
 mod tests {
     use super::*;
 
-    /// 140 刻受影响后开始转化，再过 300 刻（倒计时减到 -1）才转化；中途离开就清零。
+    /// 受影响计数达到 140 时开始转化，倒计时从 300 减到 -1 时转化，离开细雪会中断。
     ///
     /// Conversion starts after 140 afflicted ticks and fires 301 ticks later when the
     /// countdown goes negative; leaving the affliction resets everything.
@@ -483,6 +483,34 @@ mod tests {
         assert_eq!(leash::leash_holder(mob), Some(holder));
         assert_eq!(mob.villager.sleeping_pos, Some(bed));
         assert!(!mob.can_pick_up_loot);
+    }
+
+    #[test]
+    fn freezing_skeleton_transfers_links_and_visible_fire_without_the_timer() {
+        use super::super::leash::{self, LeashDelayed};
+
+        let mut skeleton = Entity::by_mob_type(MobType::Skeleton, Vec3::default());
+        let mut stray = Entity::by_mob_type(MobType::Stray, Vec3::default());
+        let initial_fire = stray.remaining_fire_ticks;
+        let bed = mc_bamboo_core::BlockPos::new(3, 64, 1);
+        skeleton.remaining_fire_ticks = 80;
+        skeleton.with_mob(|_, mob| {
+            mob.villager.sleeping_pos = Some(bed);
+            leash::set_leashed_to(mob, 7, LeashDelayed::Entity([1; 16]));
+        });
+        convert_single(
+            &skeleton,
+            &mut stray,
+            ConversionParams {
+                keep_equipment: true,
+                preserve_can_pick_up_loot: true,
+            },
+        );
+        let mob = stray.kind.mob().unwrap();
+        assert_eq!(leash::leash_holder(mob), Some(7));
+        assert_eq!(mob.villager.sleeping_pos, Some(bed));
+        assert!(mob.visible_fire);
+        assert_eq!(stray.remaining_fire_ticks, initial_fire);
     }
 
     #[test]
