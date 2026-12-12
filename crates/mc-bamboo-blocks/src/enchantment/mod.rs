@@ -18,6 +18,7 @@ pub mod attack;
 pub mod entity;
 pub mod eval;
 pub mod item;
+pub mod location;
 pub mod parse;
 
 /// 官方核心配置帧里的附魔表，按核心 ID 下标。

@@ -5,7 +5,10 @@
 use mc_bamboo_blocks::entity::{
     JavaRandom,
     ctx::PlayerView,
-    mob::{attributes::Attributes, effects::EffectMap, enchantment_effects::ActiveLocationEffects},
+    mob::{
+        attributes::{Attributes, Modifier},
+        effects::EffectMap,
+    },
 };
 use mc_bamboo_core::{Aabb, BlockPos, ChunkPos, Hand, Vec3};
 use mc_bamboo_protocol::{
@@ -208,24 +211,25 @@ pub(crate) struct Player {
     /// [`crate::player_attributes::rebuild`] recomputes its modifiers from
     /// equipment, effects and game mode.
     pub(crate) attributes: Attributes,
-    /// `LivingEntity.activeLocationDependentEnchantments`：`location_changed` 效果的
-    /// 激活状态，以及灵魂疾行临时修饰符的当前等级（0 表示没挂）。
+    /// `LivingEntity.activeLocationDependentEnchantments`：正在生效的 `location_changed`
+    /// 效果，以及它们挂上的临时属性修饰符（玩家属性表每刻重建，修饰符记在这里）。
     ///
-    /// `LivingEntity.activeLocationDependentEnchantments`: active state of each
-    /// `location_changed` effect, plus the level of the soul-speed transient
-    /// modifiers (0 means none).
-    pub(crate) location_effects: ActiveLocationEffects,
-    pub(crate) soul_speed_level: i32,
+    /// `LivingEntity.activeLocationDependentEnchantments`: the active `location_changed`
+    /// effects and the transient attribute modifiers they added (the player's attribute table
+    /// is rebuilt every tick, so the modifiers are kept here).
+    pub(crate) location_effects: mc_bamboo_blocks::enchantment::location::ActiveLocationEffects,
+    pub(crate) location_modifiers: Vec<(i32, Modifier)>,
     /// `LivingEntity.lastPos`：整数方块坐标跨格才重跑 `runLocationChangedEffects`。
     ///
     /// `LivingEntity.lastPos`: `runLocationChangedEffects` re-runs only when
     /// the integer block position changes.
     pub(crate) last_location_pos: Option<BlockPos>,
-    /// 上一刻靴子槽的物品；变化时先停掉旧的 location 效果再立即重跑。
+    /// 上一刻各装备槽的物品（`LivingEntity.lastEquipmentItems` 的附魔一面）；变化的槽先停掉
+    /// 旧物品的 location 效果，再对新物品立即重跑。
     ///
-    /// Last tick's boots stack; on change the old location effects stop and
-    /// the current ones run immediately.
-    pub(crate) last_location_boots: ItemStack,
+    /// Last tick's equipment (the enchantment side of `LivingEntity.lastEquipmentItems`); a
+    /// changed slot stops the old item's location effects, then runs the new item's at once.
+    pub(crate) last_location_equipment: [ItemStack; 8],
     /// `Entity` 的环境状态：着火、氧气、细雪冻结。全是相对倒计时。
     ///
     /// `Entity` environment state: fire, air, powder-snow freeze. All relative counters.
@@ -478,10 +482,10 @@ impl Player {
             post_effects: Vec::new(),
             post_effects_dirty: true,
             attributes: Attributes::player(),
-            location_effects: ActiveLocationEffects::default(),
-            soul_speed_level: 0,
+            location_effects: Default::default(),
+            location_modifiers: Vec::new(),
             last_location_pos: None,
-            last_location_boots: ItemStack::empty(),
+            last_location_equipment: Default::default(),
             environment: crate::player_environment::Environment::default(),
             use_item: None,
             weapon_use: None,

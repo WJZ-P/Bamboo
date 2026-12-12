@@ -316,3 +316,283 @@ fn entity_and_item_context_effects_follow_the_definitions() {
         2.0
     );
 }
+
+/// 测试用的穿戴者：站在一格方块上，随机数按种子取，落地的效果按顺序记下来。
+/// A test wearer standing on one block, drawing from seeded randoms and recording effects.
+struct FakeSite {
+    position: [f64; 3],
+    on_ground: bool,
+    movement: [f64; 3],
+    tick_count: i32,
+    below: crate::state::BlockState,
+    level: crate::LegacyRandom,
+    own: crate::entity::JavaRandom,
+    log: Vec<String>,
+}
+
+impl FakeSite {
+    fn new(below: u32) -> Self {
+        Self {
+            position: [0.5, 64.0, 0.5],
+            on_ground: true,
+            movement: [0.1, 0.0, 0.0],
+            tick_count: 5,
+            below: crate::state::BlockState(below),
+            level: crate::LegacyRandom::new(1),
+            own: crate::entity::JavaRandom::new(2),
+            log: Vec::new(),
+        }
+    }
+}
+
+impl super::eval::EntityFacts for FakeSite {
+    fn entity_type(&self) -> i32 {
+        mc_bamboo_data::registries::entity_type::ZOMBIE
+    }
+    fn position(&self) -> [f64; 3] {
+        self.position
+    }
+    fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+    fn movement(&self) -> [f64; 3] {
+        self.movement
+    }
+    fn tick_count(&self) -> i32 {
+        self.tick_count
+    }
+}
+
+impl super::eval::WorldFacts for FakeSite {
+    fn block(&self, pos: [i32; 3]) -> crate::state::BlockState {
+        if pos[1] < 64 {
+            self.below
+        } else {
+            crate::state::BlockState(mc_bamboo_data::blocks::AIR)
+        }
+    }
+    fn can_see_sky(&self, _pos: [i32; 3]) -> bool {
+        true
+    }
+}
+
+impl super::location::LocationSite for FakeSite {
+    fn wearer(&self) -> &dyn super::eval::EntityFacts {
+        self
+    }
+    fn world(&self) -> Option<&dyn super::eval::WorldFacts> {
+        Some(self)
+    }
+    fn level_random_float(&mut self) -> f32 {
+        self.level.next_float()
+    }
+    fn next_float(&mut self) -> f32 {
+        self.own.next_float()
+    }
+    fn next_double(&mut self) -> f64 {
+        self.own.next_double()
+    }
+    fn next_gaussian(&mut self) -> f64 {
+        self.own.next_gaussian()
+    }
+    fn next_int(&mut self, bound: i32) -> i32 {
+        self.own.next_int_bounded(bound)
+    }
+    fn bounding_size(&self) -> (f32, f32) {
+        (0.6, 1.95)
+    }
+    fn silent(&self) -> bool {
+        false
+    }
+    fn add_modifier(
+        &mut self,
+        attribute: i32,
+        id: String,
+        amount: f64,
+        _operation: mc_bamboo_data::enchantment::AttributeOperation,
+    ) {
+        self.log.push(format!("add {attribute} {id} {amount}"));
+    }
+    fn remove_modifier(&mut self, attribute: i32, id: String) {
+        self.log.push(format!("remove {attribute} {id}"));
+    }
+    fn damage_item(&mut self, slot: mc_bamboo_protocol::packet::play::EquipmentSlot, amount: i32) {
+        self.log.push(format!("damage {slot:?} {amount}"));
+    }
+    fn replace_disk(&mut self, disk: &super::location::Disk<'_>) {
+        self.log.push(format!(
+            "disk {:?} r{} h{} {}",
+            disk.origin, disk.radius, disk.height, disk.state.0
+        ));
+    }
+    fn replace_block(
+        &mut self,
+        _pos: mc_bamboo_core::BlockPos,
+        _predicate: Option<&mc_bamboo_data::enchantment::BlockCheck>,
+        _state: crate::state::BlockState,
+        _game_event: Option<crate::game_event::GameEvent>,
+    ) {
+    }
+    fn set_block_properties(
+        &mut self,
+        _pos: mc_bamboo_core::BlockPos,
+        _properties: &[(String, String)],
+        _game_event: Option<crate::game_event::GameEvent>,
+    ) {
+    }
+    fn particles(
+        &mut self,
+        particle: &mc_bamboo_data::enchantment::Particle,
+        position: mc_bamboo_core::Vec3,
+        velocity: [f64; 3],
+        speed: f32,
+    ) {
+        self.log.push(format!(
+            "particle {} {:?} {:?} {speed}",
+            particle.kind,
+            [position.x, position.y, position.z],
+            velocity
+        ));
+    }
+    fn play_sound(
+        &mut self,
+        sound: &mc_bamboo_data::variant::SoundRef,
+        _position: mc_bamboo_core::Vec3,
+        volume: f32,
+        pitch: f32,
+    ) {
+        self.log.push(format!("sound {sound:?} {volume} {pitch}"));
+    }
+}
+
+/// 灵魂疾行的 `tick` 按定义：周期第 5 刻、在地上、在动、脚下是灵魂沙时，粒子的 x、z 各从穿戴者
+/// 随机源取一个 `nextDouble`（`in_bounding_box`），y 是脚下加 0.1（`entity_position`），水平速度
+/// 是移动的 −0.2 倍、竖直速度 0.1、速度 1；音效先过 `random_chance 0.35`（世界随机源），
+/// 音高 `uniform(0.6, 1)` 从穿戴者随机源取。不在灵魂沙上什么也不发生、什么也不取。
+///
+/// Soul speed `tick` per its definition: on a period-5 tick, on the ground, moving, over soul sand,
+/// the particle's x and z each draw one `nextDouble` from the wearer (`in_bounding_box`), y is the
+/// feet plus 0.1 (`entity_position`), horizontal velocity is −0.2 × movement, vertical 0.1, speed
+/// 1; the sound first passes `random_chance 0.35` (level random), its pitch `uniform(0.6, 1)` drawn
+/// from the wearer. Off soul sand nothing happens and nothing is drawn.
+#[test]
+fn soul_speed_tick_effects_follow_the_definition() {
+    use super::location::{equipped, tick_effects};
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    let boots = enchanted(
+        mc_bamboo_data::items::DIAMOND_BOOTS,
+        &[("minecraft:soul_speed", 2)],
+    );
+    let enchants = equipped([(EquipmentSlot::Feet, &boots)], |effects| &effects.tick);
+    assert_eq!(enchants.len(), 1);
+
+    let mut site = FakeSite::new(mc_bamboo_data::blocks::SOUL_SAND);
+    tick_effects(&enchants, &mut site);
+    let own = crate::entity::JavaRandom::new(2);
+    let mut own = own;
+    let x = 0.5 + (own.next_double() - 0.5) * f64::from(0.6_f32);
+    let z = 0.5 + (own.next_double() - 0.5) * f64::from(0.6_f32);
+    let particle = format!(
+        "particle {} {:?} {:?} 1",
+        mc_bamboo_data::registries::particle_type::SOUL,
+        [x, 64.0 + f64::from(0.1_f32), z],
+        [
+            0.1 * f64::from(-0.2_f32) + 0.0,
+            f64::from(0.1_f32),
+            0.0 * f64::from(-0.2_f32) + 0.0
+        ]
+    );
+    assert_eq!(site.log.first(), Some(&particle));
+    let level = crate::LegacyRandom::new(1);
+    let sounds = level.next_float() < 0.35;
+    if sounds {
+        let pitch = own.next_float() * (1.0 - 0.6) + 0.6;
+        assert_eq!(site.log.len(), 2);
+        assert!(
+            site.log[1].ends_with(&format!(" 0.6 {pitch}")),
+            "{}",
+            site.log[1]
+        );
+    } else {
+        assert_eq!(site.log.len(), 1);
+    }
+
+    let mut off = FakeSite::new(mc_bamboo_data::blocks::STONE);
+    tick_effects(&enchants, &mut off);
+    assert!(off.log.is_empty());
+    assert_eq!(off.own.state(), crate::entity::JavaRandom::new(2).state());
+}
+
+/// 冰霜行者和灵魂疾行的 `location_changed` 按定义：冰霜行者在地上时换出 `frosted_ice` 圆盘，半径
+/// `clamp(linear(3, 1), 0, 16)`，原点是脚下一格；灵魂疾行站上灵魂沙时挂两个修饰符（ID 带槽名），
+/// 离开后由 `enchantment_active_check` 判定撤掉。
+///
+/// Frost walker and soul speed `location_changed` per their definitions: frost walker on the ground
+/// replaces a `frosted_ice` disk of radius `clamp(linear(3, 1), 0, 16)` around the block below the
+/// feet; soul speed adds two modifiers (ids carry the slot name) on soul sand, and
+/// `enchantment_active_check` removes them after it leaves.
+#[test]
+fn location_changed_effects_follow_the_definitions() {
+    use super::location::{ActiveLocationEffects, equipped, run_location_changed};
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    let frost = enchanted(
+        mc_bamboo_data::items::DIAMOND_BOOTS,
+        &[("minecraft:frost_walker", 2)],
+    );
+    let enchants = equipped([(EquipmentSlot::Feet, &frost)], |effects| {
+        &effects.location_changed
+    });
+    let mut active = ActiveLocationEffects::default();
+    let mut site = FakeSite::new(mc_bamboo_data::blocks::WATER);
+    run_location_changed(&enchants, &mut active, &mut site);
+    let frosted = crate::state::BlockState(mc_bamboo_data::blocks::FROSTED_ICE);
+    assert_eq!(
+        site.log,
+        [format!(
+            "disk {:?} r4 h1 {}",
+            mc_bamboo_core::BlockPos::new(0, 63, 0),
+            frosted.0
+        )]
+    );
+
+    let soul = enchanted(
+        mc_bamboo_data::items::DIAMOND_BOOTS,
+        &[("minecraft:soul_speed", 1)],
+    );
+    let enchants = equipped([(EquipmentSlot::Feet, &soul)], |effects| {
+        &effects.location_changed
+    });
+    let mut active = ActiveLocationEffects::default();
+    let mut site = FakeSite::new(mc_bamboo_data::blocks::SOUL_SAND);
+    run_location_changed(&enchants, &mut active, &mut site);
+    let speed = mc_bamboo_data::registries::attribute::MOVEMENT_SPEED;
+    let efficiency = mc_bamboo_data::registries::attribute::MOVEMENT_EFFICIENCY;
+    assert_eq!(
+        site.log,
+        [
+            format!(
+                "add {speed} minecraft:enchantment.soul_speed/feet {}",
+                f64::from(0.0405_f32)
+            ),
+            format!("add {efficiency} minecraft:enchantment.soul_speed/feet 1"),
+        ]
+    );
+    assert!(!active.is_empty());
+    // 还在灵魂沙上：已经生效，不重复加。 / Still on soul sand: already active, nothing added.
+    site.log.clear();
+    run_location_changed(&enchants, &mut active, &mut site);
+    assert!(site.log.is_empty());
+    // 走到石头上：撤掉两个。 / Onto stone: both go.
+    site.below = crate::state::BlockState(mc_bamboo_data::blocks::STONE);
+    run_location_changed(&enchants, &mut active, &mut site);
+    assert_eq!(
+        site.log,
+        [
+            format!("remove {speed} minecraft:enchantment.soul_speed/feet"),
+            format!("remove {efficiency} minecraft:enchantment.soul_speed/feet"),
+        ]
+    );
+    assert!(active.is_empty());
+}

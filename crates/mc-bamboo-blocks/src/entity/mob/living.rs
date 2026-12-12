@@ -461,18 +461,20 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
 /// change also deactivates the old location effects and re-runs on current equipment.
 fn detect_equipment_updates(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let update = mob.equipment.detect_updates(&mut mob.attributes);
-    let feet_changed = update
-        .changes
-        .iter()
-        .any(|(slot, _)| *slot == mc_bamboo_protocol::packet::play::EquipmentSlot::Feet);
     if update.hand_swap {
         mob.events.push(MobEvent::EntityEvent { event: 55 });
     }
     if !update.changes.is_empty() {
+        // 槽位最多八个，放在栈上，不为没附魔的换装分配。
+        // At most eight slots, kept on the stack so plain equipment changes allocate nothing.
+        let mut changed = [mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand; 8];
+        let mut count = 0;
+        for (slot, _) in update.changes.iter().take(changed.len()) {
+            changed[count] = *slot;
+            count += 1;
+        }
         mob.events.push(MobEvent::Equipment(update.changes));
-    }
-    if feet_changed {
-        super::enchantment_wiring::reequip(me, mob, ctx);
+        super::enchantment_wiring::reequip(me, mob, ctx, &changed[..count]);
     }
 }
 

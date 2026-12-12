@@ -4249,7 +4249,6 @@ pub fn replay_speed_sync_packets(omit_dirty: bool) -> (Vec<u8>, Vec<u8>, Vec<u8>
 /// enchantment; `omit_soul_speed` is a deliberate break check.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
-    use mc_bamboo_blocks::entity::mob::enchantment_effects::EffectId;
     use mc_bamboo_core::Vec3;
     use mc_bamboo_data::{
         items, packets::play::clientbound, registries::data_component_type as kinds,
@@ -4289,11 +4288,8 @@ pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
     );
     region.links.add(id, Box::new(capture.clone()));
     region.insert_player(player);
-    let soul_speed_id = mc_bamboo_data::registries::SYNCED_REGISTRIES
-        .iter()
-        .find(|r| r.name == "minecraft:enchantment")
-        .and_then(|r| r.entries.iter().position(|e| *e == "minecraft:soul_speed"))
-        .expect("soul_speed exists") as i32;
+    let soul_speed_id =
+        mc_bamboo_blocks::enchantment::id("minecraft:soul_speed").expect("soul_speed exists");
     let mut patch = ComponentPatch::new();
     patch.put(
         kinds::ENCHANTMENTS,
@@ -4312,12 +4308,16 @@ pub fn replay_soul_speed_sync_packet(omit_soul_speed: bool) -> Vec<u8> {
     // 丢掉进服全量包，只留这一刻的脏包。
     let _ = std::mem::take(&mut *capture.0.lock().unwrap());
     if !omit_soul_speed {
-        // 官方 location_changed 的 attribute 效果在玩家属性表里加两个临时修饰符。
-        let player = region.players.get_mut(&id).expect("player");
-        let mut active = player.location_effects;
-        active.set(EffectId::SoulSpeedAttributes, true);
-        player.location_effects = active;
-        player.soul_speed_level = 3;
+        // 站上灵魂沙跑一刻附魔效果：官方 location_changed 的 attribute 效果在玩家属性表里
+        // 加两个临时修饰符。
+        // Stand on soul sand and run one tick of enchantment effects: vanilla's
+        // location_changed attribute effects add two transient modifiers.
+        region.chunks.set_block(
+            mc_bamboo_core::BlockPos::new(0, 63, 0),
+            mc_bamboo_data::blocks::SOUL_SAND,
+        );
+        region.players.get_mut(&id).expect("player").on_ground = true;
+        player_enchantments::tick(&mut region);
     }
     player_attributes::rebuild(&mut region);
     player_attributes::sync_dirty(&mut region);

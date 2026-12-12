@@ -1482,6 +1482,28 @@ impl<'a> World<'a> {
         self.play_sound(block_center(pos), sound, source, volume, pitch, true);
     }
 
+    /// 附魔 `spawn_particles` 的 `sendParticles(particle, x, y, z, 0, vx, vy, vz, speed)`。
+    ///
+    /// Enchantment `spawn_particles`' `sendParticles(particle, x, y, z, 0, vx, vy, vz, speed)`.
+    pub fn enchantment_particles(
+        &mut self,
+        particle: &mc_bamboo_data::enchantment::Particle,
+        position: Vec3,
+        velocity: Vec3,
+        speed: f32,
+    ) {
+        let mut options = Vec::with_capacity(particle.options.len() + 2);
+        mc_bamboo_protocol::codec::write_varint(&mut options, particle.kind);
+        options.extend_from_slice(&particle.options);
+        self.push_effect(Effect::OptionParticles {
+            options,
+            position,
+            offset: velocity,
+            speed,
+            count: 0,
+        });
+    }
+
     /// `playSound(except, x, y, z, sound, source, volume, pitch)`，允许任意坐标和声音来源。
     pub fn play_sound(
         &mut self,
@@ -8131,6 +8153,7 @@ mod tests {
             .filter_map(|effect| match *effect {
                 Effect::Destroyed { pos, .. } => Some(pos),
                 Effect::BoneMealUsed { .. }
+                | Effect::OptionParticles { .. }
                 | Effect::TorchBurnout { .. }
                 | Effect::FilledBucket { .. }
                 | Effect::EmptiedBucket { .. }

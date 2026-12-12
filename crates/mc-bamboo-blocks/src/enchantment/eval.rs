@@ -284,7 +284,9 @@ pub fn entity_matches(
             (flags.is_sneaking, entity.sneaking()),
             (flags.is_sprinting, entity.sprinting()),
             (flags.is_swimming, entity.swimming()),
-            (flags.is_flying, entity.flying()),
+            // `isFlying` 是滑翔或者玩家的 `abilities.flying`。
+            // `isFlying` is gliding or a player's `abilities.flying`.
+            (flags.is_flying, entity.fall_flying() || entity.flying()),
             (flags.is_baby, entity.baby()),
             (flags.is_in_water, entity.in_water()),
             (flags.is_fall_flying, entity.fall_flying()),

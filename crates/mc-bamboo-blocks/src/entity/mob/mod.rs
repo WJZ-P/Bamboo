@@ -42,7 +42,6 @@ pub mod dolphin;
 pub mod dolphin_goals;
 pub mod drowned;
 pub mod effects;
-pub mod enchantment_effects;
 pub mod enchantment_wiring;
 pub mod ender_dragon;
 pub(crate) mod enderman;
@@ -3937,7 +3936,7 @@ pub struct Mob {
     /// `activeLocationDependentEnchantments`：每个 `location_changed` 效果的激活状态。
     ///
     /// `activeLocationDependentEnchantments`: active state of each location effect.
-    pub active_location_effects: enchantment_effects::ActiveLocationEffects,
+    pub active_location_effects: crate::enchantment::location::ActiveLocationEffects,
     pub last_climbable_pos: Option<BlockPos>,
     pub(crate) in_block_state: Option<(BlockPos, crate::BlockState)>,
     pub fall_flying: bool,
@@ -4986,7 +4985,7 @@ impl Mob {
             y_body_rot: 0.0,
             y_body_rot_o: 0.0,
             last_pos: None,
-            active_location_effects: enchantment_effects::ActiveLocationEffects::default(),
+            active_location_effects: Default::default(),
             last_climbable_pos: None,
             in_block_state: None,
             fall_flying: false,

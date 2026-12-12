@@ -1698,11 +1698,15 @@ pub enum Command {
     CreakingHeartHurt {
         home: BlockPos,
     },
-    /// 冰霜行者 `replace_disk`：把算阶段选中的水面格逐格换成 `frosted_ice`（age 0）。
+    /// 附魔 `replace_disk`（冰霜行者）：把算阶段选中的格子逐格 `setBlockAndUpdate` 成 `state`，
+    /// 写成功时以穿戴者为来源发 `trigger_game_event`。
     ///
-    /// Frost walker `replace_disk`: replace the selected water cells with `frosted_ice`.
-    FreezeWater {
+    /// Enchantment `replace_disk` (frost walker): `setBlockAndUpdate` each cell picked in the
+    /// compute phase to `state`, emitting `trigger_game_event` from the wearer on success.
+    EnchantmentReplaceCells {
         cells: Vec<BlockPos>,
+        state: BlockState,
+        game_event: Option<crate::game_event::GameEvent>,
     },
     /// `Entity.sendBubbleColumnParticles`：在气泡柱这一格的上面发粒子，取 8 次世界随机数。
     /// 并行模式落地时才取，次数不变。
@@ -1723,18 +1727,32 @@ pub enum Command {
         state: BlockState,
         game_event: Option<crate::game_event::GameEvent>,
     },
-    /// 灵魂疾行 `TICK` 的 `minecraft:soul` 粒子：服务端沿用既有粒子命令的做法，
-    /// 消耗实体随机数但不单独发粒子包。
+    /// 附魔 `spawn_particles`：参数在算阶段从实体随机源取好，这里只发包。
     ///
-    /// Soul speed `TICK` soul particles: as with existing particle commands, consume
-    /// the entity random draws on the server without emitting a separate packet.
-    SoulSpeedParticles {
+    /// Enchantment `spawn_particles`: the arguments were drawn from the entity random in the
+    /// compute phase; this only sends the packet.
+    EnchantmentParticles {
+        particle: mc_bamboo_data::enchantment::Particle,
         position: Vec3,
+        velocity: Vec3,
+        speed: f32,
     },
-    /// 灵魂疾行 `TICK` 的 `minecraft:particle.soul_escape` 音效。
+    /// 附魔 `play_sound`：音量、音高在算阶段取好。
     ///
-    /// Soul speed `TICK` `particle.soul_escape` sound.
-    SoulSpeedSound {
+    /// Enchantment `play_sound`: volume and pitch were drawn in the compute phase.
+    EnchantmentSound {
+        sound: mc_bamboo_data::variant::SoundRef,
+        position: Vec3,
+        source: mc_bamboo_data::sounds::SoundSource,
+        volume: f32,
+        pitch: f32,
+    },
+    /// 附魔 `summon_entity`：在 `position` 生成 `entities` 里的一种。
+    ///
+    /// Enchantment `summon_entity`: spawn one of `entities` at `position`.
+    EnchantmentSummon {
+        entities: mc_bamboo_data::enchantment::HolderSet,
+        join_team: bool,
         position: Vec3,
     },
     /// 扔出的药水这一刻撞到东西：`AbstractThrownPotion.onHit`。
@@ -3321,18 +3339,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 _,
             >(home, |heart, world| heart.creaking_hurt(world));
         }
-        Command::FreezeWater { cells } => {
-            let ice = BlockState(mc_bamboo_data::blocks::FROSTED_ICE);
+        Command::EnchantmentReplaceCells {
+            cells,
+            state,
+            game_event,
+        } => {
             for pos in cells {
-                if world.set_block_and_update(pos, ice) {
-                    // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿靴子的实体。
-                    // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the wearer.
-                    world.game_event_at_block(
-                        crate::game_event::GameEvent::BlockPlace,
-                        pos,
-                        Some(me.id),
-                        None,
-                    );
+                if world.set_block_and_update(pos, state)
+                    && let Some(event) = game_event
+                {
+                    world.game_event_at_block(event, pos, Some(me.id), None);
                 }
             }
         }
@@ -3348,23 +3364,24 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 world.game_event_at_block(event, pos, Some(me.id), None);
             }
         }
-        Command::SoulSpeedParticles { .. } => {
-            let _ = me.random.next_double();
-            let _ = me.random.next_double();
-        }
-        Command::SoulSpeedSound { position } => {
-            // pitch 是 uniform(0.6, 1.0)，用实体随机源取样。
-            // pitch is uniform(0.6, 1.0), sampled from the entity random source.
-            let pitch = 0.6 + me.random.next_float() * 0.4;
-            world.play_sound(
-                position,
-                mc_bamboo_data::sound_event("minecraft:particle.soul_escape"),
-                mc_bamboo_data::sounds::NEUTRAL,
-                0.6,
-                pitch,
-                false,
-            );
-        }
+        Command::EnchantmentParticles {
+            particle,
+            position,
+            velocity,
+            speed,
+        } => world.enchantment_particles(&particle, position, velocity, speed),
+        Command::EnchantmentSound {
+            sound,
+            position,
+            source,
+            volume,
+            pitch,
+        } => super::weapon::play_effect_sound(world, position, &sound, source, volume, pitch),
+        Command::EnchantmentSummon {
+            entities,
+            join_team: _,
+            position,
+        } => super::weapon::summon_at(world, position, &entities, None),
         Command::SplashPotionImpact { hit } => super::splash_potion::impact(me, world, hit),
         Command::AreaEffectCloudApply => super::area_effect_cloud::apply(me, world),
         Command::SmallFireballImpact(hit) => super::small_fireball::impact(me, world, hit),

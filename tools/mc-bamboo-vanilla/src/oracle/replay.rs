@@ -1579,6 +1579,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::VibrationParticle { .. }
             | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
+            | Effect::OptionParticles { .. }
             | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. } => None,
             Effect::Firework { .. } => None,
@@ -1780,6 +1781,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::VibrationParticle { .. }
             | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
+            | Effect::OptionParticles { .. }
             | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. }
             | Effect::RaiderDied { .. }

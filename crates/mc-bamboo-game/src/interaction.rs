@@ -1156,6 +1156,33 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     position,
                 );
             }
+            Effect::OptionParticles {
+                ref options,
+                position,
+                offset,
+                speed,
+                count,
+            } => {
+                let packet = mc_bamboo_protocol::packet::play::LevelParticles {
+                    options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: [speed; 3],
+                    count,
+                    randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
+                };
+                crate::entity_tracking::send_particle_frames(
+                    region,
+                    &encode_frames(&packet),
+                    position,
+                );
+            }
             Effect::Particles {
                 particle,
                 position,

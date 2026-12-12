@@ -1,230 +1,527 @@
-//! 玩家侧的 `location_changed` / `tick` 附魔效果接线。
+//! 玩家侧的 `location_changed` / `tick` 附魔效果接线，效果和条件都按本世界的附魔定义求值
+//! （[`mc_bamboo_blocks::enchantment::location`]）。
 //!
-//! 官方 `LivingEntity.baseTick` 在 `Entity.commonTick` 推过 `tickCount` 之后跑
-//! `EnchantmentHelper.tickEffects`，再在 `baseTick` 里比较 `blockPosition()` 和
-//! `lastPos` 决定要不要 `runLocationChangedEffects`；换装备（`collectEquipmentChanges`）
-//! 时先停掉旧效果再对当前装备立即重跑。玩家没有生物的单一 tick 函数，这一模块把
-//! 这三处按顺序放进 [`tick`]，每刻由 `run_island_simulation` 在 `player_hurt::tick`
-//! （也就是 `entity_ticks` 自增）之后调用。
+//! 官方 `LivingEntity.baseTick` 开头跑 `EnchantmentHelper.tickEffects`，接着在 `baseTick` 里
+//! 比较 `blockPosition()` 和 `lastPos`，变了就 `runLocationChangedEffects`；随后 `tick` 里的
+//! `detectEquipmentUpdates` 对换了物品的槽先 `stopLocationBasedEffects`（旧物品），再对新物品
+//! 立即 `runLocationChangedEffects`。玩家没有生物那样的单一 tick 函数，这一模块把这三处按
+//! 顺序放进 [`tick`]，每刻由 `run_island_simulation` 在 `player_hurt::tick`（也就是
+//! `entity_ticks` 自增）之前调用。
 //!
-//! 玩家属性表每刻整体重建临时修饰符，所以灵魂疾行的两个 `attribute` 效果不直接
-//! 加进 `Attributes`，而是把激活状态和等级留在 `Player` 上，由
-//! `player_attributes::transient_modifiers` 读取。没有相关附魔时本模块不取随机数、
-//! 不写方块、不改属性，进服 / 重生 / 属性对拍的行为不变。
+//! 玩家属性表每刻整体重建临时修饰符，所以 `attribute` 效果挂上的修饰符记在
+//! `Player::location_modifiers` 里，由 `player_attributes::transient_modifiers` 读取。没有
+//! 相关附魔时本模块不分配、不取随机数、不写方块、不改属性。
 //!
-//! Player-side wiring of `location_changed` / `tick` enchantment effects.
-//! Vanilla runs `tickEffects` after `Entity.commonTick` increments `tickCount`,
-//! then compares `blockPosition()` with `lastPos` in `baseTick` before calling
-//! `runLocationChangedEffects`; an equipment change stops old effects and
-//! re-runs current ones immediately. Players have no single tick function, so
-//! [`tick`] plays those three roles in that order each tick. Active soul-speed
-//! modifiers live on `Player` because the attribute table rebuilds every tick.
-//! With no relevant enchantments this module draws no RNG and changes nothing.
+//! Player-side wiring of `location_changed` / `tick` enchantment effects; effects and conditions
+//! follow the world's enchantment definitions ([`mc_bamboo_blocks::enchantment::location`]).
+//! Vanilla runs `tickEffects` at the head of `baseTick`, then `runLocationChangedEffects` when
+//! `blockPosition()` differs from `lastPos`; `detectEquipmentUpdates` later stops the old item's
+//! effects in each changed slot and runs the new item's at once. Players have no single tick
+//! function, so [`tick`] plays those three roles in that order. Attribute modifiers from
+//! `attribute` effects live in `Player::location_modifiers` because the attribute table rebuilds
+//! every tick. Without relevant enchantments this module allocates, draws and changes nothing.
 
 use mc_bamboo_blocks::{
     Aabb, BlockState,
-    entity::mob::enchantment_effects::{self as fx, EffectId},
-    world::{UPDATE_ALL, World},
+    enchantment::{
+        eval::{EntityFacts, WorldFacts},
+        location::{self, ActiveLocationEffects, BlockQuery, Disk, LocationSite},
+    },
+    entity::mob::{
+        attributes::{Modifier, Operation},
+        effects::EffectInstance,
+        equipment::SLOTS,
+    },
+    world::World,
 };
-use mc_bamboo_core::{BlockPos, Vec3};
-use mc_bamboo_data::{blocks, registries::particle_type, tags::block_tags};
+use mc_bamboo_core::{BlockPos, LightLayer, Vec3};
+use mc_bamboo_data::enchantment::{AttributeOperation, BlockCheck, HolderSet, Particle};
+use mc_bamboo_data::variant::SoundRef;
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{EntityEvent, EquipmentSlot, GameMode},
+    packet::play::{EquipmentSlot, GameMode},
 };
 
-use crate::{
-    inbound::PlayerId, links::encode_frames, player::Player, player_weapon::play_sound,
-    region::Region,
-};
+use crate::{inbound::PlayerId, player::Player, region::Region};
 
-/// `LivingEntity.entityEventForEquipmentBreak` 的靴子槽事件号。
-const BREAK_FEET: u8 = 52;
-/// `minecraft:particle.soul_escape` 的音量，官方 JSON 里是 0.6。
-const SOUL_SOUND_VOLUME: f32 = 0.6;
-
-/// 官方 `getBlockPosBelowThatAffectsMyMovement()`：`getOnPos(0.500001f)` 的脚下方块。
-/// 玩家没有 `mainSupportingBlockPos` 那套支撑方块记录，用脚底下方一格的方块。
+/// 玩家在条件里的事实（官方 `THIS_ENTITY`），在这一次求值开始时取下来。
 ///
-/// `getBlockPosBelowThatAffectsMyMovement()` = `getOnPos(0.500001f)`. Players do
-/// not track a supporting block position, so use the cell below the feet.
-fn movement_block(pos: Vec3) -> BlockPos {
-    BlockPos::new(
-        pos.x.floor() as i32,
-        (pos.y - f64::from(0.500001_f32)).floor() as i32,
-        pos.z.floor() as i32,
+/// The player's facts for conditions (official `THIS_ENTITY`), taken when the evaluation starts.
+struct PlayerFacts {
+    position: [f64; 3],
+    on_ground: bool,
+    on_fire: bool,
+    sneaking: bool,
+    sprinting: bool,
+    flying: bool,
+    fall_flying: bool,
+    movement: [f64; 3],
+    fall_distance: f64,
+    tick_count: i32,
+    has_vehicle: bool,
+    game_mode: &'static str,
+    food_level: i32,
+    saturation: f32,
+}
+
+impl PlayerFacts {
+    fn of(player: &Player, tick_count: i32) -> Self {
+        let position = player.position();
+        let known = player.motion.known_movement;
+        Self {
+            position: [position.x, position.y, position.z],
+            on_ground: player.on_ground,
+            on_fire: player.environment.remaining_fire_ticks > 0,
+            sneaking: player.sync.is_crouching(),
+            sprinting: player.sync.is_sprinting(),
+            flying: crate::region::abilities_for_player(player.game_mode, player.sync.flying)
+                .flying,
+            fall_flying: player.sync.is_fall_flying(),
+            movement: [known.x, known.y, known.z],
+            fall_distance: player.motion.fall_distance,
+            tick_count,
+            has_vehicle: player.riding.vehicle.is_some(),
+            game_mode: match player.game_mode {
+                GameMode::Survival => "survival",
+                GameMode::Creative => "creative",
+                GameMode::Adventure => "adventure",
+                GameMode::Spectator => "spectator",
+            },
+            food_level: player.health.food.food_level,
+            saturation: player.health.food.saturation,
+        }
+    }
+}
+
+impl EntityFacts for PlayerFacts {
+    fn entity_type(&self) -> i32 {
+        mc_bamboo_data::registries::entity_type::PLAYER
+    }
+    fn position(&self) -> [f64; 3] {
+        self.position
+    }
+    fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+    fn on_fire(&self) -> bool {
+        self.on_fire
+    }
+    fn sneaking(&self) -> bool {
+        self.sneaking
+    }
+    fn sprinting(&self) -> bool {
+        self.sprinting
+    }
+    fn flying(&self) -> bool {
+        self.flying
+    }
+    fn fall_flying(&self) -> bool {
+        self.fall_flying
+    }
+    /// 玩家的 `getKnownMovement` 是客户端报来、服务端认可的那一段移动。
+    /// A player's `getKnownMovement` is the last client movement the server accepted.
+    fn movement(&self) -> [f64; 3] {
+        self.movement
+    }
+    fn fall_distance(&self) -> f64 {
+        self.fall_distance
+    }
+    fn tick_count(&self) -> i32 {
+        self.tick_count
+    }
+    fn has_vehicle(&self) -> bool {
+        self.has_vehicle
+    }
+    fn player(&self) -> Option<(&'static str, i32, f32)> {
+        Some((self.game_mode, self.food_level, self.saturation))
+    }
+}
+
+/// 效果落在这名玩家和本岛的世界上。
+///
+/// Effects land on this player and the island's world.
+struct PlayerSite<'a> {
+    region: &'a mut Region,
+    id: PlayerId,
+    facts: PlayerFacts,
+    /// 这一遍里用坏的装备槽，跑完再撤它们的效果。
+    /// Slots whose item broke during this pass; their effects are stopped afterwards.
+    broken: Vec<EquipmentSlot>,
+    /// 修饰符变了，跑完要重建属性表。 / Modifiers changed; rebuild attributes afterwards.
+    rebuild: bool,
+}
+
+impl PlayerSite<'_> {
+    fn player(&mut self) -> Option<&mut Player> {
+        self.region.players.get_mut(&self.id)
+    }
+
+    /// 在本岛世界上做一件事，把产生的效果发出去。
+    /// Do one thing in the island's world and send out the effects it produced.
+    fn with_world(&mut self, run: impl FnOnce(&mut World<'_>)) {
+        let effects = {
+            let (mut level, ticks) = self.region.block_level();
+            let mut world = World::new(&mut level, ticks);
+            run(&mut world);
+            world.into_effects()
+        };
+        crate::interaction::send_effects(self.region, Some(self.id), &effects);
+    }
+}
+
+impl WorldFacts for PlayerSite<'_> {
+    fn block(&self, pos: [i32; 3]) -> BlockState {
+        BlockState(
+            self.region
+                .chunks
+                .block(BlockPos::new(pos[0], pos[1], pos[2]))
+                .unwrap_or(mc_bamboo_data::blocks::AIR),
+        )
+    }
+    /// `BlockAndLightGetter.canSeeSky`：天空光亮度达到 15。
+    /// `BlockAndLightGetter.canSeeSky`: the sky light level reaches 15.
+    fn can_see_sky(&self, pos: [i32; 3]) -> bool {
+        self.region
+            .chunks
+            .light_value(LightLayer::Sky, BlockPos::new(pos[0], pos[1], pos[2]))
+            >= 15
+    }
+    fn raining(&self) -> bool {
+        self.region.global.block_weather.is_raining()
+    }
+    fn thundering(&self) -> bool {
+        self.region.global.block_weather.is_thundering()
+    }
+}
+
+/// 方块谓词读本岛的方块、玩家和实体。
+/// Block predicates read the island's blocks, players and entities.
+struct RegionBlocks<'a>(&'a Region);
+
+impl BlockQuery for RegionBlocks<'_> {
+    fn state(&self, pos: BlockPos) -> BlockState {
+        BlockState(
+            self.0
+                .chunks
+                .block(pos)
+                .unwrap_or(mc_bamboo_data::blocks::AIR),
+        )
+    }
+    /// 官方 `unobstructed` 看的是挡方块放置的实体：活着的玩家（包括发出者自己）和实体表里的
+    /// 实体。
+    /// Official `unobstructed` checks entities that block building: living players (the wearer
+    /// included) and the entities in the store.
+    fn unobstructed(&self, pos: BlockPos) -> bool {
+        let cell = Aabb::new(
+            f64::from(pos.x),
+            f64::from(pos.y),
+            f64::from(pos.z),
+            f64::from(pos.x.saturating_add(1)),
+            f64::from(pos.y.saturating_add(1)),
+            f64::from(pos.z.saturating_add(1)),
+        );
+        if self
+            .0
+            .players
+            .values()
+            .any(|other| !other.dead && other.bounding_box().intersects(cell))
+        {
+            return false;
+        }
+        let mut blocked = false;
+        self.0.entities.for_each_in(cell, &mut |public| {
+            if public.bounding_box().intersects(cell) {
+                blocked = true;
+            }
+        });
+        !blocked
+    }
+    fn inside_build_height(&self, y: i32) -> bool {
+        let height = self.0.chunks.height();
+        y >= height.min_y() && y < height.min_y().saturating_add(height.height())
+    }
+}
+
+impl LocationSite for PlayerSite<'_> {
+    fn wearer(&self) -> &dyn EntityFacts {
+        &self.facts
+    }
+    fn world(&self) -> Option<&dyn WorldFacts> {
+        Some(self)
+    }
+    fn level_random_float(&mut self) -> f32 {
+        self.region.random.source().next_float()
+    }
+    fn next_float(&mut self) -> f32 {
+        self.player()
+            .map_or(0.0, |player| player.random.next_float())
+    }
+    fn next_double(&mut self) -> f64 {
+        self.player()
+            .map_or(0.0, |player| player.random.next_double())
+    }
+    fn next_gaussian(&mut self) -> f64 {
+        self.player()
+            .map_or(0.0, |player| player.random.next_gaussian())
+    }
+    fn next_int(&mut self, bound: i32) -> i32 {
+        self.player()
+            .map_or(0, |player| player.random.next_int_bounded(bound))
+    }
+    fn bounding_size(&self) -> (f32, f32) {
+        self.region
+            .players
+            .get(&self.id)
+            .map_or((0.6, 1.8), |player| {
+                let bounds = player.bounding_box();
+                (
+                    (bounds.max_x - bounds.min_x) as f32,
+                    (bounds.max_y - bounds.min_y) as f32,
+                )
+            })
+    }
+    fn silent(&self) -> bool {
+        false
+    }
+    fn add_modifier(
+        &mut self,
+        attribute: i32,
+        id: String,
+        amount: f64,
+        operation: AttributeOperation,
+    ) {
+        let Some(player) = self.player() else {
+            return;
+        };
+        // `addTransientModifier` 不会重复加同一个 ID。
+        // `addTransientModifier` never adds the same id twice.
+        if player
+            .location_modifiers
+            .iter()
+            .any(|(at, modifier)| *at == attribute && modifier.id == id)
+        {
+            return;
+        }
+        player.location_modifiers.push((
+            attribute,
+            Modifier {
+                id,
+                amount,
+                operation: operation_of(operation),
+                permanent: false,
+            },
+        ));
+        self.rebuild = true;
+    }
+    fn remove_modifier(&mut self, attribute: i32, id: String) {
+        if let Some(player) = self.player() {
+            remove_location_modifier(player, attribute, &id);
+            self.rebuild = true;
+        }
+    }
+    fn damage_item(&mut self, slot: EquipmentSlot, amount: i32) {
+        let id = self.id;
+        {
+            let mut parts = self.region.hurt_parts();
+            crate::player_armor::hurt_slot_by_effect(&mut parts, id, slot, amount);
+        }
+        let broke = self.region.players.get(&id).is_some_and(|player| {
+            player
+                .inventory
+                .equipment(slot)
+                .is_none_or(ItemStack::is_empty)
+        });
+        if broke {
+            self.broken.push(slot);
+        }
+    }
+    fn replace_disk(&mut self, disk: &Disk<'_>) {
+        let cells = {
+            let query = RegionBlocks(self.region);
+            location::disk_cells(disk, |pos| {
+                disk.predicate
+                    .is_none_or(|predicate| location::block_check(predicate, pos, &query))
+            })
+        };
+        if cells.is_empty() {
+            return;
+        }
+        let id = self.id;
+        self.with_world(|world| {
+            for pos in cells {
+                if world.set_block_and_update(pos, disk.state)
+                    && let Some(event) = disk.game_event
+                {
+                    world.game_event_at_block(event, pos, Some(id.0), None);
+                }
+            }
+        });
+    }
+    fn replace_block(
+        &mut self,
+        pos: BlockPos,
+        predicate: Option<&BlockCheck>,
+        state: BlockState,
+        game_event: Option<mc_bamboo_blocks::game_event::GameEvent>,
+    ) {
+        let passes = predicate.is_none_or(|predicate| {
+            location::block_check(predicate, pos, &RegionBlocks(self.region))
+        });
+        if passes {
+            edit_block(self.region, self.id, pos, game_event, state);
+        }
+    }
+    fn set_block_properties(
+        &mut self,
+        pos: BlockPos,
+        properties: &[(String, String)],
+        game_event: Option<mc_bamboo_blocks::game_event::GameEvent>,
+    ) {
+        let old = RegionBlocks(self.region).state(pos);
+        let state = location::apply_block_properties(old, properties);
+        if state != old {
+            edit_block(self.region, self.id, pos, game_event, state);
+        }
+    }
+    fn particles(&mut self, particle: &Particle, position: Vec3, velocity: [f64; 3], speed: f32) {
+        self.with_world(|world| {
+            world.enchantment_particles(
+                particle,
+                position,
+                Vec3::new(velocity[0], velocity[1], velocity[2]),
+                speed,
+            );
+        });
+    }
+    fn play_sound(&mut self, sound: &SoundRef, position: Vec3, volume: f32, pitch: f32) {
+        // 玩家的 `getSoundSource()` 是 `PLAYERS`。 / A player's `getSoundSource()` is `PLAYERS`.
+        self.with_world(|world| {
+            mc_bamboo_blocks::entity::weapon::play_effect_sound(
+                world,
+                position,
+                sound,
+                mc_bamboo_data::sounds::PLAYERS,
+                volume,
+                pitch,
+            );
+        });
+    }
+    fn ignite(&mut self, ticks: i32) {
+        crate::player_environment::ignite_for_ticks(self.region, self.id, ticks);
+    }
+    fn add_effect(&mut self, effect: i32, duration: i32, amplifier: i32) {
+        crate::player_effects::give(
+            self.region,
+            self.id,
+            EffectInstance::with_amplifier(effect, duration, amplifier),
+        );
+    }
+    fn summon(&mut self, entities: &HolderSet, _join_team: bool, position: Vec3) {
+        // 闪电记下穿戴者为 `cause`（官方 `SummonEntityEffect`：物品主人是 `ServerPlayer` 时）。
+        // A bolt records the wearer as its `cause` (official `SummonEntityEffect`: when the item's
+        // owner is a `ServerPlayer`).
+        let cause = Some(self.id.0);
+        self.with_world(|world| {
+            mc_bamboo_blocks::entity::weapon::summon_at(world, position, entities, cause);
+        });
+    }
+}
+
+fn operation_of(operation: AttributeOperation) -> Operation {
+    match operation {
+        AttributeOperation::AddValue => Operation::AddValue,
+        AttributeOperation::AddMultipliedBase => Operation::AddMultipliedBase,
+        AttributeOperation::AddMultipliedTotal => Operation::AddMultipliedTotal,
+    }
+}
+
+/// 撤一个 location 修饰符：记录里去掉，属性表里当场也去掉（下一次重建前读到的值就对）。
+///
+/// Remove one location modifier: from the record and at once from the attribute table, so reads
+/// before the next rebuild are right.
+fn remove_location_modifier(player: &mut Player, attribute: i32, id: &str) {
+    player
+        .location_modifiers
+        .retain(|(at, modifier)| !(*at == attribute && modifier.id == id));
+    if let Some(instance) = player.attributes.instance(attribute) {
+        instance.remove_modifier(id);
+    }
+}
+
+/// 撤掉一个槽里还生效的 location 效果（物品用坏或者换下）。
+///
+/// Stop the location effects still active in a slot (the item broke or was swapped out).
+/// 撤掉了修饰符时返回真。 / Returns true when a modifier went.
+pub(crate) fn stop_slot(player: &mut Player, slot: EquipmentSlot) -> bool {
+    if player.location_effects.is_empty() {
+        return false;
+    }
+    let mut active = std::mem::take(&mut player.location_effects);
+    let mut removed = false;
+    location::stop_slot(slot, &mut active, &mut |attribute, id| {
+        remove_location_modifier(player, attribute, &id);
+        removed = true;
+    });
+    player.location_effects = active;
+    removed
+}
+
+/// 这名玩家装备上带 `select` 效果的附魔（槽、ID、等级），按 `EquipmentSlot.VALUES`。
+fn equipped(
+    player: &Player,
+    select: impl Fn(
+        &mc_bamboo_data::enchantment::Effects,
+    ) -> &[mc_bamboo_data::enchantment::Conditional<
+        mc_bamboo_data::enchantment::EntityEffect,
+    >],
+) -> Vec<(EquipmentSlot, i32, i32)> {
+    let empty = ItemStack::empty();
+    location::equipped(
+        SLOTS
+            .iter()
+            .map(|&slot| (slot, player.inventory.equipment(slot).unwrap_or(&empty))),
+        select,
     )
 }
 
-/// 构造 `ENCHANTED_LOCATION` / `ENCHANTED_ENTITY` 上下文用的实体快照。
-/// `horizontal_speed` 是官方 `MovementPredicate` 的输入：
-/// `getKnownMovement().scale(20)` 的水平分量（玩家用客户端报的位移）。
+/// 跑一遍效果：正在生效的表先从玩家身上拿出来，跑完放回，再撤掉这一遍用坏的槽、按需重建属性。
 ///
-/// The entity snapshot for the official loot contexts. `horizontal_speed` is
-/// what `MovementPredicate` reads: `getKnownMovement().scale(20)` horizontally
-/// (players use the last accepted client movement).
-fn entity_state(player: &Player, chunks: &mc_bamboo_world::store::ChunkStore) -> fx::EntityState {
-    let position = player.position();
-    let known = player.motion.known_movement.scale(20.0);
-    let below = movement_block(position);
-    fx::EntityState {
-        position,
-        on_ground: player.on_ground,
-        is_flying: player.sync.flying,
-        has_vehicle: player.riding.vehicle.is_some(),
-        horizontal_speed: (known.x * known.x + known.z * known.z).sqrt(),
-        tick_count: player.entity_ticks,
-        on_soul_speed_block: chunks
-            .block(below)
-            .is_some_and(|id| BlockState(id).is_tagged(block_tags::SOUL_SPEED_BLOCKS)),
-    }
-}
-
-/// 靴子槽上的附魔，按官方 `runIterationOnItem` 的槽顺序整理。
-fn equipped(player: &Player) -> Vec<(EquipmentSlot, &'static str, i32)> {
-    let empty = ItemStack::empty();
-    let stacks = [(
-        EquipmentSlot::Feet,
-        player
-            .inventory
-            .equipment(EquipmentSlot::Feet)
-            .unwrap_or(&empty),
-    )];
-    fx::equipped_enchantments(&stacks)
-}
-
-/// 这一刻的玩家附魔效果：TICK 组件、装备变化、跨格检测。
-///
-/// One tick of player enchantment effects: TICK components, equipment changes,
-/// then the block-position check.
-pub(crate) fn tick(region: &mut Region) {
-    let ids: Vec<PlayerId> = region.players.keys().copied().collect();
-    for id in ids {
-        let Some(player) = region.players.get(&id) else {
-            continue;
+/// Run one pass: take the active table off the player, put it back afterwards, then stop the
+/// slots that broke during the pass and rebuild attributes when needed.
+fn with_site(
+    region: &mut Region,
+    id: PlayerId,
+    tick_count: i32,
+    run: impl FnOnce(&mut ActiveLocationEffects, &mut PlayerSite<'_>),
+) {
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    let facts = PlayerFacts::of(player, tick_count);
+    let mut active = std::mem::take(&mut player.location_effects);
+    let (broken, rebuild) = {
+        let mut site = PlayerSite {
+            region: &mut *region,
+            id,
+            facts,
+            broken: Vec::new(),
+            rebuild: false,
         };
-        let enchants = equipped(player);
-        if enchants.is_empty()
-            && player.location_effects == fx::ActiveLocationEffects::default()
-            && player.soul_speed_level == 0
-        {
-            // 仍要维护靴子快照，否则换上附魔靴子的那一刻会漏掉「装备变化」。
-            // Keep the boots snapshot so equipping enchanted boots is not missed.
-            let boots = player
-                .inventory
-                .equipment(EquipmentSlot::Feet)
-                .cloned()
-                .unwrap_or_else(ItemStack::empty);
-            if let Some(player) = region.players.get_mut(&id) {
-                player.last_location_boots = boots;
-            }
-            continue;
-        }
-        // 官方 `stopLocationBasedEffects` 在旧靴子被换掉时撤掉所有仍激活的效果，
-        // 再对当前装备立即 `runLocationChangedEffects`（不等跨格）。
-        let boots = player
-            .inventory
-            .equipment(EquipmentSlot::Feet)
-            .cloned()
-            .unwrap_or_else(ItemStack::empty);
-        let boots_changed = boots != player.last_location_boots;
-        let mut state = entity_state(player, &region.chunks);
-        // 官方 `commonTick` 在 `ServerPlayer.tick` 之前把 tickCount 加一；
-        // 这一模块在 `player_hurt::tick`（下一次自增）之前跑。
-        state.tick_count = state.tick_count.wrapping_add(1);
-        let position_block = BlockPos::containing(state.position);
-        let crossed = player.last_location_pos != Some(position_block);
-
-        // 谓词取数按官方顺序：TICK 的 `random_chance` 在 `baseTick` 开头，
-        // `detectEquipmentUpdates` 在实体 tick 里先停旧效果，
-        // 然后 `onChangedBlock` / 换装备的立即重跑才轮到 LOCATION_CHANGED。
-        // 都读 `level.random`；先算好再借玩家表，避免闭包同时借用 region 的两部分。
-        let mut predicates_rng = || region.random.source().next_float();
-        let tick_actions = fx::tick_effects(&state, &enchants, &mut predicates_rng);
-        let mut active = player.location_effects;
-        let stop_actions = if boots_changed {
-            fx::stop_location_based(&mut active, EquipmentSlot::Feet)
-        } else {
-            Vec::new()
-        };
-        // 装备变化时官方先停旧效果，立即重跑的那次看到的是「未激活」状态。
-        let location_actions = if boots_changed || crossed {
-            fx::run_location_changed(&state, &enchants, &mut active, &mut predicates_rng)
-        } else {
-            Vec::new()
-        };
-        let mut actions = tick_actions;
-        actions.extend(stop_actions);
-        actions.extend(location_actions);
-        {
-            let player = region.players.get_mut(&id).expect("player");
-            player.last_location_boots = boots;
-            if boots_changed || crossed {
-                player.last_location_pos = Some(position_block);
-            }
-            player.location_effects = active;
-            player.soul_speed_level = if active.is_active(EffectId::SoulSpeedAttributes) {
-                enchants
-                    .iter()
-                    .find(|(slot, name, _)| {
-                        *name == fx::SOUL_SPEED && fx::matching_slot(name, *slot)
-                    })
-                    .map_or(0, |&(_, _, level)| level)
-            } else {
-                0
-            };
-        }
-        apply_actions(region, id, actions);
-    }
-}
-
-/// 把动作落地：维护灵魂疾行修饰符等级、结冰、扣耐久、粒子与音效。
-///
-/// Apply actions: keep the soul-speed level, freeze water, damage boots, emit
-/// soul particles and sound.
-fn apply_actions(region: &mut Region, id: PlayerId, actions: Vec<fx::Action>) {
-    // `rebuild` 在本模块之前跑；修饰符状态变了要立刻重建一次，让这一刻读到的
-    // 属性和同步包与新激活状态一致（官方在 baseTick 里当场加/撤修饰符）。
-    let mut rebuild = false;
-    for action in actions {
-        match action {
-            fx::Action::AddModifier { .. } | fx::Action::RemoveModifier { .. } => {
-                rebuild = true;
-            }
-            fx::Action::Freeze(req) => freeze(region, id, &req),
-            fx::Action::ReplaceBlock {
-                pos,
-                state,
-                predicate,
-                game_event,
-            } => edit_block(region, id, pos, game_event, |world| {
-                // `ReplaceBlock.apply`：谓词缺省通过；`simple_state_provider` 不取随机数。
-                // `ReplaceBlock.apply`: an absent predicate passes; a simple provider draws nothing.
-                predicate
-                    .is_none_or(|predicate| predicate.test(pos, &mut |at| world.block_state(at)))
-                    .then_some(state)
-            }),
-            fx::Action::SetBlockProperties {
-                pos,
-                properties,
-                game_event,
-            } => edit_block(region, id, pos, game_event, |world| {
-                // `SetBlockProperties.apply`：改出来和原来一样就不写。
-                // `SetBlockProperties.apply`: an unchanged state is not written.
-                let old = world.block_state(pos);
-                let state = fx::apply_block_properties(old, properties);
-                (state != old).then_some(state)
-            }),
-            fx::Action::DamageItem { slot, amount } => damage_boots(region, id, slot, amount),
-            fx::Action::SoulParticles { position } => soul_particles(region, id, position),
-            fx::Action::SoulSound { position } => soul_sound(region, id, position),
-        }
+        run(&mut active, &mut site);
+        (site.broken, site.rebuild)
+    };
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    player.location_effects = active;
+    for slot in broken {
+        let _ = stop_slot(player, slot);
     }
     if rebuild {
         let on_solid = {
             let Region {
                 players, chunks, ..
-            } = region;
+            } = &*region;
             players
                 .get(&id)
                 .is_some_and(|player| crate::player_attributes::frost_block_solid(player, chunks))
@@ -235,99 +532,138 @@ fn apply_actions(region: &mut Region, id: PlayerId, actions: Vec<fx::Action>) {
     }
 }
 
-/// `replace_disk` 的四个方块谓词：water 方块/流体、上方空气、无实体挡放置。
-/// 官方 `unobstructed` 只看 `blocksBuilding` 的实体，Bamboo 目前登记的生物都属于
-/// 这一类；玩家自己也在查询范围内（官方包含发出者）。
+/// 这一刻的玩家附魔效果：TICK 组件、跨格、装备变化。
 ///
-/// The four `replace_disk` block predicates. Vanilla's `unobstructed` only
-/// rejects `blocksBuilding` entities; Bamboo's registered mobs all qualify, and
-/// the player doing the freezing is included as on the official side.
-fn freeze_cells(region: &Region, req: &fx::FreezeRequest) -> Vec<BlockPos> {
-    fx::freeze_cells(req, |pos| {
-        let state = region.chunks.block(pos).map(BlockState);
-        let is_water = state.is_some_and(|state| state.is(blocks::WATER));
-        let air_above = region
-            .chunks
-            .block(pos.above())
-            .is_some_and(|id| BlockState(id).is_tagged(block_tags::AIR));
-        let cell = Aabb::new(
-            f64::from(pos.x),
-            f64::from(pos.y),
-            f64::from(pos.z),
-            f64::from(pos.x.saturating_add(1)),
-            f64::from(pos.y.saturating_add(1)),
-            f64::from(pos.z.saturating_add(1)),
-        );
-        let mut blocked = region
+/// One tick of player enchantment effects: TICK components, the block-position check, then
+/// equipment changes.
+pub(crate) fn tick(region: &mut Region) {
+    let ids: Vec<PlayerId> = region.players.keys().copied().collect();
+    for id in ids {
+        tick_player(region, id);
+    }
+}
+
+fn tick_player(region: &mut Region, id: PlayerId) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    // 官方 `commonTick` 在 `ServerPlayer.tick` 之前把 tickCount 加一；这一模块在
+    // `player_hurt::tick`（下一次自增）之前跑。
+    // Vanilla's `commonTick` bumps tickCount before `ServerPlayer.tick`; this module runs before
+    // `player_hurt::tick` (the next bump).
+    let tick_count = player.entity_ticks.wrapping_add(1);
+    let block = BlockPos::containing(player.position());
+    let crossed = player.last_location_pos != Some(block);
+    let mut changed = [EquipmentSlot::MainHand; 8];
+    let mut changed_count = 0;
+    for (index, &slot) in SLOTS.iter().enumerate() {
+        let current = player.inventory.equipment(slot);
+        let last = &player.last_location_equipment[index];
+        let same = match current {
+            Some(stack) => stack == last,
+            None => last.is_empty(),
+        };
+        if !same {
+            changed[changed_count] = slot;
+            changed_count += 1;
+        }
+    }
+    let changed = &changed[..changed_count];
+
+    // `tickEffects`。
+    let ticking = equipped(player, |effects| &effects.tick);
+    if !ticking.is_empty() {
+        with_site(region, id, tick_count, |_, site| {
+            location::tick_effects(&ticking, site);
+        });
+    }
+    // `onChangedBlock` → `runLocationChangedEffects`（全装备）。
+    if crossed {
+        if let Some(player) = region.players.get_mut(&id) {
+            player.last_location_pos = Some(block);
+        }
+        let enchants = region.players.get(&id).map_or_else(Vec::new, |player| {
+            equipped(player, |effects| &effects.location_changed)
+        });
+        let active = region
             .players
-            .values()
-            .any(|other| !other.dead && other.bounding_box().intersects(cell));
-        if !blocked {
-            region.entities.for_each_in(cell, &mut |public| {
-                if public.bounding_box().intersects(cell) {
-                    blocked = true;
-                }
+            .get(&id)
+            .is_some_and(|player| !player.location_effects.is_empty());
+        if !enchants.is_empty() || active {
+            with_site(region, id, tick_count, |active, site| {
+                location::run_location_changed(&enchants, active, site);
             });
         }
-        fx::FreezeCell {
-            is_water,
-            air_above,
-            unobstructed: !blocked,
-        }
-    })
-}
-
-/// 用正式 `World::set_block_and_update` 写 `frosted_ice`：它会跑 `onPlace`
-/// 排好融化计划刻、通知邻居并登记这一格的广播。
-///
-/// Use the real `World::set_block_and_update` so `onPlace` schedules the melt
-/// tick, notifies neighbours and records the block change for broadcast.
-fn freeze(region: &mut Region, id: PlayerId, req: &fx::FreezeRequest) {
-    let cells = freeze_cells(region, req);
-    if cells.is_empty() {
+    }
+    // `detectEquipmentUpdates` → `collectEquipmentChanges`：先对所有换了的槽停旧效果，再逐槽对
+    // 新物品立即重跑。
+    // `detectEquipmentUpdates` → `collectEquipmentChanges`: stop the old effects of every changed
+    // slot first, then run each new item at once.
+    if changed.is_empty() {
         return;
     }
-    let ice = BlockState(blocks::FROSTED_ICE);
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        for pos in cells {
-            if world.set_block(pos, ice, UPDATE_ALL) {
-                // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿冰霜行者靴子的玩家。
-                // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the player.
-                world.game_event_at_block(
-                    mc_bamboo_blocks::game_event::GameEvent::BlockPlace,
-                    pos,
-                    Some(id.0),
-                    None,
-                );
-            }
-        }
-        world.into_effects()
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
     };
-    crate::interaction::send_effects(region, Some(id), &effects);
+    let empty = ItemStack::empty();
+    let mut modifiers_changed = false;
+    for &slot in changed {
+        modifiers_changed |= stop_slot(player, slot);
+        let index = SLOTS.iter().position(|&at| at == slot).unwrap_or(0);
+        player.last_location_equipment[index] =
+            player.inventory.equipment(slot).unwrap_or(&empty).clone();
+    }
+    for &slot in changed {
+        let Some(player) = region.players.get(&id) else {
+            return;
+        };
+        let stack = player.inventory.equipment(slot).unwrap_or(&empty);
+        if stack.is_empty() {
+            continue;
+        }
+        let enchants = location::equipped(std::iter::once((slot, stack)), |effects| {
+            &effects.location_changed
+        });
+        if enchants.is_empty() {
+            continue;
+        }
+        with_site(region, id, tick_count, |active, site| {
+            location::run_location_changed(&enchants, active, site);
+        });
+    }
+    // 停旧效果时撤了修饰符，重建一次让这一刻读到的属性和同步包一致。
+    // Stopping old effects removed modifiers; rebuild so this tick's attributes and sync agree.
+    if !modifiers_changed {
+        return;
+    }
+    let on_solid = {
+        let Region {
+            players, chunks, ..
+        } = &*region;
+        players
+            .get(&id)
+            .is_some_and(|player| crate::player_attributes::frost_block_solid(player, chunks))
+    };
+    if let Some(player) = region.players.get_mut(&id) {
+        crate::player_attributes::rebuild_player(player, on_solid);
+    }
 }
 
-/// 附魔 `replace_block` / `set_block_properties` 的落地：`decide` 读世界给出要写的状态（`None`
-/// 是不写），`setBlockAndUpdate` 成功时以玩家为来源在方块中心发 `trigger_game_event`
-/// （`Level.gameEvent(Entity, Holder, BlockPos)`）。
+/// 附魔 `replace_block` / `set_block_properties` 的落地：`setBlockAndUpdate` 成功时以玩家为来源
+/// 在方块中心发 `trigger_game_event`（`Level.gameEvent(Entity, Holder, BlockPos)`）。
 ///
-/// Apply enchantment `replace_block` / `set_block_properties`: `decide` reads the world
-/// and returns the state to write (`None` writes nothing); a successful
-/// `setBlockAndUpdate` emits `trigger_game_event` at the block centre sourced by the player.
+/// Apply enchantment `replace_block` / `set_block_properties`: a successful `setBlockAndUpdate`
+/// emits `trigger_game_event` at the block centre sourced by the player.
 fn edit_block(
     region: &mut Region,
     id: PlayerId,
     pos: BlockPos,
     game_event: Option<mc_bamboo_blocks::game_event::GameEvent>,
-    decide: impl FnOnce(&World) -> Option<BlockState>,
+    state: BlockState,
 ) {
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let Some(state) = decide(&world) else {
-            return;
-        };
         if world.set_block_and_update(pos, state)
             && let Some(event) = game_event
         {
@@ -338,189 +674,32 @@ fn edit_block(
     crate::interaction::send_effects(region, Some(id), &effects);
 }
 
-/// `change_item_damage` 的 `hurtAndBreak(amount, level, player, onBreak)`：创造模式
-/// （`hasInfiniteMaterials`）什么也不扣也不取数；耐久附魔从 `level.random` 取数；
-/// 耐久变了先触发 ITEM_DURABILITY_CHANGED。破损时广播实体事件 52 并把那一格发给
-/// 客户端，随后停掉这件靴子的 location 效果。
-///
-/// `change_item_damage`'s `hurtAndBreak(amount, level, player, onBreak)`: creative
-/// (`hasInfiniteMaterials`) spends nothing and draws nothing; durability
-/// enchantments draw from `level.random`; a durability change fires
-/// ITEM_DURABILITY_CHANGED first. On break, broadcast entity event 52, send the
-/// inventory slot and stop this item's location effects.
-fn damage_boots(region: &mut Region, id: PlayerId, slot: EquipmentSlot, amount: i32) {
-    if slot != EquipmentSlot::Feet {
-        return;
-    }
-    let Region {
-        players, random, ..
-    } = region;
-    let Some(player) = players.get_mut(&id) else {
-        return;
-    };
-    if player.game_mode == GameMode::Creative {
-        return;
-    }
-    let Some(stack) = player.inventory.equipment_mut(slot) else {
-        return;
-    };
-    // 官方 `Enchantment.modifyItemFilteredCount` 传的是 `serverLevel.getRandom()`，
-    // 不是玩家自己的 `this.random`。
-    // Vanilla's `Enchantment.modifyItemFilteredCount` passes `serverLevel.getRandom()`,
-    // not the player's own `this.random`.
-    let worn = stack.clone();
-    let before = mc_bamboo_blocks::durability::damage_of(stack);
-    let broke = mc_bamboo_blocks::durability::hurt_equipment(stack, amount, random.source());
-    let after = mc_bamboo_blocks::durability::damage_of(stack);
-    if let (Some(before), Some(after)) = (before, after)
-        && after != before
-    {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:item_durability_changed",
-            serde_json::json!({
-                "item": mc_bamboo_data::items::ITEMS
-                    .get(worn.item as usize)
-                    .map_or("minecraft:air", |item| item.name),
-                "durability": after,
-                "delta": after - before,
-            }),
-        );
-    }
-    if !broke {
-        return;
-    }
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
-    let Some(stack) = player.inventory.equipment_mut(slot) else {
-        return;
-    };
-    player.location_effects = fx::ActiveLocationEffects::default();
-    player.soul_speed_level = 0;
-    player.last_location_boots = stack.clone();
-    let broken_item = stack.item;
-    let entity_id = player.id.0;
-    let menu_slot = 8_u16;
-    let frames = encode_frames(&EntityEvent {
-        entity_id,
-        event: BREAK_FEET,
-    });
-    region.links.send_frames(id, &frames);
-    if let Some(player) = region.players.get(&id) {
-        player.sync.send_to_viewers(&mut region.links, &frames);
-    }
-    crate::durability::award_broken(region, id, broken_item);
-    if !region.menus.contains_key(&id) {
-        crate::inventory::send_slot(
-            region.players.get_mut(&id).expect("player"),
-            &mut region.links,
-            usize::from(menu_slot),
-        );
-    }
-    crate::player_attributes::rebuild_player(region.players.get_mut(&id).expect("player"), false);
-}
-
-/// `SpawnParticlesEffect.apply`：x/z 各取一个实体随机数（in_bounding_box），
-/// 其余位置和速度是常数，不额外取数。官方 `sendParticles` 给 32 格内每人一包。
-///
-/// `SpawnParticlesEffect.apply`: two entity random draws (in_bounding_box x/z),
-/// all other coordinates and velocities are constants. Vanilla sends one packet
-/// to every player within 32 blocks.
-fn soul_particles(region: &mut Region, id: PlayerId, position: Vec3) {
-    let Some(player) = region.players.get_mut(&id) else {
-        return;
-    };
-    let width = 0.6_f32;
-    let height = 1.8_f32;
-    // 官方顺序：x（in_bounding_box）、y（entity_position，不取数）、z（in_bounding_box）。
-    let dx = (player.random.next_double() - 0.5) * f64::from(width);
-    let y = position.y + f64::from(height / 2.0) + 0.1;
-    let dz = (player.random.next_double() - 0.5) * f64::from(width);
-    let mut options = Vec::new();
-    mc_bamboo_protocol::codec::write_varint(&mut options, particle_type::SOUL);
-    let frames = encode_frames(&mc_bamboo_protocol::packet::play::LevelParticles {
-        options: &options,
-        override_limiter: false,
-        always_show: false,
-        x: position.x + dx,
-        y,
-        z: position.z + dz,
-        x_dist: 0.0,
-        y_dist: 0.0,
-        z_dist: 0.0,
-        max_speed: [1.0; 3],
-        count: 0,
-        randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
-    });
-    let viewers: Vec<PlayerId> = region
-        .players
-        .values()
-        .filter(|viewer| {
-            // `BlockPos.closerToCenterThan(pos, 32)`：到方块中心的距离平方小于 32²。
-            let block = BlockPos::containing(viewer.position());
-            let cx = f64::from(block.x) + 0.5;
-            let cy = f64::from(block.y) + 0.5;
-            let cz = f64::from(block.z) + 0.5;
-            (cx - position.x).powi(2) + (cy - position.y).powi(2) + (cz - position.z).powi(2)
-                < 32.0 * 32.0
-        })
-        .map(|viewer| viewer.id)
-        .collect();
-    for viewer in viewers {
-        region.links.send_frames(viewer, &frames);
-    }
-}
-
-/// `PlaySoundEffect.apply`：pitch 取 uniform(0.6, 1.0)，音量常数 0.6，
-/// 声音类别是玩家的 `PLAYERS`。官方用实体随机源取样。
-///
-/// `PlaySoundEffect.apply`: pitch is uniform(0.6, 1.0) from the entity random,
-/// volume is constant 0.6 and the source is the player's `PLAYERS` category.
-fn soul_sound(region: &mut Region, id: PlayerId, position: Vec3) {
-    let pitch = match region.players.get_mut(&id) {
-        Some(player) => 0.6 + player.random.next_float() * 0.4,
-        None => return,
-    };
-    play_sound(
-        region,
-        Some(position),
-        "minecraft:particle.soul_escape",
-        SOUL_SOUND_VOLUME,
-        pitch,
-    );
-}
-
-/// 供对拍/测试直接求一次 `location_changed`，不经过世界 tick。
-///
-/// Evaluate one `location_changed` pass directly for oracles and tests.
-pub fn replay_location_changed(
-    state: &fx::EntityState,
-    enchants: &[(EquipmentSlot, &'static str, i32)],
-    active: &mut fx::ActiveLocationEffects,
-    rng: &mut dyn FnMut() -> f32,
-) -> Vec<fx::Action> {
-    fx::run_location_changed(state, enchants, active, rng)
-}
-
 #[cfg(test)]
 mod tests {
+    use mc_bamboo_data::registries::attribute;
     use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
 
     use super::*;
 
-    /// 一双带指定附魔的靴子。
-    fn boots(name: &str, level: i32) -> ItemStack {
-        let id = mc_bamboo_data::registries::SYNCED_REGISTRIES
+    const SOUL_SPEED: &str = "minecraft:soul_speed";
+    const FROST_WALKER: &str = "minecraft:frost_walker";
+    const SOUL_MODIFIER: &str = "minecraft:enchantment.soul_speed/feet";
+
+    /// 一双带这些附魔的钻石靴子。
+    fn boots_with(enchantments: &[(&str, i32)]) -> ItemStack {
+        let levels = enchantments
             .iter()
-            .find(|r| r.name == "minecraft:enchantment")
-            .and_then(|r| r.entries.iter().position(|e| *e == name))
-            .expect("enchantment exists") as i32;
+            .map(|&(name, level)| {
+                (
+                    mc_bamboo_blocks::enchantment::id(name).expect("enchantment exists"),
+                    level,
+                )
+            })
+            .collect();
         let mut patch = ComponentPatch::new();
         patch.put(
             mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
-            PatchEntry::Set(ComponentValue::Enchantments(vec![(id, level)])),
+            PatchEntry::Set(ComponentValue::Enchantments(levels)),
         );
         let (added, removed) = patch.to_opaque();
         ItemStack {
@@ -532,321 +711,173 @@ mod tests {
         }
     }
 
-    fn soul_state(on_soul: bool) -> fx::EntityState {
-        fx::EntityState {
-            position: Vec3::new(0.5, 64.0, 0.5),
-            on_ground: true,
-            on_soul_speed_block: on_soul,
-            ..fx::EntityState::default()
-        }
+    fn boots(name: &str, level: i32) -> ItemStack {
+        boots_with(&[(name, level)])
     }
 
-    /// 站上灵魂沙激活两个修饰符，离开后撤掉；等级 3 时移速加成是 0.0615。
-    #[test]
-    fn soul_speed_activate_and_deactivate() {
-        let enchants = vec![(EquipmentSlot::Feet, fx::SOUL_SPEED, 3)];
-        let mut active = fx::ActiveLocationEffects::default();
-        let mut rng = || 1.0_f32;
-        let added = replay_location_changed(&soul_state(true), &enchants, &mut active, &mut rng);
-        assert_eq!(added.len(), 2);
-        let fx::Action::AddModifier { amount, .. } = &added[0] else {
-            panic!("expected a movement-speed modifier");
-        };
-        assert_eq!(*amount, f64::from(0.0405_f32 + 0.0105_f32 * 2.0));
-        assert!(active.is_active(EffectId::SoulSpeedAttributes));
-        let removed = replay_location_changed(&soul_state(false), &enchants, &mut active, &mut rng);
-        assert_eq!(removed.len(), 2);
-        assert!(
-            removed
-                .iter()
-                .all(|action| matches!(action, fx::Action::RemoveModifier { .. }))
-        );
-        assert!(!active.is_active(EffectId::SoulSpeedAttributes));
-    }
-
-    /// 冰霜行者两级的半径是 level+2，且圆盘格数随等级增加。
-    #[test]
-    fn frost_walker_radius_per_level() {
-        let radius = |level: i32| -> Vec<BlockPos> {
-            let enchants = vec![(EquipmentSlot::Feet, fx::FROST_WALKER, level)];
-            let mut active = fx::ActiveLocationEffects::default();
-            let mut rng = || 1.0_f32;
-            let actions =
-                replay_location_changed(&soul_state(false), &enchants, &mut active, &mut rng);
-            let fx::Action::Freeze(req) = actions[0] else {
-                panic!("expected a freeze request");
-            };
-            assert_eq!(req.radius, level + 2);
-            fx::freeze_cells(&req, |_| fx::FreezeCell {
-                is_water: true,
-                air_above: true,
-                unobstructed: true,
-            })
-        };
-        assert!(radius(2).len() > radius(1).len());
-        assert!(radius(1).iter().all(|pos| pos.y == 63));
-    }
-
-    /// 玩家属性表在灵魂疾行激活时会带上两个 `soul_speed/feet` 修饰符，
-    /// 停机后只剩基础值。
-    #[test]
-    fn player_attributes_follow_active_soul_speed() {
-        let mut player = Player::new(
-            PlayerId(1),
-            uuid::Uuid::from_u128(1),
-            "Soul".to_owned(),
-            mc_bamboo_protocol::packet::play::GameMode::Survival,
-            mc_bamboo_protocol::packet::play::ClientInformation::default(),
-            Vec3::new(0.5, 64.0, 0.5),
-        );
-        player.inventory.slots[8] = boots(fx::SOUL_SPEED, 2);
-        let mut region = Region::new(2, 20, false);
-        region.insert_player(player);
-        let id = PlayerId(1);
-        let enchants = equipped(&region.players[&id]);
-        assert_eq!(enchants.len(), 1);
-        let mut active = fx::ActiveLocationEffects::default();
-        let mut rng = || 1.0_f32;
-        let mut state = entity_state(&region.players[&id], &region.chunks);
-        state.on_soul_speed_block = true;
-        let actions = replay_location_changed(&state, &enchants, &mut active, &mut rng);
-        assert_eq!(actions.len(), 2);
-        {
-            let player = region.players.get_mut(&id).expect("player");
-            player.location_effects = active;
-            player.soul_speed_level = 2;
-            crate::player_attributes::rebuild_player(player, false);
-        }
-        let player = &region.players[&id];
-        let speed = player
-            .attributes
-            .value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED);
-        assert!(speed > 0.1);
-        let modifiers = crate::player_attributes::syncable_states(player);
-        let soul = modifiers
-            .iter()
-            .find(|state| state.0 == mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
-            .expect("movement speed is syncable");
-        assert!(
-            soul.2
-                .iter()
-                .any(|(id, _, _)| id == "minecraft:enchantment.soul_speed/feet")
-        );
-        {
-            let player = region.players.get_mut(&id).expect("player");
-            player.location_effects = fx::ActiveLocationEffects::default();
-            player.soul_speed_level = 0;
-            crate::player_attributes::rebuild_player(player, false);
-        }
-        let modifiers = crate::player_attributes::syncable_states(&region.players[&id]);
-        assert!(modifiers.iter().all(|state| {
-            state
-                .2
-                .iter()
-                .all(|(id, _, _)| id != "minecraft:enchantment.soul_speed/feet")
-        }));
-    }
-
-    /// 一名站在水面上方、穿冰霜行者靴子的玩家；`tick` 一次。
-    fn frost_region(level: i32) -> (Region, PlayerId) {
-        let id = PlayerId(1);
+    fn player_at(id: PlayerId, position: Vec3, mode: GameMode) -> Player {
         let mut player = Player::new(
             id,
             uuid::Uuid::from_u128(1),
-            "Frost".to_owned(),
-            mc_bamboo_protocol::packet::play::GameMode::Survival,
+            "Wearer".to_owned(),
+            mode,
             mc_bamboo_protocol::packet::play::ClientInformation::default(),
-            Vec3::new(0.5, 1.0, 0.5),
+            position,
         );
         player.on_ground = true;
-        player.inventory.slots[8] = boots(fx::FROST_WALKER, level);
+        player
+    }
+
+    fn soul_modifier(player: &Player, attribute: i32) -> Option<f64> {
+        player
+            .location_modifiers
+            .iter()
+            .find(|(at, modifier)| *at == attribute && modifier.id == SOUL_MODIFIER)
+            .map(|(_, modifier)| modifier.amount)
+    }
+
+    /// 站上灵魂沙时按定义挂两个修饰符（移速 `linear(0.0405, 0.0105)`、移动效率 1），属性同步里也有；
+    /// 走到石头上（跨格、站在地上）后撤掉。
+    #[test]
+    fn soul_speed_follows_the_definition_on_and_off_soul_sand() {
+        let id = PlayerId(1);
+        let mut player = player_at(id, Vec3::new(0.5, 1.0, 0.5), GameMode::Survival);
+        player.inventory.slots[8] = boots(SOUL_SPEED, 3);
+        let mut region = Region::new(2, 20, false);
+        region
+            .chunks
+            .set_block(BlockPos::new(0, 0, 0), mc_bamboo_data::blocks::SOUL_SAND);
+        region
+            .chunks
+            .set_block(BlockPos::new(3, 0, 0), mc_bamboo_data::blocks::STONE);
+        region.insert_player(player);
+        tick(&mut region);
+        let player = &region.players[&id];
+        assert_eq!(
+            soul_modifier(player, attribute::MOVEMENT_SPEED),
+            Some(f64::from(0.0405_f32 + 0.0105_f32 * 2.0))
+        );
+        assert_eq!(
+            soul_modifier(player, attribute::MOVEMENT_EFFICIENCY),
+            Some(1.0)
+        );
+        let synced = crate::player_attributes::syncable_states(player);
+        assert!(
+            synced
+                .iter()
+                .filter(|state| state.0 == attribute::MOVEMENT_SPEED)
+                .flat_map(|state| state.2.iter())
+                .any(|(id, _, _)| id == SOUL_MODIFIER)
+        );
+
+        let player = region.players.get_mut(&id).expect("player");
+        player.set_position(&mut region.player_grid, Vec3::new(3.5, 1.0, 0.5));
+        tick(&mut region);
+        let player = &region.players[&id];
+        assert!(player.location_modifiers.is_empty());
+        assert!(player.location_effects.is_empty());
+        let synced = crate::player_attributes::syncable_states(player);
+        assert!(
+            synced
+                .iter()
+                .flat_map(|state| state.2.iter())
+                .all(|(id, _, _)| id != SOUL_MODIFIER)
+        );
+    }
+
+    /// 一名站在水面上方、穿冰霜行者靴子的玩家。
+    fn frost_region(level: i32) -> (Region, PlayerId) {
+        let id = PlayerId(1);
+        let mut player = player_at(id, Vec3::new(0.5, 1.0, 0.5), GameMode::Survival);
+        player.inventory.slots[8] = boots(FROST_WALKER, level);
         let mut region = Region::new(2, 20, false);
         // 玩家脚下 y=0 一片水，y=1 是空气（超平坦的地面在 y=-63，不碍事）。
         for x in -6..=6 {
             for z in -6..=6 {
                 region
                     .chunks
-                    .set_block(BlockPos::new(x, 0, z), blocks::WATER);
-                region.chunks.set_block(BlockPos::new(x, 1, z), blocks::AIR);
+                    .set_block(BlockPos::new(x, 0, z), mc_bamboo_data::blocks::WATER);
+                region
+                    .chunks
+                    .set_block(BlockPos::new(x, 1, z), mc_bamboo_data::blocks::AIR);
             }
         }
         region.insert_player(player);
         (region, id)
     }
 
-    /// 冰霜行者走过水面：一级 / 二级结冰的格子数不同，且都排了融化计划刻。
+    fn frosted_cells(region: &Region) -> Vec<BlockPos> {
+        (-6..=6)
+            .flat_map(|x| (-6..=6).map(move |z| BlockPos::new(x, 0, z)))
+            .filter(|pos| region.chunks.block(*pos) == Some(mc_bamboo_data::blocks::FROSTED_ICE))
+            .collect()
+    }
+
+    /// 冰霜行者按定义的 `replace_disk` 结冰：半径 `clamp(linear(3, 1), 0, 16)`，圆心是玩家的
+    /// 水平位置（`distToCenterSqr < r²`），每格都排了融化计划刻。
     #[test]
-    fn tick_freezes_water_and_schedules_melt() {
-        let count = |level: i32| -> (usize, usize) {
+    fn frost_walker_freezes_a_disk_of_the_defined_radius() {
+        for level in [1, 2] {
             let (mut region, _) = frost_region(level);
             tick(&mut region);
-            let ice = (-6..=6)
-                .flat_map(|x| (-6..=6).map(move |z| BlockPos::new(x, 0, z)))
-                .filter(|pos| region.chunks.block(*pos) == Some(blocks::FROSTED_ICE))
-                .count();
+            let radius = 2 + level;
+            let mut expected = Vec::new();
+            for x in -6..=6 {
+                for z in -6..=6 {
+                    let (dx, dz) = (f64::from(x) + 0.5 - 0.5, f64::from(z) + 0.5 - 0.5);
+                    if dx * dx + dz * dz < f64::from(radius * radius) {
+                        expected.push(BlockPos::new(x, 0, z));
+                    }
+                }
+            }
+            let mut ice = frosted_cells(&region);
+            ice.sort_by_key(|pos| (pos.x, pos.z));
+            expected.sort_by_key(|pos| (pos.x, pos.z));
+            assert_eq!(ice, expected, "level {level}");
             let scheduled = region
                 .block_ticks
                 .pending()
                 .filter(|tick| {
                     mc_bamboo_data::blocks::BLOCKS
                         .get(tick.block)
-                        .is_some_and(|block| block.default_state == blocks::FROSTED_ICE)
+                        .is_some_and(|block| {
+                            block.default_state == mc_bamboo_data::blocks::FROSTED_ICE
+                        })
                 })
                 .count();
-            (ice, scheduled)
-        };
-        let (ice1, melt1) = count(1);
-        let (ice2, melt2) = count(2);
-        assert!(ice1 > 0 && ice2 > ice1);
-        assert_eq!(melt1, ice1);
-        assert_eq!(melt2, ice2);
-    }
-
-    /// 换掉靴子时立刻停机：撤掉旧的灵魂疾行修饰符，并且不产生新效果。
-    #[test]
-    fn tick_stops_effects_when_boots_change() {
-        let id = PlayerId(1);
-        let mut player = Player::new(
-            id,
-            uuid::Uuid::from_u128(1),
-            "Soul".to_owned(),
-            mc_bamboo_protocol::packet::play::GameMode::Survival,
-            mc_bamboo_protocol::packet::play::ClientInformation::default(),
-            Vec3::new(0.5, 1.0, 0.5),
-        );
-        player.on_ground = true;
-        player.inventory.slots[8] = boots(fx::SOUL_SPEED, 3);
-        let mut region = Region::new(2, 20, false);
-        region
-            .chunks
-            .set_block(BlockPos::new(0, 0, 0), blocks::SOUL_SAND);
-        region.insert_player(player);
-        tick(&mut region);
-        assert_eq!(region.players[&id].soul_speed_level, 3);
-        assert!(
-            region.players[&id]
-                .location_effects
-                .is_active(EffectId::SoulSpeedAttributes)
-        );
-        // 换成没有附魔的靴子：下一刻必须撤掉修饰符。
-        region.players.get_mut(&id).expect("player").inventory.slots[8] =
-            ItemStack::new(mc_bamboo_data::items::DIAMOND_BOOTS, 1);
-        tick(&mut region);
-        assert_eq!(region.players[&id].soul_speed_level, 0);
-        assert!(
-            !region.players[&id]
-                .location_effects
-                .is_active(EffectId::SoulSpeedAttributes)
-        );
-        let states = crate::player_attributes::syncable_states(&region.players[&id]);
-        assert!(states.iter().all(|state| {
-            state
-                .2
-                .iter()
-                .all(|(id, _, _)| id != "minecraft:enchantment.soul_speed/feet")
-        }));
-    }
-
-    /// 改坏确认 1：半径基数被改成 2 时，等级 1 的结冰格数随之变化。
-    #[test]
-    fn break_check_freeze_radius_constant() {
-        let req = |radius: i32| fx::FreezeRequest {
-            origin: BlockPos::new(0, 0, 0),
-            center_x: 0.0,
-            center_z: 0.0,
-            radius,
-            height: 1,
-        };
-        let all = fx::FreezeCell {
-            is_water: true,
-            air_above: true,
-            unobstructed: true,
-        };
-        let good = fx::freeze_cells(&req(3), |_| all).len();
-        let broken = fx::freeze_cells(&req(2), |_| all).len();
-        assert_ne!(good, broken);
-        assert!(good > broken);
-    }
-
-    /// 改坏确认 2：`soul_speed_level` 被清零时，重构出的属性表少掉修饰符。
-    #[test]
-    fn break_check_soul_speed_state_reaches_attributes() {
-        let mut player = Player::new(
-            PlayerId(1),
-            uuid::Uuid::from_u128(1),
-            "Soul".to_owned(),
-            mc_bamboo_protocol::packet::play::GameMode::Survival,
-            mc_bamboo_protocol::packet::play::ClientInformation::default(),
-            Vec3::new(0.5, 1.0, 0.5),
-        );
-        player.location_effects = fx::ActiveLocationEffects::default();
-        let mut active = fx::ActiveLocationEffects::default();
-        let state = soul_state(true);
-        assert!(
-            !replay_location_changed(
-                &state,
-                &[(EquipmentSlot::Feet, fx::SOUL_SPEED, 3)],
-                &mut active,
-                &mut || 1.0_f32
-            )
-            .is_empty()
-        );
-        player.location_effects = active;
-        player.soul_speed_level = 3;
-        crate::player_attributes::rebuild_player(&mut player, false);
-        let good = crate::player_attributes::syncable_states(&player)
-            .iter()
-            .flat_map(|state| state.2.iter())
-            .any(|(id, _, _)| id == "minecraft:enchantment.soul_speed/feet");
-        player.soul_speed_level = 0;
-        crate::player_attributes::rebuild_player(&mut player, false);
-        let broken = crate::player_attributes::syncable_states(&player)
-            .iter()
-            .flat_map(|state| state.2.iter())
-            .any(|(id, _, _)| id == "minecraft:enchantment.soul_speed/feet");
-        assert!(good);
-        assert!(!broken);
-    }
-
-    /// 一双同时带灵魂疾行和耐久的靴子。
-    fn unbreaking_boots(unbreaking: i32) -> ItemStack {
-        let enchantment = |name: &str| {
-            mc_bamboo_data::registries::SYNCED_REGISTRIES
-                .iter()
-                .find(|r| r.name == "minecraft:enchantment")
-                .and_then(|r| r.entries.iter().position(|e| *e == name))
-                .expect("enchantment exists") as i32
-        };
-        let mut patch = ComponentPatch::new();
-        patch.put(
-            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
-            PatchEntry::Set(ComponentValue::Enchantments(vec![
-                (enchantment(fx::SOUL_SPEED), 1),
-                (enchantment("minecraft:unbreaking"), unbreaking),
-            ])),
-        );
-        let (added, removed) = patch.to_opaque();
-        ItemStack {
-            item: mc_bamboo_data::items::DIAMOND_BOOTS,
-            count: 1,
-            bundle_selected: None,
-            added,
-            removed,
+            assert_eq!(scheduled, expected.len());
         }
     }
 
-    /// 穿 [`unbreaking_boots`] 的玩家；世界随机源和玩家随机源用不同的种子。
-    fn boots_region(mode: mc_bamboo_protocol::packet::play::GameMode) -> (Region, PlayerId) {
+    /// 换掉靴子时停旧效果：撤掉灵魂疾行修饰符，没附魔的新靴子不产生新效果。
+    #[test]
+    fn swapping_boots_stops_their_effects() {
         let id = PlayerId(1);
-        let mut player = Player::new(
-            id,
-            uuid::Uuid::from_u128(1),
-            "Soul".to_owned(),
-            mode,
-            mc_bamboo_protocol::packet::play::ClientInformation::default(),
-            Vec3::new(0.5, 1.0, 0.5),
-        );
-        player.inventory.slots[8] = unbreaking_boots(3);
+        let mut player = player_at(id, Vec3::new(0.5, 1.0, 0.5), GameMode::Survival);
+        player.inventory.slots[8] = boots(SOUL_SPEED, 3);
+        let mut region = Region::new(2, 20, false);
+        region
+            .chunks
+            .set_block(BlockPos::new(0, 0, 0), mc_bamboo_data::blocks::SOUL_SAND);
+        region.insert_player(player);
+        tick(&mut region);
+        assert!(soul_modifier(&region.players[&id], attribute::MOVEMENT_SPEED).is_some());
+        region.players.get_mut(&id).expect("player").inventory.slots[8] =
+            ItemStack::new(mc_bamboo_data::items::DIAMOND_BOOTS, 1);
+        tick(&mut region);
+        let player = &region.players[&id];
+        assert!(player.location_modifiers.is_empty());
+        assert!(player.location_effects.is_empty());
+        // 只剩基础值（`0.1f` 存成 double）。 / Only the base value (`0.1f` stored as a double).
+        let speed = player.attributes.value(attribute::MOVEMENT_SPEED);
+        assert_eq!(speed, f64::from(0.1_f32));
+    }
+
+    /// 一双同时带灵魂疾行和耐久 III 的靴子；世界随机源和玩家随机源用不同的种子。
+    fn boots_region(mode: GameMode) -> (Region, PlayerId) {
+        let id = PlayerId(1);
+        let mut player = player_at(id, Vec3::new(0.5, 1.0, 0.5), mode);
+        player.inventory.slots[8] = boots_with(&[(SOUL_SPEED, 1), ("minecraft:unbreaking", 3)]);
         player.random = mc_bamboo_blocks::entity::JavaRandom::new(99);
         let mut region = Region::new(2, 20, false);
         region.random = mc_bamboo_blocks::random::LevelRandom::new(12345);
@@ -854,18 +885,23 @@ mod tests {
         (region, id)
     }
 
-    /// `change_item_damage` 的耐久附魔从 `level.random` 取数（`Enchantment.modifyItemFilteredCount`
-    /// 传 `serverLevel.getRandom()`），玩家自己的随机源不动；每次真扣了耐久都触发
-    /// ITEM_DURABILITY_CHANGED。
+    fn damage_feet(region: &mut Region, id: PlayerId, amount: i32) {
+        with_site(region, id, 0, |_, site| {
+            site.damage_item(EquipmentSlot::Feet, amount);
+        });
+    }
+
+    /// `change_item_damage` 的耐久附魔从 `level.random` 取数，玩家自己的随机源不动；每次真扣了
+    /// 耐久都触发 ITEM_DURABILITY_CHANGED。
     #[test]
     fn boots_damage_draws_from_level_random() {
-        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Survival);
+        let (mut region, id) = boots_region(GameMode::Survival);
         let player_state = region.players[&id].random.state();
         let replica = mc_bamboo_blocks::LegacyRandom::new(12345);
-        let mut expected = unbreaking_boots(3);
+        let mut expected = boots_with(&[(SOUL_SPEED, 1), ("minecraft:unbreaking", 3)]);
         let mut changes = 0;
         for _ in 0..40 {
-            damage_boots(&mut region, id, EquipmentSlot::Feet, 1);
+            damage_feet(&mut region, id, 1);
             let before = mc_bamboo_blocks::durability::damage_of(&expected);
             mc_bamboo_blocks::durability::hurt_equipment(&mut expected, 1, &replica);
             if mc_bamboo_blocks::durability::damage_of(&expected) != before {
@@ -895,11 +931,11 @@ mod tests {
     /// 创造模式（`hasInfiniteMaterials`）不扣耐久，也不从任何随机源取数。
     #[test]
     fn creative_boots_take_no_damage_and_draw_nothing() {
-        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Creative);
+        let (mut region, id) = boots_region(GameMode::Creative);
         let level_seed = region.random.source().seed();
         let player_state = region.players[&id].random.state();
         for _ in 0..10 {
-            damage_boots(&mut region, id, EquipmentSlot::Feet, 1);
+            damage_feet(&mut region, id, 1);
         }
         assert_eq!(region.random.source().seed(), level_seed);
         assert_eq!(region.players[&id].random.state(), player_state);
@@ -919,14 +955,18 @@ mod tests {
             behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
             game_event::GameEvent,
         };
-        static ON_STONE: fx::BlockPredicate = fx::BlockPredicate::MatchingBlocks {
-            offset: (0, -1, 0),
-            blocks: &[blocks::STONE],
+        let on_stone = BlockCheck::MatchingBlocks {
+            offset: [0, -1, 0],
+            blocks: HolderSet::Ids(vec![
+                BlockState(mc_bamboo_data::blocks::STONE).block_id() as i32
+            ]),
         };
-        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Survival);
+        let (mut region, id) = boots_region(GameMode::Survival);
         let sensor = BlockPos::new(4, 64, 0);
         let target = BlockPos::new(0, 64, 0);
-        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        region
+            .chunks
+            .set_block(sensor, mc_bamboo_data::blocks::SCULK_SENSOR);
         {
             let (mut level, ticks) = region.block_level();
             let mut world = World::new(&mut level, ticks);
@@ -939,77 +979,97 @@ mod tests {
                 .and_then(SculkSensorEntity::candidate)
                 .map(|(event, pos, _)| (event, pos))
         };
-        let replace = fx::Action::ReplaceBlock {
-            pos: target,
-            state: BlockState(blocks::FURNACE),
-            predicate: Some(ON_STONE),
-            game_event: Some(GameEvent::BlockPlace),
-        };
-        region.chunks.set_block(target.below(), blocks::DIRT);
-        apply_actions(&mut region, id, vec![replace.clone()]);
-        assert_ne!(region.chunks.block(target), Some(blocks::FURNACE));
+        let furnace = BlockState(mc_bamboo_data::blocks::FURNACE);
+        region
+            .chunks
+            .set_block(target.below(), mc_bamboo_data::blocks::DIRT);
+        with_site(&mut region, id, 0, |_, site| {
+            site.replace_block(
+                target,
+                Some(&on_stone),
+                furnace,
+                Some(GameEvent::BlockPlace),
+            );
+        });
+        assert_ne!(
+            region.chunks.block(target),
+            Some(mc_bamboo_data::blocks::FURNACE)
+        );
         assert_eq!(candidate(&region), None);
-        region.chunks.set_block(target.below(), blocks::STONE);
-        apply_actions(&mut region, id, vec![replace]);
-        assert_eq!(region.chunks.block(target), Some(blocks::FURNACE));
+        region
+            .chunks
+            .set_block(target.below(), mc_bamboo_data::blocks::STONE);
+        with_site(&mut region, id, 0, |_, site| {
+            site.replace_block(
+                target,
+                Some(&on_stone),
+                furnace,
+                Some(GameEvent::BlockPlace),
+            );
+        });
+        assert_eq!(
+            region.chunks.block(target),
+            Some(mc_bamboo_data::blocks::FURNACE)
+        );
         assert_eq!(
             candidate(&region),
             Some((GameEvent::BlockPlace, Vec3::new(0.5, 64.5, 0.5)))
         );
-        let unchanged = fx::Action::SetBlockProperties {
-            pos: target,
-            properties: &[("lit", "false")],
-            game_event: Some(GameEvent::BlockChange),
-        };
-        apply_actions(&mut region, id, vec![unchanged]);
-        assert_eq!(region.chunks.block(target), Some(blocks::FURNACE));
+        let property = |value: &str| vec![("lit".to_owned(), value.to_owned())];
+        with_site(&mut region, id, 0, |_, site| {
+            site.set_block_properties(target, &property("false"), Some(GameEvent::BlockChange));
+        });
+        assert_eq!(
+            region.chunks.block(target),
+            Some(mc_bamboo_data::blocks::FURNACE)
+        );
         assert_eq!(
             candidate(&region),
             Some((GameEvent::BlockPlace, Vec3::new(0.5, 64.5, 0.5)))
         );
-        let lit = fx::Action::SetBlockProperties {
-            pos: target,
-            properties: &[("lit", "true")],
-            game_event: None,
-        };
-        apply_actions(&mut region, id, vec![lit]);
+        with_site(&mut region, id, 0, |_, site| {
+            site.set_block_properties(target, &property("true"), None);
+        });
         let state = BlockState(region.chunks.block(target).expect("loaded"));
         assert_eq!(state.property_text("lit"), Some("true"));
     }
 
-    /// 冰霜行者 `ReplaceDisk` 结冰时向监听者发 `BLOCK_PLACE`（来源为玩家，位置在冰格中心）。
+    /// 冰霜行者结冰时向监听者发 `BLOCK_PLACE`（来源为玩家，位置在冰格中心）。
     #[test]
     fn frost_walker_emits_block_place_for_frozen_water() {
         use mc_bamboo_blocks::{
             behaviour::misc::sculk_entity::{SculkSensorEntity, create_block_entity},
             game_event::GameEvent,
         };
-
-        let (mut region, id) = boots_region(mc_bamboo_protocol::packet::play::GameMode::Survival);
-        let sensor = BlockPos::new(4, 64, 0);
+        let id = PlayerId(1);
+        let mut player = player_at(id, Vec3::new(0.5, 64.0, 0.5), GameMode::Survival);
+        player.inventory.slots[8] = boots(FROST_WALKER, 1);
+        let mut region = Region::new(2, 20, false);
         let water = BlockPos::new(0, 63, 0);
-        region.chunks.set_block(water, blocks::WATER);
-        region.chunks.set_block(sensor, blocks::SCULK_SENSOR);
+        let sensor = BlockPos::new(4, 64, 0);
+        region
+            .chunks
+            .set_block(water, mc_bamboo_data::blocks::WATER);
+        region
+            .chunks
+            .set_block(sensor, mc_bamboo_data::blocks::SCULK_SENSOR);
         {
             let (mut level, ticks) = region.block_level();
             let mut world = World::new(&mut level, ticks);
             world.set_block_entity(create_block_entity(sensor, false));
         }
-        let req = fx::FreezeRequest {
-            origin: BlockPos::new(0, 63, 0),
-            center_x: 0.5,
-            center_z: 0.5,
-            radius: 1,
-            height: 1,
-        };
-        freeze(&mut region, id, &req);
-        assert_eq!(region.chunks.block(water), Some(blocks::FROSTED_ICE));
+        region.insert_player(player);
+        tick(&mut region);
+        assert_eq!(
+            region.chunks.block(water),
+            Some(mc_bamboo_data::blocks::FROSTED_ICE)
+        );
         let candidate = region
             .block_entities
             .get::<SculkSensorEntity>(sensor)
             .and_then(SculkSensorEntity::candidate);
         assert_eq!(
-            candidate.map(|(ev, pos, _)| (ev, pos)),
+            candidate.map(|(event, pos, _)| (event, pos)),
             Some((GameEvent::BlockPlace, Vec3::new(0.5, 63.5, 0.5)))
         );
     }

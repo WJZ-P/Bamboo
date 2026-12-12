@@ -234,13 +234,15 @@ fn on_broken(parts: &mut HurtParts<'_>, id: PlayerId, worn: &ItemStack, slot: Eq
             instance.remove_modifier(&modifier.id);
         }
     }
-    if slot == EquipmentSlot::Feet {
-        // 和靴子被附魔效果磨坏时一样：location 效果停掉，靴子快照跟上空槽。
-        // As when an enchantment effect wears the boots out: location effects stop and the
-        // boots snapshot follows the empty slot.
-        player.location_effects = Default::default();
-        player.soul_speed_level = 0;
-        player.last_location_boots = ItemStack::empty();
+    // `stopLocationBasedEffects`：这件的 location 效果停掉，装备快照跟上空槽。
+    // `stopLocationBasedEffects`: the piece's location effects stop and the equipment snapshot
+    // follows the empty slot.
+    let _ = crate::player_enchantments::stop_slot(player, slot);
+    if let Some(index) = mc_bamboo_blocks::entity::mob::equipment::SLOTS
+        .iter()
+        .position(|&at| at == slot)
+    {
+        player.last_location_equipment[index] = ItemStack::empty();
     }
     player.item_use_stats.award(
         crate::stats::Stat::new(crate::stats::StatKind::Broken, worn.item),

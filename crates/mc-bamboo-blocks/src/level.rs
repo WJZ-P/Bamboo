@@ -3995,6 +3995,19 @@ pub enum Effect {
         speed: f32,
         count: i32,
     },
+    /// 带选项的 `ServerLevel.sendParticles`（附魔 `spawn_particles`）：`options` 是类型 ID 加
+    /// 官方 `StreamCodec` 写好的选项字节。游戏层发给 32 格内的玩家。
+    ///
+    /// A `ServerLevel.sendParticles` with options (enchantment `spawn_particles`): `options` is
+    /// the type id followed by the option bytes the official `StreamCodec` writes. The game layer
+    /// sends it to players within 32 blocks.
+    OptionParticles {
+        options: Vec<u8>,
+        position: mc_bamboo_core::Vec3,
+        offset: mc_bamboo_core::Vec3,
+        speed: f32,
+        count: i32,
+    },
     /// 细雪里的雪花粒子：`sendParticles(SNOWFLAKE, ..., 1, 0, 0, 0, x速度, 0.05, z速度,
     /// ALTERNATIVE)`。游戏层发给所在方块中心离粒子不到 32 格的玩家。
     ///

@@ -909,6 +909,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaiderDied { .. } => 35,
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
+        Effect::OptionParticles { .. } => 72,
         Effect::BlockParticles { .. } => 60,
         Effect::Snowflake(_) => 70,
         Effect::Firework { .. } => 38,
@@ -1312,6 +1313,23 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             is_small.hash(&mut hasher);
             play_sound.hash(&mut hasher);
+        }
+        Effect::OptionParticles {
+            ref options,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            options.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            offset.x.to_bits().hash(&mut hasher);
+            offset.y.to_bits().hash(&mut hasher);
+            offset.z.to_bits().hash(&mut hasher);
+            speed.to_bits().hash(&mut hasher);
+            count.hash(&mut hasher);
         }
         Effect::Particles {
             particle,
