@@ -4,12 +4,19 @@ use bamboo_plugin::{Api, Event, EventData, Plugin, Registrar, ScoreboardEdit, St
 use mc_bamboo_blocks::entity::{Entity, mob::MobType};
 use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_data::items;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering::Relaxed},
-};
+use std::sync::{Arc, Mutex};
 
-static MODE: AtomicUsize = AtomicUsize::new(0);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Check,
+    Veto,
+    Disable,
+    Expired,
+    Revoke,
+    Fail,
+}
+static MODE: Mutex<Mode> = Mutex::new(Mode::Check);
+static LEASE: Mutex<Option<Arc<mc_bamboo_plugin::Lease>>> = Mutex::new(None);
 static CALLS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
 struct Access(Api);
 
@@ -96,12 +103,25 @@ impl Plugin for Access {
             EventData::EntityDeath(d) => (d.subject, true),
             _ => unreachable!(),
         };
-        if MODE.load(Relaxed) == 1 {
-            CALLS.lock().unwrap().push((s.entity, death));
-            e.set_cancelled(true);
-            panic!("listener failure");
+        let mode = *MODE.lock().unwrap();
+        match mode {
+            Mode::Fail => {
+                CALLS.lock().unwrap().push((s.entity, death));
+                e.set_cancelled(true);
+                panic!("listener failure");
+            }
+            Mode::Revoke => {
+                self.0.game_tick()?;
+                LEASE.lock().unwrap().take().unwrap().revoke();
+                assert_eq!(self.0.game_tick(), Err(Status::NO_CONTEXT));
+                assert_eq!(self.0.run_global(1, 0), Err(Status::NO_CONTEXT));
+            }
+            Mode::Veto => {
+                assert!(!death);
+                assert_eq!(e.set_cancelled(true), Status::OK);
+            }
+            _ => self.check(s)?,
         }
-        self.check(s)?;
         CALLS.lock().unwrap().push((s.entity, death));
         Ok(())
     }
@@ -110,21 +130,36 @@ bamboo_plugin::export_plugin!(Access, static_when = test);
 
 #[test]
 fn ordered_damage_permissions_and_callback_failure() {
-    for (threads, mode) in [(0, 0), (4, 0), (4, 2), (4, 3), (4, 1)] {
-        MODE.store(mode, Relaxed);
+    use Mode::*;
+    // 失败后禁用的实例不会再进卸载回调，放在最后。
+    // Disabled instances skip unload, so exercise failure last.
+    for (threads, mode) in [
+        (0, Check),
+        (4, Check),
+        (4, Veto),
+        (4, Disable),
+        (4, Expired),
+        (4, Revoke),
+        (4, Fail),
+    ] {
+        *MODE.lock().unwrap() = mode;
         CALLS.lock().unwrap().clear();
         let mut h = Harness::new_with_island_threads(2, false, 0);
         super::install_fixture(&mut h, bamboo_plugin_v1);
         h.ensure_loaded(&[ChunkPos::new(0, 0)]);
-        if mode == 2 {
+        if mode == Disable {
             h.world.plugins.as_ref().unwrap().hooks.disable();
         }
         let region = h.region();
         let bridge = region.plugins.as_ref().unwrap().bridge.clone();
-        if mode == 3 {
+        if matches!(mode, Expired | Revoke) {
             let lease = Arc::new(mc_bamboo_plugin::Lease::default());
             bridge.set_lease(lease.clone());
-            lease.revoke();
+            if mode == Expired {
+                lease.revoke();
+            } else {
+                *LEASE.lock().unwrap() = Some(lease);
+            }
         }
         region.entities.set_entity_seeds(1234);
         let mut expected = Vec::new();
@@ -139,15 +174,23 @@ fn ordered_damage_permissions_and_callback_failure() {
             victim.on_ground = false;
             victim.delta.y = -1.;
             let id = region.entities.spawn(victim) as u64 + 1;
-            expected.extend([(id, false), (id, true)]);
+            expected.push((id, false));
+            if mode != Veto {
+                expected.push((id, true));
+            }
         }
         let (_, precise) = run_entity_ticks_with_mode(threads, region, None);
         assert_eq!(precise, threads == 0);
         let actual = CALLS.lock().unwrap().clone();
-        if mode == 0 {
+        if mode == Check {
             assert_eq!(actual, expected);
             assert_eq!(bridge.take().len(), 4 * expected.len());
-        } else if mode == 1 {
+        } else if mode == Veto {
+            assert_eq!(actual, expected);
+        } else if mode == Revoke {
+            assert_eq!(actual, &expected[..1]);
+            assert!(bridge.take().is_empty());
+        } else if mode == Fail {
             assert_eq!(actual, &expected[..1]);
             assert!(region.plugins.as_ref().unwrap().session.hooks.plugins()[0].disabled());
         } else {
@@ -163,7 +206,7 @@ fn ordered_damage_permissions_and_callback_failure() {
                     .mob()
                     .unwrap()
                     .health,
-                0.
+                if mode == Veto { 1. } else { 0. }
             );
         }
         h.shut_down();
@@ -273,4 +316,30 @@ mod melee {
         h.shut_down();
         (a, b, hp.to_bits(), seed)
     }
+}
+
+#[test]
+fn ordered_damage_fallback_mask() {
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    let r = h.region();
+    r.extended_hooks = Default::default();
+    for kind in 1..128 {
+        let precise = matches!(kind,27|28|42..=46|100|103|109..=114);
+        r.hook_mask = abi::ORDERED_DAMAGE_EVENTS | (1 << kind);
+        assert_eq!(
+            run_entity_ticks_with_mode(4, r, None).1,
+            precise,
+            "event {kind}"
+        );
+    }
+    for kind in 128..256 {
+        assert_eq!(
+            abi::PRECISE_EXTENDED_EVENTS & (1 << (kind - 128)) != 0,
+            matches!(kind,143..=148|157..=161|163..=173|176),
+            "event {kind}"
+        );
+    }
+    r.extended_hooks = mc_bamboo_plugin::noop().extended_hooks();
+    r.hook_mask = abi::ORDERED_DAMAGE_EVENTS;
+    assert!(run_entity_ticks_with_mode(4, r, None).1);
 }
