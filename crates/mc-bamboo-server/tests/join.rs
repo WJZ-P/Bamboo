@@ -952,3 +952,36 @@ async fn unexpected_configuration_ack_reports_the_protocol_error() {
     ]).write(&mut expected);
     assert_eq!(disconnect_body(&packet), expected);
 }
+
+#[tokio::test]
+async fn configuration_keep_alive_covers_the_known_packs_wait() {
+    use configuration::{clientbound as cb, serverbound as sb};
+
+    let server = TestServer::start(ServerConfig {
+        keep_alive_interval: Duration::from_millis(250),
+        ..small_world()
+    })
+    .await;
+    let mut client = server.connect().await;
+    client.send(&handshake(LOGIN_INTENT)).await;
+    client.send(&hello("Kitten")).await;
+    client.read_until(login::clientbound::LOGIN_FINISHED).await;
+    client
+        .send(&frame(&[login::serverbound::LOGIN_ACKNOWLEDGED as u8]))
+        .await;
+    client.read_until(cb::SELECT_KNOWN_PACKS).await;
+    for correct in [true, false] {
+        let heartbeat = client.read_frame().await;
+        assert_eq!(packet_id(&heartbeat), cb::KEEP_ALIVE);
+        let mut answer = vec![sb::KEEP_ALIVE as u8];
+        answer.extend_from_slice(disconnect_body(&heartbeat));
+        assert_eq!(answer.len(), 9);
+        if !correct {
+            answer[8] ^= 1;
+        }
+        client.send(&frame(&answer)).await;
+    }
+    let packet = client.read_frame().await;
+    assert_eq!(packet_id(&packet), cb::DISCONNECT);
+    assert_eq!(disconnect_body(&packet), translated("disconnect.timeout"));
+}

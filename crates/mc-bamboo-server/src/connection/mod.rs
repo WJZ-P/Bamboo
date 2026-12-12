@@ -150,12 +150,8 @@ impl ConnectionError {
     }
 }
 
-/// 进入游戏之前的总时限。等服务器资源包时暂停：官方配置阶段本来就没有总时限，下载和
-/// 重载资源包可能要很久，这段时间由配置阶段的心跳判断客户端还在不在。
-///
-/// The time limit before play. It pauses while the server resource pack loads: vanilla
-/// has no overall limit in configuration, downloading and reloading a pack can take a
-/// while, and configuration keep-alives tell whether the client is still there.
+/// 等待已知包回应、行为准则或资源包时，心跳接管进服时限。
+/// Heartbeats replace the pre-play deadline during long configuration waits.
 struct PrePlayClock {
     /// 到点的时刻；`None` 表示暂停中。
     ///

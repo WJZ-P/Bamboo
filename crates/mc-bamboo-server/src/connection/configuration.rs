@@ -68,14 +68,14 @@ pub(super) async fn serve(
     let mut client = ClientInformation::default();
     let mut stage = Stage::KnownPacks;
     let mut keep_alive = KeepAliveState::default();
+    let mut waiting_on_heartbeat = false;
     let period = shared.config.keep_alive_interval;
     let mut ticks = interval_at(Instant::now() + period, period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        // 只有等玩家（行为准则、资源包）时才发心跳：别的步骤都很快，进服总时限兜底。
-        // Keep-alives only while waiting for the player (code of conduct, resource pack):
-        // the other steps are quick and the overall limit covers them.
-        let event = if matches!(stage, Stage::CodeOfConduct | Stage::ResourcePack) {
+        // 发出终止包后，客户端已换到下一套协议，不能再发配置心跳。
+        // The terminal packet switches the client protocol. Stop sending configuration heartbeats.
+        let event = if stage != Stage::Finishing {
             tokio::select! {
                 _ = ticks.tick() => Event::Tick,
                 frame = connection.next_frame() => Event::Frame(frame?),
@@ -94,6 +94,10 @@ pub(super) async fn serve(
                 let mut frame = Vec::new();
                 append_frame(&mut frame, &ConfigurationKeepAlive { id })?;
                 connection.write(&frame).await?;
+                if stage == Stage::KnownPacks && !waiting_on_heartbeat {
+                    clock.pause();
+                    waiting_on_heartbeat = true;
+                }
                 continue;
             }
             Event::Frame(Some(payload)) => payload,
@@ -104,6 +108,9 @@ pub(super) async fn serve(
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
+                if waiting_on_heartbeat {
+                    clock.resume();
+                }
                 // 注册表在打开世界时才冻结：等世界宣布就绪，再取它的帧。
                 // Registries freeze when the world opens: wait for the world before taking its frames.
                 if let Some(ready) = shared.configuration_ready.get() {
@@ -133,9 +140,8 @@ pub(super) async fn serve(
                     connection.write(&frame).await?;
                     stage = Stage::CodeOfConduct;
                     clock.pause();
-                    ticks.reset();
                 } else {
-                    stage = after_tags(connection, shared, clock, &mut ticks).await?;
+                    stage = after_tags(connection, shared, clock).await?;
                 }
             }
             // 官方 `handleAcceptCodeOfConduct` 结束行为准则任务，不在这一步时就是非法的。
@@ -146,7 +152,7 @@ pub(super) async fn serve(
                     return Err(ConnectionError::UnexpectedPacket);
                 }
                 clock.resume();
-                stage = after_tags(connection, shared, clock, &mut ticks).await?;
+                stage = after_tags(connection, shared, clock).await?;
             }
             ConfigurationRequest::ClientInformation(information) => client = information,
             // 官方 `ServerCommonPacketListenerImpl.handleResourcePackResponse`：拒绝了必需的
@@ -207,12 +213,10 @@ async fn after_tags(
     connection: &mut Connection,
     shared: &Shared,
     clock: &PrePlayClock,
-    ticks: &mut tokio::time::Interval,
 ) -> Result<Stage, ConnectionError> {
     connection.write(&shared.responses.after_tags).await?;
     if shared.config.resource_pack.is_some() {
         clock.pause();
-        ticks.reset();
         Ok(Stage::ResourcePack)
     } else {
         Ok(Stage::Finishing)
