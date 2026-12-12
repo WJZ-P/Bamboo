@@ -5573,12 +5573,9 @@ impl Mob {
         }
     }
 
-    /// `Entity.getControllingPassenger()`：上鞍的载具由第一位乘客控制。
-    /// 官方的马、猪和骆驼都是这一条；羊驼没有鞍位，所以永远不由玩家控制。
-    ///
-    /// `Entity.getControllingPassenger()`: a saddled vehicle is controlled by its
-    /// first passenger. Vanilla horses, pigs and camels follow this rule; llamas
-    /// have no saddle slot, so a player never controls one.
+    /// 只按坐骑状态筛选第一位乘客，猪和炽足兽还须检查玩家手里的钓竿。
+    /// Filter the first passenger by mount state. Pigs and striders also require
+    /// the steering item in one of the player's hands.
     pub fn controlling_passenger(&self, first: Option<EntityUid>) -> Option<EntityUid> {
         if self.mob_type == MobType::HappyGhast {
             // `HappyGhast.getControllingPassenger`：穿了挽具、不在悬停超时、

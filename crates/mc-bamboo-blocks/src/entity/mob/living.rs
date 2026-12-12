@@ -31,7 +31,7 @@ use super::{
 use crate::{
     entity::{
         Entity, EntityKind, EntityUid, KindPublic, PrimedTnt,
-        ctx::{BlockView, Command, EntityCtx, ThrottlePlan},
+        ctx::{BlockView, Command, EntityCtx, PlayerView, ThrottlePlan},
     },
     shape::{self, CollisionContext},
 };
@@ -529,20 +529,30 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 }
 
 /// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
-fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
+fn steering_player(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<PlayerView> {
     let rider = ctx.player(uid)?;
     let stick = match kind {
         MobType::Pig => mc_bamboo_data::items::CARROT_ON_A_STICK,
         MobType::Strider => mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
-        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => {
-            return Some(rider.combat.known_movement);
-        }
-        kind if kind.is_equine() => return Some(rider.combat.known_movement),
-        _ => return None,
+        _ => return Some(rider),
     };
     [rider.main_hand, rider.off_hand]
         .contains(&stick)
-        .then_some(rider.combat.known_movement)
+        .then_some(rider)
+}
+
+/// 每刻按第一位骑手手里的物品判断，切换物品不需要重新上鞍。
+/// Recheck the first rider's hands each tick. Changing items does not require remounting.
+pub(super) fn controlling_player(
+    me: &Entity,
+    mob: &Mob,
+    ctx: &dyn EntityCtx,
+) -> Option<PlayerView> {
+    let first = *me.passengers.first()?;
+    if first >= crate::entity::FIRST_ENTITY_ID {
+        return None;
+    }
+    steering_player(mob.mob_type, mob.controlling_passenger(Some(first))?, ctx)
 }
 
 /// 活坐骑的 `getKnownMovement` 优先读控制者最近上报的位移。
@@ -552,11 +562,10 @@ pub(super) fn controlling_player_movement(
     mob: &Mob,
     ctx: &dyn EntityCtx,
 ) -> Option<Vec3> {
-    let first = me.passengers.first().copied()?;
     if !is_alive(me, mob) {
         return None;
     }
-    rider_movement(mob.mob_type, mob.controlling_passenger(Some(first))?, ctx)
+    controlling_player(me, mob, ctx).map(|rider| rider.combat.known_movement)
 }
 
 /// 公开快照上与 `getKnownMovement`、`getKnownSpeed` 共用的玩家控制判定。
@@ -573,7 +582,7 @@ pub(super) fn public_rider_movement(
         crate::entity::KindPublic::Mob(mob)
             if !entity.removed && mob.first_passenger_controls && mob.is_alive() =>
         {
-            rider_movement(mob.mob_type, first, ctx)
+            steering_player(mob.mob_type, first, ctx).map(|rider| rider.combat.known_movement)
         }
         _ => None,
     }
@@ -1988,21 +1997,12 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     } else {
         super::equine::is_immobile(me, mob)
     };
+    let ridden = controlling_player(me, mob, ctx).map(|rider| (rider.yaw, rider.pitch));
     if immobile {
         mob.jumping = false;
         mob.xxa = 0.0;
         mob.zza = 0.0;
-    } else if !mob.no_ai
-        && mob
-            .controlling_passenger(me.passengers.first().copied())
-            .is_none()
-    {
-        // 官方 `Mob.isEffectiveAi()` 在服务端等于「没有玩家在控制」：有人骑着上鞍的载具时
-        // AI 停摆，位置完全由客户端决定。
-        //
-        // On the server vanilla `Mob.isEffectiveAi()` means "no player is in
-        // control": AI stops while a player rides a saddled vehicle, and the
-        // client alone decides where it goes.
+    } else if !mob.no_ai && ridden.is_none() {
         server_ai_step(me, mob, ctx, plan);
     }
     // 休眠档每 20 刻的完整 tick：物理照跑，但这一刻不主动走动。
@@ -2064,12 +2064,6 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // Vanilla `LivingEntity.aiStep`: with a living player controlling passenger it
     // always goes through `travelRidden`, even for a NoAI vehicle; the other `travel`
     // branches are the ones gated on `canSimulateMovement()` / `isEffectiveAi()`.
-    let ridden = mob
-        .controlling_passenger(me.passengers.first().copied())
-        .and_then(|rider| {
-            let view = ctx.player(rider)?;
-            Some((view.yaw, view.pitch))
-        });
     if let Some((yaw, pitch)) = ridden {
         timing::span!(Travel);
         // `travelRidden` 的服务端只跑 `tickRidden` 再清零速度；位置由客户端的

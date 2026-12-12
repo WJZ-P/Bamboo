@@ -29,25 +29,17 @@ pub enum Flag {
     Target = 3,
 }
 
-/// `Entity.hasControllingPassenger()`：载具不是 NoAI，第一位乘客是能控制载具的
-/// 生物（不在 `#non_controlling_rider` 里），或者上鞍载具上的玩家。官方
-/// `RandomStrollGoal.canUse` 用它当场短路，连随机数都不取。
-///
-/// Vanilla `Entity.hasControllingPassenger()`: the first passenger is a mob that
-/// can control the vehicle (or a player on a saddled vehicle). Official
-/// `RandomStrollGoal.canUse` short-circuits on it before drawing any random.
+/// 玩家按骑乘条件判定，生物骑手才检查 NoAI 和骑手标签。
+/// Players use the riding conditions. Only mob riders check NoAI and the rider tag.
 pub(super) fn has_controlling_passenger(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
-    if mob.no_ai {
-        return false;
-    }
     let Some(&first) = me.passengers.first() else {
         return false;
     };
-    if mob
-        .controlling_passenger(me.passengers.first().copied())
-        .is_some()
-    {
-        return true;
+    if first < crate::entity::FIRST_ENTITY_ID {
+        return super::living::controlling_player(me, mob, ctx).is_some();
+    }
+    if mob.no_ai {
+        return false;
     }
     ctx.other(first).is_some_and(|public| match &public.kind {
         KindPublic::Mob(rider) => rider.mob_type.can_control_vehicle(),
