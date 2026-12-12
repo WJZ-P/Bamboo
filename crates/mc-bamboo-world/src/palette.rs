@@ -226,7 +226,7 @@ pub(crate) fn read_packed_range(data: &[u64], bits: u8, start: usize, out: &mut 
 /// Visit the first `entries` packed values in order, a word at a time (no
 /// per-cell division). Requires `bits > 0`; stops early if the data runs out.
 #[inline]
-fn for_each_packed(data: &[u64], bits: u8, entries: usize, mut each: impl FnMut(u32)) {
+pub(crate) fn for_each_packed(data: &[u64], bits: u8, entries: usize, mut each: impl FnMut(u32)) {
     let per_word = values_per_word(bits);
     let mask = (1u64 << bits) - 1;
     let mut left = entries;
