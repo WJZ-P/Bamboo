@@ -651,6 +651,16 @@ impl Kind {
     ///
     /// `Behavior.start`.
     pub(super) fn start(&mut self, cx: &mut Cx) {
+        // SnifferAi 的三个匿名子类都在父类 start 之前停止嗅探。
+        // All three anonymous SnifferAi subclasses reset sniffing before the parent start.
+        if cx.mob.mob_type == MobType::Sniffer
+            && matches!(
+                self,
+                Self::AnimalPanic { .. } | Self::MakeLove { .. } | Self::FollowTemptation { .. }
+            )
+        {
+            super::super::sniffer::reset_sniffing(cx);
+        }
         match self {
             Self::AnimalPanic { armadillo, .. } => {
                 if *armadillo {

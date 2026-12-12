@@ -2962,6 +2962,7 @@ public final class MobOracle {
                     mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.USING_TONGUE;
                 case "frog_breed", "frog_breed_bank" -> mobs.stream()
                         .anyMatch(mob -> mob.getBrain().hasMemoryValue(MemoryModuleType.IS_PREGNANT));
+                case "sniffer_interrupted" -> mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING);
                 case "goat_ram_cow" -> mobs.get(1).getHealth() < mobs.get(1).getMaxHealth();
                 default -> true;
             };
@@ -4574,6 +4575,13 @@ public final class MobOracle {
                 dig.mob(24, 0.5, 64.0, 0.5, 0.0F, seed, 0);
                 scenes.add(dig);
             }
+            // 第 391 刻开始挖，出种子之前用箭打断。
+            // Digging begins on tick 391. Interrupt it with an arrow before the seed drops.
+            Scene interrupted = new Scene("sniffer_interrupted").ticks(520).drops().gameEvents();
+            Scenes.ground(interrupted, 15);
+            interrupted.mob(24, 0.5, 64.0, 0.5, 0.0F, 23L, 0);
+            interrupted.hurts.add(new double[] {410, 0, 2.0, -1});
+            scenes.add(interrupted);
             Scene leashed = new Scene("sniffer_leashed").ticks(180).drops();
             Scenes.ground(leashed, 15);
             leashed.mob(24, 0.5, 64.0, 0.5, 0.0F, 23L, 0);
@@ -40597,6 +40605,10 @@ public final class MobOracle {
                 level.captureReinforcement = true;
                 mobs.get(0).getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE)
                         .setBaseValue(scene.name.endsWith("_zero") ? 0 : 1);
+            }
+            if (tick == 410 && scene.name.equals("sniffer_interrupted")
+                    && !mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.SNIFFER_DIGGING)) {
+                throw new IllegalStateException(scene.name + " was not digging before the hit");
             }
             for (double[] hurt : scene.hurts) {
                 if ((int) hurt[0] == tick && (int) hurt[1] < mobs.size()) {

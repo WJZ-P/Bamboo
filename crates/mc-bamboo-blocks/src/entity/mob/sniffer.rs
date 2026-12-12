@@ -231,14 +231,14 @@ impl Behavior {
             Self::Scenting => State::Scenting,
             Self::FeelingHappy => State::FeelingHappy,
         };
-        transition_to(cx.me, cx.mob, state);
+        transition_to(cx, state);
     }
 
     pub(super) fn can_still_use(&mut self, cx: &mut Cx) -> bool {
         match self {
             Self::Searching => {
                 if !can_sniff(cx) {
-                    transition_to(cx.me, cx.mob, State::Idling);
+                    transition_to(cx, State::Idling);
                     return false;
                 }
                 let Some(walk) = cx.memories.walk_target() else {
@@ -268,7 +268,7 @@ impl Behavior {
                 cx.memories.erase(SnifferSniffingTarget);
             }
             Self::Sniffing => {
-                transition_to(cx.me, cx.mob, State::Idling);
+                transition_to(cx, State::Idling);
                 if timed_out && let Some(pos) = calculate_dig_position(cx) {
                     cx.memories
                         .set(SnifferSniffingTarget, MemoryValue::BlockPos(pos));
@@ -291,14 +291,14 @@ impl Behavior {
                 }
             }
             Self::FinishedDigging => {
-                transition_to(cx.me, cx.mob, State::Idling);
+                transition_to(cx, State::Idling);
                 store_explored_position(cx, timed_out);
                 cx.memories.erase(SnifferDigging);
                 cx.memories.set(SnifferHappy, MemoryValue::Bool(true));
             }
-            Self::Scenting => transition_to(cx.me, cx.mob, State::Idling),
+            Self::Scenting => transition_to(cx, State::Idling),
             Self::FeelingHappy => {
-                transition_to(cx.me, cx.mob, State::Idling);
+                transition_to(cx, State::Idling);
                 cx.memories.erase(SnifferHappy);
             }
         }
@@ -497,7 +497,9 @@ pub(super) fn tick_before(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCt
 ///
 /// `Sniffer.transitionTo(state)`: play the sound, refresh dimensions, and run
 /// `onDiggingStart` / `onScentingStart`.
-fn transition_to(me: &mut Entity, mob: &mut Mob, state: State) {
+fn transition_to(cx: &mut Cx, state: State) {
+    let me = &mut *cx.me;
+    let mob = &mut *cx.mob;
     match state {
         State::Idling => {}
         State::FeelingHappy => {
@@ -522,10 +524,18 @@ fn transition_to(me: &mut Entity, mob: &mut Mob, state: State) {
         }
     }
     mob.sniffer.state = state;
-    // 挖掘态的尺寸更矮。
+    let old = me.dimensions;
     let (width, height, eye) = pose_dimensions(mob.is_baby(), state);
     me.dimensions = (width, height);
     mob.eye_height = eye;
+    // 挖掘中被击飞时，恢复身高会把脚下移半个高度差。
+    // When knocked airborne while digging, regaining height lowers the feet by half the difference.
+    if !me.first_tick
+        && height > old.1
+        && let Some(position) = crate::entity::resize::fudge_position(cx.ctx.blocks(), me, old)
+    {
+        me.position = position;
+    }
 }
 
 /// `Sniffer.isTempted`：`TEMPTING_PLAYER` 记忆在不在。
@@ -681,10 +691,10 @@ fn store_explored_position(cx: &mut Cx, explored: bool) {
 /// `SnifferAi.resetSniffing`：清掉挖掘和嗅闻目标，回到 `IDLING`。
 ///
 /// `SnifferAi.resetSniffing`: forget the digging and sniffing target, back to `IDLING`.
-fn reset_sniffing(cx: &mut Cx) {
+pub(super) fn reset_sniffing(cx: &mut Cx) {
     cx.memories.erase(SnifferDigging);
     cx.memories.erase(SnifferSniffingTarget);
-    transition_to(cx.me, cx.mob, State::Idling);
+    transition_to(cx, State::Idling);
 }
 
 /// `Sniffer` 构造函数：能浮水，水 / 细雪 / 谨慎伤害三格寻路代价 -1。
