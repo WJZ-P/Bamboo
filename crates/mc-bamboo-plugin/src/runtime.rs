@@ -739,6 +739,13 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "ExpBottle",
     "FireworkExplode",
     "EntityPlace",
+    "SheepDyeWool",
+    "SheepRegrowWool",
+    "SlimeSplit",
+    "CreeperPower",
+    "PigZap",
+    "StriderTemperatureChange",
+    "BatToggleSleep",
     "command",
     "suggestion",
     "task",
@@ -1298,7 +1305,14 @@ LingeringPotionSplash:LINGERING_POTION_SPLASH,
 AreaEffectCloudApply:AREA_EFFECT_CLOUD_APPLY,
 ExpBottle:EXP_BOTTLE,
 FireworkExplode:FIREWORK_EXPLODE,
-EntityPlace:ENTITY_PLACE);
+EntityPlace:ENTITY_PLACE,
+SheepDyeWool:SHEEP_DYE_WOOL,
+SheepRegrowWool:SHEEP_REGROW_WOOL,
+SlimeSplit:SLIME_SPLIT,
+CreeperPower:CREEPER_POWER,
+PigZap:PIG_ZAP,
+StriderTemperatureChange:STRIDER_TEMPERATURE_CHANGE,
+BatToggleSleep:BAT_TOGGLE_SLEEP);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

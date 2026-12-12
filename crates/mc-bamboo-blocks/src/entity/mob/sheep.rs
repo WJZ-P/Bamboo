@@ -107,6 +107,19 @@ pub(crate) fn set_color_uid(
     target: crate::entity::EntityUid,
     color: i32,
 ) {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::DYE != 0
+        && let Some(row) = world.entity(target)
+        && let Some(mob) = row.kind.mob()
+        && mob.mob_type == super::MobType::Sheep
+        && hooks.notify(
+            Subject::of(&row, mob.mob_type.entity_type()),
+            EntityEvent::Dye(None, self::color(mob).id(), color),
+        )
+    {
+        return;
+    }
     world.with_entity_mut(target, &mut |entity| {
         entity.with_mob(|_, mob| {
             if mob.mob_type == super::MobType::Sheep {
@@ -158,7 +171,16 @@ pub(super) fn spawn_color(
 ///
 /// `Sheep.ate`: regrow wool, and a baby that can age up gains 60 seconds.
 pub(super) fn ate(me: &mut Entity, mob: &mut Mob) {
-    set_sheared(mob, false);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if !(hooks::active(hooks::REGROW)
+        && is_sheared(mob)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Regrow,
+        ))
+    {
+        set_sheared(mob, false);
+    }
     if mob.is_baby() && !mob.age_locked {
         super::interact::age_up(me, mob, 60, false);
     }
@@ -215,6 +237,15 @@ pub(super) fn interact_dye(me: &Entity, mob: &mut Mob, req: &MobInteractRequest)
         return MobInteraction::pass();
     };
     if mob.is_dead_or_dying() || is_sheared(mob) || color(mob) == dye {
+        return MobInteraction::pass();
+    }
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::DYE)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Dye(Some(req.player_uid), color(mob).id(), dye.id()),
+        )
+    {
         return MobInteraction::pass();
     }
     mob.events.push(MobEvent::PlayerSound {

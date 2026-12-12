@@ -1091,6 +1091,66 @@ pub fn age_up(me: &mut Entity, mob: &mut Mob, seconds: i32, force: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn species_veto_preserves_wool_and_cold_and_rest_but_allows_growth() {
+        use crate::entity::hooks::{DYE, REGROW, REST, SPLIT, TEMPERATURE, testing};
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, DYE | REGROW | TEMPERATURE | REST | SPLIT, true);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hooks = world.level().entity_hooks().clone();
+        let spawn = |world: &mut World<'_>, kind| {
+            world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(0.5, 64., 0.5)))
+        };
+        let id = spawn(&mut world, MobType::Sheep);
+        let before = sheep::color(world.entity(id).unwrap().kind.mob().unwrap());
+        let req = request(if before.id() == 14 {
+            items::WHITE_DYE
+        } else {
+            items::RED_DYE
+        });
+        assert!(!world.interact_mob(id, &req).shrink_held);
+        hooks.scope(|| {
+            world
+                .run_on_mob(id, |me, mob, _| {
+                    assert_eq!(sheep::color(mob), before);
+                    sheep::set_sheared(mob, true);
+                    living::set_age(me, mob, -2400);
+                    sheep::ate(me, mob);
+                    assert!(sheep::is_sheared(mob));
+                    assert_eq!(mob.age, -1200);
+                })
+                .unwrap();
+            let id = spawn(&mut world, MobType::Strider);
+            world
+                .run_on_mob(id, |me, mob, ctx| {
+                    super::super::strider::tick_before(me, mob, ctx);
+                    assert!(!mob.strider_suffocating);
+                })
+                .unwrap();
+            let id = spawn(&mut world, MobType::Bat);
+            world
+                .run_on_mob(id, |me, mob, ctx| {
+                    super::super::bat::custom_server_ai_step(me, mob, ctx);
+                    assert!(mob.bat.is_resting());
+                })
+                .unwrap();
+            let id = spawn(&mut world, MobType::Slime);
+            world
+                .run_on_mob(id, |me, mob, ctx| {
+                    super::super::slime::set_size(me, mob, 4, true);
+                    mob.health = 0.;
+                    super::super::slime::split_on_remove(me, mob, ctx);
+                })
+                .unwrap();
+        });
+        assert_eq!(world.entity_ids().len(), 4);
+        assert_eq!(
+            testing::seen(&sink),
+            ["dye", "regrow", "temperature", "rest", "split"]
+        );
+    }
+
     fn request(item: i32) -> MobInteractRequest {
         MobInteractRequest {
             player_uid: 1,

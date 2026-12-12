@@ -3677,6 +3677,87 @@ macro_rules! records {
                 /// 实体类型 / Entity type.
                 entity_type: i32,
             });
+        number!(/// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+            SHEEP_DYE_WOOL: u16 = 163);
+        record!(/// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+            SheepDyeWool {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 玩家，施法时为零 / Player or zero for a spell.
+                player: Handle,
+                /// 原颜色 / Old dye.
+                previous: i32,
+                /// 新颜色 / Proposed dye.
+                proposed: i32,
+            });
+        number!(/// 长毛前，可取消 / Before wool regrowth, cancellable.
+            SHEEP_REGROW_WOOL: u16 = 164);
+        record!(/// 长毛前，可取消 / Before wool regrowth, cancellable.
+            SheepRegrowWool {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+            });
+        number!(/// 分裂前，可取消 / Before splitting, cancellable.
+            SLIME_SPLIT: u16 = 165);
+        record!(/// 分裂前，可取消 / Before splitting, cancellable.
+            SlimeSplit {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 原尺寸 / Parent size.
+                size: i32,
+                /// 子代数量 / Child count.
+                count: i32,
+            });
+        number!(/// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+            CREEPER_POWER: u16 = 166);
+        record!(/// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+            CreeperPower {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 雷电 / Lightning bolt.
+                bolt: Handle,
+            });
+        number!(/// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+            PIG_ZAP: u16 = 167);
+        record!(/// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+            PigZap {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 雷电 / Lightning bolt.
+                bolt: Handle,
+            });
+        number!(/// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+            STRIDER_TEMPERATURE_CHANGE: u16 = 168);
+        record!(/// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+            StriderTemperatureChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 变冷为 1 / One when turning cold.
+                cold: u8,
+            });
+        number!(/// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+            BAT_TOGGLE_SLEEP: u16 = 169);
+        record!(/// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+            BatToggleSleep {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 开始休息为 1 / One when starting rest.
+                resting: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

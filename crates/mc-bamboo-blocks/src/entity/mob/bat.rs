@@ -94,6 +94,17 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
 ///
 /// One hanging tick: take off when the block above stops conducting; otherwise turn the
 /// head on a 1-in-200 roll and take off when a visible player is within four blocks.
+#[inline]
+fn refuses_rest(me: &Entity, mob: &Mob, resting: bool) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::REST)
+        && mob.bat.is_resting() != resting
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Rest(resting),
+        )
+}
+
 fn rest_step(
     me: &mut Entity,
     mob: &mut Mob,
@@ -108,6 +119,9 @@ fn rest_step(
         if !player_nearby(me, mob, ctx) {
             return;
         }
+    }
+    if refuses_rest(me, mob, false) {
+        return;
     }
     mob.bat.set_resting(false);
     if !mob.silent {
@@ -181,7 +195,10 @@ fn fly_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, above: Bloc
     let turn = mth::wrap_degrees(wanted - me.y_rot);
     mob.zza = 0.5;
     me.y_rot += turn;
-    if me.random.next_int_bounded(100) == 0 && view.block_state(above).is_redstone_conductor() {
+    if me.random.next_int_bounded(100) == 0
+        && view.block_state(above).is_redstone_conductor()
+        && !refuses_rest(me, mob, true)
+    {
         mob.bat.set_resting(true);
     }
 }
@@ -249,7 +266,9 @@ pub(super) fn hurt_server(
     if living::is_invulnerable_to(me, mob, &source) {
         return false;
     }
-    mob.bat.set_resting(false);
+    if !refuses_rest(me, mob, false) {
+        mob.bat.set_resting(false);
+    }
     living::living_hurt_server(me, mob, ctx, source, amount)
 }
 

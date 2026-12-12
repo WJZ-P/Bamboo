@@ -918,6 +918,20 @@ pub enum EventData<'a> {
     FireworkExplode(abi::FireworkExplode),
     /// 玩家放下实体前，可取消 / Before entity placement, cancellable.
     EntityPlace(abi::EntityPlace),
+    /// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+    SheepDyeWool(abi::SheepDyeWool),
+    /// 长毛前，可取消 / Before wool regrowth, cancellable.
+    SheepRegrowWool(abi::SheepRegrowWool),
+    /// 分裂前，可取消 / Before splitting, cancellable.
+    SlimeSplit(abi::SlimeSplit),
+    /// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+    CreeperPower(abi::CreeperPower),
+    /// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+    PigZap(abi::PigZap),
+    /// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+    StriderTemperatureChange(abi::StriderTemperatureChange),
+    /// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+    BatToggleSleep(abi::BatToggleSleep),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1600,6 +1614,16 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::EntityPlace);
             (e.player, EventData::EntityPlace(e))
         }
+        abi::SHEEP_DYE_WOOL => (0, EventData::SheepDyeWool(record!(abi::SheepDyeWool))),
+        abi::SHEEP_REGROW_WOOL => (0, EventData::SheepRegrowWool(record!(abi::SheepRegrowWool))),
+        abi::SLIME_SPLIT => (0, EventData::SlimeSplit(record!(abi::SlimeSplit))),
+        abi::CREEPER_POWER => (0, EventData::CreeperPower(record!(abi::CreeperPower))),
+        abi::PIG_ZAP => (0, EventData::PigZap(record!(abi::PigZap))),
+        abi::STRIDER_TEMPERATURE_CHANGE => (
+            0,
+            EventData::StriderTemperatureChange(record!(abi::StriderTemperatureChange)),
+        ),
+        abi::BAT_TOGGLE_SLEEP => (0, EventData::BatToggleSleep(record!(abi::BatToggleSleep))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

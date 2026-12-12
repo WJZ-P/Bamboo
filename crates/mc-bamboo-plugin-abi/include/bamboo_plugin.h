@@ -1947,6 +1947,50 @@ typedef struct BambooEntityPlace {
     BambooLocation location;
     int32_t entity_type;
 } BambooEntityPlace;
+#define BAMBOO_SHEEP_DYE_WOOL ((uint16_t)163)
+typedef struct BambooSheepDyeWool {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle player;
+    int32_t previous;
+    int32_t proposed;
+} BambooSheepDyeWool;
+#define BAMBOO_SHEEP_REGROW_WOOL ((uint16_t)164)
+typedef struct BambooSheepRegrowWool {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+} BambooSheepRegrowWool;
+#define BAMBOO_SLIME_SPLIT ((uint16_t)165)
+typedef struct BambooSlimeSplit {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t size;
+    int32_t count;
+} BambooSlimeSplit;
+#define BAMBOO_CREEPER_POWER ((uint16_t)166)
+typedef struct BambooCreeperPower {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle bolt;
+} BambooCreeperPower;
+#define BAMBOO_PIG_ZAP ((uint16_t)167)
+typedef struct BambooPigZap {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle bolt;
+} BambooPigZap;
+#define BAMBOO_STRIDER_TEMPERATURE_CHANGE ((uint16_t)168)
+typedef struct BambooStriderTemperatureChange {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    uint8_t cold;
+} BambooStriderTemperatureChange;
+#define BAMBOO_BAT_TOGGLE_SLEEP ((uint16_t)169)
+typedef struct BambooBatToggleSleep {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    uint8_t resting;
+} BambooBatToggleSleep;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

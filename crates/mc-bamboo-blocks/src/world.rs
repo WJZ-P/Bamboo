@@ -6098,7 +6098,8 @@ impl<'a> World<'a> {
         if self.level.entity_hooks().mask
             & (crate::entity::hooks::TAME
                 | crate::entity::hooks::TARGET
-                | crate::entity::hooks::POTION)
+                | crate::entity::hooks::POTION
+                | crate::entity::hooks::DYE)
             != 0
         {
             return self

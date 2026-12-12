@@ -206,6 +206,13 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_DROP_ITEM, hooks::DROP_ITEM),
         (abi::ENTITY_TOGGLE_GLIDE, hooks::GLIDE),
         (abi::ENTITY_TOGGLE_SWIM, hooks::SWIM),
+        (abi::SHEEP_DYE_WOOL, hooks::DYE),
+        (abi::SHEEP_REGROW_WOOL, hooks::REGROW),
+        (abi::SLIME_SPLIT, hooks::SPLIT),
+        (abi::CREEPER_POWER, hooks::CHARGE),
+        (abi::PIG_ZAP, hooks::ZAP),
+        (abi::STRIDER_TEMPERATURE_CHANGE, hooks::TEMPERATURE),
+        (abi::BAT_TOGGLE_SLEEP, hooks::REST),
         (abi::POTION_SPLASH, hooks::SPLASH),
         (abi::LINGERING_POTION_SPLASH, hooks::LINGERING),
         (abi::AREA_EFFECT_CLOUD_APPLY, hooks::CLOUD),
@@ -629,6 +636,71 @@ impl BlockHooks for Bound {
                     header: header::<abi::FireworkExplode>(),
                     subject,
                     owner: shooter.map_or(0, |id| handle(PlayerId(id))),
+                },
+            ),
+            EntityEvent::Dye(actor, previous, proposed) => hooks.dispatch(
+                owner,
+                subject,
+                abi::SheepDyeWool {
+                    header: header::<abi::SheepDyeWool>(),
+                    subject,
+                    player: actor.map_or(0, |id| handle(PlayerId(id))),
+                    previous,
+                    proposed,
+                },
+            ),
+            EntityEvent::Regrow => hooks.dispatch(
+                owner,
+                subject,
+                abi::SheepRegrowWool {
+                    header: header::<abi::SheepRegrowWool>(),
+                    subject,
+                },
+            ),
+            EntityEvent::Split(size, count) => hooks.dispatch(
+                owner,
+                subject,
+                abi::SlimeSplit {
+                    header: header::<abi::SlimeSplit>(),
+                    subject,
+                    size,
+                    count,
+                },
+            ),
+            EntityEvent::Charge(bolt) => hooks.dispatch(
+                owner,
+                subject,
+                abi::CreeperPower {
+                    header: header::<abi::CreeperPower>(),
+                    subject,
+                    bolt: handle(PlayerId(bolt)),
+                },
+            ),
+            EntityEvent::Zap(bolt) => hooks.dispatch(
+                owner,
+                subject,
+                abi::PigZap {
+                    header: header::<abi::PigZap>(),
+                    subject,
+                    bolt: handle(PlayerId(bolt)),
+                },
+            ),
+            EntityEvent::Temperature(cold) => hooks.dispatch(
+                owner,
+                subject,
+                abi::StriderTemperatureChange {
+                    header: header::<abi::StriderTemperatureChange>(),
+                    subject,
+                    cold: u8::from(cold),
+                },
+            ),
+            EntityEvent::Rest(resting) => hooks.dispatch(
+                owner,
+                subject,
+                abi::BatToggleSleep {
+                    header: header::<abi::BatToggleSleep>(),
+                    subject,
+                    resting: u8::from(resting),
                 },
             ),
             EntityEvent::Unleash(holder, reason) => hooks.dispatch(

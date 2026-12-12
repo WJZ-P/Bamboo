@@ -152,6 +152,20 @@ pub enum EntityEvent<'a> {
     Bottle(i32),
     /// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
     Firework(Option<EntityUid>),
+    /// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+    Dye(Option<EntityUid>, i32, i32),
+    /// 长毛前，可取消 / Before wool regrowth, cancellable.
+    Regrow,
+    /// 分裂前，可取消 / Before splitting, cancellable.
+    Split(i32, i32),
+    /// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+    Charge(EntityUid),
+    /// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+    Zap(EntityUid),
+    /// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+    Temperature(bool),
+    /// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+    Rest(bool),
     /// 游泳切换 / Swimming transition.
     Swim(bool),
     /// 牵引关系失效 / Leash invalidated.
@@ -216,7 +230,7 @@ pub trait BlockHooks: Send + Sync {
 #[derive(Clone, Default)]
 pub struct EntityHooks {
     /// 所属岛已登记的实体事件位。 / Entity events subscribed on the owning island.
-    pub mask: u32,
+    pub mask: u64,
     /// 所属岛已登记的世界方块事件位，见 [`crate::block_hooks`]。
     /// World block change bits subscribed on the owning island.
     pub blocks: u64,
@@ -231,19 +245,19 @@ impl std::fmt::Debug for EntityHooks {
     }
 }
 /// 生成检查。 / Admission check.
-pub const SPAWN: u32 = 1;
+pub const SPAWN: u64 = 1;
 /// 离场通知。 / Removal notification.
-pub const REMOVE: u32 = 2;
+pub const REMOVE: u64 = 2;
 /// 伤害检查。 / Damage check.
-pub const HURT: u32 = 4;
+pub const HURT: u64 = 4;
 /// 死亡通知。 / Death notification.
-pub const DEATH: u32 = 8;
+pub const DEATH: u64 = 8;
 /// 驯服检查 / Taming decision.
-pub const TAME: u32 = 16;
+pub const TAME: u64 = 16;
 /// 出生检查 / Offspring admission.
-pub const BREED: u32 = 32;
+pub const BREED: u64 = 32;
 /// 弹射物命中检查 / Projectile contact.
-pub const HIT: u32 = 64;
+pub const HIT: u64 = 64;
 
 #[inline]
 pub(super) fn rejects_hit(
@@ -275,27 +289,27 @@ pub(super) fn projectile_hit(
 }
 
 /// 攻击目标改变 / Attack target change.
-pub const TARGET: u32 = 128;
+pub const TARGET: u64 = 128;
 /// 骑乘关系检查 / Riding transition.
-pub const RIDE: u32 = 256;
+pub const RIDE: u64 = 256;
 /// 实体引发的爆炸开始检查 / Entity explosion start.
-pub const PRIME: u32 = 512;
+pub const PRIME: u64 = 512;
 /// 生物捡物品检查 / Mob item pickup.
-pub const PICKUP: u32 = 1024;
+pub const PICKUP: u64 = 1024;
 /// 实体自己传送检查 / Entity self-teleport.
-pub const TELEPORT: u32 = 2048;
+pub const TELEPORT: u64 = 2048;
 /// 实体着火检查 / Entity combustion.
-pub const COMBUST: u32 = 4096;
+pub const COMBUST: u64 = 4096;
 /// 掉落物到期 / Ground item expiry.
-pub const ITEM_DESPAWN: u32 = 1 << 13;
+pub const ITEM_DESPAWN: u64 = 1 << 13;
 /// 掉落物合并 / Ground item merge.
-pub const ITEM_MERGE: u32 = 1 << 14;
+pub const ITEM_MERGE: u64 = 1 << 14;
 /// 浮漂刻里的钓鱼状态 / Fishing transitions during the bobber tick.
-pub const FISH: u32 = 1 << 15;
+pub const FISH: u64 = 1 << 15;
 /// 致命伤害后复生 / Resurrection after lethal damage.
-pub const RESURRECT: u32 = 1 << 16;
+pub const RESURRECT: u64 = 1 << 16;
 /// 断绳 / Natural leash break.
-pub const UNLEASH: u32 = 1 << 17;
+pub const UNLEASH: u64 = 1 << 17;
 /// 实体刻的断绳原因 / Cause of a leash break during a tick.
 #[derive(Clone, Copy)]
 pub enum UnleashReason {
@@ -308,28 +322,43 @@ pub enum UnleashReason {
 }
 
 /// 玩家和生物的状态效果 / Player and mob status effects.
-pub const POTION: u32 = 1 << 18;
+pub const POTION: u64 = 1 << 18;
 /// 击退 / Knockback.
-pub const KNOCKBACK: u32 = 1 << 19;
+pub const KNOCKBACK: u64 = 1 << 19;
 /// 实体掉落物品 / Entity drops.
-pub const DROP_ITEM: u32 = 1 << 20;
+pub const DROP_ITEM: u64 = 1 << 20;
 /// 滑翔状态 / Gliding.
-pub const GLIDE: u32 = 1 << 21;
+pub const GLIDE: u64 = 1 << 21;
 /// 游泳状态 / Swimming.
-pub const SWIM: u32 = 1 << 22;
+pub const SWIM: u64 = 1 << 22;
 /// 喷溅前，可取消 / Before splashing, cancellable.
-pub const SPLASH: u32 = 1 << 23;
+pub const SPLASH: u64 = 1 << 23;
 /// 滞留药水破碎前，可取消 / Before a lingering splash, cancellable.
-pub const LINGERING: u32 = 1 << 24;
+pub const LINGERING: u64 = 1 << 24;
 /// 云施加效果前逐个询问，可取消 / Before cloud application per target, cancellable.
-pub const CLOUD: u32 = 1 << 25;
+pub const CLOUD: u64 = 1 << 25;
 /// 经验瓶撒经验前，可取消 / Before experience is awarded, cancellable.
-pub const BOTTLE: u32 = 1 << 26;
+pub const BOTTLE: u64 = 1 << 26;
 /// 烟花爆炸前，可取消 / Before firework explosion, cancellable.
-pub const FIREWORK: u32 = 1 << 27;
+pub const FIREWORK: u64 = 1 << 27;
 
-pub(crate) const DAMAGE_EVENTS: u32 =
-    HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM;
+/// 给羊染色前，可取消 / Before dyeing wool, cancellable.
+pub const DYE: u64 = 1 << 28;
+/// 长毛前，可取消 / Before wool regrowth, cancellable.
+pub const REGROW: u64 = 1 << 29;
+/// 分裂前，可取消 / Before splitting, cancellable.
+pub const SPLIT: u64 = 1 << 30;
+/// 雷击充能前，可取消 / Before lightning charges a creeper, cancellable.
+pub const CHARGE: u64 = 1 << 31;
+/// 雷击转化猪前，可取消 / Before lightning converts a pig, cancellable.
+pub const ZAP: u64 = 1 << 32;
+/// 炽足兽冷热变化前，可取消 / Before strider temperature changes, cancellable.
+pub const TEMPERATURE: u64 = 1 << 33;
+/// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
+pub const REST: u64 = 1 << 34;
+
+pub(crate) const DAMAGE_EVENTS: u64 =
+    HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
 /// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.
 pub enum PotionChange<'a> {
     /// 施加或合并 / Apply or merge.
@@ -428,7 +457,7 @@ pub(crate) fn rejects_explosion(e: &Entity, kind: i32, power: f32, fire: bool) -
 
 thread_local! {
     static ACTOR: Cell<Option<Subject>> = const {Cell::new(None)};
-    static ACTIVE_MASK:Cell<u32>=const { Cell::new(0) };
+    static ACTIVE_MASK:Cell<u64>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
 }
 pub(crate) struct ActorGuard(Option<Subject>);
@@ -518,7 +547,7 @@ impl EntityHooks {
             && reason == RideReason::Voluntary
     }
     /// 在所属岛安装回调。 / Bind the callbacks of the owner.
-    pub fn new(mask: u32, sink: Arc<dyn BlockHooks>) -> Self {
+    pub fn new(mask: u64, sink: Arc<dyn BlockHooks>) -> Self {
         Self {
             mask,
             blocks: 0,
@@ -551,7 +580,7 @@ impl EntityHooks {
     }
     /// 持岛线程临时借出实体行，嵌套返回时恢复原岛。 / Bind detached rows to the island for this call.
     pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
-        struct Reset(u32, Option<Arc<dyn BlockHooks>>);
+        struct Reset(u64, Option<Arc<dyn BlockHooks>>);
         impl Drop for Reset {
             fn drop(&mut self) {
                 ACTIVE.set(self.1.take());
@@ -566,7 +595,7 @@ impl EntityHooks {
     }
 }
 #[inline]
-pub(crate) fn active(bit: u32) -> bool {
+pub(crate) fn active(bit: u64) -> bool {
     ACTIVE_MASK.get() & bit != 0
 }
 #[cold]
@@ -668,6 +697,13 @@ pub(crate) mod testing {
                 EntityEvent::Cloud(..) => "cloud",
                 EntityEvent::Bottle(..) => "bottle",
                 EntityEvent::Firework(..) => "firework",
+                EntityEvent::Dye(..) => "dye",
+                EntityEvent::Regrow => "regrow",
+                EntityEvent::Split(..) => "split",
+                EntityEvent::Charge(..) => "charge",
+                EntityEvent::Zap(..) => "zap",
+                EntityEvent::Temperature(..) => "temperature",
+                EntityEvent::Rest(..) => "rest",
                 EntityEvent::Swim(..) => "swim",
                 EntityEvent::Unleash(..) => "unleash",
                 EntityEvent::Combust(cause, source, ticks) => {
@@ -690,7 +726,7 @@ pub(crate) mod testing {
     /// 给测试世界装上实体事件位和监听方。 / Install entity bits and a listener.
     pub(crate) fn listen(
         level: &mut crate::testing::TestLevel,
-        mask: u32,
+        mask: u64,
         refuse: bool,
     ) -> Arc<EntityVeto> {
         let sink = Arc::new(EntityVeto {

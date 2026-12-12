@@ -604,7 +604,13 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16], bo
         }
         MobType::Creeper => {
             general_thunder_hit(world, uid, source, bolt);
-            mob::thunder::set_creeper_powered(world, uid);
+            use super::hooks::{self, EntityEvent, Subject};
+            let hooks = world.level().entity_hooks();
+            if !(hooks.mask & hooks::CHARGE != 0
+                && hooks.notify(Subject::published(public), EntityEvent::Charge(bolt)))
+            {
+                mob::thunder::set_creeper_powered(world, uid);
+            }
         }
         MobType::CopperGolem => {
             // `CopperGolem.thunderHit` 先走父类伤害，再按闪电退一级氧化。
@@ -615,6 +621,14 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16], bo
             // `Pig.thunderHit`：非和平时变成僵尸猪灵；和平难度或者转化失败才走父类。
             // `Pig.thunderHit`: outside peaceful the pig becomes a zombified piglin; peaceful
             // or a failed conversion falls back to the parent.
+            use super::hooks::{self, EntityEvent, Subject};
+            let hooks = world.level().entity_hooks();
+            if hooks.mask & hooks::ZAP != 0
+                && world.level().difficulty_id() != 0
+                && hooks.notify(Subject::published(public), EntityEvent::Zap(bolt))
+            {
+                return;
+            }
             if world.level().difficulty_id() == 0
                 || !mob::thunder::pig_to_zombified_piglin(world, uid)
             {
@@ -809,6 +823,28 @@ mod tests {
             let _ = expected.next_int_bounded(3);
         }
         assert_eq!(random.state(), expected.state());
+    }
+
+    #[test]
+    fn species_veto_prevents_lightning_conversion_and_charging() {
+        use crate::entity::hooks::{CHARGE, ZAP, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, ZAP | CHARGE, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for kind in [MobType::Pig, MobType::Creeper] {
+            let id = world.spawn_entity(Entity::by_mob_type(kind, Vec3::new(0.5, 64., 0.5)));
+            let public = world.level().entity_public(id).unwrap();
+            thunder_hit(&mut world, &public, [0; 16], 41);
+            let row = world.entity(id).unwrap();
+            let mob = row.kind.mob().unwrap();
+            assert_eq!(mob.mob_type, kind);
+            if kind == MobType::Creeper {
+                assert!(!mob.creeper.powered);
+                assert_eq!(mob.health, 15.);
+            }
+        }
+        assert_eq!(testing::seen(&sink), ["zap", "charge"]);
     }
 
     #[test]

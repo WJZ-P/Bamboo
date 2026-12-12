@@ -256,3 +256,10 @@ record_layout!(AreaEffectCloudApply; header: EventHeader, subject: EntitySubject
 record_layout!(ExpBottle; header: EventHeader, subject: EntitySubject, experience: i32);
 record_layout!(FireworkExplode; header: EventHeader, subject: EntitySubject, owner: Handle);
 record_layout!(EntityPlace; header: EventHeader, player: Handle, location: Location, entity_type: i32);
+record_layout!(SheepDyeWool; header: EventHeader, subject: EntitySubject, player: Handle, previous: i32, proposed: i32);
+record_layout!(SheepRegrowWool; header: EventHeader, subject: EntitySubject);
+record_layout!(SlimeSplit; header: EventHeader, subject: EntitySubject, size: i32, count: i32);
+record_layout!(CreeperPower; header: EventHeader, subject: EntitySubject, bolt: Handle);
+record_layout!(PigZap; header: EventHeader, subject: EntitySubject, bolt: Handle);
+record_layout!(StriderTemperatureChange; header: EventHeader, subject: EntitySubject, cold: u8);
+record_layout!(BatToggleSleep; header: EventHeader, subject: EntitySubject, resting: u8);

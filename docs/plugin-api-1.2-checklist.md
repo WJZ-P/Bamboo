@@ -137,6 +137,13 @@
 | 160 | `EXP_BOTTLE` | `ExpBottle` | 80 / 8 | `subject@8 EntitySubject` `experience@72 i32` | 可取消 |
 | 161 | `FIREWORK_EXPLODE` | `FireworkExplode` | 80 / 8 | `subject@8 EntitySubject` `owner@72 Handle` | 可取消 |
 | 162 | `ENTITY_PLACE` | `EntityPlace` | 56 / 8 | `player@8 Handle` `location@16 Location` `entity_type@48 i32` | 可取消 |
+| 163 | `SHEEP_DYE_WOOL` | `SheepDyeWool` | 88 / 8 | `subject@8 EntitySubject` `player@72 Handle` `previous@80 i32` `proposed@84 i32` | 可取消 |
+| 164 | `SHEEP_REGROW_WOOL` | `SheepRegrowWool` | 72 / 8 | `subject@8 EntitySubject` | 可取消 |
+| 165 | `SLIME_SPLIT` | `SlimeSplit` | 80 / 8 | `subject@8 EntitySubject` `size@72 i32` `count@76 i32` | 可取消 |
+| 166 | `CREEPER_POWER` | `CreeperPower` | 80 / 8 | `subject@8 EntitySubject` `bolt@72 Handle` | 可取消 |
+| 167 | `PIG_ZAP` | `PigZap` | 80 / 8 | `subject@8 EntitySubject` `bolt@72 Handle` | 可取消 |
+| 168 | `STRIDER_TEMPERATURE_CHANGE` | `StriderTemperatureChange` | 80 / 8 | `subject@8 EntitySubject` `cold@72 u8` | 可取消 |
+| 169 | `BAT_TOGGLE_SLEEP` | `BatToggleSleep` | 80 / 8 | `subject@8 EntitySubject` `resting@72 u8` | 可取消 |
 
 ## 监听位
 

@@ -540,6 +540,15 @@ pub(super) fn split_on_remove(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     if ctx.blocks().difficulty() == 0 {
         return;
     }
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::SPLIT)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Split(size, count),
+        )
+    {
+        return;
+    }
     let children = (0..count)
         .map(|index| SplitChild {
             xd: ((index % 2) as f32 - 0.5) * offset,

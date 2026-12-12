@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = ENTITY_PLACE as usize + 1;
+pub const EVENT_COUNT: usize = BAT_TOGGLE_SLEEP as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -203,4 +203,11 @@ pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
     | (1 << (LINGERING_POTION_SPLASH - 128))
     | (1 << (AREA_EFFECT_CLOUD_APPLY - 128))
     | (1 << (EXP_BOTTLE - 128))
-    | (1 << (FIREWORK_EXPLODE - 128));
+    | (1 << (FIREWORK_EXPLODE - 128))
+    | (1 << (SHEEP_DYE_WOOL - 128))
+    | (1 << (SHEEP_REGROW_WOOL - 128))
+    | (1 << (SLIME_SPLIT - 128))
+    | (1 << (CREEPER_POWER - 128))
+    | (1 << (PIG_ZAP - 128))
+    | (1 << (STRIDER_TEMPERATURE_CHANGE - 128))
+    | (1 << (BAT_TOGGLE_SLEEP - 128));
