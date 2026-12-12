@@ -1525,7 +1525,12 @@ mod tests {
             assert!(public.is_some_and(pushed_by_lid));
         }
         let mut world = World::new(&mut level, &mut ticks);
-        push(&mut world, &[boat, cart], Vec3::new(0.0, 0.25, 0.0));
+        push(
+            &Entity::by_mob_type(MobType::Shulker, Vec3::new(0.5, 64.0, 0.5)),
+            &mut world,
+            Aabb::new(0.0, 65.0, 0.0, 7.0, 65.25, 1.0),
+            Vec3::new(0.0, 0.25, 0.0),
+        );
         for id in [boat, cart] {
             let moved = world.entity(id).expect("vehicle stays");
             assert!(matches!(
@@ -1586,11 +1591,17 @@ mod tests {
         }
         let mut world = World::new(&mut level, &mut ticks);
         push(
+            &Entity::by_mob_type(MobType::Shulker, Vec3::new(0.5, 64.0, 0.5)),
             &mut world,
-            &[arrow, firework, ghost],
+            Aabb::new(0.0, 65.0, 0.0, 7.0, 65.25, 1.0),
             Vec3::new(0.0, 0.25, 0.0),
         );
-        for (id, y) in [(arrow, 65.25), (firework, 65.25), (ghost, 65.0)] {
+        for (id, y) in [
+            (arrow, 65.25),
+            (firework, 65.25),
+            (ghost, 65.0),
+            (bullet, 65.0),
+        ] {
             assert_eq!(world.entity(id).expect("still there").position.y, y);
         }
     }
