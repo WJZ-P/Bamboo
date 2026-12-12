@@ -3304,6 +3304,11 @@ impl Level for Recording<'_> {
         self.level.player_in_water_or_rain(player)
     }
 
+    fn player_is_op(&self, uid: EntityUid) -> bool {
+        self.note_entities(20);
+        self.level.player_is_op(uid)
+    }
+
     fn player_sleeping(&self, uid: EntityUid) -> bool {
         self.note_entities(20);
         self.level.player_sleeping(uid)

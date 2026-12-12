@@ -622,6 +622,12 @@ impl Level for RegionLevel<'_> {
     }
 
     /// `LivingEntity.isSleeping()`：玩家 `sleep` 非空就是在床上。
+    fn player_is_op(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        self.players
+            .get(&PlayerId(uid))
+            .is_some_and(|player| player.is_op)
+    }
+
     fn player_sleeping(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
         self.players
             .get(&PlayerId(uid))

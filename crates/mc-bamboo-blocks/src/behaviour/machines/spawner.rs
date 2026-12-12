@@ -677,6 +677,16 @@ impl SpawnerBlockEntity {
         self.spawner.set_entity_name(name, world);
     }
 
+    /// `BaseSpawner.setEntityData`：先改类型，再递归合入刷怪蛋里的字段。
+    ///
+    /// `BaseSpawner.setEntityData`: set the type before recursively merging the egg's fields.
+    pub(crate) fn set_entity_data(&mut self, name: &str, data: &Tag, world: &World) {
+        self.spawner.set_entity_name(name, world);
+        if let Some(next) = &mut self.spawner.next_spawn_data {
+            next.entity.merge_from(data);
+        }
+    }
+
     /// 测试用：设置倒计时。 / Test hook: change the countdown.
     #[doc(hidden)]
     pub fn set_delay_for_test(&mut self, delay: i32) {

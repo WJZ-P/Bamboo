@@ -76,6 +76,7 @@ pub(crate) struct TestLevel {
     pub(crate) border: crate::WorldBorder,
     /// 生物能看见的玩家。默认没有。
     pub(crate) players: Vec<crate::entity::ctx::PlayerView>,
+    pub(crate) operator: Option<crate::entity::EntityUid>,
     /// 这些玩家在睡觉（`LivingEntity.isSleeping()`）。末影珍珠读它。
     ///
     /// These players are sleeping (`LivingEntity.isSleeping()`), read by ender pearls.
@@ -146,6 +147,7 @@ impl TestLevel {
             drop_order: Vec::new(),
             border: crate::WorldBorder::default(),
             players: Vec::new(),
+            operator: None,
             sleeping: Vec::new(),
             sky_darken: 0,
             clock_ticks: 0,
@@ -356,6 +358,10 @@ impl Level for TestLevel {
 
     fn warn_warden(&mut self, _pos: BlockPos, target: crate::entity::EntityUid) -> Option<i32> {
         self.warden_warnings.entry(target).or_default().try_warn()
+    }
+
+    fn player_is_op(&self, uid: crate::entity::EntityUid) -> bool {
+        self.operator == Some(uid)
     }
 
     fn player_sleeping(&self, uid: crate::entity::EntityUid) -> bool {

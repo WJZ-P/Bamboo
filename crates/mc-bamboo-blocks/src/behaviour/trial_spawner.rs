@@ -277,10 +277,15 @@ impl Config {
     /// becomes the single entry `{entity: {id}}` with weight 1. The result is an inline config,
     /// written with `DIRECT_CODEC`.
     pub fn with_spawning(&self, entity_id: &str) -> Self {
-        let data = Tag::Compound(vec![(
-            "entity".to_owned(),
-            Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]),
-        )]);
+        self.with_spawning_data(entity_id, None)
+    }
+
+    fn with_spawning_data(&self, entity_id: &str, patch: Option<&Tag>) -> Self {
+        let mut entity = Tag::Compound(vec![("id".to_owned(), Tag::String(entity_id.to_owned()))]);
+        if let Some(patch) = patch {
+            entity.merge_from(patch);
+        }
+        let data = Tag::Compound(vec![("entity".to_owned(), entity)]);
         let mut raw = match &self.raw {
             Tag::Compound(values) => values.clone(),
             _ => Vec::new(),
@@ -441,8 +446,12 @@ impl FullConfig {
     ///
     /// `FullConfig.overrideEntity(type)`: both configs become inline `withSpawning(type)` ones.
     pub fn override_entity(&mut self, entity_id: &str) {
-        self.normal = self.normal.with_spawning(entity_id);
-        self.ominous = self.ominous.with_spawning(entity_id);
+        self.override_entity_data(entity_id, None);
+    }
+
+    fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
+        self.normal = self.normal.with_spawning_data(entity_id, patch);
+        self.ominous = self.ominous.with_spawning_data(entity_id, patch);
         self.normal_raw = Some(self.normal.raw.clone());
         self.ominous_raw = Some(self.ominous.raw.clone());
     }
@@ -1112,8 +1121,15 @@ impl TrialSpawnerBlockEntity {
     /// `TrialSpawner.overrideEntityToSpawn(type)` (a spawn egg): reset this round and make both
     /// configs spawn only `entity_id`. The caller writes the `inactive` block state.
     pub fn override_entity_to_spawn(&mut self, entity_id: &str) {
+        self.override_entity_data(entity_id, None);
+    }
+
+    /// 两套配置都从空的 `SpawnData` 写入刷怪蛋数据。
+    ///
+    /// Both configurations load the egg into fresh `SpawnData`.
+    pub(crate) fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
         self.spawner.data.reset();
-        self.spawner.config.override_entity(entity_id);
+        self.spawner.config.override_entity_data(entity_id, patch);
     }
 }
 
