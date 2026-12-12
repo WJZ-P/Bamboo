@@ -467,7 +467,7 @@ pub(in crate::entity::mob) fn finalize_spawn(world: &mut World<'_>, entity: &mut
 pub(super) fn enchant_spawn_equipment(
     world: &World<'_>,
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     special: f32,
 ) {
     for (slot, chance) in [

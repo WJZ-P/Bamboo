@@ -145,13 +145,13 @@ pub(super) fn finalize_spawn(
     reason: super::spawn::SpawnReason,
 ) {
     entity.with_mob(|_, mob| {
-        mob.equipment
-            .set(EquipmentSlot::MainHand, ItemStack::new(items::IRON_AXE, 1));
         mob.raider.can_join_raid = true;
         // `Vindicator` 继承 `PatrollingMonster.canBeLeader() == true`（6% 当巡逻队长）。
         // `Vindicator` inherits `PatrollingMonster.canBeLeader() == true` (6% patrol leader).
         super::raider::finalize_patrol(mob, random, reason, true);
         super::spawn::finalize_mob(random, mob);
+        mob.equipment
+            .set(EquipmentSlot::MainHand, ItemStack::new(items::IRON_AXE, 1));
     });
 }
 

@@ -69,13 +69,18 @@ pub(super) fn attributes() -> Attributes {
     table
 }
 
-/// `PatrollingMonster.finalizeSpawn` 先掷巡逻队长概率，再由 `Mob` 初始化；女巫不能当队长。
-///
-/// `PatrollingMonster.finalizeSpawn` rolls for a patrol leader before `Mob` initializes
-/// the mob, even though a witch cannot become a leader.
-pub(super) fn finalize_spawn(entity: &mut Entity, random: &dyn crate::random::RandomSource) {
-    let _ = random.next_float();
-    entity.with_mob(|_, mob| super::spawn::finalize_mob(random, mob));
+/// 只有自然生成的女巫不能加入袭击。
+/// Only naturally spawned witches cannot join a raid.
+pub(super) fn finalize_spawn(
+    entity: &mut Entity,
+    random: &dyn crate::random::RandomSource,
+    reason: super::spawn::SpawnReason,
+) {
+    entity.with_mob(|_, mob| {
+        mob.raider.can_join_raid = reason != super::spawn::SpawnReason::Natural;
+        super::raider::finalize_patrol(mob, random, reason, false);
+        super::spawn::finalize_mob(random, mob);
+    });
 }
 
 /// `Witch.registerGoals`：父类链先注册 `PatrollingMonster` 的巡逻目标和 `Raider` 的四个

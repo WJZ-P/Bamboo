@@ -117,8 +117,79 @@ const QUERIES: &[(i64, i32, i32)] = &[
 /// No known gaps at the moment.
 const KNOWN_GAPS: &[(i64, i32, i32)] = &[];
 
+/// 实体所在的区块常常不是结构起点。试炼密室和下界要塞取实际放刷怪笼的区块。
+/// Entity chunks often differ from starts. Use actual spawner chunks for trials and fortresses.
+const OVERWORLD_MOBS: &[(i64, i32, i32)] = &[
+    (2, -26, 15),       // villagers, cats, iron golem
+    (42, -383, -290),   // child
+    (42, 23, -173),     // nitwit
+    (42, -380, -302),   // outpost cage
+    (42, -6380, -6053), // mansion
+    (0, -71, -16),      // monument
+    (42, -17, 22),      // swamp hut
+    (42, 18, 9),        // breeze spawner
+];
+
+const NETHER_MOBS: &[(i64, i32, i32)] = &[
+    (42, -2, 0),   // blaze spawner
+    (1, 19, -361), // hoglin
+    (1, 12, -2),
+    (1, 12, 0),
+    (1, 12, 2),
+    (1, 13, -2),
+    (1, 13, 0),
+];
+
+/// 建造模板实体时异常会被吞掉，不能把两边都空的样本当作覆盖。
+/// Template creation swallows exceptions. An empty result on both sides is no coverage.
+pub(super) fn check_mob_sample(
+    config: &mc_bamboo_game::WorldGenConfig,
+    x: i32,
+    z: i32,
+    kinds: &[String],
+    value: &serde_json::Value,
+) -> Result<(), String> {
+    use mc_bamboo_core::DimId::{Nether, Overworld};
+    let case = (config.dimension, config.seed, x, z);
+    let expected: &[&str] = match case {
+        (Overworld, 2, -26, 15) => &["villager/adult/none", "cat", "iron_golem"],
+        (Overworld, 42, -383, -290) => &["villager/child/none"],
+        (Overworld, 42, 23, -173) => &["villager/adult/nitwit"],
+        (Overworld, 42, -380, -302) => &["allay"],
+        (Overworld, 42, -6380, -6053) => &["evoker", "vindicator"],
+        (Overworld, 0, -71, -16) => &["elder_guardian"],
+        (Overworld, 42, -17, 22) => &["witch", "cat"],
+        (Nether, 1, 19, -361) => &["hoglin"],
+        (Nether, 1, 12, -2) => &["piglin", "piglin_brute"],
+        _ => &[],
+    };
+    for kind in expected {
+        if !kinds.iter().any(|got| got == kind) {
+            return Err(format!("{case:?} missing {kind}: {kinds:?}"));
+        }
+    }
+    let spawner = match case {
+        (Overworld, 42, 18, 9) => Some("minecraft:trial_chamber/breeze/normal"),
+        (Nether, 42, -2, 0) => Some("minecraft:blaze"),
+        _ => None,
+    };
+    if let Some(expected) = spawner {
+        let found = value["chunks"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|chunk| chunk["block_entities"].as_array())
+            .flatten()
+            .any(|row| row[3].as_str().is_some_and(|s| s.contains(expected)));
+        if !found {
+            return Err(format!("{case:?} missing spawner {expected}"));
+        }
+    }
+    Ok(())
+}
+
 const USAGE: &str = "usage: structure-e2e <java> [--break-self-test] [--break-structure KIND] \
-     [--structure-types IDS] [--show N] [--known-gaps] [--chunks-file FILE] \
+     [--structure-types IDS] [--show N] [--known-gaps] [--mobs overworld|nether] [--chunks-file FILE] \
      | structure-e2e <java> --scan-desert-well SEED RADIUS";
 
 #[derive(Debug)]
@@ -129,6 +200,7 @@ struct Options {
     break_structure: Option<String>,
     /// 只跑已知差异区块，供继续排查用。
     known_gaps: bool,
+    mobs: Option<String>,
     /// 用外部 `seed cx cz` 文件代替内置查询集（诊断新区块用）。
     /// Use an external `seed cx cz` file instead of the built-in query set.
     chunks_file: Option<String>,
@@ -141,6 +213,7 @@ impl Options {
         let mut break_structure = None;
         let mut known_gaps = false;
         let mut chunks_file = None;
+        let mut mobs = None;
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
             match arg {
@@ -154,6 +227,13 @@ impl Options {
                     let _ = args.next().ok_or(USAGE)?;
                 }
                 "--known-gaps" => known_gaps = true,
+                "--mobs" => {
+                    let dimension = *args.next().ok_or(USAGE)?;
+                    if !matches!(dimension, "overworld" | "nether") {
+                        return Err(USAGE.to_owned());
+                    }
+                    mobs = Some(dimension.to_owned());
+                }
                 "--chunks-file" => {
                     chunks_file = Some((*args.next().ok_or(USAGE)?).to_owned());
                 }
@@ -165,6 +245,7 @@ impl Options {
             break_self_test,
             break_structure,
             known_gaps,
+            mobs,
             chunks_file,
         })
     }
@@ -184,6 +265,10 @@ pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Resul
             return Ok(());
         }
         KNOWN_GAPS
+    } else if parsed.mobs.as_deref() == Some("nether") {
+        NETHER_MOBS
+    } else if parsed.mobs.is_some() {
+        OVERWORLD_MOBS
     } else {
         QUERIES
     };
@@ -224,6 +309,12 @@ pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Resul
         "--show".to_owned(),
         parsed.show.to_string(),
     ];
+    if let Some(dimension) = parsed.mobs {
+        forwarded.push("--structure-mobs".to_owned());
+        if dimension == "nether" {
+            forwarded.extend(["--dimension".to_owned(), dimension]);
+        }
+    }
     if parsed.break_self_test {
         forwarded.push("--break-self-test".to_owned());
     }

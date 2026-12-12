@@ -285,6 +285,8 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `SulfurCube.canPickUpLoot()` = `!hasBodyItem()`，存档写的是覆写后的值。
         let can_pick_up_loot = if mob.mob_type == MobType::SulfurCube {
             !super::sulfur_cube::has_body_item(mob)
+        } else if mob.mob_type == MobType::Allay {
+            super::allay::can_pick_up_loot(mob)
         } else {
             mob.can_pick_up_loot
         };

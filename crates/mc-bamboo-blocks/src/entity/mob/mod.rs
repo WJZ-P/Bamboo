@@ -1369,6 +1369,7 @@ impl MobType {
             && !matches!(
                 self,
                 Self::Bat
+                    | Self::Allay
                     | Self::Phantom
                     | Self::IronGolem
                     | Self::SnowGolem

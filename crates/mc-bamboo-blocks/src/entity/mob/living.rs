@@ -2389,16 +2389,10 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Mob.aiStep` 的捡东西那一段：悦灵（`InventoryCarrier.pickUpItem`）。
     // `Allay.canPickUpLoot()` 还要求手里有模板物品、不在捡物冷却里。
     if mob.mob_type == super::MobType::Allay
-        && mob.can_pick_up_loot
-        && super::allay::Allay::has_item_in_hand(&mob.allay, mob)
+        && super::allay::can_pick_up_loot(mob)
         && is_alive(me, mob)
         && !mob.dead
         && ctx.blocks().block_game_rules().mob_griefing
-        && !mob.brain.as_ref().is_some_and(|brain| {
-            brain
-                .memories
-                .has(super::brain::memory::MemoryType::ItemPickupCooldownTicks)
-        })
     {
         let rules = ctx.blocks().block_game_rules();
         let mut items = Vec::new();

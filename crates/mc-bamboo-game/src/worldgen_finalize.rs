@@ -35,10 +35,7 @@ use mc_bamboo_blocks::{
     archive::entity::{read_entity_tree, write_entity_tree},
     entity::{
         Entity, EntityRow, EntityUid, FIRST_ENTITY_ID, JavaRandom,
-        mob::{
-            MobType,
-            spawn::{self, SpawnReason},
-        },
+        mob::{MobType, spawn},
     },
     gamerules::BlockGameRules,
 };
@@ -64,6 +61,7 @@ struct RegionLevel<'a> {
     height: LevelHeight,
     generator: &'a Generator<'static>,
     random: LevelRandom,
+    swamp_hut: bool,
     rules: BlockGameRules,
     block_entities: BlockEntities,
     block_events: BlockEvents,
@@ -77,13 +75,13 @@ impl<'a> RegionLevel<'a> {
     ///
     /// The generation region of chunk `(cx, cz)`. Entity ids start at
     /// `first_uid`; the seed source derives from the world seed, `salt` and the chunk.
-    fn new(
+    fn with_region_random(
         config: &WorldGenConfig,
         generator: &'a Generator<'static>,
         chunk: ChunkPos,
         first_uid: EntityUid,
         salt: i64,
-    ) -> Self {
+    ) -> (Self, Option<Random>) {
         let facts = DimensionFacts::of(config.dimension);
         // 编号不能落进玩家那一段（`FIRST_ENTITY_ID` 以下），写条目时乘客会被当成玩家跳过。
         // Ids must stay out of the player range (below `FIRST_ENTITY_ID`), or
@@ -95,17 +93,28 @@ impl<'a> RegionLevel<'a> {
                 ^ i64::from(chunk.x).wrapping_mul(0x2F0F_1F25_37C5_4E1B)
                 ^ i64::from(chunk.z).wrapping_mul(0x5851_F42D_4C95_7F2D),
         ));
-        Self {
-            facts,
-            height: LevelHeight::of(facts),
-            generator,
-            random: region_random(generator, chunk),
-            rules: BlockGameRules::vanilla(),
-            block_entities: BlockEntities::default(),
-            block_events: BlockEvents::default(),
-            redstone: RedstoneMemory::default(),
-            entities,
-        }
+        // 主世界的区域源独立传给结构生物。只接受旧式随机源的路径保留派生种子。
+        // Keep the overworld region stream intact for structure mobs. Only paths
+        // requiring a legacy source use the derived seed.
+        let (random, region) = match generator.region_random_at(chunk.x, chunk.z) {
+            Random::Legacy(source) => (LevelRandom::from_source(source), None),
+            source => (LevelRandom::new(source.clone().next_long()), Some(source)),
+        };
+        (
+            Self {
+                facts,
+                height: LevelHeight::of(facts),
+                generator,
+                random,
+                swamp_hut: false,
+                rules: BlockGameRules::vanilla(),
+                block_entities: BlockEntities::default(),
+                block_events: BlockEvents::default(),
+                redstone: RedstoneMemory::default(),
+                entities,
+            },
+            region,
+        )
     }
 
     /// 表里一个实体和它整棵乘客树写成实体条目（不带 `UUID`，交付时再取）。
@@ -137,20 +146,6 @@ fn strip_uuids(fields: &mut Vec<(String, Tag)>) {
                 }
             }
         }
-    }
-}
-
-/// `WorldGenRegion.random`：下界、末地是 `LegacyRandomSource`，原样当世界随机源；主世界是
-/// Xoroshiro，世界随机源只能是 `LegacyRandom`，就用它的第一个 `long` 当种子（取数和官方不同，
-/// 分布相同）。
-///
-/// `WorldGenRegion.random`: a `LegacyRandomSource` in the nether and end, used
-/// as is; the overworld's is Xoroshiro, which the level random cannot hold, so
-/// its first `long` seeds one (different draws, same distribution).
-fn region_random(generator: &Generator<'static>, chunk: ChunkPos) -> LevelRandom {
-    match generator.region_random_at(chunk.x, chunk.z) {
-        Random::Legacy(source) => LevelRandom::from_source(source),
-        Random::Xoroshiro(source) => LevelRandom::new(source.next_long()),
     }
 }
 
@@ -217,6 +212,10 @@ impl Level for RegionLevel<'_> {
 
     fn dimension(&self) -> &'static DimensionFacts {
         self.facts
+    }
+
+    fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        self.swamp_hut
     }
 
     fn random(&self) -> &LevelRandom {
@@ -300,8 +299,7 @@ pub fn template_entity_entries(
 /// 一起原样还给调用方（第一项）。
 ///
 /// 两类在官方是按各结构件 `addFreshEntityWithPassengers` 的先后交错的；这里先结构件生物、后
-/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别（主世界的区域
-/// 随机源本来就对不上，见 [`region_random`]；下界、末地没有前一类生物）。
+/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别（下界、末地没有前一类生物）。
 ///
 /// The mobs structures place while chunk `(cx, cz)` runs FEATURES. Those
 /// built by piece code (elder guardians, the swamp hut's witch and cat, the
@@ -331,17 +329,27 @@ pub fn structure_entity_entries(
         .collect();
     let built = with_generator(config, |generator| {
         let chunk = ChunkPos::new(cx, cz);
-        let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, TEMPLATE_SALT);
+        let (mut level, region) = RegionLevel::with_region_random(
+            config,
+            generator,
+            chunk,
+            FIRST_ENTITY_ID,
+            TEMPLATE_SALT,
+        );
+        let random = region
+            .as_ref()
+            .map(|r| r as &dyn mc_bamboo_blocks::RandomSource);
         let mut ticks = BlockTicks::new();
         let mut out = Vec::with_capacity(finalized.len() + entries.len());
         out.extend(
             finalized
                 .iter()
-                .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob)),
+                .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob, random)),
         );
         for entry in &entries {
             out.push(
-                finalize_entry(&mut level, &mut ticks, entry).unwrap_or_else(|| entry.clone()),
+                finalize_entry(&mut level, &mut ticks, entry, random)
+                    .unwrap_or_else(|| entry.clone()),
             );
         }
         Ok(out)
@@ -365,8 +373,12 @@ fn finalize_structure_mob(
     level: &mut RegionLevel<'_>,
     ticks: &mut BlockTicks,
     mob: &GeneratedEntity,
+    random: Option<&dyn mc_bamboo_blocks::RandomSource>,
 ) -> Option<Tag> {
     let kind = MobType::by_entity_type(mob.entity_type)?;
+    // 只有女巫小屋直接建猫，村庄的猫走模板。
+    // Only a swamp hut creates a cat directly. Village cats come from templates.
+    level.swamp_hut = kind == MobType::Cat;
     let (x, y, z) = mob.pos;
     let at = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
     let uid = {
@@ -384,20 +396,7 @@ fn finalize_structure_mob(
                     as f32;
             }
         });
-        spawn::finalize_spawn(&mut world, kind, &mut entity, SpawnReason::Structure);
-        if kind == MobType::Cat {
-            // 结构件直接建的猫只有女巫小屋那一只。`cat_variant/all_black` 的生成条件里
-            // `#cats_spawn_as_black`（女巫小屋）的优先级是 1，高过其余所有花色，所以官方小屋里
-            // 的猫必定是黑猫；猫的 `finalize_spawn` 不查结构，这里照数据补上。
-            // The only cat piece code builds is the swamp hut's. `all_black` has
-            // the structure condition `#cats_spawn_as_black` at priority 1, above
-            // every other variant, so vanilla's hut cat is always black; the cat's
-            // `finalize_spawn` does not look at structures, so set it here.
-            let names = mc_bamboo_blocks::entity::mob::cat::variant_names();
-            if let Some(black) = names.iter().position(|name| *name == "minecraft:all_black") {
-                entity.with_mob(|_, mob| mob.cat.variant = black as i32);
-            }
-        }
+        spawn::finalize_structure_spawn(&mut world, kind, &mut entity, random);
         let uid = world.add_prepared_entity(entity);
         world.finish_jockeys(uid);
         uid
@@ -415,10 +414,16 @@ fn finalize_structure_mob(
 ///
 /// One template entry: read it, run `finalizeSpawn(STRUCTURE)` on a mob, write
 /// it back. `None` when the type is unknown; the caller keeps it verbatim.
-fn finalize_entry(level: &mut RegionLevel<'_>, ticks: &mut BlockTicks, entry: &Tag) -> Option<Tag> {
+fn finalize_entry(
+    level: &mut RegionLevel<'_>,
+    ticks: &mut BlockTicks,
+    entry: &Tag,
+    random: Option<&dyn mc_bamboo_blocks::RandomSource>,
+) -> Option<Tag> {
     // 占位号直接用表的号（读完把分配器推过去），读进来的骑乘关系不用改号。
     // Placeholders are the table's own ids (the allocator is advanced past
     // them), so read riding links need no renumbering.
+    level.swamp_hut = false;
     let ids = level.entities.ids_handle().clone();
     let mut next = ids.peek();
     let rows = read_entity_tree(entry, &mut next).ok()??;
@@ -444,7 +449,7 @@ fn finalize_entry(level: &mut RegionLevel<'_>, ticks: &mut BlockTicks, entry: &T
     {
         let mut world = World::new(level, ticks);
         if let Some(kind) = kind {
-            spawn::finalize_spawn(&mut world, kind, &mut entity, SpawnReason::Structure);
+            spawn::finalize_structure_spawn(&mut world, kind, &mut entity, random);
         }
         world.add_prepared_entity(entity);
         if kind.is_some() {
@@ -492,7 +497,8 @@ pub(crate) fn generation_spawn_rows(
     spawn_monsters: bool,
     first_uid: EntityUid,
 ) -> Vec<EntityRow> {
-    let mut level = RegionLevel::new(config, generator, chunk, first_uid, SPAWN_SALT);
+    let (mut level, _) =
+        RegionLevel::with_region_random(config, generator, chunk, first_uid, SPAWN_SALT);
     spawn_generation_mobs(&mut level, spawned, spawn_monsters);
     level
         .entities
@@ -512,7 +518,8 @@ pub fn generation_spawn_entries(
     spawn_monsters: bool,
 ) -> Result<Vec<Tag>, String> {
     with_generator(config, |generator| {
-        let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, SPAWN_SALT);
+        let (mut level, _) =
+            RegionLevel::with_region_random(config, generator, chunk, FIRST_ENTITY_ID, SPAWN_SALT);
         let roots = spawn_generation_mobs(&mut level, spawned, spawn_monsters);
         Ok(roots
             .into_iter()

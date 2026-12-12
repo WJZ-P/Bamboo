@@ -884,6 +884,24 @@ fn zombie_horse_rider(world: &mut World, horse: &Entity) {
     world.queue_ready_rider(rider);
 }
 
+/// 结构生成用区域随机源。下界的区域随机源已经是世界的随机源。
+/// Structure placement uses the region random. In the nether it is already the level random.
+pub fn finalize_structure_spawn(
+    world: &mut World,
+    kind: MobType,
+    entity: &mut Entity,
+    region: Option<&dyn RandomSource>,
+) {
+    finalize_with_random(
+        world,
+        kind,
+        entity,
+        SpawnReason::Structure,
+        &mut None,
+        region,
+    );
+}
+
 fn finalize_spawn_in_group(
     world: &mut World,
     kind: MobType,
@@ -891,6 +909,20 @@ fn finalize_spawn_in_group(
     reason: SpawnReason,
     group: &mut Option<SpawnGroup>,
 ) {
+    finalize_with_random(world, kind, entity, reason, group, None);
+}
+
+fn finalize_with_random(
+    world: &mut World,
+    kind: MobType,
+    entity: &mut Entity,
+    reason: SpawnReason,
+    group: &mut Option<SpawnGroup>,
+    region: Option<&dyn RandomSource>,
+) {
+    fn random<'a>(world: &'a World, region: Option<&'a dyn RandomSource>) -> &'a dyn RandomSource {
+        region.unwrap_or_else(|| world.random())
+    }
     // `finalizeSpawn` 是 `Mob` 的方法；盔甲架和假人没有这一步，也不取随机数。
     // `finalizeSpawn` belongs to `Mob`; armour stands and mannequins skip it and draw
     // nothing.
@@ -902,21 +934,21 @@ fn finalize_spawn_in_group(
         return;
     }
     if kind == MobType::Panda {
-        super::panda::finalize_spawn(entity, world.random(), group);
+        super::panda::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind == MobType::Ocelot {
-        super::ocelot::finalize_spawn(entity, world.random(), group);
+        super::ocelot::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind == MobType::Cat {
         let moon = crate::sky::moon_brightness_in(world.dimension(), world.level().clock_ticks());
         let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
-        super::cat::finalize_spawn(entity, world.random(), moon, in_swamp_hut, group);
+        super::cat::finalize_spawn(entity, random(world, region), moon, in_swamp_hut, group);
         return;
     }
     if kind == MobType::Parrot {
-        super::parrot::finalize_spawn(entity, world.random(), group);
+        super::parrot::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind.is_zombie() {
@@ -939,11 +971,11 @@ fn finalize_spawn_in_group(
         return;
     }
     if kind == MobType::Phantom {
-        super::phantom::finalize_spawn(entity, world.random());
+        super::phantom::finalize_spawn(entity, random(world, region));
         return;
     }
     if matches!(kind, MobType::IronGolem | MobType::SnowGolem) {
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(random(world, region), mob));
         return;
     }
     // `CopperGolem.finalizeSpawn`：先 `playSpawnSound`（`Entity.playSound`，不静音才响，
@@ -961,7 +993,7 @@ fn finalize_spawn_in_group(
                 false,
             );
         }
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(random(world, region), mob));
         return;
     }
     // 悦灵、旋风人、末影龙、凋灵没有自己的 `finalizeSpawn`，只有 `Mob` 那层。
@@ -971,7 +1003,7 @@ fn finalize_spawn_in_group(
         kind,
         MobType::Allay | MobType::Breeze | MobType::EnderDragon | MobType::Wither
     ) {
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(random(world, region), mob));
         return;
     }
     // 蜜蜂、嗅探兽、快乐恶魂没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层
@@ -979,7 +1011,7 @@ fn finalize_spawn_in_group(
     // Bees, sniffers and happy ghasts have no `finalizeSpawn` of their own and go straight
     // to `AgeableMob` (none of the variant or sound draws).
     if matches!(kind, MobType::Bee | MobType::Sniffer | MobType::HappyGhast) {
-        finalize_ageable(entity, world.random(), group, 0.05);
+        finalize_ageable(entity, random(world, region), group, 0.05);
         return;
     }
     // `Warden.finalizeSpawn`：DIG_COOLDOWN 1200 刻；TRIGGERED 的出土姿态和叫声由
@@ -996,7 +1028,7 @@ fn finalize_spawn_in_group(
                     i64::from(super::warden_ai::DIGGING_COOLDOWN),
                 );
             }
-            finalize_mob(world.random(), mob);
+            finalize_mob(random(world, region), mob);
         });
         return;
     }
@@ -1004,7 +1036,7 @@ fn finalize_spawn_in_group(
     // `Shulker.finalizeSpawn`: zero the facing and head, then `Mob.finalizeSpawn`.
     if kind == MobType::Shulker {
         super::shulker::finalize_spawn(entity);
-        entity.with_mob(|_, mob| finalize_mob(world.random(), mob));
+        entity.with_mob(|_, mob| finalize_mob(random(world, region), mob));
         return;
     }
     // 蝙蝠没有自己的 `finalizeSpawn`，和苦力怕一样只有 `Mob.finalizeSpawn`。
@@ -1019,7 +1051,7 @@ fn finalize_spawn_in_group(
             | MobType::Blaze
             | MobType::Ghast
     ) {
-        super::creeper::finalize_spawn(entity, world.random());
+        super::creeper::finalize_spawn(entity, random(world, region));
         return;
     }
     if kind == MobType::Spider {
@@ -1035,7 +1067,7 @@ fn finalize_spawn_in_group(
         return;
     }
     if super::squid::is_squid(kind) {
-        super::squid::finalize_spawn(entity, world.random(), group);
+        super::squid::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if super::fish::is_fish(kind) {
@@ -1043,11 +1075,11 @@ fn finalize_spawn_in_group(
         return;
     }
     if super::turtle::is_turtle(kind) {
-        super::turtle::finalize_spawn(entity, world.random(), group);
+        super::turtle::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind == MobType::Dolphin {
-        super::dolphin::finalize_spawn(entity, world.random(), group);
+        super::dolphin::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind == MobType::Axolotl {
@@ -1063,13 +1095,13 @@ fn finalize_spawn_in_group(
         // also picks the variant from the biome tag.
         super::nautilus_ai::init_memories(
             entity.kind.mob_mut().expect("nautilus row"),
-            world.random(),
+            random(world, region),
         );
         let biome = world.biome_id(entity.block_position());
         if kind == MobType::ZombieNautilus {
             entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, biome));
         }
-        finalize_ageable(entity, world.random(), group, 0.05);
+        finalize_ageable(entity, random(world, region), group, 0.05);
         return;
     }
     if kind.is_equine() {
@@ -1084,11 +1116,11 @@ fn finalize_spawn_in_group(
         if kind == MobType::ZombieHorse && reason == SpawnReason::Natural {
             zombie_horse_rider(world, entity);
         }
-        super::equine::finalize_spawn(entity, world.random(), group);
+        super::equine::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind == MobType::Witch {
-        super::witch::finalize_spawn(entity, world.random());
+        super::witch::finalize_spawn(entity, random(world, region), reason);
         return;
     }
     if kind == MobType::Pillager {
@@ -1103,9 +1135,17 @@ fn finalize_spawn_in_group(
         kind,
         MobType::Vindicator | MobType::Ravager | MobType::Evoker | MobType::Illusioner
     ) {
-        let random = world.random();
+        let random = random(world, region);
         match kind {
-            MobType::Vindicator => super::vindicator::finalize_spawn(entity, random, reason),
+            MobType::Vindicator => {
+                super::vindicator::finalize_spawn(entity, random, reason);
+                let special = super::zombie_spawn::special_multiplier(
+                    BlockView::effective_difficulty(world, entity.block_position()),
+                );
+                entity.with_mob(|_, mob| {
+                    super::skeleton::enchant_spawn_equipment(world, mob, random, special);
+                });
+            }
             MobType::Ravager => super::ravager::finalize_spawn(entity, random, reason),
             MobType::Evoker => super::evoker::finalize_spawn(entity, random, reason),
             MobType::Illusioner => super::illusioner::finalize_spawn(entity, random, reason),
@@ -1124,11 +1164,11 @@ fn finalize_spawn_in_group(
     // Guardians have no `finalizeSpawn` override: only the inherited
     // `Mob.finalizeSpawn` (follow-range bonus + left-handedness, two level draws).
     if super::guardian::is_guardian(kind) {
-        super::creeper::finalize_spawn(entity, world.random());
+        super::creeper::finalize_spawn(entity, random(world, region));
         return;
     }
     if kind == MobType::Villager {
-        super::villager::finalize_spawn(world, entity, reason, group);
+        super::villager::finalize_spawn(world, entity, reason, group, region);
         return;
     }
     if kind == MobType::ZombieVillager {
@@ -1136,7 +1176,7 @@ fn finalize_spawn_in_group(
         return;
     }
     if matches!(kind, MobType::Hoglin | MobType::Zoglin) {
-        super::hoglin::finalize_spawn(entity, world.random(), group);
+        super::hoglin::finalize_spawn(entity, random(world, region), group);
         return;
     }
     if kind == MobType::Strider {
@@ -1144,12 +1184,12 @@ fn finalize_spawn_in_group(
         return;
     }
     let biome = world.biome_id(entity.block_position());
-    let random = world.random();
+    let random = random(world, region);
     if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {
         super::wild_spawn::finalize(kind, entity, biome, random, group);
         return;
     }
-    finalize_cow(kind, entity, biome, world.random(), group);
+    finalize_cow(kind, entity, biome, random, group);
 }
 
 /// 生成期的 `finalizeSpawn(..., CHUNK_GENERATION, groupData)`：随机源是
