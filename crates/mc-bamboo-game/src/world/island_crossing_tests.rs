@@ -1191,6 +1191,72 @@ fn data_position_in_an_unloaded_chunk_is_hidden_until_the_chunk_loads() {
     });
 }
 
+/// 命令从乘客岛发出。首次定位之前原区块从未入表提升到只入表、未进模拟距离。
+/// Issue the command on the passenger island. Promote the old chunk to listed
+/// outside simulation range before the first positioning.
+#[test]
+fn riding_mob_crosses_after_the_source_chunk_enters_the_tick_list() {
+    with_stack(|| {
+        for threads in [0, 2] {
+            let (mut h, old, new) = tracking_islands(threads);
+            let destination = h.world.islands.island_of_player(new.id).unwrap();
+            h.world.islands.get_mut(destination).unwrap().entity_threads = threads;
+            let (cow, uuid) = spawn_tracked_cow(&mut h, &old);
+            let origin = h
+                .player_region(&old)
+                .entities
+                .public_at(cow)
+                .unwrap()
+                .chunk_position();
+            let mut horse = Entity::by_mob_type(MobType::Horse, h.player(&new).position());
+            horse.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.no_gravity = true;
+            });
+            let region = h.player_region(&new);
+            let horse = region.entities.spawn(horse);
+            let mount = uuid::Uuid::from_bytes(region.entities.public_at(horse).unwrap().uuid);
+            let change = |loading| mc_bamboo_world::ticket::LevelChange {
+                pos: origin,
+                loading: (0, loading),
+                simulation: (0, 33),
+            };
+            h.player_region(&old)
+                .tick_levels
+                .level_changed(&[change(33)]);
+            h.request(
+                &old,
+                PlayRequest::unsigned_command(format!("ride {uuid} mount {mount}")),
+            );
+            for _ in 0..4 {
+                h.tick();
+            }
+            let region = h.player_region(&new);
+            let rider = region.entities.public_at(cow).unwrap();
+            assert_eq!(rider.vehicle, Some(horse));
+            assert_eq!(rider.chunk_position(), origin);
+            assert!(!region.tick_levels.entity_listed(origin));
+            h.player_region(&old)
+                .tick_levels
+                .level_changed(&[change(31)]);
+            for _ in 0..4 {
+                h.tick();
+            }
+            let region = h.player_region(&new);
+            let rider = region.entities.public_at(cow).unwrap();
+            assert_eq!(rider.vehicle, Some(horse));
+            assert_eq!(
+                rider.chunk_position(),
+                region.entities.public_at(horse).unwrap().chunk_position()
+            );
+            assert!(region.tick_levels.rider_origins.is_empty());
+            assert!(!region.tick_levels.has_entity_ticking_status(origin));
+            assert!(!region.tick_levels.chunk_ticks_entities(origin));
+            h.shut_down();
+        }
+    });
+}
+
 /// 骑上别的岛的马时，生物和载具到载具的岛；传送乘客时按原版先下马。
 ///
 /// A mob mounting across islands goes with its mount; teleporting the passenger dismounts it.

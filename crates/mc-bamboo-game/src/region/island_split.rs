@@ -450,7 +450,7 @@ impl Region {
             mc_bamboo_world::poi::PoiStore::with_height(self.poi.height())
         };
         lap("Poi");
-        let tick_levels = if moves(IslandPart::TickLevels) {
+        let mut tick_levels = if moves(IslandPart::TickLevels) {
             self.tick_levels.split_off(chunks)
         } else {
             crate::tick_levels::TickLevels::new(self.tick_levels.enabled())
@@ -545,6 +545,11 @@ impl Region {
         lap("Entities");
         let moved_entities: BTreeSet<i32> =
             entities.iter_public().map(|public| public.uid).collect();
+        tick_levels.rider_origins.extend(
+            self.tick_levels
+                .rider_origins
+                .extract_if(.., |uid, _| moved_entities.contains(uid)),
+        );
         let entity_data_moves = self
             .entity_data_moves
             .extract_if(.., |uid| moved_entities.contains(uid))

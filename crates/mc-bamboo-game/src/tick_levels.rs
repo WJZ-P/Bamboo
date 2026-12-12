@@ -16,9 +16,7 @@
 //! [`crate::generation_post_process`]）后进「可发送」，跌出这一条件时两边都清掉。
 //! 玩家视距内、模拟距离外的区块也会走到这一步，所以不能复用方块逻辑集合。
 
-#[cfg(test)]
-use std::collections::BTreeMap;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use mc_bamboo_core::ChunkPos;
 use mc_bamboo_world::{
@@ -149,6 +147,10 @@ pub(crate) struct TickLevels {
     /// 「能跑方块逻辑」集合的成员变化，等方块实体阶段开头一次性交给
     /// `BlockEntities::set_chunk_ticking`（冻结时把睡着的日程暂停）。
     block_tick_changes: Vec<(ChunkPos, bool)>,
+    /// 跨岛挂载后到首次定位之间，乘客所在区块还在另一座岛上。只借名单资格。
+    /// Until first positioning after a cross-island mount, the old chunk belongs
+    /// to another island. Only its tick-list membership follows the passenger.
+    pub(crate) rider_origins: BTreeMap<i32, (ChunkPos, bool)>,
 }
 
 impl TickLevels {
@@ -172,6 +174,7 @@ impl TickLevels {
         self.preparing.clear();
         self.ready.clear();
         self.entities.clear();
+        self.rider_origins.clear();
         self.random.clear();
     }
 
@@ -234,6 +237,19 @@ impl TickLevels {
                 .is_some_and(|tiers| tiers.loading == TickTier::Entity)
                 && neighborhood(pos, ENTITY_RADIUS)
                     .all(|neighbor| self.tiers.contains_key(&neighbor)))
+    }
+
+    /// 实体驱动还要看随骑乘树带来的名单。区块交付、模拟和命令查询仍只看本岛。
+    /// The entity drivers also see membership carried with a riding tree.
+    /// Delivery, simulation distance and command queries remain local.
+    pub(crate) fn entity_listed(&self, pos: ChunkPos) -> bool {
+        self.has_entity_ticking_status(pos)
+            || (!self.rider_origins.is_empty()
+                && !self.tiers.contains_key(&pos)
+                && self
+                    .rider_origins
+                    .values()
+                    .any(|&(chunk, listed)| listed && chunk == pos))
     }
 
     /// `LevelChunk.getFullStatus().isOrAfter(BLOCK_TICKING)`：只看加载票的等级（≤ 32），不看邻居。
@@ -360,6 +376,7 @@ impl TickLevels {
         self.ready.extend(other.ready);
         absorb_ordered(&mut self.preparing, other.preparing);
         self.entities.extend(other.entities);
+        self.rider_origins.extend(other.rider_origins);
         absorb_ordered(&mut self.random, other.random);
         self.block_tick_changes.extend(other.block_tick_changes);
     }

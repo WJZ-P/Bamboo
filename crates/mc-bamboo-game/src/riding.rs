@@ -153,7 +153,13 @@ pub(crate) fn riding_entities(region: &Region, id: PlayerId) -> Vec<EntityUid> {
     let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) else {
         return Vec::new();
     };
-    let mut stack = vec![root_vehicle(region, vehicle)];
+    riding_subtree(region, root_vehicle(region, vehicle))
+}
+
+/// 取根和下面的全部非玩家乘客，挂载时整组跟着根走。
+/// Collect the root and non-player passengers that travel with it on mounting.
+pub(crate) fn riding_subtree(region: &Region, root: EntityUid) -> Vec<EntityUid> {
+    let mut stack = vec![root];
     let mut seen = std::collections::BTreeSet::new();
     while let Some(uid) = stack.pop() {
         if !seen.insert(uid) || seen.len() > 64 {

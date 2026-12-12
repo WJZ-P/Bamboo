@@ -440,7 +440,7 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     }
 
     fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
-        self.tick_levels.has_entity_ticking_status(chunk)
+        self.tick_levels.entity_listed(chunk)
     }
 
     fn player_on_climbable(&self, player: &PlayerView) -> bool {

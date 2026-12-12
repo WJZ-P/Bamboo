@@ -226,6 +226,14 @@ fn run_owned_entity_ticks(
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    if !region.tick_levels.rider_origins.is_empty() {
+        region.tick_levels.rider_origins.retain(|&uid, (chunk, _)| {
+            !region.chunks.is_loaded(*chunk)
+                && region.entities.public_at(uid).is_some_and(|rider| {
+                    rider.vehicle.is_some() && rider.chunk_position() == *chunk
+                })
+        });
+    }
     // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
     // Players are not in the entity list. Vanilla players usually tick before later items,
     // so pickup sees the item where it was before this tick's movement.

@@ -277,6 +277,28 @@ pub(crate) fn force_mount(region: &mut Region, target: Target, vehicle: EntityUi
             {
                 return false;
             }
+            // startRiding 只建立关系，首次 rideTick 后才定位。命令拆岛时树已经跟着根走。
+            // startRiding only links the tree. It follows the root across the split
+            // before the first rideTick positions the passengers.
+            let root = crate::riding::root_vehicle(region, vehicle);
+            if region.tick_levels.enabled()
+                && let Some(mount) = region.entities.public_at(root)
+                && region
+                    .entities
+                    .public_at(uid)
+                    .is_some_and(|p| p.chunk_position() != mount.chunk_position())
+            {
+                for rider in crate::riding::riding_subtree(region, uid) {
+                    if let Some(public) = region.entities.public_at(rider) {
+                        let chunk = public.chunk_position();
+                        let listed = region.tick_levels.entity_listed(chunk);
+                        region
+                            .tick_levels
+                            .rider_origins
+                            .insert(rider, (chunk, listed));
+                    }
+                }
+            }
             region.entities.with_mut(uid, |entity| {
                 entity.vehicle = Some(vehicle);
             });
