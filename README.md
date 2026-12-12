@@ -747,8 +747,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 书与笔：保存时把页面写进 `writable_book_content`，署名时换成成书，写下标题、玩家名、代数 0
   和已解析的页面。同步走当前打开的菜单：没开容器时是背包（容器 ID 0，槽位是背包菜单的下标）；
   开着箱子时是箱子菜单的容器 ID 和箱子里的那一格。副手不在箱子菜单里，这时不会另发一格。
-  没有聊天过滤，所以不写 `filtered`。右键成书会把未解析的 `written_book_content` 标成 `resolved`
-  并同步这一格，然后发 `open_book`；已经解析过的只发 `open_book`。选择器、计分板和 NBT 留着原文。
+  没有聊天过滤，所以不写 `filtered`。右键成书照官方 `WrittenBookContent.resolveForItem` 以读书的玩家为来源
+  展开选择器、计分板和 NBT，标成 `resolved` 并同步这一格，然后发 `open_book`；已经解析过的只发 `open_book`。
+  右键成书和书与笔都记一次 `minecraft:used`。
   书与笔右键也是成功，但不发 `open_book`。讲台只接受 `lectern_books` 里的书，放上去的是带组件的那一本，
   生存模式扣 1，创造模式不扣。有书时右键打开讲台菜单：上一页、下一页、跳页和取书都走
   `container_button_click`，页码用 `container_set_data` 同步，取书放回物品栏。翻页把 `powered` 拉高两刻，
@@ -2028,8 +2029,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
     - 物品上的 `block_entity_data` 按非管理员不写进命令方块（见下面组件一节）；`setPlacedBy` 仍照官方按物品有没有这个组件决定要不要按 `send_command_feedback` 设 `TrackOutput`、设自动。
     - 命令执行期间用 `/data get block` 读这个命令方块，看到的 `SuccessCount` / `LastOutput` 是执行前的值（官方回调当场改字段），和命令方块矿车相同。
 - 书与笔可以写字和署名，成书写回物品栏，并经当前打开的菜单同步。右键成书会发 `open_book`。
-  没有聊天过滤，成书不带 `filtered` 文本。选择器、计分板和 NBT 解析不了，页面留原文，仍然标成 `resolved`。
-  页面解析后 JSON 超过 32767 时官方会解析失败、不广播格子；这里一律当成解析成功并广播。
+  没有聊天过滤，成书不带 `filtered` 文本。选择器、计分板和 NBT 按读书的玩家展开；展开时抛异常（权限不够的选择器、
+  选中多个实体的分数）的那一页留原文；展开后 JSON 超过 32767 时整本解析失败，只标 `resolved`、页面不变、不广播格子，和官方一样。
   不记物品使用统计。放书会放 `item.book.put`，没有 `gameEvent`。物品栏放不下的书按 `Player.drop` 丢出，拆掉讲台时按朝向生成物品实体
   （官方用物品实体自己的随机源，不碰 `level.random`）。创造模式物品栏满了时取回的书按官方清掉，不掉在地上。
   活塞推动不带走台上的书。讲台菜单不能用光标把书从槽里拿出来，
