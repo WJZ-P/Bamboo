@@ -91,7 +91,7 @@ public final class PathOracle {
             int[] start, boolean grounded, int[] goal, float distance, int range,
             int limit, float multiplier, boolean breaker, boolean sample, List<int[]> samples,
             List<Long> targets, boolean baby, int[] size, String mount, boolean passive,
-            boolean borrowed, boolean neutral, Result result) {}
+            boolean borrowed, boolean neutral, long nextRandom, Result result) {}
 
     private static int bits(float value) {
         return Float.floatToRawIntBits(value);
@@ -214,6 +214,7 @@ public final class PathOracle {
         }
         var finder = new PathFinder(evaluator, limit);
         finder.setCaptureDebug(() -> true);
+        MobOracle.setRandom(mob, 31L);
         Path path = finder.findPath(region, mob, Set.of(new BlockPos(goal[0], goal[1], goal[2])),
                 distance, range, multiplier);
         out.println(JSON.toJson(new Case("path", name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
@@ -221,7 +222,7 @@ public final class PathOracle {
                 limit, multiplier, terrain.breaker, terrain.sample, samples, targets, terrain.baby,
                 new int[]{bits(mob.getBbWidth()), bits(mob.getBbHeight())},
                 terrain.mount == null ? null : BuiltInRegistries.ENTITY_TYPE.getKey(terrain.mount).toString(),
-                terrain.passive, borrowed, terrain.neutral, snapshot(path))));
+                terrain.passive, borrowed, terrain.neutral, mob.getRandom().nextLong(), snapshot(path))));
         cases++;
     }
 
@@ -316,6 +317,13 @@ public final class PathOracle {
         int[] to = {20, 64, 5};
         for (var type : List.of(EntityTypes.PARROT, EntityTypes.ALLAY, EntityTypes.BEE)) {
             String name = "fly_" + BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath();
+            check(name + "_blocked", type, new Terrain()
+                    .fill(11, 62, 2, 11, 62, 2, Blocks.STONE.defaultBlockState()), from, false, to, 20, 0, 192, 1);
+            check(name + "_slot", type, new Terrain()
+                    .fill(10, 61, 1, 12, 63, 3, Blocks.STONE.defaultBlockState())
+                    .fill(12, 62, 1, 12, 63, 3, Blocks.AIR.defaultBlockState()), from, false, to, 20, 0, 192, 1);
+            check(name + "_sealed", type, new Terrain()
+                    .fill(10, 61, 1, 12, 63, 3, Blocks.STONE.defaultBlockState()), from, false, to, 20, 0, 192, 1);
             check(name + "_diagonal", type, new Terrain(), from, false, to, 20, 0, 192, 1);
             check(name + "_cut", type, new Terrain(), from, false, to, 20, 0, 5, 1);
             check(name + "_skim", type, new Terrain(), START, true, END, 20, 0, 192, 1);

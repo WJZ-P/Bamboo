@@ -185,6 +185,8 @@ final class NavigationOracle {
     private void fly() throws Exception {
         int[] start = {11, 61, 2};
         int[] end = {22, 65, 5};
+        check("nav_fly_blocked", EntityTypes.PARROT, new PathOracle.Terrain()
+                .fill(11, 61, 2, 11, 61, 2, Blocks.STONE.defaultBlockState()), start, end, false, 1, 0, 110);
         check("nav_fly_rise", EntityTypes.PARROT, new PathOracle.Terrain(), start, end, false, 1, 0, 150);
         check("nav_fly_dive", EntityTypes.PARROT, new PathOracle.Terrain(), end, start, false, .75, 0, 170);
         check("nav_fly_wall", EntityTypes.PARROT, new PathOracle.Terrain()

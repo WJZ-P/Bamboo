@@ -2760,7 +2760,7 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 ));
             *start_path = mob.navigation.create_path(
                 ctx.blocks(),
-                &nav,
+                nav.with_random(&mut me.random),
                 BlockPos::containing(target.position),
                 0,
             );
@@ -3859,7 +3859,12 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         }
         Goal::Panic { speed, target, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
-            mob.navigation.move_to(ctx.blocks(), &nav, *target, *speed);
+            mob.navigation.move_to(
+                ctx.blocks(),
+                nav.with_random(&mut me.random),
+                *target,
+                *speed,
+            );
         }
         Goal::FollowParent {
             time_to_recalc_path,
@@ -3872,7 +3877,12 @@ fn start_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Ent
         }
         Goal::Stroll { speed, wanted, .. } => {
             let nav = living::nav_mob(me, mob, ctx.blocks());
-            mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
+            mob.navigation.move_to(
+                ctx.blocks(),
+                nav.with_random(&mut me.random),
+                *wanted,
+                *speed,
+            );
         }
         Goal::MoveTowardsTarget { speed, wanted, .. }
         | Goal::GolemStroll { speed, wanted, .. }
@@ -4730,7 +4740,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             );
             let nav = living::nav_mob(me, mob, ctx.blocks());
             mob.navigation
-                .move_to_entity(ctx.blocks(), &nav, other.position, *speed, 1);
+                .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), other.position, *speed, 1);
             *love_time += 1;
             // `BreedGoal.tick`：累计 `adjustedTickDelay(60)` 刻且距离小于 3 格时生小牛。
             // 非每刻目标把 60 折成 30，因为整套目标隔刻才跑一次。
@@ -4758,7 +4768,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             } else {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 mob.navigation
-                    .move_to_entity(ctx.blocks(), &nav, player.position, *speed, 1);
+                    .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), player.position, *speed, 1);
             }
         }
         Goal::OcelotAttack {
@@ -4778,7 +4788,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             if let Some(other) = parent.and_then(|uid| ctx.other(uid)) {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 mob.navigation
-                    .move_to_entity(ctx.blocks(), &nav, other.position, *speed, 1);
+                    .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), other.position, *speed, 1);
             }
         }
         Goal::LookAtPlayer {
@@ -5092,7 +5102,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 if !mob
                     .navigation
-                    .move_to_entity(ctx.blocks(), &nav, target.position, *speed, 0)
+                    .move_to_entity(ctx.blocks(), nav.with_random(&mut me.random), target.position, *speed, 0)
                 {
                     *ticks_until_path_recalc += 15;
                 }

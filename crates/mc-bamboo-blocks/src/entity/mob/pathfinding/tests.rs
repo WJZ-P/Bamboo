@@ -13,6 +13,7 @@ use crate::entity::{
 
 fn request(target: BlockPos) -> PathRequest {
     PathRequest {
+        fly_start: None,
         mob: PathMob {
             position: Vec3::new(0.5, 64.0, 0.5),
             on_ground: true,

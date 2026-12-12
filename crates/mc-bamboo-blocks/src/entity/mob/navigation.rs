@@ -12,13 +12,13 @@ use mc_bamboo_data::{PathType, tags::block_tags, tags::fluid_tags};
 
 use super::{
     path::{
-        EvaluatorFlags, MultiTargetPathRequest, Path, PathMob, PathRequest, find_path,
-        find_path_to_targets, max_y,
+        EvaluatorFlags, MultiTargetPathRequest, Path, PathMob, PathRequest, find_path_to_targets,
+        find_path_with_random, max_y,
     },
     pathfinding::{self, Action, NavRequest, Replay},
 };
 use crate::{
-    entity::{EntityUid, ctx::BlockView},
+    entity::{EntityUid, JavaRandom, ctx::BlockView},
     shape::CollisionContext,
 };
 
@@ -34,10 +34,12 @@ pub fn follow_for_oracle(
         if let Some((target, speed)) = start {
             let _ = super::motion::update_fluid_interaction(me, mob, view, None);
             let nav = super::living::nav_mob_own(me, mob, view);
-            return mob.navigation.move_to(view, &nav, target, speed);
+            return mob
+                .navigation
+                .move_to(view, nav.with_random(&mut me.random), target, speed);
         }
         let nav = super::living::nav_mob_own(me, mob, view);
-        if let Some((wanted, speed)) = mob.navigation.tick(view, &nav) {
+        if let Some((wanted, speed)) = mob.navigation.tick(view, nav.with_random(&mut me.random)) {
             mob.mover
                 .set_wanted_position(wanted.x, wanted.y, wanted.z, speed);
         }
@@ -66,6 +68,30 @@ pub struct NavMob {
     /// in the dedicated pathfinding phase. A controlling rider borrows the
     /// vehicle's navigation, so this is the vehicle's uid.
     pub owner_uid: EntityUid,
+}
+
+/// 飞行寻路需要借用实体随机源。只读快照仍能存入独立寻路队列。
+/// Flying searches borrow the entity random. Only the snapshot goes into the queue.
+pub struct NavInput<'a> {
+    mob: &'a NavMob,
+    random: Option<&'a mut JavaRandom>,
+}
+
+impl<'a> From<&'a NavMob> for NavInput<'a> {
+    fn from(mob: &'a NavMob) -> Self {
+        Self { mob, random: None }
+    }
+}
+
+impl NavMob {
+    /// 提供小型飞行生物在起点被堵时需要的随机源。
+    /// Supply the random used when a small flier starts in an impassable cell.
+    pub fn with_random<'a>(&'a self, random: &'a mut JavaRandom) -> NavInput<'a> {
+        NavInput {
+            mob: self,
+            random: Some(random),
+        }
+    }
 }
 
 /// `PathNavigation` 的状态。
@@ -238,12 +264,20 @@ impl Navigation {
     }
 
     /// `moveTo(x, y, z, speed)`。
-    pub fn move_to(&mut self, view: &dyn BlockView, mob: &NavMob, at: Vec3, speed: f64) -> bool {
+    pub fn move_to<'a>(
+        &mut self,
+        view: &dyn BlockView,
+        input: impl Into<NavInput<'a>>,
+        at: Vec3,
+        speed: f64,
+    ) -> bool {
+        let input = input.into();
+        let mob = input.mob;
         // 开关打开时，这条动作随请求一起挂起；下一刻结果到了才真正开始走。
         if pathfinding::Config::of(&view.block_game_rules()).enabled {
             self.next_action = Some(Action::MoveTo { speed });
         }
-        let path = self.create_path(view, mob, BlockPos::containing(at), 1);
+        let path = self.create_path(view, input, BlockPos::containing(at), 1);
         if path.is_some() {
             self.next_action = None;
         }
@@ -252,14 +286,16 @@ impl Navigation {
 
     /// `moveTo(entity, speed)`：`GroundPathNavigation` 也走地面搜索，终点是实体的方块坐标。
     /// `reach` 由调用方按官方 `createPath(entity, reach)` 给；近战目标是 0。
-    pub fn move_to_entity(
+    pub fn move_to_entity<'a>(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: impl Into<NavInput<'a>>,
         entity_pos: Vec3,
         speed: f64,
         reach: i32,
     ) -> bool {
+        let input = input.into();
+        let mob = input.mob;
         // 这是三参数的 `moveTo(entity, reach, speed)`：`WallClimberNavigation` 只改写了
         // 两参数版本（找不到路径也返回真），三参数版本走基类，空路径就返回假、不改速度。
         // 蜘蛛的目标（`MeleeAttackGoal.tick`）只调三参数版本；`createPath` 照样记下目标方块。
@@ -271,7 +307,7 @@ impl Navigation {
         if pathfinding::Config::of(&view.block_game_rules()).enabled {
             self.next_action = Some(Action::MoveToEntity { speed });
         }
-        let path = self.create_path(view, mob, BlockPos::containing(entity_pos), reach);
+        let path = self.create_path(view, input, BlockPos::containing(entity_pos), reach);
         if path.is_some() {
             self.next_action = None;
         }
@@ -312,13 +348,15 @@ impl Navigation {
     }
 
     /// `GroundPathNavigation.createPath(BlockPos, int)`。
-    pub fn create_path(
+    pub fn create_path<'a>(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: impl Into<NavInput<'a>>,
         pos: BlockPos,
         reach: i32,
     ) -> Option<Path> {
+        let input = input.into();
+        let mob = input.mob;
         if self.wall_climber {
             // `WallClimberNavigation.createPath`：先记下目标方块。
             // `WallClimberNavigation.createPath` records the destination first.
@@ -330,14 +368,14 @@ impl Navigation {
         // surface search. `AmphibiousPathNavigation` and `FlyingPathNavigation` do the same.
         if self.water().is_some() || self.flags.amphibious || self.flags.fly {
             let max_path_length = self.max_path_length(mob.follow_range);
-            return self.create_path_to(view, mob, pos, reach, max_path_length);
+            return self.create_path_to(view, input, pos, reach, max_path_length);
         }
         if !view.is_loaded(pos) {
             return None;
         }
         let pos = find_surface_position(view, pos);
         let max_path_length = self.max_path_length(mob.follow_range);
-        self.create_path_to(view, mob, pos, reach, max_path_length)
+        self.create_path_to(view, input, pos, reach, max_path_length)
     }
 
     /// [`Self::create_path`]，但独立寻路阶段打开时也当场搜：调用方要立刻知道能不能到
@@ -355,14 +393,14 @@ impl Navigation {
     ) -> Option<Path> {
         if self.water().is_some() || self.flags.amphibious || self.flags.fly {
             let max_path_length = self.max_path_length(mob.follow_range);
-            return self.create_path_inner(view, mob, pos, reach, max_path_length, false);
+            return self.create_path_inner(view, mob.into(), pos, reach, max_path_length, false);
         }
         if !view.is_loaded(pos) {
             return None;
         }
         let pos = find_surface_position(view, pos);
         let max_path_length = self.max_path_length(mob.follow_range);
-        self.create_path_inner(view, mob, pos, reach, max_path_length, false)
+        self.create_path_inner(view, mob.into(), pos, reach, max_path_length, false)
     }
 
     /// `PathNavigation.createPath(Set<BlockPos>, int)`：`GroundPathNavigation` 不覆写它，
@@ -431,30 +469,31 @@ impl Navigation {
         reach: i32,
         max_path_length: f32,
     ) -> Option<Path> {
-        self.create_path_to(view, mob, pos, reach, max_path_length)
+        self.create_path_to(view, mob.into(), pos, reach, max_path_length)
     }
 
     /// `PathNavigation.createPath(Set, regionOffset, offsetUpward, reach, maxPathLength)`。
     fn create_path_to(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: NavInput<'_>,
         pos: BlockPos,
         reach: i32,
         max_path_length: f32,
     ) -> Option<Path> {
-        self.create_path_inner(view, mob, pos, reach, max_path_length, true)
+        self.create_path_inner(view, input, pos, reach, max_path_length, true)
     }
 
     fn create_path_inner(
         &mut self,
         view: &dyn BlockView,
-        mob: &NavMob,
+        input: NavInput<'_>,
         pos: BlockPos,
         reach: i32,
         max_path_length: f32,
         allow_defer: bool,
     ) -> Option<Path> {
+        let mob = input.mob;
         if mob.path.position.y < f64::from(view.min_y()) {
             return None;
         }
@@ -468,6 +507,7 @@ impl Navigation {
             return Some(path.clone());
         }
         let request = PathRequest {
+            fly_start: None,
             mob: mob.path,
             flags: self.flags,
             target: pos,
@@ -488,9 +528,9 @@ impl Navigation {
         // [`pathfinding::install`] 或下一次 `create_path` 取走。
         if allow_defer && pathfinding::Config::of(&view.block_game_rules()).enabled {
             let hint = self.next_action;
-            return self.deferred_path(request, mob, hint);
+            return self.deferred_path(view, request, input, hint);
         }
-        let path = find_path(view, &request);
+        let path = find_path_with_random(view, &request, input.random).0;
         if let Some(path) = &path {
             self.target_pos = Some(path.target);
             self.reach_range = reach;
@@ -505,8 +545,9 @@ impl Navigation {
     /// 返回 `None` 表示「这一刻还没有路径」，调用点按官方「没有路径」处理。
     fn deferred_path(
         &mut self,
-        request: PathRequest,
-        mob: &NavMob,
+        view: &dyn BlockView,
+        mut request: PathRequest,
+        input: NavInput<'_>,
         hint: Option<Action>,
     ) -> Option<Path> {
         let at = request.target;
@@ -536,9 +577,12 @@ impl Navigation {
             .next_action
             .take()
             .unwrap_or(Action::Inspect(pathfinding::Use::Ignore));
+        if let Some(random) = input.random {
+            request.prepare_fly_start(view, random);
+        }
         self.pending_request = Some(NavRequest {
             request,
-            nav: *mob,
+            nav: *input.mob,
             action,
             at,
             local_serial: self.request_serial,
@@ -587,7 +631,13 @@ impl Navigation {
     }
 
     /// `PathNavigation.tick`。返回要交给 `MoveControl.setWantedPosition` 的位置和速度。
-    pub fn tick(&mut self, view: &dyn BlockView, mob: &NavMob) -> Option<(Vec3, f64)> {
+    pub fn tick<'a>(
+        &mut self,
+        view: &dyn BlockView,
+        input: impl Into<NavInput<'a>>,
+    ) -> Option<(Vec3, f64)> {
+        let input = input.into();
+        let mob = input.mob;
         if self.wall_climber && self.is_done() {
             // `WallClimberNavigation.tick` 走完路径的那一支。
             // The finished-path branch of `WallClimberNavigation.tick`.
@@ -595,7 +645,7 @@ impl Navigation {
         }
         self.tick += 1;
         if self.has_delayed_recomputation {
-            self.recompute_path(view, mob);
+            self.recompute_path(view, input);
         }
         if self.is_done() {
             return None;
@@ -772,14 +822,16 @@ impl Navigation {
     }
 
     /// `recomputePath`：方块变了以后的延迟重算。
-    pub fn recompute_path(&mut self, view: &dyn BlockView, mob: &NavMob) {
+    pub fn recompute_path<'a>(&mut self, view: &dyn BlockView, input: impl Into<NavInput<'a>>) {
+        let input = input.into();
+        let mob = input.mob;
         if mob.game_time - self.time_last_recompute > 20 && self.can_update_path(mob) {
             if let Some(target) = self.target_pos {
                 self.set_path(None);
                 if pathfinding::Config::of(&view.block_game_rules()).enabled {
                     self.next_action = Some(Action::Recompute);
                 }
-                let new_path = self.create_path(view, mob, target, self.reach_range);
+                let new_path = self.create_path(view, input, target, self.reach_range);
                 self.set_path(new_path);
                 self.time_last_recompute = mob.game_time;
                 self.has_delayed_recomputation = false;

@@ -2721,7 +2721,11 @@ fn server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
     // `Bee$1.tick`：授粉期间跳过飞行导航 tick。
     // `Bee$1.tick`: skip flying navigation tick while pollinating.
     let skip_nav = mob.mob_type == super::MobType::Bee && mob.bee.pollinating;
-    if !skip_nav && let Some((wanted, speed)) = mob.navigation.tick(ctx.blocks(), &nav) {
+    if !skip_nav
+        && let Some((wanted, speed)) = mob
+            .navigation
+            .tick(ctx.blocks(), nav.with_random(&mut me.random))
+    {
         // 官方 `this.mob.getMoveControl()`：借导航时 getter 转到载具，而此时
         // `mob.mover` 仍是载具那份（控制段才临时换回自己的）。
         // Vanilla `this.mob.getMoveControl()`: while borrowing the getter resolves to

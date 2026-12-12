@@ -13,7 +13,7 @@ use mc_bamboo_blocks::{
         mob::{
             MobType,
             path::{
-                PathRequest, enable_break_doors_for_oracle, find_path_with_nodes,
+                PathRequest, enable_break_doors_for_oracle, find_path_with_random,
                 inputs_for_oracle, mounted_inputs_for_oracle, walk_samples_for_oracle,
                 walk_targets_for_oracle,
             },
@@ -72,6 +72,8 @@ struct Case {
 
 #[derive(Default, Debug, PartialEq, Deserialize)]
 struct Facts {
+    #[serde(rename = "nextRandom")]
+    next_random: i64,
     samples: Vec<[i32; 5]>,
     targets: Vec<i64>,
     size: [i32; 2],
@@ -190,6 +192,7 @@ impl Case {
         facts.size = [mob.width.to_bits() as i32, mob.height.to_bits() as i32];
         let [x, y, z] = self.goal;
         let request = PathRequest {
+            fly_start: None,
             mob,
             flags,
             target: BlockPos::new(x, y, z),
@@ -215,7 +218,9 @@ impl Case {
                 (14..=16).flat_map(|x| (59..=61).map(move |y| BlockPos::new(x, y, 2))),
             );
         }
-        let (path, visited) = find_path_with_nodes(&view, &request);
+        let mut random = mc_bamboo_blocks::entity::JavaRandom::new(31);
+        let (path, visited) = find_path_with_random(&view, &request, Some(&mut random));
+        facts.next_random = random.next_long();
         let limit = (self.limit as f32 * self.multiplier) as i32;
         let bits = |v: f32| v.to_bits() as i32;
         Ok(path.map(|path| Answer {
@@ -321,7 +326,9 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             && facts == case.facts
             && let Some(path) = &mut actual
         {
-            if let Some(sample) = facts.samples.get_mut(4) {
+            if case.name.starts_with("fly_") && case.name.ends_with("_sealed") {
+                facts.next_random = mc_bamboo_blocks::entity::JavaRandom::new(31).next_long();
+            } else if let Some(sample) = facts.samples.get_mut(4) {
                 sample[4] ^= 1;
             } else if path.truncated {
                 path.truncated = false;

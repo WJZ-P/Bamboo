@@ -3000,6 +3000,7 @@ fn can_other_villager_reach(
         ..EvaluatorFlags::default()
     };
     let request = PathRequest {
+        fly_start: None,
         mob: PathMob {
             position: other.position,
             on_ground: other.on_ground,

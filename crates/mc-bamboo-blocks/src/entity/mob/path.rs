@@ -19,7 +19,7 @@ use mc_bamboo_core::{Aabb, BlockPos, Direction, Vec3, mth};
 use mc_bamboo_data::{BlockAncestor, PathType, blocks, tags::fluid_tags};
 
 use crate::{
-    entity::ctx::BlockView,
+    entity::{JavaRandom, ctx::BlockView},
     shape::{self, CollisionContext},
     state::BlockState,
 };
@@ -90,6 +90,11 @@ pub struct PathMob {
 }
 
 impl PathMob {
+    fn small_flier(&self) -> bool {
+        let b = self.bounding_box();
+        ((b.max_x - b.min_x) + (b.max_y - b.min_y) + (b.max_z - b.min_z)) / 3.0 < 1.0
+    }
+
     fn block_position(&self) -> BlockPos {
         BlockPos::containing(self.position)
     }
@@ -426,6 +431,9 @@ pub fn walk_targets_for_oracle(
 /// A path request; a later dedicated pathfinding phase can deduplicate on it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathRequest {
+    /// 小型飞行生物在提交请求时用实体随机源选定的起点。
+    /// A small flier's start, chosen with its own random before queueing.
+    pub fly_start: Option<BlockPos>,
     pub mob: PathMob,
     pub flags: EvaluatorFlags,
     pub target: BlockPos,
@@ -433,6 +441,17 @@ pub struct PathRequest {
     pub reach_range: i32,
     pub max_visited_nodes: i32,
     pub max_visited_nodes_multiplier: f32,
+}
+
+impl PathRequest {
+    /// 在实体刻选择飞行起点，挂起和重放都不能重复取随机数。
+    /// Choose the flying start on the entity tick. Queuing and replay must not draw again.
+    pub(super) fn prepare_fly_start(&mut self, view: &dyn BlockView, random: &mut JavaRandom) {
+        if self.flags.fly && self.mob.small_flier() {
+            let search = Search::new(view, self.mob, self.flags);
+            self.fly_start = Some(search.fly_origin(Some(random)));
+        }
+    }
 }
 
 /// 多目标寻路请求：对应官方 `PathFinder.findPath(PathNavigationRegion, Mob, Set<BlockPos>, ...)`。
@@ -662,12 +681,25 @@ pub fn find_path(view: &dyn BlockView, request: &PathRequest) -> Option<Path> {
 
 /// 同 [`find_path`]，另外返回 `PathFinder.run` 弹出的节点数（A* 展开数）。
 pub fn find_path_with_nodes(view: &dyn BlockView, request: &PathRequest) -> (Option<Path>, u64) {
+    find_path_with_random(view, request, None)
+}
+
+/// 同步寻路可以直接取实体随机数，独立寻路阶段直接用预选的起点。
+/// Synchronous navigation draws from the mob. Queued work uses the selected start.
+pub fn find_path_with_random(
+    view: &dyn BlockView,
+    request: &PathRequest,
+    random: Option<&mut JavaRandom>,
+) -> (Option<Path>, u64) {
     super::timing::span!(Path);
     let mut search = Search::new(view, request.mob, request.flags);
     let start = if request.flags.swim.is_some() {
         search.swim_start()
     } else if request.flags.fly {
-        search.fly_start()
+        let at = request
+            .fly_start
+            .unwrap_or_else(|| search.fly_origin(random));
+        search.get_start_node(at)
     } else {
         search.get_start()
     };
@@ -728,7 +760,8 @@ pub fn find_path_to_targets(
     let start = if request.flags.swim.is_some() {
         search.swim_start()
     } else if request.flags.fly {
-        search.fly_start()
+        let at = search.fly_origin(None);
+        search.get_start_node(at)
     } else {
         search.get_start()
     };
@@ -2160,17 +2193,9 @@ impl Search<'_> {
 }
 
 impl Search<'_> {
-    /// `FlyNodeEvaluator.getStart`：不在水里时 `floor(y + 0.5)`；起点不可用就看包围盒四角。
-    /// 官方在小体型（`getSize() < 1.0`）时还会用实体随机源抽十个候选，鹦鹉的
-    /// `getSize()` 是 0.633，本该走那一条；寻路请求里没有实体随机源，这里只试四角，
-    /// 官方那三次一组取数没有复现（见 README 已知限制）。
-    ///
-    /// `FlyNodeEvaluator.getStart`: `floor(y + 0.5)` out of water, falling back to the
-    /// box corners. Vanilla also samples ten candidates from the entity random for small
-    /// mobs (`getSize() < 1.0`); a parrot's `getSize()` is 0.633, so it should take that
-    /// branch, but the path request has no entity random and only the four corners are
-    /// tried here (see the README known limits).
-    fn fly_start(&mut self) -> usize {
+    /// `FlyNodeEvaluator.getStart`。小型生物按需抽取最多十个点，其余看包围盒四角。
+    /// Small mobs sample up to ten points lazily. Larger mobs try the box corners.
+    fn fly_origin(&self, random: Option<&mut JavaRandom>) -> BlockPos {
         let mob = self.mob;
         let start_y = if self.flags.can_float && mob.in_water {
             let mut y = mth::floor(mob.position.y);
@@ -2190,6 +2215,30 @@ impl Search<'_> {
         );
         if !self.fly_can_start_at(start) {
             let bounds = mob.bounding_box();
+            if mob.small_flier() {
+                let Some(random) = random else { return start };
+                let expand = |size: f64| (f64::from(1.1_f32) - size).max(0.0);
+                let area = bounds.inflate(
+                    expand(bounds.max_x - bounds.min_x),
+                    expand(bounds.max_y - bounds.min_y),
+                    expand(bounds.max_z - bounds.min_z),
+                );
+                let mut sample = |min, max| {
+                    let lo = mth::floor(min);
+                    lo + random.next_int_bounded(mth::floor(max) - lo + 1)
+                };
+                for _ in 0..10 {
+                    let pos = BlockPos::new(
+                        sample(area.min_x, area.max_x),
+                        sample(area.min_y, area.max_y),
+                        sample(area.min_z, area.max_z),
+                    );
+                    if self.fly_can_start_at(pos) {
+                        return pos;
+                    }
+                }
+                return start;
+            }
             let block_y = mth::floor(mob.position.y);
             let corners = [
                 (bounds.min_x, bounds.min_z),
@@ -2200,17 +2249,17 @@ impl Search<'_> {
             for (x, z) in corners {
                 let pos = BlockPos::new(mth::floor(x), block_y, mth::floor(z));
                 if self.fly_can_start_at(pos) {
-                    return self.get_start_node(pos);
+                    return pos;
                 }
             }
         }
-        self.get_start_node(start)
+        start
     }
 
     /// `FlyNodeEvaluator.canStartAt`：只要求代价非负，不排除 `OPEN`。
     ///
     /// `FlyNodeEvaluator.canStartAt`: only a non-negative malus, `OPEN` included.
-    fn fly_can_start_at(&mut self, pos: BlockPos) -> bool {
+    fn fly_can_start_at(&self, pos: BlockPos) -> bool {
         let path_type = self.cached_path_type(pos.x, pos.y, pos.z);
         self.malus(path_type) >= 0.0
     }

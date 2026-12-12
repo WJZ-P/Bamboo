@@ -41,6 +41,42 @@ fn level() -> (TestLevel, BlockTicks) {
     (level, ticks)
 }
 
+#[test]
+fn queued_flight_draws_once_and_keeps_the_selected_start() {
+    use crate::entity::{
+        JavaRandom,
+        mob::{MobType, living::nav_mob_own, pathfinding::DedupKey},
+    };
+
+    let (mut level, mut ticks) = level();
+    let mut world = World::new(&mut level, &mut ticks);
+    world.set_block(BlockPos::new(0, 64, 0), BlockState(blocks::STONE), 0);
+    let mut bird = Entity::by_mob_type(MobType::Parrot, Vec3::new(0.5, 64.0, 0.5));
+    for (seed, offset) in [(31, (-1, 65, -1)), (15, (-1, 65, 0))] {
+        bird.with_mob(|me, mob| {
+            mob.navigation.stop();
+            me.random = JavaRandom::new(seed);
+            let mut expected = me.random;
+            for _ in 0..3 {
+                expected.next_int_bounded(3);
+            }
+            let nav = nav_mob_own(me, mob, &world);
+            for _ in 0..2 {
+                assert!(!mob.navigation.move_to(
+                    &world,
+                    nav.with_random(&mut me.random),
+                    Vec3::new(7.5, 66.0, 0.5),
+                    1.0
+                ));
+                let pending = mob.navigation.pending_request.as_ref().unwrap();
+                assert_eq!(DedupKey::of(&pending.request).start, offset);
+                assert_eq!(me.random, expected);
+            }
+        })
+        .expect("parrot");
+    }
+}
+
 fn add_cow(world: &mut World<'_>, x: f64, z: f64) -> i32 {
     let mut cow = Entity::cow(Vec3::new(x, 64.0, z));
     cow.on_ground = true;

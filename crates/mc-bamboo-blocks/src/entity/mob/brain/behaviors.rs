@@ -1449,10 +1449,12 @@ fn try_compute_path(sink: &mut MoveToTargetSink, cx: &mut Cx, walk: WalkTarget) 
         .set_next_action(super::super::pathfinding::Action::Inspect(
             super::super::pathfinding::Use::WalkTarget,
         ));
-    sink.path = cx
-        .mob
-        .navigation
-        .create_path(cx.ctx.blocks(), &nav, target, 0);
+    sink.path = cx.mob.navigation.create_path(
+        cx.ctx.blocks(),
+        nav.with_random(&mut cx.me.random),
+        target,
+        0,
+    );
     sink.speed = walk.speed;
     if cx.mob.navigation.awaiting() {
         return false;
@@ -1492,10 +1494,12 @@ fn try_compute_path(sink: &mut MoveToTargetSink, cx: &mut Cx, walk: WalkTarget) 
         return false;
     };
     let nav = living::nav_mob(cx.me, cx.mob, cx.ctx.blocks());
-    sink.path = cx
-        .mob
-        .navigation
-        .create_path(cx.ctx.blocks(), &nav, BlockPos::containing(step), 0);
+    sink.path = cx.mob.navigation.create_path(
+        cx.ctx.blocks(),
+        nav.with_random(&mut cx.me.random),
+        BlockPos::containing(step),
+        0,
+    );
     sink.path.is_some()
 }
 

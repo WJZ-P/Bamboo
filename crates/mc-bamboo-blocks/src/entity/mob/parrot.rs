@@ -404,7 +404,12 @@ impl ParrotGoal {
             }
             Self::Wander { speed, wanted, .. } => {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
-                mob.navigation.move_to(ctx.blocks(), &nav, *wanted, *speed);
+                mob.navigation.move_to(
+                    ctx.blocks(),
+                    nav.with_random(&mut me.random),
+                    *wanted,
+                    *speed,
+                );
             }
             Self::LandOnShoulder {
                 sitting_on_shoulder,
@@ -457,8 +462,13 @@ impl ParrotGoal {
                 let nav = living::nav_mob(me, mob, ctx.blocks());
                 let distance_sq = me.position.distance_to_sqr(pos);
                 if distance_sq > 9.0 {
-                    mob.navigation
-                        .move_to_entity(ctx.blocks(), &nav, pos, 1.0, 1);
+                    mob.navigation.move_to_entity(
+                        ctx.blocks(),
+                        nav.with_random(&mut me.random),
+                        pos,
+                        1.0,
+                        1,
+                    );
                 } else {
                     mob.navigation.stop();
                     // 官方的第二次判断直接比较距离平方与 3。 / The second check compares squared distance directly to 3.
@@ -468,7 +478,12 @@ impl ParrotGoal {
                             me.position.y,
                             2.0 * me.position.z - pos.z,
                         );
-                        mob.navigation.move_to(ctx.blocks(), &nav, away, 1.0);
+                        mob.navigation.move_to(
+                            ctx.blocks(),
+                            nav.with_random(&mut me.random),
+                            away,
+                            1.0,
+                        );
                     }
                 }
             }

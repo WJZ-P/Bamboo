@@ -400,7 +400,7 @@ impl BeeGoal {
                     let nav = living::nav_mob(me, mob, view);
                     let _ = mob.navigation.move_to(
                         view,
-                        &nav,
+                        nav.with_random(&mut me.random),
                         Vec3::new(
                             f64::from(flower.x) + 0.5,
                             f64::from(flower.y) + 0.5,
@@ -523,9 +523,13 @@ impl BeeGoal {
             Self::Attack => {
                 let nav = living::nav_mob(me, mob, view);
                 if let Some(target) = goals::combat_target(me, mob, ctx) {
-                    let _ = mob
-                        .navigation
-                        .move_to_entity(view, &nav, target.position, 1.4, 0);
+                    let _ = mob.navigation.move_to_entity(
+                        view,
+                        nav.with_random(&mut me.random),
+                        target.position,
+                        1.4,
+                        0,
+                    );
                 }
             }
             Self::EnterHive => {
@@ -602,9 +606,12 @@ impl BeeGoal {
                     let nav = living::nav_mob(me, mob, view);
                     mob.navigation
                         .set_next_action(super::pathfinding::Action::MoveTo { speed: 1.0 });
-                    let path = mob
-                        .navigation
-                        .create_path(view, &nav, BlockPos::containing(pos), 1);
+                    let path = mob.navigation.create_path(
+                        view,
+                        nav.with_random(&mut me.random),
+                        BlockPos::containing(pos),
+                        1,
+                    );
                     let _ = mob.navigation.move_to_path(view, &nav, path, 1.0);
                 }
             }
@@ -678,9 +685,13 @@ impl BeeGoal {
                     return;
                 };
                 let nav = living::nav_mob(me, mob, view);
-                let _ = mob
-                    .navigation
-                    .move_to_entity(view, &nav, target.position, 1.4, 0);
+                let _ = mob.navigation.move_to_entity(
+                    view,
+                    nav.with_random(&mut me.random),
+                    target.position,
+                    1.4,
+                    0,
+                );
                 mob.look.set_look_at_default(
                     target.position.x,
                     target.eye_position().y,
@@ -866,7 +877,7 @@ fn find_nearby_flower(
     if let Some(at) = mob.navigation.replay_target() {
         return mob
             .navigation
-            .create_path(view, &nav, at, 1)
+            .create_path(view, nav.with_random(&mut me.random), at, 1)
             .filter(|path| path.reached)
             .map(|_| at);
     }
@@ -901,7 +912,7 @@ fn find_nearby_flower(
                         ));
                     if mob
                         .navigation
-                        .create_path(view, &nav, pos, 1)
+                        .create_path(view, nav.with_random(&mut me.random), pos, 1)
                         .is_some_and(|path| path.reached)
                     {
                         out = Some(pos);
@@ -1010,7 +1021,9 @@ fn hive_tick(t: &mut HiveTravel, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             .set_next_action(super::pathfinding::Action::Inspect(
                 super::pathfinding::Use::BeeHive,
             ));
-        let path = mob.navigation.create_path(view, &nav, hive, reach);
+        let path = mob
+            .navigation
+            .create_path(view, nav.with_random(&mut me.random), hive, reach);
         if mob.navigation.awaiting() {
             // 请求刚挂起，下一刻再判断能不能到；等待期间沿旧路走。
             return;
@@ -1126,7 +1139,9 @@ fn pathfind_randomly_towards(
     };
     mob.navigation.max_visited_nodes_multiplier = 0.5;
     let nav = living::nav_mob(me, mob, view);
-    let _ = mob.navigation.move_to(view, &nav, pos, 1.0);
+    let _ = mob
+        .navigation
+        .move_to(view, nav.with_random(&mut me.random), pos, 1.0);
 }
 
 fn wander_pos(me: &mut Entity, mob: &mut Mob, view: &dyn BlockView) -> Option<Vec3> {
