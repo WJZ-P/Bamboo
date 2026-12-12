@@ -472,11 +472,14 @@ fn detect_equipment_updates(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
     }
 }
 
-/// `Mob.burnUndead`：晒到太阳时，`sunProtectionSlot()`（头）有东西就替它挡；可损坏的
-/// 扣 `nextInt(2)` 点耐久（坏了广播实体事件 49），不可损坏的什么也不做。头上空着才着火 8 秒。
+/// 晒到太阳时，僵尸马与僵尸鹦鹉螺由身体装备遮阳，其他亡灵由头部装备遮阳。
+/// Zombie horses and zombie nautiluses use body armor for shade. Other undead use headgear.
 fn burn_undead(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
-    let slot = EquipmentSlot::Head;
+    let slot = match mob.mob_type {
+        super::MobType::ZombieHorse | super::MobType::ZombieNautilus => EquipmentSlot::Body,
+        _ => EquipmentSlot::Head,
+    };
     let stack = mob.equipment.get(slot);
     if stack.is_empty() {
         motion::ignite_for_seconds(me, mob, 8.0);
@@ -813,7 +816,7 @@ fn base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> bool {
     if mob_base_tick(me, mob, ctx) {
         return true;
     }
-    if super::nautilus::is_nautilus(mob.mob_type) {
+    if mob.mob_type == super::MobType::Nautilus {
         // `Nautilus.handleAirSupply`：水里回满 300，离水每刻掉 1，到 -20 受 2 点干死伤害。
         // `Nautilus.handleAirSupply`: refill to 300 in water, decrement on land,
         // and take two dry-out damage at -20.
@@ -6299,6 +6302,7 @@ pub(crate) fn apply_breed(
         | super::MobType::Strider
         | super::MobType::Bee
         | super::MobType::Camel
+        | super::MobType::Hoglin
         | super::MobType::Nautilus => {}
         // 美西螈先赌 1/1200 的稀有蓝，没中才用 `nextBoolean` 取父母之一。
         // The axolotl rolls 1/1200 for the rare blue first, then one `nextBoolean`
@@ -6417,6 +6421,9 @@ pub(crate) fn apply_breed(
         }
         if let Some(brown) = calf_brown {
             mob.mooshroom.brown = brown;
+        }
+        if kind == super::MobType::Hoglin {
+            mob.persistence_required = true;
         }
         if let Some(variant) = axolotl_variant {
             mob.axolotl.variant = variant;

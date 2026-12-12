@@ -5,7 +5,7 @@
 - 有名字表示逐刻记录该行为的一个分支。只比较该场景输出的状态，不代表所有目标、所有子分支都测过。末尾下划线表示按种子、物种或难度展开的共同前缀。
 - **缺** 表示需要补逐刻样本。带 **单** 的格子只有表、单次调用或局部夹具，仍按未覆盖处理。**—** 表示该类型没有选取这项常规行为。分别统计睡眠与休息、受伤反应与避险、跟随主人或亲本与手持物引诱时，任一分支有样本即列出名字。
 - 骑乘包括作为骑手或坐骑，静态骑乘只覆盖挂接和位置。驯服列含豹猫信任，繁殖列含复制。工作列含采集和运输。攻击列仅记生物发动的攻击。目标列不把作为其他生物的静止靶子计为自身 AI。
-- 这里只盘点生物逐刻场景，独立的末影龙、结构生成、自然刷怪表、存档和单元测试不填入逐刻格。表内的缺口表示测试范围，不能据此判断实现是否缺失。
+- 这里只盘点生物逐刻场景，结构生成、自然刷怪表、存档和单元测试不填入逐刻格。表内的缺口表示测试范围，不能据此判断实现是否缺失。
 
 ## 常见敌对生物
 
@@ -89,7 +89,7 @@
 | `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
 | `elder_guardian` | `elder_home_far` | — | — | — | — | `activity_enemy_elder_guardian_laser` | — | — | `laser_player_elder` | `elder_fatigue_survival` |
 | `evoker` | `evoker_summon` | — | — | `evoker_raid_ride` | — | `evoker_raid_hurt` | — | — | `evoker_fangs_line` | `evoker_wololo` |
-| `giant` | — | — | — | — | — | 缺 | — | — | — | 缺 |
+| `giant` | — | — | — | — | — | `activity_other_giant_hurt` | — | — | — | — |
 | `guardian` | `guardian_swim` | — | — | — | — | `guardian_thorns_static` | — | — | `laser_player_normal` | `guardian_flop` |
 | `husk` | `zombie_husk` | — | — | `activity_enemy_husk_jockey` | — | `activity_hostile_husk_hurt` | — | — | `zombie_husk_hunger_` | `activity_enemy_husk_sun` |
 | `illusioner` | `illusioner_blind_arrow` | — | — | — | — | `illusioner_enemy_hurt` | — | — | `illusioner_blind_arrow` | `illusioner_blind_arrow` |
@@ -104,27 +104,27 @@
 | `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | `sulfur_cube_hurt` | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
 | `vex` | `vex_charge` | — | — | — | — | `activity_enemy_vex_hurt` | — | — | `vex_charge` | `vex_life` |
 | `vindicator` | `raid_mob_vindicator_door` | — | — | `activity_raid_vindicator_ride` | — | `activity_raid_vindicator_hurt` | — | — | `activity_raid_vindicator_attack` | `raid_mob_vindicator_door` |
-| `wandering_trader` | `wt_wander` | — | — | — | `wt_trade` | `wt_avoid_zombie` | — | 缺 | — | `wt_drink_night` |
+| `wandering_trader` | `wt_wander` | — | — | — | `wt_trade` | `wt_avoid_zombie` | — | — | — | `wt_drink_night` |
 | `warden` | `warden_investigate` | — | — | — | — | `warden_projectile` | — | — | `warden_sonic_boom` | `warden_emerge` |
-| `zombie_horse` | `undead_horse_tick` | — | `undead_horse_tick` | 缺 | — | 缺 | — | 缺 | — | 缺 |
-| `zombie_villager` | `zombie_villager_sunburn` | — | — | — | — | 缺 | — | — | 缺 | `zombie_villager_cure_bed` |
+| `zombie_horse` | `undead_horse_tick` | — | `undead_horse_tick` | `activity_other_zombie_horse_ride` | — | `activity_other_zombie_horse_hurt` | — | `activity_other_zombie_horse_tempt` | — | `activity_other_zombie_horse_armor` |
+| `zombie_villager` | `zombie_villager_sunburn` | — | — | — | — | `activity_other_zombie_villager_hurt` | — | — | `activity_other_zombie_villager_chase` | `zombie_villager_cure_bed` |
 
 ## 下界、末地及首领
 
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `blaze` | `nether_blaze_idle` | — | — | — | — | `nether_blaze_water` | — | — | `nether_blaze_player` | `nether_blaze_high` |
-| `endermite` | `endermite_target` | — | — | — | — | 缺 | — | — | `endermite_melee` | `endermite_life` |
-| `ender_dragon` | 缺 | — | — | — | — | 缺 | — | — | 缺 | 缺 |
+| `endermite` | `endermite_target` | — | — | — | — | `activity_other_endermite_hurt` | — | — | `endermite_melee` | `endermite_life` |
+| `ender_dragon` | `activity_dragon_crystal` | — | — | — | — | `activity_dragon_crystal` | — | — | `activity_dragon_flame` | `activity_dragon_crystal` |
 | `ghast` | `nether_ghast_idle` | — | — | — | — | `nether_ghast_deflect` | — | — | `nether_ghast_player` | `nether_ghast_player_no_grief` |
-| `hoglin` | `nether_hoglin_idle_11` | 缺 | — | `nether_hoglin_piglin_ride` | — | `nether_hoglin_baby_flee` | — | 缺 | `nether_hoglin_player` | `nether_hoglin_zombify` |
+| `hoglin` | `nether_hoglin_idle_11` | `activity_other_hoglin_breed` | — | `nether_hoglin_piglin_ride` | — | `nether_hoglin_baby_flee` | — | `activity_other_hoglin_follow` | `nether_hoglin_player` | `nether_hoglin_zombify` |
 | `magma_cube` | `magma_cube_hop_` | — | — | — | — | `magma_cube_split_` | — | — | `magma_cube_chase_` | `magma_cube_lava` |
-| `piglin` | `piglin_idle` | — | — | `nether_hoglin_piglin_ride` | `piglin_barter_interact` | `piglin_hurt_group` | — | 缺 | `piglin_attack` | `piglin_zombify` |
-| `piglin_brute` | `piglin_brute_home` | — | — | — | — | 缺 | — | — | `piglin_brute_attack` | 缺 |
+| `piglin` | `piglin_idle` | — | — | `nether_hoglin_piglin_ride` | `piglin_barter_interact` | `piglin_hurt_group` | — | `piglin_extra_follow` | `piglin_attack` | `piglin_zombify` |
+| `piglin_brute` | `piglin_brute_home` | — | — | — | — | `piglin_extra_brute_hurt` | — | — | `piglin_brute_attack` | `piglin_extra_brute_zombify` |
 | `shulker` | `shulker_idle` | `shulker_duplicate` | — | — | — | `shulker_hurt` | — | — | `shulker_attack` | `shulker_teleport` |
 | `wither` | `wither_invul` | — | — | — | — | `wither_arrow` | — | — | `wither_skull` | `wither_explode` |
 | `wither_skeleton` | `wither_skeleton_stroll` | — | — | — | — | `activity_hostile_wither_skeleton_wolf` | — | — | `wither_skeleton_chase_` | `wither_skeleton_sun` |
-| `zoglin` | `nether_zoglin_cow` | — | — | — | — | 缺 | — | — | `nether_zoglin_player` | `nether_zoglin_kill` |
+| `zoglin` | `nether_zoglin_cow` | — | — | — | — | `activity_other_zoglin_hurt` | — | — | `nether_zoglin_player` | `nether_zoglin_kill` |
 | `zombified_piglin` | `zombified_piglin_stroll` | — | — | `strider_jockey_` | — | `zombified_piglin_anger_` | — | — | `zombified_piglin_group` | `zombified_piglin_universal_` |
 
 ## 另列的活体
@@ -132,7 +132,7 @@
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `armor_stand` | — | — | — | — | — | `armor_stand_break` | — | — | — | `armor_stand_cart_near` |
-| `mannequin` | — | — | — | — | — | 缺 | — | — | — | 缺 |
+| `mannequin` | — | — | — | — | — | `mannequin_hurt` | — | — | — | `mannequin_immovable` |
 
 ## 常见行为的边界
 
@@ -156,3 +156,10 @@
 | 硫磺立方怪 | `sulfur_cube_hurt` | 空腹与吞入免疫摔伤方块时，施加相同的摔落伤害，逐刻比较血量和后续运动 |
 | 尸壳与焦骸 | `activity_enemy_husk_jockey` | 尸壳在前座驱动坐骑追玩家，后座焦骸持弓独立寻路。两名骑手都随坐骑转身 |
 | 远古守卫者 | `activity_enemy_elder_guardian_laser`、`activity_enemy_elder_guardian_hurt` | 分别在锁定玩家后和锁定前受击。后者水中摆动在部分平台有浮点末位差，仍逐位比较 |
+| 巨人 | `activity_other_giant_idle`、`activity_other_giant_hurt` | `Giant` 没有覆写 `registerGoals`，只提供属性和寻路权重。玩家在旁时保持原位，受到无击退伤害后掉血但不选敌，没有另列的特殊能力 |
+| 流浪商人 | `wt_trade` | `WanderingTrader.registerGoals` 注册注视交易对象的目标，`TradeWithPlayerGoal.start` 停止导航。没有跟随或引诱目标 |
+| 猪灵 | `piglin_extra_loved`、`piglin_extra_follow` | 分别验证手持金锭的玩家成为注视目标、空手玩家成为行走目标。两位玩家都穿金甲 |
+| 疣猪兽 | `activity_other_hoglin_breed` | 创造玩家喂两只成年疣猪兽绯红菌，比较双方的配偶记忆、幼崽、持久化状态和经验球 |
+| 亡灵坐骑 | `activity_other_zombie_horse_sun`、`activity_other_zombie_horse_armor`、`activity_other_zombie_nautilus_` | 晒太阳时检查身体栏装备能否遮阳，同时比较僵尸鹦鹉螺在陆地上的氧气值 |
+| 末影龙 | `activity_dragon_crystal`、`activity_dragon_flame` | 在末地逐刻比较身体各部位、阶段、生命值与事件。分别触发飞行受击和水晶治疗，以及坐姿扫视、吼叫和喷吐龙息 |
+| 人偶 | `mannequin_hurt`、`mannequin_immovable` | 比较自由落体与固定状态下的人偶受击后的血量、受伤计时和位置速度 |

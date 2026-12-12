@@ -29,10 +29,9 @@ fn is_tamed(mob: &Mob) -> bool {
 }
 
 /// `RunAroundLikeCrazyGoal.canUse`：没被生物控制、没驯服、有人骑着，再取一个随机点。
-/// Bamboo 没有 `isMobControlled()` 为真的马科，所以第一位恒真。
 ///
 /// `RunAroundLikeCrazyGoal.canUse`: not mob controlled, not tamed, ridden, then a
-/// random spot. No Bamboo equine is mob controlled, so the first test is always true.
+/// random spot.
 pub(in crate::entity::mob) fn can_use(
     me: &mut Entity,
     mob: &Mob,
@@ -40,6 +39,14 @@ pub(in crate::entity::mob) fn can_use(
     wanted: &mut Vec3,
 ) -> bool {
     if is_tamed(mob) || me.passengers.is_empty() {
+        return false;
+    }
+    if mob.mob_type == crate::entity::mob::MobType::ZombieHorse
+        && let Some(&uid) = me.passengers.first()
+        && ctx
+            .other(uid)
+            .is_some_and(|rider| matches!(rider.kind, crate::entity::KindPublic::Mob(_)))
+    {
         return false;
     }
     match default_random_pos(me, mob, ctx.blocks(), 5, 4) {

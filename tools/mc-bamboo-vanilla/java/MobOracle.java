@@ -343,6 +343,16 @@ public final class MobOracle {
                 play(official, out, scene);
                 cases++;
             }
+            for (String name : List.of("activity_dragon_crystal", "activity_dragon_flame")) {
+                if (!selected(out, only, name)) continue;
+                DragonOracle.behavior(official.server.managers, out, name);
+                cases++;
+            }
+            for (String name : List.of("mannequin_hurt", "mannequin_immovable")) {
+                if (!selected(out, only, name)) continue;
+                playMannequin(official, out, name);
+                cases++;
+            }
             // 溺尸瞄准公式先用官方私有实现逐位校验一次（自带临时世界，不污染场景）。
             // Verify the drowned aim formula against the official private method once.
             if (only == null || "trident_drowned".startsWith(only)) {
@@ -8614,6 +8624,79 @@ public final class MobOracle {
 
         private static void activityScenes(List<Scene> scenes) {
             record Species(String name, int kind) {}
+            for (boolean hurt : new boolean[] {false, true}) {
+                Scene giant = activity(scenes, hurt ? "other_giant_hurt" : "other_giant_idle", 150, 0, 51L, 120,
+                        m -> m.tickCount == 120 && m.getTarget() == null && m.getX() == 0.5 && m.getZ() == 0.5
+                                && m.getGoalSelector().getAvailableGoals().isEmpty()
+                                && (m.getHealth() < m.getMaxHealth()) == hurt);
+                giant.player(6.5, 64.0, 0.5, Items.AIR);
+                if (hurt) giant.hurts.add(new double[] {5, 0, 2.0, -2});
+            }
+            for (Species foe : List.of(new Species("endermite", 151), new Species("zombie_villager", 152),
+                    new Species("zoglin", 154), new Species("piglin_brute", 94))) {
+                Scene hit = observed(scenes, foe.kind == 94 ? "piglin_extra_brute_hurt" : "activity_other_" + foe.name + "_hurt",
+                        foe.kind, 0, 57L, 100, m -> m.getHealth() < m.getMaxHealth() && m.getTarget() != null
+                                && m.getTarget() == m.getLastHurtByMob());
+                hit.sensorDelay = 1;
+                hit.player(7.5, 64.0, 0.5, Items.AIR);
+                hit.hurts.add(new double[] {4, 0, 2.0, 0});
+            }
+            Scene infect = activity(scenes, "other_zombie_villager_chase", 152, 0, 43L, 100,
+                    m -> m.getLastHurtMob() != null && m.getLastHurtMob() == m.getTarget());
+            infect.player(6.5, 64.0, 0.5, Items.AIR);
+            infect.realPlayers = true;
+            observed(scenes, "piglin_extra_brute_zombify", 94, 8, 4191L, 320, Entity::isRemoved);
+            Scene gold = observed(scenes, "piglin_extra_loved", 93, 0, 4161L, 400,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.NEAREST_PLAYER_HOLDING_WANTED_ITEM)
+                            && m.getBrain().getMemory(MemoryModuleType.LOOK_TARGET)
+                                    .filter(t -> t instanceof net.minecraft.world.entity.ai.behavior.EntityTracker e
+                                            && e.getEntity() instanceof ServerPlayer).isPresent());
+            gold.realPlayers = true;
+            gold.player(7.5, 64.0, 0.5, Items.GOLD_INGOT);
+            gold.playerArmor.add(new int[] {3, BuiltInRegistries.ITEM.getId(Items.GOLDEN_HELMET), 0, 0, 0, 0});
+            Scene curiosity = observed(scenes, "piglin_extra_follow", 93, 0, 4161L, 600,
+                    m -> m.getBrain().getMemory(MemoryModuleType.WALK_TARGET)
+                            .filter(t -> t.getTarget() instanceof net.minecraft.world.entity.ai.behavior.EntityTracker e
+                                    && e.getEntity() instanceof ServerPlayer).isPresent());
+            curiosity.realPlayers = true;
+            curiosity.player(7.5, 64.0, 0.5, Items.AIR);
+            curiosity.playerArmor.add(new int[] {3, BuiltInRegistries.ITEM.getId(Items.GOLDEN_HELMET), 0, 0, 0, 0});
+            Scene followSow = activity(scenes, "other_hoglin_follow", 153, -24000, 53L, 150,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.NEAREST_VISIBLE_ADULT) && m.getX() > 3.5);
+            followSow.mob(153, 8.5, 64.0, 0.5, 0.0F, 89L, 0);
+            followSow.sensorDelay = 1;
+            Scene hoglins = activity(scenes, "other_hoglin_breed", 153, 0, 83L, 200,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.BREED_TARGET)).drops();
+            hoglins.expectedBaby = EntityTypes.HOGLIN;
+            hoglins.realPlayers = true;
+            hoglins.playerCreative = true;
+            hoglins.mob(153, -1.5, 64.0, 1.5, 0.0F, 89L, 0);
+            hoglins.player(-0.5, 64.0, 16.5, Items.CRIMSON_FUNGUS);
+            int foodId = BuiltInRegistries.ITEM.getId(Items.CRIMSON_FUNGUS);
+            hoglins.interact(2, 0, 0, foodId, 0);
+            hoglins.interact(3, 1, 0, foodId, 0);
+            Scene rideHorse = activity(scenes, "other_zombie_horse_ride", 155, 0, 83L, 120,
+                    m -> m.getFirstPassenger() instanceof Zombie z && z.getTarget() != null && m.getX() > 2.5);
+            rideHorse.mob(1, 0.5, 64.0, 0.5, 0.0F, 89L, 0);
+            rideHorse.ride(1, 0);
+            rideHorse.player(10.5, 64.0, 0.5, Items.AIR);
+            Scene mushroom = activity(scenes, "other_zombie_horse_tempt", 155, 0, 71L, 120,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class) && m.getX() > 2.5);
+            mushroom.player(7.5, 64.0, 0.5, Items.RED_MUSHROOM);
+            Scene woundedHorse = activity(scenes, "other_zombie_horse_hurt", 155, 0, 71L, 120,
+                    m -> m.getHealth() < m.getMaxHealth() && m.getLastHurtByMob() != null);
+            woundedHorse.player(4.5, 64.0, 0.5, Items.AIR);
+            woundedHorse.hurts.add(new double[] {5, 0, 2.0, 0});
+            for (boolean armor : new boolean[] {false, true}) {
+                Scene sunlight = activity(scenes, armor ? "other_zombie_horse_armor" : "other_zombie_horse_sun",
+                        155, 0, 41L, 80, m -> m.tickCount == 75 && m.isOnFire() != armor);
+                sunlight.monstersBurn = true;
+                sunlight.clockStart = 1000;
+                Scene dry = activity(scenes, armor ? "other_zombie_nautilus_armor" : "other_zombie_nautilus_sun",
+                        145, 0, 41L, 80, m -> m.tickCount == 75 && m.isOnFire() != armor);
+                dry.monstersBurn = true;
+                dry.clockStart = 1000;
+            }
             Scene jockey = activity(scenes, "enemy_husk_jockey", 62, 0, 831L, 110,
                     m -> m.getPassengers().size() == 2 && m.getX() > 2.5
                             && m.getFirstPassenger() instanceof Mob husk && husk.getTarget() != null);
@@ -25480,6 +25563,40 @@ public final class MobOracle {
         level.chunkSource.getChunkNow(0, 0);
     }
 
+    private static void playMannequin(Official official, Writer out, String name) throws Exception {
+        FakeLevel level = FakeLevel.create(official);
+        level.gameTime = START_TIME;
+        armorStandFloor(level);
+        var figure = EntityTypes.MANNEQUIN.create(level, EntitySpawnReason.COMMAND);
+        figure.setId(FIRST_ID);
+        setRandom(figure, ENTITY_RANDOM_SEED);
+        figure.snapTo(0.5, 66.0, 0.5, 0.0F, 0.0F);
+        if (name.endsWith("_immovable")) {
+            var setter = figure.getClass().getDeclaredMethod("setImmovable", boolean.class);
+            setter.setAccessible(true);
+            setter.invoke(figure, true);
+        }
+        level.tracked.add(figure);
+        ServerPlayer player = armorStandPlayer(official, level);
+        var frames = new java.util.StringJoiner(",");
+        for (int tick = 0; tick <= 45; tick++) {
+            if (tick > 0) {
+                level.gameTime++;
+                if (tick == 12) figure.hurtServer(level, level.damageSources().playerAttack(player), 2.0F);
+                figure.commonTick();
+                figure.tick();
+            }
+            Vec3 v = figure.getDeltaMovement();
+            frames.add(Arrays.toString(new long[]{figure.isRemoved() ? 1 : 0, Double.doubleToRawLongBits(figure.getX()),
+                    Double.doubleToRawLongBits(figure.getY()), Double.doubleToRawLongBits(figure.getZ()),
+                    Double.doubleToRawLongBits(v.x), Double.doubleToRawLongBits(v.y), Double.doubleToRawLongBits(v.z),
+                    figure.onGround() ? 1 : 0, Float.floatToRawIntBits(figure.getHealth()), figure.hurtTime}));
+        }
+        if (figure.getHealth() >= figure.getMaxHealth() || figure.isEffectiveAi() == name.endsWith("_immovable"))
+            throw new AssertionError(name + " damage or mobility");
+        out.write("{\"type\":\"armorStandScene\",\"name\":\"" + name + "\",\"frames\":[" + frames + "]}\n");
+    }
+
     /** 两下打碎：比 `lastHit`、移除状态和破坏掉出的物品（含 `CustomName` 组件）。 */
     private static void playArmorStandBreak(Official official, Writer out) throws Exception {
         FakeLevel level = FakeLevel.create(official);
@@ -40732,6 +40849,12 @@ public final class MobOracle {
                 case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
                 case 29 -> EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
                 case 28 -> EntityTypes.NAUTILUS.create(level, EntitySpawnReason.COMMAND);
+                case 155 -> EntityTypes.ZOMBIE_HORSE.create(level, EntitySpawnReason.COMMAND);
+                case 154 -> EntityTypes.ZOGLIN.create(level, EntitySpawnReason.COMMAND);
+                case 153 -> EntityTypes.HOGLIN.create(level, EntitySpawnReason.COMMAND);
+                case 152 -> EntityTypes.ZOMBIE_VILLAGER.create(level, EntitySpawnReason.COMMAND);
+                case 151 -> EntityTypes.ENDERMITE.create(level, EntitySpawnReason.COMMAND);
+                case 150 -> EntityTypes.GIANT.create(level, EntitySpawnReason.COMMAND);
                 case 149 -> EntityTypes.ELDER_GUARDIAN.create(level, EntitySpawnReason.COMMAND);
                 case 148 -> EntityTypes.BREEZE.create(level, EntitySpawnReason.COMMAND);
                 case 146 -> EntityTypes.ALLAY.create(level, EntitySpawnReason.COMMAND);
@@ -40784,6 +40907,12 @@ public final class MobOracle {
             mob.setId(FIRST_ID + i);
             mob.setUUID(new UUID(0L, i + 1));
             if (scene.persisted) mob.setPersistenceRequired();
+            if (scene.name.equals("activity_other_zombie_nautilus_armor")) {
+                mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.IRON_NAUTILUS_ARMOR));
+            }
+            if (scene.name.equals("activity_other_zombie_horse_armor")) {
+                mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.IRON_HORSE_ARMOR));
+            }
             if (scene.noAi) mob.setNoAi(true);
             joinTeam(level, mob.getScoreboardName(), teamOf(scene.mobTeams, i));
             if (mob instanceof net.minecraft.world.entity.monster.cubemob.AbstractCubeMob slime
@@ -41027,7 +41156,8 @@ public final class MobOracle {
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
-        level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_");
+        level.compareEquipment = scene.pickupLoot || scene.name.startsWith("fox_stew_")
+                || scene.name.equals("activity_other_hoglin_breed");
         for (double[] ground : scene.groundItems) {
             // 捡东西场景：一件掉落物，零速度、立刻可捡。
             // Pickup scenes: one motionless item, pickable at once.

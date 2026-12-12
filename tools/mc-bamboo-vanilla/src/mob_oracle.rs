@@ -417,6 +417,10 @@ enum Line {
     AllaySave(allay::AllaySaveCase),
     ArmorStandSave(armor_stand::ArmorStandSaveCase),
     ArmorStandScene(Box<armor_stand::ArmorStandCase>),
+    DragonBehavior {
+        name: String,
+        frames: Vec<serde_json::Value>,
+    },
     SpellcasterSave(SpellcasterSaveCase),
     End(End),
 }
@@ -3171,6 +3175,13 @@ impl Report {
                 Line::AllaySave(case) => self.replay_allay_save(&case),
                 Line::ArmorStandSave(case) => self.replay_armor_stand_save(&case),
                 Line::ArmorStandScene(case) => self.replay_armor_stand_scene(&case),
+                Line::DragonBehavior { name, frames } => {
+                    self.cases += 1;
+                    match crate::dragon_oracle::compare_behavior(&frames, self.show) {
+                        Ok(ticks) => self.steps += ticks,
+                        Err(error) => self.mismatch(format!("{name} {error}")),
+                    }
+                }
                 Line::SpellcasterSave(case) => self.replay_spellcaster_save(&case),
                 Line::ArrowPickup(case) => self.replay_arrow_pickup(&case),
                 Line::SkeletonDeath(case) => self.replay_skeleton_death(&case),
@@ -3728,7 +3739,9 @@ impl Report {
                 thundering: false,
                 bees_stay: None,
                 spawner_light: None,
-                compare_equipment: case.pickup_loot || case.name.starts_with("fox_stew_"),
+                compare_equipment: case.pickup_loot
+                    || case.name.starts_with("fox_stew_")
+                    || case.name == "activity_other_hoglin_breed",
                 player_sleep: None,
                 trial_spawner_omen: (false, None),
             },
@@ -3815,7 +3828,17 @@ impl Report {
                         creative: index == 0 && case.player_creative,
                     })
                     .collect();
-                mc_bamboo_game::ReplayPlayers::new(case.difficulty, &setups)
+                let mut players = mc_bamboo_game::ReplayPlayers::new(case.difficulty, &setups);
+                if case.name == "piglin_extra_loved" {
+                    for player in &case.players {
+                        players.equip(
+                            player.id,
+                            mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                            ItemStack::new(player.item, 1),
+                        );
+                    }
+                }
+                players
             }),
             inhabited: Default::default(),
             mob_teams: if matches!(break_test, Some("zombie_team")) {
@@ -3920,6 +3943,12 @@ impl Report {
                     27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
                     // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
                     28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+                    155 => mc_bamboo_blocks::entity::mob::MobType::ZombieHorse,
+                    154 => mc_bamboo_blocks::entity::mob::MobType::Zoglin,
+                    153 => mc_bamboo_blocks::entity::mob::MobType::Hoglin,
+                    152 => mc_bamboo_blocks::entity::mob::MobType::ZombieVillager,
+                    151 => mc_bamboo_blocks::entity::mob::MobType::Endermite,
+                    150 => mc_bamboo_blocks::entity::mob::MobType::Giant,
                     149 => mc_bamboo_blocks::entity::mob::MobType::ElderGuardian,
                     148 => mc_bamboo_blocks::entity::mob::MobType::Breeze,
                     146 => mc_bamboo_blocks::entity::mob::MobType::Allay,
@@ -4133,6 +4162,14 @@ impl Report {
                         if case.name.starts_with("fox_alert_") && index == 1 {
                             mob.no_ai = true;
                             mob.shift_key_down = case.name.ends_with("_discrete");
+                        }
+                        if matches!(case.name.as_str(), "activity_other_zombie_horse_armor" | "activity_other_zombie_nautilus_armor") {
+                            let armor = if kind == mc_bamboo_blocks::entity::mob::MobType::ZombieHorse {
+                                mc_bamboo_data::items::IRON_HORSE_ARMOR
+                            } else {
+                                mc_bamboo_data::items::IRON_NAUTILUS_ARMOR
+                            };
+                            mob.equipment.set(mc_bamboo_protocol::packet::play::EquipmentSlot::Body, ItemStack::new(armor, 1));
                         }
                         if case.name == "rabbit_killer_hunts" {
                             use mc_bamboo_blocks::entity::mob::rabbit::{self, Variant};
@@ -8286,7 +8323,12 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         lr,
         goals: mob.goals.running_names_of(mob).join(" "),
         path,
-        target: if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Breeze {
+        target: if matches!(
+            mob.mob_type,
+            mc_bamboo_blocks::entity::mob::MobType::Breeze
+                | mc_bamboo_blocks::entity::mob::MobType::Zoglin
+                | mc_bamboo_blocks::entity::mob::MobType::Hoglin
+        ) {
             mob.brain.as_ref().and_then(|brain| {
                 brain
                     .memories

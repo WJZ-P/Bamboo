@@ -253,7 +253,7 @@ pub fn shear_drop_offset(kind: MobType, baby: bool) -> mc_bamboo_core::Vec3 {
 /// `createBaseHorseAttributes`, with the chested speed and jump for the other kinds.
 pub(in crate::entity::mob) fn attributes(kind: MobType) -> Attributes {
     let mut attrs = Attributes::cow();
-    let (speed, jump) = if kind == MobType::Horse {
+    let (speed, jump) = if matches!(kind, MobType::Horse | MobType::ZombieHorse) {
         (f64::from(0.225_f32), 0.7)
     } else if kind == MobType::SkeletonHorse {
         (entity_types::SKELETON_HORSE_MOVEMENT_SPEED, 0.7)
@@ -305,6 +305,7 @@ fn set_base(mob: &mut Mob, id: i32, base: f64) {
 pub(super) fn tempt_tag(kind: MobType) -> ItemTag {
     match kind {
         MobType::Llama | MobType::TraderLlama => item_tags::LLAMA_TEMPT_ITEMS,
+        MobType::ZombieHorse => item_tags::ZOMBIE_HORSE_FOOD,
         _ if kind.is_equine() => item_tags::HORSE_TEMPT_ITEMS,
         _ => item_tags::COW_FOOD,
     }

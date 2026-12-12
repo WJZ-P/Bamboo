@@ -110,6 +110,56 @@ public final class DragonOracle {
         System.exit(0);
     }
 
+    private static void installPlayerList(Official official) throws Exception {
+        stats = new net.minecraft.stats.ServerStatsCounter(official.server,
+                java.nio.file.Path.of("dragon-oracle-stats.json"));
+        advancements = allocate(net.minecraft.server.PlayerAdvancements.class);
+        put(advancements, net.minecraft.server.PlayerAdvancements.class, "activeTriggers",
+                new java.util.IdentityHashMap<>());
+        StubList stub = allocate(StubList.class);
+        put(stub, net.minecraft.server.players.PlayerList.class, "players", new ArrayList<ServerPlayer>());
+        put(stub, net.minecraft.server.players.PlayerList.class, "playersByUUID", new java.util.HashMap<>());
+        put(stub, net.minecraft.server.players.PlayerList.class, "stats", new java.util.HashMap<>());
+        put(stub, net.minecraft.server.players.PlayerList.class, "advancements", new java.util.HashMap<>());
+        put(stub, net.minecraft.server.players.PlayerList.class, "server", official.server);
+        official.server.setPlayerList(stub);
+    }
+
+    // 复用独立龙场景的末地世界和逐刻状态格式，保留生物场景共用的注册表。
+    // Reuse the End level and frame format with the mob suite's registries.
+    static void behavior(ReloadableServerResources managers, Writer out, String name) throws Exception {
+        Official official = new Official(managers);
+        installPlayerList(official);
+        boolean flight = name.equals("activity_dragon_crystal");
+        Scene scene = Scene.start(official, name, flight ? 808L : 505L);
+        island(scene, 70, 60);
+        scene.fight(flight ? 3 : 0, false);
+        if (flight) {
+            scene.player(new Vec3(40.5, 60.0, -30.5), false);
+            scene.dragon(new Vec3(10.0, 100.0, 10.0), 45.0F, EnderDragonPhase.HOLDING_PATTERN, 150.0F, scene.fight);
+            scene.crystal(new Vec3(30.5, 90.0, 0.5));
+            scene.crystal(new Vec3(-25.5, 95.0, 20.5));
+            scene.crystal(new Vec3(5.5, 105.0, -35.5));
+        } else {
+            scene.player(new Vec3(7.5, 60.0, 3.5), false);
+            scene.dragon(new Vec3(0.5, 60.0, 0.5), 0.0F, EnderDragonPhase.SITTING_SCANNING, 200.0F, scene.fight);
+        }
+        var frames = new java.io.StringWriter();
+        scene.describe(frames);
+        boolean hurt = false, healed = false, flamed = false;
+        for (int tick = 0; tick < (flight ? 500 : 300); tick++) {
+            float before = scene.dragon.getHealth();
+            if (flight && (tick == 12 || tick == 35)) scene.attack(0, tick == 12 ? 0 : 2, 9.0F);
+            scene.tick(frames);
+            hurt |= scene.dragon.getHealth() < before;
+            healed |= scene.dragon.getHealth() > before && scene.dragon.nearestCrystal != null;
+            flamed |= scene.dragon.getPhaseManager().getCurrentPhase().getPhase() == EnderDragonPhase.SITTING_FLAMING;
+        }
+        if (flight ? !hurt || !healed : !flamed) throw new AssertionError(name + " missed its behavior");
+        out.write("{\"type\":\"dragonBehavior\",\"name\":\"" + name + "\",\"frames\":["
+                + frames.toString().strip().replace("\n", ",") + "]}\n");
+    }
+
     private static void run(PrintStream log) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
@@ -122,18 +172,7 @@ public final class DragonOracle {
                         new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8))) {
             Official official = Official.load(resources);
-            stats = new net.minecraft.stats.ServerStatsCounter(official.server,
-                    java.nio.file.Path.of("dragon-oracle-stats.json"));
-            advancements = allocate(net.minecraft.server.PlayerAdvancements.class);
-            put(advancements, net.minecraft.server.PlayerAdvancements.class, "activeTriggers",
-                    new java.util.IdentityHashMap<>());
-            StubList stub = allocate(StubList.class);
-            put(stub, net.minecraft.server.players.PlayerList.class, "players", new ArrayList<ServerPlayer>());
-            put(stub, net.minecraft.server.players.PlayerList.class, "playersByUUID", new java.util.HashMap<>());
-            put(stub, net.minecraft.server.players.PlayerList.class, "stats", new java.util.HashMap<>());
-            put(stub, net.minecraft.server.players.PlayerList.class, "advancements", new java.util.HashMap<>());
-            put(stub, net.minecraft.server.players.PlayerList.class, "server", official.server);
-            official.server.setPlayerList(stub);
+            installPlayerList(official);
             int lines = 0;
             lines += holdingFree(official, out);
             lines += holdingFight(official, out);

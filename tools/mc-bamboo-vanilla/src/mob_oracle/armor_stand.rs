@@ -113,6 +113,7 @@ impl Report {
         );
         self.cases += 1;
         match case.name.as_str() {
+            "mannequin_hurt" | "mannequin_immovable" => self.replay_mannequin(case),
             "armor_stand_fall"
             | "armor_stand_cart_near"
             | "armor_stand_cart_far"
@@ -123,6 +124,49 @@ impl Report {
             "armor_stand_break" => self.replay_armor_stand_break(case),
             "armor_stand_arrow" => self.replay_armor_stand_arrow(case),
             name => self.mismatch(format!("unknown armour stand scene {name}")),
+        }
+    }
+
+    fn replay_mannequin(&mut self, case: &ArmorStandCase) {
+        let mut level = scene_level();
+        let mut ticks = BlockTicks::default();
+        ticks.set_time(START_TIME);
+        let mut entity = Entity::by_mob_type(MobType::Mannequin, Vec3::new(0.5, 66.0, 0.5));
+        entity.with_mob(|_, mob| {
+            std::sync::Arc::make_mut(mob.mannequin.as_mut().expect("人偶")).immovable =
+                case.name.ends_with("_immovable");
+        });
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(entity);
+        world.with_entity_mut(id, &mut |entity| {
+            entity.random = JavaRandom::new(ENTITY_RANDOM_SEED);
+        });
+        for (tick, expected) in case.frames.iter().enumerate() {
+            if tick > 0 {
+                ticks.set_time(START_TIME + tick as i64);
+                let mut world = World::new(&mut level, &mut ticks);
+                if tick == 12 {
+                    world.hurt_mob(
+                        id,
+                        DamageSource::player(FIRST_ID + 1, Vec3::new(2.5, 64.0, 0.5), false),
+                        2.0,
+                    );
+                }
+                world.tick_entities();
+            }
+            let mut ours = fall_frame(&level, id);
+            if let Some(entity) = level.entities.get(id)
+                && let Some(mob) = entity.kind.mob()
+            {
+                ours.extend([i64::from(mob.health.to_bits()), i64::from(mob.hurt_time)]);
+            }
+            if &ours != expected {
+                self.mismatch(format!(
+                    "{} tick {tick}: official {expected:?}, bamboo {ours:?}",
+                    case.name
+                ));
+            }
+            self.steps += 1;
         }
     }
 

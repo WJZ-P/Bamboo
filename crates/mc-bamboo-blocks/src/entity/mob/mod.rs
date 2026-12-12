@@ -4721,7 +4721,7 @@ impl Mob {
             // alongside the brain.
             MobType::Tadpole => fish::goals(mob_type),
             MobType::Phantom => phantom::goals(),
-            MobType::ZombieHorse => GoalSelector::default(),
+            MobType::ZombieHorse => equine::goals(mob_type, &mut navigation),
             MobType::SkeletonHorse => {
                 // `AbstractHorse.registerGoals` 的公共表 + `SkeletonHorse.addBehaviourGoals` 空覆写；
                 // `setTrap` 再把 `SkeletonTrapGoal` 挂上。

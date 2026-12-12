@@ -5140,7 +5140,7 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             // `ticksUntilNextAttack` 决定举不举手。
             if matches!(
                 mob.mob_type,
-                super::MobType::Zombie | super::MobType::Husk | super::MobType::Drowned | super::MobType::ZombifiedPiglin
+                super::MobType::Zombie | super::MobType::ZombieVillager | super::MobType::Husk | super::MobType::Drowned | super::MobType::ZombifiedPiglin
             ) {
                 *raise_arm_ticks += 1;
                 mob.aggressive = *raise_arm_ticks >= 5
