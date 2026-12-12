@@ -55,8 +55,9 @@ pub fn type_name_for_biome(biome: &str) -> &'static str {
 
 /// `VillagerType.byBiome`：按群系注册表 ID 选品种 ID。
 pub fn type_for_biome(biome: i32) -> i32 {
-    let name = crate::registries::biome::name_of(biome).unwrap_or("");
-    type_id(type_name_for_biome(name)).unwrap_or(0)
+    crate::keyed::with_biome_key(biome, |name| {
+        type_id(type_name_for_biome(name.unwrap_or(""))).unwrap_or(0)
+    })
 }
 
 /// 一个 `trade_set` 展开后的条目名。

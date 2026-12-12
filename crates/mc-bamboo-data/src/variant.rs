@@ -159,12 +159,9 @@ impl SpawnCondition {
             Self::MoonBrightness(range) => range.matches(f64::from(context.moon_brightness())),
             Self::Biome(biomes) => {
                 let biome = context.biome();
-                let key = usize::try_from(biome)
-                    .ok()
-                    .and_then(|index| crate::registries::biome::NAMES.get(index))
-                    .copied()
-                    .unwrap_or("");
-                biomes.contains(BIOME_REGISTRY, biome, key)
+                crate::keyed::with_biome_key(biome, |key| {
+                    biomes.contains(BIOME_REGISTRY, biome, key.unwrap_or(""))
+                })
             }
         }
     }
@@ -799,6 +796,51 @@ mod tests {
         fn structure_piece_at(&self, _: &HolderSet) -> bool {
             self.hut
         }
+    }
+
+    #[test]
+    fn biome_keys_follow_the_world_for_variants_and_villagers() {
+        use crate::{
+            keyed::{KeyedData, KeyedTable},
+            villager,
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let tables = WorldTables {
+            keyed: vec![KeyedTable::new(
+                BIOME_REGISTRY,
+                vec!["probe:aaa".into(), "minecraft:badlands".into()],
+                KeyedData::Keys,
+            )],
+            ..Default::default()
+        };
+        let world = crate::WorldData {
+            registries: WorldRegistries::new(&tables).unwrap().map(Into::into),
+            ..Default::default()
+        };
+        let condition = SpawnCondition::Biome(HolderSet::Direct(vec!["probe:aaa".into()]));
+        let at = At {
+            biome: 0,
+            moon: 0.0,
+            hut: false,
+        };
+        assert!(!condition.test(&at));
+        {
+            let _bound = world.bind();
+            assert!(condition.test(&at));
+            assert_eq!(
+                villager::type_for_biome(0),
+                villager::type_id("minecraft:plains").unwrap()
+            );
+            assert_eq!(
+                villager::type_for_biome(1),
+                villager::type_id("minecraft:desert").unwrap()
+            );
+        }
+        assert!(!condition.test(&at));
+        assert_eq!(
+            villager::type_for_biome(0),
+            villager::type_id("minecraft:desert").unwrap()
+        );
     }
 
     #[test]

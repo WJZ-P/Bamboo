@@ -37,6 +37,21 @@ pub const KEYED_TABLES: &[&str] = &[
     WORLD_CLOCK,
 ];
 
+/// 群系注册表。 / The biome registry.
+pub const BIOME: &str = "minecraft:worldgen/biome";
+
+/// 在绑定世界的群系键上执行查询，不复制包里的名字。
+/// Read a bound biome key without cloning a pack name.
+#[inline]
+pub fn with_biome_key<T>(id: i32, read: impl FnOnce(Option<&str>) -> T) -> T {
+    if let Some(world) = world()
+        && let Some(table) = world.keyed(BIOME)
+    {
+        return read(table.keys.get(id as usize).map(String::as_str));
+    }
+    read(crate::registries::biome::name_of(id))
+}
+
 /// `minecraft:banner_pattern`。
 pub const BANNER_PATTERN: &str = "minecraft:banner_pattern";
 /// `minecraft:worldgen/block_state_provider`。
