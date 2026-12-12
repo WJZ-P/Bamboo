@@ -397,7 +397,12 @@ fn evaluate_fishing_loot(
     hook_view.is_fishing_hook = true;
     hook_view.in_open_water = open_water;
     hook_view.position = Some(origin);
-    crate::interaction::level::describe_nonplayer(&mut hook_view, hook, &region.chunks, &region.global);
+    crate::interaction::level::describe_nonplayer(
+        &mut hook_view,
+        hook,
+        &region.chunks,
+        &region.global,
+    );
 
     let mut params = LootParams::new(luck).with_origin(origin);
     params.level = Some(&view);
