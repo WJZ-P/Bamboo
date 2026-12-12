@@ -140,4 +140,5 @@ fn hot_dispatch_bench() {
     measure!(ResourcePackStatus);
     measure!(PlayerInput);
     measure!(PlayerJump);
+    measure!(PlayerKick,reason:abi::Bytes::borrowed(&[8,0,1,65]));
 }

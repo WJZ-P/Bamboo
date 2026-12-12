@@ -110,6 +110,7 @@
 | 133 | `RESOURCE_PACK_STATUS` | `ResourcePackStatus` | 40 / 8 | `player@8 Handle` `pack@16 Uuid` `action@32 u8` | 只读 |
 | 134 | `PLAYER_INPUT` | `PlayerInput` | 24 / 8 | `player@8 Handle` `previous@16 u8` `flags@17 u8` | 只读 |
 | 135 | `PLAYER_JUMP` | `PlayerJump` | 80 / 8 | `player@8 Handle` `from@16 Location` `to@48 Location` | 可取消 |
+| 136 | `PLAYER_KICK` | `PlayerKick` | 32 / 8 | `player@8 Handle` `reason@16 Bytes` | 只读 |
 
 ## 监听位
 

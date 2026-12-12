@@ -357,13 +357,27 @@ pub(crate) fn join(r: &mut Region, id: PlayerId) {
 #[cold]
 #[inline(never)]
 pub(crate) fn quit(r: &mut Region, id: PlayerId) {
-    dispatch(
-        r,
-        abi::PlayerQuit {
-            header: header::<abi::PlayerQuit>(),
-            player: handle(id),
-        },
-    );
+    if r.extended_hooks.contains(abi::PLAYER_KICK)
+        && let Some(body) = r.links.take_kick_reason(id)
+    {
+        dispatch(
+            r,
+            abi::PlayerKick {
+                header: header::<abi::PlayerKick>(),
+                player: handle(id),
+                reason: abi::Bytes::borrowed(&body),
+            },
+        );
+    }
+    if r.hook_mask & (1 << abi::PLAYER_QUIT) != 0 {
+        dispatch(
+            r,
+            abi::PlayerQuit {
+                header: header::<abi::PlayerQuit>(),
+                player: handle(id),
+            },
+        );
+    }
 }
 #[cold]
 #[inline(never)]

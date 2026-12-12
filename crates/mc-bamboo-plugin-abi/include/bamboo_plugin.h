@@ -1734,6 +1734,12 @@ typedef struct BambooPlayerJump {
     BambooLocation from;
     BambooLocation to;
 } BambooPlayerJump;
+#define BAMBOO_PLAYER_KICK ((uint16_t)136)
+typedef struct BambooPlayerKick {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooBytes reason;
+} BambooPlayerKick;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

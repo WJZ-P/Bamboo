@@ -864,6 +864,8 @@ pub enum EventData<'a> {
     PlayerInput(abi::PlayerInput),
     /// 地面起跳前可取消 / Cancellable before a ground jump.
     PlayerJump(abi::PlayerJump),
+    /// 已提交踢出，退出前只读 / Committed kick before quit, read only.
+    PlayerKick(&'a [u8]),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1431,6 +1433,13 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_JUMP => {
             let e = record!(abi::PlayerJump);
             (e.player, EventData::PlayerJump(e))
+        }
+        abi::PLAYER_KICK => {
+            let e = record!(abi::PlayerKick);
+            (
+                e.player,
+                EventData::PlayerKick(unsafe { e.reason.as_slice() }.ok_or(Status::INVALID)?),
+            )
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

@@ -3278,6 +3278,17 @@ macro_rules! records {
                 /// 客户端请求位置 / Requested position.
                 to: Location,
             });
+        number!(/// 已提交踢出，退出前只读 / Committed kick before quit, read only.
+            PLAYER_KICK: u16 = 136);
+        record!(/// 已提交踢出，退出前只读 / Committed kick before quit, read only.
+            PlayerKick {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 断开包的网络文本组件 / Network text component from the disconnect packet.
+                reason: Bytes,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

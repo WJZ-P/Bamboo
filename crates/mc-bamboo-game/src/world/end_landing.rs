@@ -899,7 +899,11 @@ impl World {
             return;
         };
         let region = &mut entry.carrier.region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0 {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+            || region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
             crate::plugin::quit(region, id);
             if let Some(local) = &mut region.plugins {
                 self.apply_plugin_effects(local.bridge.take());

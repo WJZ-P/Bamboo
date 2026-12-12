@@ -4667,7 +4667,11 @@ impl World {
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0 {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+            || region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
             crate::plugin::quit(region, id);
             self.finish_plugin_borrow(island);
         }

@@ -102,3 +102,70 @@ fn play_replies_are_read_only_and_only_effective_changes_notify() {
     );
     h.world.plugins.as_ref().unwrap().hooks.disable();
 }
+
+#[test]
+fn a_committed_kick_reports_the_wire_reason_once_before_quit() {
+    use mc_bamboo_protocol::text::Component;
+    struct Departure;
+    static ORDER: Mutex<Vec<(u16, abi::Handle)>> = Mutex::new(Vec::new());
+    impl Plugin for Departure {
+        fn on_load(reg: &Registrar) -> Result<Self, Status> {
+            reg.event(abi::PLAYER_KICK, abi::NORMAL, false, 0)?;
+            reg.event(abi::PLAYER_QUIT, abi::NORMAL, false, 0)?;
+            Ok(Self)
+        }
+        fn on_enable(&self) -> Status {
+            Status::OK
+        }
+        fn on_disable(&self) -> Status {
+            Status::OK
+        }
+        fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
+            assert_eq!(event.set_cancelled(true), Status::INVALID);
+            let kind = match event.data {
+                EventData::PlayerKick(reason) => {
+                    assert_eq!(reason, b"\x08\x00\x03bye");
+                    abi::PLAYER_KICK
+                }
+                EventData::Quit => abi::PLAYER_QUIT,
+                _ => unreachable!(),
+            };
+            ORDER.lock().unwrap().push((kind, event.player));
+            Ok(())
+        }
+    }
+    bamboo_plugin::export_plugin!(Departure, static_when = test);
+    let mut h = Harness::new(2);
+    if let Some(session) = h.world.plugins.take() {
+        session.hooks.disable();
+        h.world.master.global.plugin_timers = Default::default();
+    }
+    let mut loader = mc_bamboo_plugin::Loader::default();
+    unsafe {
+        loader
+            .register("departure", Path::new("."), bamboo_plugin_v1())
+            .unwrap()
+    }
+    h.world.install_plugins(loader.freeze().unwrap(), false);
+    let kicked = h.join_and_settle("Ash");
+    let left = h.join_and_settle("Elm");
+    let links = &mut h.region().links;
+    links.kick(kicked.id, &Component::text("bye"));
+    links.kick(kicked.id, &Component::text("again"));
+    assert!(kicked.is_closed());
+    assert!(ORDER.lock().unwrap().is_empty());
+    h.leave(&kicked);
+    h.tick();
+    h.leave(&left);
+    h.tick();
+    let first = crate::plugin::handle(kicked.id);
+    assert_eq!(
+        *ORDER.lock().unwrap(),
+        [
+            (abi::PLAYER_KICK, first),
+            (abi::PLAYER_QUIT, first),
+            (abi::PLAYER_QUIT, crate::plugin::handle(left.id))
+        ]
+    );
+    h.world.plugins.as_ref().unwrap().hooks.disable();
+}

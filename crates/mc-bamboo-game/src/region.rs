@@ -1201,6 +1201,12 @@ impl Region {
             inbox,
         } = request;
         self.links.add(id, sink);
+        if self
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
+            self.links.watch_kick(id);
+        }
         self.peer_ips.insert(id, peer_ip);
 
         let login = Login {
