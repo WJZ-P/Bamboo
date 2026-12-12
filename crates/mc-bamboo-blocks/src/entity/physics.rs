@@ -1083,6 +1083,11 @@ impl Entity {
         let Some(delay) = self.kind.portal_delay(kind) else {
             return;
         };
+        let delay = if self.kind.is_falling_block() {
+            super::mob::living::portal_delay(self)
+        } else {
+            delay
+        };
         if kind != PortalKind::EndGateway || enter_gateway(delay) {
             PortalState::run(
                 &mut self.portal_cooldown,

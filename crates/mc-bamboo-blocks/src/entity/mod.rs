@@ -447,10 +447,7 @@ impl EntityKind {
             first_passenger_is_player: false,
         };
         match self {
-            Self::Item(_) => Some(generic),
-            Self::FallingBlock(_) if matches!(kind, PortalKind::End | PortalKind::EndGateway) => {
-                Some(generic)
-            }
+            Self::Item(_) | Self::FallingBlock(_) => Some(generic),
             Self::Tnt(_) | Self::ExperienceOrb(_) if kind == PortalKind::EndGateway => {
                 Some(generic)
             }

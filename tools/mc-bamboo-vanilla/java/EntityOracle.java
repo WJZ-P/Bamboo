@@ -209,6 +209,7 @@ public final class EntityOracle {
             if (options.contains("--include-falling-portal")) {
                 cases += fallingPortal(official, out);
             }
+            cases += netherSand(official, out);
             cases += fallingBlockTracking(official, out);
             cases += passengerRange(official, out, true);
             cases += passengerRange(official, out, false);
@@ -2092,6 +2093,88 @@ public final class EntityOracle {
         }
         out.write("]}\n");
         return 1;
+    }
+
+    /** 只固定出口位置，入口判定、计时、传送、原身续刻与观察者通知均走真实逻辑。
+     * Supply only the exit portal. The block, cooldown, transfer, source tick and packets run normally. */
+    private static int netherSand(Official official, Writer out) throws Exception {
+        var cases = List.of("enter", "return", "from_end", "blocked", "air", "cooldown", "cooldown_player", "blocked_air", "drop", "blocked_drop");
+        var owner = net.minecraft.server.MinecraftServer.class;
+        var old = getField(owner, official.server, "levels");
+        var rule = GameRules.ALLOW_ENTERING_NETHER_USING_PORTALS;
+        boolean previous = official.gameRules.get(rule);
+        try {
+            for (String name : cases) {
+                var from = switch (name) {
+                    case "return" -> Level.NETHER;
+                    case "from_end" -> Level.END;
+                    default -> Level.OVERWORLD;
+                };
+                var to = from == Level.NETHER ? Level.OVERWORLD : Level.NETHER;
+                official.gameRules.set(rule, !name.startsWith("blocked") && !name.equals("return"), null);
+                var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+                var target = FakeLevel.create(official, 2);
+                set(Level.class, level, "dimension", from);
+                set(Level.class, target, "dimension", to);
+                var types = official.registries.lookupOrThrow(Registries.DIMENSION_TYPE);
+                set(Level.class, level, "dimensionTypeRegistration", types.getOrThrow(
+                        from == Level.NETHER ? BuiltinDimensionTypes.NETHER :
+                        from == Level.END ? BuiltinDimensionTypes.END : BuiltinDimensionTypes.OVERWORLD));
+                set(Level.class, target, "dimensionTypeRegistration", types.getOrThrow(
+                        to == Level.NETHER ? BuiltinDimensionTypes.NETHER : BuiltinDimensionTypes.OVERWORLD));
+                target.chunkSource = allocate(PortalChunkCache.class);
+                set(ServerLevel.class, target, "chunkSource", target.chunkSource);
+                set(owner, official.server, "levels", java.util.Map.of(from, level, to, target));
+                var exit = new BlockPos(10, 64, 0);
+                var portal = Blocks.NETHER_PORTAL.defaultBlockState();
+                for (int x = 0; x < 2; ++x) {
+                    for (int y = 0; y < 3; ++y) target.blocks.put(exit.offset(x, y, 0).asLong(), portal);
+                }
+                set(ServerLevel.class, target, "portalForcer", new net.minecraft.world.level.portal.PortalForcer(target) {
+                    @Override
+                    public java.util.Optional<BlockPos> findClosestPortalPosition(BlockPos pos, boolean nether, WorldBorder border) {
+                        return java.util.Optional.of(exit);
+                    }
+                });
+                var pos = new BlockPos(2, 64, 0);
+                if (!name.endsWith("air") && !name.startsWith("cooldown")) {
+                    level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+                }
+                if (name.endsWith("drop")) level.blocks.put(pos.asLong(), Blocks.TORCH.defaultBlockState());
+                level.blocks.put(pos.above().asLong(), portal);
+                var sand = FallingBlockEntity.fall(level, pos.above(3), Blocks.SAND.defaultBlockState());
+                sand.setId(FIRST_ITEM_ID);
+                sand.setDeltaMovement(0, -3, 0);
+                if (name.startsWith("cooldown")) sand.setPortalCooldown(3);
+                if (name.equals("cooldown_player")) {
+                    var passenger = allocate(ServerPlayer.class);
+                    passenger.setId(1);
+                    set(Entity.class, sand, "passengers", com.google.common.collect.ImmutableList.of(passenger));
+                }
+                var packets = new DecorPackets(official.registries);
+                watch(level, sand, packets);
+                packets.take();
+                sand.commonTick();
+                sand.tick();
+                var live = target.fresh.isEmpty() ? (sand.isRemoved() ? null : sand) :
+                        (FallingBlockEntity) target.fresh.getFirst();
+                if (live != null && (!live.getBlockState().is(Blocks.SAND) || live.isRemoved())) {
+                    throw new AssertionError("lost sand " + name);
+                }
+                long[] body = live == null ? new long[0] : new long[]{
+                        live.getPortalCooldown(), live.time, Double.doubleToRawLongBits(live.getX()),
+                        Double.doubleToRawLongBits(live.getY()), Double.doubleToRawLongBits(live.getZ()),
+                        Double.doubleToRawLongBits(live.getDeltaMovement().y)};
+                long drops = level.fresh.stream().filter(e -> e instanceof ItemEntity item && item.getItem().is(Items.SAND)).count();
+                out.write("{\"type\":\"netherSand\",\"name\":" + jsonString(name)
+                        + ",\"state\":" + Block.getId(level.getBlockState(pos)) + ",\"copies\":" + target.fresh.size()
+                        + ",\"drops\":" + drops + ",\"body\":" + java.util.Arrays.toString(body) + ",\"packets\":" + jsonStrings(packets.take()) + "}\n");
+            }
+        } finally {
+            set(owner, official.server, "levels", old);
+            official.gameRules.set(rule, previous, null);
+        }
+        return cases.size();
     }
 
     private static final class PortalChunkCache extends ServerChunkCache {

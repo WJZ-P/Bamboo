@@ -62,36 +62,33 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 }
 
 pub(super) fn finish_portal(me: &mut Entity, world: &mut World) {
-    use crate::portal_travel::{DelayKind, PortalKind, PortalState};
+    use crate::portal_travel::PortalState;
 
     let EntityKind::FallingBlock(data) = me.kind.clone() else {
         return;
     };
     let can_use = me.vehicle.is_none() && !me.removed;
+    let delay = super::mob::living::portal_delay(me);
     let entry = PortalState::run(&mut me.portal_cooldown, &mut me.portal_process, |state| {
-        state.tick(
-            can_use,
-            0,
-            DelayKind::Other {
-                first_passenger_is_player: me
-                    .passengers
-                    .first()
-                    .is_some_and(|&id| id < super::FIRST_ENTITY_ID),
-            },
-        )
+        state.tick(can_use, 0, delay)
     });
     if let Some(entry) = entry {
-        let kind = me.portal_process.map(|process| process.kind);
-        if kind != Some(PortalKind::End) {
-            super::ctx::apply(Command::portal_transit(kind, entry), me, world);
-            return;
-        }
-        if let Some(to) = world.level().falling_portal_target(&me.passengers) {
-            world.push_effect(crate::Effect::EndPortalTransit { entity: me.id });
-            if to != world.level().dimension().dim {
+        use mc_bamboo_core::DimId;
+        let kind = me
+            .portal_process
+            .map(|process| process.kind)
+            .unwrap_or_default();
+        if let Some(to) = world.level().falling_portal_target(kind, &me.passengers) {
+            super::ctx::apply(Command::portal_transit(Some(kind), entry), me, world);
+            let from = world.level().dimension().dim;
+            if from != to {
+                world.end_tracking(me.id);
+            }
+            // forceTickAfterTeleportToDuplicate 只看两端维度，末地里的下界门也符合。
+            // Either end of the trip can trigger duplication, including a nether portal in the End.
+            if from != to && (from == DimId::End || to == DimId::End) {
                 // 传送交接保留反弹和阻尼前的行。已离表的原身只执行这一刻剩下的落地或掉落。
                 // Hand off the pre-bounce, pre-drag row. Only the detached original finishes this tick.
-                world.end_tracking(me.id);
                 let mut original = me.clone();
                 original.removed = true;
                 finish_tick(

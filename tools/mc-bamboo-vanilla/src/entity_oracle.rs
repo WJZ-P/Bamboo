@@ -67,6 +67,14 @@ enum Line {
         reentered: bool,
         packets: Vec<String>,
     },
+    NetherSand {
+        name: String,
+        state: u32,
+        copies: usize,
+        drops: usize,
+        body: Vec<i64>,
+        packets: Vec<String>,
+    },
     FallingPortal {
         state: u32,
         copies: usize,
@@ -838,6 +846,27 @@ impl Report {
                             &packets,
                             &stream,
                         );
+                    }
+                }
+                Line::NetherSand {
+                    name,
+                    state,
+                    copies,
+                    drops,
+                    body,
+                    packets,
+                } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let got = mc_bamboo_game::entity_tracking::merge::replay_nether_sand(
+                            &name, threads,
+                        );
+                        let label = format!("nether_sand_{name} threads={threads}");
+                        self.field(&label, "source block", state, got.state);
+                        self.field(&label, "copies", copies, got.copies);
+                        self.field(&label, "source drops", drops, got.drops);
+                        self.field(&label, "survivor", &body, &got.body);
+                        self.compare_packets(&label, &packets, &got.packets);
                     }
                 }
                 Line::FallingPortal {

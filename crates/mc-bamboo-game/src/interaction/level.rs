@@ -365,10 +365,21 @@ impl Level for RegionLevel<'_> {
         }
     }
 
-    fn falling_portal_target(&self, passengers: &[i32]) -> Option<mc_bamboo_core::DimId> {
+    fn falling_portal_target(
+        &self,
+        kind: mc_bamboo_blocks::portal_travel::PortalKind,
+        passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        use mc_bamboo_blocks::portal_travel::PortalKind;
         use mc_bamboo_core::DimId;
-        if self.dimension.dim != DimId::End {
-            return Some(DimId::End);
+        match kind {
+            PortalKind::EndGateway => return Some(self.dimension.dim),
+            PortalKind::Nether => {
+                let to = crate::nether_portal::other_side(self.dimension.dim);
+                return crate::nether_portal::allows_target(self.loot_global, to).then_some(to);
+            }
+            PortalKind::End if self.dimension.dim != DimId::End => return Some(DimId::End),
+            PortalKind::End => {}
         }
         let to = self.loot_global.spawn.dim;
         if to == DimId::Overworld

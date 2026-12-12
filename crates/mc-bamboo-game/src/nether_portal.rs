@@ -96,9 +96,13 @@ pub(crate) fn departure_target(
 /// resolved; Bamboo resolves the destination on the destination island, so with the rule off
 /// nothing is sent and no portal is built ahead on the nether side (players cannot see it).
 pub(crate) fn allowed_to_enter(region: &Region, to: DimId) -> bool {
+    allows_target(&region.global, to)
+}
+
+/// 源岛在交接前检查目标维度。 / Check destination access before handing off the row.
+pub(crate) fn allows_target(global: &crate::global::GlobalView, to: DimId) -> bool {
     to != DimId::Nether
-        || region
-            .global
+        || global
             .rules
             .bool(mc_bamboo_data::gamerules::ALLOW_ENTERING_NETHER_USING_PORTALS)
 }

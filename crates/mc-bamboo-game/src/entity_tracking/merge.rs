@@ -8,7 +8,9 @@ use mc_bamboo_blocks::entity::{Entity, EntityKind, EntityStore, FIRST_ENTITY_ID}
 use mc_bamboo_data::items;
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
 
+mod nether;
 mod samples;
+pub use nether::{NetherSand, replay_nether_sand};
 
 use super::*;
 use crate::{inbound::PlayerSink, interaction, outgoing::Outgoing};

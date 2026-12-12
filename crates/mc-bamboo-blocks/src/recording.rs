@@ -2205,8 +2205,12 @@ impl Level for Recording<'_> {
         self.level.sting_player_now(target);
     }
 
-    fn falling_portal_target(&self, passengers: &[i32]) -> Option<mc_bamboo_core::DimId> {
-        self.level.falling_portal_target(passengers)
+    fn falling_portal_target(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+        passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        self.level.falling_portal_target(kind, passengers)
     }
 
     fn has_tracking_players(&self, uid: EntityUid) -> bool {
