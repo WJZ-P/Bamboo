@@ -12876,7 +12876,7 @@ public final class MobOracle {
         int cases = 0;
         for (String name : List.of("spawner_zombie", "spawner_skeleton", "spawner_spider",
                 "spawner_cave_spider", "spawner_silverfish", "spawner_near", "spawner_cap",
-                "spawner_lit", "spawner_egg")) {
+                "spawner_lit", "spawner_egg", "spawner_tnt")) {
             if (only != null && !name.startsWith(only)) continue;
             playSpawnerCase(official, out, name);
             cases++;
@@ -12890,6 +12890,9 @@ public final class MobOracle {
             case "spawner_spider" -> EntityTypes.SPIDER;
             case "spawner_cave_spider" -> EntityTypes.CAVE_SPIDER;
             case "spawner_silverfish" -> EntityTypes.SILVERFISH;
+            // 不是生物的类型：没有 `checkSpawnRules` / `finalizeSpawn` / `spawnAnim`。
+            // A non-mob type: no `checkSpawnRules` / `finalizeSpawn` / `spawnAnim`.
+            case "spawner_tnt" -> EntityTypes.TNT;
             default -> EntityTypes.ZOMBIE;
         };
         boolean near = !name.equals("spawner_near");
@@ -12957,14 +12960,12 @@ public final class MobOracle {
                             .getString("id").orElse("");
             JsonArray spawned = new JsonArray();
             for (Entity spawnedEntity : level.spawned) {
-                if (spawnedEntity instanceof Mob mob) {
-                    JsonArray row = new JsonArray();
-                    row.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
-                    row.add((int) (mob.getX() * 2));
-                    row.add((int) mob.getY());
-                    row.add((int) (mob.getZ() * 2));
-                    spawned.add(row);
-                }
+                JsonArray row = new JsonArray();
+                row.add(BuiltInRegistries.ENTITY_TYPE.getId(spawnedEntity.getType()));
+                row.add((int) (spawnedEntity.getX() * 2));
+                row.add((int) spawnedEntity.getY());
+                row.add((int) (spawnedEntity.getZ() * 2));
+                spawned.add(row);
             }
             if (tick > 0) frames.append(',');
             frames.append("{\"delay\":").append(delay)
@@ -12982,6 +12983,7 @@ public final class MobOracle {
                         : type == EntityTypes.SPIDER ? "minecraft:spider"
                         : type == EntityTypes.CAVE_SPIDER ? "minecraft:cave_spider"
                         : type == EntityTypes.SILVERFISH ? "minecraft:silverfish"
+                        : type == EntityTypes.TNT ? "minecraft:tnt"
                         : "minecraft:zombie")
                 + ",\"delay\":1"
                 + ",\"spawnCount\":4,\"maxNearbyEntities\":6,\"spawnRange\":4"

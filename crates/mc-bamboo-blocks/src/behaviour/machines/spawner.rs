@@ -7,7 +7,8 @@
 //! `serverTick` 照官方字节码：`isNearPlayer`（`RequiredPlayerRange`，旁观者不算）、
 //! `Delay` 倒数、`SpawnCount` 次取点、`noCollision`、`SpawnPlacements` / `CustomSpawnRules`
 //! 的光照检查、`MaxNearbyEntities` 的范围计数、只有 `id` 时跑 `finalizeSpawn`、
-//! `spawnAnim`、2004 号世界事件。随机数的来源和抽取顺序与官方一致（都走 `level.random`）。
+//! `spawnAnim`、2004 号世界事件。不是生物的实体类型走同一套，只是没有生物那几步。
+//! 随机数的来源和抽取顺序与官方一致（都走 `level.random`）。
 //!
 //! `SpawnerBlockEntity` / `BaseSpawner`: the live mob spawner. The save shape follows
 //! `BaseSpawner.load` / `save` and shares its `SpawnData` codec with `archive::resave`,
@@ -103,6 +104,16 @@ impl SpawnData {
     fn kind(&self) -> Option<MobType> {
         match tag::field(&self.entity, "id") {
             Some(Tag::String(id)) => MobType::by_name(id),
+            _ => None,
+        }
+    }
+
+    /// `EntityType.by(entity)`：注册表里有的实体类型 ID（含不是生物的）。
+    ///
+    /// `EntityType.by(entity)`: the registered entity type id, mobs or not.
+    fn entity_type(&self) -> Option<i32> {
+        match tag::field(&self.entity, "id") {
+            Some(Tag::String(id)) => mc_bamboo_data::registries::entity_type::by_name(id),
             _ => None,
         }
     }
@@ -338,11 +349,18 @@ impl BaseSpawner {
     /// `Spawner.setEntityId`: rewrite the current `SpawnData`'s entity type. A
     /// missing `nextSpawnData` is picked from the weighted list first.
     fn set_entity_id(&mut self, kind: MobType, world: &World) {
+        self.set_entity_name(kind.name(), world);
+    }
+
+    /// `setEntityId(type, random)` 按注册表名，生物和别的实体类型都行。
+    ///
+    /// `setEntityId(type, random)` by registry name, for mobs and other entity types alike.
+    fn set_entity_name(&mut self, name: &str, world: &World) {
         self.ensure_next_spawn_data(world);
         let data = self.next_spawn_data.as_mut().expect("刚填过");
         if let Tag::Compound(entries) = &mut data.entity {
             entries.retain(|(key, _)| key != "id");
-            entries.push(("id".to_owned(), Tag::String(kind.name().to_owned())));
+            entries.push(("id".to_owned(), Tag::String(name.to_owned())));
         }
     }
 
@@ -433,8 +451,20 @@ impl BaseSpawner {
         let mut spawned = false;
         for _ in 0..self.spawn_count {
             let Some(kind) = data.kind() else {
-                // 实体类型解不出来（没建模的实体也算）：`delay` 后放弃这一轮。
-                // An unknown or unmodelled entity type: re-roll and give up.
+                // 不是生物的实体类型（掉落物、TNT、矿车……）走同一套，只是没有生物那几步；
+                // 注册表里没有的 `id`：`delay` 后放弃这一轮。
+                // Non-mob types (items, TNT, minecarts...) take the same path minus the mob
+                // steps; an `id` the registry does not know re-rolls and gives up.
+                if let Some(entity_type) = data.entity_type() {
+                    match self.spawn_non_mob(world, pos, &data, entity_type) {
+                        NonMobSpawn::Skipped => continue,
+                        NonMobSpawn::Spawned => {
+                            spawned = true;
+                            continue;
+                        }
+                        NonMobSpawn::GiveUp => {}
+                    }
+                }
                 self.delay(world, pos, minecart);
                 return;
             };
@@ -496,7 +526,10 @@ impl BaseSpawner {
                 None,
             );
             if uid < 0 {
-                continue;
+                // `tryAddFreshEntityWithPassengers` 失败：`delay` 后放弃这一轮。
+                // `tryAddFreshEntityWithPassengers` failed: re-roll and give up.
+                self.delay(world, pos, minecart);
+                return;
             }
             world.level_event(2004, pos, 0);
             // `gameEvent(entity, ENTITY_PLACE, BlockPos.containing(落点))`：源头是新刷出的实体，
@@ -520,6 +553,81 @@ impl BaseSpawner {
         if spawned {
             self.delay(world, pos, minecart);
         }
+    }
+}
+
+/// [`BaseSpawner::spawn_non_mob`] 这一次的结果：跳过这个点、刷出来了，或者整轮放弃。
+///
+/// One [`BaseSpawner::spawn_non_mob`] attempt: skip the spot, spawned, or give up the round.
+enum NonMobSpawn {
+    Skipped,
+    Spawned,
+    GiveUp,
+}
+
+impl BaseSpawner {
+    /// `serverTick` 一次循环里不是 `Mob` 的那一支：`getSpawnAABB` 用类型尺寸（缩放 1）、
+    /// `SpawnPlacements.checkSpawnRules` 对没登记的类型恒真、`MISC` 类别算友好；读进实体、
+    /// 按精确类计数、随机朝向，然后入世界、2004 号事件和 `ENTITY_PLACE`。没有
+    /// `checkSpawnRules` / `checkSpawnObstruction` / `finalizeSpawn` / `spawnAnim`。
+    ///
+    /// The non-`Mob` branch of one `serverTick` iteration: `getSpawnAABB` from the type's
+    /// size (scale 1), `SpawnPlacements.checkSpawnRules` true for unregistered types, `MISC`
+    /// counts as friendly; load the entity, count by exact class, random yaw, then add it,
+    /// level event 2004 and `ENTITY_PLACE`. No `checkSpawnRules` / `checkSpawnObstruction` /
+    /// `finalizeSpawn` / `spawnAnim`.
+    fn spawn_non_mob(
+        &self,
+        world: &mut World,
+        pos: BlockPos,
+        data: &SpawnData,
+        entity_type: i32,
+    ) -> NonMobSpawn {
+        let Some(facts) = usize::try_from(entity_type)
+            .ok()
+            .and_then(|index| mc_bamboo_data::entity_types::FACTS.get(index))
+        else {
+            return NonMobSpawn::GiveUp;
+        };
+        let at =
+            read_pos(&data.entity).unwrap_or_else(|| random_position(world, pos, self.spawn_range));
+        let half = f64::from(facts.width / 2.0);
+        let aabb = Aabb::new(
+            at.x - half,
+            at.y,
+            at.z - half,
+            at.x + half,
+            at.y + f64::from(facts.height),
+            at.z + half,
+        );
+        if !natural::no_collision(world, aabb) {
+            return NonMobSpawn::Skipped;
+        }
+        let block_pos = BlockPos::containing(at);
+        if data.custom_spawn_rules.is_some() && !data.custom_rules_ok(world, block_pos) {
+            return NonMobSpawn::Skipped;
+        }
+        let Ok(Some(mut entity)) = crate::archive::entity::prepare_nonmob(world, &data.entity, at)
+        else {
+            return NonMobSpawn::GiveUp;
+        };
+        if count_nearby_of_type(world, pos, self.spawn_range, entity_type)
+            >= self.max_nearby_entities
+        {
+            return NonMobSpawn::GiveUp;
+        }
+        spawn::snap_to(&mut entity, at, world.random().next_float() * 360.0, 0.0);
+        let uid = world.add_prepared_entity_with_reason(entity, spawn::SpawnReason::Spawner.into());
+        if uid < 0 {
+            return NonMobSpawn::GiveUp;
+        }
+        world.level_event(2004, pos, 0);
+        world.game_event(
+            crate::game_event::GameEvent::EntityPlace,
+            crate::world::block_center_public(block_pos),
+            crate::game_event::dispatch::EventContext::default(),
+        );
+        NonMobSpawn::Spawned
     }
 }
 
@@ -556,6 +664,13 @@ impl SpawnerBlockEntity {
     /// 刷怪蛋改写下一只实体类型。 / A spawn egg changes the upcoming mob type.
     pub fn set_entity_id(&mut self, kind: MobType, world: &World) {
         self.spawner.set_entity_id(kind, world);
+    }
+
+    /// 按注册表名改要刷的实体（`BaseSpawner.setEntityId`），不是生物的类型也行。
+    ///
+    /// Change the entity to spawn by registry name (`BaseSpawner.setEntityId`), mob or not.
+    pub fn set_entity_name(&mut self, name: &str, world: &World) {
+        self.spawner.set_entity_name(name, world);
     }
 
     /// 测试用：设置倒计时。 / Test hook: change the countdown.
@@ -664,6 +779,36 @@ fn read_pos(entity: &Tag) -> Option<Vec3> {
 /// 精确实体类型的数量（含还没被移除的）。
 ///
 /// The nearby count of the exact entity type within the spawn AABB.
+/// 不是生物的实体按类型计数（官方按精确类：同一个类的几种船算一类，这里按类型分开数）。
+///
+/// Non-mob entities counted by type (vanilla uses the exact class, so the wooden boats that
+/// share one class count together there; here each type counts alone).
+fn count_nearby_of_type(world: &World, pos: BlockPos, spawn_range: i32, entity_type: i32) -> i32 {
+    let area = Aabb::new(
+        f64::from(pos.x),
+        f64::from(pos.y),
+        f64::from(pos.z),
+        f64::from(pos.x + 1),
+        f64::from(pos.y + 1),
+        f64::from(pos.z + 1),
+    )
+    .inflate(
+        f64::from(spawn_range),
+        f64::from(spawn_range),
+        f64::from(spawn_range),
+    );
+    let mut count = 0;
+    world
+        .level()
+        .entities_table()
+        .for_each_in(area, &mut |public| {
+            if !public.removed && public.kind.entity_type() == entity_type {
+                count += 1;
+            }
+        });
+    count
+}
+
 fn count_nearby(world: &World, pos: BlockPos, spawn_range: i32, kind: MobType) -> i32 {
     let area = Aabb::new(
         f64::from(pos.x),

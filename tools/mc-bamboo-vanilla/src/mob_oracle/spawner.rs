@@ -9,8 +9,7 @@
 use std::collections::HashMap;
 
 use mc_bamboo_blocks::{
-    BlockEntities, BlockEvents, BlockState, BlockTicks, EntityStore, KindPublic, LevelRandom,
-    World,
+    BlockEntities, BlockEvents, BlockState, BlockTicks, EntityStore, LevelRandom, World,
     behaviour::machines::spawner::SpawnerBlockEntity,
     entity::{Entity, ctx::PlayerView, mob::MobType},
 };
@@ -44,10 +43,6 @@ struct SpawnerFrame {
 }
 
 impl SpawnerCase {
-    fn kind(&self) -> MobType {
-        MobType::by_name(&self.entity).expect("scene entity is modelled")
-    }
-
     fn level(&self, broken: &str) -> MobLevel {
         MobLevel {
             raid: None,
@@ -153,12 +148,12 @@ impl Report {
             let mut spawner = SpawnerBlockEntity::new(pos);
             // `spawner_entity` 改坏确认：故意把实体换成僵尸，让非僵尸场景的 `entity` /
             // `spawned` 类型对不上。
-            let kind = if broken == "spawner_entity" {
-                MobType::Zombie
+            let name = if broken == "spawner_entity" {
+                MobType::Zombie.name()
             } else {
-                case.kind()
+                case.entity.as_str()
             };
-            spawner.set_entity_id(kind, &world);
+            spawner.set_entity_name(name, &world);
             spawner.set_delay_for_test(if broken == "spawner_delay" {
                 case.delay + 1
             } else {
@@ -194,14 +189,13 @@ impl Report {
                 .entities
                 .take_spawn_snapshots()
                 .into_iter()
-                .filter_map(|public| match &public.kind {
-                    KindPublic::Mob(mob) => Some([
-                        mob.mob_type.entity_type(),
+                .map(|public| {
+                    [
+                        public.kind.entity_type(),
                         (public.position.x * 2.0) as i32,
                         public.position.y as i32,
                         (public.position.z * 2.0) as i32,
-                    ]),
-                    _ => None,
+                    ]
                 })
                 .collect();
             let ours = SpawnerFrame {
