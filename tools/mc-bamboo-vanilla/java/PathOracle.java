@@ -55,6 +55,7 @@ public final class PathOracle {
                 MobOracle.installPlayerList(official);
                 var oracle = new PathOracle(official, out, args.length == 0 ? "" : args[0]);
                 oracle.ground();
+                oracle.water();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -185,5 +186,40 @@ public final class PathOracle {
         walk("magma", EntityTypes.COW, new Terrain().fill(14, 59, 1, 17, 59, 3, Blocks.MAGMA_BLOCK.defaultBlockState()));
         walk("drop", EntityTypes.COW, new Terrain().fill(15, 59, -1, 16, 59, 4, Blocks.AIR.defaultBlockState())
                 .fill(15, 56, -1, 16, 56, 4, Blocks.STONE.defaultBlockState()));
+    }
+
+    private static Terrain pool() {
+        return new Terrain().fill(7, 60, -2, 24, 64, 7, Blocks.WATER.defaultBlockState());
+    }
+
+    private void water() throws Exception {
+        int[] submerged = {11, 61, 2};
+        int[] far = {20, 63, 4};
+        for (var type : List.of(EntityTypes.COD, EntityTypes.DOLPHIN, EntityTypes.GUARDIAN,
+                EntityTypes.AXOLOTL, EntityTypes.TURTLE, EntityTypes.FROG)) {
+            boolean amphibious = type == EntityTypes.AXOLOTL || type == EntityTypes.TURTLE || type == EntityTypes.FROG;
+            String group = amphibious ? "amphibious_" : "swim_";
+            String name = group + BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath();
+            check(name + "_rise", type, pool(), submerged, false, far, 20, 0, 320, 1);
+            check(name + "_limit", type, pool(), submerged, false, far, 20, 0, 17, .5f);
+            check(name + "_wall", type, pool().fill(15, 60, -1, 15, 63, 5, Blocks.STONE.defaultBlockState()),
+                    submerged, false, far, 20, 0, 320, 1);
+            check(name + "_dive", type, pool(), far, false, submerged, 20, 0, 320, 1);
+            Terrain missing = pool();
+            missing.missing = new int[] {1, 0};
+            check(name + "_unloaded", type, missing, submerged, false, far, 20, 0, 128, 1);
+            Terrain shore = new Terrain().fill(7, 60, -2, 15, 60, 7, Blocks.WATER.defaultBlockState());
+            if (amphibious) {
+                check(name + "_land", type, shore, START, false, END, 20, 0, 320, 1);
+                check(name + "_enter", type, shore, END, true, START, 20, 0, 320, 1);
+                Terrain deep = new Terrain().fill(7, 45, -2, 24, 54, 7, Blocks.WATER.defaultBlockState());
+                check(name + "_deep", type, deep, new int[]{11, 50, 2}, false, new int[]{20, 51, 4}, 20, 0, 320, 1);
+            } else {
+                check(name + "_breach", type, pool(), submerged, false, new int[]{16, 65, 2}, 20, 0, 192, 1);
+                check(name + "_shallows", type, shore, START, false, new int[]{15, 60, 3}, 20, 0, 192, 1);
+                check(name + "_kelp", type, pool().fill(14, 60, 1, 15, 62, 4, Blocks.KELP_PLANT.defaultBlockState()),
+                        submerged, false, far, 20, 0, 320, 1);
+            }
+        }
     }
 }
