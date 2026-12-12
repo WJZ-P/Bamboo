@@ -139,7 +139,7 @@ pub(crate) struct GlobalSnapshot {
 impl GlobalSnapshot {
     pub(crate) fn from_global(global: &crate::global::Global) -> Self {
         Self {
-            scoreboard: global.scoreboard_arc().clone(),
+            scoreboard: global.scoreboard().clone(),
             bosses: global.boss_bars().plugin_snapshot(),
             permissions: global.permission_view(),
         }

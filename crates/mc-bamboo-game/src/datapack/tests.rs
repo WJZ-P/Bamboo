@@ -765,7 +765,7 @@ fn later_commands_of_a_chain_see_earlier_global_writes_without_a_full_publish() 
     // The chain end published in full once: the island snapshot shares the authoritative
     // scoreboard and storage, and the rules followed.
     let view = &world.region.global;
-    assert!(Arc::ptr_eq(&view.scoreboard, world.global.scoreboard_arc()));
+    assert!(Arc::ptr_eq(&view.scoreboard, world.global.scoreboard()));
     assert!(view.command_storage.shares(&world.global.command_storage));
     assert_eq!(
         view.rules.int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
@@ -805,7 +805,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     assert_eq!(world.score("#c"), Some(1));
     assert!(Arc::ptr_eq(
         &world.region.global.scoreboard,
-        world.global.scoreboard_arc()
+        world.global.scoreboard()
     ));
 
     // 没有函数写过全局状态的一刻不发布。
@@ -1473,6 +1473,18 @@ fn the_commands_that_still_allocate_are_pinned() {
                 super::tick(&mut world.global, &mut world.region);
             }
         });
+        assert_eq!(
+            world.score("#a"),
+            Some(if body.starts_with("scoreboard") {
+                104
+            } else {
+                1
+            })
+        );
+        assert!(Arc::ptr_eq(
+            &world.region.global.scoreboard,
+            world.global.scoreboard()
+        ));
         allocations as f64 / 100.0
     };
     let execute = per_tick("execute if score #a x matches 1 run return 1");
@@ -1489,7 +1501,7 @@ fn the_commands_that_still_allocate_are_pinned() {
 ///
 /// See [`the_commands_that_still_allocate_are_pinned`].
 const EXECUTE_ALLOCATIONS: f64 = 0.0;
-const SCOREBOARD_ALLOCATIONS: f64 = 15.0;
+const SCOREBOARD_ALLOCATIONS: f64 = 4.0;
 
 /// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了
 /// （`command.unknown.command`）。`execute if function <名字>` 没有 `run` 就是这样：敲出来是解析

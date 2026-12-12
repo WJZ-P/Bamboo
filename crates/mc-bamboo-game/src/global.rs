@@ -566,7 +566,7 @@ impl Global {
     /// 全服的计分板和队伍。
     ///
     /// The server-wide scoreboard and teams.
-    pub(crate) fn scoreboard(&self) -> &Scoreboard {
+    pub(crate) fn scoreboard(&self) -> &Arc<Scoreboard> {
         &self.scoreboard
     }
 
@@ -575,10 +575,6 @@ impl Global {
     ///
     /// Mutable [`scoreboard`](Self::scoreboard). Copies first while a snapshot
     /// still shares it, so call it only when actually writing.
-    pub(crate) fn scoreboard_arc(&self) -> &Arc<Scoreboard> {
-        &self.scoreboard
-    }
-
     pub(crate) fn scoreboard_mut(&mut self) -> &mut Scoreboard {
         Arc::make_mut(&mut self.scoreboard)
     }

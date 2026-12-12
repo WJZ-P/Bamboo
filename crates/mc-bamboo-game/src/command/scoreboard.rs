@@ -3,6 +3,8 @@
 //! 语法和反馈按官方 `ScoreboardCommand`：等级 2，`CommandResponseTracker` 按目标数量
 //! 选 single/multiple 的翻译键，目标只有被显示出来才开始广播包。
 
+use std::sync::{Arc, LazyLock};
+
 use mc_bamboo_command::{ObjectiveCriteria, ParsedCommand, ScoreHolderSpec, Value};
 use mc_bamboo_protocol::{
     packet::play::NumberFormat,
@@ -18,7 +20,7 @@ use crate::{
     global::Global,
     inbound::PlayerId,
     region::Region,
-    scoreboard::{Holder, ScoreFailure},
+    scoreboard::{Holder, ScoreFailure, Scoreboard},
 };
 
 /// 一次命令里解析出的记分板名字。
@@ -756,9 +758,23 @@ fn write_score(
         } else {
             action.delta
         };
+        // 仅当前岛和权威表持有它时，暂时放下岛的引用。此处只写已校验的
+        // 字面名字并通知连接，不执行选择器或回调，也不改目标和队伍。
+        // Release this island's reference when it is the only other owner.
+        // This validated literal write only notifies connections. It runs no
+        // selectors or callbacks and never changes objectives or teams.
+        static EMPTY: LazyLock<Arc<Scoreboard>> = LazyLock::new(Arc::default);
+        let reuse = Arc::ptr_eq(global.scoreboard(), &region.global.scoreboard)
+            && Arc::strong_count(global.scoreboard()) == 2;
+        if reuse {
+            region.global.scoreboard = Arc::clone(&EMPTY);
+        }
         global
             .scoreboard_mut()
             .set_named_score(name, objective, value, region);
+        if reuse {
+            region.global.scoreboard = Arc::clone(global.scoreboard());
+        }
         feedback::set_result(value);
         return Ok(());
     }
