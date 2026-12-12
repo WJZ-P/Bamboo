@@ -342,16 +342,9 @@ pub(crate) struct DirectorHost {
     resumed_after_spawn: BTreeSet<ChunkPos>,
     /// 计算池。`None` 是内联执行器：解析、生成、序列化当场做完（精确模式、测试）。
     pool: Option<ComputePool<ChunkJob>>,
-    /// 完工组装进计算池（缺省关）。开关关着时 `Task::Assemble` 仍内联在世界线程上，
-    /// 行为和 main 逐字节相同；开关开着且有计算池时才把输入移出、派进池、下一刻收回执。
-    /// 刻节奏下这会多一次要等刻边界的往返，单独打开可能不升反降，所以缺省关。
-    ///
-    /// Move final assembly into the compute pool (off by default). With the
-    /// switch off `Task::Assemble` still runs inline on the world thread,
-    /// byte-identical to main; only when on and a pool exists are inputs moved
-    /// out, dispatched and collected on a later tick. Under tick pacing that
-    /// adds one more round trip that waits for a tick boundary, so turning it
-    /// on alone can lower throughput; hence the default is off.
+    /// 仅供测试保留旧的内联组装对照。
+    /// Retain the old inline assembly control for parity tests only.
+    #[cfg(test)]
     assemble_in_pool: bool,
     /// 还没交给池子的计算任务（待办）。池子里最多放 `threads × POOL_JOBS_PER_THREAD`
     /// 个，其余留在这里，每次 `pump` 收尾按离玩家的距离挑最近的补进去；撤票时
@@ -609,7 +602,8 @@ impl DirectorHost {
             disk_saved_after_features: BTreeMap::new(),
             resumed_after_spawn: BTreeSet::new(),
             pool: None,
-            assemble_in_pool: false,
+            #[cfg(test)]
+            assemble_in_pool: true,
             compute_backlog: HashMap::new(),
             backlog_order: BinaryHeap::new(),
             backlog_centers: Vec::new(),
@@ -910,13 +904,12 @@ impl DirectorHost {
         }
     }
 
-    /// 完工组装进不进计算池（新建别的维度的宿主时照抄）。
-    ///
-    /// Whether final assembly runs in the compute pool (copied to new hosts
-    /// of other dimensions).
-    pub(crate) fn assembles_in_pool(&self) -> bool {
-        self.assert_real_host();
-        self.assemble_in_pool
+    fn assembles_in_pool(&self) -> bool {
+        #[cfg(test)]
+        if !self.assemble_in_pool {
+            return false;
+        }
+        self.pool.is_some()
     }
 
     /// 给别的维度的宿主领一个同一组计算线程的提交方句柄（多维度设计稿 2.2：计算池三个维度
@@ -942,12 +935,9 @@ impl DirectorHost {
         }
     }
 
-    /// 完工组装进计算池的开关，开局设一次；缺省关。`World::build` 在
-    /// `director_mode = thread` 时打开，测试也能直接改。
-    ///
-    /// Switch for assembling in the compute pool, set once at startup; off by
-    /// default. `World::build` turns it on under `director_mode = thread`; tests
-    /// can set it directly too.
+    /// 在测试中切回内联组装以比较区块内容。
+    /// Switch to inline assembly to compare column contents in tests.
+    #[cfg(test)]
     pub(crate) fn set_assemble_in_pool(&mut self, on: bool) {
         self.assert_real_host();
         self.assemble_in_pool = on;
@@ -3238,7 +3228,7 @@ impl DirectorHost {
     /// final unconditional removal guarantees no entry remains in any of the
     /// seven tables once the task returns. `spawn_mobs` is read at **dispatch**
     /// and travels with the job (design section 5).
-    fn take_assemble_inputs(&mut self, pos: ChunkPos, column: Box<RegionColumn>) -> AssembleInputs {
+    fn take_assemble_inputs(&mut self, pos: ChunkPos) -> AssembleInputs {
         let carvers = self.partials.get(&pos).cloned();
         let disk_saved_after_features = self.disk_saved_after_features.get(&pos) == Some(&true);
         let runs_spawn = self.partials.contains_key(&pos) && !self.resumed_after_spawn.remove(&pos);
@@ -3264,7 +3254,6 @@ impl DirectorHost {
         self.resumed_after_spawn.remove(&pos);
         AssembleInputs {
             pos,
-            column,
             carvers,
             feature_deltas,
             disk_saved_after_features,
@@ -3383,6 +3372,26 @@ impl DirectorHost {
                 neighbors,
                 ..
             } => {
+                // Spawn 和 Full 之后没有新的邻居依赖。直接交回组装结果，避免每步等一刻。
+                // No new neighbor dependencies follow Spawn or Full. Return the
+                // assembled column directly to avoid a tick boundary per step.
+                if matches!(stage, ChunkStatus::Spawn | ChunkStatus::Full)
+                    && self.assembles_in_pool()
+                {
+                    debug_assert!(neighbors.is_empty());
+                    let inputs = self.take_assemble_inputs(pos);
+                    self.queue_compute(
+                        id,
+                        pos,
+                        generation,
+                        ChunkWork::Assemble {
+                            column,
+                            generate: Some((stage, Arc::clone(&self.generator))),
+                            inputs: Some(inputs),
+                        },
+                    );
+                    return None;
+                }
                 // 只读快照：中心取自己的半成品，邻居按 Director 列的位置从缓存取；
                 // 没有快照的位置留 `None`，计算线程用纯函数现算。全是 `Arc` 克隆，
                 // 不复制方块数据，也不改缓存。
@@ -3423,37 +3432,21 @@ impl DirectorHost {
                 }
             }
             Task::Assemble { column, .. } => {
-                // 在派发这一刻把这个位置在 7 张表里的输入一次全部取出，并把
-                // `SPAWN_MOBS` 规则快照随任务带走（设计稿第 5 节）。表项先读后删、
-                // `resumed_after_spawn` / `feature_deltas` 的 `remove` 都逐条照搬
-                // 原来的内联分支，行为不变。
-                // Take every table entry for this position out in one shot at
-                // dispatch, carrying the `SPAWN_MOBS` rule snapshot with the job
-                // (design section 5). The read-then-delete and the `remove`
-                // calls on `resumed_after_spawn` / `feature_deltas` mirror the
-                // original inline branch exactly; behaviour is unchanged.
-                let inputs = self.take_assemble_inputs(pos, column);
-                if self.assemble_in_pool && self.pool.is_some() {
-                    // 缺省关闭的开关：和 `Generate` 进池一样，回执下一次
-                    // `collect_compute` 才收；`chunk_finished` 在 `compute_event`
-                    // 收到回执后调。
-                    // Default-off switch: like pooled `Generate`, the reply is
-                    // collected on a later `collect_compute`; `chunk_finished`
-                    // is called in `compute_event` after the reply arrives.
+                let inputs = self.take_assemble_inputs(pos);
+                if self.assembles_in_pool() {
                     self.queue_compute(
                         id,
                         pos,
                         generation,
                         ChunkWork::Assemble {
+                            column: Some(column),
+                            generate: None,
                             inputs: Some(inputs),
                         },
                     );
                     return None;
                 }
-                // 内联路径（没有计算池，或开关关着）：当场调同一个纯函数。
-                // Inline path (no pool, or switch off): call the same pure
-                // function on the spot.
-                let column = crate::chunk_assemble::assemble(inputs);
+                let column = crate::chunk_assemble::assemble(column, inputs);
                 // 这个区块的 features / light 不会再读世界生成缓存：给周围的缓存
                 // 条目记上「这个使用者完工」，使用者全完工的条目立刻释放。
                 // This chunk's features / light will not read the worldgen caches
@@ -3535,7 +3528,10 @@ impl DirectorHost {
             // triple, so existing assertions stay valid.
             let kind = match &work {
                 ChunkWork::Decode { .. } => Some(0),
-                ChunkWork::Generate { .. } => Some(1),
+                ChunkWork::Generate { .. }
+                | ChunkWork::Assemble {
+                    generate: Some(_), ..
+                } => Some(1),
                 ChunkWork::Save { .. } => Some(2),
                 ChunkWork::Assemble { .. } => None,
             };
@@ -5809,6 +5805,70 @@ mod tests {
         host.set_compute_threads(1);
         host.set_assemble_in_pool(on);
         host
+    }
+
+    #[test]
+    fn pooled_tail_returns_one_finished_column_without_another_tick() {
+        use mc_bamboo_data::blocks;
+        for stage in [ChunkStatus::Spawn, ChunkStatus::Full] {
+            let mut host = DirectorHost::new(DirectorConfig::default());
+            host.set_compute_threads(1);
+            let event = host.run_task(
+                15,
+                0,
+                Task::Generate {
+                    pos: ORIGIN,
+                    stage,
+                    column: Some(assemble_original_box()),
+                    neighbors: Vec::new(),
+                },
+            );
+            assert!(event.is_none());
+            host.submit_compute();
+            let column = take_assembled(host.collect_compute(Some(Duration::from_secs(10))));
+            assert_eq!(
+                column.chunk_column().chunk().block(9, -59, 7),
+                blocks::DIAMOND_BLOCK
+            );
+            assert_eq!(host.compute_in_flight(), 0);
+        }
+    }
+
+    #[test]
+    fn cancelled_pooled_tail_returns_only_its_original_column() {
+        use mc_bamboo_data::blocks;
+        let mut host = assemble_host(true);
+        for has_column in [false, true] {
+            let event = host.run_task(
+                16,
+                0,
+                Task::Generate {
+                    pos: ORIGIN,
+                    stage: ChunkStatus::Full,
+                    column: has_column.then(assemble_original_box),
+                    neighbors: Vec::new(),
+                },
+            );
+            assert!(event.is_none());
+            host.cancel_compute(16);
+            let events = host.collect_compute(None);
+            if has_column {
+                let column = take_assembled(events);
+                assert_eq!(
+                    column.chunk_column().chunk().block(9, -59, 7),
+                    blocks::DIAMOND_BLOCK
+                );
+            } else {
+                assert!(matches!(
+                    events.as_slice(),
+                    [Event::TaskDone {
+                        result: TaskResult::Cancelled,
+                        ..
+                    }]
+                ));
+            }
+            assert_eq!(host.compute_in_flight(), 0);
+        }
     }
 
     /// 组装任务还在待办里就被取消：`cancel_compute` 直接删任务回「已取消」，

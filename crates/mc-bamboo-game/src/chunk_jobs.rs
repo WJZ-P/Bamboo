@@ -56,15 +56,14 @@ pub(crate) enum ChunkWork {
         seq: SaveSeq,
         column: Box<RegionColumn>,
     },
-    /// 完工组装：把 `AssembleInputs` 里的全部输入合成交付柱子。`Option` 只是
-    /// 让 `run(&mut self)` 能把输入按值取走（任务 panic 时 `finish` 仍要能造回执）。
-    /// 只有计算池路径用它，且只在 `director_mode = thread` 时打开（缺省不开）。
-    ///
-    /// Final assembly: fold all `AssembleInputs` into the delivered column. The
-    /// `Option` lets `run(&mut self)` take the inputs by value while `finish`
-    /// can still build a reply after a panic. Only the compute-pool path uses
-    /// it, and only under `director_mode = thread` (off by default).
-    Assemble { inputs: Option<AssembleInputs> },
+    /// 生成的末尾阶段和组装共用一份任务。取消时仍能取回原盒子。
+    /// The final generation stages and assembly share one job. Cancellation
+    /// can still return the original column.
+    Assemble {
+        column: Option<Box<RegionColumn>>,
+        generate: Option<(ChunkStatus, Arc<dyn ChunkGenerator>)>,
+        inputs: Option<AssembleInputs>,
+    },
 }
 
 /// 计算的产物，`ChunkJob::run` 的输出。
@@ -188,15 +187,39 @@ impl PoolJob for ChunkJob {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.save");
                 ChunkOutput::Encoded(encode_column(pos, column))
             }
-            ChunkWork::Assemble { inputs } => {
-                // `run` 只在任务真正开始跑时被调用，此时输入必在；取走后
-                // `finish` 不再需要它（成功时柱子在 `ChunkOutput` 里）。
-                // `run` is called only when the job really starts, so the inputs
-                // are present; after taking them, `finish` does not need them
-                // (on success the column lives in `ChunkOutput`).
+            ChunkWork::Assemble {
+                column,
+                generate,
+                inputs,
+            } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.assemble_other");
                 let inputs = inputs.take().expect("assemble inputs present at run");
-                let mut column = assemble(inputs);
+                if let Some((first, generator)) = generate {
+                    // Spawn 的依赖已满足。它和 Full 只传递中心盒子，实际刷怪在装光后做。
+                    // Spawn dependencies are ready. Spawn and Full only pass the
+                    // center through. Actual spawning follows light installation.
+                    let _built_in = mc_bamboo_data::world_data::bind_built_in();
+                    for stage in [ChunkStatus::Spawn, ChunkStatus::Full] {
+                        if stage == ChunkStatus::Spawn && *first == ChunkStatus::Full {
+                            continue;
+                        }
+                        let output = generator.generate(
+                            stage,
+                            pos,
+                            column.take(),
+                            inputs.carvers.clone(),
+                            &[],
+                        );
+                        debug_assert!(
+                            output.terrain.is_none()
+                                && output.deltas.is_empty()
+                                && output.light.is_none()
+                                && output.structures.is_none()
+                        );
+                        *column = Some(output.column);
+                    }
+                }
+                let mut column = assemble(column.take().expect("完工阶段已交回盒子"), inputs);
                 let _scope = mc_bamboo_core::scope_profile::scope("job.preencode");
                 // 组装完成在计算池里顺手预编码网络包体，避免岛线程发包尖峰。
                 // Pre-encode the network body on the compute pool right after
@@ -287,12 +310,7 @@ impl PoolJob for ChunkJob {
             // pure-recomputable (CARVERS snapshot / deltas / light / structures
             // tag / two flags / rule value), so dropping them on cancellation
             // loses nothing unrecoverable (see the report's open questions).
-            ChunkWork::Assemble { inputs } => {
-                let inputs = inputs.expect("assemble inputs present when cancelled before run");
-                ChunkOutcome::Cancelled {
-                    column: Some(inputs.column),
-                }
-            }
+            ChunkWork::Assemble { column, .. } => ChunkOutcome::Cancelled { column },
         };
         ChunkReply {
             pos: self.pos,

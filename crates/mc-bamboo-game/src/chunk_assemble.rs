@@ -37,13 +37,6 @@ pub(crate) struct AssembleInputs {
     ///
     /// Chunk position.
     pub(crate) pos: ChunkPos,
-    /// `Task::Assemble` 带来的原盒子（生成流水线交回的半成品 / 模板 / 读盘盒子）。
-    /// 它既不能从盘上重读、也不能纯函数重算出来，取消时必须随回执带回。
-    ///
-    /// The original box carried by `Task::Assemble` (pipeline half-built box,
-    /// template, or decoded box). It is neither re-readable from disk nor
-    /// pure-recomputable, so a cancelled task must carry it back in its reply.
-    pub(crate) column: Box<RegionColumn>,
     /// 这个位置的 CARVERS 快照（`partials` 里的 `Arc<GeneratedChunk>`，可能没有）。
     ///
     /// This position's CARVERS snapshot (the `Arc<GeneratedChunk>` in
@@ -113,7 +106,7 @@ pub(crate) struct AssembleInputs {
 /// bump the persisted status to `Full` when needed. `chunk_finished` is not
 /// here: it stays on the host side and is called after the result arrives, to
 /// keep cache-release ordering deterministic (plan B, section 5.2).
-pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
+pub(crate) fn assemble(mut column: Box<RegionColumn>, inputs: AssembleInputs) -> Box<RegionColumn> {
     #[cfg(feature = "pipeline-bench")]
     use crate::pipeline_bench::{Phase, enter};
     #[cfg(feature = "pipeline-bench")]
@@ -121,7 +114,6 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
 
     let AssembleInputs {
         pos,
-        mut column,
         carvers,
         feature_deltas,
         disk_saved_after_features,

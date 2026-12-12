@@ -224,9 +224,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 得到「盘上有哪些区块」的内存集合（写盘时更新）。**带世界目录时所有区块都走同一条异步读
 流水线**：盘上有数据就发异步读、盘上没有时 IO 线程回 `chunk: None`，两种来源的结果都在
 下一刻开头经信箱收回、按距离排序交付；没接世界目录（测试、对拍、压测）仍是当刻同步走
-超平坦模板，停放表命中的写盘途中盒子也是同步快路径。配置文件里的 `chunk_worker_threads=0` 是自动选择：噪声地形使用计算池，超平坦可以内联。启用计算池时由工作线程执行
-（`Decode` / 每个 `Generate` 阶段 / `Save`；`director_mode = thread`（开计算池时的缺省）还会把
-`Assemble` 的完工组装与生成期刷怪移进池子），`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
+超平坦模板，停放表命中的写盘途中盒子也是同步快路径。配置文件里的 `chunk_worker_threads=0` 是自动选择：噪声地形使用计算池，超平坦可以内联。计算池负责解码、生成、完工组装、生成期刷怪和序列化，
+`Read` 仍在 IO 线程、世界线程只做记账。改过的区块无论卸载与否都照官方字节码的节奏保存：`MinecraftServer` 每 6000 刻
 一次全量（只写改过的），`ChunkMap.saveChunksEagerly` 每刻最多给 20 个改过的区块
 拍快照交给 IO 线程，单区块 10 秒（200 刻）冷却；卸载的快照另走一条有上限的匀速队列。
 「改过没有」用改动标记：方块和光照用 `ChunkStore` 的版本号，上层内容（容器、物品
@@ -344,31 +343,22 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 `crates/mc-bamboo-game/src/region/content_snapshot.rs`、`crates/mc-bamboo-game/src/region/column.rs`
 的 `encode_loaded_column`；合并提交 `7e23929`、`be36ac3`、`1828b8c`）
 
-（2026-11-28 更新：完工组装 `Task::Assemble` 的计算体抽成纯函数 `chunk_assemble::assemble`，
-内联执行器和计算池共用；新增缺省关闭的 `WorldConfig::assemble_in_pool`（`mc-bamboo-server`
-固定 `false`，不进 `bamboo.toml`），开着且有计算池时把组装与生成期刷怪移出世界线程。
-**已知限制**：① 开关关着时行为、盘上字节、协议逐字节不变；开着时区块内容与线程数 /
-回执到达时刻无关（种子 2026、25 柱、{关,开} × {1,8 线程} × {reply,paced} 的方块 / 光照 /
-实体导出逐字节相同，SHA256 与 §34.5 一致），但交付落在哪一刻仍取决于调度。② `SPAWN_MOBS`
-规则在**派发**那一刻读取并随任务带走，切换规则的瞬间可能比「组装那一刻读」早一次池往返，
-刷怪概率不变。③ 刻节奏下组装多一次要等刻边界的往返，纯 `paced` 吞吐实测由 21.86 降到
-18.61 块/秒（−14.9%），这是开关缺省关的原因；世界线程做事时间明显下降。④ 取消 / `Forgot` /
-读盘续跑三分支的边界：取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
+有计算池时，`tick` 和 `thread` 两种模式都将末尾生成阶段、完工组装和包体预编码合成一次派发。
+无池时内联组装。8 线程纯 `paced` 下，`tick` 模式吞吐从 48.537、45.794 提到 55.715、53.554 柱/秒，
+见[组装复测](docs/profiling.md#43-末尾生成阶段与组装共用一次派发)。
+区块内容与线程数和回执到达顺序无关，交付落在哪一刻仍取决于调度。
+生成期刷怪规则在合并任务派发时读取，途中切换规则不会改变已派出的任务。
+取消时原盒子随回执带回，其余输入要么能从盘上重读、要么能纯函数
 重算；`disk_upper_bytes` 经停放表（而非盘上）重读的路径在 `cb-d-thread` 里**已修**
 （`Task::Read` 命中 `parking` 且 `status != Full` 时用 `encode_column` 把停放盒子重新打包
 传给 `restore_decoded_stage`，方块实体 / 计划刻 / 实体在完工组装时装回），并有「取消的
 组装 / 生成的盒子续跑后仍带方块实体」测试；详见 `docs/performance-optimizations.md`
-§35 / §36 与本分支汇报的疑点清单。）
+§35 / §36。
 
-（2026-11-28 更新，下两段写的是 D1 / D2 各自分支上的开关名；集成后 `assemble_in_pool` 和
-`director_thread` 合成了一个 `director_mode = thread`，见「已知限制」里 `director_mode` 一条。）
-
-（2026-11-28 更新：D2 新增缺省关闭的 `WorldConfig::director_thread`（`mc-bamboo-server`
-固定 `false`，不进 `bamboo.toml`）。开着且有计算池时起一条 Director 线程，世界线程在自己
+`director_mode = thread` 在有计算池时起一条 Director 线程，世界线程在自己
 用不到宿主的窗口里把 `Box<DirectorHost>` 与占位宿主交换指针借出，Director 线程收 IO /
 计算池回执、续派流水线，面向岛 / 分区器的产出记进外发簿，世界线程的 `poll_io` /
-`tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放；开关开着时
-强制 `assemble_in_pool`。**已知限制**：① 开关关着时不起线程、不建外发簿、池 / IO 不装
+`tickets` / `tick` / `accept_replies` / `shutdown` / `lose_chunks` 入口按序重放。**已知限制**：① 开关关着时不起线程、不建外发簿、池 / IO 不装
 唤醒句柄，行为与盘上字节都不变；开着时种子 2026 的 {关,开} × {1,8 线程} × {reply,paced}
 方块 / 光照 / 实体导出逐字节相同（SHA256 与 §34.5 一致），交付落在哪一刻仍取决于调度。
 ② 刻间、分离和混合驱动等岛时都可借出宿主。混合驱动追赶欠刻时仅在等岛期间借出，落地前收回。
@@ -1309,10 +1299,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `director_pipeline_bench --director-thread` 都能设。用户决定「开计算池时缺省 `thread`」；
   §38.4 那次「岛的一刻 1–2 秒」随 cb-crash 的修复消失，重测见
   [§39](docs/performance-optimizations.md#39-缺省改成-thread重测与对照2026-11-29分支-cb-d-integrate)。
-  `tick` 留作排查（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比），行为和字节与没有这个开关时相同，
-  不起线程。`thread` 起一条 Director 线程（世界线程用不到宿主的窗口里由它收回执、续派，
-  世界线程收回时按序重放外发簿），同时把完工组装派进计算池；没有计算池
-  （`chunk_worker_threads = 0`）时当作 `tick`。逐字节对照、合成负载和真实负载（`genload`）
+  `tick` 留作排查（怀疑区块加载 / 卸载的问题和 Director 线程有关时改成它对比），由世界线程推进。
+  `thread` 在世界线程借出宿主时收回执、续派，收回时按序重放外发簿。没有计算池时当作 `tick`。
+  逐字节对照、合成负载和真实负载（`genload`）
   下 `thread` 对 `tick` 的两张表见
   [§38](docs/performance-optimizations.md#38-d-方案集成director_mode--tick--thread2026-11-28分支-cb-d-integrate)。
   **已知限制**：① `thread` 下区块内容与线程数、回执到达时刻无关（导出逐字节相同），但区块

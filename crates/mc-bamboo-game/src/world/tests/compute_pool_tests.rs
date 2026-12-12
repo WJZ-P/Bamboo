@@ -209,11 +209,11 @@ fn disk_contents(root: &std::path::Path) -> BTreeMap<(String, i32, i32), Vec<u8>
 }
 
 /// 一个覆盖生成、解析、序列化、停放、重新加载的场景，返回关服后盘上的内容。
-/// `assemble_in_pool` 打开缺省关闭的组装进池开关：磁盘字节必须和内联逐字节相同。
+/// `assemble_in_pool` 仅供测试比较池内组装和内联组装：磁盘字节必须和内联逐字节相同。
 ///
 /// A scenario covering generation, decode, encode, parking and reload; returns
-/// the on-disk content after shutdown. `assemble_in_pool` opens the default-off
-/// switch; the disk bytes must be byte-identical to the inline path.
+/// the on-disk content after shutdown. `assemble_in_pool` compares the two paths.
+/// The disk bytes must be byte-identical to the inline path.
 fn run_scenario(
     threads: usize,
     drive: IslandDrive,
@@ -268,9 +268,6 @@ fn run_scenario_reloading(
     } else {
         Harness::new_loaded_with_save_threads_and_drive(2, &tmp.0, threads, drive)
     };
-    // Director 线程开局已强制 `assemble_in_pool`，这里对齐成 `true` 不再覆盖。
-    // The Director thread forces `assemble_in_pool` at startup; align to `true`
-    // here so we do not turn it back off.
     server
         .world
         .master
