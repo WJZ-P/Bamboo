@@ -130,7 +130,7 @@ fn value_text(level: &MobLevel, value: &MemoryValue) -> String {
             walk.speed.to_bits() as i32
         ),
         MemoryValue::Look(tracker) => tracker_block(level, *tracker),
-        MemoryValue::Damage(source) => source.kind.name().to_owned(),
+        MemoryValue::Damage(source) => source.kind.name().into_owned(),
         MemoryValue::Vec3(point) => format!(
             "{};{};{}",
             point.x.to_bits() as i64,

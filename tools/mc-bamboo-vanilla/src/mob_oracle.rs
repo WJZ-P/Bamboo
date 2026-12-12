@@ -2372,7 +2372,7 @@ impl Level for MobLevel {
             entity: victim,
             origin: Position::new(origin.x, origin.y, origin.z),
             damage_source: DamageSourceView {
-                damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or_default(),
+                damage_type: source.kind.registry_id().unwrap_or_default(),
                 direct_entity: direct.clone().map(Box::new),
                 source_entity: attacker.clone().map(Box::new),
                 is_direct: source.direct == source.attacker,
