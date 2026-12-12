@@ -1,0 +1,148 @@
+# 26.3 生物逐刻对拍覆盖
+
+[实体设计](mob-entity-design.md)中的精确模式用同一初态、地形和随机流重放每一刻。下表按官方 `DefaultAttributes` 的 93 个注册项核对，去掉玩家后有 90 种 `Mob`，另列盔甲架和人偶。行名省略 `minecraft:`。每格记录一个能定位场景的名字或前缀，可用 `--only` 筛选。同一场景可以观察多项行为。
+
+- 有名字表示逐刻记录该行为的一个分支。只比较该场景输出的状态，不代表所有目标、所有子分支都测过。末尾下划线表示按种子、物种或难度展开的共同前缀。
+- **缺** 表示需要补逐刻样本。带 **单** 的格子只有表、单次调用或局部夹具，仍按未覆盖处理。**—** 表示该类型没有选取这项常规行为。分别统计睡眠与休息、受伤反应与避险、跟随主人或亲本与手持物引诱时，任一分支有样本即列出名字。
+- 骑乘包括作为骑手或坐骑，静态骑乘只覆盖挂接和位置。驯服列含豹猫信任，繁殖列含复制。工作列含采集和运输。攻击列仅记生物发动的攻击。目标列不把作为其他生物的静止靶子计为自身 AI。
+- 这里只盘点生物逐刻场景，独立的末影龙、结构生成、自然刷怪表、存档和单元测试不填入逐刻格。表内的缺口表示测试范围，不能据此判断实现是否缺失。
+
+## 常见敌对生物
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `zombie` | `zombie_flat_chase_` | — | — | `zombie_ride_chicken` | — | `zombie_reinforce_` | — | — | `zombie_ride_melee` | `zombie_door_` |
+| `skeleton` | `skeleton_bow_normal` | — | — | `spider_ride_chase` | — | 缺 | — | — | `skeleton_bow_normal` | `skeleton_freeze` |
+| `creeper` | `creeper_chase_` | — | — | — | — | `creeper_avoid_cat` | — | — | `creeper_ignited` | `creeper_powered` |
+| `spider` | `spider_chase_` | — | — | `spider_ride_jockey` | — | 缺 | — | — | `spider_chase_` | `spider_wall` |
+| `enderman` | `enderman_stare` | — | — | — | — | `enderman_arrow` | — | — | `enderman_stare` | `enderman_place` |
+| `witch` | `witch_drink_speed` | — | — | — | — | 缺 | — | — | `witch_throw_near` | `witch_drink_fire` |
+| `drowned` | `drowned_water_chase_3` | — | — | `nautilus_jockey` | — | 缺 | — | — | `drowned_flat_chase_3` | `drowned_swim_up_3` |
+| `phantom` | `phantom_hunt` | — | — | — | — | `phantom_cat` | — | — | `phantom_hunt` | `phantom_burn` |
+
+## 农场、坐骑和伙伴
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `cow` | `flat_` | `interact_breed` | — | — | — | `panic_` | — | `tempt_wheat` | — | `interact_milk` |
+| `sheep` | `sheep_eat` | `sheep_breed_` | — | — | — | 缺 | — | 缺 | — | `sheep_shear` |
+| `pig` | `pig_rod_tempt` | `pig_breed` | — | `pig_ride` | — | 缺 | — | `pig_rod_tempt` | — | `pig_saddle` |
+| `chicken` | `chicken_flap` | `chicken_breed` | — | `zombie_ride_chicken` | — | 缺 | — | 缺 | — | `chicken_lay` |
+| `horse` | `zombie_equine_graze_6_` | 缺 | `zombie_equine_tame_6` | `zombie_equine_buck_6` | — | `zombie_equine_hurt_6` | — | 缺 | — | `zombie_equine_graze_6_` |
+| `donkey` | `zombie_equine_graze_7_` | 缺 | `zombie_equine_tame_7` | `zombie_equine_buck_7` | — | 缺 | — | 缺 | — | 单 `equine` |
+| `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | 缺 | — | 单 `equine` |
+| `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `wolf_angry` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
+| `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `cat_relax_follow` | `cat_hunt_rabbit` | `cat_sit_furnace` |
+| `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | 缺 | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
+| `villager` | `villager_brain_sched_9000` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |
+| `iron_golem` | `golem_iron_idle` | — | — | — | — | 缺 | — | — | `golem_iron_attack` | `golem_offer_flower_` |
+| `bee` | `bee_full_hive_cycle` | 缺 | — | — | `bee_full_pollinate_crop` | `bee_full_anger_swarm` | `bee_full_night` | 缺 | `bee_full_anger_swarm` | `bee_full_switch_hive` |
+
+## 其他陆地动物
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `armadillo` | `armadillo_wander_` | 缺 | — | — | — | `armadillo_hurt` | — | `armadillo_tempt` | — | `armadillo_brush` |
+| `camel` | `camel_wander_` | 缺 | — | `ride_camel_two_players` | — | `camel_hurt` | — | `camel_tempt` | — | `camel_sit_stand` |
+| `fox` | `fox_day_` | 缺 | — | — | — | `fox_flee_player` | `fox_sleep_roof` | 缺 | `fox_hunt_chicken` | `fox_berries` |
+| `goat` | `goat_wander_` | `goat_breed` | — | — | — | 缺 | — | `goat_tempt` | `goat_ram_cow` | `goat_long_jump` |
+| `llama` | `zombie_equine_graze_9_` | 缺 | `zombie_equine_tame_9` | `zombie_equine_buck_9` | — | 缺 | — | `zombie_caravan_leashed` | `zombie_equine_llama_wolf_near` | `llama_spit` |
+| `mooshroom` | `mooshroom_baby` | `mooshroom_breed_red` | — | — | — | 缺 | — | 缺 | — | `mooshroom_stew` |
+| `ocelot` | `ocelot_idle` | `ocelot_breed` | `ocelot_tempt_trust` | — | — | `ocelot_avoid_player` | — | 缺 | `ocelot_hunt_chicken` | `ocelot_tempt_trust` |
+| `panda` | `panda_idle` | `panda_breed` | — | — | — | 缺 | — | 缺 | 缺 | `panda_sneeze` |
+| `polar_bear` | `polar_bear_warn` | — | — | — | — | `polar_bear_panic_fire` | — | 缺 | `polar_bear_fight_cub` | `polar_bear_fight_fox` |
+| `rabbit` | `rabbit_hop_` | 缺 | — | — | — | `rabbit_flee_player` | — | 缺 | `rabbit_killer_hunts` | `rabbit_raid` |
+| `sniffer` | `sniffer_wander_11` | `sniffer_breed` | — | — | `sniffer_dig_` | `sniffer_interrupted` | — | 缺 | — | `sniffer_leashed` |
+| `strider` | `strider_lava_stroll_` | `lava_strider_breed` | — | `strider_jockey_` | — | `strider_hurt` | — | `strider_tempt` | — | `strider_shiver_` |
+| `trader_llama` | `zombie_caravan_leashed` | 缺 | 缺 | — | — | 缺 | — | `zombie_caravan_leashed` | `wt_defend` | `wt_releash` |
+| `turtle` | `zombie_turtle_ai_beach_` | `zombie_turtle_egg_lay_` | — | — | — | 缺 | — | 缺 | — | `zombie_turtle_egg_go_home` |
+
+## 水生、两栖和飞行生物
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `allay` | `allay_look_cow` | `allay_duplicate` | — | — | `allay_note_block` | 缺 | — | `allay_give_player` | — | `allay_dance` |
+| `axolotl` | `axolotl_ai_swim_` | 单 `axolotl_breed` | — | — | — | `axolotl_ai_play_dead` | — | 缺 | `axolotl_ai_hunt_squid` | `axolotl_ai_land` |
+| `bat` | `bat_open` | — | — | — | — | `bat_hurt` | `bat_wake` | — | — | `bat_low` |
+| `cod` | `cod_swim` | — | — | — | — | `cod_avoid_player` | — | 缺 | — | `cod_beached` |
+| `dolphin` | `dolphin_grace_swimming` | — | — | — | `dolphin_treasure_swim` | 缺 | — | `dolphin_grace_swimming` | 缺 | `dolphin_land` |
+| `frog` | `frog_wander_` | `frog_breed` | — | — | — | `frog_hurt` | — | 缺 | `frog_tongue_close` | `frog_long_jump` |
+| `glow_squid` | `glow_squid_swim` | — | — | — | — | `glow_squid_hurt` | — | — | — | `glow_squid_hurt` |
+| `happy_ghast` | `happy_ghast_ai_adult` | — | — | `happy_ghast_ai_ride` | — | 缺 | — | `happy_ghast_ai_tempt` | — | `happy_ghast_ai_grow` |
+| `nautilus` | `nautilus_swim` | `nautilus_breed` | `nautilus_tame` | `nautilus_saddle` | — | 缺 | — | 缺 | 缺 | 单 `nautilus_brain` |
+| `pufferfish` | `pufferfish_puff` | — | — | — | — | 缺 | — | — | `pufferfish_puff` | `pufferfish_puff` |
+| `salmon` | `salmon_swim` | — | — | — | — | 缺 | — | 缺 | — | 缺 |
+| `squid` | `squid_swim` | — | — | — | — | `squid_hurt` | — | — | — | `squid_beached` |
+| `tadpole` | `tadpole_swim_` | — | — | — | — | `tadpole_hurt` | — | `tadpole_tempt` | — | `tadpole_grow_up` |
+| `tropical_fish` | `tropical_fish_swim` | — | — | — | — | 缺 | — | 缺 | — | 缺 |
+| `zombie_nautilus` | 缺 | — | 缺 | `nautilus_jockey` | — | 缺 | — | 缺 | 缺 | 缺 |
+
+## 村庄、袭击和其他主世界生物
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `bogged` | `bogged_bow_normal` | — | — | — | — | 缺 | — | — | `bogged_bow_normal` | `bogged_shear` |
+| `breeze` | `breeze_slide` | — | — | — | — | 缺 | — | — | `breeze_shoot` | `breeze_jump` |
+| `camel_husk` | `camel_husk_ride_static` | — | — | `camel_husk_ride_static` | — | 缺 | — | — | 缺 | 单 `husk_jockey` |
+| `cave_spider` | `cave_spider_chase` | — | — | — | — | 缺 | — | — | `cave_spider_chase` | 缺 |
+| `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | 缺 | — | — | — | `copper_golem_oxidize` |
+| `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
+| `elder_guardian` | `elder_home_far` | — | — | — | — | 缺 | — | — | `laser_player_elder` | `elder_fatigue_survival` |
+| `evoker` | `evoker_summon` | — | — | 缺 | — | 缺 | — | — | `evoker_fangs_line` | `evoker_wololo` |
+| `giant` | — | — | — | — | — | 缺 | — | — | — | 缺 |
+| `guardian` | `guardian_swim` | — | — | — | — | `guardian_thorns_static` | — | — | `laser_player_normal` | `guardian_flop` |
+| `husk` | `zombie_husk` | — | — | 单 `husk_jockey` | — | 缺 | — | — | `zombie_husk_hunger_` | 缺 |
+| `illusioner` | `illusioner_blind_arrow` | — | — | — | — | 缺 | — | — | `illusioner_blind_arrow` | `illusioner_blind_arrow` |
+| `parched` | `parched_bow_normal` | — | — | 缺 | — | 缺 | — | — | `parched_bow_normal` | `parched_burn_day` |
+| `pillager` | `pillager_patrol` | — | — | 缺 | — | 缺 | — | `pillager_patrol` | `pillager_crossbow_normal` | `raid_mob_banner` |
+| `ravager` | `raid_mob_ravager_crops` | — | — | 缺 | — | 缺 | — | — | `raid_mob_ravager_roar` | `raid_mob_ravager_crops` |
+| `silverfish` | `silverfish_merge` | — | — | — | — | `silverfish_wake` | — | — | `silverfish_melee` | `silverfish_merge` |
+| `skeleton_horse` | `skeleton_horse_ride_chase` | — | `undead_horse_tick` | `skeleton_horse_ride_chase` | — | 缺 | — | 缺 | — | `undead_horse_tick` |
+| `slime` | `slime_hop_` | — | — | — | — | `slime_split_` | — | — | `slime_chase_` | `slime_water` |
+| `snow_golem` | `golem_snow_idle` | — | — | — | — | `golem_snow_wet` | — | — | `golem_snow_shoot` | `golem_snow_shear` |
+| `stray` | `stray_bow_normal` | — | — | — | — | 缺 | — | — | `stray_bow_normal` | 缺 |
+| `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | 缺 | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
+| `vex` | `vex_charge` | — | — | — | — | 缺 | — | — | `vex_charge` | `vex_life` |
+| `vindicator` | `raid_mob_vindicator_door` | — | — | 缺 | — | 缺 | — | — | 缺 | `raid_mob_vindicator_door` |
+| `wandering_trader` | `wt_wander` | — | — | — | `wt_trade` | `wt_avoid_zombie` | — | 缺 | — | `wt_drink_night` |
+| `warden` | `warden_investigate` | — | — | — | — | `warden_projectile` | — | — | `warden_sonic_boom` | `warden_emerge` |
+| `zombie_horse` | `undead_horse_tick` | — | `undead_horse_tick` | 缺 | — | 缺 | — | 缺 | — | 缺 |
+| `zombie_villager` | `zombie_villager_sunburn` | — | — | — | — | 缺 | — | — | 缺 | `zombie_villager_cure_bed` |
+
+## 下界、末地及首领
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `blaze` | `nether_blaze_idle` | — | — | — | — | `nether_blaze_water` | — | — | `nether_blaze_player` | `nether_blaze_high` |
+| `endermite` | `endermite_target` | — | — | — | — | 缺 | — | — | `endermite_melee` | `endermite_life` |
+| `ender_dragon` | 缺 | — | — | — | — | 缺 | — | — | 缺 | 缺 |
+| `ghast` | `nether_ghast_idle` | — | — | — | — | `nether_ghast_deflect` | — | — | `nether_ghast_player` | `nether_ghast_player_no_grief` |
+| `hoglin` | `nether_hoglin_idle_11` | 缺 | — | `nether_hoglin_piglin_ride` | — | `nether_hoglin_baby_flee` | — | 缺 | `nether_hoglin_player` | `nether_hoglin_zombify` |
+| `magma_cube` | `magma_cube_hop_` | — | — | — | — | `magma_cube_split_` | — | — | `magma_cube_chase_` | `magma_cube_lava` |
+| `piglin` | `piglin_idle` | — | — | `nether_hoglin_piglin_ride` | `piglin_barter_interact` | `piglin_hurt_group` | — | 缺 | `piglin_attack` | `piglin_zombify` |
+| `piglin_brute` | `piglin_brute_home` | — | — | — | — | 缺 | — | — | `piglin_brute_attack` | 缺 |
+| `shulker` | `shulker_idle` | `shulker_duplicate` | — | — | — | `shulker_hurt` | — | — | `shulker_attack` | `shulker_teleport` |
+| `wither` | `wither_invul` | — | — | — | — | `wither_arrow` | — | — | `wither_skull` | `wither_explode` |
+| `wither_skeleton` | `wither_skeleton_stroll` | — | — | — | — | 缺 | — | — | `wither_skeleton_chase_` | `wither_skeleton_sun` |
+| `zoglin` | `nether_zoglin_cow` | — | — | — | — | 缺 | — | — | `nether_zoglin_player` | `nether_zoglin_kill` |
+| `zombified_piglin` | `zombified_piglin_stroll` | — | — | `strider_jockey_` | — | `zombified_piglin_anger_` | — | — | `zombified_piglin_group` | `zombified_piglin_universal_` |
+
+## 另列的活体
+
+| 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `armor_stand` | — | — | — | — | — | `armor_stand_break` | — | — | — | `armor_stand_cart_near` |
+| `mannequin` | — | — | — | — | — | 缺 | — | — | — | 缺 |
+
+## 常见行为的边界
+
+| 行为 | 逐刻场景 | 核对内容 |
+| --- | --- | --- |
+| 村民工作 | `villager_p4_farmer`、`villager_p4_bonemeal` | 职业活动、农田和物品变化 |
+| 村民交易与补货 | `villager_trade_follow`、`villager_trade_restock`、`villager_trade_levelup` | 交易对象、报价使用次数、补货和升级 |
+| 村民睡觉 | `villager_p4_sleep_wake` | 夜间占床、睡眠位置和清晨唤醒 |
+| 村民聚会 | `villager_brain_sched_9000`、`villager_life_gossip` | 日程与指定交谈对象的八卦交换已测，缺主动走到集合点的正例 |
+| 村民恐慌 | `villager_brain_panic_hurt`、`villager_brain_panic_zombie`、`villager_life_golem` | 受伤、发现威胁、恐慌和召唤铁傀儡 |
+| 蜜蜂 | `bee_full_hive_cycle`、`bee_full_night`、`bee_full_rain` | 真正运行目标、飞行和蜂巢逻辑。旧的 `bee_ai_` 关闭 AI，只看状态变化 |
+| 猪和炽足兽 | `pig_ride`、`strider_ride` | 加速期间逐刻比速度和朝向，空手切换控制的连续动作另有单元测试 |
+| 马科 | `zombie_equine_` | 名字沿用多生物夹具，6、7、8、9 依次是马、驴、骡、羊驼。骡不能繁殖 |

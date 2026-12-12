@@ -8729,3 +8729,32 @@ pub(super) fn game_event_line(
             .map_or(-1, |state| i64::from(state.0))
     )
 }
+
+#[test]
+fn behavior_matrix_covers_every_mob_once() {
+    use mc_bamboo_blocks::entity::mob::MobType;
+    use std::collections::BTreeSet;
+
+    let mut missing: BTreeSet<_> = MobType::ALL
+        .iter()
+        .map(|kind| kind.name().trim_start_matches("minecraft:"))
+        .collect();
+    for row in include_str!("../../../docs/mob-behavior-coverage.md")
+        .lines()
+        .filter(|row| row.starts_with("| `"))
+    {
+        let cells: Vec<_> = row.trim_matches('|').split('|').map(str::trim).collect();
+        let name = cells[0].trim_matches('`');
+        assert!(missing.remove(name), "duplicate or unknown {name}");
+        assert_eq!(cells.len(), 11, "{name}");
+        for cell in &cells[1..] {
+            let sample = cell.strip_prefix("单 ").unwrap_or(cell);
+            assert!(
+                matches!(*cell, "缺" | "—")
+                    || (sample.starts_with('`') && sample.ends_with('`') && sample.len() > 2),
+                "{name}: {cell}"
+            );
+        }
+    }
+    assert!(missing.is_empty(), "missing {missing:?}");
+}
