@@ -5078,10 +5078,7 @@ pub(super) fn custom_server_ai_step(
     };
 
     if let Some(gap) = effective_gap {
-        if let Some(mut brain) = mob.brain.take() {
-            let replaced = brain.tick_by(me, mob, ctx, gap);
-            mob.brain = Some(Box::new(replaced.unwrap_or(*brain)));
-        }
+        super::brain::Brain::tick_attached(me, mob, ctx, gap);
         if !mob.no_ai {
             let _ = me.random.next_int_bounded(100);
         }
@@ -5124,6 +5121,25 @@ mod tests {
     use mc_bamboo_protocol::components::value::GlobalPos;
 
     /// 成年默认、成年农民、幼年三种模板的传感器表、活动表与进入条件和官方一致。
+    #[test]
+    fn villager_ticks_keep_the_brain_allocation_and_advance_memory() {
+        let mut me = Entity::by_mob_type(MobType::Villager, Vec3::new(0.5, 64.0, 0.5));
+        let mut mob = Mob::new(MobType::Villager);
+        let brain = mob.brain.as_deref_mut().unwrap();
+        brain
+            .memories
+            .set_with_ttl(GolemDetectedRecently, MemoryValue::Bool(true), 10);
+        let address = std::ptr::from_ref(brain);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut ctx = PreciseCtx::new(&mut world, me.id);
+        custom_server_ai_step(&mut me, &mut mob, &mut ctx, 3);
+        let brain = mob.brain.as_deref().unwrap();
+        assert!(std::ptr::eq(address, brain));
+        assert_eq!(brain.memories.time_until_expiry(GolemDetectedRecently), 7);
+    }
+
     #[test]
     fn villager_brain_templates_match_vanilla_structure() {
         let adult = brain(false, 0);
