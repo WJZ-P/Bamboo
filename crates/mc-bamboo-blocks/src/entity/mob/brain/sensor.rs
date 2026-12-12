@@ -615,6 +615,40 @@ pub fn find_closest_visible(
     None
 }
 
+/// 只用传感器保存的种类排除不匹配的目标。转化会分配新 UID，位置、年龄、乘客等仍查当前值。
+/// Only reject kinds from the sensor snapshot. Conversions get new uids. Check live position, age and riders.
+pub(in crate::entity::mob) fn closest_visible_of_kind(
+    cx: &mut Cx,
+    accepts: impl Fn(Option<MobType>) -> bool,
+    filter: impl Fn(&LivingView, &crate::entity::Entity) -> bool,
+) -> Option<EntityUid> {
+    let mut next = 0;
+    loop {
+        let MemoryValue::Visible(visible) =
+            cx.memories.get(MemoryType::NearestVisibleLivingEntities)?
+        else {
+            return None;
+        };
+        let (index, view) =
+            visible
+                .entities
+                .iter()
+                .enumerate()
+                .skip(next)
+                .find_map(|(i, &uid)| {
+                    if visible.mob_types.get(i).is_some_and(|&kind| !accepts(kind)) {
+                        return None;
+                    }
+                    let view = living(cx, uid)?;
+                    (accepts(view.mob_type) && filter(&view, cx.me)).then_some((i, view))
+                })?;
+        if visible_at(cx, index, &view) {
+            return Some(view.uid);
+        }
+        next = index + 1;
+    }
+}
+
 /// `NearestVisibleLivingEntities.findAll(filter)`：按距离顺序，先过滤再测视线，返回全部
 /// 通过的活体。
 ///
@@ -1218,6 +1252,71 @@ fn sense_golem_detected(cx: &mut Cx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kind_filter_keeps_live_checks_and_original_visibility_indices() {
+        use super::super::{ActivityState, Brain};
+        use crate::{
+            BlockTicks, World,
+            entity::{Entity, ctx::PreciseCtx, mob::Mob},
+            testing::TestLevel,
+        };
+
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let mut me = Entity::by_mob_type(MobType::Villager, at);
+        let mut mob = Mob::new(MobType::Villager);
+        let cow = world.spawn_entity(Entity::cow(at));
+        let hidden = world.spawn_entity(Entity::zombie(at));
+        let far = world.spawn_entity(Entity::zombie(Vec3::new(24.0, 64.0, 0.5)));
+        let near = world.spawn_entity(Entity::zombie(at));
+        let mut visible = NearestVisible::new(
+            [cow, hidden, far, near].into(),
+            vec![
+                Some(MobType::Cow),
+                Some(MobType::Zombie),
+                Some(MobType::Zombie),
+                Some(MobType::Zombie),
+            ],
+        );
+        visible.visible = vec![None, Some(false), Some(true), Some(true)];
+        let mut brain = Brain::new(&[SensorKind::NearestLivingEntities], vec![]);
+        let kind = MemoryType::NearestVisibleLivingEntities;
+        brain
+            .memories
+            .set(kind, MemoryValue::Visible(visible.clone()));
+        let mut ctx = PreciseCtx::new(&mut world, me.id);
+        let mut cx = Cx {
+            me: &mut me,
+            mob: &mut mob,
+            ctx: &mut ctx,
+            time: 0,
+            refresh_requested: false,
+            memories: &mut brain.memories,
+            activity: ActivityState {
+                template: &brain.template,
+                active: &mut brain.active,
+                start_bucket: &mut brain.start_bucket,
+                default_activity: &mut brain.default_activity,
+                schedule: &mut brain.schedule,
+                last_schedule_update: &mut brain.last_schedule_update,
+                switched: false,
+            },
+        };
+        let expected = find_closest_visible(&mut cx, &mut |v| {
+            v.mob_type == Some(MobType::Zombie) && v.position.x < 4.0
+        });
+        assert_eq!(expected, Some(near));
+        let actual = closest_visible_of_kind(
+            &mut cx,
+            |ty| ty == Some(MobType::Zombie),
+            |v, _| v.position.x < 4.0,
+        );
+        assert_eq!(actual, expected);
+        assert_eq!(cx.memories.get(kind), Some(&MemoryValue::Visible(visible)));
+    }
 
     /// 5 个村民传感器的扫描间隔、类名、必需记忆和敌对距离表与官方字节码逐条一致。
     #[test]

@@ -168,14 +168,20 @@ pub enum LookFilter {
 }
 
 impl LookFilter {
-    fn matches(self, view: &LivingView) -> bool {
-        match self {
-            Self::Mob(kind) => view.mob_type == Some(kind),
-            Self::Player => view.player,
-            Self::Category(category) => view
-                .mob_type
-                .is_some_and(|kind| kind.mob_category() == category),
-        }
+    fn closest(
+        self,
+        cx: &mut Cx,
+        filter: impl Fn(&LivingView, &Entity) -> bool,
+    ) -> Option<EntityUid> {
+        sensor::closest_visible_of_kind(
+            cx,
+            |ty| match self {
+                Self::Mob(kind) => ty == Some(kind),
+                Self::Player => ty.is_none(),
+                Self::Category(category) => ty.is_some_and(|kind| kind.mob_category() == category),
+            },
+            filter,
+        )
     }
 }
 
@@ -1366,11 +1372,9 @@ impl Behavior {
             Self::SetEntityLookTarget { filter, max_dist } => {
                 let max_sqr = f64::from(*max_dist * *max_dist);
                 let self_pos = cx.me.position;
-                let passengers = cx.me.passengers.clone();
-                let target = sensor::find_closest_visible(cx, &mut |view| {
-                    filter.matches(view)
-                        && view.position.distance_to_sqr(self_pos) <= max_sqr
-                        && !passengers.contains(&view.uid)
+                let target = filter.closest(cx, |view, me| {
+                    view.position.distance_to_sqr(self_pos) <= max_sqr
+                        && !me.passengers.contains(&view.uid)
                 });
                 let Some(uid) = target else {
                     return false;
@@ -1393,16 +1397,13 @@ impl Behavior {
             } => {
                 let kind = *kind;
                 // 官方先用 contains 判断是否有可见的该类型实体，没有就不触发。
-                if sensor::find_closest_visible(cx, &mut |view| view.mob_type == Some(kind))
-                    .is_none()
-                {
+                if LookFilter::Mob(kind).closest(cx, |_, _| true).is_none() {
                     return false;
                 }
                 let max_sqr = f64::from(*max_dist * *max_dist);
                 let self_pos = cx.me.position;
-                let target = sensor::find_closest_visible(cx, &mut |view| {
-                    view.mob_type == Some(kind)
-                        && view.position.distance_to_sqr(self_pos) <= max_sqr
+                let target = LookFilter::Mob(kind).closest(cx, |view, _| {
+                    view.position.distance_to_sqr(self_pos) <= max_sqr
                 });
                 if let Some(uid) = target {
                     cx.memories.set(InteractionTarget, MemoryValue::Entity(uid));
@@ -2453,15 +2454,15 @@ fn trigger_socialize_at_bell(cx: &mut Cx) -> bool {
     if gp.dimension != cx.dimension_key() || !closer_to_center_than(gp.pos, cx.me.position, 4.0) {
         return false;
     }
-    let has_villager =
-        sensor::find_closest_visible(cx, &mut |view| view.mob_type == Some(MobType::Villager))
-            .is_some();
+    let has_villager = LookFilter::Mob(MobType::Villager)
+        .closest(cx, |_, _| true)
+        .is_some();
     if !has_villager {
         return false;
     }
     let self_pos = cx.me.position;
-    let target_uid = sensor::find_closest_visible(cx, &mut |view| {
-        view.mob_type == Some(MobType::Villager) && view.position.distance_to_sqr(self_pos) <= 32.0
+    let target_uid = LookFilter::Mob(MobType::Villager).closest(cx, |view, _| {
+        view.position.distance_to_sqr(self_pos) <= 32.0
     });
     if let Some(uid) = target_uid {
         cx.memories.set(InteractionTarget, MemoryValue::Entity(uid));
@@ -3257,15 +3258,16 @@ fn trigger_interact_with_breed(speed: f32, cx: &mut Cx) -> bool {
     if !cx.mob.villager.can_breed(cx.mob.age) {
         return false;
     }
-    let typed = |view: &sensor::LivingView| {
-        view.mob_type == Some(MobType::Villager) && view.villager_breedable
-    };
-    if sensor::find_closest_visible(cx, &mut |view| typed(view)).is_none() {
+    let villagers = LookFilter::Mob(MobType::Villager);
+    if villagers
+        .closest(cx, |view, _| view.villager_breedable)
+        .is_none()
+    {
         return false;
     }
     let self_pos = cx.me.position;
-    let target = sensor::find_closest_visible(cx, &mut |view| {
-        view.position.distance_to_sqr(self_pos) <= 64.0 && typed(view)
+    let target = villagers.closest(cx, |view, _| {
+        view.position.distance_to_sqr(self_pos) <= 64.0 && view.villager_breedable
     });
     if let Some(uid) = target {
         cx.memories.set(BreedTarget, MemoryValue::Entity(uid));
@@ -3918,8 +3920,8 @@ fn other_mobs_coming_through_door(cx: &Cx, pos: BlockPos, nearby: &[EntityUid]) 
 /// 交互对象并看着它。
 fn trigger_set_look_and_interact_player(cx: &mut Cx) -> bool {
     let self_pos = cx.me.position;
-    let Some(uid) = sensor::find_closest_visible(cx, &mut |view| {
-        view.position.distance_to_sqr(self_pos) <= 16.0 && view.player
+    let Some(uid) = LookFilter::Player.closest(cx, |view, _| {
+        view.position.distance_to_sqr(self_pos) <= 16.0
     }) else {
         return false;
     };
