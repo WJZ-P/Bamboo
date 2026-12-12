@@ -2772,3 +2772,45 @@ fn a_locked_mailbox_never_stalls_the_dispatcher() {
         assert_eq!(result.unwrap(), [1; 8]);
     });
 }
+
+#[test]
+fn only_light_entity_work_stays_local() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountDispatches(AtomicUsize);
+    impl Executor for CountDispatches {
+        fn parallelism(&self) -> usize {
+            7
+        }
+
+        fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            InlineExecutor.run(jobs);
+        }
+    }
+
+    let dispatches = |count: usize, mobs: bool, first_tick: bool| {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..count {
+            let pos = Vec3::new(8.0 * index as f64, 65.0, 0.5);
+            let mut entity = if mobs {
+                Entity::cow(pos)
+            } else {
+                Entity::ground_item(pos, ItemStack::new(1, 1))
+            };
+            entity.first_tick = first_tick;
+            world.spawn_entity(entity);
+        }
+        let executor = CountDispatches(AtomicUsize::new(0));
+        let result = compute(&flat_blocks(), level.entities_mut_for_test(), &executor);
+        assert_eq!(result.uids().len(), count);
+        executor.0.load(Ordering::Relaxed)
+    };
+    assert_eq!(dispatches(16, false, true), 0);
+    assert_eq!(dispatches(16, true, false), 1);
+    assert_eq!(dispatches(8, true, false), 0);
+    assert_eq!(dispatches(8, true, true), 1);
+    assert_eq!(dispatches(64, false, false), 1);
+}

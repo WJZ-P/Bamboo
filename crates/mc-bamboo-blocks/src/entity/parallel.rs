@@ -1213,6 +1213,32 @@ fn compute_chunk_size(count: usize, parallelism: usize) -> usize {
     }
 }
 
+// 固定场景下，掉落物约 0.8 微秒，稳定运行的生物约 3 微秒。不到约
+// 40 微秒的活在本线程做。首刻可能有昂贵的 AI 初始化，未知类型也保留并行资格。
+// In fixed scenes an item costs about 0.8 us and a settled mob about 3 us.
+// Keep roughly 40 us of work local. First ticks can initialize expensive AI,
+// and unmeasured kinds also stay eligible for parallel execution.
+fn light_entity_batch(states: &[Option<EntityState>], plans: &[ThrottlePlan]) -> bool {
+    const BUDGET: usize = 48;
+    if states.len() > BUDGET {
+        return false;
+    }
+    let mut work = 0;
+    for (index, state) in states.iter().enumerate() {
+        let Some(state) = state else { return false };
+        work += match state.kind {
+            KindState::Item(_) => 1,
+            KindState::Mob(_) if plans.get(index).is_some_and(|plan| plan.tier.is_sleep()) => 1,
+            KindState::Mob(_) if !state.first_tick => 4,
+            _ => return false,
+        };
+        if work > BUDGET {
+            return false;
+        }
+    }
+    true
+}
+
 fn compute_timed(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
@@ -1256,6 +1282,15 @@ fn compute_timed(
     let mut results: Vec<RowResult> = (0..count).map(|_| RowResult::default()).collect();
 
     if count > 0 {
+        // 只换执行线程，分块、批视图和后面的独立寻路阶段不变。
+        // Only change who runs the jobs. Keep partitions, batch views and the
+        // subsequent pathfinding phase unchanged.
+        let executor: &dyn Executor =
+            if count > chunk_target && light_entity_batch(&state_slots, &plans) {
+                &InlineExecutor
+            } else {
+                executor
+            };
         if let Some(groups) = riding::riding_groups(&uids, &rows, entities) {
             // 存在骑乘树：按树分组拼成约 32–48 个实体的小块，一棵树不拆开。
             let mut tree_batches: Vec<Vec<Vec<TreeRow>>> = Vec::new();
