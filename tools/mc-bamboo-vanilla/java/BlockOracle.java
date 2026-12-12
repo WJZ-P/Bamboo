@@ -1597,6 +1597,8 @@ public final class BlockOracle {
         private static final Method TICK_FLUID = method(ServerLevel.class, "tickFluid", BlockPos.class, Fluid.class);
 
         private Official official;
+        private Holder<Biome> biome;
+        private BiomeManager biomes;
         private Map<MapId, MapItemSavedData> maps;
         private int nextMapId;
 
@@ -1655,6 +1657,8 @@ public final class BlockOracle {
         static FakeLevel create(Official official, OracleRandom random) {
             FakeLevel level = allocate(FakeLevel.class);
             level.official = official;
+            level.biome = official.plains;
+            level.biomes = official.biomes;
             level.blocks = new Long2ObjectOpenHashMap<>();
             level.blockEntities = new Long2ObjectOpenHashMap<>();
             level.blockEvents = new LinkedHashSet<>();
@@ -2597,17 +2601,17 @@ public final class BlockOracle {
 
         @Override
         public BiomeManager getBiomeManager() {
-            return official.biomes;
+            return biomes;
         }
 
         @Override
         public Holder<Biome> getNoiseBiome(int quartX, int quartY, int quartZ) {
-            return official.plains;
+            return biome;
         }
 
         @Override
         public Holder<Biome> getUncachedNoiseBiome(int quartX, int quartY, int quartZ) {
-            return official.plains;
+            return biome;
         }
 
         @Override
@@ -3041,6 +3045,7 @@ public final class BlockOracle {
         final Block subject;
         final Item item;
         final Height height;
+        ResourceKey<Biome> biome;
         int sourceMapId;
         Integer sourceMapScale;
         final Long2ObjectOpenHashMap<BlockState> scene = new Long2ObjectOpenHashMap<>();
@@ -3912,6 +3917,17 @@ public final class BlockOracle {
                 c.put(TREE_CELL, grown(Blocks.DARK_OAK_SAPLING));
                 boneMeal(c, TREE_CELL);
             }), null);
+            // 各种花表和无花群系。放在原有场景之后，保持旧题号和种子。
+            // Cover distinct flower lists and an empty list without changing earlier seeds.
+            for (ResourceKey<Biome> biome : List.of(Biomes.FOREST, Biomes.BIRCH_FOREST, Biomes.FLOWER_FOREST,
+                    Biomes.SWAMP, Biomes.MEADOW, Biomes.CHERRY_GROVE, Biomes.PALE_GARDEN, Biomes.MUSHROOM_FIELDS)) {
+                add.accept(new Scenario(Kind.USE, Blocks.GRASS_BLOCK, Items.BONE_MEAL, c -> {
+                    c.biome = biome;
+                    groundOf(c, Blocks.GRASS_BLOCK, 0, 7);
+                    boneMeal(c, TREE_CELL.below());
+                }), biome == Biomes.MUSHROOM_FIELDS ? GREW : outcome -> outcome.changes.values().stream()
+                        .anyMatch(state -> !state.is(Blocks.SHORT_GRASS) && !state.is(Blocks.TALL_GRASS)));
+            }
             return scenarios;
         }
 
@@ -6403,6 +6419,10 @@ public final class BlockOracle {
 
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
+            if (c.biome != null) {
+                level.biome = official.registries.lookupOrThrow(Registries.BIOME).getOrThrow(c.biome);
+                level.biomes = new BiomeManager((x, y, z) -> level.biome, 0L);
+            }
             level.liveExplosions = c.liveExplosions;
             level.seedPositions(new LegacyRandomSource(~caseSeed(c)).nextInt());
             if (c.sourceMapScale != null) {
@@ -6562,6 +6582,7 @@ public final class BlockOracle {
             positions(c.scene);
             line.append(",\"contents\":");
             sceneContents(c.contents);
+            if (c.biome != null) line.append(",\"biome\":\"").append(c.biome.identifier()).append('"');
             if (c.sourceMapScale != null) line.append(",\"source_map\":[").append(c.sourceMapId)
                     .append(',').append(c.sourceMapScale).append(']');
             writeAction(c);
