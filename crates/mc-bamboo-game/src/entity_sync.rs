@@ -215,6 +215,12 @@ pub(crate) struct EntitySync {
 }
 
 impl EntitySync {
+    /// 反弹的 syncPosition 只让追踪器进入下个更新周期，不单独请求速度包。
+    /// Bounce sets syncPosition, advancing to the next tracking interval without forcing velocity.
+    pub(crate) fn sync_position(&mut self) {
+        self.tick_count += UPDATE_INTERVAL - self.tick_count % UPDATE_INTERVAL;
+    }
+
     /// 看得见这名玩家的人。
     ///
     /// The players who can see this player.

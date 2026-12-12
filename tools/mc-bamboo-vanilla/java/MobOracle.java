@@ -38375,7 +38375,31 @@ public final class MobOracle {
             }
         }
 
+        private static void verticalBounce(List<Sc> all) {
+            for (String floor : List.of("stone", "slime", "honey", "sneak")) {
+                Sc sc = new Sc("vertical_bounce_" + floor, 30);
+                sc.meleeTrace = true;
+                JsonObject shooter = sc.player();
+                give(shooter, "main", Items.BOW, 1);
+                give(shooter, "off", Items.ARROW, 1);
+                sc.player(4.5, floor.equals("honey") ? 63.9375 : 64.0, 0.5, 90.0F, 0.0F)
+                        .addProperty("bounciness", 0.75);
+                sc.block(4, 66, 0, Blocks.STONE.defaultBlockState());
+                Block surface = switch (floor) {
+                    case "slime" -> Blocks.SLIME_BLOCK;
+                    case "honey" -> Blocks.HONEY_BLOCK;
+                    default -> Blocks.STONE;
+                };
+                for (int x = 4; x <= 5; x++) sc.block(x, 63, 0, surface.defaultBlockState());
+                sc.useItem(1, 0, MAIN);
+                if (floor.equals("sneak")) sc.input(16, 1, true);
+                sc.release(18, 0);
+                all.add(sc);
+            }
+        }
+
         private static void meleeAttacks(List<Sc> all) {
+            verticalBounce(all);
             Sc crit = new Sc("hurt_pvp_critical", 30);
             crit.meleeTrace = true;
             crit.trace = true;
@@ -39806,7 +39830,8 @@ public final class MobOracle {
                 // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
                 // players share a chunk and start tracking one another on tick 2, after the first batch.
                 if (trackers != null) trackers.sync(tick);
-                if (archery || scene.name.startsWith("player_event_hurt_pvp_shot_")
+                if (archery || scene.name.startsWith("player_event_vertical_bounce_")
+                        || scene.name.startsWith("player_event_hurt_pvp_shot_")
                         || scene.name.startsWith("player_event_pearl_order_")
                         || scene.name.endsWith("_projectile_protection") || scene.name.endsWith("_blast_protection")) {
                     int index = 0;

@@ -549,6 +549,22 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
         if let Some(step) = step {
             step.send(region, id, end);
         }
+        if let Some(player) = region.players.get_mut(&id)
+            && player.on_ground
+            && !player.sync.shift_key_down
+            && player.motion.delta.y.abs() < 0.1
+        {
+            // SlimeBlock.stepOn 在 travel 施加重力与阻力之后才读纵向速度。
+            // SlimeBlock.stepOn reads the vertical speed after travel applies gravity and drag.
+            let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
+            let on = entity::on_pos(end, player.motion.supporting_block, 0.2, |pos| {
+                blocks.state(pos)
+            });
+            if blocks.state(on).is(blocks::SLIME_BLOCK) {
+                let factor = 0.4 + player.motion.delta.y.abs() * 0.2;
+                player.motion.delta = player.motion.delta.multiply(factor, 1.0, factor);
+            }
+        }
     }
     if inside && let Some(player) = region.players.get(&id) {
         let visits = inside_visits(&region.chunks, player, &pending);
@@ -641,6 +657,45 @@ fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
     }
 }
 
+// 碰顶只看实体弹性。落地时才检查下落速度、脚下方块与禁止反弹标签。
+// Only the entity contributes on ceiling impacts. Floor impacts also test speed and the supporting block.
+fn vertical_bounce(
+    player: &Player,
+    blocks: &PlayerBlocks<'_>,
+    end: Vec3,
+    movement: f64,
+    velocity: f64,
+) -> Option<f64> {
+    if player.sync.shift_key_down || velocity == 0.0 {
+        return None;
+    }
+    let mut gravity = player.attributes.value(attribute::GRAVITY);
+    if velocity < 0.0 && player.effects.has(mob_effect::SLOW_FALLING) {
+        gravity = gravity.min(0.01);
+    }
+    let mut restitution = player.attributes.value(attribute::BOUNCINESS);
+    if velocity < 0.0 {
+        if -velocity <= gravity {
+            return None;
+        }
+        let on = entity::on_pos(end, player.motion.supporting_block, 0.2, |pos| {
+            blocks.state(pos)
+        });
+        let state = blocks.state(on);
+        if state.is_tagged(mc_bamboo_data::tags::block_tags::SUPPRESSES_BOUNCE) {
+            return None;
+        }
+        restitution = restitution.max(f64::from(state.block().bounce_restitution));
+    }
+    if restitution <= 0.0 {
+        return None;
+    }
+    let portion = movement / velocity;
+    let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
+    let drag = (1.0 - (1.0 - 0.98) * modifier).clamp(0.0, 1.0);
+    Some((portion * gravity - velocity) * mth::lerp(portion, 1.0, f64::from(drag)) * restitution)
+}
+
 // 连接在 doTick 之后复原坐标，保留 travel 碰撞、重力和阻力更新过的速度。
 // The connection restores position after doTick but retains travel velocity after collisions, gravity and drag.
 fn travel_velocity(
@@ -692,24 +747,31 @@ fn travel_velocity(
     player.motion.delta = v;
     // 受击后的 travel 和方块推挤都按 EntityDimensions 的 float 尺寸做碰撞。
     // Knockback travel and block pushes use the float dimensions from EntityDimensions.
-    let step = simulate_movement::<false>(player, v, blocks, border, None, true);
+    let mut step = simulate_movement::<false>(player, v, blocks, border, None, true);
     let end = player.position().add(step.movement);
     apply_simulated_state(player, &step);
     if step.sets_on_ground {
         emission::check_support(player, blocks, end, step.movement);
     }
+    if step.attempted.y != step.movement.y
+        && let Some(rebound) = vertical_bounce(player, blocks, end, step.movement.y, v.y)
+    {
+        step.velocity.y = rebound;
+        step.emission_velocity.y = rebound;
+        step.bounced = true;
+    }
     let emission = emission::step(player, blocks, end, step.movement, step.emission_velocity);
     v = step.velocity;
     let bounced = step.bounced;
     if bounced {
-        player.sync.needs_sync = true;
+        player.sync.sync_position();
     }
     let mut gravity = player.attributes.value(attribute::GRAVITY);
     if (if in_water { falling } else { v.y <= 0.0 }) && player.effects.has(mob_effect::SLOW_FALLING)
     {
         gravity = gravity.min(0.01);
     }
-    if step.vertical_collision_below == Some(true) && v.x == 0.0 && v.z == 0.0 {
+    if !bounced && step.vertical_collision_below == Some(true) && v.x == 0.0 && v.z == 0.0 {
         player.motion.travel_active = false;
     }
     if in_water {
