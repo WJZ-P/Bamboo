@@ -912,6 +912,23 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             } else {
                 region.links.add(id, Box::new(Sink));
             }
+            if melee_trace {
+                // 珍珠命中按全局在线名单里的 UUID 找主人。
+                // Pearl impacts resolve the owner by UUID in the global roster.
+                world.master.global.add_player(
+                    id,
+                    crate::global::RosterEntry {
+                        uuid: player.uuid,
+                        name: player.name.clone(),
+                        properties: Vec::new(),
+                        game_mode: player.game_mode,
+                        latency: 0,
+                        permission_level: player.permission_level,
+                        show_hat: true,
+                        chat_session: None,
+                    },
+                );
+            }
             region.insert_player(player);
             senders.push((id, sender));
         }

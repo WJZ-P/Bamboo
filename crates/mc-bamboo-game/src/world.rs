@@ -5916,6 +5916,7 @@ fn run_island_world(
             port.submit(region, GlobalEffect::RunMinecartCommand(activation));
         }
     }
+    pearls::land_local_hits(region);
     // 乘客的 `rideTick`：载具这一刻的位置定了，骑手的位置跟上来，要下车的在这里下车。
     // 官方把乘客紧跟在载具后面 tick，这里放在实体阶段之后、玩家自己的 tick 之前。
     //

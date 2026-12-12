@@ -110,6 +110,82 @@ fn ticket(chunk: ChunkPos) -> TicketOp {
     }
 }
 
+/// 主人和落点都在本岛时，命中应先于连接刻。跨岛和跨维度的请求仍由主控落地。
+/// Land local hits before the connection tick. The master still routes remote and cross-dimension hits.
+pub(super) fn land_local_hits(region: &mut crate::region::Region) {
+    if region.entities.pearl_events.is_empty() || region.players.is_empty() {
+        return;
+    }
+    let mut events = std::mem::take(&mut region.entities.pearl_events);
+    events.retain_mut(|event| {
+        let PearlEvent::Impact { owner, landing } = *event else {
+            return true;
+        };
+        let Some(player) = region
+            .players
+            .values()
+            .find(|p| p.uuid.as_bytes() == &owner)
+        else {
+            return true;
+        };
+        let id = player.id;
+        let old = player.position();
+        let (yaw, pitch) = (player.yaw, player.pitch);
+        let chunk = ChunkPos::containing(landing.position.x, landing.position.z);
+        if !region.chunks.is_loaded(chunk)
+            || (landing.endermite && !region.chunks.is_loaded(ChunkPos::containing(old.x, old.z)))
+        {
+            return true;
+        }
+        if !region.links.is_open(id)
+            || player.dead
+            || player.health.health <= 0.0
+            || player.sleep.is_some()
+            || crate::plugin::refuses_teleport(region, id, region.dim, landing.position)
+        {
+            return false;
+        }
+        if landing.portal_cooldown
+            && let Some(player) = region.players.get_mut(&id)
+        {
+            player.portal.cooldown =
+                mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay();
+        }
+        crate::ender_pearl::teleport(region, id.0, landing.position);
+        if landing.endermite {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            mc_bamboo_blocks::entity::thrown_egg::spawn_endermite(&mut world, old, yaw, pitch);
+            let effects = world.into_effects();
+            crate::interaction::send_effects(region, None, &effects);
+        }
+        hurt_after_landing(region, id);
+        *event = PearlEvent::Landed {
+            owner: id.0,
+            position: landing.position,
+        };
+        true
+    });
+    events.append(&mut region.entities.pearl_events);
+    region.entities.pearl_events = events;
+}
+
+fn hurt_after_landing(region: &mut crate::region::Region, id: PlayerId) {
+    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+    if let Some(player) = region.players.get_mut(&id) {
+        player.motion.fall_distance = 0.0;
+        player.carried_save.reset_impulse_context();
+        player.motion.travel_active = true;
+    }
+    crate::player_hurt::hurt_player(
+        region,
+        id,
+        DamageSource::environment(DamageKind::EnderPearl),
+        5.0,
+        &mut None,
+    );
+}
+
 impl World {
     /// 接收已交回岛的珍珠事件。 / Drain pearl events from parked islands.
     pub(super) fn collect_pearl_events(&mut self) {
@@ -143,6 +219,10 @@ impl World {
                         .pearl_tickets
                         .end_returns
                         .insert(uid, (owner, island));
+                }
+                PearlEvent::Landed { owner, position } => {
+                    self.master.cancel_player_transit(PlayerId(owner));
+                    self.play_pearl_landing(dim, island, position);
                 }
                 PearlEvent::Impact { owner, landing } => {
                     if let Some(id) = self
@@ -416,7 +496,6 @@ impl World {
 
     fn land_pearl_hit(&mut self, id: PlayerId, dim: DimId, hit: PearlLanding) -> bool {
         use crate::dimension_change::DimensionTransition;
-        use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
         let Some(from) = self.islands.island_of_player(id) else {
             return true;
         };
@@ -484,21 +563,16 @@ impl World {
             crate::interaction::send_effects(region, None, &effects);
         }
         let region = &mut self.islands.get_mut(island).expect("玩家已到达").region;
-        if let Some(player) = region.players.get_mut(&id) {
-            player.motion.fall_distance = 0.0;
-            player.carried_save.reset_impulse_context();
-        }
-        crate::player_hurt::hurt_player(
-            region,
-            id,
-            DamageSource::environment(DamageKind::EnderPearl),
-            5.0,
-            &mut None,
-        );
+        hurt_after_landing(region, id);
         let source = self
             .islands
             .island_of_chunk_in(dim, chunk)
             .unwrap_or(island);
+        self.play_pearl_landing(dim, source, hit.position);
+        true
+    }
+
+    fn play_pearl_landing(&mut self, dim: DimId, source: RegionId, position: mc_bamboo_core::Vec3) {
         let seed = self
             .islands
             .get(source)
@@ -513,9 +587,9 @@ impl World {
             )),
             inline: None,
             source: mc_bamboo_data::sounds::PLAYERS,
-            x: hit.position.x,
-            y: hit.position.y,
-            z: hit.position.z,
+            x: position.x,
+            y: position.y,
+            z: position.z,
             volume: 1.0,
             pitch: 1.0,
             seed,
@@ -537,7 +611,6 @@ impl World {
                 }))],
             );
         }
-        true
     }
 }
 

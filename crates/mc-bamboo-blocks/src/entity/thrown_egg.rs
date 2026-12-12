@@ -178,6 +178,9 @@ pub enum PearlEvent {
     PortalTicket(mc_bamboo_core::ChunkPos),
     /// 离开末地前核对在线主人的片尾标记。 / Check the online owner's credits before leaving the End.
     EndReturn { uid: EntityUid, owner: [u8; 16] },
+    /// 同岛已完成的传送，由主控把声音发到整个维度。
+    /// A local landing whose sound still needs to reach the rest of the dimension.
+    Landed { owner: EntityUid, position: Vec3 },
     /// 转给主人所在岛的命中。 / A landing routed to the owner's island.
     Impact {
         owner: [u8; 16],

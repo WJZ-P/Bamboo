@@ -534,17 +534,27 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     // A riding player: `rideTick` zeroed the velocity in the entity phase (the player's own
     // splash above counts it as zero); this is what the `travel` in `ServerPlayer.doTick`
     // leaves, which the vehicle reads if it splashes next tick.
+    let mut end = player.position();
+    let check_push = player.motion.travel_active
+        || player.motion.tick_count == 0
+        || player.motion.known_move_packets != player.motion.received_move_packets;
     if player.riding.is_passenger() {
         player.motion.delta = riding_travel_delta(player);
         player.motion.travel_active = false;
     } else if player.motion.travel_active
-        && let Some((step, end)) = travel_velocity(
+        && let Some((step, at)) = travel_velocity(
             player,
             &PlayerBlocks::new(&region.chunks, &region.block_entities),
             &region.global.world_border,
         )
     {
-        step.send(region, id, end);
+        end = at;
+        if let Some(step) = step {
+            step.send(region, id, end);
+        }
+    }
+    if check_push && region.players.len() > 1 {
+        push_players(region, id, end);
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
@@ -582,13 +592,58 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     }
 }
 
+// 每个连接在 travel 后从临时坐标推开相交玩家，后一个连接会读到前一个施加的速度。
+// Each connection pushes from its temporary travel position. Later connections see the earlier impulses.
+fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+        return;
+    }
+    let bounds = box_at(player, end);
+    for other in region.player_grid.near(end.x, end.z, 1.0) {
+        if id == other {
+            continue;
+        }
+        let Some(target) = region.players.get(&other) else {
+            continue;
+        };
+        let player = &region.players[&id];
+        if target.dead
+            || target.game_mode == GameMode::Spectator
+            || target.motion.no_physics
+            || (player.riding.vehicle.is_some() && player.riding.vehicle == target.riding.vehicle)
+            || !bounds.intersects(movement_box(target))
+            || !region
+                .global
+                .scoreboard
+                .holders_can_push(&player.name, &target.name)
+        {
+            continue;
+        }
+        let Some((dx, dz)) = entity::mob::living::push_amount(target.position(), end) else {
+            continue;
+        };
+        for (who, sign) in [(id, 1.0), (other, -1.0)] {
+            if let Some(player) = region.players.get_mut(&who) {
+                let (v, grounded) = melee_motion(&region.chunks, player);
+                player.on_ground = grounded;
+                player.motion.delta = v.add(Vec3::new(dx * sign, 0.0, dz * sign));
+                player.motion.travel_active = true;
+                player.sync.needs_sync = true;
+            }
+        }
+    }
+}
+
 // 连接在 doTick 之后复原坐标，保留 travel 碰撞、重力和阻力更新过的速度。
 // The connection restores position after doTick but retains travel velocity after collisions, gravity and drag.
 fn travel_velocity(
     player: &mut Player,
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
-) -> Option<(emission::Emission, Vec3)> {
+) -> Option<(Option<emission::Emission>, Vec3)> {
     if player.sync.flying || player.sync.is_fall_flying() || player.motion.no_physics {
         player.motion.travel_active = false;
         return None;
@@ -681,7 +736,7 @@ fn travel_velocity(
             };
         }
         player.motion.delta = v;
-        return emission.map(|event| (event, end));
+        return Some((emission, end));
     }
     if let Some(level) = player.effects.amplifier(mob_effect::LEVITATION) {
         v.y += (0.05 * (f64::from(level) + 1.0) - v.y) * 0.2;
@@ -691,7 +746,7 @@ fn travel_velocity(
     let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
     let drag = f64::from(friction * modified(0.91, modifier));
     player.motion.delta = v.multiply(drag, f64::from(modified(0.98, modifier)), drag);
-    emission.map(|event| (event, end))
+    Some((emission, end))
 }
 
 /// 静止玩家碰地后从零应用重力和阻力，按需补算。第一刻还没向下碰撞。

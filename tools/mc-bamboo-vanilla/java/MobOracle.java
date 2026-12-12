@@ -38235,7 +38235,7 @@ public final class MobOracle {
                 jump.move(17 + i, 0, 2.5, 64.0 + heights[i], 0.5, heights[i] == 0.0);
             }
             all.add(jump);
-            for (String weapon : new String[] {"bow", "crossbow", "trident", "wind_charge"}) {
+            for (String weapon : new String[] {"bow", "crossbow", "trident", "wind_charge", "ender_pearl"}) {
                 Sc sc = new Sc("hurt_pvp_shot_" + weapon, 46);
                 sc.trace = true;
                 sc.meleeTrace = true;
@@ -38251,6 +38251,10 @@ public final class MobOracle {
                         give(shooter, "main", Items.CROSSBOW, 1);
                         give(shooter, "off", Items.ARROW, 1);
                         sc.useItem(1, 0, MAIN).release(30, 0).useItem(32, 0, MAIN);
+                    }
+                    case "ender_pearl" -> {
+                        give(shooter, "main", Items.ENDER_PEARL, 1);
+                        sc.useItem(15, 0, MAIN);
                     }
                     case "wind_charge" -> {
                         give(shooter, "main", Items.WIND_CHARGE, 1);
@@ -39322,6 +39326,9 @@ public final class MobOracle {
                     if (scene.name.equals("player_event_hurt_pvp_shot_wind_jump")) {
                         if ((tick == 16 && players.get(0).getDeltaMovement().y <= 0.0)
                                 || players.get(0).getHealth() != 20.0F) throw new IllegalStateException(scene.name);
+                    } else if (scene.name.equals("player_event_hurt_pvp_shot_ender_pearl")) {
+                        if (tick == 16 && (players.get(0).getHealth() != 15.0F
+                                || players.get(0).getX() < 3.9)) throw new IllegalStateException(scene.name);
                     } else if (scene.name.startsWith("player_event_hurt_pvp_shot_") && tick == scene.ticks
                             && getFloat(LivingEntity.class, players.get(1), "lastHurt") <= 0.0F) throw new IllegalStateException(scene.name);
                     if (scene.name.equals("player_event_hurt_pvp_mace_smash") && tick == 24

@@ -518,15 +518,14 @@ impl Scoreboard {
             || self.teams_allow_damage(self.team_index_of(attacker), self.team_index_of(target))
     }
 
-    /// 对拍用：官方 `EntitySelector.pushableBy(pusher).test(pushed)` 里和队伍有关的部分，
+    /// 官方 `EntitySelector.pushableBy(pusher).test(pushed)` 里和队伍有关的部分，
     /// 两边用计分板名字。队伍和规则的查法与生物推挤（`living.rs` 的 `PushTeams`）一样，
     /// 规则表是同一个 `collision_allows`。
     ///
-    /// For the oracle: the team half of official
+    /// The team half of official
     /// `EntitySelector.pushableBy(pusher).test(pushed)` with both sides by scoreboard
     /// name. Teams and rules are looked up like mob pushing does (`PushTeams` in
     /// `living.rs`) and the rule table is the same `collision_allows`.
-    #[cfg(feature = "oracle-samples")]
     pub(crate) fn holders_can_push(&self, pusher: &str, pushed: &str) -> bool {
         let own = self.team_index_of(pusher);
         let their = self.team_index_of(pushed);

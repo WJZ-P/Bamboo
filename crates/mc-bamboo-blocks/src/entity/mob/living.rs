@@ -4394,7 +4394,8 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 }
 
 /// `Entity.push(Entity)` 的数学部分：返回推开的水平量。
-pub(crate) fn push_amount(from: Vec3, to: Vec3) -> Option<(f64, f64)> {
+/// The horizontal impulse in an entity collision.
+pub fn push_amount(from: Vec3, to: Vec3) -> Option<(f64, f64)> {
     let mut dx = to.x - from.x;
     let mut dz = to.z - from.z;
     let mut max = dx.abs().max(dz.abs());
