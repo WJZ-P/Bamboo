@@ -160,19 +160,6 @@ impl GradientNoise {
     }
 }
 
-/// 一叠噪声里摊平后的一层：梯度表、抹平系数、本层的 x/y 缩放和振幅。
-///
-/// 三个缩放都是「原表达式照抄」：`NoiseStack.addToPoint` 本来就把
-/// `xz_scale * frequency`、`y_scale * frequency`、`amplitude * layer.amplitude`
-/// 作为常量乘好再传给层，这里只把它们的计算次数从「每点一次」变成「每块一次」。
-struct ColumnLayer<'a> {
-    perlin: &'a GradientNoise,
-    fudge: Option<f64>,
-    xz_scale: f64,
-    y_scale: f64,
-    amplitude: f32,
-}
-
 /// 一列的 x/z 坐标上不变的量，和官方 `PerlinNoise.addToVolume` 在 z、x 循环里算的那几个
 /// 局部变量一一对应。提到列外面不改变任何表达式：同一列每个 y 用的本来就是同一个值。
 struct PerlinColumnXz {
@@ -801,104 +788,56 @@ impl Noise {
         y_scale: f64,
         amplitude: f32,
     ) {
-        let layers: Option<Vec<ColumnLayer<'_>>> = match self {
-            Self::Perlin(noise) => Some(vec![ColumnLayer {
-                perlin: &noise.base,
-                fudge: None,
-                xz_scale,
-                y_scale,
-                amplitude,
-            }]),
-            Self::Smeared(noise) => Some(vec![ColumnLayer {
-                perlin: &noise.base,
-                fudge: Some(noise.fudge_y_scale),
-                xz_scale,
-                y_scale,
-                amplitude,
-            }]),
-            Self::Stack(stack) => stack
-                .layers
-                .iter()
-                .map(|layer| match &layer.noise {
-                    Self::Perlin(noise) => Some(ColumnLayer {
-                        perlin: &noise.base,
-                        fudge: None,
-                        xz_scale: xz_scale * layer.frequency,
-                        y_scale: y_scale * layer.frequency,
-                        amplitude: amplitude * layer.amplitude,
-                    }),
-                    Self::Smeared(noise) => Some(ColumnLayer {
-                        perlin: &noise.base,
-                        fudge: Some(noise.fudge_y_scale),
-                        xz_scale: xz_scale * layer.frequency,
-                        y_scale: y_scale * layer.frequency,
-                        amplitude: amplitude * layer.amplitude,
-                    }),
-                    _ => None,
-                })
-                .collect(),
-            _ => None,
+        let (perlin, fudge) = match self {
+            Self::Perlin(noise) => (&noise.base, None),
+            Self::Smeared(noise) => (&noise.base, Some(noise.fudge_y_scale)),
+            Self::Stack(stack) => {
+                // 采样器从正零开始，逐层写回和每点先累加再写回逐位相同。
+                // 非零初值和嵌套叠保留逐点加法的结合顺序。
+                // A zeroed sampler output can accumulate one layer at a time.
+                // Preserve grouping for nonzero inputs and nested stacks.
+                if !out.iter().all(|v| v.to_bits() == 0)
+                    || stack
+                        .layers
+                        .iter()
+                        .any(|layer| !matches!(layer.noise, Self::Perlin(_) | Self::Smeared(_)))
+                {
+                    return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
+                }
+                for layer in &stack.layers {
+                    layer.noise.add_to_volume(
+                        out,
+                        volume,
+                        xz_scale * layer.frequency,
+                        y_scale * layer.frequency,
+                        amplitude * layer.amplitude,
+                    );
+                }
+                return;
+            }
+            Self::Simplex(_) => {
+                return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
+            }
         };
-        let Some(layers) = layers else {
-            return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
-        };
-        // 每个点按原来的顺序逐层累加，再把累加值加到 out 上；每列只在换列时重算
-        // x/z 的量和八个角的梯度。层的 x/y 缩放、振幅也只在一块体积开始时算一次。
-        let mut columns: Vec<(PerlinColumnXz, PerlinColumnYCache)> = layers
-            .iter()
-            .map(|_| {
-                (
-                    PerlinColumnXz {
-                        floor_z: 0,
-                        relative_x: 0.0,
-                        relative_z: 0.0,
-                        smooth_x: 0.0,
-                        smooth_z: 0.0,
-                        perm_x0: 0,
-                        perm_x1: 0,
-                    },
-                    PerlinColumnYCache::empty(),
-                )
-            })
-            .collect();
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
             for x in 0..volume.size_x {
-                let block_x = volume.block_x(x);
-                for (layer, state) in layers.iter().zip(&mut columns) {
-                    state.0 = layer.perlin.column_xz(block_x, block_z, layer.xz_scale);
-                    state.1.floor_y = i32::MIN;
-                }
+                let xz = perlin.column_xz(volume.block_x(x), block_z, xz_scale);
+                let mut cache = PerlinColumnYCache::empty();
                 let start = volume.index(x, 0, z);
-                for y in 0..volume.size_y {
-                    // 单个 `Perlin` / `Smeared` 原来直接返回那一层的值，没有 `0.0 +`；
-                    // `NoiseStack` 才是 `let mut value = 0.0; for layer { value += ... }`。
-                    // 这里照着分，免得 `-0.0` 之类的一位之差。
-                    let mut value = None;
-                    for (layer, (xz, cache)) in layers.iter().zip(&mut columns) {
-                        let contribution = layer.perlin.column_value(
-                            xz,
-                            cache,
-                            volume.block_y(y),
-                            layer.y_scale,
-                            layer.amplitude,
-                            layer.fudge,
-                        );
-                        value = Some(match value {
-                            None if self.is_stack() => 0.0_f32 + contribution,
-                            None => contribution,
-                            Some(sum) => sum + contribution,
-                        });
-                    }
-                    out[start + y as usize] += value.unwrap_or(0.0);
+                let column = &mut out[start..start + volume.size_y as usize];
+                for (y, value) in column.iter_mut().enumerate() {
+                    *value += perlin.column_value(
+                        &xz,
+                        &mut cache,
+                        volume.block_y(y as i32),
+                        y_scale,
+                        amplitude,
+                        fudge,
+                    );
                 }
             }
         }
-    }
-
-    /// 这一叠是不是官方的 `NoiseStack`（累加从 `0.0` 开始）。
-    fn is_stack(&self) -> bool {
-        matches!(self, Self::Stack(_))
     }
 
     /// 逐点路径：`Noise.addToVolume` 的默认实现（含 Simplex 的叠走这里）。
@@ -1421,6 +1360,29 @@ mod tests {
                 (point - volume).abs() < 1.0e-5,
                 "{point} vs {volume} at {block:?}"
             );
+        }
+    }
+
+    #[test]
+    fn stacked_columns_match_point_bits_from_zero() {
+        let mut builder = NoiseStack::builder();
+        builder.add(Noise::Perlin(PerlinNoise::new(&xoroshiro(2))), 0.5, -0.25);
+        builder.add(
+            Noise::Smeared(SmearedPerlinNoise::new(&xoroshiro(3), 8.0)),
+            1.5,
+            0.75,
+        );
+        builder.add(Noise::Perlin(PerlinNoise::new(&xoroshiro(5))), 0.125, 1.0);
+        let noise = Noise::Stack(builder.build());
+        for step in [(1, 1, 1), (4, 8, 4)] {
+            let volume = Volume::new((5, 49, 5), (-16, -64, 32), step);
+            let mut actual = vec![0.0; volume.len()];
+            let mut expected = actual.clone();
+            noise.add_to_volume(&mut actual, &volume, 0.35, 0.7, 1.5);
+            noise.add_to_volume_points(&mut expected, &volume, 0.35, 0.7, 1.5);
+            for (a, b) in actual.iter().zip(expected) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
         }
     }
 
