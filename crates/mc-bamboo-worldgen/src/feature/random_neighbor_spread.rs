@@ -70,7 +70,7 @@ impl RandomNeighborSpreadFeature {
         random: &WorldgenRandom,
         origin: Pos,
     ) -> bool {
-        if let Some(state) = self.block.get_optional_state(world, random, origin) {
+        if let Some(state) = self.block.get_state_at(world, random, origin) {
             world.set_block_with_heightmaps(origin.0, origin.1, origin.2, state);
         }
         let attempts = self.attempts.sample(random);
@@ -103,7 +103,7 @@ impl RandomNeighborSpreadFeature {
                 }
             }
             if count == 1
-                && let Some(state) = self.block.get_optional_state(world, random, pos)
+                && let Some(state) = self.block.get_state_at(world, random, pos)
             {
                 world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);
             }

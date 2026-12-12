@@ -142,7 +142,7 @@ pub fn place(
     // 官方的 `fluid.getState(level, random, origin)` 在原点取一次，会消费随机数。
     // The official `fluid.getState(level, random, origin)` draws once at the origin.
     let origin_pos = (ox, oy, oz);
-    let Some(fluid) = lake.fluid.get_optional_state(world, random, origin_pos) else {
+    let Some(fluid) = lake.fluid.get_state_at(world, random, origin_pos) else {
         return false;
     };
 
@@ -195,7 +195,7 @@ pub fn place(
         }
     }
 
-    let barrier = lake.barrier.get_optional_state(world, random, origin_pos);
+    let barrier = lake.barrier.get_state_at(world, random, origin_pos);
     if let Some(barrier) = barrier
         && state_facts(barrier) & facts::AIR == 0
     {

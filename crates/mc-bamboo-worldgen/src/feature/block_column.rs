@@ -118,8 +118,7 @@ impl BlockColumnFeature {
                 // 坐标，`rule_based` / `rotated` / `noise` 三种 provider 都要用它们。
                 // Official `getState(level, random, placePos)`; the `rule_based`,
                 // `rotated` and `noise` providers all need the world and the position.
-                let Some(state) = layer.provider.get_optional_state(world, random, place_pos)
-                else {
+                let Some(state) = layer.provider.get_state_at(world, random, place_pos) else {
                     continue;
                 };
                 // `level.setBlock(placePos, state, 2)`。

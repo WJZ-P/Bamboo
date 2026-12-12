@@ -87,7 +87,7 @@ impl SingleBlockPillarFeature {
             && random.next_float() < self.chance_to_continue
             && !is_outside_build_height(world, pos)
         {
-            let Some(state) = self.block.get_optional_state(world, random, pos) else {
+            let Some(state) = self.block.get_state_at(world, random, pos) else {
                 break;
             };
             world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);

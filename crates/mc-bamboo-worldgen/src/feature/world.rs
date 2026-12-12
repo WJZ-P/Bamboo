@@ -1110,6 +1110,39 @@ mod block_writer_tests {
         }
     }
 
+    #[test]
+    fn state_provider_copies_properties_from_the_sampled_block() {
+        use crate::feature::{state::with_property, state_provider::StateProvider};
+        use crate::random::{Algorithm, WorldgenRandom};
+        use mc_bamboo_data::blocks::{BIRCH_LOG, OAK_LOG};
+        use serde_json::json;
+
+        let chunks = water_chunks();
+        let mut world = FeatureWorld::new(&chunks, 63, 0).unwrap();
+        let random = WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(42));
+        let pos = (0, 65, 0);
+        let log = with_property(OAK_LOG, "axis", "x").unwrap();
+        world.set_block(0, 65, 0, log);
+        let target = json!({"id":"minecraft:birch_log"});
+        let config = json!({"type":"minecraft:copy_properties","source":"test:log"});
+        let provider =
+            StateProvider::parse_with(&config, &|id| (id == "test:log").then_some(&target))
+                .unwrap();
+        assert!(StateProvider::parse(&config).is_none());
+        assert_eq!(
+            provider.get_state_at(&world, &random, pos),
+            with_property(BIRCH_LOG, "axis", "x")
+        );
+        assert_eq!(
+            provider.get_state_at(&world, &random, (0, 64, 0)),
+            Some(BIRCH_LOG)
+        );
+        let empty =
+            StateProvider::parse(&json!({"type":"minecraft:rule_based","rules":[]})).unwrap();
+        assert_eq!(empty.get_optional_state(&world, &random, pos), None);
+        assert_eq!(empty.get_state_at(&world, &random, pos), Some(log));
+    }
+
     /// `fluid_at` 从状态表读出「是水 / 是否源」，`block_state` 读真实状态。
     ///
     /// `fluid_at` reads the fluid kind and source flag from the state table; `block_state`

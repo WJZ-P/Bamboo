@@ -548,7 +548,7 @@ fn place_provider(
     provider: &StateProvider,
     cannot_replace: &[i32],
 ) {
-    let Some(state) = provider.get_optional_state(world, random, pos) else {
+    let Some(state) = provider.get_state_at(world, random, pos) else {
         return;
     };
     place_if_replaceable(world, pos, state, cannot_replace);

@@ -286,7 +286,7 @@ impl VegetationPatch {
         let (dx, dy, dz) = self.surface.direction();
         let mut pos = below;
         for i in 0..depth {
-            let Some(state) = self.ground_state.get_optional_state(world, random, pos) else {
+            let Some(state) = self.ground_state.get_state_at(world, random, pos) else {
                 return i != 0;
             };
             let existing = world.get_block(pos.0, pos.1, pos.2);

@@ -48,6 +48,10 @@ pub enum StateProvider {
         property: String,
         values: IntProvider,
     },
+    /// 把原方块与采样结果共有的属性复制到结果上。
+    ///
+    /// Copy properties shared with the block at the sampled position.
+    CopyProperties(Box<StateProvider>),
     /// `RandomBlockProvider`：从方块集合里等概率取一个，用它的默认状态。
     ///
     /// `RandomBlockProvider`: pick one block uniformly and use its default state.
@@ -140,6 +144,9 @@ impl StateProvider {
                 property: object.get("property")?.as_str()?.to_owned(),
                 values: IntProvider::parse(object.get("values")?).ok()?,
             },
+            "minecraft:copy_properties" => {
+                Self::CopyProperties(Box::new(Self::parse_with(object.get("source")?, lookup)?))
+            }
             // `RandomBlockProvider`：`blocks` 是 `HolderSet<Block>`，按默认状态取。
             // `RandomBlockProvider`: `blocks` is a `HolderSet<Block>`; use defaults.
             "minecraft:random_block" => {
@@ -171,7 +178,7 @@ impl StateProvider {
     pub fn supported(&self) -> bool {
         match self {
             Self::Simple(_) | Self::Weighted { .. } | Self::RandomBlock(_) | Self::Noise(_) => true,
-            Self::Rotated { source, .. } => source.supported(),
+            Self::Rotated { source, .. } | Self::CopyProperties(source) => source.supported(),
             Self::RandomizedInt { source, .. } => source.supported(),
             Self::RuleBased { fallback, rules } => {
                 fallback.as_deref().is_none_or(StateProvider::supported)
@@ -195,7 +202,7 @@ impl StateProvider {
             Self::Noise(provider) => provider.possible_states(),
             // 方向属性不改变方块类，内层 provider 的状态就够了。
             // The direction properties do not change the block class.
-            Self::Rotated { source, .. } => source.possible_states(),
+            Self::Rotated { source, .. } | Self::CopyProperties(source) => source.possible_states(),
             Self::RuleBased { fallback, rules } => {
                 let mut result = Vec::new();
                 for (_, provider) in rules {
@@ -259,9 +266,23 @@ impl StateProvider {
             // `Noise` 的 `getState` 不读世界，直接按坐标采样。
             // `Noise.getState` needs no world; it samples at `pos` only through
             // `get_optional_state`, so the world-free form returns `None`.
-            Self::Noise(_) => None,
+            Self::Noise(_) | Self::CopyProperties(_) => None,
             Self::Rotated { .. } | Self::RuleBased { .. } => None,
         }
+    }
+
+    /// `RuleBasedStateProvider.getState` 在没有匹配规则和回退项时保留原方块。
+    ///
+    /// With no matching rule or fallback, `getState` returns the current block.
+    pub(super) fn get_state_at(
+        &self,
+        world: &FeatureWorld<'_>,
+        random: &WorldgenRandom,
+        pos: Pos,
+    ) -> Option<u32> {
+        self.get_optional_state(world, random, pos).or_else(|| {
+            matches!(self, Self::RuleBased { .. }).then(|| world.get_block(pos.0, pos.1, pos.2))
+        })
     }
 
     /// `BlockStateProvider.getOptionalState(level, random, pos)`；`None` 表示不放。
@@ -283,8 +304,14 @@ impl StateProvider {
                 property,
                 values,
             } => {
-                let base = source.get_optional_state(world, random, pos)?;
+                let base = source.get_state_at(world, random, pos)?;
                 with_property(base, property, &values.sample(random).to_string())
+            }
+            Self::CopyProperties(source) => {
+                use mc_bamboo_blocks::BlockState;
+                let base = BlockState(source.get_state_at(world, random, pos)?);
+                let current = BlockState(world.get_block(pos.0, pos.1, pos.2));
+                Some(base.with_properties_of(current).0)
             }
             Self::Noise(provider) => provider.get_state(random, pos),
             // 官方先把 `direction` 定下来（缺省时 `Direction.getRandom(random)` 消费一次
@@ -298,7 +325,7 @@ impl StateProvider {
                     Some(direction) => *direction,
                     None => DIRECTIONS[random.next_int(6) as usize],
                 };
-                let base = source.get_optional_state(world, random, pos)?;
+                let base = source.get_state_at(world, random, pos)?;
                 let state = with_property(base, "axis", axis_of(direction)).unwrap_or(base);
                 let state = with_property(state, "facing", direction).unwrap_or(state);
                 Some(if is_horizontal(direction) {

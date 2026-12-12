@@ -106,7 +106,7 @@ fn try_place_block(
     if !may_place {
         return;
     }
-    let Some(state) = provider.get_optional_state(world, random, pos) else {
+    let Some(state) = provider.get_state_at(world, random, pos) else {
         return;
     };
     world.set_block_with_heightmaps(pos.0, pos.1, pos.2, state);
