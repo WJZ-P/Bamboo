@@ -475,11 +475,10 @@ enum Victim {
 }
 
 /// [`Command::AreaEffectCloudApply`] 的落地：`serverTick` 里 `tickCount % 5 == 0` 的那段。
-/// 候选是碰撞盒相交的活体，生物按官方分区顺序在前、玩家在后。
+/// 玩家和生物按段及入段先后混排，缩到最小半径以下就停止。
 ///
 /// Lands [`Command::AreaEffectCloudApply`]: the `tickCount % 5 == 0` pass of `serverTick`.
-/// Candidates are living entities meeting the box, mobs in vanilla section order first,
-/// then players.
+/// Visit players and mobs together in section entry order until the radius falls below the minimum.
 pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
     let EntityKind::AreaEffectCloud(cloud) = &me.kind else {
         return;
@@ -495,14 +494,33 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
                 && mob.health > 0.0
                 && mob.mob_type != super::mob::MobType::ArmorStand
             {
-                candidates.push(Victim::Mob(other.uid, other.position));
+                let order = world.level().entities_table().section_order(other.uid);
+                candidates.push((
+                    (
+                        super::store::home_section_key(other.position),
+                        order,
+                        other.uid,
+                    ),
+                    Victim::Mob(other.uid, other.position),
+                ));
             }
         });
     // `getEntitiesOfClass(LivingEntity, box)` 缺省带 `NO_SPECTATORS`。
     // `getEntitiesOfClass(LivingEntity, box)` applies `NO_SPECTATORS` by default.
     world.level().for_each_player(&mut |player| {
-        if player.alive && !player.spectator && super::arrow::player_box(player).intersects(area) {
-            candidates.push(Victim::Player(player.uid, player.position));
+        if player.alive
+            && !player.spectator
+            && super::minecart::player_bounds(player).intersects(area)
+        {
+            let order = world.level().player_section_order(player.uid);
+            candidates.push((
+                (
+                    super::store::home_section_key(player.position),
+                    order,
+                    player.uid,
+                ),
+                Victim::Player(player.uid, player.position),
+            ));
         }
     });
     if candidates.is_empty() {
@@ -513,7 +531,8 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
         .attacker
         .and_then(|uid| world.level().entity_public(uid));
     let mut radius = cloud.radius;
-    for victim in candidates {
+    candidates.sort_unstable_by_key(|(key, _)| *key);
+    for (_, victim) in candidates {
         let (uid, position) = match victim {
             Victim::Mob(uid, position) | Victim::Player(uid, position) => (uid, position),
         };

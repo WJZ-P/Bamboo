@@ -624,7 +624,7 @@ impl Region {
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, mut player: Player) {
         if player.push_order == 0 {
-            player.push_order = self.entities.ids_handle().peek();
+            player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {

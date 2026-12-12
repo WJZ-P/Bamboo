@@ -3312,6 +3312,11 @@ impl Level for Recording<'_> {
         self.level.player_in_water_or_rain(player)
     }
 
+    fn player_section_order(&self, uid: EntityUid) -> u64 {
+        self.note_entities(20);
+        self.level.player_section_order(uid)
+    }
+
     fn player_is_op(&self, uid: EntityUid) -> bool {
         self.note_entities(20);
         self.level.player_is_op(uid)

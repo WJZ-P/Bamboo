@@ -46,9 +46,9 @@ pub(crate) struct Player {
     pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
     pub(crate) plugin_channels: std::collections::BTreeSet<String>,
-    /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
-    /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
-    pub(crate) push_order: i32,
+    /// 玩家和普通实体共用最近一次入段的顺序。
+    /// Order of the last section entry, shared with non-player entities.
+    pub(crate) push_order: u64,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
@@ -621,6 +621,10 @@ impl Player {
         crossed: bool,
     ) {
         if crossed {
+            use mc_bamboo_blocks::entity::store::{home_section_key, next_section_order};
+            if home_section_key(self.position) != home_section_key(position) {
+                self.push_order = next_section_order();
+            }
             self.in_block_state.take();
         }
         self.position = position;

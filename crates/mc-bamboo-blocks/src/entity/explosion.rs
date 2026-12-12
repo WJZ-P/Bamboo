@@ -1394,48 +1394,44 @@ fn hurt_entities_inner(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(Entit
             } else {
                 None
             };
-            targets.push(BlastEntry::Entity(BlastTarget {
-                uid,
-                position: row.public.position,
-                bounds: row.public.bounding_box(),
-                // 方向：点燃的 TNT 用脚底 `position()`，别的用 `getEyePosition()`。
-                // Direction: a primed TNT aims from `position()`, others from the eyes.
-                aim_height: if matches!(row.state.kind, super::KindState::Tnt { .. }) {
-                    0.0
-                } else {
-                    row.eye_height()
-                },
-                context: row.collision_context(),
-                dist,
-                kind,
-                team,
-            }));
+            let order = world.level().entities_table().section_order(uid);
+            targets.push((
+                (home_section_key(row.public.position), order, uid),
+                BlastEntry::Entity(BlastTarget {
+                    uid,
+                    position: row.public.position,
+                    bounds: row.public.bounding_box(),
+                    // 方向：点燃的 TNT 用脚底 `position()`，别的用 `getEyePosition()`。
+                    // Direction: a primed TNT aims from `position()`, others from the eyes.
+                    aim_height: if matches!(row.state.kind, super::KindState::Tnt { .. }) {
+                        0.0
+                    } else {
+                        row.eye_height()
+                    },
+                    context: row.collision_context(),
+                    dist,
+                    kind,
+                    team,
+                }),
+            ));
         });
-    // 玩家按所在段插进实体表的段顺序里：表已经按 (段键, uid) 排好，玩家的 uid 比实体都小，
-    // 所以插在同一段的实体前面。`blast_player` 只要碰撞箱和范围相交，所在段一定在官方扫的
-    // 段范围里，不必另筛。没有玩家时表原样不动。
-    // Slot players into the section order: the list is already sorted by (section key, uid)
-    // and a player's uid is below every entity's, so it goes before the entities of its
-    // section. A player whose box meets the area always has its home section in the scanned
-    // range, so no extra filter is needed. Without players the list stays untouched.
-    let mut players = Vec::new();
+    // 玩家与实体共用最近一次入段的顺序，重入后不再按原来的编号排序。
+    // A re-entering player or entity follows the section's current occupants.
     world.level().for_each_player(&mut |player| {
-        players.push((home_section_key(player.position), *player));
-    });
-    if !players.is_empty() {
-        players.sort_by_key(|(key, player)| (*key, player.uid));
-        let entities = std::mem::take(&mut targets);
-        let mut entities = entities.into_iter().peekable();
-        for (key, player) in players {
-            while let Some(entry) = entities.next_if(|entry| entry_key(entry) < (key, player.uid)) {
-                targets.push(entry);
-            }
-            targets.push(BlastEntry::Player(player));
+        if player.alive
+            && !player.spectator
+            && super::minecart::player_bounds(player).intersects(area)
+        {
+            let order = world.level().player_section_order(player.uid);
+            targets.push((
+                (home_section_key(player.position), order, player.uid),
+                BlastEntry::Player(*player),
+            ));
         }
-        targets.extend(entities);
-    }
+    });
+    targets.sort_unstable_by_key(|(key, _)| *key);
     let mut hit_players = Vec::new();
-    for target in targets {
+    for (_, target) in targets {
         match target {
             BlastEntry::Entity(target) => blast_entity(world, &facts, target),
             BlastEntry::Player(player) => {
@@ -1462,16 +1458,6 @@ fn hurt_entities_inner(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(Entit
 enum BlastEntry {
     Entity(BlastTarget),
     Player(PlayerView),
-}
-
-/// 表项的排序键 `(所在段的打包键, uid)`。
-///
-/// The sort key of an entry: `(packed home-section key, uid)`.
-fn entry_key(entry: &BlastEntry) -> (i64, EntityUid) {
-    match entry {
-        BlastEntry::Entity(target) => (home_section_key(target.position), target.uid),
-        BlastEntry::Player(player) => (home_section_key(player.position), player.uid),
-    }
 }
 
 /// `DamageSource.getEntity() instanceof Mob` 一类的判断：编号是表里的生物（盔甲架是活体但
@@ -2009,20 +1995,8 @@ fn blast_player(
     if player.spectator || !player.alive {
         return None;
     }
-    let half = f64::from(0.6_f32) / 2.0;
-    let height = f64::from(if player.sneaking { 1.5_f32 } else { 1.8_f32 });
     let feet = player.position;
-    let bounds = Aabb::new(
-        feet.x - half,
-        feet.y,
-        feet.z - half,
-        feet.x + half,
-        feet.y + height,
-        feet.z + half,
-    );
-    if !bounds.intersects(facts.area) {
-        return None;
-    }
+    let bounds = super::minecart::player_bounds(player);
     let dist = feet.distance_to_sqr(facts.center).sqrt() / facts.double_radius;
     if dist > 1.0 {
         return None;
@@ -3159,6 +3133,36 @@ mod entity_pass_tests {
             .filter(|event| matches!(event, GameEvent::EntityDie | GameEvent::EntityDamage))
             .collect();
         assert_eq!(events, [GameEvent::EntityDamage, GameEvent::EntityDie]);
+    }
+
+    #[test]
+    fn combat_section_order_paints_before_a_later_player() {
+        let mut level = TestLevel::new();
+        level.player_order = u64::MAX;
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(
+                3,
+                Vec3::new(2.0, 64.0, 1.5),
+            ));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        world.spawn_entity(Entity::painting(
+            BlockPos::new(3, 64, 1),
+            Direction::South,
+            mc_bamboo_data::painting::DEFAULT_VARIANT,
+        ));
+        blast_entities_for_test(&mut world, Vec3::new(1.0, 64.0, 1.0), 4.0, false, true);
+        let effects = world.drain_effects();
+        let painting = effects
+            .iter()
+            .position(|e| matches!(e, Effect::Sound { .. }))
+            .unwrap();
+        let player = effects
+            .iter()
+            .position(|e| matches!(e, Effect::HurtPlayer { target: 3, .. }))
+            .unwrap();
+        assert!(painting < player);
     }
 
     /// 玩家按所在段插进实体的段顺序：段 x = 0 里 uid 小的玩家排在画前面，段 x = 1 的玩家

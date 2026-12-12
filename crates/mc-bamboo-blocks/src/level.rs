@@ -1929,6 +1929,12 @@ pub trait Level: LevelSideState + LevelEntities {
         self.is_raining_at(feet) || self.is_raining_at(top)
     }
 
+    /// 玩家最近一次进入所在段的顺序，和实体表共用序号。
+    /// The player's latest section entry, on the same counter as the entity store.
+    fn player_section_order(&self, _uid: EntityUid) -> u64 {
+        0
+    }
+
     /// 刷怪蛋写入刷怪笼时检查的 `PlayerList.isOp`，与游戏模式无关。
     ///
     /// `PlayerList.isOp` for spawn eggs on spawners, independent of game mode.

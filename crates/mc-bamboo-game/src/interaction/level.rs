@@ -675,6 +675,12 @@ impl Level for RegionLevel<'_> {
         }))
     }
 
+    fn player_section_order(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> u64 {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or(0, |player| player.push_order)
+    }
+
     fn player_is_op(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
         self.players
             .get(&PlayerId(uid))
