@@ -12,12 +12,12 @@
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `zombie` | `zombie_flat_chase_` | — | — | `zombie_ride_chicken` | — | `zombie_reinforce_` | — | — | `zombie_ride_melee` | `zombie_door_` |
-| `skeleton` | `skeleton_bow_normal` | — | — | `spider_ride_chase` | — | 缺 | — | — | `skeleton_bow_normal` | `skeleton_freeze` |
+| `skeleton` | `skeleton_bow_normal` | — | — | `spider_ride_chase` | — | `activity_hostile_skeleton_wolf` | — | — | `skeleton_bow_normal` | `skeleton_freeze` |
 | `creeper` | `creeper_chase_` | — | — | — | — | `creeper_avoid_cat` | — | — | `creeper_ignited` | `creeper_powered` |
-| `spider` | `spider_chase_` | — | — | `spider_ride_jockey` | — | 缺 | — | — | `spider_chase_` | `spider_wall` |
+| `spider` | `spider_chase_` | — | — | `spider_ride_jockey` | — | `activity_hostile_spider_armadillo` | — | — | `spider_chase_` | `spider_wall` |
 | `enderman` | `enderman_stare` | — | — | — | — | `enderman_arrow` | — | — | `enderman_stare` | `enderman_place` |
-| `witch` | `witch_drink_speed` | — | — | — | — | 缺 | — | — | `witch_throw_near` | `witch_drink_fire` |
-| `drowned` | `drowned_water_chase_3` | — | — | `nautilus_jockey` | — | 缺 | — | — | `drowned_flat_chase_3` | `drowned_swim_up_3` |
+| `witch` | `witch_drink_speed` | — | — | — | — | `activity_hostile_witch_heal` | — | — | `witch_throw_near` | `witch_drink_fire` |
+| `drowned` | `drowned_water_chase_3` | — | — | `nautilus_jockey` | — | `activity_hostile_drowned_hurt` | — | — | `drowned_flat_chase_3` | `drowned_swim_up_3` |
 | `phantom` | `phantom_hunt` | — | — | — | — | `phantom_cat` | — | — | `phantom_hunt` | `phantom_burn` |
 
 ## 农场、坐骑和伙伴
@@ -35,7 +35,7 @@
 | `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `cat_relax_follow` | `cat_hunt_rabbit` | `cat_sit_furnace` |
 | `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | 缺 | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
 | `villager` | `villager_brain_sched_9000` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |
-| `iron_golem` | `golem_iron_idle` | — | — | — | — | 缺 | — | — | `golem_iron_attack` | `golem_offer_flower_` |
+| `iron_golem` | `golem_iron_idle` | — | — | — | — | `activity_hostile_iron_golem_hurt` | — | — | `golem_iron_attack` | `golem_offer_flower_` |
 | `bee` | `bee_full_hive_cycle` | 缺 | — | — | `bee_full_pollinate_crop` | `bee_full_anger_swarm` | `bee_full_night` | 缺 | `bee_full_anger_swarm` | `bee_full_switch_hive` |
 
 ## 其他陆地动物
@@ -81,26 +81,26 @@
 
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `bogged` | `bogged_bow_normal` | — | — | — | — | 缺 | — | — | `bogged_bow_normal` | `bogged_shear` |
+| `bogged` | `bogged_bow_normal` | — | — | — | — | `activity_hostile_bogged_wolf` | — | — | `bogged_bow_normal` | `bogged_shear` |
 | `breeze` | `breeze_slide` | — | — | — | — | 缺 | — | — | `breeze_shoot` | `breeze_jump` |
 | `camel_husk` | `camel_husk_ride_static` | — | — | `camel_husk_ride_static` | — | 缺 | — | — | 缺 | 单 `husk_jockey` |
-| `cave_spider` | `cave_spider_chase` | — | — | — | — | 缺 | — | — | `cave_spider_chase` | 缺 |
+| `cave_spider` | `cave_spider_chase` | — | — | — | — | `activity_hostile_cave_spider_armadillo` | — | — | `cave_spider_chase` | 缺 |
 | `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | 缺 | — | — | — | `copper_golem_oxidize` |
 | `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
 | `elder_guardian` | `elder_home_far` | — | — | — | — | 缺 | — | — | `laser_player_elder` | `elder_fatigue_survival` |
 | `evoker` | `evoker_summon` | — | — | 缺 | — | 缺 | — | — | `evoker_fangs_line` | `evoker_wololo` |
 | `giant` | — | — | — | — | — | 缺 | — | — | — | 缺 |
 | `guardian` | `guardian_swim` | — | — | — | — | `guardian_thorns_static` | — | — | `laser_player_normal` | `guardian_flop` |
-| `husk` | `zombie_husk` | — | — | 单 `husk_jockey` | — | 缺 | — | — | `zombie_husk_hunger_` | 缺 |
+| `husk` | `zombie_husk` | — | — | 单 `husk_jockey` | — | `activity_hostile_husk_hurt` | — | — | `zombie_husk_hunger_` | 缺 |
 | `illusioner` | `illusioner_blind_arrow` | — | — | — | — | 缺 | — | — | `illusioner_blind_arrow` | `illusioner_blind_arrow` |
-| `parched` | `parched_bow_normal` | — | — | 缺 | — | 缺 | — | — | `parched_bow_normal` | `parched_burn_day` |
+| `parched` | `parched_bow_normal` | — | — | 缺 | — | `activity_hostile_parched_wolf` | — | — | `parched_bow_normal` | `parched_burn_day` |
 | `pillager` | `pillager_patrol` | — | — | 缺 | — | 缺 | — | `pillager_patrol` | `pillager_crossbow_normal` | `raid_mob_banner` |
 | `ravager` | `raid_mob_ravager_crops` | — | — | 缺 | — | 缺 | — | — | `raid_mob_ravager_roar` | `raid_mob_ravager_crops` |
 | `silverfish` | `silverfish_merge` | — | — | — | — | `silverfish_wake` | — | — | `silverfish_melee` | `silverfish_merge` |
 | `skeleton_horse` | `skeleton_horse_ride_chase` | — | `undead_horse_tick` | `skeleton_horse_ride_chase` | — | 缺 | — | 缺 | — | `undead_horse_tick` |
 | `slime` | `slime_hop_` | — | — | — | — | `slime_split_` | — | — | `slime_chase_` | `slime_water` |
 | `snow_golem` | `golem_snow_idle` | — | — | — | — | `golem_snow_wet` | — | — | `golem_snow_shoot` | `golem_snow_shear` |
-| `stray` | `stray_bow_normal` | — | — | — | — | 缺 | — | — | `stray_bow_normal` | 缺 |
+| `stray` | `stray_bow_normal` | — | — | — | — | `activity_hostile_stray_wolf` | — | — | `stray_bow_normal` | 缺 |
 | `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | 缺 | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
 | `vex` | `vex_charge` | — | — | — | — | 缺 | — | — | `vex_charge` | `vex_life` |
 | `vindicator` | `raid_mob_vindicator_door` | — | — | 缺 | — | 缺 | — | — | 缺 | `raid_mob_vindicator_door` |
@@ -123,7 +123,7 @@
 | `piglin_brute` | `piglin_brute_home` | — | — | — | — | 缺 | — | — | `piglin_brute_attack` | 缺 |
 | `shulker` | `shulker_idle` | `shulker_duplicate` | — | — | — | `shulker_hurt` | — | — | `shulker_attack` | `shulker_teleport` |
 | `wither` | `wither_invul` | — | — | — | — | `wither_arrow` | — | — | `wither_skull` | `wither_explode` |
-| `wither_skeleton` | `wither_skeleton_stroll` | — | — | — | — | 缺 | — | — | `wither_skeleton_chase_` | `wither_skeleton_sun` |
+| `wither_skeleton` | `wither_skeleton_stroll` | — | — | — | — | `activity_hostile_wither_skeleton_wolf` | — | — | `wither_skeleton_chase_` | `wither_skeleton_sun` |
 | `zoglin` | `nether_zoglin_cow` | — | — | — | — | 缺 | — | — | `nether_zoglin_player` | `nether_zoglin_kill` |
 | `zombified_piglin` | `zombified_piglin_stroll` | — | — | `strider_jockey_` | — | `zombified_piglin_anger_` | — | — | `zombified_piglin_group` | `zombified_piglin_universal_` |
 

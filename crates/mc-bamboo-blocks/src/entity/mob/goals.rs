@@ -2759,7 +2759,14 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 0,
             );
             let ok = start_path.is_some() || within_melee_range(me, mob, target, ctx);
-            if mob.mob_type == super::MobType::Bee {
+            // 反击也能选中白天在岸上的玩家。先走父类的寻路和冷却，再检查目标。
+            // Retaliation can select a dry player in daylight. Check after pathfinding and cooldown.
+            if mob.mob_type == super::MobType::Drowned {
+                ok && super::drowned::ok_target(
+                    ctx,
+                    Some((target.position, combat_target_in_water(ctx, &target))),
+                )
+            } else if mob.mob_type == super::MobType::Bee {
                 ok && mob.anger.is_angry(now) && !mob.bee.has_stung()
             } else {
                 ok
@@ -3371,7 +3378,6 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
         Goal::Parrot(goal) => goal.can_continue(me, mob, ctx),
         Goal::Bee(goal) => goal.can_continue(me, mob, ctx),
         Goal::LeapAtTarget { .. } => !me.on_ground,
-        // `Drowned.DrownedAttackGoal.canContinueToUse`：僵尸的近战条件加 `okTarget`。
         Goal::RandomStroll { .. } | Goal::DrownedGoToWater { .. } => !mob.navigation.is_done(),
         Goal::DrownedSwimUp { stuck, .. } => {
             !*stuck
@@ -7178,7 +7184,7 @@ fn nearest_attackable(
         }
         // `Drowned.okTarget` 是玩家那条目标的子选择器：白天只打在水里的玩家。
         //
-        // The drowned's `okTarget` subselector: outside daylight it only targets wet players.
+        // The drowned's `okTarget` subselector: in daylight it only targets wet players.
         if mob.mob_type == super::MobType::Drowned
             && view.is_bright_outside()
             && !view

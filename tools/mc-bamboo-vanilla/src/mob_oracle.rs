@@ -1292,6 +1292,7 @@ struct CowStep {
 /// endermen, slimes, witches and drowned.
 fn zombie_style(name: &str) -> bool {
     [
+        "activity_",
         "zombie_",
         "parched_",
         "rabbit_",
@@ -3922,6 +3923,8 @@ impl Report {
                     22 => mc_bamboo_blocks::entity::mob::MobType::Cat,
                     23 => mc_bamboo_blocks::entity::mob::MobType::Parrot,
                     44 => mc_bamboo_blocks::entity::mob::MobType::Skeleton,
+                    45 => mc_bamboo_blocks::entity::mob::MobType::Stray,
+                    46 => mc_bamboo_blocks::entity::mob::MobType::Bogged,
                     40 => mc_bamboo_blocks::entity::mob::MobType::Creeper,
                     41 => mc_bamboo_blocks::entity::mob::MobType::Spider,
                     42 => mc_bamboo_blocks::entity::mob::MobType::CaveSpider,
@@ -5609,7 +5612,7 @@ impl Report {
             plain!(g);
             plain!(rm);
             plain!(w);
-            if name.starts_with("drowned_") {
+            if name.starts_with("drowned_") || name.starts_with("activity_hostile_drowned_") {
                 plain!(swimming);
             }
             bits64!(fd);
@@ -5647,7 +5650,8 @@ impl Report {
                 plain!(wolf_body_damage);
                 plain!(wolf_body_count);
             }
-            if name.starts_with("zombie_")
+            if name.starts_with("activity_")
+                || name.starts_with("zombie_")
                 || name.starts_with("drowned_")
                 || name.starts_with("skeleton_horse_")
             {

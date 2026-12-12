@@ -1480,6 +1480,7 @@ public final class MobOracle {
 
     /** 一个场景：方块、牛、玩家和中途的伤害。 */
     static final class Scene {
+        java.util.function.Predicate<Mob> witness;
         final String name;
         final Long2ObjectOpenHashMap<BlockState> blocks = new Long2ObjectOpenHashMap<>();
         /** 靴子槽的附魔（名字、等级）；冰霜行者 / 灵魂疾行场景用。 */
@@ -8530,9 +8531,52 @@ public final class MobOracle {
                     .setValue(net.minecraft.world.level.block.CarrotBlock.AGE, 7));
             rabbitRaid.mob(6, 0.5, 64.0, 0.5, 0.0F, 17L, 0);
             scenes.add(rabbitRaid);
+            activityScenes(scenes);
             equineScenes(scenes);
             TurtleScenes.add(scenes);
             return scenes;
+        }
+
+        private static Scene activity(List<Scene> scenes, String name, int kind, int age, long seed,
+                int ticks, java.util.function.Predicate<Mob> witness) {
+            Scene s = new Scene("activity_" + name).ticks(ticks).difficulty(2);
+            s.monstersBurn = false;
+            s.witness = witness;
+            ground(s, 16);
+            s.mob(kind, 0.5, 64.0, 0.5, 0.0F, seed, age);
+            scenes.add(s);
+            return s;
+        }
+
+        private static boolean running(Mob mob, Class<?> goal) {
+            return mob.getGoalSelector().getAvailableGoals().stream()
+                    .anyMatch(g -> g.isRunning() && goal.isInstance(g.getGoal()));
+        }
+
+        private static void activityScenes(List<Scene> scenes) {
+            record Species(String name, int kind) {}
+            for (Species species : List.of(new Species("skeleton", 44), new Species("parched", 61),
+                    new Species("stray", 45), new Species("bogged", 46), new Species("wither_skeleton", 91),
+                    new Species("spider", 41), new Species("cave_spider", 42))) {
+                boolean spider = species.kind == 41 || species.kind == 42;
+                Scene avoid = activity(scenes, "hostile_" + species.name + (spider ? "_armadillo" : "_wolf"),
+                        species.kind, 0, 57L, 100, m -> running(m, net.minecraft.world.entity.ai.goal.AvoidEntityGoal.class));
+                avoid.sensorDelay = 1;
+                avoid.mob(spider ? 13 : 8, 4.5, 64.0, 0.5, 0.0F, 11L, 0);
+                avoid.player(24.5, 64.0, 0.5, Items.AIR);
+            }
+            Scene witch = activity(scenes, "hostile_witch_heal", 51, 0, 57L, 150,
+                    m -> m.getHealth() < m.getMaxHealth()
+                            && ((net.minecraft.world.entity.monster.Witch) m).isDrinkingPotion());
+            witch.player(24.5, 64.0, 0.5, Items.AIR);
+            witch.hurts.add(new double[] {2, 0, 8.0, -2});
+            for (Species species : List.of(new Species("drowned", 52), new Species("iron_golem", 96),
+                    new Species("zombie", 1), new Species("husk", 2))) {
+                Scene hurt = activity(scenes, "hostile_" + species.name + "_hurt", species.kind, 0, 11L, 80,
+                        m -> m.getTarget() != null && m.getTarget() == m.getLastHurtByMob());
+                hurt.player(8.5, 64.0, 0.5, Items.AIR);
+                hurt.hurts.add(new double[] {2, 0, 1.0, 0});
+            }
         }
 
         /**
@@ -8769,7 +8813,7 @@ public final class MobOracle {
         setRule(official, GameRules.SPAWN_MONSTERS, !scene.name.equals("zombie_reinforce_disabled"));
         setRule(official, GameRules.FORGIVE_DEAD_PLAYERS, !scene.name.equals("wolf_forgive_off"));
         setRule(official, GameRules.UNIVERSAL_ANGER, scene.name.endsWith("_universal_on"));
-        if (scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
+        if (scene.name.startsWith("activity_") || scene.name.startsWith("zombie_") || scene.name.startsWith("fall_on_pig_")
                 || scene.name.startsWith("polar_bear_fight_")
                 || scene.name.startsWith("ocelot_hunt_") || scene.name.startsWith("cat_hunt_")
                 || scene.name.startsWith("cat_relax_")
@@ -40200,6 +40244,8 @@ public final class MobOracle {
                 case 41 -> new net.minecraft.world.entity.monster.spider.Spider(EntityTypes.SPIDER, level);
                 case 43 -> new net.minecraft.world.entity.monster.Enderman(EntityTypes.ENDERMAN, level);
                 case 42 -> new net.minecraft.world.entity.monster.spider.CaveSpider(EntityTypes.CAVE_SPIDER, level);
+                case 45 -> EntityTypes.STRAY.create(level, EntitySpawnReason.COMMAND);
+                case 46 -> EntityTypes.BOGGED.create(level, EntitySpawnReason.COMMAND);
                 case 44 -> new net.minecraft.world.entity.monster.skeleton.Skeleton(EntityTypes.SKELETON, level);
                 case 8 -> EntityTypes.WOLF.create(level, EntitySpawnReason.COMMAND);
                 case 7 -> EntityTypes.FOX.create(level, EntitySpawnReason.COMMAND);
@@ -40753,6 +40799,7 @@ public final class MobOracle {
         boolean visitedVillage = false;
         int offerStart = -1;
         int offerEnd = -1;
+        boolean witnessed = false;
         boolean llamaTargetedWolf = false;
         // 新场景的覆盖记录：猫趴下 / 过渡姿势 / 礼物件数、苦力怕躲避、捡起件数。
         // Coverage for the new scenes: cat lying / relaxing / gift items, creeper fleeing,
@@ -41179,6 +41226,12 @@ public final class MobOracle {
                             .append(',').append(Double.doubleToRawLongBits(tntEntity.getY()))
                             .append(',').append(Double.doubleToRawLongBits(tntEntity.getZ()))
                             .append(',').append(tntEntity.getFuse()).append(']');
+                }
+            }
+            if (scene.witness != null) {
+                witnessed |= scene.witness.test(mobs.getFirst());
+                if (tick == scene.ticks && !witnessed) {
+                    throw new AssertionError(scene.name + " did not exercise its intended behavior");
                 }
             }
             line.append(',').append(zombieStepJson(mobs, players, level));
