@@ -218,25 +218,33 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    if region.hook_mask
-        & mc_bamboo_plugin::HookMask::from(mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS)
-        != 0
-        || region.extended_hooks.requires_precise()
-    {
-        let activations = region
-            .entities
-            .hooks
-            .clone()
-            .scope(|| run_owned_entity_ticks(0, region, pool));
-        return (activations, true);
+    use mc_bamboo_plugin::abi::{ORDERED_DAMAGE_EVENTS, PRECISE_ENTITY_EVENTS};
+    let active = region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_DAMAGE_EVENTS);
+    if active != 0 || region.extended_hooks.requires_precise() {
+        let mut hooks = region.entities.hooks.clone();
+        if entity_threads == 0
+            || active & PRECISE_ENTITY_EVENTS != 0
+            || region.extended_hooks.requires_precise()
+        {
+            return (
+                hooks.scope(|| run_owned_entity_ticks::<false>(0, region, pool)),
+                true,
+            );
+        }
+        use mc_bamboo_blocks::entity::hooks::{DEATH, HURT};
+        hooks.mask &= HURT | DEATH;
+        return (
+            hooks.scope(|| run_owned_entity_ticks::<true>(entity_threads, region, pool)),
+            false,
+        );
     }
     (
-        run_owned_entity_ticks(entity_threads, region, pool),
+        run_owned_entity_ticks::<false>(entity_threads, region, pool),
         entity_threads == 0,
     )
 }
 
-fn run_owned_entity_ticks(
+fn run_owned_entity_ticks<const ORDERED: bool>(
     entity_threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
@@ -269,7 +277,7 @@ fn run_owned_entity_ticks(
         let outcome = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
         send_entity_effects(region, &outcome.effects)
     } else {
-        parallel_entity_ticks(entity_threads, region, pool)
+        parallel_entity_ticks_inner::<ORDERED>(entity_threads, region, pool)
     }
 }
 
@@ -414,7 +422,16 @@ pub(crate) fn release_local_entity_pool() {
 /// the detached drive, and tests calling this directly, have none and use the
 /// calling thread's own ([`local_entity_pool`]; with `threads = 1` it has no
 /// background thread at all).
+#[cfg(test)]
 pub(crate) fn parallel_entity_ticks(
+    threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    parallel_entity_ticks_inner::<false>(threads, region, pool)
+}
+
+fn parallel_entity_ticks_inner<const ORDERED: bool>(
     threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
@@ -427,12 +444,24 @@ pub(crate) fn parallel_entity_ticks(
         Some(_) => None,
         None => Some(local_entity_pool(threads)),
     };
-    let executor: &dyn mc_bamboo_blocks::entity::parallel::Executor = pool
+    let executor = pool
         .or(owned_pool.as_deref())
         .expect("上面二选一必有执行器");
 
     region.entities.begin_tick();
-    let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
+    let (computed, _melee) = with_entity_view(region, |view, entities| {
+        if ORDERED {
+            let (result, _candidates, _replays) =
+                mc_bamboo_blocks::entity::parallel::compute_with_damage(view, entities, executor);
+            (result, (_candidates, _replays))
+        } else {
+            (compute(view, entities, executor), (0, 0))
+        }
+    });
+    #[cfg(test)]
+    if ORDERED {
+        region.profiler.melee_preflight = _melee;
+    }
     region.profiler.lap(crate::profiler::Phase::EntityCompute);
     let (effects, deferred_paths) = {
         let (mut level, ticks) = region.entity_level();

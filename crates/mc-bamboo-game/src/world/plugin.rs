@@ -331,6 +331,9 @@ impl World {
 #[cfg(test)]
 #[path = "plugin/entity_tests.rs"]
 mod entity_tests;
+#[cfg(test)]
+#[path = "plugin/ordered_damage.rs"]
+mod ordered_damage;
 
 #[cfg(test)]
 #[path = "plugin/block_event_tests.rs"]

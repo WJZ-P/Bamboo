@@ -854,6 +854,8 @@ pub(crate) struct Profiler {
     phase_durations: [u64; Phase::ALL.len()],
     #[cfg(test)]
     pub(crate) entity_window: Option<(Instant, Instant, bool)>,
+    #[cfg(test)]
+    pub(crate) melee_preflight: (usize, usize),
     /// 上一次 `lap_sub` 或 `end_sub` 的时刻；只在子段计时期间有效。
     sub_start: Instant,
     /// 正在计时的子段。`None` 表示没有未闭合的子段。
@@ -964,6 +966,8 @@ impl Profiler {
             phase_durations: [0; Phase::ALL.len()],
             #[cfg(test)]
             entity_window: None,
+            #[cfg(test)]
+            melee_preflight: (0, 0),
             sub_start: now,
             open_sub: None,
             tick_start: now,
