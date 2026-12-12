@@ -736,6 +736,7 @@ impl<'a> Generator<'a> {
         // (surface rules, carvers, features, light) treat that volume as empty, matching
         // "the deep part has not been generated yet". That is the cost the measurement
         // experiment is after.
+        let substance_rows = aquifer.substance_rows(density_min_y, density_height);
         for z in 0..16 {
             let block_z = chunk_z * 16 + z;
             for x in 0..16 {
@@ -744,6 +745,15 @@ impl<'a> Generator<'a> {
                 let column = &density[start..start + density_height as usize];
                 let slot = (x * 16 + z) as usize;
                 let rows = &mut layers[(density_min_y - min_y) as usize..];
+                // 上部无流体更新，非正密度保留初始化的空气。
+                // Dry rows cannot request fluid updates. Leave nonpositive densities as air.
+                let (column, dry) = column.split_at(substance_rows);
+                let (rows, upper) = rows.split_at_mut(substance_rows);
+                for (&value, row) in dry.iter().zip(upper).rev() {
+                    if value > 0.0 {
+                        row[slot] = self.default_block;
+                    }
+                }
                 for (local_y, (&value, row)) in column.iter().zip(rows).enumerate().rev() {
                     let block_y = density_min_y + local_y as i32;
                     let value = f64::from(value);

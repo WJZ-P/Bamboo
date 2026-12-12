@@ -210,6 +210,18 @@ impl<'a> Aquifer<'a> {
         self.skip_sampling_above_y
     }
 
+    /// 连续方块列中需要调用含水层的底部行数。再往上只可能是默认方块或空气。
+    /// Number of bottom rows needing the aquifer in a unit-step column. Higher rows are solid or air.
+    pub(super) fn substance_rows(&self, min_y: i32, height: i32) -> usize {
+        let dry_from = if self.disabled {
+            self.sea_level
+        } else {
+            self.sea_level
+                .max(self.skip_sampling_above_y.saturating_add(1))
+        };
+        dry_from.saturating_sub(min_y).clamp(0, height) as usize
+    }
+
     /// `computeSubstance(x, y, z, density)`：`null` 表示用维度的默认方块（石头）。
     #[inline]
     pub fn compute_substance(
@@ -812,6 +824,35 @@ fn shift4(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dry_columns_begin_above_the_grid_and_at_or_above_sea_level() {
+        let mut aquifer = Aquifer::new_disabled(
+            crate::random::PositionalFactory::Legacy { seed: 73 },
+            63,
+            1,
+            2,
+            0,
+        );
+        aquifer.skip_sampling_above_y = 90;
+        assert_eq!(aquifer.substance_rows(-64, 384), 127);
+        aquifer.disabled = false;
+        assert_eq!(aquifer.substance_rows(-64, 384), 155);
+        assert_eq!(aquifer.substance_rows(91, 17), 0);
+        assert_eq!(aquifer.substance_rows(-64, 32), 32);
+        aquifer.skip_sampling_above_y = 61;
+        assert_eq!(aquifer.substance_rows(-64, 384), 127);
+        let mut context = Context::uncached();
+        for y in [63, 64, 319] {
+            for density in [-1.0, -0.0, 0.0, 0.125] {
+                assert_eq!(
+                    aquifer.compute_substance(&mut context, 0, y, 0, density),
+                    if density > 0.0 { None } else { Some(0) }
+                );
+                assert!(!aquifer.should_schedule_fluid_update());
+            }
+        }
+    }
 
     #[test]
     fn nearest_matches_full_distance_sort_across_columns_and_grid_boundaries() {
