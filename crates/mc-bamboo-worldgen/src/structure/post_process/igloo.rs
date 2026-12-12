@@ -10,6 +10,8 @@ use crate::{
     feature::world::{FeatureWorld, HeightmapKind},
     random::WorldgenRandom,
     structure::{
+        BoundingBox,
+        jigsaw::place::place_entities,
         pieces::{Box, Piece},
         template::StructureTemplate,
         template_place::{
@@ -71,13 +73,13 @@ fn settings(rotation: i32, part: &Part) -> PlaceSettings {
         .with_processors(vec![Processor::Ignore(IGNORE_STRUCTURE_BLOCK)])
 }
 
-/// `IglooPieces.IglooPiece.postProcess` 的方块部分。
+/// `IglooPieces.IglooPiece.postProcess` 的方块和实体。
 ///
 /// 只处理与本区块盒相交的结构件；调用方按 `StructureStart.placeInChunk` 的编排决定调哪些。
 /// 官方在 `postProcess` 里把 `boundingBox` 改成校正后的盒子（`templatePosition` 最后还原），
 /// 所以这里也只改 `piece.bb`。
 ///
-/// The block part of `IglooPieces.IglooPiece.postProcess`. The caller decides which
+/// Blocks and entities in `IglooPieces.IglooPiece.postProcess`. The caller decides which
 /// pieces to run, following `StructureStart.placeInChunk`. Vanilla leaves the corrected
 /// `boundingBox` on the piece (and restores `templatePosition`), so only `piece.bb` is
 /// updated here.
@@ -125,6 +127,31 @@ pub fn igloo(
         &mut handle_data_marker,
     );
     piece.bb = outcome.bounding_box;
+    if outcome.placed && !template.entities.is_empty() {
+        // 把绕支点旋转多出的平移加到原点，整数和浮点位置共用。雪屋沿用缺省的 finalizeEntities=false。
+        // Fold the pivot translation into the origin for both transforms. Igloos leave finalizeEntities off.
+        let (dx, _, dz) = settings.relative((0, 0, 0));
+        let [min_x, min_y, min_z, max_x, max_y, max_z] = chunk_bb;
+        let bounds = BoundingBox {
+            min_x,
+            min_y,
+            min_z,
+            max_x,
+            max_y,
+            max_z,
+        };
+        let mut entities = place_entities(
+            &template,
+            (corrected.0 + dx, corrected.1, corrected.2 + dz),
+            settings.mirror as u32,
+            settings.rotation as u32,
+            Some(bounds),
+        );
+        for entity in &mut entities {
+            entity.finalize = false;
+        }
+        world.template_entities.extend(entities);
+    }
 
     if template_name == IGLOO.template {
         let offset = settings.relative((3, 0, 5));

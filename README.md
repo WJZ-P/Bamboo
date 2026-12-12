@@ -1142,8 +1142,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   一点点概率，以及村庄的猫按满月抽花色（第 0 刻是满月，黑猫的概率和官方满月夜一样）；② 主世界的区域随机源是
   Xoroshiro，世界随机源只能是 `LegacyRandom`（用区域随机源的第一个 `long` 当种子），所以主世界结构生物的
   取数和官方不同、分布相同；结构件生物和模板实体同在一个区块时，取数先后也和官方按结构件交错的顺序不同；
-  主世界的结构生物只有游戏内单测，没有逐只和官方对拍（官方侧假世界里这些实体是惰性的）；③ 雪屋地下室的村民和
-  僵尸村民（模板实体，官方不 finalize）还没放。
+  主世界的结构生物只有游戏内单测，没有逐只和官方对拍（官方侧假世界里这些实体是惰性的）。
+  雪屋地下室的村民和僵尸村民随模板按旋转支点、校正高度和区块边界放置，不跑 `finalizeSpawn`，保留模板里的牧师职业。
 - **接进游戏**（`docs/worldgen.md`「接进游戏」）：`server.properties` 的 `level-seed` /
   `level-type` / `generator-settings` / `generate-structures` 生效，认 `normal` / `flat` /
   `large_biomes` / `amplified`；`World::build` 对非 flat 世界用 `PipelineKind::Staged` 按
