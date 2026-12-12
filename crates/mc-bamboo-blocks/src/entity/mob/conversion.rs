@@ -859,12 +859,35 @@ pub(crate) fn zombie_killed_villager(
     if source.villager_conversion_roll.is_some_and(|roll| roll) {
         return false;
     }
-    convert_and_discard(
-        me,
-        mob,
-        ctx,
-        super::MobType::ZombieVillager,
-        super::zombie_villager::ZOMBIE_INFECTED_EVENT,
-        false,
-    )
+    if !convert_and_discard(me, mob, ctx, MobType::ZombieVillager, NO_LEVEL_EVENT, false) {
+        return false;
+    }
+    // 感染事件由攻击者发出。近战时攻击者可能正在推进，三叉戟则要回查溺尸。
+    // The attacker emits the infection event. A melee attacker may be ticking outside
+    // the store, while a trident needs the drowned's position instead of its own.
+    let mut silent = source.zombie_silent;
+    let mut pos = source
+        .position
+        .map_or_else(|| me.block_position(), mc_bamboo_core::BlockPos::containing);
+    if source.direct != source.attacker
+        && let Some(uid) = source.attacker
+    {
+        ctx.with_other(uid, &mut |attacker| {
+            if let crate::entity::KindPublic::Mob(mob) = &attacker.kind {
+                silent = mob.silent;
+                pos = mc_bamboo_core::BlockPos::containing(attacker.position);
+            }
+        });
+    }
+    if !silent {
+        ctx.emit(
+            Command::MobLevelEvent {
+                event: super::zombie_villager::ZOMBIE_INFECTED_EVENT,
+                pos,
+                data: 0,
+            },
+            me,
+        );
+    }
+    true
 }

@@ -259,11 +259,11 @@ pub fn start_converting(mob: &mut Mob, player: Option<[u8; 16]>, time: i32, diff
     mob.needs_sync = true;
 }
 
-/// 每刻的转化进度：`nextFloat() < 0.01` 时扫 `x/y/z ∈ [floor-4, floor+4)`，
+/// 每刻的转化进度：`nextFloat() < 0.01` 时扫 `x/y/z ∈ [trunc-4, trunc+4)`，
 /// 最多 14 个 `#speeds_up_zombie_villager_curing` 方块；每个命中方块抽一次
 /// `nextFloat() < 0.3`，命中就多减一刻。
 ///
-/// Per-tick conversion progress: with `nextFloat() < 0.01`, scan the 9×9×9 box
+/// Per-tick conversion progress: with `nextFloat() < 0.01`, scan the 8×8×8 box
 /// around the mob for up to 14 tagged blocks. Each tagged block draws one
 /// `nextFloat() < 0.3` and adds one extra tick of progress.
 pub fn conversion_progress(me: &mut Entity, view: &dyn BlockView) -> i32 {

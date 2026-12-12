@@ -3386,6 +3386,9 @@ pub struct DamageSource {
     /// Whether the attacker of `Zombie.killedEntity` is a zombie. Callers fill it
     /// for external damage sources (arrows, players, commands).
     pub attacker_is_zombie: bool,
+    /// 僵尸感染村民时，事件 1026 看攻击者的静音标志。
+    /// The attacking zombie's silence controls infection event 1026.
+    pub zombie_silent: bool,
     /// `getEntity()` 是不是 `LivingEntity`。几乎所有带造成者的伤害都是；下落方块
     /// 是例外：它自己既是直接实体又是造成者（`DamageSources.source(type, entity)`），
     /// 受害者不能把它记成 `lastHurtByMob`。
@@ -3495,6 +3498,7 @@ impl DamageSource {
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            zombie_silent: false,
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
@@ -3640,6 +3644,7 @@ impl DamageSource {
             charged_creeper: false,
             villager_conversion_roll: None,
             attacker_is_zombie: false,
+            zombie_silent: false,
             causing_living: true,
             disable_blocking_seconds: 0.0,
             direct_piercing: false,

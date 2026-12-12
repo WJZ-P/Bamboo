@@ -24698,6 +24698,8 @@ public final class MobOracle {
         java.util.List<String> names = java.util.List.of(
                 "zombie_villager_infect_easy", "zombie_villager_infect_normal_true",
                 "zombie_villager_infect_normal_false", "zombie_villager_infect_hard",
+                "zombie_villager_infect_quiet_zombie_hard", "zombie_villager_infect_quiet_victim_hard",
+                "zombie_villager_cure_equipment",
                 "zombie_villager_cure_bars", "zombie_villager_cure_bed",
                 "zombie_villager_cure_plain", "zombie_villager_cure_no_weakness",
                 "zombie_villager_cure_far", "zombie_villager_cure_discount",
@@ -24801,6 +24803,10 @@ public final class MobOracle {
         }
         // 加速方块放在 4 格（生效）和 5 格（不生效）处，用来检验半径。
         // Speed-up blocks at 4 (in range) and 5 (out of range) blocks.
+        if (bars) {
+            world.blocks.put(BlockPos.asLong(-4, 61, 0), Blocks.IRON_BARS.defaultBlockState());
+            world.blocks.put(BlockPos.asLong(3, 61, 0), Blocks.IRON_BARS.defaultBlockState());
+        }
         if (bars || far) {
             world.blocks.put(BlockPos.asLong(4, 61, 0), Blocks.IRON_BARS.defaultBlockState());
             world.blocks.put(BlockPos.asLong(5, 61, 0), Blocks.IRON_BARS.defaultBlockState());
@@ -24837,14 +24843,15 @@ public final class MobOracle {
             victim.setHealth(20.0F);
             tracked.add(victim);
             world.tracked.add(victim);
+            zombie.setSilent(name.endsWith("_quiet_zombie_hard"));
+            victim.setSilent(name.endsWith("_quiet_victim_hard"));
             victim.hurtServer(world, world.damageSources().mobAttack(zombie), 20.0F);
         } else {
             patient = (net.minecraft.world.entity.monster.zombie.ZombieVillager)
                     EntityTypes.ZOMBIE_VILLAGER.create(world, EntitySpawnReason.COMMAND);
             setRandom(patient, 134L);
-            // 构造顺序：UUID 两个 nextLong、随机职业、朝向、9 个传感器延迟。
-            // Constructor order: two UUID longs, the random profession, the
-            // facing and nine sensor delays.
+            // 两边在第一个治疗刻前对齐随机源，使本刻必定扫描加速方块。
+            // Align the fixture randoms so the first cure tick scans for blocks.
             patient.setUUID(net.minecraft.util.Mth.createInsecureUUID(patient.getRandom()));
             patient.getRandom().nextInt(net.minecraft.core.registries.BuiltInRegistries.VILLAGER_PROFESSION.size());
             patient.getRandom().nextFloat();
@@ -24857,6 +24864,18 @@ public final class MobOracle {
             patient.setNoAi(true);
             tracked.add(patient);
             world.tracked.add(patient);
+            if (name.endsWith("_equipment")) {
+                var binding = official.registries.lookupOrThrow(Registries.ENCHANTMENT)
+                        .getOrThrow(Enchantments.BINDING_CURSE);
+                for (var slot : List.of(EquipmentSlot.HEAD, EquipmentSlot.FEET)) {
+                    var stack = new ItemStack(slot == EquipmentSlot.HEAD ? Items.IRON_HELMET : Items.IRON_BOOTS);
+                    stack.enchant(binding, 1);
+                    patient.setItemSlot(slot, stack);
+                }
+                patient.setItemSlot(EquipmentSlot.CHEST, new ItemStack(Items.IRON_CHESTPLATE));
+                patient.setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.IRON_SWORD));
+                patient.setGuaranteedDrop(EquipmentSlot.MAINHAND);
+            }
             if (cure && !noWeakness) {
                 patient.addEffect(new net.minecraft.world.effect.MobEffectInstance(
                         net.minecraft.world.effect.MobEffects.WEAKNESS, 1000));
@@ -24876,7 +24895,8 @@ public final class MobOracle {
         boolean discounted = false;
         var frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
-            world.levelEvents.clear();
+            var drops = new ArrayList<long[]>();
+            if (tick > 0) world.levelEvents.clear();
             if (tick > 0) {
                 world.gameTime++;
                 for (var entity : new java.util.ArrayList<>(tracked)) {
@@ -24889,6 +24909,12 @@ public final class MobOracle {
                     if (entity instanceof net.minecraft.world.entity.Mob && !tracked.contains(entity)) {
                         tracked.add(entity);
                         world.tracked.add(entity);
+                    }
+                    if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        var stack = item.getItem();
+                        drops.add(new long[]{BuiltInRegistries.ITEM.getId(stack.getItem()),
+                                stack.getCount(), Double.doubleToRawLongBits(item.getX()),
+                                Double.doubleToRawLongBits(item.getY()), Double.doubleToRawLongBits(item.getZ())});
                     }
                 }
                 world.spawned.clear();
@@ -24920,6 +24946,17 @@ public final class MobOracle {
                             .append(",\"level\":").append(zv.getVillagerData().level())
                             .append(",\"xp\":").append(zv.getVillagerXp());
                 }
+                if (name.endsWith("_equipment") && entity instanceof Villager healed) {
+                    var binding = official.registries.lookupOrThrow(Registries.ENCHANTMENT)
+                            .getOrThrow(Enchantments.BINDING_CURSE);
+                    var inventory = new ArrayList<int[]>();
+                    for (int slot = 0; slot < 8; slot++) {
+                        var stack = healed.getSlot(300 + slot).get();
+                        if (!stack.isEmpty()) inventory.add(new int[]{slot, BuiltInRegistries.ITEM.getId(stack.getItem()),
+                                stack.getCount(), stack.getEnchantments().getLevel(binding)});
+                    }
+                    frames.append(",\"inventory\":").append(Arrays.deepToString(inventory.toArray()));
+                }
                 if (curer != null && entity instanceof Villager healed) {
                     healed.setOffers(priceOffers());
                     Method prices = Villager.class.getDeclaredMethod("updateSpecialPrices", Player.class);
@@ -24937,7 +24974,8 @@ public final class MobOracle {
                 if (i != 0) frames.append(',');
                 frames.append(java.util.Arrays.toString(world.levelEvents.get(i)));
             }
-            frames.append("],\"seed\":").append(randomSeed(random))
+            frames.append("],\"drops\":").append(Arrays.deepToString(drops.toArray()))
+                    .append(",\"seed\":").append(patient == null || patient.isRemoved() ? 0 : randomSeed(patient))
                     .append(",\"removed\":").append(tracked.stream().filter(net.minecraft.world.entity.Entity::isRemoved).count())
                     .append('}');
         }

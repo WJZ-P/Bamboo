@@ -31,7 +31,7 @@
 | 村民 | 声望和英雄价格 | 逐事件 | `trade-oracle` | 正负声望、玩家隔离和调价 |
 | 村民 | 补货 | 逐刻 | `villager_trade_restock` | 使用次数和需求 |
 | 村民 | 需求改变实付价格 | 逐刻 | `villager_trade_demand` | 热销涨价、负需求、堆叠上限和每笔实付数量 |
-| 村民 | 治愈折扣 | 逐刻 | `zombie_villager_cure_discount`、`trade-oracle` | 治疗者在线时转化后的声望和实付数量，另验重复治愈 |
+| 村民 | 治愈折扣 | 逐刻 | `zombie_villager_cure_discount`、`zombie_villager_cure_equipment`、`zombie_villager_infect_quiet_`、`trade-oracle` | 治疗者在线时转化后的声望和实付数量，另验重复治愈 |
 | 村民 | 恐慌召唤铁傀儡 | 逐刻 | `villager_life_golem` | 召唤位置和记忆 |
 | 村民 | 八卦召唤铁傀儡 | 逐刻 | `villager_life_gossip_golem`、`villager_life_gossip_four` | 五人召唤、四人对照与冷却 |
 | 村民 | 被闪电转化 | 逐事件 | `thunder_villager_easy`、`thunder_villager_peaceful` | 女巫、持久化、钟票及和平难度对照 |

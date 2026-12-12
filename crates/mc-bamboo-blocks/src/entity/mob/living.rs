@@ -5318,6 +5318,7 @@ impl MeleeHit {
                     matches!(other.kind, KindPublic::Mob(public) if public.mob_type == MobType::Villager
                         && public.health > 0.0 && public.health <= self.amount)) {
                     self.source = self.source.with_zombie_attacker();
+                    self.source.zombie_silent = mob.silent;
                     if ctx.blocks().difficulty() == 2 {
                         self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
                     }
