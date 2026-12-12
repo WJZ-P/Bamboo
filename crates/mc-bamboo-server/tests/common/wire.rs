@@ -495,13 +495,22 @@ pub struct PlayerPosition {
     pub x: f64,
     pub y: f64,
     pub z: f64,
-    /// `Relative` 的位集；只可能有朝向两位（[`ROTATION_RELATIVE`]）。
-    /// The `Relative` bit set; only the two rotation bits can be set.
+    /// 包中的速度向量 / Velocity as encoded on the wire.
+    pub delta: (f64, f64, f64),
+    /// 水平角 / Yaw.
+    pub yaw: f32,
+    /// 俯仰角 / Pitch.
+    pub pitch: f32,
+    /// 保留速度与朝向的相对标志 / Raw relative motion and rotation flags.
     pub relatives: i32,
 }
 
 /// `Relative.Y_ROT | Relative.X_ROT`。
 pub const ROTATION_RELATIVE: i32 = 0b1_1000;
+
+/// `Relative.DELTA` 包含三个速度分量和按朝向旋转速度的标志。
+/// `Relative.DELTA` includes the three velocity axes and rotation of the velocity vector.
+pub const DELTA_RELATIVE: i32 = 0x20 | 0x40 | 0x80 | 0x100;
 
 impl Packet for PlayerPosition {
     const ID: i32 = clientbound::PLAYER_POSITION;
@@ -509,19 +518,12 @@ impl Packet for PlayerPosition {
     fn read(reader: &mut Reader<'_>) -> Self {
         let id = varint(reader);
         let (x, y, z) = (double(reader), double(reader), double(reader));
-        for _ in 0..3 {
-            double(reader);
-        }
-        float(reader);
-        float(reader);
-        // 位置（x / y / z 三位）和速度各位总是绝对的；朝向可以是相对的：`/tp <坐标>` 不改朝向，
-        // 官方发「朝向相对」（`Y_ROT | X_ROT` = 24）。
-        // Position (the x / y / z bits) and the delta bits are always absolute;
-        // rotation may be relative: `/tp <coordinates>` keeps the rotation, and
-        // the official server sends "rotation relative" (`Y_ROT | X_ROT` = 24).
+        let delta = (double(reader), double(reader), double(reader));
+        let yaw = float(reader);
+        let pitch = float(reader);
         let relatives = int(reader);
         assert_eq!(
-            relatives & !ROTATION_RELATIVE,
+            relatives & !(ROTATION_RELATIVE | DELTA_RELATIVE),
             0,
             "positions are always absolute"
         );
@@ -530,6 +532,9 @@ impl Packet for PlayerPosition {
             x,
             y,
             z,
+            delta,
+            yaw,
+            pitch,
             relatives,
         }
     }
