@@ -2143,6 +2143,18 @@ impl LevelEntities for Recording<'_> {
         value
     }
 
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        self.note_entities(3);
+        let value = self.level.with_tick_entity_public(uid, row, visit);
+        self.read(None, K_ENTITIES, (3_u8, uid, value));
+        value
+    }
+
     fn for_each_entity_of_types_in(
         &self,
         area: Aabb,

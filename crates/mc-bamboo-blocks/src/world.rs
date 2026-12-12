@@ -6782,11 +6782,16 @@ impl<'a> World<'a> {
         // 和并行驱动、降频计划用同一份名单（静止的装饰实体不在里面）。
         // The same list the parallel driver and the throttle plans use (idle decor
         // entities are not on it).
-        let (uids, chunks) = self.level.entities_table().exact_tick_list();
+        let (entries, chunks) = self.level.entities_table().exact_tick_list();
         for chunk in chunks {
             self.level.mark_entity_chunk_dirty(chunk);
         }
-        self.tick_entity_rows(uids, &plans);
+        self.tick_entity_rows(
+            entries
+                .into_iter()
+                .map(|(uid, row)| (uid, Some(row as usize))),
+            &plans,
+        );
     }
 
     /// 冻结时玩家骑着的根载具，以及随其递归 tick 的乘客。
@@ -6794,19 +6799,19 @@ impl<'a> World<'a> {
     pub(crate) fn tick_player_vehicles(&mut self, roots: Vec<EntityUid>) {
         self.level.begin_entity_tick();
         self.level.begin_path_tick();
-        self.tick_entity_rows(roots, &[]);
+        self.tick_entity_rows(roots.into_iter().map(|uid| (uid, None)), &[]);
     }
 
     fn tick_entity_rows(
         &mut self,
-        uids: Vec<EntityUid>,
+        entries: impl Iterator<Item = (EntityUid, Option<usize>)>,
         plans: &[crate::entity::ctx::ThrottlePlan],
     ) {
-        for (index, id) in uids.into_iter().enumerate() {
+        for (index, (id, row)) in entries.enumerate() {
             // 先只看公开数据，决定这一刻要不要把它取出来。
             // Peek at the public data first to decide whether to take it out.
             let mut peek = None;
-            self.level.with_entity_public(id, &mut |public| {
+            self.level.with_tick_entity_public(id, row, &mut |public| {
                 peek = Some((
                     public.vehicle.is_some(),
                     public.removed,
@@ -7982,6 +7987,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn tick_row_hint_reads_live_state_and_rejects_a_reused_slot() {
+        use crate::LevelEntities;
+
+        let mut level = TestLevel::new();
+        let at = Vec3::new(-0.5, 64.0, 0.5);
+        let uid = level.entities_table_mut().spawn(Entity::cow(at));
+        let entry = level.entities_table().exact_tick_list().0[0];
+        let hint = Some(entry.1 as usize);
+        assert_eq!(entry.0, uid);
+        let current = |level: &TestLevel| {
+            let mut value = None;
+            let found = level.with_tick_entity_public(uid, hint, &mut |public| {
+                value = Some((public.uid, public.position));
+            });
+            assert_eq!(found, value.is_some());
+            value
+        };
+        let moved = Vec3::new(17.5, 64.0, 0.5);
+        level
+            .entities_table_mut()
+            .with_mut(uid, |entity| entity.position = moved);
+        assert_eq!(current(&level), Some((uid, moved)));
+        let taken = level.entities_table_mut().take_row(uid).unwrap();
+        let other = level.entities_table_mut().spawn(Entity::cow(at));
+        assert_eq!(level.entities_table().row_of(other), hint);
+        assert_eq!(current(&level), None);
+        level.entities_table_mut().insert_row_preserving(taken);
+        assert_ne!(level.entities_table().row_of(uid), hint);
+        assert_eq!(current(&level), Some((uid, moved)));
+    }
+
     /// 骑乘边界照官方 `ServerLevel.tickPassenger`：tick 名单拍好以后才生成、挂到这一刻还没
     /// tick 的载具上的乘客，载具 tick 时它跟着 `rideTick`（官方 `entityTickList.contains`
     /// 为真）；它不在开头那份名单里，不会再单独 tick 一次。
@@ -8008,7 +8045,7 @@ mod tests {
         assert!(world.entity(rider).is_some(), "生成当场入表");
         world.with_entity_mut(rider, &mut |entity| entity.vehicle = Some(cart));
         world.with_entity_mut(cart, &mut |entity| entity.passengers.push(rider));
-        world.tick_entity_rows(uids, &[]);
+        world.tick_entity_rows(uids.into_iter().map(|uid| (uid, None)), &[]);
         assert_eq!(world.entity(cart).unwrap().tick_count, 1);
         assert_eq!(
             world.entity(rider).unwrap().tick_count,

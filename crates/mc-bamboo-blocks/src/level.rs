@@ -647,6 +647,16 @@ pub trait LevelEntities {
             None => false,
         }
     }
+    /// 按精确 tick 名单借读当前公开数据。行号可能因本刻前面的操作过期。
+    /// Borrow live public data for an exact tick. Earlier entities may have invalidated the hint.
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        _row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        self.with_entity_public(uid, visit)
+    }
     /// 空间索引范围查询，按 uid 升序访问。
     fn for_each_entity_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic));
     /// 同 [`Self::for_each_entity_in`]，但只访问 `types` 里那几种注册表实体类型。
@@ -874,6 +884,24 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             }
             None => false,
         }
+    }
+
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        let table = self.entities_table();
+        let public = row
+            .and_then(|hint| table.row_at(hint))
+            .map(|entry| &entry.public)
+            .filter(|public| public.uid == uid)
+            .or_else(|| table.public_at(uid));
+        if let Some(public) = public {
+            visit(public);
+        }
+        public.is_some()
     }
 
     fn for_each_entity_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic)) {

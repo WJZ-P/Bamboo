@@ -4311,20 +4311,25 @@ impl EntityStore {
         out
     }
 
-    /// 精确驱动只需要按 uid 升序的名单，顺手收集跳过的装饰实体要存盘的区块。
-    /// The exact driver needs only the ordered uids. Collect chunks to save for skipped
-    /// decor in the same pass.
-    pub(crate) fn exact_tick_list(&self) -> (Vec<EntityUid>, BTreeSet<ChunkPos>) {
-        let mut uids = Vec::with_capacity(self.len());
+    /// 精确驱动按 uid 升序取名单。行号只是提示，使用前要核对 uid，不能提前读本刻的状态。
+    /// The exact driver takes ordered uids with row hints. Verify the uid at use and read live state.
+    pub(crate) fn exact_tick_list(&self) -> (Vec<(EntityUid, u32)>, BTreeSet<ChunkPos>) {
+        let mut entries = Vec::with_capacity(self.len());
         let mut chunks = BTreeSet::new();
-        for public in self.iter_public() {
+        for &row in self.index.values() {
+            let Some(entry) = self.slots[row].as_ref() else {
+                continue;
+            };
+            let public = &entry.public;
             if public.is_idle_decor() {
                 chunks.insert(public.chunk_position());
             } else {
-                uids.push(public.uid);
+                // 与 uid 合为 8 字节。即使行号截断也只会回退到按 uid 查找。
+                // Keep the pair at eight bytes. A truncated hint falls back to uid lookup.
+                entries.push((public.uid, row as u32));
             }
         }
-        (uids, chunks)
+        (entries, chunks)
     }
 
     /// 并行算阶段的只读名单：uid 升序的 ID 和对应的槽位行号。
@@ -5383,7 +5388,15 @@ mod tests {
         let rider = store.spawn(Entity::decor(entity_type::TEXT_DISPLAY, at).unwrap());
         store.with_mut(rider, |entity| entity.vehicle = Some(cow));
         store.begin_tick();
-        let (uids, chunks) = store.exact_tick_list();
+        let (entries, chunks) = store.exact_tick_list();
+        let uids: Vec<_> = entries.iter().map(|&(uid, _)| uid).collect();
+        assert_eq!(
+            entries
+                .iter()
+                .map(|&(_, row)| row as usize)
+                .collect::<Vec<_>>(),
+            store.tick_rows().1
+        );
         assert_eq!(uids, [cow, rider]);
         assert_eq!(uids, store.tick_rows().0);
         assert_eq!(chunks.len(), 2);
@@ -5392,7 +5405,10 @@ mod tests {
             store.idle_decor_chunks()
         );
         let taken = store.take(cow).unwrap();
-        assert_eq!(store.exact_tick_list().0, [rider]);
+        assert_eq!(
+            store.exact_tick_list().0,
+            [(rider, store.row_of(rider).unwrap() as u32)]
+        );
         store.put(taken);
         store.end_tick();
     }
