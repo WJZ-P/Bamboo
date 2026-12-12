@@ -294,6 +294,7 @@ pub(crate) fn write(
                 let mut rebuilt = rebuilt.into_entity();
                 rebuilt.id = uid;
                 let position = rebuilt.position;
+                let mut splash = false;
                 region.entities.with_mut(uid, |live| {
                     // 官方 `Entity.load` 不碰骑乘关系：载具、乘客（含坐着的玩家）和上下车
                     // 冷却都原样留着，存档里的 `Passengers` 也不读。
@@ -308,11 +309,27 @@ pub(crate) fn write(
                     {
                         after.push_generation = before.push_generation;
                     }
+                    splash = mc_bamboo_blocks::entity::mob::slime::restore_live_resize(
+                        live,
+                        &mut rebuilt,
+                    );
                     *live = rebuilt;
                     live.vehicle = vehicle;
                     live.boarding_cooldown = cooldown;
                     live.passengers = passengers;
                 });
+                if splash {
+                    let (mut level, ticks) = region.block_level();
+                    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    world.game_event_with_entity(
+                        mc_bamboo_blocks::game_event::GameEvent::Splash,
+                        position,
+                        Some(uid),
+                        None,
+                    );
+                    let effects = world.into_effects();
+                    crate::interaction::send_effects(region, None, &effects);
+                }
                 if position != row.public.position {
                     let old_chunk = row.public.chunk_position();
                     let chunk = BlockPos::containing(position).chunk();

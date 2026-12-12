@@ -3675,6 +3675,7 @@ impl Report {
                 ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
+                ("slime_splash", "slime_resize_"),
                 ("brain_sensors", ""),
                 ("brain_shuffle", ""),
                 ("sniffer_drop", "sniffer_"),
@@ -5198,6 +5199,38 @@ impl Report {
                             None,
                         );
                     });
+                }
+                if index == 2 && case.name.starts_with("slime_resize_") {
+                    use mc_bamboo_blocks::archive::{read_entity, write_entity};
+                    use mc_bamboo_nbt::Tag;
+                    let uid = ids[0];
+                    let mut live = world.entity(uid).unwrap();
+                    live.random = mc_bamboo_blocks::entity::JavaRandom::new(i64::from(
+                        case.name.ends_with("_miss"),
+                    ));
+                    let mut tag = write_entity(&live.clone().split()).unwrap();
+                    if let Tag::Compound(fields) = &mut tag {
+                        fields.retain(|(key, _)| key != "Size");
+                        fields.push((
+                            "Size".into(),
+                            Tag::Int(if case.name.ends_with("_same") { 1 } else { 3 }),
+                        ));
+                    }
+                    let mut rebuilt = read_entity(&tag, uid).unwrap().unwrap().into_entity();
+                    let splash = mc_bamboo_blocks::entity::mob::slime::restore_live_resize(
+                        &live,
+                        &mut rebuilt,
+                    );
+                    let at = rebuilt.position;
+                    world.with_entity_mut(uid, &mut |e| *e = rebuilt.clone());
+                    if splash && self.break_test.as_deref() != Some("slime_splash") {
+                        world.game_event_with_entity(
+                            mc_bamboo_blocks::game_event::GameEvent::Splash,
+                            at,
+                            Some(uid),
+                            None,
+                        );
+                    }
                 }
                 if self.break_test.as_deref() == Some("parrot_view")
                     && case.name == "parrot_hover"

@@ -6862,6 +6862,14 @@ public final class MobOracle {
             water.mob(50, 0.5, 61.0, 0.5, 0.0F, 503L, 2);
             water.player(60.5, 64.0, 0.5, Items.AIR);
             scenes.add(water);
+            for (String suffix : List.of("hit", "miss", "same", "dry")) {
+                Scene resize = new Scene("slime_resize_" + suffix).ticks(5).difficulty(2).noAi().gameEvents();
+                ground(resize, 8);
+                if (!suffix.equals("dry")) resize.fill(-2, 64, -2, 2, 67, 2, WATER);
+                resize.mob(50, 0.5, 64.0, 0.5, 0.0F, 503L, 2);
+                resize.player(60.5,64.0,0.5,Items.AIR);
+                scenes.add(resize);
+            }
             for (int size : new int[] {1, 2, 4}) {
                 Scene split = new Scene("slime_split_" + size).ticks(60).difficulty(2);
                 ground(split, 16);
@@ -42307,6 +42315,21 @@ public final class MobOracle {
                 level.clock = scene.clockStart + tick;
                 official.attributes.invalidateTickCache();
                 level.updateSkyBrightness();
+            }
+            if (tick == 2 && scene.name.startsWith("slime_resize_")) {
+                Mob mob = mobs.get(0);
+                setRandom(mob, scene.name.endsWith("_miss") ? 1L : 0L);
+                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                mob.saveWithoutId(output);
+                var tag = output.buildResult();
+                tag.putInt("Size", scene.name.endsWith("_same") ? 1 : 3);
+                int count = level.gameEventLog.size();
+                mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, tag));
+                if (level.gameEventLog.size() - count != (scene.name.endsWith("_hit") ? 1 : 0)) {
+                    throw new AssertionError(scene.name + " " + level.gameEventLog);
+                }
             }
             if (tick == 2 && scene.name.contains("_read_anger_")) {
                 Mob mob = mobs.get(0);

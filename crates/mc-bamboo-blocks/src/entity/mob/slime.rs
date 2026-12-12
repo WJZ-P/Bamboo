@@ -194,17 +194,39 @@ pub(crate) fn constructor_move_y_rot(y_rot: f32) -> f32 {
 /// size really changes: yaw and body yaw snap to the head yaw, and `nextInt(20)` is drawn in
 /// water, see [`resized_in_water`].
 pub fn set_size(me: &mut Entity, mob: &mut Mob, size: i32, update_health: bool) {
-    // 生成、分裂、读档时实体还没进过水，不取数；`/data` 改一只在水里的实体的大小时，掷中的
-    // 溅水照 `doWaterSplashEffect` 放声音（粒子是 `addParticle`，服务端不发）。这条路没有
-    // 实体上下文，`SPLASH` 游戏事件不发，和没有上下文的长大一样。
-    // Spawning, splitting and loading happen before the entity has touched water, so nothing
-    // is drawn; when `/data` resizes a mob in water, a rolled splash plays its sound as
-    // `doWaterSplashEffect` does (the particles are `addParticle`, never sent by a server).
-    // With no entity context here the `SPLASH` game event is not posted, as for growing up
-    // without one.
     if let Some(splash) = resize(me, mob, size, update_health) {
         super::motion::play_mob_splash_sound(me, mob, splash);
     }
+}
+
+/// 实体数据写回时恢复存档不含的水接触和随机源。返回是否还要在写回后发溅水事件。
+///
+/// Restore water contact and random state omitted from saved data. The caller posts
+/// the splash event after replacing the entity if the size update triggered a splash.
+pub fn restore_live_resize(live: &Entity, rebuilt: &mut Entity) -> bool {
+    let Some(before) = live.kind.mob().filter(|mob| mob.mob_type.is_cube_mob()) else {
+        return false;
+    };
+    rebuilt.random = live.random;
+    rebuilt.first_tick = live.first_tick;
+    rebuilt.in_water = live.in_water;
+    if !live.in_water {
+        return false;
+    }
+    rebuilt
+        .with_mob(|me, mob| {
+            // 存档的属性和血量已经覆盖 setSize 的结果，不能再次改它们。
+            // Saved attributes and health already override setSize. Leave them intact.
+            if before.cube.size != mob.cube.size
+                && let Some(splash) = resized_in_water(me, mob)
+            {
+                super::motion::play_mob_splash_sound(me, mob, splash);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
 }
 
 /// [`set_size`]，返回在水里掷中的溅水。 / [`set_size`], returning the splash rolled in water.

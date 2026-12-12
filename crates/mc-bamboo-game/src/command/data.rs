@@ -1032,6 +1032,61 @@ mod tests {
     }
 
     #[test]
+    fn slime_resize_underwater_uses_live_state() {
+        use mc_bamboo_blocks::entity::{
+            JavaRandom,
+            mob::{MobEvent, MobType},
+        };
+        for (water, seed, expected) in [(true, 0, true), (true, 1, false), (false, 0, false)] {
+            let (mut global, mut region, id) = world();
+            let at = Vec3::new(2.5, -60.0, 2.5);
+            let uid = region
+                .entities
+                .spawn(Entity::by_mob_type(MobType::Slime, at));
+            region.entities.with_mut_dyn(uid, &mut |e| {
+                e.random = JavaRandom::new(seed);
+                e.first_tick = false;
+                e.in_water = water;
+            });
+            #[cfg(feature = "oracle-samples")]
+            {
+                region.game_event_listeners.observed = Some(Vec::new());
+            }
+            on_command(
+                &mut global,
+                &mut region,
+                id,
+                "data merge entity @e[type=slime,limit=1] {Size:3}",
+                None,
+            );
+            let entity = region.entities.get(uid).unwrap();
+            assert_eq!(entity.in_water, water);
+            let mob = entity.kind.mob().unwrap();
+            assert_eq!(mob.cube.size, 4);
+            assert_eq!(
+                mob.events.iter().any(
+                    |event| matches!(event, MobEvent::Sound{sound,..} if sound.ends_with("splash"))
+                ),
+                expected
+            );
+            #[cfg(feature = "oracle-samples")]
+            {
+                use mc_bamboo_blocks::game_event::GameEvent;
+                let events = region.game_event_listeners.observed.as_ref().unwrap();
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|(event, pos, ctx)| *event == GameEvent::Splash
+                            && *pos == at
+                            && ctx.source_entity == Some(uid))
+                        .count(),
+                    usize::from(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn entity_merge_uses_the_archive_codec() {
         let (mut global, mut region, id) = world();
         let uid = region
