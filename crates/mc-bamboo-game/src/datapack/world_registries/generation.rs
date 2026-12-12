@@ -1,6 +1,6 @@
 //! 包改动的启动表定义里，哪些是三个维度的生成器实际会用到的。
 //!
-//! 世界生成读的是生成器导出的核心表，包里的生成定义还没有接进去。官方会照包里的定义生成并
+//! 这里只检查尚未接入的生成表和不支持的定义。官方会照包里的定义生成并
 //! 存盘，所以实际用到的定义一旦被包新增、覆盖或过滤，就不能打开这个世界：生成出来的地形和
 //! 官方不同，写盘以后改不回来。没被用到的定义只告警。
 //!
@@ -20,8 +20,8 @@
 //! Which startup registry definitions changed by packs the generators of the three dimensions
 //! actually use.
 //!
-//! World generation reads the core tables exported by the generator and does not apply pack
-//! definitions yet. The official server would generate and save with them, so once a definition in
+//! Only unimplemented tables or unsupported definitions reach this check. The official server
+//! would generate and save using them, so once a definition in
 //! use is added, replaced or filtered by a pack the world must not open: the terrain would differ
 //! and saving makes that permanent. Definitions not in use only produce a warning.
 //!
@@ -48,6 +48,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use mc_bamboo_data::world_registries::{CORE_FILES, CORE_TABLES};
 use mc_bamboo_nbt::Tag;
 use serde_json::Value;
+
+mod tables;
+pub(crate) use tables::{Tables, prepare};
 
 use super::{Change, directory};
 use crate::world_gen_settings;

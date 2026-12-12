@@ -69,6 +69,7 @@ pub(crate) struct Loaded {
     /// 交易或交易集有包改动时冻结的这一层（只在服务端用，不发给客户端）。
     /// The layer frozen when packs changed trades or trade sets (server only, never sent to clients).
     pub(crate) trades: Option<Arc<FrozenTrades>>,
+    pub(crate) generation: Option<Arc<crate::worldgen::GenerationContext>>,
 }
 
 /// 开世界时冻结的村民交易和交易集：包里与核心不同的原文，和被过滤掉的核心条目。
@@ -628,6 +629,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut unsupported = Vec::new();
     let mut trades: Option<FrozenTrades> = None;
     let mut providers = None;
+    let mut generation = generation::Tables::default();
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -641,6 +643,17 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             errors.push(format!("Registry must be non-empty: {}", table.name));
         }
         match table.name {
+            "minecraft:worldgen/noise"
+            | "minecraft:worldgen/density_function"
+            | "minecraft:worldgen/noise_settings" => {
+                generation.collect(
+                    &resources,
+                    table.name,
+                    &files,
+                    &mut errors,
+                    &mut unsupported,
+                );
+            }
             "minecraft:painting_variant" => {
                 let decoded = decode_table(table.name, &files, &mut errors, painting);
                 tables.paintings = Some(decoded.values);
@@ -836,6 +849,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             _ => unreachable!("every wired table has a decoder"),
         }
     }
+    let generation = generation.compile(&mut errors);
     if !errors.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -850,6 +864,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     if changed.is_empty() && tables.is_core() && providers.is_none() {
         return Ok(Loaded {
             world: None,
+            generation,
             unsupported,
             trades,
         });
@@ -866,6 +881,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             providers,
             frames: Arc::new(frames),
         }),
+        generation,
         unsupported,
         trades,
     })

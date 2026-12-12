@@ -111,7 +111,7 @@ pub(crate) fn temporary_position(region: &Region) -> Vec3 {
     let y = if region.global.world_gen.level_type.is_flat() {
         flat::surface_y()
     } else {
-        crate::spawn_landing::noise_sea_level(region.global.world_gen.level_type) + 1
+        region.global.world_gen.sea_level() + 1
     };
     Vec3::new(f64::from(pos.x) + 0.5, f64::from(y), f64::from(pos.z) + 0.5)
 }

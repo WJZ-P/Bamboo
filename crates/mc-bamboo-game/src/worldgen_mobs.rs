@@ -78,7 +78,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
     // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
     // `WorldGenRegion.getSeaLevel()` is the generator's sea level, the same value
     // run-time natural spawning reads.
-    let sea_level = crate::natural_spawn::noise_sea_level(config.level_type);
+    let sea_level = config.sea_level();
     // 生成器在 `with_generator` 里读内置的标签；刷出来的动物只进这个世界的区块，花色和叫声
     // 照官方 `WorldGenRegion` 读这个世界的启动表和标签，所以把世界的绑定带进去。
     // The generator reads the built-in tags inside `with_generator`; the animals spawned here
@@ -86,6 +86,9 @@ pub(crate) fn spawn_original_mobs_with_rules(
     // tables and tags as official `WorldGenRegion` does, and the world's binding is carried in.
     let world = mc_bamboo_data::world_data::carry();
     let rows = with_generator(config, |generator| {
+        if generator.disable_mob_generation() {
+            return Ok(Vec::new());
+        }
         Ok(spawn_in_column(
             generator,
             config.seed,

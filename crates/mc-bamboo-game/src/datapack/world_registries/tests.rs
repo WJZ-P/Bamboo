@@ -1792,3 +1792,41 @@ fn weighted_states_use_the_compact_block_state_codec() {
         serde_json::json!({"id":"cave_vines_plant","properties":{"berries":"false"}});
     check(explicit);
 }
+
+#[test]
+fn noise_parameters_and_density_cycles_fail_at_world_open() {
+    let packs = Packs::new("generation-references");
+    packs.pack("bad");
+    let file = "bad/data/probe/worldgen/noise/custom.json";
+    for (name, value) in [
+        ("base_octave", 33),
+        ("base_octave", -33),
+        ("octave_count", 0),
+        ("octave_count", 33),
+        ("base_amplitude", 0),
+    ] {
+        let mut noise = serde_json::json!({"base_octave":-1});
+        noise[name] = value.into();
+        packs.write(file, &noise.to_string());
+        let error = load(&packs.resources(&["vanilla", "file/bad"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("probe:custom") && error.contains(name),
+            "{error}"
+        );
+    }
+    packs.write(file, r#"{"base_octave":-32,"octave_count":32}"#);
+    packs.write(
+        "bad/data/probe/worldgen/density_function/first.json",
+        r#"{"type":"minecraft:abs","input":"probe:second"}"#,
+    );
+    packs.write(
+        "bad/data/probe/worldgen/density_function/second.json",
+        r#"{"type":"minecraft:abs","input":"probe:first"}"#,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/bad"]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("references itself"), "{error}");
+}

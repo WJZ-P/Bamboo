@@ -148,15 +148,7 @@ pub fn spawn_original_mobs_with(
     chunk: &SpawnChunk<'_>,
     random: &WorldgenRandom,
 ) -> Result<Vec<GenerationSpawn>, String> {
-    let worldgen = crate::Worldgen::shared()?;
-    let disabled = worldgen
-        .raw()
-        .get("noise_settings")
-        .and_then(|settings| settings.get(dimension.noise_settings()))
-        .and_then(|settings| settings.get("disable_mob_generation"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if disabled {
+    if generator.disable_mob_generation() {
         return Ok(Vec::new());
     }
     let min_x = chunk.chunk_x * 16;

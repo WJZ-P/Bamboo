@@ -125,6 +125,7 @@ pub struct Generator {
     seed: i64,
     default_block: u32,
     default_fluid: u32,
+    disable_mob_generation: bool,
     empty: u32,
     features: Arc<crate::feature::registry::Registry>,
 }
@@ -314,9 +315,19 @@ impl Generator {
             seed,
             default_block,
             default_fluid,
+            disable_mob_generation: raw
+                .get("disable_mob_generation")
+                .and_then(Value::as_bool)
+                .ok_or("missing disable_mob_generation")?,
             empty: blocks::AIR,
             features: Arc::clone(&worldgen.features),
         })
+    }
+
+    /// 生成区块时是否跳过生物生成。
+    /// Whether this generator skips the original mob population.
+    pub fn disable_mob_generation(&self) -> bool {
+        self.disable_mob_generation
     }
 
     pub fn settings(&self) -> &Settings {

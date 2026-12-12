@@ -1144,6 +1144,7 @@ pub fn spawn_landing_sample(scene: &ReplaySpawnLanding) -> SpawnLandingSample {
         chunks: &chunks,
         rules: &rules,
         level_type,
+        sea_level: spawn_landing::noise_sea_level(level_type),
         border: &border,
         spawn,
         default_game_mode: game_mode,

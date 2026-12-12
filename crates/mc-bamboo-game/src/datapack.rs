@@ -75,6 +75,7 @@ pub(crate) struct DataGeneration {
     /// world opens. Those tables keep core definitions; [`PackState::open_world`] stops the ones
     /// that would alter world generation.
     pub(crate) startup_changes: Arc<[world_registries::Change]>,
+    pub(crate) generation: Option<Arc<crate::worldgen::GenerationContext>>,
     /// 打开世界时冻结的村民交易和交易集；全部沿用核心时没有。各代共享同一份。
     /// The villager trades and trade sets frozen when the world opened, absent when all are core.
     /// Every generation shares the same copy.
@@ -137,6 +138,7 @@ impl Default for DataGeneration {
             tag_frames: network::NetworkTags::core(),
             world: None,
             startup_changes: Arc::from([]),
+            generation: None,
             trades: None,
             advancements: Default::default(),
             recipe_source: Default::default(),
@@ -284,11 +286,12 @@ fn load(
     // 官方 `WorldLoader.load` 先冻结世界表再建可重载资源；`/reload` 沿用开世界时的那一份。
     // Official `WorldLoader.load` freezes the world registries before the reloadable resources, and
     // `/reload` keeps the copy from when the world opened.
-    let (world, startup_changes, trades) = match previous {
+    let (world, startup_changes, trades, generation) = match previous {
         Some(last) => (
             last.world.clone(),
             Arc::clone(&last.startup_changes),
             last.trades.clone(),
+            last.generation.clone(),
         ),
         None => {
             let loaded = world_registries::load(&resources)?;
@@ -296,6 +299,7 @@ fn load(
                 loaded.world.map(Arc::new),
                 Arc::from(loaded.unsupported),
                 loaded.trades,
+                loaded.generation,
             )
         }
     };
@@ -433,6 +437,7 @@ fn load(
             tag_frames,
             world,
             startup_changes,
+            generation,
             trades,
             recipe_source,
             advancements,
@@ -521,15 +526,13 @@ impl PackState {
         Ok(state)
     }
 
-    /// 世界生成还读不了包里的定义。三个维度实际用到的生成定义被包新增、覆盖或过滤时，官方
+    /// 在用的生成定义还不支持，或者被过滤时，官方
     /// 会照包生成并存盘，这里生成出来的地形不同，所以在建目录、写任何文件之前拒开，报出包、
     /// 注册表和键。没有包改动未接入的启动表时什么都不做。
     ///
-    /// World generation cannot read pack definitions yet. When a pack adds, replaces or filters a
-    /// generation definition the three dimensions actually use, the official server generates and
+    /// When a pack changes an unsupported generation definition in use, the official server generates and
     /// saves with it and the terrain here would differ, so the world is refused before any
-    /// directory or file is written, naming the pack, registry and key. Nothing happens when no
-    /// pack changes a startup registry without a consumer.
+    /// directory or file is written, naming the pack, registry and key.
     fn check_generation(
         &self,
         dir: &mc_bamboo_storage::world_dir::WorldDir,
@@ -537,7 +540,7 @@ impl PackState {
         new_world: &crate::world_options::WorldGenConfig,
     ) -> std::io::Result<()> {
         use mc_bamboo_storage::world_dir::LevelSource;
-        if self.data.startup_changes.is_empty() {
+        if self.data.startup_changes.is_empty() && self.data.generation.is_none() {
             return Ok(());
         }
         // 和开世界后选生成参数的规则一致：读得懂的存档设置优先，否则用配置建新的。
@@ -551,6 +554,19 @@ impl PackState {
             })
             .flatten()
             .filter(|data| crate::world_gen_settings::decode(data).is_some());
+        if let Some(context) = &self.data.generation {
+            let config = saved.as_ref().and_then(crate::world_gen_settings::decode);
+            world_registries::generation::prepare(context, config.as_ref().unwrap_or(new_world))
+                .map_err(|message| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!(
+                            "{}: {message}; the world was not opened and the save is unchanged",
+                            dir.root().join("datapacks").display()
+                        ),
+                    )
+                })?;
+        }
         let (settings, preset) = match saved {
             Some(data) => (crate::world_gen_settings::with_all_stems(data), None),
             None => (

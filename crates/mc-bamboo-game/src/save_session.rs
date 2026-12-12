@@ -1544,17 +1544,8 @@ mod missing_enabled_pack {
         }
     }
 
-    /// 启用的包把主世界噪声设置的海平面从 63 改成 91：官方会照 91 生成，这里的生成器还读不到，
-    /// 所以拒开，报出包、注册表、键和维度，世界目录里每个文件的字节都不变。同一个包只改没有
-    /// 维度用到的生成定义和别的未接入表时，只告警、照常打开。没有存档的新世界同样在建任何
-    /// 文件之前拒开。
-    ///
-    /// An enabled pack raises the overworld noise settings' sea level from 63 to 91. The official
-    /// server would generate with 91 and the generators here cannot read it yet, so the world is
-    /// refused, naming the pack, registry, key and dimension, with every file under the world
-    /// directory byte-identical. When the same pack only changes a generation definition no
-    /// dimension uses and another table without a consumer, the world opens with a warning. A new
-    /// world without a save is refused the same way before any file is created.
+    /// 海平面可以改，连噪声高度一起改出维度范围仍拒开。新旧世界都不得写盘。
+    /// A sea level change is supported, but noise taller than the dimension still fails before writes.
     #[test]
     fn packs_changing_generation_in_use_fail_before_the_world_writes() {
         use mc_bamboo_storage::world_dir::write_saved_data;
@@ -1563,6 +1554,8 @@ mod missing_enabled_pack {
         let core = core_definition(overworld);
         assert_eq!(core.matches("\"sea_level\":63").count(), 1);
         let raised = core.replace("\"sea_level\":63", "\"sea_level\":91");
+        let too_tall = raised.replace("\"height\":384", "\"height\":400");
+        assert_ne!(too_tall, raised);
         let expected = "file/sea replaces minecraft:worldgen/noise_settings minecraft:overworld \
                         (used by dimension minecraft:overworld)";
         let normal = crate::world_options::WorldGenConfig {
@@ -1612,7 +1605,7 @@ mod missing_enabled_pack {
             "sea",
             &[(
                 "data/minecraft/worldgen/noise_settings/overworld.json",
-                &raised,
+                &too_tall,
             )],
         );
         let before = snapshot(dir.root());
@@ -1628,6 +1621,29 @@ mod missing_enabled_pack {
         );
         run(dir.root());
         assert_eq!(snapshot(dir.root()), before);
+
+        write_pack(
+            &dir,
+            "sea",
+            &[(
+                "data/minecraft/worldgen/noise_settings/overworld.json",
+                &raised,
+            )],
+        );
+        let (_, opened) = open(&dir).unwrap();
+        assert_eq!(
+            opened
+                .data
+                .generation
+                .as_ref()
+                .unwrap()
+                .tables
+                .settings("minecraft:overworld")
+                .unwrap()
+                .sea_level,
+            91
+        );
+        drop(opened);
 
         // 同一个包改成只动没有维度用到的噪声设置和一张别的未接入表：照常打开。
         // The same pack now only touches noise settings no dimension uses and another table without
@@ -1660,7 +1676,7 @@ mod missing_enabled_pack {
             "sea",
             &[(
                 "data/minecraft/worldgen/noise_settings/overworld.json",
-                &raised,
+                &too_tall,
             )],
         );
         let before = snapshot(dir.root());
@@ -1668,5 +1684,26 @@ mod missing_enabled_pack {
         assert!(error.contains(expected), "{error}");
         run(dir.root());
         assert_eq!(snapshot(dir.root()), before);
+        write_pack(
+            &dir,
+            "sea",
+            &[(
+                "data/minecraft/worldgen/noise_settings/overworld.json",
+                &raised,
+            )],
+        );
+        let (_, opened) = open(&dir).unwrap();
+        assert_eq!(
+            opened
+                .data
+                .generation
+                .as_ref()
+                .unwrap()
+                .tables
+                .settings("minecraft:overworld")
+                .unwrap()
+                .sea_level,
+            91
+        );
     }
 }

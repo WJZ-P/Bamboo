@@ -75,6 +75,9 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:sulfur_cube_archetype",
     "minecraft:world_clock",
     "minecraft:timeline",
+    "minecraft:worldgen/noise",
+    "minecraft:worldgen/density_function",
+    "minecraft:worldgen/noise_settings",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。

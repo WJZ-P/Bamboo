@@ -965,11 +965,14 @@ impl World {
         // `level-seed` is written on first save, and a restart must reuse it
         // (vanilla behaviour) instead of rolling a new one. `level-type` from
         // `server.properties` only applies to a fresh world.
-        let world_gen = save
+        let mut world_gen = save
             .as_ref()
             .and_then(|session| session.loaded_world_gen())
             .cloned()
             .unwrap_or_else(|| config.world_gen.clone());
+        if let Some(generation) = &global.packs.data.generation {
+            world_gen.generation = Some(Arc::clone(generation));
+        }
         let staged = !infinite_flat
             && (!world_gen.level_type.is_flat()
                 || world_gen.generate_structures
@@ -1022,7 +1025,7 @@ impl World {
             // registries synchronously at start): the sea level and the landing
             // search read it, and left to the background the first tick thread to
             // read it would wait on its lock (3 to 6 s measured in a debug build).
-            if let Err(error) = mc_bamboo_worldgen::Worldgen::shared() {
+            if let Err(error) = world_gen.worldgen() {
                 tracing::error!(%error, "could not load the world generation data");
             }
             if world_gen.generate_structures {

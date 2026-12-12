@@ -788,6 +788,15 @@ fn parse_noise_parameters(value: &Value) -> Result<NormalNoiseParameters, String
     let base_amplitude = optional_f64(object, "base_amplitude")?.unwrap_or(1.0);
     let base_octave = required_i32(object, "base_octave")?;
     let octave_count = optional_i32(object, "octave_count")?.unwrap_or(1);
+    if !(f64::from(1.0e-5_f32)..=1_000_000.0).contains(&base_amplitude) {
+        return Err("base_amplitude outside codec range".to_owned());
+    }
+    if !(-32..=32).contains(&base_octave) {
+        return Err("base_octave outside [-32, 32]".to_owned());
+    }
+    if !(1..=32).contains(&octave_count) {
+        return Err("octave_count outside [1, 32]".to_owned());
+    }
     let normalize = match object.get("normalize") {
         None | Some(Value::Bool(true)) => Normalization::Enabled,
         Some(Value::Bool(false)) => Normalization::Disabled,
@@ -802,6 +811,12 @@ fn parse_noise_parameters(value: &Value) -> Result<NormalNoiseParameters, String
             .collect::<Result<Vec<f64>, String>>()?,
         Some(other) => return Err(format!("amplitude_modifiers must be a list: {other}")),
     };
+    if amplitude_modifiers
+        .iter()
+        .any(|number| !(0.0..=1_000_000.0).contains(number))
+    {
+        return Err("amplitude modifier outside [0, 1000000]".to_owned());
+    }
     if !amplitude_modifiers.is_empty() && amplitude_modifiers.len() as i32 != octave_count {
         return Err(format!(
             "amplitude_modifiers had size {}, but octave_count was {octave_count}",
