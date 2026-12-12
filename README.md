@@ -1826,8 +1826,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   本就只是包围盒 + 调整类型 + 连接点，因此对密度计算是完整逐位对拍；`structure_starts`
   接进流水线后，`generate_terrain_stage` 从半径 8 的定稿起点 / 引用构造真实 Beardifier
   注进 `finalDensity`，`structure-e2e` 在村庄 / 前哨 / 要塞等定点区块逐方块比过这条路径。
-  `forStructuresInChunk` 的收集（`isCloseToChunk`、RIGID projection、junction XZ 过滤）
-  只有 Rust 单元测试覆盖，没有单独和官方 `StructureManager` 端到端对拍。
+  `structure-pipeline --only beardifier` 用官方 `StructureManager` 生成真实引用，直接比较
+  `forStructuresInChunk` 收集的有序结构件、连接点和影响范围。16 个区块共 333 个刚性结构件、
+  713 个连接点、3 个空结果，96 项比较 0 差异，故意改动一个地面偏移量检出 1 处。
+  重叠结构的类型遍历顺序受官方哈希表影响，对拍按官方记录的类型顺序重放，保留组内顺序和重复项。
 - 地物（非植被，分支 `cb-wg-feat-a`）：`block_blob`（森林岩石）、`disk`、
   `spring_feature`、`underwater_magma`、`iceberg`（含 `blue_ice` 变体）、`geode`
   （紫水晶晶洞）、`lake`（岩浆湖）、`large_dripstone`（大型滴水石柱）、`blue_ice`
