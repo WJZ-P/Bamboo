@@ -3023,12 +3023,15 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 }
                 // `AbstractVillager`：村民和流浪商人。
                 // `AbstractVillager`: villagers and wandering traders.
-                TargetType::Villager => nearest_mob_target(me, mob, ctx, |kind| {
-                    matches!(
-                        kind,
-                        super::MobType::Villager | super::MobType::WanderingTrader
-                    )
-                }),
+                TargetType::Villager => {
+                    let adults_only = mob.mob_type == super::MobType::Ravager;
+                    nearest_mob_target_with(me, mob, ctx, |target| {
+                        matches!(
+                            target.mob_type,
+                            super::MobType::Villager | super::MobType::WanderingTrader
+                        ) && !(adults_only && target.baby)
+                    })
+                }
                 TargetType::IronGolem => {
                     nearest_mob_target(me, mob, ctx, |kind| kind == super::MobType::IronGolem)
                 }
@@ -3707,7 +3710,12 @@ fn can_continue(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn E
             unseen_ticks,
             must_see: true,
             ..
-        } if mob.mob_type.uses_target_memory() => {
+        } if mob.mob_type.uses_target_memory()
+            || matches!(
+                mob.mob_type,
+                super::MobType::Vindicator | super::MobType::Ravager
+            ) =>
+        {
             let Some(target) = combat_target(me, mob, ctx) else {
                 return false;
             };
@@ -6901,6 +6909,7 @@ fn target_by_uid(
     // witches and ocelots can target other mobs; zombies (villagers, iron golems,
     // turtles) and slimes (iron golems) do too.
     let mobs_allowed = mob.mob_type.full_target_rules()
+        || mob.mob_type.is_raider()
         || mob.mob_type.is_zombie()
         || matches!(
             mob.mob_type,
@@ -6911,7 +6920,6 @@ fn target_by_uid(
                 | super::MobType::Wolf
                 | super::MobType::Llama
                 | super::MobType::TraderLlama
-                | super::MobType::Witch
                 | super::MobType::Ocelot
                 | super::MobType::Cat
                 | super::MobType::Bee

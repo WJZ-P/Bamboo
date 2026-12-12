@@ -1046,6 +1046,11 @@ public final class MobOracle {
             }
             for (String name : List.of("attack_target_zombie_villager",
                     "attack_target_zombie_villager_sight", "attack_target_pillager_villager",
+                    "attack_target_ravager_baby_villager",
+                    "attack_target_trader_zombie", "attack_target_trader_drowned",
+                    "attack_target_trader_pillager", "attack_target_trader_vindicator",
+                    "attack_target_trader_ravager", "attack_target_trader_evoker",
+                    "attack_target_trader_illusioner",
                     "attack_target_spider_golem", "attack_target_drowned_axolotl",
                     "attack_target_zombie_turtle", "attack_target_fox_turtle",
                     "attack_target_fox_fish", "attack_target_wolf_baby_turtle",
@@ -30168,6 +30173,32 @@ public final class MobOracle {
                 crossbow = true;
                 ticks = 200;
             }
+            case "attack_target_ravager_baby_villager" -> {
+                attackerKind = 55;
+                victimKind = 70;
+                victimAt[0] = 7.5;
+                baby = true;
+                ticks = 60;
+            }
+            case "attack_target_trader_zombie", "attack_target_trader_drowned",
+                    "attack_target_trader_pillager", "attack_target_trader_vindicator",
+                    "attack_target_trader_ravager", "attack_target_trader_evoker",
+                    "attack_target_trader_illusioner" -> {
+                attackerKind = switch (name.substring("attack_target_trader_".length())) {
+                    case "zombie" -> 1;
+                    case "drowned" -> 52;
+                    case "pillager" -> 53;
+                    case "vindicator" -> 54;
+                    case "ravager" -> 55;
+                    case "evoker" -> 63;
+                    case "illusioner" -> 65;
+                    default -> throw new AssertionError(name);
+                };
+                victimKind = 83;
+                victimAt[0] = 7.5;
+                crossbow = attackerKind == 53;
+                ticks = 60;
+            }
             case "attack_target_spider_golem" -> {
                 attackerKind = 41;
                 victimKind = 71;
@@ -30389,7 +30420,7 @@ public final class MobOracle {
                     net.minecraft.world.entity.animal.armadillo.Armadillo.ArmadilloState.values()[victimArmadilloState]);
         }
         world.tracked.add(victim);
-        java.util.List<net.minecraft.world.entity.projectile.arrow.AbstractArrow> arrows = new ArrayList<>();
+        java.util.List<Entity> spawnedAttacks = new ArrayList<>();
         var frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -30409,19 +30440,22 @@ public final class MobOracle {
                     mob.commonTick();
                     mob.tick();
                 }
-                for (net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow : arrows) {
-                    if (arrow.isRemoved()) continue;
-                    arrow.commonTick();
-                    arrow.tick();
+                for (Entity attack : spawnedAttacks) {
+                    if (attack.isRemoved()) continue;
+                    if (attack instanceof Mob mob) mob.checkDespawn();
+                    attack.commonTick();
+                    attack.tick();
                 }
                 // Bamboo 在 tick 开头取实体表快照，这一刻刚射出的箭要下一刻才 tick；
                 // 和 playProjectile 一样，把新箭放到循环末尾再收进来。
                 // Bamboo snapshots the entity table at the start of a tick, so a freshly
                 // fired arrow only ticks next tick; collect it at the end like playProjectile.
                 for (net.minecraft.world.entity.Entity entity : world.spawned) {
-                    if (entity instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow) {
-                        arrows.add(arrow);
-                        world.tracked.add(arrow);
+                    if (entity instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow
+                            || entity instanceof net.minecraft.world.entity.monster.Vex
+                            || entity instanceof net.minecraft.world.entity.projectile.EvokerFangs) {
+                        spawnedAttacks.add(entity);
+                        world.tracked.add(entity);
                     }
                 }
                 world.spawned.clear();
@@ -30459,6 +30493,10 @@ public final class MobOracle {
             case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, world);
             case 53 -> OraclePillager.create(world);
             case 54 -> EntityTypes.VINDICATOR.create(world, EntitySpawnReason.COMMAND);
+            case 55 -> EntityTypes.RAVAGER.create(world, EntitySpawnReason.COMMAND);
+            case 63 -> EntityTypes.EVOKER.create(world, EntitySpawnReason.COMMAND);
+            case 65 -> EntityTypes.ILLUSIONER.create(world, EntitySpawnReason.COMMAND);
+            case 83 -> EntityTypes.WANDERING_TRADER.create(world, EntitySpawnReason.COMMAND);
             case 82 -> EntityTypes.CREAKING.create(world, EntitySpawnReason.COMMAND);
             case 60 -> EntityTypes.TURTLE.create(world, EntitySpawnReason.COMMAND);
             case 70 -> EntityTypes.VILLAGER.create(world, EntitySpawnReason.COMMAND);
