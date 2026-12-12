@@ -43,6 +43,19 @@ impl Tables {
                 }
             }
         }
+        if registry == super::PARAMETER_LIST
+            && let Some(root) = &mut self.root
+        {
+            let start = unsupported.len();
+            unsupported.extend(
+                table_changes(resources, registry, files)
+                    .into_iter()
+                    .filter(|change| change.kind == ChangeKind::Filtered),
+            );
+            warn_unsupported(registry, &unsupported[start..]);
+            super::parameters::collect(root, files, errors);
+            return;
+        }
         let Some(entries) = self
             .root
             .as_mut()

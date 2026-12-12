@@ -667,6 +667,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             | "minecraft:worldgen/material_condition"
             | "minecraft:worldgen/carver"
             | "minecraft:worldgen/structure"
+            | "minecraft:worldgen/multi_noise_biome_source_parameter_list"
             | "minecraft:worldgen/structure_set"
             | "minecraft:worldgen/processor_list"
             | "minecraft:worldgen/template_pool" => {

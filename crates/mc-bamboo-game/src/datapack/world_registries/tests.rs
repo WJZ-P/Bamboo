@@ -2322,3 +2322,104 @@ fn structure_spawn_lists_are_owned_by_the_open_world() {
     );
     assert_eq!(load_with("pig", 1).unwrap().unsupported.len(), 0);
 }
+
+#[test]
+fn swapped_multi_noise_lists_drive_climate_and_feature_order_per_world() {
+    use crate::{
+        biome_lookup::uncached_noise_biome, world_options::WorldGenConfig,
+        worldgen::generate_biomes,
+    };
+    use mc_bamboo_core::DimId;
+    use mc_bamboo_data::registries::biome;
+    use mc_bamboo_worldgen::dimension::Dimension;
+    let packs = Packs::new("climate");
+    packs.pack("climate");
+    let write = |key: &str, preset: &str| {
+        packs.write(
+            &format!(
+                "climate/data/minecraft/worldgen/multi_noise_biome_source_parameter_list/{key}.json"
+            ),
+            &serde_json::json!({"preset":preset}).to_string(),
+        );
+    };
+    let read = || load(&packs.resources(&["vanilla", "file/climate"]));
+    write("overworld", "nether");
+    write("nether", "minecraft:overworld");
+    write("other", "minecraft:nether");
+    let loaded = read().unwrap();
+    assert!(loaded.unsupported.is_empty());
+    let core = WorldGenConfig {
+        seed: 7931,
+        level_type: crate::world_options::LevelType::Normal,
+        ..Default::default()
+    };
+    let pack = WorldGenConfig {
+        generation: loaded.generation,
+        ..core.clone()
+    };
+    let is_nether = |id: u32| {
+        matches!(
+            id as i32,
+            biome::NETHER_WASTES
+                | biome::CRIMSON_FOREST
+                | biome::WARPED_FOREST
+                | biome::SOUL_SAND_VALLEY
+                | biome::BASALT_DELTAS
+        )
+    };
+    let weak = Arc::downgrade(pack.generation.as_ref().unwrap());
+    let tables = pack.worldgen().unwrap();
+    assert_eq!(
+        tables
+            .preset("minecraft:other")
+            .unwrap()
+            .parameters()
+            .entries()
+            .count(),
+        5
+    );
+    for (cfg, nether) in [(&core, false), (&pack, true), (&core, false), (&pack, true)] {
+        for dim in [DimId::Overworld, DimId::Nether] {
+            let config = cfg.for_dimension(dim);
+            let nether = nether ^ (dim == DimId::Nether);
+            let source = if nether {
+                Dimension::Nether
+            } else {
+                Dimension::Overworld
+            };
+            let order = config
+                .worldgen()
+                .unwrap()
+                .features()
+                .steps_for(config.worldgen_dimension());
+            assert_eq!(order, core.worldgen().unwrap().features().steps_for(source));
+            for x in [-5, 0, 19] {
+                assert_eq!(
+                    is_nether(uncached_noise_biome(&config, x, 18, 0)),
+                    nether,
+                    "{dim:?} {x}"
+                );
+            }
+            let generated = generate_biomes(&config, 0, 0).unwrap();
+            assert!(
+                generated
+                    .biomes
+                    .iter()
+                    .flatten()
+                    .all(|&id| is_nether(id) == nether)
+            );
+        }
+    }
+    let flat = WorldGenConfig::default();
+    assert_eq!(uncached_noise_biome(&flat, 0, 18, 0), flat.flat.biome);
+    assert!(is_nether(uncached_noise_biome(
+        &flat.for_dimension(DimId::Nether),
+        0,
+        18,
+        0
+    )));
+    drop(pack);
+    assert!(weak.upgrade().is_none());
+    write("nether", "other");
+    assert!(read().unwrap_err().to_string().contains("unknown preset"));
+}

@@ -49,6 +49,7 @@ use mc_bamboo_data::world_registries::{CORE_FILES, CORE_TABLES};
 use mc_bamboo_nbt::Tag;
 use serde_json::Value;
 
+mod parameters;
 mod spawns;
 mod structures;
 mod tables;

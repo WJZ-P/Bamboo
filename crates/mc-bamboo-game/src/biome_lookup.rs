@@ -28,6 +28,16 @@ use mc_bamboo_worldgen::{biome::MultiNoiseBiomeSource, biome_manager};
 
 use crate::world_options::{LevelType, WorldGenConfig};
 
+pub(crate) type Sources =
+    RefCell<Vec<(i64, LevelType, mc_bamboo_core::DimId, MultiNoiseBiomeSource)>>;
+
+fn with_sources<T>(config: &WorldGenConfig, f: impl FnOnce(&Sources) -> T) -> T {
+    match &config.generation {
+        Some(context) => f(context.biome_sources.get_or_default()),
+        None => UNCACHED_SOURCES.with(f),
+    }
+}
+
 thread_local! {
     /// 上一次算过的 `(世界种子, obfuscateSeed)`。SHA-256 一次几百纳秒，查群系的热路径不能
     /// 每次算；一个进程里同时只有一个世界种子，单条缓存就够。
@@ -49,15 +59,15 @@ thread_local! {
     /// `getUncachedNoiseBiome` 查的那份群系参数表：R 树和生成用的共用，`lastResult` 自己
     /// 一份、跨查询保留。官方 R 树的 `lastResult` 是按线程的 `ThreadLocal`，区块生成在工作
     /// 线程上推进它，主线程上只有这类单点查询推进它；平局时选哪一条取决于这串历史，所以
-    /// 这里既不和生成共用槽，也不每次清零。按 `(种子, 世界类型)` 存。
+    /// 这里既不和生成共用槽，也不每次清零。按世界、种子、世界类型和维度存。
     ///
     /// The parameter list `getUncachedNoiseBiome` searches: the R-tree is shared with
     /// generation, the `lastResult` is its own and persists across queries. Vanilla's
     /// `lastResult` is a per-thread `ThreadLocal`; generation advances it on worker threads
     /// while only such single-point queries advance it on the main thread, and ties depend
     /// on that history, so the slot is neither shared with generation nor reset per query.
-    /// Keyed by `(seed, level type)`.
-    static UNCACHED_SOURCES: RefCell<Vec<(i64, LevelType, MultiNoiseBiomeSource)>> =
+    /// Keyed by world, seed, level type and dimension.
+    static UNCACHED_SOURCES: Sources =
         const { RefCell::new(Vec::new()) };
 }
 
@@ -161,7 +171,7 @@ pub fn uncached_noise_biome(
     quart_y: i32,
     quart_z: i32,
 ) -> u32 {
-    if config.level_type.is_flat() {
+    if config.is_flat() {
         return config.flat.biome;
     }
     crate::worldgen::with_generator(config, |generator| {
@@ -170,20 +180,20 @@ pub fn uncached_noise_biome(
         let Some(multi_noise) = generator.biome_source().multi_noise() else {
             return Ok(generator.uncached_noise_biome(quart_x, quart_y, quart_z));
         };
-        UNCACHED_SOURCES.with(|sources| {
+        with_sources(config, |sources| {
             let mut sources = sources.borrow_mut();
-            let key = (config.seed, config.level_type);
+            let key = (config.seed, config.level_type, config.dimension);
             let index = match sources
                 .iter()
-                .position(|(seed, level, _)| (*seed, *level) == key)
+                .position(|(seed, level, dim, _)| (*seed, *level, *dim) == key)
             {
                 Some(index) => index,
                 None => {
-                    sources.push((key.0, key.1, multi_noise.fork()));
+                    sources.push((key.0, key.1, key.2, multi_noise.fork()));
                     sources.len() - 1
                 }
             };
-            Ok(generator.uncached_noise_biome_in(&sources[index].2, quart_x, quart_y, quart_z))
+            Ok(generator.uncached_noise_biome_in(&sources[index].3, quart_x, quart_y, quart_z))
         })
     })
     .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
@@ -196,9 +206,9 @@ pub fn uncached_noise_biome(
 /// both sides query in the same order from the same start.
 #[doc(hidden)]
 pub fn reset_uncached_biome_state(config: &WorldGenConfig) {
-    UNCACHED_SOURCES.with(|sources| {
-        for (seed, level, source) in sources.borrow().iter() {
-            if (*seed, *level) == (config.seed, config.level_type) {
+    with_sources(config, |sources| {
+        for (seed, level, dim, source) in sources.borrow().iter() {
+            if (*seed, *level, *dim) == (config.seed, config.level_type, config.dimension) {
                 source.reset();
             }
         }
