@@ -183,6 +183,9 @@ pub fn classify(change: LevelChange) -> LevelClassification {
 /// 票的增减。`Director` 自己把它喂给 `TicketTable`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TicketOp {
+    /// 读盘的票不能把剩余时间重置成默认超时。
+    /// A saved ticket retains its remaining lifetime.
+    Restore(crate::ticket::SavedTicket),
     PlayerMoved {
         id: u64,
         to: Option<ChunkPos>,
@@ -916,6 +919,7 @@ impl<C: ChunkBundle> Director<C> {
             TicketOp::PlayerMoved { id, to } => self.tickets.set_player(id, to),
             TicketOp::ViewDistance(v) => self.tickets.set_view_distance(v),
             TicketOp::SimulationDistance(d) => self.tickets.set_simulation_distance(d),
+            TicketOp::Restore(ticket) => self.tickets.restore_ticket(ticket),
             TicketOp::Add { ty, pos, level } => self.tickets.add(ty, pos, level),
             TicketOp::Remove { ty, pos, level } => self.tickets.remove(ty, pos, level),
             TicketOp::Forced { pos, forced } => self.tickets.set_forced(pos, forced),

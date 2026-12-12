@@ -443,6 +443,7 @@ impl SaveSession {
         global: &Global,
         islands: &[(u32, mc_bamboo_blocks::entity::raid::Raids)],
         last_played: i64,
+        tickets: Option<(&crate::hosts::Hosts, bool)>,
     ) -> io::Result<Vec<EncodedFile>> {
         crate::save_data::sync_level_data(
             &mut self.level,
@@ -591,7 +592,11 @@ impl SaveSession {
         files.push(EncodedFile {
             path: self.dir.chunk_tickets(mc_bamboo_core::DimId::Overworld),
             backup: None,
-            bytes: encode_saved_data(&crate::save_data::chunk_tickets_tag(&global.forced_chunks))?,
+            bytes: encode_saved_data(&crate::save_data::saved_tickets(
+                global,
+                DimId::Overworld,
+                tickets,
+            ))?,
         });
         // 下界、末地各自的 `data/minecraft/`（多维度设计稿第 4 节）：官方每个维度的
         // `SavedDataStorage` 开服时 `computeIfAbsent` 出边界、袭击和票表并标脏，所以第一次存盘
@@ -628,9 +633,7 @@ impl SaveSession {
             files.push(EncodedFile {
                 path: self.dir.chunk_tickets(dim),
                 backup: None,
-                bytes: encode_saved_data(&crate::save_data::chunk_tickets_tag(
-                    global.forced_in(dim),
-                ))?,
+                bytes: encode_saved_data(&crate::save_data::saved_tickets(global, dim, tickets))?,
             });
             // 末地的 `SavedDataStorage` 开服时 `computeIfAbsent(EnderDragonFight.TYPE)` 并 `init`
             // 标脏，所以第一次存盘就写这一份。
@@ -695,7 +698,7 @@ impl SaveSession {
     /// Test-only: write `encode_saves` bytes synchronously, standing in for the IO thread.
     #[cfg(test)]
     pub(crate) fn save_all(&mut self, global: &Global, last_played: i64) -> io::Result<()> {
-        for file in self.encode_saves(global, &[], last_played)? {
+        for file in self.encode_saves(global, &[], last_played, None)? {
             mc_bamboo_storage::world_dir::safe_replace(
                 &file.path,
                 &file.bytes,
@@ -809,7 +812,7 @@ mod tests {
         let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
         assert!(!session.dir().level_dat().exists());
         let global = Global::default();
-        let files = session.encode_saves(&global, &[], 777).unwrap();
+        let files = session.encode_saves(&global, &[], 777, None).unwrap();
         assert!(
             files
                 .iter()
@@ -871,7 +874,7 @@ mod tests {
         let path = session.dir().saved_data("minecraft:scheduled_events");
 
         let fresh = Global::default();
-        let files = session.encode_saves(&fresh, &[], 1).unwrap();
+        let files = session.encode_saves(&fresh, &[], 1, None).unwrap();
         assert!(
             !files.iter().any(|f| f.path == path),
             "没排过事件就不编码这个文件"
@@ -883,7 +886,7 @@ mod tests {
             10,
             crate::datapack::schedule::Callback::Function("a:f".to_owned()),
         );
-        let files = session.encode_saves(&global, &[], 2).unwrap();
+        let files = session.encode_saves(&global, &[], 2, None).unwrap();
         assert!(
             files.iter().any(|f| f.path == path),
             "排过事件就编码这个文件"
@@ -1524,7 +1527,7 @@ mod tests {
 
         {
             let (mut session, _) = SaveSession::open(&tmp.0).unwrap();
-            let files = session.encode_saves(&global, &[], 123).unwrap();
+            let files = session.encode_saves(&global, &[], 123, None).unwrap();
             for file in files {
                 mc_bamboo_storage::world_dir::safe_replace(
                     &file.path,

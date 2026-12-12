@@ -156,14 +156,14 @@ fn query_lists_in_pack_order_and_checks_one_chunk() {
 
 #[test]
 fn chunk_tickets_round_trip_in_the_official_shape() {
-    let mut chunks = std::collections::BTreeSet::new();
+    let mut chunks = mc_bamboo_world::ticket::TicketTable::new();
     assert_eq!(
-        crate::save_data::chunk_tickets_tag(&chunks),
+        crate::save_data::chunk_tickets_tag(&chunks.tickets_for_save(false)),
         Tag::Compound(Vec::new())
     );
-    chunks.insert(ChunkPos::new(3, -4));
-    chunks.insert(ChunkPos::new(0, 0));
-    let tag = crate::save_data::chunk_tickets_tag(&chunks);
+    chunks.set_forced(ChunkPos::new(3, -4), true);
+    chunks.set_forced(ChunkPos::new(0, 0), true);
+    let tag = crate::save_data::chunk_tickets_tag(&chunks.tickets_for_save(false));
     let entry = |x: i32, z: i32| {
         Tag::Compound(vec![
             ("chunk_pos".to_owned(), Tag::IntArray(vec![x, z])),
@@ -178,12 +178,12 @@ fn chunk_tickets_round_trip_in_the_official_shape() {
         tag,
         Tag::Compound(vec![(
             "tickets".to_owned(),
-            Tag::List(vec![entry(3, -4), entry(0, 0)])
+            Tag::List(vec![entry(0, 0), entry(3, -4)])
         )])
     );
     assert_eq!(
-        crate::save_data::parse_chunk_tickets(&tag),
-        [ChunkPos::new(3, -4), ChunkPos::new(0, 0)]
+        crate::save_data::parse_forced_chunks(&tag),
+        [ChunkPos::new(0, 0), ChunkPos::new(3, -4)]
     );
 }
 

@@ -158,7 +158,7 @@ fn forceload_reaches_the_ticket_table_and_survives_a_restart() {
             .chunk_tickets(mc_bamboo_core::DimId::Overworld),
     )
     .expect("chunk_tickets.dat 写了");
-    assert_eq!(crate::save_data::parse_chunk_tickets(&saved), [pos]);
+    assert_eq!(crate::save_data::parse_forced_chunks(&saved), [pos]);
 
     let mut server = Harness::new_loaded_with_save(2, &root);
     server.tick();
@@ -166,4 +166,43 @@ fn forceload_reaches_the_ticket_table_and_survives_a_restart() {
     assert!(server.global().forced_chunks.contains(&pos));
     server.shut_down();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn chunk_tickets_keep_portal_level_and_remaining_time_across_restart() {
+    use mc_bamboo_world::ticket::SavedTicket;
+    let root = std::env::temp_dir().join(format!("bamboo-portal-ticket-{}", std::process::id()));
+    let pos = ChunkPos::new(-2, 4);
+    let ticket = SavedTicket {
+        pos,
+        ty: TicketType::Portal,
+        level: 30,
+        ticks_left: 17,
+    };
+    let mut server = Harness::new_loaded_with_save(2, &root);
+    server.apply_ticket_for_test(TicketOp::Restore(ticket));
+    server.shut_down();
+    drop(server);
+    let path = mc_bamboo_storage::world_dir::WorldDir::new(&root)
+        .chunk_tickets(mc_bamboo_core::DimId::Overworld);
+    let data = mc_bamboo_storage::world_dir::read_saved_data_at(&path).unwrap();
+    assert_eq!(crate::save_data::parse_chunk_tickets(&data), [ticket]);
+    let mut server = Harness::new_loaded_with_save(2, &root);
+    server.tick();
+    assert!(!server.global().forced_chunks.contains(&pos));
+    let active = server.tickets().persistent_tickets();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].ty, TicketType::Portal);
+    assert_eq!(active[0].level, 30);
+    let left = active[0].ticks_left;
+    assert!((16..=17).contains(&left));
+    for _ in 0..left {
+        server.tickets_mut().tick_idle();
+    }
+    assert_eq!(server.tickets().persistent_tickets()[0].ticks_left, 0);
+    server.tickets_mut().tick_idle();
+    assert!(server.tickets().persistent_tickets().is_empty());
+    server.shut_down();
+    drop(server);
+    std::fs::remove_dir_all(root).unwrap();
 }

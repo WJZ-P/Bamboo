@@ -4454,7 +4454,12 @@ impl World {
         self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
-            save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
+            save.encode_saves(
+                &master.global,
+                &raid_tables,
+                crate::admin::now_millis(),
+                Some((&master.host, false)),
+            )
         });
         let encoded = match files {
             Some(Ok(files)) => {
@@ -5578,7 +5583,12 @@ impl World {
         self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
-            save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
+            save.encode_saves(
+                &master.global,
+                &raid_tables,
+                crate::admin::now_millis(),
+                Some((&master.host, true)),
+            )
         });
         match files {
             Some(Ok(files)) => self.master.host.submit_file_writes(files),
@@ -5699,7 +5709,12 @@ impl World {
         self.stage_dragon_fight_save();
         let master = &mut self.master;
         let files = master.save.as_mut().map(|save| {
-            save.encode_saves(&master.global, &raid_tables, crate::admin::now_millis())
+            save.encode_saves(
+                &master.global,
+                &raid_tables,
+                crate::admin::now_millis(),
+                Some((&master.host, true)),
+            )
         });
         match files {
             Some(Ok(files)) => self.master.host.submit_file_writes(files),

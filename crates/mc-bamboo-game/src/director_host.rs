@@ -2021,6 +2021,7 @@ impl DirectorHost {
             TicketOp::PlayerMoved { id, to } => table.set_player(id, to),
             TicketOp::ViewDistance(v) => table.set_view_distance(v),
             TicketOp::SimulationDistance(d) => table.set_simulation_distance(d),
+            TicketOp::Restore(ticket) => table.restore_ticket(ticket),
             TicketOp::Add { ty, pos, level } => table.add(ty, pos, level),
             TicketOp::Remove { ty, pos, level } => table.remove(ty, pos, level),
             TicketOp::Forced { pos, forced } => table.set_forced(pos, forced),

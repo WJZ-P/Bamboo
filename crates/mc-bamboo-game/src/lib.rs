@@ -996,11 +996,30 @@ pub fn scheduled_events_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::T
 /// `oracle-samples`.
 #[cfg(feature = "oracle-samples")]
 pub fn chunk_tickets_sample(forced: &[(i32, i32)]) -> mc_bamboo_nbt::Tag {
-    let set = forced
-        .iter()
-        .map(|&(x, z)| mc_bamboo_core::ChunkPos::new(x, z))
-        .collect();
-    save_data::chunk_tickets_tag(&set)
+    let mut table = mc_bamboo_world::ticket::TicketTable::new();
+    for &(x, z) in forced {
+        table.set_forced(mc_bamboo_core::ChunkPos::new(x, z), true);
+    }
+    save_data::chunk_tickets_tag(&table.tickets_for_save(false))
+}
+
+/// 给存档对拍保留票的列表顺序和剩余刻数。
+/// Preserve ticket list order and remaining lifetimes for save comparisons.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_ticket_snapshot(
+    table: &mc_bamboo_world::ticket::TicketTable,
+    closing: bool,
+) -> mc_bamboo_nbt::Tag {
+    save_data::chunk_tickets_tag(&table.tickets_for_save(closing))
+}
+
+/// 对拍读档后激活的票。
+/// Compare the activated tickets after a reload.
+#[cfg(feature = "oracle-samples")]
+pub fn chunk_ticket_reload(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    let mut table = mc_bamboo_world::ticket::TicketTable::new();
+    table.restore_tickets(save_data::parse_chunk_tickets(tag));
+    chunk_ticket_snapshot(&table, false)
 }
 
 /// 供 `mc-bamboo-vanilla saved-data` 对拍：Bamboo 启动时从 `chunk_tickets.dat` 恢复的强制区块。
@@ -1009,7 +1028,7 @@ pub fn chunk_tickets_sample(forced: &[(i32, i32)]) -> mc_bamboo_nbt::Tag {
 /// from `chunk_tickets.dat` at startup.
 #[cfg(feature = "oracle-samples")]
 pub fn chunk_tickets_forced(tag: &mc_bamboo_nbt::Tag) -> Vec<(i32, i32)> {
-    save_data::parse_chunk_tickets(tag)
+    save_data::parse_forced_chunks(tag)
         .into_iter()
         .map(|pos| (pos.x, pos.z))
         .collect()

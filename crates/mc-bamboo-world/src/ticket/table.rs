@@ -12,6 +12,7 @@ use super::{
         DEFAULT_SIMULATION_DISTANCE, FULL_CHUNK_LEVEL, MAX_VIEW_DISTANCE, MIN_VIEW_DISTANCE,
         PLAYER_TICKET_LEVEL, SIMULATION_MAX_LEVEL, TicketType, UNLOADED_LEVEL,
     },
+    positions::Positions,
     profile::{
         FOLD, Guard, LOADING_BFS, LOADING_COLLECT, LOADING_RELAX, LOADING_SEEDS, MERGE, PENDING,
         SIMULATION_BFS, SIMULATION_COLLECT, SIMULATION_RELAX, SIMULATION_SEEDS,
@@ -54,7 +55,7 @@ pub struct Ticket {
     pub ty: TicketType,
     pub level: i32,
     /// 剩余刻数；没有超时的票恒为 0，`add` 时重置为 `ty.timeout()`。
-    pub ticks_left: i32,
+    pub ticks_left: i64,
 }
 
 impl Ticket {
@@ -62,7 +63,7 @@ impl Ticket {
         Self {
             ty,
             level,
-            ticks_left: ty.timeout() as i32,
+            ticks_left: i64::from(ty.timeout()),
         }
     }
 }
@@ -73,7 +74,7 @@ pub struct SavedTicket {
     pub pos: ChunkPos,
     pub ty: TicketType,
     pub level: i32,
-    pub ticks_left: i32,
+    pub ticks_left: i64,
 }
 
 /// 一次 `run_updates` 里某个区块的等级变化，两个分量分别是 (旧, 新)。
@@ -95,10 +96,10 @@ pub struct LevelChange {
 /// - 平面等级是这个源集合经过 8 邻 +1 取最小后的不动点；
 /// - 每个区块的 `player_loading` 引用计数等于视距方形覆盖它的玩家数；
 ///   `player_simulation` 引用计数等于站在该区块的玩家数；
-/// - 任何公开输出都经过排序，不依赖哈希图的遍历顺序。
+/// - 只有写存档用的票表保留官方槽序，查询输出仍然排序。
 #[derive(Debug)]
 pub struct TicketTable {
-    tickets: HashMap<ChunkPos, Vec<Ticket>, ChunkHasherBuilder>,
+    tickets: Positions<Vec<Ticket>>,
     loading: Plane,
     simulation: Plane,
     /// 位置 → 该位置同标志票的最小等级（用各自的 unloaded 表示没有）。
@@ -132,7 +133,7 @@ impl TicketTable {
     /// 空表：视距 10、模拟距离 10，照 `DistanceManager` 的初值。
     pub fn new() -> Self {
         Self {
-            tickets: HashMap::default(),
+            tickets: Positions::active(),
             loading: Plane::new(UNLOADED_LEVEL),
             simulation: Plane::new(SIMULATION_MAX_LEVEL),
             loading_sources: HashMap::default(),
@@ -200,7 +201,7 @@ impl TicketTable {
 
     /// 全部有票的区块，按坐标排序。
     pub fn ticket_positions(&self) -> Vec<ChunkPos> {
-        let mut out: Vec<_> = self.tickets.keys().copied().collect();
+        let mut out: Vec<_> = self.tickets.iter().map(|(&pos, _)| pos).collect();
         out.sort_unstable();
         out
     }
@@ -228,45 +229,82 @@ impl TicketTable {
     /// 有没有带"保持维度活跃"标志的票（`TicketStorage.shouldKeepDimensionActive`）。
     pub fn keep_dimension_active(&self) -> bool {
         self.tickets
-            .values()
-            .flat_map(|list| list.iter())
+            .iter()
+            .flat_map(|(_, list)| list.iter())
             .any(|ticket| ticket.ty.keeps_dimension_active())
     }
 
     /// 全部要存盘的票，按 (坐标, 类型, 等级) 排序。
     pub fn persistent_tickets(&self) -> Vec<SavedTicket> {
-        let mut out = Vec::new();
-        for (&pos, list) in &self.tickets {
-            for ticket in list {
-                if ticket.ty.persists() {
-                    out.push(SavedTicket {
-                        pos,
-                        ty: ticket.ty,
-                        level: ticket.level,
-                        ticks_left: ticket.ticks_left,
-                    });
-                }
-            }
-        }
+        let mut out = self.tickets_for_save(false);
         out.sort_unstable();
         out
     }
 
-    /// 把一批存盘的票装回去（`TicketStorage.fromPacked` 的等价物）。
-    ///
-    /// 已经存在的同 (类型, 等级) 票按官方 `addTicket` 只重置超时，不重复插入。
-    /// 非存盘类型会被忽略。
+    /// 按存档遍历顺序收集票。关服会先把非 unknown 票移到停用表，再筛选可保存的票。
+    /// Collect in save order. Shutdown moves all but unknown tickets to the inactive
+    /// table before filtering for persistence.
+    pub fn tickets_for_save(&self, closing: bool) -> Vec<SavedTicket> {
+        let mut out = Vec::new();
+        let mut append = |pos, tickets: &[Ticket]| {
+            for ticket in tickets.iter().filter(|t| t.ty.persists()) {
+                out.push(SavedTicket {
+                    pos,
+                    ty: ticket.ty,
+                    level: ticket.level,
+                    ticks_left: ticket.ticks_left,
+                });
+            }
+        };
+        if closing {
+            let mut inactive = Positions::inactive();
+            for (&pos, list) in self.tickets.iter() {
+                if list.iter().any(|t| t.ty != TicketType::Unknown) {
+                    inactive.entry(pos, || list);
+                }
+            }
+            for (&pos, list) in inactive.iter() {
+                append(pos, list);
+            }
+        } else {
+            for (&pos, list) in self.tickets.iter() {
+                append(pos, list);
+            }
+        }
+        out
+    }
+
+    /// 读盘先按位置分组，随后按停用表的槽序激活。
+    /// Group by position on load and activate in inactive table order.
+    pub fn activation_order(saved: impl IntoIterator<Item = SavedTicket>) -> Vec<SavedTicket> {
+        let mut inactive = Positions::inactive();
+        for item in saved.into_iter().filter(|t| t.ty.persists()) {
+            inactive.entry(item.pos, Vec::new).push(item);
+        }
+        inactive
+            .iter()
+            .flat_map(|(_, list)| list.iter().copied())
+            .collect()
+    }
+
+    /// 把一批存盘的票装回去（`TicketStorage.fromPacked`）。
     pub fn restore_tickets(&mut self, saved: impl IntoIterator<Item = SavedTicket>) {
-        let mut items: Vec<_> = saved.into_iter().filter(|s| s.ty.persists()).collect();
-        items.sort_unstable();
-        for item in items {
+        for item in Self::activation_order(saved) {
+            self.restore_ticket(item);
+        }
+    }
+
+    /// 激活单张读盘票，保留剩余刻数。已有票按正常刷新处理。
+    /// Activate one saved ticket with its remaining timeout. Duplicates refresh normally.
+    pub fn restore_ticket(&mut self, item: SavedTicket) {
+        if item.ty.persists() {
             self.add_with_ticks(item.ty, item.pos, item.level, item.ticks_left);
         }
     }
 
     /// 加一张票。`add` 同 (类型, 等级) 的票只重置超时（官方 `TicketStorage.addTicket`）。
     pub fn add(&mut self, ty: TicketType, pos: ChunkPos, level: i32) {
-        self.add_with_ticks(ty, pos, level, ty.timeout() as i32);
+        self.add_with_ticks(ty, pos, level, i64::from(ty.timeout()));
     }
 
     /// `TicketStorage.addTicketWithRadius`：`level = 33 - radius`。
@@ -414,7 +452,7 @@ impl TicketTable {
                     if !ticket.ty.has_timeout() || (busy && !ticket.ty.can_expire_if_unloaded()) {
                         continue;
                     }
-                    ticket.ticks_left -= 1;
+                    ticket.ticks_left = ticket.ticks_left.wrapping_sub(1);
                     if ticket.ticks_left < 0 {
                         expired.push((ticket.ty, ticket.level));
                     }
@@ -539,23 +577,19 @@ impl TicketTable {
 
     // ---- 内部 ----
 
-    fn add_with_ticks(&mut self, ty: TicketType, pos: ChunkPos, level: i32, ticks_left: i32) {
-        let list = self.tickets.entry(pos).or_default();
+    fn add_with_ticks(&mut self, ty: TicketType, pos: ChunkPos, level: i32, ticks_left: i64) {
+        let list = self.tickets.entry(pos, Vec::new);
         if let Some(existing) = list
             .iter_mut()
             .find(|ticket| ticket.ty == ty && ticket.level == level)
         {
-            existing.ticks_left = ty.timeout() as i32;
+            existing.ticks_left = i64::from(ty.timeout());
             return;
         }
         list.push(Ticket {
             ty,
             level,
-            ticks_left: if ty.has_timeout() {
-                ticks_left.max(0)
-            } else {
-                0
-            },
+            ticks_left,
         });
         self.recompute_sources(pos);
         self.refresh_timed(pos);

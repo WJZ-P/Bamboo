@@ -2187,7 +2187,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   队伍 / 失败时的落点和平均距离），新增改坏组 `tag`、`attribute`、`rotate`、`recipe`、`spreadplayers`、
   `spread_landing`；`player-data` 加了标签和配方书的双向题；`saved-data` 加了 `chunk_tickets.dat` 的双向题。
   已知限制：`/forceload` 按命令来源的维度加票。官方加票时同步加载区块，Bamboo 下一刻由世界线程应用票，
-  `chunk_tickets.dat` 只存强制票（传送门票不存），官方票列表是哈希表顺序，Bamboo 按 `ChunkPos.pack` 排序写；
+  `chunk_tickets.dat` 按维度保存强制票和传送门票，保留等级和剩余刻数，按官方活动表或关服停用表的槽序写出。
   `/spreadplayers` 等候选落点所在区块加载后再判断能否站立，保留选定的实体、随机状态和迭代次数。对拍时两边固定同一个种子。
   官方同步加载区块。这里需要等区块交付时，传送、反馈和直接挂在分支上的 `execute store` 会延后，后续函数语句和命令方块连锁不随之暂停。
   `/swing` 和玩家主动挥手共用活体的动画间隔。同刻可以重启，之后到上一次动画时长的一半（含）不重发包，

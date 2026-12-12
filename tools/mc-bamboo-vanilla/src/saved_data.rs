@@ -325,12 +325,12 @@ struct TicketReport {
 
 /// `chunk_tickets.dat` 双向对拍：官方解码 Bamboo 写出的强制票（每张票的区块、等级、类型和
 /// `getForceLoadedChunks` 都要对上），Bamboo 读回官方 `updateChunkForced` 写出的文件；空表两边都是
-/// `{}`。官方列表是哈希表顺序，都按集合比。
+/// `{}`。另比混合票表的列表顺序、关服停用和重新激活。
 ///
 /// Bidirectional chunk_tickets.dat check: the official codec decodes Bamboo's forced
 /// tickets (each ticket's chunk, level and type plus `getForceLoadedChunks` must match),
 /// and Bamboo reads back the file official `updateChunkForced` wrote; both sides write `{}`
-/// when empty. Vanilla lists are in hash-map order, so everything compares as sets.
+/// when empty. Mixed ticket lists also check order, shutdown and reactivation.
 fn check_chunk_tickets(java: &str, dir: &Path) -> Result<(), String> {
     let forced = [(0, 0), (1, 0), (-1, -1), (31, -7), (-100_000, 250_000)];
     let bamboo_path = dir.join("chunk_tickets.dat");
@@ -413,6 +413,40 @@ fn check_chunk_tickets(java: &str, dir: &Path) -> Result<(), String> {
         return Err(format!(
             "Bamboo's chunk_tickets.dat write-back differs from the official one: {again:?} vs {official:?}"
         ));
+    }
+    use mc_bamboo_core::ChunkPos;
+    use mc_bamboo_world::ticket::{TicketTable, TicketType};
+    let mut table = TicketTable::new();
+    for i in 0..44 {
+        table.set_forced(ChunkPos::new(i * 17, -i), true);
+    }
+    for i in 1..35 {
+        table.set_forced(ChunkPos::new(i * 17, -i), false);
+    }
+    table.add(TicketType::EnderPearl, ChunkPos::new(-5, 1), 31);
+    for i in 0..18 {
+        table.add(TicketType::Portal, ChunkPos::new(-i, i * 7), 30);
+    }
+    for _ in 0..17 {
+        table.tick_idle();
+    }
+    table.add(TicketType::Portal, ChunkPos::new(0, 0), 31);
+    let active = mc_bamboo_game::chunk_ticket_snapshot(&table, false);
+    for (suffix, actual) in [
+        ("active", active.clone()),
+        (
+            "closing",
+            mc_bamboo_game::chunk_ticket_snapshot(&table, true),
+        ),
+        ("reload", mc_bamboo_game::chunk_ticket_reload(&active)),
+    ] {
+        let expected = read_saved_data_at(&official_path.with_extension(suffix))
+            .ok_or_else(|| format!("missing {suffix} ticket file"))?;
+        if !nbt_semantic_eq(&expected, &actual) {
+            return Err(format!(
+                "{suffix} ticket list differs: {actual:?} vs {expected:?}"
+            ));
+        }
     }
     Ok(())
 }

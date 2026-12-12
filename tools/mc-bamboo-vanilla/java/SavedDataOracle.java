@@ -367,17 +367,24 @@ public final class SavedDataOracle {
         }
     }
 
+    private static void writeTickets(Path path, net.minecraft.world.level.TicketStorage storage)
+            throws Exception {
+        CompoundTag root = new CompoundTag();
+        root.put("data", net.minecraft.world.level.TicketStorage.CODEC.encodeStart(NbtOps.INSTANCE, storage).getOrThrow());
+        NbtIo.writeCompressed(root, path);
+    }
+
     /**
      * 用官方 `TicketStorage.CODEC` 双向对拍 `chunk_tickets.dat`：解码 Bamboo 写出的文件、重新编码，
      * 报告每张票（排好序）；再让官方 `TicketStorage.updateChunkForced` 强制几个区块、编码写出一份
      * 给 Bamboo 读，空的 `TicketStorage` 也编码一份。票在官方列表里按 fastutil 哈希表的顺序排，
-     * 所以都按集合比。
+     * 另比混合票表的列表顺序、关服停用和重新激活。
      *
      * Round-trip `chunk_tickets.dat` through the official `TicketStorage.CODEC`: decode and
      * re-encode Bamboo's file and report every ticket (sorted); then have the official
      * `TicketStorage.updateChunkForced` force a few chunks and encode a file for Bamboo to
      * read, plus an empty `TicketStorage`. Vanilla lists tickets in fastutil hash-map order,
-     * so everything is compared as sets.
+     * also check order, shutdown and reactivation for a mixed table.
      */
     private static void runTickets(String[] args, PrintStream log) throws Exception {
         if (args.length < 3) {
@@ -424,6 +431,28 @@ public final class SavedDataOracle {
         outRoot.put("data", net.minecraft.world.level.TicketStorage.CODEC
                 .encodeStart(NbtOps.INSTANCE, official).getOrThrow());
         NbtIo.writeCompressed(outRoot, Path.of(args[2]));
+        var mixed = new net.minecraft.world.level.TicketStorage();
+        for (int i = 0; i < 44; i++)
+            mixed.updateChunkForced(new net.minecraft.world.level.ChunkPos(i * 17, -i), true);
+        for (int i = 1; i < 35; i++)
+            mixed.updateChunkForced(new net.minecraft.world.level.ChunkPos(i * 17, -i), false);
+        mixed.addTicket(new net.minecraft.server.level.Ticket(net.minecraft.server.level.TicketType.ENDER_PEARL, 31),
+                new net.minecraft.world.level.ChunkPos(-5, 1));
+        for (int i = 0; i < 18; i++) {
+            var portal = new net.minecraft.server.level.Ticket(net.minecraft.server.level.TicketType.PORTAL, 30);
+            for (int tick = 0; tick < 17; tick++) portal.decreaseTicksLeft();
+            mixed.addTicket(portal, new net.minecraft.world.level.ChunkPos(-i, i * 7));
+        }
+        mixed.addTicket(new net.minecraft.server.level.Ticket(net.minecraft.server.level.TicketType.PORTAL, 31),
+                new net.minecraft.world.level.ChunkPos(0, 0));
+        String base = args[2].substring(0, args[2].lastIndexOf('.'));
+        writeTickets(Path.of(base + ".active"), mixed);
+        var codec = net.minecraft.world.level.TicketStorage.CODEC;
+        var reloaded = codec.parse(NbtOps.INSTANCE, codec.encodeStart(NbtOps.INSTANCE, mixed).getOrThrow()).getOrThrow();
+        reloaded.activateAllDeactivatedTickets();
+        writeTickets(Path.of(base + ".reload"), reloaded);
+        mixed.deactivateTicketsOnClosing();
+        writeTickets(Path.of(base + ".closing"), mixed);
         Tag empty = net.minecraft.world.level.TicketStorage.CODEC
                 .encodeStart(NbtOps.INSTANCE, new net.minecraft.world.level.TicketStorage()).getOrThrow();
 

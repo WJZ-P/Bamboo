@@ -23,6 +23,10 @@ use mc_bamboo_blocks::{entity::raid::Raids, world_border::BorderSettings};
 use mc_bamboo_core::{BlockPos, DimId};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::level_dat::LevelData;
+use mc_bamboo_world::{
+    director::TicketOp,
+    ticket::{SavedTicket, TicketTable, TicketType},
+};
 
 use crate::{
     gamerules::{GameRuleSet, Stored},
@@ -584,60 +588,107 @@ pub(crate) fn raids_tag(islands: &[(u32, Raids)]) -> Tag {
     out.to_tag()
 }
 
-/// 官方 `TicketStorage.CODEC` 的内容：`tickets` 列表，每项是 `chunk_pos`（`[I; x, z]`）加
-/// `Ticket.CODEC`（`type`、`level`，`ticks_left` 是 0 时不写）。Bamboo 只有 `/forceload`
-/// 的 `forced` 票会存盘（没有传送门），等级恒为 `ChunkMap.FORCED_TICKET_LEVEL` 31。没有票时
-/// 整个键不写（`optionalFieldOf("tickets", List.of())`）。官方列表顺序跟着 fastutil 哈希表走，
-/// 这里按 `ChunkPos.pack()` 升序。
-///
-/// The content of official `TicketStorage.CODEC`: a `tickets` list, each entry a
-/// `chunk_pos` (`[I; x, z]`) plus `Ticket.CODEC` (`type`, `level`, `ticks_left` omitted when
-/// 0). Only `/forceload`'s `forced` tickets are saved in Bamboo (there are no portals), at
-/// `ChunkMap.FORCED_TICKET_LEVEL` 31. With no tickets the key is omitted
-/// (`optionalFieldOf("tickets", List.of())`). The official list follows a fastutil hash
-/// table; this one is in ascending `ChunkPos.pack()` order.
-pub(crate) fn chunk_tickets_tag(
-    forced: &std::collections::BTreeSet<mc_bamboo_core::ChunkPos>,
-) -> Tag {
-    let mut chunks: Vec<mc_bamboo_core::ChunkPos> = forced.iter().copied().collect();
-    chunks.sort_by_key(|&pos| crate::command::forceload::pack(pos));
-    if chunks.is_empty() {
+/// `TicketStorage.CODEC` 省略空列表，`Ticket.CODEC` 省略零剩余刻数。
+/// Empty lists and zero remaining lifetimes are omitted by the respective codecs.
+pub(crate) fn chunk_tickets_tag(saved: &[SavedTicket]) -> Tag {
+    if saved.is_empty() {
         return Tag::Compound(Vec::new());
     }
-    let tickets = chunks
-        .into_iter()
-        .map(|pos| {
-            Tag::Compound(vec![
-                ("chunk_pos".to_owned(), Tag::IntArray(vec![pos.x, pos.z])),
-                ("level".to_owned(), Tag::Int(FORCED_TICKET_LEVEL)),
+    let tickets = saved
+        .iter()
+        .filter_map(|ticket| {
+            let kind = match ticket.ty {
+                TicketType::Forced => "minecraft:forced",
+                TicketType::Portal => "minecraft:portal",
+                _ => return None,
+            };
+            let mut fields = vec![
                 (
-                    "type".to_owned(),
-                    Tag::String("minecraft:forced".to_owned()),
+                    "chunk_pos".to_owned(),
+                    Tag::IntArray(vec![ticket.pos.x, ticket.pos.z]),
                 ),
-            ])
+                ("level".to_owned(), Tag::Int(ticket.level)),
+                ("type".to_owned(), Tag::String(kind.to_owned())),
+            ];
+            if ticket.ticks_left != 0 {
+                fields.push(("ticks_left".to_owned(), Tag::Long(ticket.ticks_left)));
+            }
+            Some(Tag::Compound(fields))
         })
         .collect();
     Tag::Compound(vec![("tickets".to_owned(), Tag::List(tickets))])
 }
 
-/// `ChunkMap.FORCED_TICKET_LEVEL`。
-///
-/// `ChunkMap.FORCED_TICKET_LEVEL`.
-const FORCED_TICKET_LEVEL: i32 = 31;
+/// 计时和槽序取自维度宿主。开服后第一刻之前或同刻有待处理命令时，合并还没送达的票。
+/// The dimension host owns timers and slot order. Include pending startup and command changes.
+pub(crate) fn saved_tickets(
+    global: &crate::global::Global,
+    dim: DimId,
+    source: Option<(&crate::hosts::Hosts, bool)>,
+) -> Tag {
+    let table = source
+        .and_then(|(hosts, _)| hosts.get(dim))
+        .map(|host| host.director().tickets());
+    let closing = source.is_some_and(|(_, closing)| closing);
+    let pending = global
+        .ticket_requests
+        .iter()
+        .filter(|_| dim == DimId::Overworld)
+        .chain(
+            global
+                .dim_ticket_requests
+                .iter()
+                .filter(|(d, _)| *d == dim)
+                .map(|(_, op)| op),
+        );
+    let forced = global.forced_in(dim);
+    let mut saved = table
+        .map(|t| t.tickets_for_save(closing))
+        .unwrap_or_default();
+    if table.is_none() || pending.clone().next().is_some() {
+        let mut snapshot = TicketTable::new();
+        for ticket in saved.drain(..) {
+            snapshot.restore_ticket(ticket);
+        }
+        for op in pending {
+            match *op {
+                TicketOp::Restore(ticket) => snapshot.restore_ticket(ticket),
+                TicketOp::Forced { pos, forced } => snapshot.set_forced(pos, forced),
+                _ => {}
+            }
+        }
+        for &pos in forced {
+            if !snapshot
+                .tickets_at(pos)
+                .iter()
+                .any(|t| t.ty == TicketType::Forced)
+            {
+                snapshot.set_forced(pos, true);
+            }
+        }
+        saved = snapshot.tickets_for_save(closing);
+    }
+    // 测试世界的预加载和插件拥有自己的票，不能变成 /forceload。
+    // Test-world preloads and plugin tickets must not become /forceload entries.
+    saved.retain(|t| t.ty != TicketType::Forced || forced.contains(&t.pos));
+    chunk_tickets_tag(&saved)
+}
 
-/// 读回 `chunk_tickets.dat` 里 `minecraft:forced` 票所在的区块。坏条目跳过；别的类型（传送门票
-/// 300 刻就过期）丢掉。
-///
-/// The chunks of the `minecraft:forced` tickets in `chunk_tickets.dat`. Bad entries are
-/// skipped; other types (portal tickets expire after 300 ticks) are dropped.
-pub(crate) fn parse_chunk_tickets(tag: &Tag) -> Vec<mc_bamboo_core::ChunkPos> {
+pub(crate) fn parse_chunk_tickets(tag: &Tag) -> Vec<SavedTicket> {
     let Some(Tag::List(tickets)) = get(tag, "tickets") else {
         return Vec::new();
     };
     tickets
         .iter()
-        .filter(|ticket| matches!(get(ticket, "type"), Some(Tag::String(kind)) if kind == "minecraft:forced"))
         .filter_map(|ticket| {
+            let Tag::String(kind) = get(ticket, "type")? else {
+                return None;
+            };
+            let ty = match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+                "forced" => TicketType::Forced,
+                "portal" => TicketType::Portal,
+                _ => return None,
+            };
             let (x, z) = match get(ticket, "chunk_pos")? {
                 Tag::IntArray(values) if values.len() == 2 => (values[0], values[1]),
                 Tag::List(values) if values.len() == 2 => match (&values[0], &values[1]) {
@@ -646,9 +697,37 @@ pub(crate) fn parse_chunk_tickets(tag: &Tag) -> Vec<mc_bamboo_core::ChunkPos> {
                 },
                 _ => return None,
             };
-            Some(mc_bamboo_core::ChunkPos::new(x, z))
+            Some(SavedTicket {
+                pos: mc_bamboo_core::ChunkPos::new(x, z),
+                ty,
+                level: get_int(ticket, "level")?,
+                ticks_left: get_long(ticket, "ticks_left").unwrap_or(0),
+            })
         })
         .collect()
+}
+
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn parse_forced_chunks(tag: &Tag) -> Vec<mc_bamboo_core::ChunkPos> {
+    parse_chunk_tickets(tag)
+        .into_iter()
+        .filter(|t| t.ty == TicketType::Forced)
+        .map(|t| t.pos)
+        .collect()
+}
+
+fn restore_tickets(global: &mut crate::global::Global, dim: DimId, tag: &Tag) {
+    for ticket in TicketTable::activation_order(parse_chunk_tickets(tag)) {
+        if ticket.ty == TicketType::Forced {
+            global.forced_in_mut(dim).insert(ticket.pos);
+        }
+        let op = TicketOp::Restore(ticket);
+        if dim == DimId::Overworld {
+            global.ticket_requests.push(op);
+        } else {
+            global.dim_ticket_requests.push((dim, op));
+        }
+    }
 }
 
 /// 启动时从 `data/` 读到的 saved data，供 `World::build` 采用。
@@ -774,17 +853,8 @@ impl StartupData {
         if let Some(tag) = &self.scheduled_events {
             global.packs.schedule = crate::datapack::schedule::TimerQueue::from_tag(tag);
         }
-        // `TicketStorage` 读回的强制票：记进权威集合，票交给第一刻的 Director。
-        // Forced tickets loaded by `TicketStorage`: recorded in the authoritative set and
-        // handed to the Director on the first tick.
         if let Some(tag) = &self.chunk_tickets {
-            for pos in parse_chunk_tickets(tag) {
-                if global.forced_chunks.insert(pos) {
-                    global
-                        .ticket_requests
-                        .push(mc_bamboo_world::director::TicketOp::Forced { pos, forced: true });
-                }
-            }
+            restore_tickets(global, DimId::Overworld, tag);
         }
         // 下界、末地的边界和强制加载（每个维度一份，多维度设计稿 2.3）。强制票交给那个
         // 维度的宿主，第一刻就把它建出来。
@@ -800,14 +870,7 @@ impl StartupData {
                     mc_bamboo_blocks::world_border::WorldBorder::restore(settings, game_time);
             }
             if let Some(tag) = &loaded.chunk_tickets {
-                for pos in parse_chunk_tickets(tag) {
-                    if global.forced_in_mut(dim).insert(pos) {
-                        global.dim_ticket_requests.push((
-                            dim,
-                            mc_bamboo_world::director::TicketOp::Forced { pos, forced: true },
-                        ));
-                    }
-                }
+                restore_tickets(global, dim, tag);
             }
         }
         // `raids.dat` 是维度级的：只有家岛在启动时加载，别的岛从它拆出去。

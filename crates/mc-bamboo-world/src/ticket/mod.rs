@@ -13,6 +13,7 @@
 //! 同样的操作序列一定得到逐字节相同的输出。
 
 mod level;
+mod positions;
 #[doc(hidden)]
 pub mod profile;
 mod spread;

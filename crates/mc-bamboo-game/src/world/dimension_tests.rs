@@ -487,7 +487,7 @@ fn forceload_nether_round_trip(threads: usize, islands: bool, breaks: Option<Dim
     }
     let tickets = |dim| {
         mc_bamboo_storage::world_dir::read_saved_data_at(&dir.chunk_tickets(dim))
-            .map(|tag| crate::save_data::parse_chunk_tickets(&tag))
+            .map(|tag| crate::save_data::parse_forced_chunks(&tag))
             .expect("读得回来")
     };
     assert_eq!(tickets(DimId::Nether), [NETHER_CHUNK]);
