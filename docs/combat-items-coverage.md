@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `aqua_affinity` | `player_event_gear_aqua_affinity` | 水下速掘的浸水挖掘速度 |
 | `bane_of_arthropods` | `player_event_pve_attack_bonus_bane_of_arthropods_spider` | 节肢杀手对蜘蛛的加伤和缓慢 |
-| `binding_curse` | 单 | 绑定诅咒阻止生存玩家换下装备 |
+| `binding_curse` | `player_event_items_binding_curse` | 绑定诅咒阻止生存玩家换下装备 |
 | `blast_protection` | `player_event_pve_defend_creeper_protected` | 爆炸保护的伤害和冲量 |
 | `breach` | `player_event_hurt_pvp_mace_breach` | 破甲下砸对钻石护甲的伤害 |
 | `channeling` | `trident_channeling_mob` | 雷雨中引雷 |
@@ -104,14 +104,14 @@
 | `bread` | `player_event_eat_bread` | 饥饿时进食 |
 | `golden_apple` | `player_event_eat_golden_apple_full` | 饱食时使用 |
 | `mushroom_stew` | `player_event_eat_mushroom_stew` | 食用后返回碗 |
-| `suspicious_stew` | 缺 | 迷之炖菜的效果组件和碗 |
-| `chorus_fruit` | 缺 | 玩家吃紫颂果后传送和冷却 |
+| `suspicious_stew` | `player_event_items_suspicious_stew` | 迷之炖菜的效果组件和碗 |
+| `chorus_fruit` | `player_event_items_chorus_fruit` | 玩家吃紫颂果后传送和冷却 |
 | `potion` | `player_event_drink_potion` | 口服药水和玻璃瓶 |
 | `splash_potion` | `thrown_splash_harming` | 喷溅药水命中 |
 | `lingering_potion` | `thrown_lingering_poison` | 滞留药水生成药水云 |
 | `milk_bucket` | `player_event_drink_milk` | 喝奶和空桶 |
 | `honey_bottle` | `player_event_drink_honey_bottle` | 蜂蜜瓶连续饮用 |
-| `ominous_bottle` | 单 | 不祥之瓶的等级和时长 |
+| `ominous_bottle` | `player_event_items_ominous_bottle` | 不祥之瓶的等级和时长 |
 | `bow` | `player_event_hurt_pvp_shot_bow` | 拉弓、松手和命中 |
 | `crossbow` | `player_event_crossbow_load_and_fire` | 装填和再次使用发射 |
 | `trident` | `player_event_trident` | 投掷 |

@@ -43,6 +43,8 @@ pub(super) struct PlayerEventsCase {
     events: Vec<Vec<String>>,
     #[serde(default)]
     gear: Vec<[i64; 9]>,
+    #[serde(default, rename = "itemSteps")]
+    item_steps: Vec<[i32; 10]>,
     /// 场景有 `watch` 时每刻每名玩家的着火刻数。
     /// Each player's remaining fire ticks per tick, when the scene has `watch`.
     #[serde(default)]
@@ -334,6 +336,16 @@ impl Report {
         }
         for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
+            if name.starts_with("player_event_items_") {
+                let expected = case.item_steps.get(index);
+                if expected.is_none() || expected != tick.item_step.as_ref() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official items {expected:?}, bamboo {:?}",
+                        index + 1,
+                        tick.item_step
+                    ));
+                }
+            }
             if name.starts_with("player_event_gear_") {
                 let expected = case.gear.get(index);
                 if expected.is_none() || expected != tick.gear.as_ref() {

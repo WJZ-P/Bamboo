@@ -898,6 +898,7 @@ fn using_an_item_sets_the_living_flags_for_observers() {
         remaining: 140,
         total: 140,
         bundle: false,
+        consume_particles: false,
     };
 
     stage.player().use_item = Some(using(Hand::Main));

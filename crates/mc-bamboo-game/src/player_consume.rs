@@ -29,20 +29,23 @@ pub(crate) struct UsingItem {
     pub total: i32,
     /// `BundleItem.onUseTick` 的倒出状态；其它物品是 `false`。
     pub bundle: bool,
+    pub consume_particles: bool,
 }
 
 /// 一次使用能不能开始：`Consumable.canConsume` 的满饥饿判定，
 /// 以及 `canAlwaysEat` / 创造模式。
 ///
 /// `Consumable.canConsume`: full hunger, `canAlwaysEat`, creative mode.
-pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32)> {
+pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32, bool)> {
     if stack.is_empty() {
         return None;
     }
     let patch = ComponentPatch::from_opaque(stack).ok()?;
     let kind = mc_bamboo_data::registries::data_component_type::CONSUMABLE;
     let ComponentValue::Consumable {
-        consume_seconds, ..
+        consume_seconds,
+        has_consume_particles,
+        ..
     } = defaults::resolve(stack.item, &patch, kind)?
     else {
         return None;
@@ -58,7 +61,7 @@ pub(crate) fn can_start(player: &Player, stack: &ItemStack) -> Option<(i32, i32)
     {
         return None;
     }
-    Some((stack.item, total))
+    Some((stack.item, total, *has_consume_particles))
 }
 
 /// `Consumable.startConsuming`：时长 > 0 时进「正在使用」状态；
@@ -70,7 +73,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         return false;
     };
     let stack = player.inventory.held(hand).clone();
-    let Some((item, total)) = can_start(player, &stack) else {
+    let Some((item, total, consume_particles)) = can_start(player, &stack) else {
         return false;
     };
     if total <= 0 {
@@ -88,6 +91,7 @@ pub(crate) fn start(region: &mut Region, id: PlayerId, hand: mc_bamboo_core::Han
         remaining: total,
         total,
         bundle: false,
+        consume_particles,
     });
     // `LivingEntity` 的使用标志在实体元数据里，观察者要看得见。
     player.sync.metadata_dirty = true;
@@ -167,6 +171,7 @@ pub(crate) fn start_bundle(player: &mut Player, hand: mc_bamboo_core::Hand, item
         remaining: total,
         total,
         bundle: true,
+        consume_particles: false,
     });
     player.sync.metadata_dirty = true;
     true
@@ -196,6 +201,7 @@ pub(crate) fn start_brush(
             remaining: total,
             total,
             bundle: false,
+            consume_particles: false,
         });
         player.sync.metadata_dirty = true;
         let stack = player.inventory.held(hand).clone();
@@ -383,6 +389,15 @@ pub(crate) fn send_use_item_complete(region: &mut Region, id: PlayerId) {
     );
 }
 
+// 进食的音量、两种音高和粒子共用玩家随机源，随后紫颂果才取坐标。
+// Volume, both pitches and particles draw from the player's random before chorus fruit picks a spot.
+fn consume_draws(random: &mut mc_bamboo_blocks::entity::JavaRandom, particles: bool, count: usize) {
+    random.next_boolean();
+    for _ in 0..(3 + if particles { 4 * count } else { 0 }) {
+        random.next_float();
+    }
+}
+
 /// `LivingEntity.updateUsingItem`：每刻 --，到 0 时 `completeUsingItem()`。
 ///
 /// `LivingEntity.updateUsingItem`: tick down and complete at zero.
@@ -431,6 +446,7 @@ pub(crate) fn tick(region: &mut Region) {
                     remaining: remaining - 1,
                     total: crate::menu::bundle::USE_DURATION,
                     bundle: true,
+                    consume_particles: false,
                 });
                 player.sync.metadata_dirty = true;
             } else {
@@ -514,6 +530,11 @@ pub(crate) fn tick(region: &mut Region) {
             // so nothing completes until release or a hand change.
             continue;
         }
+        if using.remaining % 4 == 0
+            && using.total - using.remaining > (using.total as f32 * 0.21875) as i32
+        {
+            consume_draws(&mut player.random, using.consume_particles, 5);
+        }
         if using.remaining > 0 {
             using.remaining -= 1;
         }
@@ -524,6 +545,8 @@ pub(crate) fn tick(region: &mut Region) {
         player.use_item = None;
         player.sync.metadata_dirty = true;
         let used = player.inventory.held(hand).clone();
+        let origin = player.position();
+        let previous_teleport = player.teleport.latest_id;
         send_use_item_complete(region, id);
         // `completeUsingItem`：`finishUsingItem` 之后 `stopUsingItem` 对官方的 `useItem` 那一个
         // 栈对象 `causeUseVibration(ITEM_INTERACT_FINISH)`。吃掉的是最后一个时它已经被
@@ -540,6 +563,14 @@ pub(crate) fn tick(region: &mut Region) {
                 &used,
                 mc_bamboo_blocks::game_event::GameEvent::ItemInteractFinish,
             );
+        }
+        // tickPlayer 在 doTick 后还原本刻起点，传送确认再落到目标位置。
+        // tickPlayer restores the initial position after doTick. The acknowledgement commits the target.
+        if let Some(player) = region.players.get_mut(&id)
+            && player.teleport.latest_id != previous_teleport
+            && player.teleport.is_awaiting()
+        {
+            player.set_position(&mut region.player_grid, origin);
         }
     }
 }
@@ -623,6 +654,18 @@ pub(crate) fn complete(
         crate::inventory::sync_after_consume(region, id);
         return false;
     }
+    let during_tick = if let Some(ComponentValue::Consumable {
+        consume_seconds,
+        has_consume_particles,
+        ..
+    }) = defaults::resolve(item, &patch, kinds::CONSUMABLE)
+        && let Some(player) = region.players.get_mut(&id)
+    {
+        consume_draws(&mut player.random, *has_consume_particles, 16);
+        *consume_seconds * 20.0 >= 1.0
+    } else {
+        false
+    };
     // `FoodData.eat(nutrition, saturation)`。
     if let Some(ComponentValue::Food {
         nutrition,
@@ -630,6 +673,13 @@ pub(crate) fn complete(
         ..
     }) = defaults::resolve(item, &patch, kinds::FOOD)
     {
+        // FoodProperties.onConsume 的进食和打嗝音高。
+        // The eating and burping pitches in FoodProperties.onConsume.
+        if let Some(player) = region.players.get_mut(&id) {
+            for _ in 0..3 {
+                player.random.next_float();
+            }
+        }
         crate::player_effects::eat_food(region, id, *nutrition, *saturation);
     }
     // 物品的 `potion_contents` / `suspicious_stew_effects` 自定义效果。
@@ -716,6 +766,30 @@ pub(crate) fn complete(
             if !left.is_empty() {
                 overflow = Some(left);
             }
+        }
+    }
+    // 冷却读扣减前的物品；此处本刻的冷却时钟已经走过，开始包仍带完整时长。
+    // Read the pre-consumption stack. The cooldown clock already ran, but send the full duration.
+    if let Some(ComponentValue::UseCooldown {
+        seconds,
+        cooldown_group,
+    }) = defaults::resolve(item, &patch, kinds::USE_COOLDOWN)
+        && let Some(player) = region.players.get_mut(&id)
+    {
+        let duration = (*seconds * 20.0) as i32;
+        let remaining = duration.saturating_sub(i32::from(during_tick));
+        let group = cooldown_group
+            .clone()
+            .unwrap_or_else(|| crate::item_cooldowns::CooldownKey::Item(item).group_name());
+        let mut packet = mc_bamboo_protocol::packet::play::Cooldown { group, duration };
+        region.links.send(id, &packet);
+        if remaining > 0 {
+            player
+                .cooldowns
+                .add(item, cooldown_group.as_deref(), remaining);
+        } else {
+            packet.duration = 0;
+            region.links.send(id, &packet);
         }
     }
     if let Some(left) = overflow {
@@ -1183,7 +1257,7 @@ mod tests {
                 );
             }
         }
-        let start_at = Vec3::new(0.5, 64.0, 0.5);
+        let start_at = Vec3::new(0.5, 72.0, 0.5);
         {
             let Region {
                 players,
@@ -1200,14 +1274,17 @@ mod tests {
             tick(&mut region);
         }
         let player = &region.players[&id];
-        let landed = player.position();
-        // 第一次就落下：x / z 是头两个、第三个 `nextDouble`，y 每往下找一格减 1（在地面上方
-        // 不到一格处，不吸附到地面），玩家随机源正好走了三步。
-        // The first try lands: x / z come from the first and third `nextDouble`, y drops by one
-        // per block scanned (less than a block above the floor, not snapped onto it), and the
-        // player random moved exactly three steps.
+        assert_eq!(player.position(), start_at);
+        assert!(player.teleport.is_awaiting());
+        let landed = player.teleport.awaiting_position.unwrap();
+        // 剩余 24、20、16、12、8、4 刻各 5 个粒子，完成时 16 个，另有食物的三次音高取数。
+        // Five particles at 24, 20, 16, 12, 8 and 4, then 16 at completion and three food pitch draws.
         let facts = mc_bamboo_data::dimension::DimensionFacts::of(region.dim);
         let mut expected = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        for _ in 0..(6 * (4 + 5 * 4) + 4 + 16 * 4 + 3) {
+            expected.next_float();
+        }
+        let mut swapped = expected.clone();
         let wanted = mc_bamboo_blocks::entity::mob::random_teleport::consume_attempt(
             start_at,
             16.0,
@@ -1224,10 +1301,12 @@ mod tests {
         assert!((64.0..65.0).contains(&landed.y), "{landed:?}");
         assert_eq!(player.random.state(), expected.state());
         assert_eq!(player.motion.fall_distance, 0.0);
-        assert!(player.teleport.is_awaiting());
+        assert!(player.cooldowns.is_on_cooldown(items::CHORUS_FRUIT, None));
+        let teleport_id = player.teleport.latest_id;
+        crate::movement::on_accept_teleportation(&mut region, id, teleport_id, landed, (0.0, 0.0));
+        assert_eq!(region.players[&id].position(), landed);
         // 改坏确认：把 y、z 两次取数对调，落点就和实际不同。
         // Break check: swapping the y and z draws gives a different spot.
-        let mut swapped = mc_bamboo_blocks::entity::JavaRandom::new(42);
         let x = swapped.next_double();
         let z = swapped.next_double();
         let y = swapped.next_double();

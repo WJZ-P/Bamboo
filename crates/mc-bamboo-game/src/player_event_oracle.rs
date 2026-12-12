@@ -67,6 +67,9 @@ pub struct PlayerEventTick {
     /// 挖掘速度、氧气及七项装备属性的原始位。
     /// Mining speed, air and the raw bits of seven equipment attributes.
     pub gear: Option<[i64; 9]>,
+    /// 使用状态、手中物品、头盔、饥饿、冷却和两种效果。
+    /// Use state, held stack, helmet, hunger, cooldown and two effects.
+    pub item_step: Option<[i32; 10]>,
     pub events: Vec<PlayerEvent>,
     /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
     /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
@@ -444,6 +447,28 @@ fn stack(item: &Value) -> Result<ItemStack, String> {
         let (added, removed) = patch.to_opaque();
         stack.added = added;
         stack.removed = removed;
+    }
+    if item.get("blindnessTicks").is_some() || item.get("omenLevel").is_some() {
+        use mc_bamboo_data::registries::{data_component_type as kind, mob_effect};
+        let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
+        let (key, value) = if item.get("blindnessTicks").is_some() {
+            (
+                kind::SUSPICIOUS_STEW_EFFECTS,
+                ComponentValue::SuspiciousStewEffects(vec![
+                    mc_bamboo_protocol::components::value::StewEffect {
+                        effect: mob_effect::BLINDNESS,
+                        duration: int(item, "blindnessTicks")?,
+                    },
+                ]),
+            )
+        } else {
+            (
+                kind::OMINOUS_BOTTLE_AMPLIFIER,
+                ComponentValue::OminousBottleAmplifier(int(item, "omenLevel")?),
+            )
+        };
+        patch.put(key, PatchEntry::Set(value));
+        (stack.added, stack.removed) = patch.to_opaque();
     }
     if item.get("enchantmentId").is_some() {
         let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
@@ -1750,6 +1775,41 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 ])
             }));
         }
+        let item_step = if scene.get("traceItems").and_then(Value::as_bool) == Some(true) {
+            use mc_bamboo_data::registries::mob_effect;
+            let player = &region.players[&senders.first().ok_or("missing user")?.0];
+            let hand = &player.inventory.slots[player.inventory.hand_slot(Hand::Main)];
+            let mut row = [0; 10];
+            row[..6].copy_from_slice(&[
+                i32::from(player.use_item.is_some()),
+                hand.item,
+                hand.count,
+                player
+                    .inventory
+                    .equipment(EquipmentSlot::Head)
+                    .ok_or("missing head slot")?
+                    .item,
+                player.health.food.food_level,
+                i32::from(
+                    player
+                        .cooldowns
+                        .is_on_cooldown(mc_bamboo_data::items::CHORUS_FRUIT, None),
+                ),
+            ]);
+            for (entry, effect) in row[6..]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip([mob_effect::BLINDNESS, mob_effect::BAD_OMEN])
+            {
+                if let Some(active) = player.effects.get(effect) {
+                    *entry = [active.duration, active.amplifier];
+                }
+            }
+            Some(row)
+        } else {
+            None
+        };
         let gear = if scene.get("traceGear").and_then(Value::as_bool) == Some(true) {
             use mc_bamboo_data::registries::attribute as attr;
             let id = senders.first().ok_or("missing miner")?.0;
@@ -1775,6 +1835,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         out.push(PlayerEventTick {
             trace,
             gear,
+            item_step,
             awarded,
             events,
             fires,

@@ -36556,6 +36556,7 @@ public final class MobOracle {
             itemUse(all);
             consume(all);
             gear(all);
+            itemDetails(all);
             consumeMore(all);
             riding(all);
             damage(all);
@@ -37535,6 +37536,56 @@ public final class MobOracle {
                     Attributes.WATER_MOVEMENT_EFFICIENCY, Attributes.SNEAKING_SPEED, Attributes.MOVEMENT_SPEED,
                     Attributes.MOVEMENT_EFFICIENCY, Attributes.OXYGEN_BONUS)) {
                 row.add(Double.doubleToRawLongBits(player.getAttributeValue(attribute)));
+            }
+            return row;
+        }
+
+        private static void itemDetails(List<Sc> all) {
+            for (String kind : List.of("suspicious_stew", "chorus_fruit", "ominous_bottle")) {
+                Sc sc = new Sc("items_" + kind, 58);
+                JsonObject player = sc.player();
+                player.addProperty("food", 10);
+                switch (kind) {
+                    case "suspicious_stew" -> give(player, "main", Items.SUSPICIOUS_STEW, 1)
+                            .addProperty("blindnessTicks", 12);
+                    case "ominous_bottle" -> give(player, "main", Items.OMINOUS_BOTTLE, 1)
+                            .addProperty("omenLevel", 2);
+                    case "chorus_fruit" -> {
+                        give(player, "main", Items.CHORUS_FRUIT, 1);
+                        sc.trace = true;
+                        for (int x = -6; x <= 10; x++) {
+                            for (int z = -8; z <= 8; z++) {
+                                sc.block(x, 63, z, Blocks.OBSIDIAN.defaultBlockState());
+                                sc.block(x, 55, z, Blocks.OBSIDIAN.defaultBlockState());
+                            }
+                        }
+                    }
+                }
+                sc.useItem(2, 0, MAIN);
+                all.add(sc);
+            }
+            for (String kind : List.of("swap", "binding_curse", "binding_creative")) {
+                Sc sc = new Sc("items_" + kind, 6);
+                JsonObject player = sc.player();
+                JsonObject head = give(player, "head", Items.DIAMOND_HELMET, 1);
+                if (!kind.equals("swap")) enchant(head, "binding_curse", 1);
+                if (kind.equals("binding_creative")) player.addProperty("mode", 1);
+                give(player, "main", Items.IRON_HELMET, 1);
+                sc.useItem(2, 0, MAIN);
+                all.add(sc);
+            }
+        }
+
+        private static JsonArray itemStep(ServerPlayer player) {
+            ItemStack hand = player.getMainHandItem();
+            JsonArray row = spawnInts(player.isUsingItem() ? 1 : 0, BuiltInRegistries.ITEM.getId(hand.getItem()),
+                    hand.getCount(), BuiltInRegistries.ITEM.getId(player.getItemBySlot(EquipmentSlot.HEAD).getItem()),
+                    player.getFoodData().getFoodLevel(),
+                    player.getCooldowns().isOnCooldown(new ItemStack(Items.CHORUS_FRUIT)) ? 1 : 0);
+            for (var type : List.of(MobEffects.BLINDNESS, MobEffects.BAD_OMEN)) {
+                MobEffectInstance effect = player.getEffect(type);
+                row.add(effect == null ? 0 : effect.getDuration());
+                row.add(effect == null ? 0 : effect.getAmplifier());
             }
             return row;
         }
@@ -38916,6 +38967,16 @@ public final class MobOracle {
                 stack.set(DataComponents.POTION_CONTENTS, new net.minecraft.world.item.alchemy.PotionContents(
                         BuiltInRegistries.POTION.get(potion).orElseThrow()));
             }
+            if (item.has("blindnessTicks")) {
+                var entry = new net.minecraft.world.item.component.SuspiciousStewEffects.Entry(
+                        MobEffects.BLINDNESS, item.get("blindnessTicks").getAsInt());
+                stack.set(DataComponents.SUSPICIOUS_STEW_EFFECTS,
+                        new net.minecraft.world.item.component.SuspiciousStewEffects(List.of(entry)));
+            }
+            if (item.has("omenLevel")) {
+                stack.set(DataComponents.OMINOUS_BOTTLE_AMPLIFIER,
+                        new net.minecraft.world.item.component.OminousBottleAmplifier(item.get("omenLevel").getAsInt()));
+            }
             int damage = item.get("damage").getAsInt();
             if (damage > 0) stack.setDamageValue(damage);
             if (item.has("enchantment")) {
@@ -39336,6 +39397,7 @@ public final class MobOracle {
             JsonArray hitPackets = new JsonArray();
             JsonArray hitEffects = new JsonArray();
             JsonArray hitDamage = new JsonArray();
+            JsonArray itemSteps = new JsonArray();
             JsonArray gearSteps = new JsonArray();
             List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
             if (scene.meleeTrace) {
@@ -39773,6 +39835,7 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
+                if (scene.name.startsWith("player_event_items_")) itemSteps.add(itemStep(players.getFirst()));
                 if (scene.name.startsWith("player_event_gear_")) gearSteps.add(gearStep(players.getFirst()));
                 if (scene.mobHits) {
                     JsonArray hits = new JsonArray();
@@ -40012,6 +40075,10 @@ public final class MobOracle {
                 row.add("watched", watched);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
+            }
+            if (!itemSteps.isEmpty()) {
+                row.addProperty("traceItems", true);
+                row.add("itemSteps", itemSteps);
             }
             if (!gearSteps.isEmpty()) {
                 row.addProperty("traceGear", true);

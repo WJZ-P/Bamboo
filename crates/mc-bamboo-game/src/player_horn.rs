@@ -161,6 +161,7 @@ fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack,
         remaining: ticks,
         total: ticks,
         bundle: false,
+        consume_particles: false,
     });
     player.sync.metadata_dirty = true;
     crate::player_consume::use_vibration(region, id, stack, GameEvent::ItemInteractStart);
