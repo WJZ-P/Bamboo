@@ -8,7 +8,7 @@
 //! `RadiusOnUse`, `RadiusPerTick`, `Radius`, `custom_particle`, `Owner`, `potion_contents`
 //! unless empty and `potion_duration_scale` unless 1.
 
-use mc_bamboo_data::registries::{data_component_type as kinds, particle_type};
+use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::components::archive::components;
 
@@ -20,6 +20,9 @@ pub(super) fn write(
     tick_count: i32,
     out: &mut Vec<(String, Tag)>,
 ) -> Result<()> {
+    if let Some(data) = &cloud.custom_data {
+        put(out, "data", data.clone());
+    }
     put(out, "Age", Tag::Int(tick_count));
     put(out, "Duration", Tag::Int(cloud.duration));
     put(out, "WaitTime", Tag::Int(cloud.wait_time));
@@ -67,6 +70,9 @@ pub(super) fn read(input: &Tag) -> AreaEffectCloud {
         radius_on_use: tag::float_or(input, "RadiusOnUse", 0.0),
         radius_per_tick: tag::float_or(input, "RadiusPerTick", 0.0),
         owner_uuid: super::arrow::uuid_from(input, "Owner"),
+        custom_data: tag::field(input, "data")
+            .filter(|tag| matches!(tag, Tag::Compound(entries) if !entries.is_empty()))
+            .cloned(),
         custom_particle: tag::field(input, "custom_particle").and_then(read_particle),
         potion_duration_scale: tag::float_or(input, "potion_duration_scale", 1.0),
         ..AreaEffectCloud::default()
@@ -80,23 +86,17 @@ pub(super) fn read(input: &Tag) -> AreaEffectCloud {
     cloud
 }
 
-/// `ParticleTypes.CODEC` 的最小校验：复合标签里 `type` 是注册过的粒子名（补全
-/// `minecraft:` 命名空间），其余选项原样留着，同步时再按各类型的编码检查。
-///
-/// A minimal `ParticleTypes.CODEC` check: a compound whose `type` names a registered
-/// particle (namespaced to `minecraft:`); the options stay as they are and are checked
-/// per type when synced.
+/// `ValueInput.read` 对解码失败的选项返回空，不能把它们重新存盘。
+/// A failed option decode leaves no particle for the next save.
 fn read_particle(value: &Tag) -> Option<Tag> {
     let Tag::Compound(entries) = value else {
         return None;
     };
-    let name = match tag::string_or(value, "type")? {
-        name if name.contains(':') => name.to_owned(),
-        name => format!("minecraft:{name}"),
-    };
-    if !particle_type::NAMES.contains(&name.as_str()) {
-        return None;
-    }
+    let name =
+        mc_bamboo_protocol::components::cursor::parse_identifier(tag::string_or(value, "type")?)
+            .ok()?;
+    let id = mc_bamboo_protocol::particle::particle_id(&name)?;
+    mc_bamboo_protocol::particle::encode_options(id, entries).ok()?;
     let mut out = vec![("type".to_owned(), Tag::String(name))];
     out.extend(
         entries
@@ -105,4 +105,27 @@ fn read_particle(value: &Tag) -> Option<Tag> {
             .map(|(key, value)| (key.clone(), value.clone())),
     );
     Some(Tag::Compound(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloud_particle_options_are_checked_before_resaving() {
+        for (name, valid) in [
+            ("flame", true),
+            ("dust", false),
+            ("item", false),
+            ("block", false),
+        ] {
+            let particle = Tag::Compound(vec![("type".into(), Tag::String(name.into()))]);
+            let input = Tag::Compound(vec![("custom_particle".into(), particle)]);
+            let cloud = read(&input);
+            assert_eq!(cloud.custom_particle.is_some(), valid, "{name}");
+            let mut saved = Vec::new();
+            write(&cloud, 0, &mut saved).unwrap();
+            assert_eq!(saved.iter().any(|(key, _)| key == "custom_particle"), valid);
+        }
+    }
 }

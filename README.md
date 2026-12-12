@@ -824,8 +824,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   箭按木按钮、气泡柱上推和下拉共 10 个逐刻场景，加 6 例玩家扔药水 / 附魔之瓶和 7 例发射器射弹射物，逐刻比实体种类 / 位置 / 血量 / 着火 / 云的半径和时长 / 经验球、
   效果、方块、世界事件和世界随机源，0 不一致）；`entity-oracle` 的 `area_effect_cloud_full` / `area_effect_cloud_plain` / `small_fireball`
   存档往返逐键 0 不一致。云按分区和入段顺序处理玩家和生物，`RadiusOnUse` 把半径缩到 0.5 以下时立即停止。
-  已知限制：自定义粒子读档只校验 `type` 是否注册，选项不合法时同步退回药水颜色（官方读档就丢掉）；
-  瓶子的 `custom_name` / `custom_data` 不抄到云上；新经验球即时入表，同刻后续的 `tryMergeToExisting` 能看到它；
+  云继承瓶子的 `custom_name` 和 `custom_data`，读档时按粒子类型校验自定义选项，解码失败就用药水颜色。
+  新经验球即时入表，同刻后续的 `tryMergeToExisting` 能看到它；
   经验球没跟着玩家、开头就卡在方块里、照速度走还会撞上时照 `ExperienceOrb.tick` 用 `moveTowardsClosestSpace` 朝最近的空面推（取一个 `nextFloat`）；投掷物、箭、火球、口水、烟花、鱼钩首刻按主人发 `PROJECTILE_SHOOT`；
   小火球打中玩家没打进去时，着火刻数的恢复用「打进去了才点火」代替（受伤不读着火刻数，结果一样）。
   先看 `Projectile.mayInteract`（主人是玩家走出生点保护和世界边界，别的主人看 `mob_griefing`，没主人放行），打碎的再看

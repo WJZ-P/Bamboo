@@ -738,12 +738,14 @@ fn spawn_lingering_cloud(
         _ => None,
     };
     let living_owner = super::throwable_hit::owner_is_living(world, owner);
-    let cloud = super::area_effect_cloud::lingering(
+    let (cloud, name) = super::area_effect_cloud::lingering_with_name(
         stack,
         owner.filter(|_| living_owner),
         owner_uuid.filter(|_| living_owner),
     );
-    world.spawn_entity(super::area_effect_cloud::entity(position, cloud));
+    let mut entity = super::area_effect_cloud::entity(position, cloud);
+    entity.set_custom_name(name);
+    world.spawn_entity(entity);
 }
 
 /// `DamageSources.indirectMagic(this, getOwner())`：击退方向用 `position`（`AbstractThrownPotion`

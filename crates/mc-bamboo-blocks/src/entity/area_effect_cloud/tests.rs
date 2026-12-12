@@ -271,6 +271,50 @@ fn a_lingering_potion_leaves_a_cloud_where_it_lands() {
     assert_eq!(events, vec![2002, 1053]);
 }
 
+#[test]
+fn lingering_bottle_copies_base_components_to_the_saved_cloud() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::text::component_from_checked_tag;
+
+    let mut level = TestLevel::new();
+    level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut stack = potion_stack(items::LINGERING_POTION, potion::POISON);
+    let mut patch = stack.patch();
+    let name = Tag::String("Mist".into());
+    let data = vec![("sample".into(), Tag::Int(12))];
+    patch.put(
+        kinds::CUSTOM_NAME,
+        PatchEntry::Set(ComponentValue::CustomName(component_from_checked_tag(
+            name.clone(),
+        ))),
+    );
+    patch.put(
+        kinds::CUSTOM_DATA,
+        PatchEntry::Set(ComponentValue::CustomData(data.clone())),
+    );
+    (stack.added, stack.removed) = patch.to_opaque();
+    thrown(&mut world, stack, Vec3::new(0.5, 64.5, 0.5));
+    world.tick_entities();
+    let cloud = world
+        .entity_ids()
+        .into_iter()
+        .filter_map(|uid| world.entity(uid))
+        .find(|entity| matches!(entity.kind, EntityKind::AreaEffectCloud(_)))
+        .unwrap();
+    let saved = crate::archive::write_entity(&cloud.split()).unwrap();
+    let restored = crate::archive::read_entity(&saved, 10).unwrap().unwrap();
+    let again = crate::archive::write_entity(&restored).unwrap();
+    for tag in [&saved, &again] {
+        assert_eq!(crate::archive::tag::field(tag, "CustomName"), Some(&name));
+        assert_eq!(
+            crate::archive::tag::field(tag, "data"),
+            Some(&Tag::Compound(data.clone()))
+        );
+    }
+}
+
 /// 喷溅水瓶：末影人挨 1 点（`hurtWithCleanWater`），着火的僵尸被浇灭，美西螈补 1800 空气，
 /// 落点旁边的火被浇掉。
 ///
