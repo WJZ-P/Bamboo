@@ -312,22 +312,27 @@ impl RegionLevel<'_> {
         self.break_tool = tool;
     }
 
-    // 官方 overlay 按分类和实体键覆盖。只取调用方要的那一项，避免合并整张表。
-    // Overlay replaces categories and cost keys. Resolve just the requested entry.
-    fn spawn_track<'a, T: Copy>(
-        &'a self,
-        empty: T,
-        read: impl Fn(&'a mc_bamboo_data::timeline::SpawnFrame) -> Option<T>,
-    ) -> Option<T> {
-        use mc_bamboo_data::timeline::{Attribute, Modifier, Value};
-        let set = self
-            .loot_global
+    #[inline]
+    fn spawn_timelines(&self) -> Option<&mc_bamboo_data::timeline::TimelineSet> {
+        self.loot_global
             .data
             .bound
             .registries
             .as_ref()?
             .timelines
-            .as_deref()?;
+            .as_deref()
+    }
+
+    // 官方 overlay 按分类和实体键覆盖。只取调用方要的那一项，避免合并整张表。
+    // Overlay replaces categories and cost keys. Resolve just the requested entry.
+    #[cold]
+    fn spawn_track<'a, T: Copy>(
+        &self,
+        set: &'a mc_bamboo_data::timeline::TimelineSet,
+        empty: T,
+        read: impl Fn(&'a mc_bamboo_data::timeline::SpawnFrame) -> Option<T>,
+    ) -> Option<T> {
+        use mc_bamboo_data::timeline::{Attribute, Modifier, Value};
         let mut result = None;
         for timeline in set.for_dimension(self.dimension().type_key) {
             let Some(track) = timeline.track(Attribute::NaturalMobSpawns) else {
@@ -1398,8 +1403,10 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
     ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
-        if let Some(rows) =
-            self.spawn_track(&[][..], |frame| frame.spawns[category.index()].as_deref())
+        if let Some(set) = self.spawn_timelines()
+            && let Some(rows) = self.spawn_track(set, &[][..], |frame| {
+                frame.spawns[category.index()].as_deref()
+            })
         {
             return rows;
         }
@@ -1417,14 +1424,16 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         entity_type: i32,
     ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
-        if let Some(cost) = self.spawn_track(None, |frame| {
-            frame
-                .costs
-                .iter()
-                .find(|cost| cost.entity_type == entity_type)
-                .copied()
-                .map(Some)
-        }) {
+        if let Some(set) = self.spawn_timelines()
+            && let Some(cost) = self.spawn_track(set, None, |frame| {
+                frame
+                    .costs
+                    .iter()
+                    .find(|cost| cost.entity_type == entity_type)
+                    .copied()
+                    .map(Some)
+            })
+        {
             return cost;
         }
         let id = self.biome_id(pos);
