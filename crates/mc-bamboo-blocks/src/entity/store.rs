@@ -1883,6 +1883,9 @@ pub struct TeamConversion {
     pub source: [u8; 16],
     /// 同次转化的目标 UUID。 / Target UUIDs in creation order.
     pub targets: Vec<[u8; 16]>,
+    /// 原实体留在队里（附魔召唤的 `join_team`），不是转化。
+    /// The source stays on its team (an enchantment summon's `join_team`), not a conversion.
+    pub keep_source: bool,
 }
 
 /// 一个 region 的实体表。
@@ -3417,8 +3420,24 @@ impl EntityStore {
     /// 保留转化当时的一组子代。 / Record the group of offspring from one conversion.
     pub(crate) fn record_team_conversion(&mut self, source: [u8; 16], targets: Vec<[u8; 16]>) {
         if self.track_score_removals {
-            self.team_conversions
-                .push(TeamConversion { source, targets });
+            self.team_conversions.push(TeamConversion {
+                source,
+                targets,
+                keep_source: false,
+            });
+        }
+    }
+
+    /// 附魔 `summon_entity` 的 `join_team`：`target` 加进 `source` 所在的队伍，`source` 留在队里。
+    ///
+    /// Enchantment `summon_entity`'s `join_team`: `target` joins the team of `source`, which stays.
+    pub(crate) fn record_team_join(&mut self, source: [u8; 16], target: [u8; 16]) {
+        if self.track_score_removals {
+            self.team_conversions.push(TeamConversion {
+                source,
+                targets: vec![target],
+                keep_source: true,
+            });
         }
     }
 

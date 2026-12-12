@@ -1711,6 +1711,9 @@ impl<'a> KindData<'a> {
                 if arrow.on_fire {
                     data.push(EntityData::SharedFlags(1));
                 }
+                if arrow.silent {
+                    data.push(EntityData::Silent(true));
+                }
                 if arrow.no_gravity {
                     data.push(EntityData::NoGravity(true));
                 }

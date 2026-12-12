@@ -416,13 +416,21 @@ impl LocationSite for PlayerSite<'_> {
             EffectInstance::with_amplifier(effect, duration, amplifier),
         );
     }
-    fn summon(&mut self, entities: &HolderSet, _join_team: bool, position: Vec3) {
+    fn summon(&mut self, entities: &HolderSet, join_team: bool, position: Vec3) {
         // 闪电记下穿戴者为 `cause`（官方 `SummonEntityEffect`：物品主人是 `ServerPlayer` 时）。
         // A bolt records the wearer as its `cause` (official `SummonEntityEffect`: when the item's
         // owner is a `ServerPlayer`).
         let cause = Some(self.id.0);
+        let team_of = if join_team {
+            self.region
+                .players
+                .get(&self.id)
+                .map(|player| *player.uuid.as_bytes())
+        } else {
+            None
+        };
         self.with_world(|world| {
-            mc_bamboo_blocks::entity::weapon::summon_at(world, position, entities, cause);
+            mc_bamboo_blocks::entity::weapon::summon_at(world, position, entities, cause, team_of);
         });
     }
 }

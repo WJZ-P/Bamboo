@@ -3383,9 +3383,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => super::weapon::play_effect_sound(world, position, &sound, source, volume, pitch),
         Command::EnchantmentSummon {
             entities,
-            join_team: _,
+            join_team,
             position,
-        } => super::weapon::summon_at(world, position, &entities, None),
+        } => {
+            let team_of = join_team.then_some(me.uuid);
+            super::weapon::summon_at(world, position, &entities, None, team_of);
+        }
         Command::SplashPotionImpact { hit } => super::splash_potion::impact(me, world, hit),
         Command::AreaEffectCloudApply => super::area_effect_cloud::apply(me, world),
         Command::SmallFireballImpact(hit) => super::small_fireball::impact(me, world, hit),

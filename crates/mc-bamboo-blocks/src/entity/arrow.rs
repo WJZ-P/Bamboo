@@ -98,6 +98,8 @@ pub struct ArrowPublic {
     ///
     /// `ThrownTrident.ID_FOIL`: the enchantment glint.
     pub foil: bool,
+    /// `DATA_SILENT`。 / `DATA_SILENT`.
+    pub silent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +173,12 @@ pub struct Arrow {
     /// `Entity.invulnerable` (saved as `Invulnerable`): when `isInvulnerableToBase` holds,
     /// `Projectile.hurtServer` does not even `markHurt`.
     pub invulnerable: bool,
+    /// `Entity.isSilent`（`DATA_SILENT`，存档键 `Silent`）：`Entity.playSound` 的命中、落地、
+    /// 返回音效和附魔 `play_sound` 都不出声，音高的随机数照取。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`, save key `Silent`): `Entity.playSound`'s hit, ground and
+    /// return sounds and enchantment `play_sound` stay quiet; pitch draws still happen.
+    pub silent: bool,
 }
 
 impl Default for Arrow {
@@ -207,6 +215,7 @@ impl Default for Arrow {
             client_side_return_trident_tick_count: 0,
             fire_flag_written: false,
             invulnerable: false,
+            silent: false,
         }
     }
 }
@@ -230,6 +239,7 @@ impl Arrow {
             color: potion_color(self),
             loyalty: self.loyalty,
             foil: self.foil,
+            silent: self.silent,
         }
     }
 }
@@ -681,7 +691,7 @@ fn trident_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         arrow.needs_sync = true;
         arrow.client_side_return_trident_tick_count = return_ticks.saturating_add(1);
     }
-    if return_ticks == 0 {
+    if return_ticks == 0 && !matches!(&me.kind, EntityKind::Arrow(arrow) if arrow.silent) {
         ctx.emit(
             Command::TridentReturnSound {
                 position: me.position,
@@ -1931,14 +1941,16 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
     // `projectileReceivesSideEffectsOnHit`：命中音效加 REVERSE 反弹，无论伤害是否生效。
     // `projectileReceivesSideEffectsOnHit`: hit sound plus REVERSE deflection,
     // regardless of whether the damage landed.
-    world.play_sound(
-        me.position,
-        trident_hit_sound(),
-        sounds::NEUTRAL,
-        1.0,
-        1.0,
-        false,
-    );
+    if !matches!(&me.kind, EntityKind::Arrow(arrow) if arrow.silent) {
+        world.play_sound(
+            me.position,
+            trident_hit_sound(),
+            sounds::NEUTRAL,
+            1.0,
+            1.0,
+            false,
+        );
+    }
     let rotation = 170.0 + me.random.next_float() * 20.0;
     // REVERSE 用 `Vec3(0.02, 0.2, 0.02)` 乘 -0.5：速度按 (-0.01, -0.1, -0.01) 缩放。
     // REVERSE uses `Vec3(0.02, 0.2, 0.02)` times -0.5: scale velocity by (-0.01, -0.1, -0.01).
@@ -2512,16 +2524,7 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
     };
     if let Some(weapon) = weapon {
         let cause = me_owner_player(me, world).map(|player| player.uid);
-        let projectile_type = me.kind.entity_type();
-        super::weapon::projectile_hit_block(
-            world,
-            &weapon,
-            projectile_type,
-            &mut me.random,
-            hit.pos,
-            hit.location,
-            cause,
-        );
+        super::weapon::projectile_hit_block(world, &weapon, me, hit.pos, hit.location, cause);
     }
     play_hit_sound(me, world);
     // `Projectile.onHit` 的 BLOCK 分支：`gameEvent(PROJECTILE_LAND, 命中格心,
@@ -2538,7 +2541,9 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
 fn play_hit_sound(me: &mut Entity, world: &mut World<'_>) {
     if let EntityKind::Arrow(arrow) = &me.kind {
         let pitch = 1.2 / (me.random.next_float() * 0.2 + 0.9);
-        world.play_sound(me.position, arrow.sound, sounds::NEUTRAL, 1.0, pitch, false);
+        if !arrow.silent {
+            world.play_sound(me.position, arrow.sound, sounds::NEUTRAL, 1.0, pitch, false);
+        }
     }
 }
 
@@ -3328,6 +3333,65 @@ mod tests {
             (ratio - 0.99_f32 as f64 / 0.6_f32 as f64).abs() < 1.0e-6,
             "ratio was {ratio}"
         );
+    }
+
+    /// 静音的三叉戟（`Silent`）命中时不播 `item.trident.hit`，伤害和 REVERSE 反弹照旧（反弹的
+    /// 偏航照样取数）；`Silent` 存档往返不丢，同步给客户端的元数据带 `DATA_SILENT`。
+    ///
+    /// A silent trident (`Silent`) skips `item.trident.hit` on an entity hit while the damage and
+    /// the REVERSE deflection (with its yaw draw) stay; `Silent` survives a save round trip and the
+    /// public view carries it for `DATA_SILENT`.
+    #[test]
+    fn a_silent_trident_hits_without_its_sound() {
+        use crate::entity::mob::MobType;
+        let hit = |silent: bool| {
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let target =
+                world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.5)));
+            let mut trident = trident_shot(ItemStack::new(item::TRIDENT, 1));
+            if let EntityKind::Arrow(arrow) = &mut trident.kind {
+                arrow.silent = silent;
+            }
+            trident.delta = Vec3::new(3.0, 0.0, 0.0);
+            let end = trident.position.add(trident.delta);
+            impact(
+                &mut trident,
+                &mut world,
+                vec![ArrowEntityHit {
+                    uid: target,
+                    contact: Vec3::new(1.7, 65.0, 0.5),
+                    player: false,
+                }],
+                None,
+                end,
+            );
+            let health = world.entity(target).unwrap().kind.mob().unwrap().health;
+            let sound = i32::from(trident_hit_sound());
+            let played = world.into_effects().iter().any(
+                |effect| matches!(effect, crate::level::Effect::Sound { sound: s, .. } if *s == sound),
+            );
+            (health, played, trident.y_rot, trident)
+        };
+        let (loud_health, loud_played, loud_yaw, _) = hit(false);
+        let (quiet_health, quiet_played, quiet_yaw, quiet) = hit(true);
+        assert!(loud_played);
+        assert!(!quiet_played);
+        assert_eq!(quiet_health, loud_health);
+        assert_eq!(quiet_yaw, loud_yaw);
+
+        let mut row_source = quiet;
+        row_source.id = 78;
+        let row = row_source.split();
+        let tag = crate::archive::entity::write_entity(&row).unwrap();
+        let restored = crate::archive::entity::read_entity(&tag, 78)
+            .unwrap()
+            .unwrap();
+        let crate::entity::KindPublic::Arrow(public) = &restored.public.kind else {
+            panic!("expected arrow");
+        };
+        assert!(public.silent);
     }
 
     #[test]

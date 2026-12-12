@@ -100,12 +100,13 @@ pub fn projectile_post_attack(
 pub fn projectile_hit_block(
     world: &mut World<'_>,
     weapon: &ItemStack,
-    projectile_type: i32,
-    random: &mut JavaRandom,
+    projectile: &mut super::Entity,
     pos: BlockPos,
     location: Vec3,
     cause: Option<i32>,
 ) {
+    let projectile_type = projectile.kind.entity_type();
+    let silent = matches!(&projectile.kind, EntityKind::Arrow(arrow) if arrow.silent);
     let clamp = |value: f64, cell: i32| {
         mth::clamp(
             value,
@@ -120,7 +121,9 @@ pub fn projectile_hit_block(
     );
     let mut site = ProjectileSite {
         world,
-        random,
+        random: &mut projectile.random,
+        uuid: projectile.uuid,
+        silent,
         origin,
         cause,
     };
@@ -137,6 +140,8 @@ pub fn projectile_hit_block(
 struct ProjectileSite<'w, 'a, 'r> {
     world: &'w mut World<'a>,
     random: &'r mut JavaRandom,
+    uuid: [u8; 16],
+    silent: bool,
     origin: Vec3,
     cause: Option<i32>,
 }
@@ -161,8 +166,12 @@ impl PostAttackSite for ProjectileSite<'_, '_, '_> {
     fn world_facts(&self) -> Option<&dyn WorldFacts> {
         Some(&*self.world)
     }
-    fn summon(&mut self, _affected: Target, entities: &HolderSet, _join_team: bool) {
-        summon_at(self.world, self.origin, entities, self.cause);
+    fn affected_silent(&self, _affected: Target) -> bool {
+        self.silent
+    }
+    fn summon(&mut self, _affected: Target, entities: &HolderSet, join_team: bool) {
+        let team_of = join_team.then_some(self.uuid);
+        summon_at(self.world, self.origin, entities, self.cause, team_of);
     }
     fn play_sound(&mut self, _affected: Target, sound: &SoundRef, volume: f32, pitch: f32) {
         play_effect_sound(
@@ -177,15 +186,25 @@ impl PostAttackSite for ProjectileSite<'_, '_, '_> {
 }
 
 /// `SummonEntityEffect.apply` 落在 `position`：出界不生成；`level.random` 挑类型，再按
-/// `EntityType.create` 用 `level.random` 定朝向（`Mth.wrapDegrees(nextFloat × 360)`）。现在只生成
-/// 闪电，挑到别的类型时到此为止。
+/// `EntityType.spawn(level, pos, TRIGGERED)` 生成（`create` 摆到格子中心、用 `level.random` 定朝向，
+/// 生物跑 `finalizeSpawn`），最后 `snapTo` 到 `position`。闪电记下 `cause`（物品主人是玩家时）。
+/// `team_of` 是 `join_team` 时受影响实体的 UUID：它在队伍里，新实体就加进同一队。
 ///
 /// `SummonEntityEffect.apply` landing at `position`: nothing outside the spawnable bounds; the type
-/// is picked with `level.random`, then `EntityType.create` sets the yaw with `level.random`
-/// (`Mth.wrapDegrees(nextFloat × 360)`). Only lightning bolts are spawned for now; other picks stop
-/// there.
-pub fn summon_at(world: &mut World<'_>, position: Vec3, entities: &HolderSet, cause: Option<i32>) {
-    if !in_spawnable_bounds(BlockPos::containing(position)) {
+/// is picked with `level.random`, then spawned as `EntityType.spawn(level, pos, TRIGGERED)` does
+/// (`create` centres it in the cell with a `level.random` yaw, mobs run `finalizeSpawn`), and
+/// finally snapped to `position`. A bolt records `cause` (when the item's owner is a player).
+/// `team_of` is the affected entity's UUID under `join_team`: when it is on a team the new entity
+/// joins that team.
+pub fn summon_at(
+    world: &mut World<'_>,
+    position: Vec3,
+    entities: &HolderSet,
+    cause: Option<i32>,
+    team_of: Option<[u8; 16]>,
+) {
+    let pos = BlockPos::containing(position);
+    if !in_spawnable_bounds(pos) {
         return;
     }
     let random = world.random();
@@ -194,16 +213,62 @@ pub fn summon_at(world: &mut World<'_>, position: Vec3, entities: &HolderSet, ca
     else {
         return;
     };
-    if picked != entity_type::LIGHTNING_BOLT {
-        return;
+    let uid = if picked == entity_type::LIGHTNING_BOLT {
+        let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
+        let mut bolt = super::lightning::entity(position, false);
+        bolt.y_rot = yaw;
+        if let EntityKind::LightningBolt(data) = &mut bolt.kind {
+            data.cause = cause;
+        }
+        world.spawn_entity(bolt)
+    } else if let Some(kind) = super::mob::MobType::by_entity_type(picked) {
+        let uid = super::mob::spawn::spawn_type_at(
+            world,
+            kind,
+            pos,
+            super::mob::spawn::SpawnReason::Triggered,
+        );
+        world.with_entity_mut(uid, &mut |entity| {
+            let (yaw, pitch) = (entity.y_rot, entity.kind.mob().map_or(0.0, |mob| mob.x_rot));
+            super::mob::spawn::snap_to(entity, position, yaw, pitch);
+        });
+        uid
+    } else {
+        // 别的实体按存档读法造一个只有 `id` 的实体，朝向照 `EntityType.create`。
+        // Other entities are built from an `id`-only save, with the `EntityType.create` yaw.
+        let Some(name) = mc_bamboo_data::registries::entity_type::name_of(picked) else {
+            return;
+        };
+        let tag = mc_bamboo_nbt::Tag::Compound(vec![(
+            "id".to_owned(),
+            mc_bamboo_nbt::Tag::String(name.to_owned()),
+        )]);
+        let centre = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y),
+            f64::from(pos.z) + 0.5,
+        );
+        let Ok(Some(mut entity)) = crate::archive::entity::prepare_nonmob(world, &tag, centre)
+        else {
+            return;
+        };
+        if entity.removed {
+            return;
+        }
+        let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
+        entity.y_rot = yaw;
+        entity.position = position;
+        entity.old_position = position;
+        world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Other)
+    };
+    if let Some(source) = team_of
+        && let Some(target) = world.entity(uid).map(|entity| entity.uuid)
+    {
+        world
+            .entities_mut()
+            .entities_table_mut()
+            .record_team_join(source, target);
     }
-    let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
-    let mut bolt = super::lightning::entity(position, false);
-    bolt.y_rot = yaw;
-    if let EntityKind::LightningBolt(data) = &mut bolt.kind {
-        data.cause = cause;
-    }
-    world.spawn_entity(bolt);
 }
 
 /// `Level.isInSpawnableBounds`：高度在 ±2000 万格内、水平在 ±3000 万格内。
@@ -291,6 +356,25 @@ impl WorldSite<'_, '_> {
     }
 }
 
+impl WorldSite<'_, '_> {
+    /// 被打者的 UUID（`join_team` 用）。 / The victim's UUID (for `join_team`).
+    fn victim_uuid(&self) -> Option<[u8; 16]> {
+        if self.victim_is_player {
+            let mut found = None;
+            self.world.level().for_each_player(&mut |player| {
+                if player.uid == self.victim {
+                    found = player.uuid;
+                }
+            });
+            return found;
+        }
+        self.world
+            .level()
+            .entity_public(self.victim)
+            .map(|entity| entity.uuid)
+    }
+}
+
 impl PostAttackSite for WorldSite<'_, '_> {
     fn level_random_float(&mut self) -> f32 {
         self.world.random().next_float()
@@ -354,14 +438,15 @@ impl PostAttackSite for WorldSite<'_, '_> {
         affected == Target::Victim && self.victim_facts().is_some_and(|(_, _, silent)| silent)
     }
 
-    fn summon(&mut self, affected: Target, entities: &HolderSet, _join_team: bool) {
+    fn summon(&mut self, affected: Target, entities: &HolderSet, join_team: bool) {
         if affected != Target::Victim {
             return;
         }
         let Some((position, _, _)) = self.victim_facts() else {
             return;
         };
-        summon_at(self.world, position, entities, self.cause);
+        let team_of = if join_team { self.victim_uuid() } else { None };
+        summon_at(self.world, position, entities, self.cause, team_of);
     }
 
     fn play_sound(&mut self, affected: Target, sound: &SoundRef, volume: f32, pitch: f32) {
@@ -401,4 +486,86 @@ pub fn bane_slowness(random: &mut JavaRandom, level: i32) -> (i32, i32) {
         (duration * 20.0).round() as i32,
         amplifier.round().max(0.0) as i32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::{enchantment::HolderSet, registries::entity_type};
+
+    use super::summon_at;
+    use crate::{World, entity::mob::MobType};
+
+    /// `SummonEntityEffect` 生成任意类型：生物走 `EntityType.spawn(TRIGGERED)` 后 `snapTo` 到效果的
+    /// 位置；非生物按只有 `id` 的存档造出来。界外什么也不生成、也不取数。
+    ///
+    /// `SummonEntityEffect` spawns any type: a mob goes through `EntityType.spawn(TRIGGERED)` and is
+    /// snapped to the effect position; a non-mob is built from an `id`-only save. Outside the
+    /// spawnable bounds nothing spawns and nothing is drawn.
+    #[test]
+    fn summon_spawns_any_entity_type_at_the_effect_position() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(3.25, 64.0, -1.75);
+
+        summon_at(
+            &mut world,
+            at,
+            &HolderSet::Ids(vec![entity_type::COW]),
+            None,
+            None,
+        );
+        summon_at(
+            &mut world,
+            at,
+            &HolderSet::Ids(vec![entity_type::ARMOR_STAND]),
+            None,
+            None,
+        );
+        summon_at(
+            &mut world,
+            at,
+            &HolderSet::Ids(vec![entity_type::SNOWBALL]),
+            None,
+            None,
+        );
+        let mut summoned: Vec<_> = level
+            .entities()
+            .iter()
+            .map(|entity| (entity.kind.entity_type(), entity.position))
+            .collect();
+        summoned.sort_by_key(|(kind, _)| *kind);
+        let mut expected = vec![
+            (entity_type::COW, at),
+            (entity_type::ARMOR_STAND, at),
+            (entity_type::SNOWBALL, at),
+        ];
+        expected.sort_by_key(|(kind, _)| *kind);
+        assert_eq!(summoned, expected);
+        assert!(level.entities().iter().any(|entity| {
+            entity
+                .kind
+                .mob()
+                .is_some_and(|mob| mob.mob_type == MobType::Cow)
+        }));
+
+        // 界外：不生成、不取数。 / Out of bounds: nothing spawns and nothing is drawn.
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::default();
+        let world = World::new(&mut level, &mut ticks);
+        let first = world.random().next_int_unbounded();
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        summon_at(
+            &mut world,
+            Vec3::new(0.0, 3.0e7, 0.0),
+            &HolderSet::Ids(vec![entity_type::COW]),
+            None,
+            None,
+        );
+        assert_eq!(world.random().next_int_unbounded(), first);
+        assert_eq!(level.entities().iter().count(), 0);
+    }
 }

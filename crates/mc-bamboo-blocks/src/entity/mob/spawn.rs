@@ -75,6 +75,10 @@ pub enum SpawnReason {
     ///
     /// `EntitySpawnReason.TRIAL_SPAWNER`: a trial spawner.
     TrialSpawner,
+    /// `EntitySpawnReason.TRIGGERED`：附魔 `summon_entity` 这类效果。
+    ///
+    /// `EntitySpawnReason.TRIGGERED`: effects such as enchantment `summon_entity`.
+    Triggered,
 }
 
 impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
@@ -90,7 +94,7 @@ impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
             | SpawnReason::Structure => Self::Natural,
             SpawnReason::Spawner | SpawnReason::TrialSpawner => Self::Spawner,
             SpawnReason::Conversion => Self::Conversion,
-            SpawnReason::Bucket => Self::Other,
+            SpawnReason::Bucket | SpawnReason::Triggered => Self::Other,
         }
     }
 }

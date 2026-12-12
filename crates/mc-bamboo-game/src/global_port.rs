@@ -659,12 +659,21 @@ fn apply_on_master(global: &mut Global, region: &mut CommandWorld<'_>, effect: G
         GlobalEffect::ConvertTeamMembers(groups) => {
             let mut changed = false;
             for group in groups {
-                let source = uuid::Uuid::from_bytes(group.source).to_string();
+                // 计分板上玩家按名字记，其余实体按 UUID。
+                // Players are held on the scoreboard by name, other entities by UUID.
+                let source = region
+                    .players
+                    .values()
+                    .find(|player| *player.uuid.as_bytes() == group.source)
+                    .map_or_else(
+                        || uuid::Uuid::from_bytes(group.source).to_string(),
+                        |player| player.name.clone(),
+                    );
                 if let Some(team) = global.scoreboard().team_of(&source).map(str::to_owned) {
                     let board = global.scoreboard_mut();
                     for (index, uuid) in group.targets.into_iter().enumerate() {
                         board.join(&uuid::Uuid::from_bytes(uuid).to_string(), &team, region);
-                        if index == 0 {
+                        if index == 0 && !group.keep_source {
                             board.leave(&source, region);
                         }
                     }

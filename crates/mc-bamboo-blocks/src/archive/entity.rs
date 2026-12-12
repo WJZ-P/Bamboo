@@ -195,6 +195,7 @@ pub fn write_entity(row: &EntityRow) -> Result<Tag> {
         (crate::entity::KindPublic::FireworkRocket(data), _) => data.silent,
         (_, crate::entity::KindState::ExperienceOrb(data)) => data.silent,
         (_, crate::entity::KindState::ShulkerBullet(data)) => data.silent,
+        (_, crate::entity::KindState::Arrow(data)) => data.silent,
         _ => false,
     };
     if silent {
@@ -1293,7 +1294,10 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         EntityKind::EvokerFangs(data) => data.invulnerable = invulnerable,
         EntityKind::EyeOfEnder(data) => data.invulnerable = invulnerable,
         EntityKind::AreaEffectCloud(data) => data.invulnerable = invulnerable,
-        EntityKind::Arrow(arrow) => arrow.invulnerable = invulnerable,
+        EntityKind::Arrow(arrow) => {
+            arrow.invulnerable = invulnerable;
+            arrow.silent = tag::bool_or(tag, "Silent", false);
+        }
         EntityKind::LlamaSpit(spit) => spit.invulnerable = invulnerable,
         EntityKind::Egg(egg) => egg.invulnerable = invulnerable,
         EntityKind::SplashPotion(potion) => potion.invulnerable = invulnerable,
