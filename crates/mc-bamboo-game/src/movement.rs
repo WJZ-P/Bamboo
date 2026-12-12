@@ -273,6 +273,10 @@ pub(crate) fn teleport_command(
             relative: motion.relative,
         },
     );
+    // 同维度的 ServerPlayer.teleport 也立刻 resetPosition。确认可能早于下一次连接刻。
+    // ServerPlayer.teleport resets both positions even within a dimension. The reply
+    // can precede the next connection tick.
+    player.motion.sync_goods(motion.absolute);
 }
 
 /// 处理四种移动包。线上没有的字段是 `None`，保持玩家当前的值。
