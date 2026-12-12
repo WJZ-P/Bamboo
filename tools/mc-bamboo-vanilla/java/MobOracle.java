@@ -35817,6 +35817,15 @@ public final class MobOracle {
              */
             boolean nether;
             final List<Object[]> netherBlocks = new ArrayList<>();
+            /**
+             * 第三个维度：再挂一个空的末地假世界，玩家经末地传送门过去（落点的黑曜石平台由官方
+             * `EndPlatformFeature.createEndPlatform` 现建）。
+             *
+             * A third dimension: one more, empty, end fake level that players reach through an
+             * end portal (the official `EndPlatformFeature.createEndPlatform` builds the landing
+             * platform).
+             */
+            boolean end;
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -36174,6 +36183,37 @@ public final class MobOracle {
             sticky.setBlock(3, 7, 66, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
             sticky.setBlock(15, 7, 66, 0, Blocks.AIR.defaultBlockState());
             all.add(sticky);
+
+            // 走进末地传送门：传送时间 0，同一刻的 `handlePortal` 就换到末地，落在现建的黑曜石平台上
+            // （`ServerLevel.END_SPAWN_POINT`）。只比到落地那一刻：之后官方服务端替没再发移动包的玩家
+            // 跑 `travel`，走路留下的速度让它在平台上出脚步事件，Bamboo 按客户端报的位置不跑这一遍。
+            // Walking into an end portal: the transition time is 0, so the same tick's
+            // `handlePortal` moves the player to the end, onto the obsidian platform built on the
+            // spot (`ServerLevel.END_SPAWN_POINT`). Compared up to the landing tick only: after it
+            // the official server runs `travel` for a player that sends no more moves, and the
+            // walking speed left over emits steps on the platform; Bamboo goes by the client.
+            Sc endPortal = new Sc("end_portal_walk_in", 4);
+            endPortal.liveBlocks = true;
+            endPortal.trace = true;
+            endPortal.end = true;
+            endPortal.block(3, 64, 0, Blocks.END_PORTAL.defaultBlockState());
+            endPortal.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            endPortal.move(1, 0, 4.5, 64.0, 0.5, true);
+            endPortal.move(3, 0, 3.5, 64.0, 0.5, true);
+            all.add(endPortal);
+
+            // 活塞把玩家推进末地传送门，逐刻比到落在末地平台之后十刻。
+            // A piston pushes the player into an end portal; compared until ten ticks after the
+            // landing on the end platform.
+            Sc endPush = new Sc("end_portal_pushed_in", 16);
+            endPush.liveBlocks = true;
+            endPush.trace = true;
+            endPush.end = true;
+            endPush.block(5, 64, 0, west);
+            endPush.block(3, 64, 0, Blocks.END_PORTAL.defaultBlockState());
+            endPush.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            endPush.setBlock(3, 6, 64, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
+            all.add(endPush);
         }
 
         /**
@@ -38230,9 +38270,14 @@ public final class MobOracle {
             put(ServerLevel.class, world, "blockEventsToReschedule",
                     new ArrayList<net.minecraft.world.level.BlockEventData>());
             official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
-            FakeLevel nether = scene.nether ? netherLevel(official, scene, world) : null;
-            if (nether != null) {
-                official.server.levels = java.util.Map.of(Level.OVERWORLD, world, Level.NETHER, nether);
+            FakeLevel nether = scene.nether ? netherLevel(official, scene, world, Level.NETHER) : null;
+            FakeLevel end = scene.end ? netherLevel(official, scene, world, Level.END) : null;
+            if (nether != null || end != null) {
+                var levels = new java.util.LinkedHashMap<ResourceKey<Level>, ServerLevel>();
+                levels.put(Level.OVERWORLD, world);
+                if (nether != null) levels.put(Level.NETHER, nether);
+                if (end != null) levels.put(Level.END, end);
+                official.server.levels = levels;
             }
             official.server.sequences = new RandomSequences();
             if (scene.rain) {
@@ -38404,6 +38449,7 @@ public final class MobOracle {
             for (int tick = 1; tick <= scene.ticks; tick++) {
                 world.gameTime++;
                 if (nether != null) nether.gameTime++;
+                if (end != null) end.gameTime++;
                 // 这一刻该发的确认排在直接动作之后、脚本里的第一个包之前。
                 // This tick's confirmations go after the direct actions and before the script's
                 // first packet.
@@ -38588,6 +38634,7 @@ public final class MobOracle {
                 // `tickBlockEntities` follows the entity part of `ServerLevel.tick`.
                 if (scene.liveBlocks) world.tickLiveBlockEntities();
                 if (nether != null) tickNether(nether, scene, runBlockEvents);
+                if (end != null) tickNether(end, scene, runBlockEvents);
                 // 连接阶段：`ServerGamePacketListenerImpl.tick` 里的 `tickPlayer`。
                 // The connection phase: `tickPlayer` inside `ServerGamePacketListenerImpl.tick`.
                 for (RecordingListener connection : connections) {
@@ -38813,6 +38860,10 @@ public final class MobOracle {
                 row.add("netherBlocks", netherRows);
                 nether.closeRealPoi();
             }
+            if (end != null) {
+                row.addProperty("end", true);
+                end.closeRealPoi();
+            }
             if (scene.trace) {
                 row.addProperty("tracePositions", true);
                 row.add("trace", traces);
@@ -38828,14 +38879,17 @@ public final class MobOracle {
          * overworld's game event log, with the scene's blocks placed and the portal blocks
          * registered in a real POI manager (`PortalForcer.findClosestPortalPosition` looks there).
          */
-        private static FakeLevel netherLevel(Official official, Sc scene, FakeLevel world) throws Exception {
+        private static FakeLevel netherLevel(Official official, Sc scene, FakeLevel world,
+                ResourceKey<Level> dimension) throws Exception {
+            boolean isNether = dimension == Level.NETHER;
             FakeLevel nether = FakeLevel.create(official);
             nether.useDimensionHeight = true;
             put(Level.class, nether, "dimensionTypeRegistration", official.registries
-                    .lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.NETHER));
-            put(Level.class, nether, "dimension", Level.NETHER);
+                    .lookupOrThrow(Registries.DIMENSION_TYPE)
+                    .getOrThrow(isNether ? BuiltinDimensionTypes.NETHER : BuiltinDimensionTypes.END));
+            put(Level.class, nether, "dimension", dimension);
             ((TickingLevelData) nether.levelData).difficulty = Difficulty.byId(scene.difficulty);
-            nether.injectedSeaLevel = 32;
+            nether.injectedSeaLevel = isNether ? 32 : 0;
             nether.gameTime = START_TIME;
             nether.mayInteractAnywhere = true;
             nether.listFresh = true;
@@ -38851,8 +38905,10 @@ public final class MobOracle {
             put(ServerLevel.class, nether, "entityTickList", new net.minecraft.world.level.entity.EntityTickList());
             put(ServerLevel.class, nether, "portalForcer", new net.minecraft.world.level.portal.PortalForcer(nether));
             put(ServerLevel.class, world, "portalForcer", new net.minecraft.world.level.portal.PortalForcer(world));
-            for (Object[] entry : scene.netherBlocks) {
-                nether.blocks.put(((BlockPos) entry[0]).asLong(), (BlockState) entry[1]);
+            if (isNether) {
+                for (Object[] entry : scene.netherBlocks) {
+                    nether.blocks.put(((BlockPos) entry[0]).asLong(), (BlockState) entry[1]);
+                }
             }
             for (int cx = -1; cx <= 1; cx++) {
                 for (int cz = -1; cz <= 1; cz++) {

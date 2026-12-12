@@ -655,9 +655,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         Some(_) => Some(list(scene, "netherBlocks")?),
         None => None,
     };
-    let mut world = match nether_blocks {
-        Some(cells) => dimension_world(receiver, cells)?,
-        None => crate::World::new_infinite_flat_for_tests(
+    let end = scene.get("end").and_then(Value::as_bool) == Some(true);
+    let mut world = match (nether_blocks, end) {
+        (None, false) => crate::World::new_infinite_flat_for_tests(
             crate::WorldConfig {
                 islands: false,
                 island_threads: 0,
@@ -665,6 +665,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             },
             receiver,
         ),
+        (cells, end) => dimension_world(receiver, cells, end)?,
     };
     world
         .master
@@ -1471,18 +1472,21 @@ fn position_bits(at: mc_bamboo_core::Vec3) -> [i64; 3] {
     ]
 }
 
-/// 有下界的场景用的世界：不是无限超平坦（那里只有主世界），下界和末地交付测试模板（最底下
-/// 四层超平坦，上面全空），主世界和下界原点周围 3×3 个区块强制加载好，再按场景放好下界的方块
+/// 有下界或末地的场景用的世界：不是无限超平坦（那里只有主世界），下界和末地交付测试模板（最底下
+/// 四层超平坦，上面全空）。主世界原点、下界原点（有下界的方块时）和末地落点
+/// （`END_SPAWN_POINT` 所在区块，有末地时）周围 3×3 个区块强制加载好，再按场景放好下界的方块
 /// （flags 18，不更新邻居，照常登记传送门的 POI）。加载时就关掉刷怪和随机刻。
 ///
-/// The world for scenes with a nether: not infinite flat (which has only the overworld); the
-/// nether and end deliver the test template (four superflat layers at the bottom, air above),
-/// the 3×3 chunks around the origin are force-loaded in the overworld and the nether, then the
-/// scene's nether blocks are placed (flags 18, no neighbour updates, portal POIs registered as
-/// usual). Spawning and random ticks are off while loading.
+/// The world for scenes with a nether or an end: not infinite flat (which has only the
+/// overworld); the nether and end deliver the test template (four superflat layers at the
+/// bottom, air above). The 3×3 chunks around the overworld origin, the nether origin (with
+/// nether blocks) and the end landing (the chunk of `END_SPAWN_POINT`, with an end) are
+/// force-loaded, then the scene's nether blocks are placed (flags 18, no neighbour updates,
+/// portal POIs registered as usual). Spawning and random ticks are off while loading.
 fn dimension_world(
     receiver: crate::inbound::InboundReceiver,
-    cells: &[Value],
+    cells: Option<&[Value]>,
+    end: bool,
 ) -> Result<crate::World, String> {
     use mc_bamboo_core::{ChunkPos, DimId};
     let mut world = crate::World::new(
@@ -1497,15 +1501,26 @@ fn dimension_world(
         receiver,
     );
     world.master.host_setup.template_other_dimensions = true;
+    // 官方一侧的末地假世界没有龙战（`ServerLevel.dragonFight` 是空的）：这边也不打。
+    // The official end fake level has no dragon fight (`ServerLevel.dragonFight` is null):
+    // none here either.
+    world.master.dragon_fight = None;
     for (rule, value) in [
         (mc_bamboo_data::gamerules::SPAWN_MOBS, "false"),
         (mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0"),
     ] {
         let _ = world.master.global.rules_mut().assign(rule, value);
     }
-    for dim in [DimId::Overworld, DimId::Nether] {
-        for x in -1..=1 {
-            for z in -1..=1 {
+    let mut centres = vec![(DimId::Overworld, ChunkPos::new(0, 0))];
+    if cells.is_some() {
+        centres.push((DimId::Nether, ChunkPos::new(0, 0)));
+    }
+    if end {
+        centres.push((DimId::End, ChunkPos::new(6, 0)));
+    }
+    for (dim, centre) in centres {
+        for x in centre.x - 1..=centre.x + 1 {
+            for z in centre.z - 1..=centre.z + 1 {
                 let chunk = ChunkPos::new(x, z);
                 world.force_chunk_in(dim, chunk, true);
                 for _ in 0..32 {
@@ -1520,7 +1535,7 @@ fn dimension_world(
             }
         }
     }
-    for cell in cells {
+    for cell in cells.unwrap_or_default() {
         let [x, y, z, state] = ints::<4>(cell)?;
         let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
         let pos = BlockPos::new(x, y, z);
