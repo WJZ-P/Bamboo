@@ -3071,8 +3071,10 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
   水下阻力 0.45、水流推力 0.014、岩浆伤害次数、首刻状态标志）故意改坏生产代码，
   `entity-oracle java` 每次都报 12 处不一致，恢复后回到 0 不一致。
 
+- **玩家驾驶**：`mob-oracle --only player_event_ride_boat_drive` 从右键上船开始收
+  `move_vehicle`，逐刻比船和乘客的位置原始位及游戏事件。双人换向与后座试图控船、
+  延迟确认与撞墙退回、水面行驶共 3 例 48 刻，0 场景差异。
+
 **已知限制**：
 
-- 玩家控制船时位置由客户端 `move_vehicle` 决定，只比了校验（照现有马的做法），
-  没有 Java 逐刻对拍。
 - 漏斗实体容器路径没有接缓存录制 / 重放。

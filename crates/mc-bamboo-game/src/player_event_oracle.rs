@@ -1148,6 +1148,18 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         3,
                     );
                 }
+                "moveVehicle" => {
+                    send(
+                        player,
+                        PlayRequest::MoveVehicle {
+                            position: position(action)?,
+                            yaw: number(action, "yaw")? as f32,
+                            pitch: 0.0,
+                            on_ground: flag(action, "onGround")?,
+                        },
+                    )?;
+                    send(player, PlayRequest::Other(serverbound::CLIENT_TICK_END))?;
+                }
                 "move" => {
                     send(
                         player,

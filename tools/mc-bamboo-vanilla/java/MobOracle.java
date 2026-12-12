@@ -36082,6 +36082,17 @@ public final class MobOracle {
                 return this;
             }
 
+            /** 控船位置包。 / A boat driver's position packet. */
+            Sc steer(int tick, int player, double x, double y, double z, float yaw, boolean onGround) {
+                JsonObject a = act(tick, "moveVehicle", player);
+                a.addProperty("x", x);
+                a.addProperty("y", y);
+                a.addProperty("z", z);
+                a.addProperty("yaw", yaw);
+                a.addProperty("onGround", onGround);
+                return this;
+            }
+
             /** `player_action` 的 `START_DESTROY_BLOCK`。 / `player_action` `START_DESTROY_BLOCK`. */
             Sc destroy(int tick, int player, int x, int y, int z, Direction face) {
                 JsonObject a = act(tick, "destroy", player);
@@ -37703,6 +37714,52 @@ public final class MobOracle {
             boat.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
             all.add(boat);
 
+            // 客户端上报位置，完整跑船和乘客的刻。两个乘客时，后座的移动不能控制船。
+            // Run full boat and passenger ticks. A second passenger cannot steer.
+            Sc drive = new Sc("ride_boat_drive_two", 20);
+            drive.trace = true;
+            drive.entity("oak_boat", 4.5, 64.0, 0.5);
+            drive.player(3.5, 64.0, 0.5, -90.0F, 0.0F);
+            drive.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+            drive.interact(2, 0, 0, MAIN, false).interact(4, 1, 0, MAIN, false);
+            drive.steer(5, 1, 2.5, 64.0, 0.5, 90.0F, true);
+            for (int t = 6; t <= 17; t++) {
+                drive.steer(t, 0, 4.5 + Math.min(t - 5, 6) * 0.5, 64.0,
+                        0.5 + Math.max(0, t - 11) * 0.25, t < 12 ? -90.0F : 0.0F, true);
+            }
+            all.add(drive);
+
+            // 第 5 刻收到上船确认。之前的两个包忽略，穿墙的包退回，随后仍能正常移动。
+            // Acknowledge boarding on tick 5, reject a wall crossing, then resume movement.
+            Sc wall = new Sc("ride_boat_drive_wall", 12);
+            wall.trace = true;
+            wall.teleportAck = 3;
+            wall.block(7, 64, 0, Blocks.STONE.defaultBlockState());
+            wall.entity("oak_boat", 4.5, 64.0, 0.5);
+            wall.player(3.5, 64.0, 0.5, -90.0F, 0.0F);
+            wall.interact(2, 0, 0, MAIN, false);
+            for (int t = 3; t <= 8; t++) {
+                wall.steer(t, 0, 5.0 + (t - 3) * 0.375, 64.0, 0.5, -90.0F, true);
+            }
+            wall.steer(9, 0, 5.5, 64.0, 0.5, 90.0F, true);
+            all.add(wall);
+
+            Sc afloat = new Sc("ride_boat_drive_water", 16);
+            afloat.trace = true;
+            for (int x = 4; x <= 9; x++) {
+                for (int z = -1; z <= 1; z++) {
+                    afloat.block(x, 63, z, Blocks.WATER.defaultBlockState());
+                    afloat.block(x, 62, z, Blocks.WATER.defaultBlockState());
+                }
+            }
+            afloat.entity("oak_boat", 5.5, 64.0, 0.5);
+            afloat.player(3.5, 64.0, 0.5, -90.0F, 0.0F);
+            afloat.interact(2, 0, 0, MAIN, false);
+            for (int t = 4; t <= 15; t++) {
+                afloat.steer(t, 0, 5.5 + (t - 3) * 0.25, 63.6, 0.5, -90.0F, false);
+            }
+            all.add(afloat);
+
             // 潜行右键不上船。
             // A sneaking interact does not board.
             Sc boatSneak = new Sc("ride_boat_sneaking", 6);
@@ -38633,6 +38690,15 @@ public final class MobOracle {
                             world.setBlock(new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt()),
                                     Block.stateById(action.get("state").getAsInt()), 3);
                         }
+                        case "moveVehicle" -> {
+                            Vec3 target = new Vec3(action.get("x").getAsDouble(), action.get("y").getAsDouble(),
+                                    action.get("z").getAsDouble());
+                            connection.handleMoveVehicle(new net.minecraft.network.protocol.game.ServerboundMoveVehiclePacket(
+                                    net.minecraft.core.PositionAndRotation.of(target, action.get("yaw").getAsFloat(), 0.0F),
+                                    action.get("onGround").getAsBoolean()));
+                            connection.handleClientTickEnd(
+                                    net.minecraft.network.protocol.game.ServerboundClientTickEndPacket.INSTANCE);
+                        }
                         case "move" -> {
                             connection.handleMovePlayer(
                                     new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(
@@ -38897,6 +38963,28 @@ public final class MobOracle {
                     }
                     for (Entity entity : entities) {
                         row.add(entity.isRemoved() ? traceRow(null, 0) : traceRow(entity.position(), 0));
+                    }
+                    // 防止脚本丢了上船动作或移动包时两边一起静止。
+                    // Catch a missing mount or movement action even if both sides stay still.
+                    if (scene.name.startsWith("player_event_ride_boat_drive_")) {
+                        Entity boat = entities.getFirst();
+                        boolean reached = switch (scene.name) {
+                            case "player_event_ride_boat_drive_two" -> switch (tick) {
+                                case 5 -> boat.getPassengers().size() == 2 && boat.getX() == 4.5;
+                                case 17 -> boat.getX() == 7.5 && boat.getZ() == 2.0;
+                                default -> true;
+                            };
+                            case "player_event_ride_boat_drive_wall" -> switch (tick) {
+                                case 3, 4 -> boat.getX() == 4.5;
+                                case 6, 7, 8 -> boat.getX() == 6.125;
+                                case 9 -> boat.getX() == 5.5;
+                                default -> true;
+                            };
+                            case "player_event_ride_boat_drive_water" ->
+                                    tick != 15 || (boat.getX() == 8.5 && boat.getY() == 63.6);
+                            default -> true;
+                        };
+                        if (!reached) throw new IllegalStateException(scene.name + " tick " + tick);
                     }
                     traces.add(row);
                 }
