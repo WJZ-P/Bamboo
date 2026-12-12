@@ -422,6 +422,10 @@ fn entity(spec: &Value) -> Result<Entity, String> {
             if let Some(health) = spec.get("health").and_then(Value::as_f64) {
                 mob.health = health as f32;
             }
+            if let Some(chest) = spec.get("chest").and_then(Value::as_i64) {
+                mob.equipment
+                    .set(EquipmentSlot::Chest, ItemStack::new(chest as i32, 1));
+            }
             if let Some(body) = spec.get("body").and_then(Value::as_i64) {
                 mc_bamboo_blocks::entity::mob::sulfur_cube::collect_equipment_changes(
                     mob,

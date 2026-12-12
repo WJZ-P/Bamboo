@@ -38136,6 +38136,33 @@ public final class MobOracle {
         }
 
         private static void attackMobs(List<Sc> all) {
+            for (String enchantment : new String[] {"smite", "bane_of_arthropods", "impaling"}) {
+                String sensitive = switch (enchantment) {
+                    case "smite" -> "husk";
+                    case "bane_of_arthropods" -> "spider";
+                    default -> "turtle";
+                };
+                for (String kind : new String[] {sensitive, "cow"}) {
+                    Sc sc = mobTarget("bonus_" + enchantment + "_" + kind, kind, 35);
+                    Item weapon = enchantment.equals("impaling") ? Items.TRIDENT : Items.DIAMOND_SWORD;
+                    enchant(give(sc.players.getFirst(), "main", weapon, 1), enchantment, 2);
+                    sc.attack(20, 0, 0);
+                    all.add(sc);
+                }
+            }
+            Sc burn = mobTarget("burn_husk", "husk", 115);
+            enchant(give(burn.players.getFirst(), "main", Items.DIAMOND_SWORD, 1), "fire_aspect", 1);
+            burn.attack(20, 0, 0);
+            all.add(burn);
+            for (String kind : new String[] {"iron_golem", "warden", "husk", "armored_husk"}) {
+                boolean armored = kind.equals("armored_husk");
+                Sc sc = mobTarget("resistance_" + kind, armored ? "husk" : kind, 32);
+                if (armored) sc.entities.getFirst().addProperty("chest", BuiltInRegistries.ITEM.getId(Items.NETHERITE_CHESTPLATE));
+                enchant(give(sc.players.getFirst(), "main", Items.DIAMOND_SWORD, 1), "knockback", 2);
+                sc.attack(20, 0, 0);
+                all.add(sc);
+            }
+
             Sc sweep = mobTarget("sweep", "cow", 34);
             give(sweep.players.getFirst(), "main", Items.DIAMOND_SWORD, 1);
             sweep.entity("adult:cow", 4.5, 64.0, 1.7);
@@ -38853,6 +38880,10 @@ public final class MobOracle {
             };
             if (entity instanceof Mob mob) {
                 if (spec.has("health")) mob.setHealth(spec.get("health").getAsFloat());
+                if (spec.has("chest")) {
+                    mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST,
+                            new ItemStack(BuiltInRegistries.ITEM.byId(spec.get("chest").getAsInt())));
+                }
                 if (spec.has("body")) {
                     mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY,
                             new ItemStack(BuiltInRegistries.ITEM.byId(spec.get("body").getAsInt())));
