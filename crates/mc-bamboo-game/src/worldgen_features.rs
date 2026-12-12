@@ -410,6 +410,14 @@ thread_local! {
     static FEATURE_BLOCKS: Cell<[ChunkBlocks; 9]> = const { Cell::new([const { Vec::new() }; 9]) };
 }
 
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_feature_workspace() {
+    FEATURE_BLOCKS.take();
+}
+
 fn copy_feature_blocks(view: &[Arc<GeneratedChunk>; 9]) -> [ChunkBlocks; 9] {
     let mut blocks = FEATURE_BLOCKS.take();
     for (dst, src) in blocks.iter_mut().zip(view) {

@@ -230,6 +230,15 @@ thread_local! {
     static SKY_QUEUE: Cell<LightQueue> = const { Cell::new(VecDeque::new()) };
 }
 
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_light_workspace() {
+    BLOCK_QUEUE.take();
+    SKY_QUEUE.take();
+}
+
 // 每层最多留 32768 项，避免偶发大批光源抬高工作线程常驻内存。
 // Keep at most 32768 entries per layer so an unusually large batch does not pin memory.
 fn recycle_queue(queue: LightQueue) -> LightQueue {

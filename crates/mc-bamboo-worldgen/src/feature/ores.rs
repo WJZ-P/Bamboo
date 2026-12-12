@@ -75,6 +75,14 @@ thread_local! {
     }) };
 }
 
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_ore_workspace() {
+    SCRATCH.take();
+}
+
 impl OreScratch {
     fn take(bit_len: usize, size: usize) -> Self {
         let mut scratch = SCRATCH.take();

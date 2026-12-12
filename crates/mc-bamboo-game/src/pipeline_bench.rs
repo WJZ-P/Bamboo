@@ -263,6 +263,82 @@ pub fn generate_column(
     Ok(())
 }
 
+/// 内存基准使用正式生成与完工组装路径，保留方块、光照和结构。
+/// Build an assembled column including blocks, light and structures for the memory benchmark.
+pub fn assembled_column(
+    config: &crate::world_options::WorldGenConfig,
+    pos: mc_bamboo_core::ChunkPos,
+) -> Result<Box<crate::region::RegionColumn>, String> {
+    use crate::{
+        chunk_assemble::{AssembleInputs, assemble},
+        worldgen_features::{generate_features_stage, generate_terrain_stage},
+        worldgen_light::generate_light_stage,
+    };
+
+    let (x, z) = (pos.x, pos.z);
+    let center = generate_terrain_stage(config, x, z)?.terrain;
+    let mut features = generate_features_stage(config, x, z, center.clone(), &[])?;
+    let light = generate_light_stage(config, x, z, center.clone(), &[])?;
+    let (target, groups) = features.deltas.pop().ok_or("缺少地物写入")?;
+    assert_eq!(target, pos);
+    assert!(features.deltas.is_empty());
+    Ok(assemble(AssembleInputs {
+        pos,
+        column: features.column,
+        carvers: center,
+        feature_deltas: Some(groups),
+        disk_saved_after_features: false,
+        runs_spawn: false,
+        disk_upper_bytes: None,
+        generated_light: Some(light),
+        generated_structures: features.structures,
+        world_gen_config: config.clone(),
+        spawn_mobs: false,
+        spawn_monsters: false,
+    }))
+}
+
+/// 只接收生成结果，不接受玩家或推进世界刻。
+/// Receive generated columns without players or world ticks.
+pub struct LoadedColumns(crate::region::Region);
+
+impl Default for LoadedColumns {
+    fn default() -> Self {
+        Self(crate::region::Region::with_keys(
+            8,
+            500,
+            false,
+            false,
+            crate::secure_chat::empty_keys(),
+        ))
+    }
+}
+
+impl LoadedColumns {
+    /// 固定顺序交付，上一柱的光照必须先完成。
+    /// Deliver in order after finishing the preceding light work.
+    pub fn deliver(
+        &mut self,
+        config: &crate::world_options::WorldGenConfig,
+        pos: mc_bamboo_core::ChunkPos,
+        column: Box<crate::region::RegionColumn>,
+    ) {
+        assert!(!self.0.chunks.is_loaded(pos));
+        crate::worldgen_cache::chunk_finished(config, pos);
+        assert!(self.0.deliver_column(pos, column).is_ok());
+        self.0.chunks.finish_light_updates();
+    }
+
+    /// 交付后仍在内存的柱数。
+    /// Number of delivered columns still loaded.
+    pub fn count(&self) -> usize {
+        self.0
+            .chunks
+            .loaded_count()
+            .expect("内存基准使用已加载模式")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

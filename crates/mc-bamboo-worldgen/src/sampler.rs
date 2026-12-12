@@ -91,6 +91,14 @@ thread_local! {
     static TERRAIN_CONTEXT: std::cell::Cell<Option<Context>> = const { std::cell::Cell::new(None) };
 }
 
+/// 基准在任务全部结束后按工作区计量释放的字节。
+/// The benchmark measures bytes released per workspace after all jobs finish.
+#[cfg(feature = "pipeline-bench")]
+#[doc(hidden)]
+pub fn release_density_workspace() {
+    TERRAIN_CONTEXT.take();
+}
+
 impl Context {
     pub(crate) fn take_terrain(cache_count: usize) -> Self {
         TERRAIN_CONTEXT
