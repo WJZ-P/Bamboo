@@ -18131,7 +18131,7 @@ public final class MobOracle {
     private static int playThrownScenes(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of("thrown_splash_harming", "thrown_lingering_poison", "thrown_experience_bottle",
-                "thrown_water_bottle", "thrown_creeper_cloud", "thrown_snowball_target", "thrown_arrow_button",
+                "thrown_water_bottle", "thrown_water_sensitive", "thrown_creeper_cloud", "thrown_snowball_target", "thrown_arrow_button",
                 "thrown_bubble_up", "thrown_bubble_down")) {
             if (only != null && !name.startsWith(only)) continue;
             boolean previousGrief = official.gameRules.get(GameRules.MOB_GRIEFING);
@@ -18203,7 +18203,7 @@ public final class MobOracle {
             String blocks = blockArray(level.blocks);
             // 场景实体：`[种类, x, y, z, dx, dy, dz, 种子, 参数]`。种类 0 牛、1 僵尸、2 末影人、3 雪傀儡、
             // 4 美西螈、5 苦力怕、6 喷溅 / 滞留药水（参数是物品：0 伤害喷溅、1 毒滞留、2 水喷溅）、
-            // 7 附魔之瓶、8 雪球、9 箭、10 木棍掉落物、11 末影珍珠、12 盔甲架。
+            // 7 附魔之瓶、8 雪球、9 箭、10 木棍掉落物、11 末影珍珠、12 盔甲架、13 烈焰人、14 炽足兽。
             List<double[]> spawns = new ArrayList<>();
             int ticks = 30;
             switch (name) {
@@ -18229,6 +18229,17 @@ public final class MobOracle {
                     spawns.add(new double[] {1, 2.5, 64.0, 0.5, 0, 0, 0, 53, 1});
                     spawns.add(new double[] {4, 0.5, 64.0, -2.5, 0, 0, 0, 54, 0});
                     spawns.add(new double[] {6, 0.5, 65.5, 0.5, 0, -0.5, 0, 55, 2});
+                    ticks = 8;
+                }
+                case "thrown_water_sensitive" -> {
+                    // 两格处各一只，另用牛和水平距离四格的同种生物作对照。
+                    // Compare nearby targets with a cow and both species four blocks away.
+                    spawns.add(new double[] {13, -1.5, 64.0, 0.5, 0, 0, 0, 101, 0});
+                    spawns.add(new double[] {14, 2.5, 64.0, 0.5, 0, 0, 0, 102, 0});
+                    spawns.add(new double[] {0, 0.5, 64.0, 2.5, 0, 0, 0, 103, 0});
+                    spawns.add(new double[] {13, -3.5, 64.0, 0.5, 0, 0, 0, 104, 0});
+                    spawns.add(new double[] {14, 4.5, 64.0, 0.5, 0, 0, 0, 105, 0});
+                    spawns.add(new double[] {6, 0.5, 65.5, 0.5, 0, -0.5, 0, 106, 2});
                     ticks = 8;
                 }
                 case "thrown_creeper_cloud" -> {
@@ -18299,6 +18310,8 @@ public final class MobOracle {
                         yield pearl;
                     }
                     case 12 -> new net.minecraft.world.entity.decoration.ArmorStand(level, s[1], s[2], s[3]);
+                    case 13 -> EntityTypes.BLAZE.create(level, EntitySpawnReason.COMMAND);
+                    case 14 -> EntityTypes.STRIDER.create(level, EntitySpawnReason.COMMAND);
                     default -> new net.minecraft.world.entity.projectile.arrow.Arrow(level, s[1], s[2], s[3],
                             new ItemStack(Items.ARROW), null);
                 };

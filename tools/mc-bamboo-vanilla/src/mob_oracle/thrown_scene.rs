@@ -214,6 +214,8 @@ fn spawn(world: &mut World<'_>, spawn: &[f64; 9]) -> i32 {
             ThrowableKind::EnderPearl,
         ),
         12 => Entity::by_mob_type(MobType::ArmorStand, position),
+        13 => Entity::by_mob_type(MobType::Blaze, position),
+        14 => Entity::by_mob_type(MobType::Strider, position),
         _ => Entity::arrow(position),
     };
     let id = world.spawn_entity(entity);
@@ -480,6 +482,9 @@ impl Report {
             "thrown_lingering_poison" => saw_type(cloud) && effects_seen && health_changed(0),
             "thrown_creeper_cloud" => saw_type(cloud) && effects_seen,
             "thrown_water_bottle" => blocks_changed && health_changed(0) && fire_out(1),
+            "thrown_water_sensitive" => {
+                health_changed(0) && health_changed(1) && !(2..5).any(health_changed)
+            }
             "thrown_experience_bottle" => saw_type(orb),
             "thrown_snowball_target" | "thrown_arrow_button" => blocks_changed,
             _ => true,

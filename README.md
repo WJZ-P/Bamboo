@@ -807,13 +807,13 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   小火球 `SmallFireball`（发射器的火焰弹，烈焰人也射它）：`AbstractHurtingProjectile` 的飞行（`accelerationPower` 0.1、惯性 0.95 / 水里 0.8、
   每刻 `igniteForSeconds(1)` 保持着火），打中实体先点燃 5 秒再打 5 点 `fireball`（没主人是 `unattributed_fireball`），没打进去就把火恢复；
   打中方块走 `onProjectileHit`，主人不是生物或允许 `mob_griefing` 时在命中面外侧的空气格放火；存档键和同步元数据照官方。
-  对拍：`mob-oracle --only thrown`（伤害药水砸牛和僵尸、滞留毒药水的云逐刻罩着牛、附魔之瓶撒球、喷溅水瓶、带效果的苦力怕留云、雪球打标靶、
-  箭按木按钮共 7 个逐刻场景，加 6 例玩家扔药水 / 附魔之瓶和 7 例发射器射弹射物，逐刻比实体种类 / 位置 / 血量 / 着火 / 云的半径和时长 / 经验球、
+  对拍：`mob-oracle --only thrown`（伤害药水砸牛和僵尸、滞留毒药水的云逐刻罩着牛、附魔之瓶撒球、喷溅水瓶灭火及伤害烈焰人和炽足兽（牛和四格外目标作对照）、带效果的苦力怕留云、雪球打标靶、
+  箭按木按钮、气泡柱上推和下拉共 10 个逐刻场景，加 6 例玩家扔药水 / 附魔之瓶和 7 例发射器射弹射物，逐刻比实体种类 / 位置 / 血量 / 着火 / 云的半径和时长 / 经验球、
   效果、方块、世界事件和世界随机源，0 不一致）；`entity-oracle` 的 `area_effect_cloud_full` / `area_effect_cloud_plain` / `small_fireball`
   存档往返逐键 0 不一致。已知限制：云的受害者按「生物（分区顺序）在前、玩家在后」处理，官方玩家和生物在同一分区里混排，只在
   `RadiusOnUse` 把云缩没时影响谁先中招；自定义粒子读档只校验 `type` 是否注册，选项不合法时同步退回药水颜色（官方读档就丢掉）；
   瓶子的 `custom_name` / `custom_data` 不抄到云上；同一刻别的来源刚生成、还没并进实体表的经验球 `tryMergeToExisting` 看不到；
-  经验球没跟着玩家、开头就卡在方块里、照速度走还会撞上时照 `ExperienceOrb.tick` 用 `moveTowardsClosestSpace` 朝最近的空面推（取一个 `nextFloat`）；投掷物、箭、火球、口水、烟花、鱼钩首刻按主人发 `PROJECTILE_SHOOT`；水瓶砸烈焰人和炽足兽走同一个实体类型判断，两者都没有单独的逐刻场景；
+  经验球没跟着玩家、开头就卡在方块里、照速度走还会撞上时照 `ExperienceOrb.tick` 用 `moveTowardsClosestSpace` 朝最近的空面推（取一个 `nextFloat`）；投掷物、箭、火球、口水、烟花、鱼钩首刻按主人发 `PROJECTILE_SHOOT`；
   小火球打中玩家没打进去时，着火刻数的恢复用「打进去了才点火」代替（受伤不读着火刻数，结果一样）。
   先看 `Projectile.mayInteract`（主人是玩家走出生点保护和世界边界，别的主人看 `mob_griefing`，没主人放行），打碎的再看
   `Projectile.mayBreak`（`projectiles_can_break_blocks` 规则、冒险模式）。弹射物自己的 `canBreak`（拿带 `can_break` 的武器射出）没有建模。
