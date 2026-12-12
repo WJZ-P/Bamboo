@@ -107,6 +107,249 @@ pub(crate) fn listens(player: &crate::player::Player, trigger: &str) -> bool {
         .is_some_and(|listeners| !listeners.is_empty())
 }
 
+/// 方块交互类触发器：`Some(true)` 的上下文带 `TOOL`（`ItemUsedOnLocationTrigger` 的
+/// `placed_block` / `item_used_on_block`、`AnyBlockInteractionTrigger`），`Some(false)` 不带
+/// （`DefaultBlockInteractionTrigger`）。它们的 `location` 是一条按那一格求值的战利品条件。
+///
+/// Block-use triggers: `Some(true)` contexts carry `TOOL` (`placed_block` /
+/// `item_used_on_block` of `ItemUsedOnLocationTrigger`, `AnyBlockInteractionTrigger`),
+/// `Some(false)` do not (`DefaultBlockInteractionTrigger`). Their `location` is a loot
+/// condition evaluated at that block.
+fn block_use_tool(trigger: &str) -> Option<bool> {
+    match trigger {
+        "minecraft:placed_block" | "minecraft:item_used_on_block" | "minecraft:any_block_use" => {
+            Some(true)
+        }
+        "minecraft:default_block_use" => Some(false),
+        _ => None,
+    }
+}
+
+/// 记一条方块交互事件：位置、触发那一刻的方块状态和手里物品的副本（官方当场建上下文，
+/// Bamboo 到玩家这一刻派发时再判，所以状态要先记下）。没有判据在听时不拼事件。
+///
+/// Record a block-use event: the position, the block state at the moment of the trigger and
+/// a copy of the held item (vanilla builds the context on the spot; Bamboo judges when the
+/// player's tick dispatches, so the state is captured now). Nothing is built when no
+/// criterion listens.
+pub(crate) fn record_block_use(
+    region: &mut Region,
+    player: PlayerId,
+    trigger: &'static str,
+    pos: mc_bamboo_core::BlockPos,
+    state: u32,
+    tool: Option<&ItemStack>,
+) {
+    if !region
+        .players
+        .get(&player)
+        .is_some_and(|player| listens(player, trigger))
+    {
+        return;
+    }
+    let block = mc_bamboo_data::blocks::BLOCKS
+        .get(state as usize)
+        .map_or("minecraft:air", |block| block.name);
+    let mut payload = serde_json::json!({
+        "block": block,
+        "state": state,
+        "x": pos.x, "y": pos.y, "z": pos.z,
+    });
+    if let Some(tool) = tool {
+        payload["item"] = item_stack_json(tool);
+    }
+    record(region, player, trigger, payload);
+}
+
+/// 事件里那一格的方块状态：游戏里记的是状态 ID（`state`）；对拍的事件写方块名和可选的
+/// `properties`。
+///
+/// The event block's state: the game records a state id (`state`); oracle events give a
+/// block name and optional `properties`.
+fn event_state(payload: &Value) -> Option<mc_bamboo_blocks::BlockState> {
+    if let Some(state) = payload.get("state").and_then(Value::as_u64) {
+        return u32::try_from(state).ok().map(mc_bamboo_blocks::BlockState);
+    }
+    let block = mc_bamboo_data::block_by_name(payload.get("block")?.as_str()?)?;
+    let mut state = mc_bamboo_blocks::BlockState(block.default_state);
+    for (name, value) in payload
+        .get("properties")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        state = state.try_with_text(name, value.as_str()?)?;
+    }
+    Some(state)
+}
+
+/// 把事件那一格钉成触发时的状态的世界视图：别的查询交给 `inner`（没有时一律答不上来）。
+///
+/// A level view pinning the event block to its state at the trigger; other queries go to
+/// `inner` (unanswerable without one).
+struct PinnedBlock<'a> {
+    inner: Option<&'a dyn mc_bamboo_loot::LevelView>,
+    pos: (i32, i32, i32),
+    state: mc_bamboo_blocks::BlockState,
+}
+
+impl mc_bamboo_loot::LevelView for PinnedBlock<'_> {
+    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
+        match self.inner {
+            Some(inner) => inner.recipes(),
+            None => mc_bamboo_recipes::RecipeManager::global(),
+        }
+    }
+    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
+        match self.inner {
+            Some(inner) => inner.loot_data(),
+            None => mc_bamboo_loot::LootData::built_in(),
+        }
+    }
+    fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool> {
+        if (x, y, z) == self.pos {
+            return Some(true);
+        }
+        self.inner?.is_loaded(x, y, z)
+    }
+    fn block_state(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_blocks::BlockState> {
+        if (x, y, z) == self.pos {
+            return Some(self.state);
+        }
+        self.inner?.block_state(x, y, z)
+    }
+    fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        self.inner?.biome(x, y, z)
+    }
+    fn can_see_sky(&self, x: i32, y: i32, z: i32) -> Option<bool> {
+        self.inner?.can_see_sky(x, y, z)
+    }
+    fn is_raining(&self) -> Option<bool> {
+        self.inner?.is_raining()
+    }
+    fn is_thundering(&self) -> Option<bool> {
+        self.inner?.is_thundering()
+    }
+    fn day_time(&self) -> Option<i64> {
+        self.inner?.day_time()
+    }
+    fn game_time(&self) -> Option<i64> {
+        self.inner?.game_time()
+    }
+    fn dimension(&self) -> Option<&'static str> {
+        self.inner?.dimension()
+    }
+    fn block_entity_components(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> mc_bamboo_loot::Result<Option<std::collections::BTreeMap<String, Value>>> {
+        match self.inner {
+            Some(inner) => inner.block_entity_components(x, y, z),
+            None => Err(mc_bamboo_loot::LootError::Unsupported(
+                "no level behind the event block".to_owned(),
+            )),
+        }
+    }
+    fn light(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        self.inner?.light(x, y, z)
+    }
+    fn is_smokey(&self, x: i32, y: i32, z: i32) -> Option<bool> {
+        self.inner?.is_smokey(x, y, z)
+    }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        self.inner?.clock_time(clock)
+    }
+    fn structure_with_piece_at(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        structures: &[String],
+    ) -> Option<bool> {
+        self.inner?.structure_with_piece_at(x, y, z, structures)
+    }
+    fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
+        self.inner?.score(holder, objective)
+    }
+    fn environment_attribute(&self, name: &str, origin: Option<(i32, i32, i32)>) -> Option<Value> {
+        self.inner?.environment_attribute(name, origin)
+    }
+    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
+        self.inner?.loot_table_tag(name)
+    }
+    fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
+        self.inner?.command_storage(name)
+    }
+    fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
+        self.inner?.player_stat(player, stat_type, stat)
+    }
+    fn player_has_recipe(&self, player: &str, recipe: &str) -> Option<bool> {
+        self.inner?.player_has_recipe(player, recipe)
+    }
+    fn player_advancement(
+        &self,
+        player: &str,
+        id: &str,
+    ) -> Option<Option<mc_bamboo_loot::AdvancementView>> {
+        self.inner?.player_advancement(player, id)
+    }
+}
+
+/// 官方 `ItemUsedOnLocationTrigger` / `AnyBlockInteractionTrigger` /
+/// `DefaultBlockInteractionTrigger` 的上下文：`ORIGIN` 是那一格的中心，`THIS_ENTITY` 是玩家，
+/// `BLOCK_STATE` 是触发时的状态，带工具的再加 `TOOL`。`location` 在这上面求值，解析不了或报不
+/// 支持都算不匹配。`view` 是这次事件共用的玩家视角，用完放回去。
+///
+/// The context of vanilla `ItemUsedOnLocationTrigger` / `AnyBlockInteractionTrigger` /
+/// `DefaultBlockInteractionTrigger`: `ORIGIN` is the block centre, `THIS_ENTITY` the player,
+/// `BLOCK_STATE` the state at the trigger, plus `TOOL` where carried. `location` is evaluated
+/// on it; an unparsable condition or an unsupported evaluation is no match. `view` is the
+/// player view shared by this event and goes back after use.
+fn location_holds(
+    level: Option<&dyn mc_bamboo_loot::LevelView>,
+    view: &mut Option<mc_bamboo_loot::EntityView>,
+    location: &mc_bamboo_loot::LootCondition,
+    payload: &Value,
+    with_tool: bool,
+    random: &dyn mc_bamboo_blocks::random::RandomSource,
+) -> bool {
+    let coordinate = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_i64)
+            .map_or(Some(0), |value| i32::try_from(value).ok())
+    };
+    let (Some(x), Some(y), Some(z), Some(state)) = (
+        coordinate("x"),
+        coordinate("y"),
+        coordinate("z"),
+        event_state(payload),
+    ) else {
+        return false;
+    };
+    let pinned = PinnedBlock {
+        inner: level,
+        pos: (x, y, z),
+        state,
+    };
+    let mut params = mc_bamboo_loot::LootParams::new(0.0).with_origin(
+        mc_bamboo_loot::Position::new(f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5),
+    );
+    params.level = Some(&pinned);
+    params.block_state = Some(state);
+    if with_tool {
+        params.tool = payload.get("item").and_then(loot_stack_of);
+    }
+    params.this_entity = view.take();
+    let held = location
+        .test(&mc_bamboo_loot::LootContext::new(&params, random))
+        .unwrap_or(false);
+    *view = params.this_entity.take();
+    held
+}
+
 /// 官方 `ServerPlayer.tick` 在 TICK 之后：记着漂浮起点时触发 `LEVITATION(起点, tickCount -
 /// 起始刻)`。
 ///
@@ -444,21 +687,27 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     let tree = source.tree();
     // 先只判事件这一半，记下哪些还要判 `player` 谓词。
     // The event half first, noting which still need the `player` predicate.
+    let tool = block_use_tool(trigger);
     let candidates: Vec<_> = listeners
         .iter()
         .filter_map(|(index, criterion)| {
             let conditions = criterion_conditions(tree, *index, criterion)?;
             matches_event(trigger, payload, conditions).then(|| {
-                let needs_player = conditions.get("player").is_some();
-                (*index, criterion.clone(), needs_player)
+                // 方块交互类的 `location` 在真实世界上判（`needs.1`）。
+                // A block use's `location` is judged on the real world (`needs.1`).
+                let needs = (
+                    conditions.get("player").is_some(),
+                    tool.is_some() && conditions.get("location").is_some(),
+                );
+                (*index, criterion.clone(), needs)
             })
         })
         .collect();
     if candidates.is_empty() {
         return;
     }
-    let looking_at = candidates.iter().any(|(index, criterion, needs_player)| {
-        *needs_player
+    let looking_at = candidates.iter().any(|(index, criterion, needs)| {
+        (needs.0 || needs.1)
             && source
                 .conditions()
                 .get(*index, criterion)
@@ -466,21 +715,30 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
     });
     let mut view = candidates
         .iter()
-        .any(|(_, _, needs_player)| *needs_player)
+        .any(|(_, _, needs)| needs.0 || needs.1)
         .then(|| crate::command::predicate_view::advancement_player_view(region, id, looking_at))
         .flatten();
     let matched: Vec<(usize, String)> = {
         let region: &Region = region;
         candidates
             .into_iter()
-            .filter(|(index, criterion, needs_player)| {
-                !needs_player
-                    || player_condition_holds(
-                        region,
-                        id,
-                        &mut view,
-                        source.conditions().get(*index, criterion),
-                    )
+            .filter(|(index, criterion, needs)| {
+                let cached = source.conditions().get(*index, criterion);
+                (!needs.0 || player_condition_holds(region, id, &mut view, cached))
+                    && (!needs.1
+                        || cached
+                            .and_then(|cached| cached.location.as_ref())
+                            .is_some_and(|location| {
+                                let level = crate::command::predicate_view::CommandLevel { region };
+                                location_holds(
+                                    Some(&level),
+                                    &mut view,
+                                    location,
+                                    payload,
+                                    tool == Some(true),
+                                    region.random.source(),
+                                )
+                            }))
             })
             .map(|(index, criterion, _)| (index, criterion))
             .collect()
@@ -534,6 +792,11 @@ fn criterion_conditions<'t>(
 struct PlayerCondition {
     criterion: String,
     condition: Option<mc_bamboo_loot::LootCondition>,
+    /// 方块交互类触发器（[`block_use_tool`]）的 `location` 条件，解析不了是 `None`。
+    ///
+    /// The `location` condition of a block-use trigger ([`block_use_tool`]); `None` when it
+    /// does not parse.
+    location: Option<mc_bamboo_loot::LootCondition>,
     looking_at: bool,
 }
 
@@ -545,13 +808,25 @@ impl PlayerConditions {
         let mut map = Self::default();
         for (index, node) in tree.nodes.iter().enumerate() {
             for (name, value) in &node.advancement.criteria {
-                if let Some(player) = value.conditions.get("player") {
-                    map.0.entry(index).or_default().push(PlayerCondition {
-                        criterion: name.clone(),
-                        condition: mc_bamboo_loot::LootCondition::parse(player).ok(),
-                        looking_at: player.to_string().contains("looking_at"),
-                    });
+                let player = value.conditions.get("player");
+                let location = value
+                    .conditions
+                    .get("location")
+                    .filter(|_| block_use_tool(&value.trigger).is_some());
+                if player.is_none() && location.is_none() {
+                    continue;
                 }
+                let looks = |condition: Option<&Value>| {
+                    condition.is_some_and(|condition| condition.to_string().contains("looking_at"))
+                };
+                map.0.entry(index).or_default().push(PlayerCondition {
+                    criterion: name.clone(),
+                    condition: player
+                        .and_then(|player| mc_bamboo_loot::LootCondition::parse(player).ok()),
+                    location: location
+                        .and_then(|location| mc_bamboo_loot::LootCondition::parse(location).ok()),
+                    looking_at: looks(player) || looks(location),
+                });
             }
         }
         map
@@ -633,6 +908,23 @@ pub(crate) fn matches(trigger: &str, payload: &Value, conditions: &Value) -> boo
     {
         return false;
     }
+    if let Some(with_tool) = block_use_tool(trigger)
+        && let Some(location) = conditions.get("location")
+    {
+        let held = mc_bamboo_loot::LootCondition::parse(location).is_ok_and(|location| {
+            location_holds(
+                None,
+                &mut None,
+                &location,
+                payload,
+                with_tool,
+                &mc_bamboo_blocks::random::LegacyRandom::new(0),
+            )
+        });
+        if !held {
+            return false;
+        }
+    }
     matches_event(trigger, payload, conditions)
 }
 
@@ -650,10 +942,7 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
     };
     match trigger {
         // 官方 `SimpleCriterionTrigger` 的判据没有条件字段（或只有 player）。
-        "minecraft:tick"
-        | "minecraft:any_block_use"
-        | "minecraft:default_block_use"
-        | "minecraft:cured_zombie_villager" => {
+        "minecraft:tick" | "minecraft:cured_zombie_villager" => {
             known_conditions(&["zombie", "villager"])
                 && ["zombie", "villager"].iter().all(|key| {
                     fields.get(*key).is_none_or(|expected| {
@@ -688,8 +977,17 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                     .get("source")
                     .is_none_or(|source| entity_predicate_matches(source, payload.get("source")))
         }
-        // 只用事件里的一个 id / 方块 / 物品名字；`location` 那种位置谓词没建模。
-        "minecraft:placed_block" | "minecraft:item_used_on_block" | "minecraft:consume_item" => {
+        // 方块交互类只有 `player` 和 `location`；`location` 要在那一格上求值，由调用方判
+        // （游戏里 [`fire`] 在真实世界上，对拍入口 [`matches`] 在事件给的方块上）。
+        // Block uses carry only `player` and `location`; `location` needs the block, so the
+        // caller judges it ([`fire`] on the real world in game, [`matches`] on the event's
+        // block for the oracle).
+        "minecraft:placed_block"
+        | "minecraft:item_used_on_block"
+        | "minecraft:any_block_use"
+        | "minecraft:default_block_use" => known_conditions(&["location"]),
+        // 只用事件里的一个 id / 物品名字。
+        "minecraft:consume_item" => {
             known_conditions(&[
                 "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
             ]) && matches_item_or_id(conditions, payload)

@@ -771,3 +771,61 @@ fn a_wither_skull_withers_the_player_it_hits() {
     assert_eq!(wither, Some((200, 1)));
     assert_eq!(source.as_deref(), Some("minecraft:wither_skull"));
 }
+
+/// 右键方块的进度事件带着那一格和手里的物品，`location` 在真实世界上判（官方
+/// `ItemUsedOnLocationTrigger`，上下文 `ORIGIN` / `BLOCK_STATE` / `TOOL`）：蜜脾涂铜块完成
+/// 「涂蜡」（`HoneycombItem` 在改方块之前触发，这时还是没涂蜡的铜块），往耕地上种小麦种子
+/// 完成「开荒垦地」（`BlockItem.place` 的 `PLACED_BLOCK`，放下的是小麦）。拿错东西不算。
+///
+/// Block-use events carry the block and the held item, and `location` is judged on the real
+/// world (vanilla `ItemUsedOnLocationTrigger`, context `ORIGIN` / `BLOCK_STATE` / `TOOL`):
+/// waxing a copper block awards Wax On (`HoneycombItem` fires before changing the block,
+/// while it is still unwaxed copper), and planting wheat seeds on farmland awards A Seedy
+/// Place (the `PLACED_BLOCK` of `BlockItem.place`, the placed block being wheat). The wrong
+/// item does not count.
+#[test]
+fn using_items_on_blocks_judges_the_location_on_the_world() {
+    use mc_bamboo_core::{Direction, Hand};
+
+    use crate::interaction::UseItemOn;
+
+    let click = |pos: BlockPos| UseItemOn {
+        hand: Hand::Main,
+        pos,
+        face: Direction::Up,
+        cursor: (0.5, 1.0, 0.5),
+        inside: false,
+        sequence: 1,
+    };
+    let mut fixture = Fixture::new();
+    let copper = BlockPos::new(1, Fixture::ground(), 1);
+    fixture.place(copper, mc_bamboo_data::blocks::COPPER_BLOCK);
+    let hand = |fixture: &mut Fixture, item: i32| {
+        let player = fixture.player();
+        let slot = player.inventory.hand_slot(Hand::Main);
+        player.inventory.slots[slot] = ItemStack::new(item, 4);
+    };
+    hand(&mut fixture, items::STICK);
+    crate::interaction::on_use_item_on(&mut fixture.region, fixture.id, click(copper));
+    assert!(!fixture.awarded("minecraft:husbandry/wax_on"));
+    hand(&mut fixture, items::HONEYCOMB);
+    crate::interaction::on_use_item_on(&mut fixture.region, fixture.id, click(copper));
+    assert_eq!(
+        fixture.region.chunks.block(copper),
+        Some(mc_bamboo_data::blocks::WAXED_COPPER_BLOCK)
+    );
+    assert!(fixture.awarded("minecraft:husbandry/wax_on"));
+
+    let farmland = BlockPos::new(-1, Fixture::ground() - 1, 1);
+    fixture.place(farmland, mc_bamboo_data::blocks::FARMLAND);
+    hand(&mut fixture, items::WHEAT_SEEDS);
+    crate::interaction::on_use_item_on(&mut fixture.region, fixture.id, click(farmland));
+    assert!(
+        fixture
+            .region
+            .chunks
+            .block(farmland.above())
+            .is_some_and(|state| state != mc_bamboo_data::blocks::AIR)
+    );
+    assert!(fixture.awarded("minecraft:husbandry/plant_seed"));
+}

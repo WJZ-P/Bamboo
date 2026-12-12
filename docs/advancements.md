@@ -104,10 +104,10 @@
 | `inventory_changed` | 已接 | `inventory::give_or_drop` 等物品栏变化 |
 | `recipe_unlocked` | 已接 | `recipe_book::add_recipes`：`/recipe`、进度奖励、取出熔炉产物 |
 | `recipe_crafted` | 已接 | `menu/station/crafted.rs::trigger_recipe_crafted`：工作台、锻造台取结果，熔炉的 `awardUsedRecipesAndPopExperience` |
-| `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功 |
-| `item_used_on_block` | 已接 | `interaction::on_use_item_on` |
-| `any_block_use` | 已接 | `interaction::on_use_item_on` |
-| `default_block_use` | 已接 | `interaction::use_held_item`：`used_without_item` 且主手、结果 consumesAction |
+| `placed_block` | 已接 | `interaction::on_use_item_on` 放置成功（`BlockItem.place`，放下的那一格）；打火石点火、桶倒液体的 `PLACED_BLOCK` 没接 |
+| `item_used_on_block` | 已接 | `interaction::record_block_use_triggers`：方块 `useItemOn` 或物品 `useOn` 成功，点中的那一格、用前的物品副本、用后的状态；蜜脾、方块变换组件（斧、锹、锄）和剪刀另在改方块前按改前的状态触发一次 |
+| `any_block_use` | 已接 | `interaction::record_block_use_triggers`：右键方块结果 consumesAction |
+| `default_block_use` | 已接 | `interaction::record_block_use_triggers`：`used_without_item` 且主手、结果 consumesAction |
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
 | `effects_changed` | 已接 | `player_effects::give` / `clear` / `tick`（到期、换下层效果、600 刻补发）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；`addEffect(effect, source)` 的来源照官方接上（生物近战命中、药水箭和光灵箭、喷溅药水、药水云、潜影贝导弹、凋灵之首、河豚、幻术师、海豚、远古守卫者、监守者，投射物和药水云按 `getEffectSource()` 先看主人），美西螈的 `applySupportingEffects` 以美西螈为来源，「美西螈的援助」能完成 |
@@ -162,8 +162,15 @@
 内置进度的判据之外另有一组附加判据（内置进度没用到的触发器和条件：`any_block_use`、
 `default_block_use`、`used_ender_eye`、`voluntary_exile`，以及效果、交易、钓鱼、信标、
 换维度、下界旅行、配方解锁的其他条件写法），58 种触发器都有题（`impossible` 官方永不触发，
-题目恒为假）。`any_block_use` / `default_block_use` 的 `location` 条件要真实方块，官方假世界
-没有，没出题。
+题目恒为假）。方块交互类四种（`placed_block`、`item_used_on_block`、`any_block_use`、
+`default_block_use`）的 `location` 在官方假世界里由 `OracleLevel.BLOCK` 给出事件那一格（方块名
+加可选的 `properties`），上下文照字节码（`ADVANCEMENT_LOCATION` 带 `TOOL`，`BLOCK_USE` 不带），
+内置的涂蜡、脱蜡、磁石、荧光告示牌、采蜜、重生锚、宝库、播种等判据都有判真的题。
+
+游戏里这四种事件带位置、触发那一刻的方块状态 ID 和手里物品的副本
+（`advancement_triggers::record_block_use`），`location` 在派发时用 `mc-bamboo-loot` 在真实
+世界上求值（`ORIGIN` 是那一格中心、`THIS_ENTITY` 是玩家、`BLOCK_STATE` 是记下的状态、`TOOL`
+是物品），那一格钉成记下的状态（`PinnedBlock`），所以先触发、后改方块的涂蜡也按改前的铜块判。
 
 方块层和实体层要给某名玩家报进度时发 `Effect::Advancement { player, event }`
 （`mc_bamboo_blocks::AdvancementEvent`），实体带 uid 和当时的类型，游戏层
@@ -185,7 +192,7 @@
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
 `LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 58 种触发器共
-9190 条判定（内置判据加 26 条附加判据），并按触发器打印官方判真 / 判假的条数；Rust 侧
+9402 条判定（内置判据加 31 条附加判据），并按触发器打印官方判真 / 判假的条数；Rust 侧
 `advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
 `--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
 除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
@@ -225,8 +232,9 @@
 - **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 9190 条判定覆盖全部 58 种触发器；
-  `any_block_use` / `default_block_use` 的 `location` 条件没有题；`effects_changed` 的
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 9402 条判定覆盖全部 58 种触发器；
+  方块交互类的 `location` 只在事件那一格上出题（假世界别的格子也答这个方块，带偏移的
+  `location_check` 没有题）；`effects_changed` 的
   `source` 在游戏里的来源由单元测试覆盖（`advancement_trigger_tests`）。
 - **`function` 奖励**：照官方 `AdvancementRewards.grant` 的顺序最后执行，用拿到进度那一刻的
   数据代和玩家的位置、维度、朝向（`advancement_rewards.rs`）；内置 26.3 定义里没有 function 奖励，

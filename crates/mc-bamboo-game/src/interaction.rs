@@ -2014,26 +2014,6 @@ pub(crate) fn item_name_of(item: i32) -> String {
         .unwrap_or_default()
 }
 
-fn item_name(region: &Region, id: PlayerId, hand: mc_bamboo_core::Hand) -> String {
-    region
-        .players
-        .get(&id)
-        .and_then(|player| {
-            mc_bamboo_data::items::ITEMS.get(player.inventory.held(hand).item as usize)
-        })
-        .map(|item| item.name.to_owned())
-        .unwrap_or_default()
-}
-
-fn block_name(region: &Region, pos: mc_bamboo_core::BlockPos) -> String {
-    region
-        .chunks
-        .block(pos)
-        .and_then(|state| mc_bamboo_data::blocks::BLOCKS.get(state as usize))
-        .map(|block| block.name.to_owned())
-        .unwrap_or_default()
-}
-
 pub(crate) fn on_use_item_on(region: &mut Region, id: PlayerId, packet: UseItemOn) {
     on_use_item_on_with_maps(region, None, id, packet);
 }
@@ -2155,6 +2135,84 @@ fn send_build_limit(links: &mut Links, id: PlayerId, key: &str, limit: i32) {
     links.send(id, &packet);
 }
 
+/// 一次成功的右键方块要触发的进度事件（字节码 `ServerPlayerGameMode.useItemOn` 和
+/// `ServerGamePacketListenerImpl.handleUseItemOn`），位置都是点中的那一格：
+/// - `useWithoutItem`（主手）：`DEFAULT_BLOCK_USE`，状态是用过之后的；
+/// - 方块的 `useItemOn` 或物品的 `useOn`：`ITEM_USED_ON_BLOCK`，物品是用之前的副本，状态是
+///   用过之后的。涂蜡（`HoneycombItem`）、方块变换组件（斧、锹、锄）和剪刀在改方块之前已经
+///   先触发过一次，那一次的状态是改之前的；
+/// - 最后 `ANY_BLOCK_USE`。
+///
+/// The advancement events of a successful block use (bytecode
+/// `ServerPlayerGameMode.useItemOn` and `ServerGamePacketListenerImpl.handleUseItemOn`), all
+/// at the clicked block:
+/// - `useWithoutItem` (main hand): `DEFAULT_BLOCK_USE` with the state after the use;
+/// - the block's `useItemOn` or the item's `useOn`: `ITEM_USED_ON_BLOCK` with a copy of the
+///   item from before the use and the state after it. Waxing (`HoneycombItem`), the block
+///   transformer component (axes, shovels, hoes) and shears have already fired once before
+///   changing the block, with the state from before;
+/// - finally `ANY_BLOCK_USE`.
+fn record_block_use_triggers(
+    region: &mut Region,
+    id: PlayerId,
+    packet: &UseItemOn,
+    outcome: &mc_bamboo_blocks::interact::Outcome,
+    held: &ItemStack,
+    state_before: Option<u32>,
+) {
+    use crate::advancement_triggers::record_block_use;
+    let Some(after) = region.chunks.block(packet.pos) else {
+        return;
+    };
+    if outcome.used_without_item {
+        if packet.hand == Hand::Main {
+            record_block_use(
+                region,
+                id,
+                "minecraft:default_block_use",
+                packet.pos,
+                after,
+                None,
+            );
+        }
+    } else {
+        let fires_before_change = held.item == items::HONEYCOMB
+            || held.item == items::SHEARS
+            || mc_bamboo_data::items::ITEMS
+                .get(held.item as usize)
+                .is_some_and(|item| item.block_transformer.is_some());
+        if outcome.awards_item_used
+            && fires_before_change
+            && let Some(before) = state_before.filter(|&before| before != after)
+        {
+            record_block_use(
+                region,
+                id,
+                "minecraft:item_used_on_block",
+                packet.pos,
+                before,
+                Some(held),
+            );
+        }
+        record_block_use(
+            region,
+            id,
+            "minecraft:item_used_on_block",
+            packet.pos,
+            after,
+            Some(held),
+        );
+    }
+    record_block_use(
+        region,
+        id,
+        "minecraft:any_block_use",
+        packet.pos,
+        after,
+        Some(held),
+    );
+}
+
 /// 把右键交给方块逻辑，再按结果提示和挥手。
 fn use_held_item(
     region: &mut Region,
@@ -2241,12 +2299,6 @@ fn use_held_item(
         {
             region.links.send(id, &cooldown);
         }
-        let payload = serde_json::json!({
-            "block": "minecraft:lodestone",
-            "item": "minecraft:compass",
-            "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
-        });
-        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
     }
     award_item_used(region, id, &outcome, held.item);
 
@@ -2272,18 +2324,6 @@ fn use_held_item(
             if let Some(player) = region.players.get_mut(&id) {
                 crate::ender_pearl::apply_cooldown(player, &held);
             }
-            let block = block_name(region, packet.pos);
-            let payload = serde_json::json!({
-                "block": block,
-                "item": item_name(region, id, packet.hand),
-                "x": packet.pos.x, "y": packet.pos.y, "z": packet.pos.z,
-            });
-            crate::advancement_triggers::record(
-                region,
-                id,
-                "minecraft:item_used_on_block",
-                payload,
-            );
         }
     }
 
@@ -2303,41 +2343,22 @@ fn use_held_item(
         //
         // `CommandBlock.setPlacedBy`. `/setblock` does not come through here.
         crate::command_block::on_placed(region, placed, has_block_entity_data);
-        // 官方 `PlacedBlockTrigger` / `ItemUsedOnLocationTrigger`：放置成功时按
-        // 放下的方块、位置与手持物品触发。
-        let block = region
-            .chunks
-            .block(placed)
-            .and_then(|state| mc_bamboo_data::blocks::BLOCKS.get(state as usize))
-            .map(|block| block.name.to_owned())
-            .unwrap_or_default();
-        let payload = serde_json::json!({
-            "block": block,
-            "item": item_name(region, id, packet.hand),
-            "x": placed.x, "y": placed.y, "z": placed.z,
-        });
-        crate::advancement_triggers::record(region, id, "minecraft:placed_block", payload.clone());
-        crate::advancement_triggers::record(region, id, "minecraft:item_used_on_block", payload);
+        // 官方 `BlockItem.place` 放下以后 `PLACED_BLOCK.trigger(player, 放下的位置, 物品)`。
+        // Vanilla `BlockItem.place` fires `PLACED_BLOCK.trigger(player, placed pos, item)`
+        // once the block is down.
+        if let Some(state) = region.chunks.block(placed) {
+            crate::advancement_triggers::record_block_use(
+                region,
+                id,
+                "minecraft:placed_block",
+                placed,
+                state,
+                Some(&held),
+            );
+        }
     }
-    // `ServerGamePacketListenerImpl.handleUseItemOn` 在结果 consumesAction 之后
-    // 给这次右键触发 ANY_BLOCK_USE；BLOCK_USE loot context 带方块与手持物品。
-    let clicked_block = block_name(region, packet.pos);
     if outcome.result.consumes_action() {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:any_block_use",
-            serde_json::json!({"block": clicked_block.clone()}),
-        );
-    }
-    // `DefaultBlockInteractionTrigger`：`useWithoutItem` 成功且用的是主手。
-    if outcome.used_without_item && packet.hand == Hand::Main && outcome.result.consumes_action() {
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:default_block_use",
-            serde_json::json!({"block": clicked_block}),
-        );
+        record_block_use_triggers(region, id, packet, &outcome, &held, state_before);
     }
     send_effects(region, Some(id), &outcome.effects);
     // 炼药锅的 `createFilledResult` 和洗染料。方块逻辑只记账，物品栏在这里改。
