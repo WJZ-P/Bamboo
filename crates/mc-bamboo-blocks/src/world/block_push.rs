@@ -278,7 +278,7 @@ impl World<'_> {
             .collect()
     }
 
-    fn block_push_targets(
+    pub(crate) fn block_push_targets(
         &mut self,
         area: Aabb,
         include_spectators: bool,
@@ -552,7 +552,11 @@ impl World<'_> {
     /// Block-attached entities take `BlockAttachedEntity.move` (killed and dropped when pushed,
     /// fixed frames ignore it), arrows check `shouldFall` after an outside move, and the rest
     /// move with collisions like `Entity.move`.
-    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, movement: Vec3) {
+    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, player: bool, movement: Vec3) {
+        if player {
+            self.move_player_from_block(uid, PushSource::ShulkerBox, movement);
+            return;
+        }
         let Some(mut entity) = self.level.take_entity(uid) else {
             return;
         };

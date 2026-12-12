@@ -650,44 +650,24 @@ fn on_peek_amount_change(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
         return;
     }
     let area = progress_delta_aabb(1.0, direction, peek_o, peek, me.position);
-    let mut targets = Vec::new();
-    // `!entity.isPassengerOfSameVehicle(this)`：同一棵骑乘树（这里看直接的载具和乘客）不推。
-    // `!entity.isPassengerOfSameVehicle(this)`: the same riding tree (direct vehicle and riders
-    // here) is not pushed.
-    let (me_id, my_vehicle) = (me.id, me.vehicle);
-    ctx.for_each_other_in(area, &mut |other| {
-        if other.removed || !pushed_by_lid(other) {
-            return;
-        }
-        if other.vehicle == Some(me_id)
-            || my_vehicle.is_some_and(|vehicle| vehicle == other.uid)
-            || my_vehicle.is_some() && other.vehicle == my_vehicle
-        {
-            return;
-        }
-        targets.push(other.uid);
-    });
-    if targets.is_empty() {
-        return;
-    }
     let (sx, sy, sz) = direction.normal();
     let movement = Vec3::new(
         f64::from(distance * sx as f32),
         f64::from(distance * sy as f32),
         f64::from(distance * sz as f32),
     );
-    ctx.emit(Command::ShulkerPush { targets, movement }, me);
+    ctx.emit(Command::ShulkerPush { area, movement }, me);
 }
 
 /// 开壳要推的候选：官方推所有不是潜影贝、没开 `noPhysics` 的实体（投射物、依附实体、末影水晶
 /// 都算）。这里先去掉潜影贝和恒开 `noPhysics` 的种类（潜影弹、药水云、不祥之物生成器、展示类
-/// 实体）；会变的 `noPhysics` 在 [`push`] 挪之前再看。玩家由客户端自己推，服务端不挪。
+/// 实体）；会变的 `noPhysics` 在 [`push`] 挪之前再看。
 ///
 /// Lid push candidates: vanilla moves every entity that is not a shulker and has no
 /// `noPhysics` (projectiles, block-attached entities and end crystals included). Shulkers and the
 /// kinds that always have `noPhysics` (shulker bullets, area effect clouds, ominous item
 /// spawners, decor) are dropped here; a changing `noPhysics` is checked in [`push`] right before
-/// the move. Players are pushed by their own client; the server leaves them.
+/// the move.
 fn pushed_by_lid(other: &crate::entity::EntityPublic) -> bool {
     match &other.kind {
         KindPublic::Mob(mob) => mob.mob_type != MobType::Shulker,
@@ -1301,9 +1281,33 @@ pub(crate) fn duplicate(world: &mut crate::World<'_>, position: Vec3, color: i8)
 ///
 /// Landing of [`Command::ShulkerPush`]: `entity.move(MoverType.SHULKER, movement)` for each
 /// target in order; see [`crate::World::move_by_shulker_lid`].
-pub(crate) fn push(world: &mut crate::World<'_>, targets: &[EntityUid], movement: Vec3) {
-    for &uid in targets {
-        world.move_by_shulker_lid(uid, movement);
+pub(crate) fn push(me: &Entity, world: &mut crate::World<'_>, area: Aabb, movement: Vec3) {
+    use crate::entity::ctx::PreciseCtx;
+
+    // 同一次查询收齐玩家和实体，排除与潜影贝同乘的整棵树。
+    // Query players and entities together and skip the shulker's entire riding tree.
+    let targets = world.block_push_targets(area, false);
+    if targets.len() == 0 {
+        return;
+    }
+    let ctx = PreciseCtx::new(world, me.id);
+    let root = living::root_vehicle(me.id, me.vehicle, &ctx);
+    for (uid, player) in targets {
+        let ctx = PreciseCtx::new(world, me.id);
+        let vehicle = if player {
+            ctx.player(uid).and_then(|p| p.combat.vehicle)
+        } else {
+            let Some(other) = ctx.other(uid) else {
+                continue;
+            };
+            if !pushed_by_lid(&other) {
+                continue;
+            }
+            other.vehicle
+        };
+        if living::root_vehicle(uid, vehicle, &ctx) != root {
+            world.move_by_shulker_lid(uid, player, movement);
+        }
     }
 }
 

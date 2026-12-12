@@ -424,6 +424,53 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shulker_lid_pushes_players_outward_only() {
+        use mc_bamboo_blocks::entity::mob::{MobType, shulker::physical_peek};
+        for threads in [0, 2] {
+            let (mut region, _) = scene();
+            let start = Vec3::new(1.5, -59.0, 0.5);
+            for (id, mode) in [(2, GameMode::Survival), (3, GameMode::Spectator)] {
+                region.insert_player(Player::new(
+                    PlayerId(id),
+                    Uuid::from_u128(id as u128),
+                    format!("Rider{id}"),
+                    mode,
+                    ClientInformation::default(),
+                    start,
+                ));
+            }
+            let mut shell = Entity::by_mob_type(MobType::Shulker, Vec3::new(1.5, -60.0, 0.5));
+            shell.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.shulker.peek = 100;
+            });
+            let uid = region.entities.spawn_row(shell.split());
+            let mut peek = 0.0_f32;
+            let mut expected = start.y;
+            for tick in 0..40 {
+                if tick == 20 {
+                    region
+                        .entities
+                        .with_mut(uid, |e| e.with_mob(|_, mob| mob.shulker.peek = 0));
+                }
+                if tick < 20 {
+                    let old = peek;
+                    peek = (peek + 0.05).min(1.0);
+                    expected += f64::from(physical_peek(peek) - physical_peek(old));
+                }
+                interaction::run_entity_ticks(threads, &mut region, None);
+                assert_eq!(region.players[&PlayerId(3)].position(), start);
+                assert_eq!(
+                    region.players[&PlayerId(2)].position().y,
+                    expected,
+                    "{threads} {tick}"
+                );
+            }
+            interaction::release_local_entity_pool();
+        }
+    }
+
+    #[test]
     fn default_interpolation_uses_linear_relative_and_absolute_paths() {
         let relative = packet_body(&MoveEntityPos {
             entity_id: FIRST_ENTITY_ID,

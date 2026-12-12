@@ -1884,7 +1884,7 @@ pub enum Command {
     /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
     /// `MoverType.SHULKER`.
     ShulkerPush {
-        targets: Vec<EntityUid>,
+        area: Aabb,
         movement: Vec3,
     },
     /// `Shulker.hitByShulkerBullet` 抽中复制：在原位置生成一只同色的潜影贝。
@@ -3448,8 +3448,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => super::fishing_hook::hit_block(me, world, hit, delta, position),
         Command::BreezeDeflectSound(uid, at) => super::arrow::breeze_deflect_sound(world, uid, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
-        Command::ShulkerPush { targets, movement } => {
-            super::mob::shulker::push(world, &targets, movement);
+        Command::ShulkerPush { area, movement } => {
+            super::mob::shulker::push(me, world, area, movement);
         }
         Command::DuplicateShulker { position, color } => {
             super::mob::shulker::duplicate(world, position, color);
