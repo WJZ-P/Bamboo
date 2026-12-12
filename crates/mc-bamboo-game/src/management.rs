@@ -183,7 +183,7 @@ fn profile(global: &mut Global, region: &Region, dto: &Value) -> Result<Option<N
     };
     let name = name.as_str().ok_or("Expected player name")?;
     Ok(if region.online_mode {
-        global.admin.known_player(name)
+        global.resolve_profile(name)
     } else {
         Some(NameAndId {
             uuid: crate::command::admin::offline_uuid(name),

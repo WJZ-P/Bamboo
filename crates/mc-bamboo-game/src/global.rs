@@ -292,6 +292,7 @@ pub(crate) struct Global {
     pub(crate) shared_border: bool,
     /// OP、封禁和白名单的权威副本。世界线程是唯一写者。
     pub(crate) admin: crate::admin::AdminState,
+    pub(crate) profile_lookup: Option<crate::admin::ProfileLookup>,
     /// 名单变更后发布给连接层并写盘的通道。没有连接层时（单元测试）是 `None`。
     pub(crate) admin_messages: Option<std::sync::mpsc::Sender<crate::admin::AdminMessage>>,
     /// 命令压进来的存档请求，由 `World` 在 tick 里消费（命令动作不碰 IO）。
@@ -514,6 +515,7 @@ impl Default for Global {
             shared_border: false,
             admin: crate::admin::AdminState::default(),
             admin_messages: None,
+            profile_lookup: None,
             management: None,
             save_requests: Vec::new(),
             forced_chunks: std::collections::BTreeSet::new(),

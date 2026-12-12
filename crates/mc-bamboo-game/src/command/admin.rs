@@ -139,8 +139,8 @@ pub(crate) fn tick_idle(region: &mut Region) {
 
 /// 官方 `GameProfileArgument.getGameProfiles`：`@` 选在线玩家，名字解析成 `(UUID, 名字)`。
 ///
-/// 在线模式没有 Mojang 查询，不在线的名字按官方「查不到」报
-/// `argument.player.unknown`；离线模式用 `UUIDUtil.createOfflinePlayerUUID`。
+/// 正版模式查档案，离线模式用 `UUIDUtil.createOfflinePlayerUUID`。
+/// Online mode resolves a profile. Offline mode derives an offline UUID.
 fn game_profiles(
     global: &mut Global,
     region: &Region,
@@ -178,12 +178,9 @@ fn game_profiles(
                     name: player.name.clone(),
                 }]);
             }
-            // 官方 `CachedUserNameToIdResolver.get` 先查 `usercache.json` 的档案缓存，
-            // 再问 Mojang。Bamboo 没有 Mojang 查询，查不到就走官方的错误分支。
             if region.online_mode {
                 return global
-                    .admin
-                    .known_player(name)
+                    .resolve_profile(name)
                     .map(|entry| vec![entry])
                     .ok_or_else(|| fail("argument.player.unknown"));
             }

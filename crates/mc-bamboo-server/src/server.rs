@@ -887,6 +887,37 @@ impl Server {
             .flatten();
         let link = config.dev_restart.clone();
         let keys = Arc::clone(&self.shared.profile_keys);
+        let lookup = self.shared.config.online_mode.then(|| {
+            let timeouts = Timeouts {
+                connect: self.shared.config.auth_connect_timeout,
+                read: self.shared.config.auth_read_timeout,
+            };
+            let profiles = Arc::new(mc_bamboo_auth::ProfileLookup::new(
+                &self.shared.config.session_server_url,
+                timeouts,
+            ));
+            let runtime = tokio::runtime::Handle::current();
+            // 名字决定本条命令的目标。只在缓存未命中时等连接层，给发现和查询各留一轮时限。
+            // The name selects this command's target. Wait only on a cache miss, allowing
+            // one timeout window each for discovery and lookup.
+            let limit = timeouts
+                .connect
+                .saturating_add(timeouts.read)
+                .saturating_mul(2);
+            move |name: &str| {
+                let profiles = profiles.clone();
+                let name = name.to_owned();
+                let (send, receive) = mpsc::sync_channel(1);
+                let task = runtime.spawn(async move {
+                    let _ = send.send(profiles.find(&name).await);
+                });
+                let Ok(profile) = receive.recv_timeout(limit) else {
+                    task.abort();
+                    return None;
+                };
+                profile.map(|(uuid, name)| mc_bamboo_game::admin::NameAndId { uuid, name })
+            }
+        });
         let admin = self.admin.split();
         // 命令行版（从 server.properties 建的配置）才起读 stdin 的控制台线程；
         // 嵌入式用法不读进程 stdin。连接线程读到的命令经 Inbound 交给世界线程。
@@ -929,6 +960,9 @@ impl Server {
                     }
                     let mut world =
                         World::with_admin_and_plugins(config, inbox, keys, admin, plugins);
+                    if let Some(lookup) = lookup {
+                        world.set_profile_lookup(lookup);
+                    }
                     if let Some(hub) = management {
                         world.enable_management(hub.service());
                     }

@@ -147,6 +147,24 @@ pub struct AdminState {
     pub user_cache: UserCache,
 }
 
+pub(crate) type ProfileLookup = Box<dyn Fn(&str) -> Option<NameAndId> + Send + Sync>;
+
+impl crate::global::Global {
+    /// 在线模式下，管理命令和管理端口共享相同的档案缓存。
+    /// Online administration commands and management requests share a profile cache.
+    pub(crate) fn resolve_profile(&mut self, name: &str) -> Option<NameAndId> {
+        if let Some(hit) = self.admin.known_player(name) {
+            return Some(hit);
+        }
+        if name.is_empty() || name.len() > 16 || !name.bytes().all(|b| (33..127).contains(&b)) {
+            return None;
+        }
+        let profile = self.profile_lookup.as_ref()?(name)?;
+        self.admin.remember_player(&profile);
+        Some(profile)
+    }
+}
+
 impl AdminState {
     /// 官方 `operatorUserPermissions` 默认 OWNER（4）。
     pub const OP_LEVEL: u8 = 4;
@@ -157,7 +175,7 @@ impl AdminState {
     }
 
     /// 官方 `CachedUserNameToIdResolver.get(String)` 的缓存部分：按小写名字查，过期的删掉
-    /// 当作查不到（官方接着问 Mojang，Bamboo 没有这一步）。
+    /// 当作查不到。未命中时由连接层继续查询。
     pub fn known_player(&mut self, name: &str) -> Option<NameAndId> {
         self.user_cache.get(name, now_millis())
     }

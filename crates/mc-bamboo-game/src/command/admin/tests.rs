@@ -431,6 +431,36 @@ use crate::admin::NameAndId;
 use crate::command::admin::tick_idle;
 
 #[test]
+fn profile_lookup_caches_only_successful_misses_for_online_commands() {
+    let (mut global, mut region, sinks) = world_with(&[("Admin", 4)]);
+    let admin = sinks[0].0;
+    region.online_mode = true;
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    global.profile_lookup = Some(Box::new(move |name| {
+        seen.lock().unwrap().push(name.to_owned());
+        name.eq_ignore_ascii_case("Kitten").then(|| NameAndId {
+            uuid: Uuid::from_u128(42),
+            name: "Kitten".into(),
+        })
+    }));
+    run(&mut global, &mut region, admin, "op KITTEN");
+    assert_eq!(
+        global.admin.op(Uuid::from_u128(42)).map(|op| op.level),
+        Some(4)
+    );
+    run(&mut global, &mut region, admin, "whitelist add kitten");
+    assert_eq!(global.admin.whitelist[&Uuid::from_u128(42)].name, "Kitten");
+    for _ in 0..2 {
+        run(&mut global, &mut region, admin, "op Missing");
+    }
+    assert!(global.resolve_profile("bad name").is_none());
+    region.online_mode = false;
+    run(&mut global, &mut region, admin, "op Offline");
+    assert_eq!(*calls.lock().unwrap(), ["KITTEN", "Missing", "Missing"]);
+}
+
+#[test]
 fn online_mode_resolves_names_from_the_session_profile_cache() {
     let (mut global, mut region, sinks) = world_with(&[("Kitten", 4)]);
     region.online_mode = true;

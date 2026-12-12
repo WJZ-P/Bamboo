@@ -170,7 +170,7 @@ fn unavailable(error: HttpError) -> AuthError {
 /// 按 `java.net.URLEncoder` 的规矩转义查询串里的值。
 ///
 /// 玩家名里理论上可以有 `&`，不转义会把查询串拼坏。
-fn encode_query(value: &str) -> String {
+pub(crate) fn encode_query(value: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
     let mut encoded = String::with_capacity(value.len());

@@ -791,6 +791,15 @@ pub type PostProcessingTables = (Vec<Vec<u16>>, Vec<Vec<u16>>);
 #[doc(hidden)]
 pub type ScheduledTickRow = (mc_bamboo_core::BlockPos, bool, i64, i64, i32);
 impl World {
+    /// 正版模式连接层提供的名字查询，只在未命中档案缓存时调用。
+    /// Install the connection layer's online lookup for profile cache misses.
+    pub fn set_profile_lookup(
+        &mut self,
+        lookup: impl Fn(&str) -> Option<crate::admin::NameAndId> + Send + Sync + 'static,
+    ) {
+        self.master.global.profile_lookup = Some(Box::new(lookup));
+    }
+
     /// 只在启用管理端口时安装。 / Install only for an enabled endpoint.
     pub fn enable_management(&mut self, service: crate::management::Service) {
         service.notify("server/started", None);
