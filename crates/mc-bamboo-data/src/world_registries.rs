@@ -82,6 +82,7 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:worldgen/material_rule",
     "minecraft:worldgen/material_condition",
     "minecraft:worldgen/carver",
+    "minecraft:worldgen/structure",
     "minecraft:worldgen/structure_set",
     "minecraft:worldgen/processor_list",
     "minecraft:worldgen/template_pool",

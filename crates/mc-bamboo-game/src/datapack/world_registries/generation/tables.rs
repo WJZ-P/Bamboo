@@ -18,6 +18,7 @@ use crate::{world_options::WorldGenConfig, worldgen::GenerationContext};
 #[derive(Default)]
 pub(crate) struct Tables {
     root: Option<Value>,
+    spawn_overrides: Option<crate::structure_spawn::OwnedRules>,
     changed: Vec<(&'static str, String)>,
 }
 
@@ -93,7 +94,27 @@ impl Tables {
                 unsupported.push(change.clone());
                 continue;
             }
-            if matches!(name, "template_pool" | "processor_list") {
+            if name == "structure" {
+                if let Some(overrides) = value.get_mut("spawn_overrides") {
+                    qualify(overrides, "spawn_overrides");
+                }
+                match super::spawns::replace(
+                    &mut self.spawn_overrides,
+                    key,
+                    entries.get(key),
+                    &value,
+                ) {
+                    Ok(true) => (),
+                    Ok(false) => {
+                        unsupported.push(change.clone());
+                        continue;
+                    }
+                    Err(error) => {
+                        errors.push(format!("{change}: {error}"));
+                        continue;
+                    }
+                }
+            } else if matches!(name, "template_pool" | "processor_list") {
                 if let Err(error) = super::structures::qualify(&mut value, name) {
                     errors.push(format!("{change}: {error}"));
                     continue;
@@ -153,6 +174,7 @@ impl Tables {
         match result {
             Ok(tables) => {
                 let mut context = GenerationContext::new(tables);
+                context.spawn_overrides = self.spawn_overrides;
                 // 只有同一组选包还包含未支持的改动时才追踪包里的新增引用。
                 // Track new edges only when the same selection has unsupported changes.
                 if guard {
@@ -269,6 +291,7 @@ fn qualify(value: &mut Value, field: &str) {
                         | "surface_type"
                         | "frequency_reduction_method"
                         | "spread_type"
+                        | "bounding_box"
                 ) =>
         {
             key.insert_str(usize::from(key.starts_with('#')), "minecraft:");

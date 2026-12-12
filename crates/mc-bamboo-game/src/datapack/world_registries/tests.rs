@@ -2257,3 +2257,68 @@ fn pack_template_pools_apply_named_processors_when_placing_a_village() {
         assert!(load_pack().unwrap_err().to_string().contains("weight"));
     }
 }
+
+#[test]
+fn structure_spawn_lists_are_owned_by_the_open_world() {
+    use crate::{
+        structure_spawn::override_from_chunk_tags_for_oracle, world_options::WorldGenConfig,
+        worldgen_structures::structure_starts,
+    };
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{registries::entity_type, spawning::MobCategory};
+    let packs = Packs::new("spawn-rows");
+    plains_villages_at_origin(&packs);
+    let (_, mut village) = core_values("minecraft:worldgen/structure")
+        .into_iter()
+        .find(|(k, _)| k == "minecraft:village_plains")
+        .unwrap();
+    let mut load_with = |entity: &str, weight: i32| {
+        village["spawn_overrides"] = serde_json::json!({
+            "monster":{"bounding_box":"piece","spawns":[{"type":entity,"weight":weight,"count":{"type":"uniform","min_inclusive":2,"max_inclusive":5}}]},
+            "ambient":{"bounding_box":"full","spawns":[]}
+        });
+        packs.write(
+            "village/data/minecraft/worldgen/structure/village_plains.json",
+            &village.to_string(),
+        );
+        load(&packs.resources(&["vanilla", "file/village"]))
+    };
+    let config = |loaded: Loaded| {
+        assert!(loaded.unsupported.is_empty(), "{:?}", loaded.unsupported);
+        WorldGenConfig {
+            generation: loaded.generation,
+            ..Default::default()
+        }
+    };
+    let a = config(load_with("witch", 9).unwrap());
+    let b = config(load_with("arrow", 0).unwrap());
+    let starts = structure_starts(&a, 0, 0).unwrap();
+    let start = starts.get("minecraft:village_plains").unwrap();
+    let bb = start.as_sparse().pieces[0].bounding_box;
+    let pos = BlockPos::new(bb.min_x, bb.min_y, bb.min_z);
+    let starts = std::slice::from_ref(start);
+    for (world, id, weight) in [
+        (&a, entity_type::WITCH, 9),
+        (&b, entity_type::PIG, 0),
+        (&a, entity_type::WITCH, 9),
+    ] {
+        let lookup =
+            |category| override_from_chunk_tags_for_oracle(world, starts, pos, category).unwrap();
+        let row = lookup(MobCategory::Monster).unwrap();
+        assert_eq!(row.len(), 1);
+        let row = row[0];
+        assert_eq!(
+            (row.entity_type, row.weight, row.min, row.max),
+            (id, weight, 2, 5)
+        );
+        assert!(lookup(MobCategory::Ambient).unwrap().is_empty());
+        assert!(lookup(MobCategory::Creature).is_none());
+    }
+    assert!(
+        load_with("pig", -1)
+            .unwrap_err()
+            .to_string()
+            .contains("weight")
+    );
+    assert_eq!(load_with("pig", 1).unwrap().unsupported.len(), 0);
+}
