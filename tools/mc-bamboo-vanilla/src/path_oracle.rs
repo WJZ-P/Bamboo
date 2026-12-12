@@ -22,7 +22,7 @@ use mc_bamboo_blocks::{
     },
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
-use mc_bamboo_data::version;
+use mc_bamboo_data::{PathType, version};
 use serde::Deserialize;
 
 const USAGE: &str = "usage: path-oracle <java> [--only PREFIX] [--break-self-test] [--show N]";
@@ -56,6 +56,7 @@ struct Case {
     baby: bool,
     mount: Option<String>,
     passive: bool,
+    neutral: bool,
     sample: bool,
     #[serde(flatten)]
     facts: Facts,
@@ -142,6 +143,21 @@ impl Case {
         entity.on_ground = self.grounded;
         if self.baby {
             set_baby(&mut entity);
+        }
+        if self.neutral {
+            let mob = entity.kind.mob_mut().ok_or("missing mob")?;
+            for hazard in [
+                PathType::Fire,
+                PathType::FireInNeighbor,
+                PathType::Damaging,
+                PathType::DamagingInNeighbor,
+                PathType::DamageCautious,
+                PathType::PowderSnow,
+                PathType::OnTopOfPowderSnow,
+                PathType::BigMobsCloseToDanger,
+            ] {
+                mob.malus.set(hazard, 0.0);
+            }
         }
         if self.breaker {
             enable_break_doors_for_oracle(entity.kind.mob_mut().ok_or("missing zombie")?);

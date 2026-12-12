@@ -32,6 +32,7 @@ import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathFinder;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.level.pathfinder.PathfindingContext;
 import net.minecraft.world.level.pathfinder.WalkNodeEvaluator;
 
@@ -71,6 +72,7 @@ public final class PathOracle {
                 oracle.nether();
                 oracle.sizes();
                 oracle.riders();
+                oracle.hazards();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -88,7 +90,7 @@ public final class PathOracle {
             int[] start, boolean grounded, int[] goal, float distance, int range,
             int limit, float multiplier, boolean breaker, boolean sample, List<int[]> samples,
             List<Long> targets, boolean baby, int[] size, String mount, boolean passive,
-            boolean borrowed, Result result) {}
+            boolean borrowed, boolean neutral, Result result) {}
 
     private static int bits(float value) {
         return Float.floatToRawIntBits(value);
@@ -119,6 +121,7 @@ public final class PathOracle {
         boolean baby;
         EntityType<? extends Mob> mount;
         boolean passive;
+        boolean neutral;
         boolean sample;
 
         Terrain() {
@@ -161,6 +164,13 @@ public final class PathOracle {
         if (terrain.breaker) level.setPathDifficulty(Difficulty.HARD);
         Mob mob = type.create(level, EntitySpawnReason.LOAD);
         if (terrain.baby) mob.setBaby(true);
+        if (terrain.neutral) {
+            for (PathType hazard : List.of(PathType.FIRE, PathType.FIRE_IN_NEIGHBOR, PathType.DAMAGING,
+                    PathType.DAMAGING_IN_NEIGHBOR, PathType.DAMAGE_CAUTIOUS, PathType.POWDER_SNOW,
+                    PathType.ON_TOP_OF_POWDER_SNOW, PathType.BIG_MOBS_CLOSE_TO_DANGER)) {
+                mob.setPathfindingMalus(hazard, 0);
+            }
+        }
         if (terrain.breaker) ((Zombie) mob).setCanBreakDoors(true);
         mob.snapTo(start[0] + .5, start[1], start[2] + .5, 0, 0);
         mob.setOnGround(grounded);
@@ -210,7 +220,7 @@ public final class PathOracle {
                 limit, multiplier, terrain.breaker, terrain.sample, samples, targets, terrain.baby,
                 new int[]{bits(mob.getBbWidth()), bits(mob.getBbHeight())},
                 terrain.mount == null ? null : BuiltInRegistries.ENTITY_TYPE.getKey(terrain.mount).toString(),
-                terrain.passive, borrowed, snapshot(path))));
+                terrain.passive, borrowed, terrain.neutral, snapshot(path))));
         cases++;
     }
 
@@ -448,6 +458,22 @@ public final class PathOracle {
                     terrain.mount = mount;
                     terrain.passive = passive;
                     special(name + obstacle, rider, terrain);
+                }
+            }
+        }
+    }
+
+    private void hazards() throws Exception {
+        for (Block block : List.of(Blocks.FIRE, Blocks.SOUL_FIRE, Blocks.MAGMA_BLOCK, Blocks.SWEET_BERRY_BUSH,
+                Blocks.CACTUS, Blocks.WITHER_ROSE, Blocks.POWDER_SNOW, Blocks.SNOW, Blocks.SNOW_BLOCK)) {
+            for (var type : List.of(EntityTypes.COW, EntityTypes.WOLF, EntityTypes.PIGLIN, EntityTypes.RAVAGER)) {
+                for (boolean neutral : List.of(false, true)) {
+                    int y = block == Blocks.MAGMA_BLOCK || block == Blocks.SNOW_BLOCK ? 59 : 60;
+                    var terrain = new Terrain().fill(15, y, 0, 15, y, 4, block.defaultBlockState());
+                    terrain.neutral = neutral;
+                    String key = BuiltInRegistries.BLOCK.getKey(block).getPath();
+                    String species = BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath();
+                    special("hazard_" + key + "_" + species + (neutral ? "_neutral" : "_normal"), type, terrain);
                 }
             }
         }
