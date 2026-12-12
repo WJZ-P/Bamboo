@@ -35,6 +35,12 @@ use super::{
 /// 方法名和 [`World`] 的只读方法一致，实体逻辑改参数类型时函数体不用改。
 pub trait BlockView {
     fn block_state(&self, pos: BlockPos) -> BlockState;
+
+    /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
+    /// Call `run` once with an equivalent block reader scoped to this read-only scan.
+    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        run(&|pos| self.block_state(pos));
+    }
     /// 玩家作为推挤候选时的 onClimbable。
     /// Player climbing state for push selection.
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
@@ -841,6 +847,10 @@ impl BlockView for World<'_> {
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
         World::block_state(self, pos)
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        World::with_block_reader(self, run);
     }
 
     fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {

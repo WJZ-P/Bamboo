@@ -24,7 +24,7 @@ use mc_bamboo_protocol::{
 };
 use mc_bamboo_world::{
     poi::PoiStore,
-    store::{ChunkStore, ChunkStoreMut},
+    store::{ChunkStore, ChunkStoreMut, ChunkStoreRef},
 };
 
 use super::BlockChanges;
@@ -1076,6 +1076,11 @@ impl Level for RegionLevel<'_> {
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
         BlockState(self.chunks.block(pos).unwrap_or(blocks::VOID_AIR))
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        let chunks = ChunkStoreRef::new(&self.chunks);
+        run(&|pos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR)));
     }
 
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
@@ -2748,6 +2753,48 @@ mod tests {
 
     use crate::region::Region;
     use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn collision_reader_matches_live_blocks_across_chunk_and_height_edges() {
+        use mc_bamboo_blocks::{BlockState, entity::ctx::BlockView};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let left = BlockPos::new(-1, 64, -1);
+        let right = BlockPos::new(0, 64, -1);
+        for pos in [left, right] {
+            region
+                .chunks
+                .load(pos.chunk(), Box::new(ChunkColumn::from_template()));
+        }
+        for state in [blocks::STONE, blocks::GLASS] {
+            assert!(region.chunks.set_block(left, state));
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let view: &dyn BlockView = &world;
+            let mut calls = 0;
+            let ((), allocations) = crate::alloc_count::allocations(|| {
+                view.with_block_reader(&mut |read| {
+                    calls += 1;
+                    for pos in [
+                        left,
+                        right,
+                        left,
+                        BlockPos::new(0, 64, 0),
+                        BlockPos::new(0, i32::MIN, -1),
+                        BlockPos::new(-1, i32::MAX, -1),
+                        right,
+                    ] {
+                        assert_eq!(read(pos), world.block_state(pos));
+                    }
+                    assert_eq!(read(left), BlockState(state));
+                });
+            });
+            assert_eq!((calls, allocations), (1, 0));
+        }
+    }
 
     #[test]
     fn level_reads_current_raids_and_border_without_allocating() {

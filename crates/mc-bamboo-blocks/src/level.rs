@@ -1150,6 +1150,12 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
 
+    /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
+    /// Call `run` once with an equivalent block reader scoped to this read-only scan.
+    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        run(&|pos| self.block_state(pos));
+    }
+
     /// 玩家脚下的攀爬状态。 / Climbing at the player's feet.
     fn player_on_climbable(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         crate::entity::mob::living::player_climbing(player, |pos| self.block_state(pos))

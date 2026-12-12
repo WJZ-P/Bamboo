@@ -1568,6 +1568,16 @@ impl<'a> World<'a> {
         self.level.block_state(pos)
     }
 
+    pub(crate) fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+        if self.partition_enabled {
+            // 记录分区访问时仍要逐格经过 note_access。
+            // Keep reporting each cell through note_access while tracing partitions.
+            run(&|pos| self.block_state(pos));
+        } else {
+            self.level.with_block_reader(run);
+        }
+    }
+
     /// 这一格在合法高度内时的状态；越界 / 未加载时返回 `None`。
     pub fn block_state_if_valid(&self, pos: BlockPos) -> Option<BlockState> {
         self.is_loaded(pos).then(|| self.block_state(pos))
@@ -7359,15 +7369,19 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<shape::Aabb>)> {
-        collect_block_collisions(
-            box_,
-            context,
-            CollisionBlocks {
-                block_at: |pos| self.block_state(pos),
-                piston_at: |pos| self.moving_piston_shape(pos),
-                shulker_at: |pos| self.shulker_box_shape(pos),
-            },
-        )
+        let mut collisions = Vec::new();
+        self.with_block_reader(&mut |block_at| {
+            collisions = collect_block_collisions(
+                box_,
+                context,
+                CollisionBlocks {
+                    block_at,
+                    piston_at: |pos| self.moving_piston_shape(pos),
+                    shulker_at: |pos| self.shulker_box_shape(pos),
+                },
+            );
+        });
+        collisions
     }
 
     /// `MovingPistonBlock.getCollisionShape`：这一格有移动中的活塞方块实体时用它算出的
