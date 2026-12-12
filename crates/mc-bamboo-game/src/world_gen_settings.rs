@@ -392,12 +392,26 @@ pub(crate) fn references(data: &Tag) -> StemReferences {
 /// `WorldGenSettings` against this run's world registries). Each item names the registry, the key
 /// and the dimension. Tag references and inline definitions are not checked here.
 pub fn unresolved_references(data: &Tag) -> Vec<String> {
+    unresolved_in_world(data, None)
+}
+
+pub(crate) fn unresolved_in_world(
+    data: &Tag,
+    world: Option<&crate::worldgen::GenerationContext>,
+) -> Vec<String> {
     use mc_bamboo_data::world_registries::CORE_TABLES;
     let found = references(data);
     let mut missing: Vec<String> = found
         .references
         .iter()
         .filter(|reference| {
+            if reference.registry == "minecraft:worldgen/structure_set"
+                && let Some(world) = world
+            {
+                return world.tables.raw()["structure_set"]
+                    .get(&reference.key)
+                    .is_none();
+            }
             !CORE_TABLES
                 .iter()
                 .find(|table| table.name == reference.registry)

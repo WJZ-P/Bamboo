@@ -178,12 +178,23 @@ impl SaveSession {
     /// 建目录、拿独占锁、读关卡数据、写出默认的 `data/` 文件。
     /// 拿不到锁时返回错误，调用方应拒绝启动。
     pub fn open(root: &std::path::Path) -> io::Result<(Self, LevelSource)> {
-        Self::open_with(root, |_, loaded| Ok(loaded.source))
+        Self::open_checked(root, |_, loaded| Ok(loaded.source), |_| None)
     }
 
-    pub(crate) fn open_with<T>(
+    pub(crate) fn open_with(
+        root: &std::path::Path,
+        validate: impl FnMut(
+            &WorldDir,
+            &mc_bamboo_storage::world_dir::LoadedLevel,
+        ) -> io::Result<crate::datapack::PackState>,
+    ) -> io::Result<(Self, crate::datapack::PackState)> {
+        Self::open_checked(root, validate, |packs| packs.data.generation.as_deref())
+    }
+
+    fn open_checked<T>(
         root: &std::path::Path,
         mut validate: impl FnMut(&WorldDir, &mc_bamboo_storage::world_dir::LoadedLevel) -> io::Result<T>,
+        generation: impl Fn(&T) -> Option<&crate::worldgen::GenerationContext>,
     ) -> io::Result<(Self, T)> {
         let dir = WorldDir::new(root);
         let (lock, (loaded, validated)) = SessionLock::acquire_validated(&dir, || {
@@ -211,7 +222,12 @@ impl SaveSession {
             if matches!(loaded.source, LevelSource::Primary | LevelSource::Fallback) {
                 let path = dir.saved_data("minecraft:world_gen_settings");
                 let missing = read_saved_data_at(&path)
-                    .map(|data| crate::world_gen_settings::unresolved_references(&data))
+                    .map(|data| {
+                        crate::world_gen_settings::unresolved_in_world(
+                            &data,
+                            generation(&validated),
+                        )
+                    })
                     .unwrap_or_default();
                 if !missing.is_empty() {
                     return Err(io::Error::new(
@@ -1542,6 +1558,75 @@ mod missing_enabled_pack {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+    }
+
+    #[test]
+    fn saved_flat_structure_overrides_resolve_in_the_opened_world() {
+        use crate::world_options::{FlatSettings, WorldGenConfig};
+        use mc_bamboo_storage::world_dir::write_saved_data;
+
+        let tmp = D6TempDir::new("saved-structure-set");
+        let dir = WorldDir::new(&tmp.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        let config = WorldGenConfig {
+            flat: FlatSettings {
+                structure_overrides: Some(vec!["probe:villages".to_owned()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        save_level_data(
+            &dir,
+            &LevelData {
+                data_packs: Some(DataPacks {
+                    enabled: vec!["vanilla".into(), "file/cities".into()],
+                    disabled: vec![],
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        write_saved_data(
+            &dir,
+            "minecraft:world_gen_settings",
+            &crate::world_gen_settings::encode(&config),
+        )
+        .unwrap();
+        let open = || {
+            super::SaveSession::open_with(dir.root(), |dir, level| {
+                crate::datapack::PackState::open_world(dir, level, 2, &config, None)
+            })
+        };
+        write_pack(
+            &dir,
+            "cities",
+            &[(
+                "data/probe/worldgen/structure_set/villages.json",
+                r#"{
+            "placement":{"type":"random_spread","spacing":32,"separation":31,"salt":10387312},
+            "structures":[{"structure":"village_plains","weight":1}]
+        }"#,
+            )],
+        );
+        {
+            let (save, packs) = open().unwrap();
+            let mut restored = save.loaded_world_gen().unwrap().clone();
+            restored.generation = packs.data.generation.clone();
+            assert_eq!(
+                restored.flat.structure_overrides,
+                config.flat.structure_overrides
+            );
+            let starts = crate::worldgen_structures::structure_starts(&restored, 0, 0).unwrap();
+            assert!(starts.get("minecraft:village_plains").unwrap().is_valid());
+        }
+        write_pack(&dir, "cities", &[]);
+        let before = snapshot(dir.root());
+        let error = open().err().unwrap().to_string();
+        assert!(
+            error.contains("minecraft:worldgen/structure_set probe:villages"),
+            "{error}"
+        );
+        assert_eq!(snapshot(dir.root()), before);
     }
 
     /// 海平面可以改，连噪声高度一起改出维度范围仍拒开。新旧世界都不得写盘。
