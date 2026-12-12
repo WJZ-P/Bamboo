@@ -24,7 +24,7 @@ use mc_bamboo_core::{BlockPos, ChunkPos};
 use super::{ChunkStore, local};
 use crate::chunk::{Chunk, HeightmapKind};
 
-/// 独占借用的 [`ChunkStore`]。方块和地表高度共享最近一次读到的区块；其余读写经
+/// 独占借用的 [`ChunkStore`]。方块、地表高度和随机刻段掩码共用最近一次读到的区块；其余读写经
 /// [`Deref`] / [`DerefMut`] 原样交给区块表。
 ///
 /// 记住的是区块的地址，它只在两次可变借用之间用：
@@ -74,6 +74,16 @@ impl<'a> ChunkStoreMut<'a> {
     pub fn world_surface_y(&self, pos: BlockPos) -> Option<i32> {
         let chunk = self.cached_chunk(pos.chunk())?;
         Some(chunk.heightmap_y(HeightmapKind::WorldSurface, local(pos.x), local(pos.z)))
+    }
+
+    /// 同 [`ChunkStore::randomly_ticking_sections`]。只复用区块查找，每次都重新读段掩码。
+    ///
+    /// Like [`ChunkStore::randomly_ticking_sections`]. Reuse the chunk lookup but
+    /// read the current mask each time.
+    #[inline]
+    pub fn randomly_ticking_sections(&self, pos: ChunkPos) -> u32 {
+        self.cached_chunk(pos)
+            .map_or(0, Chunk::randomly_ticking_sections)
     }
 
     #[inline]
@@ -294,6 +304,29 @@ mod tests {
         assert_eq!(view.world_surface_y(pos), None);
         view.load(pos.chunk(), column);
         assert_eq!(view.world_surface_y(pos), Some(92));
+    }
+
+    #[test]
+    fn random_section_masks_follow_edits_and_unloads_between_block_reads() {
+        let mut store = loaded_square(1);
+        let mut view = ChunkStoreMut::new(&mut store);
+        let pos = BlockPos::new(-1, 105, 0);
+        let chunk = pos.chunk();
+        let initial = view.randomly_ticking_sections(chunk);
+        assert_eq!(initial, view.store.randomly_ticking_sections(chunk));
+        assert_eq!(view.block(pos), Some(blocks::AIR));
+        assert!(view.set_block(pos, blocks::WHEAT));
+        assert_eq!(view.block(pos), Some(blocks::WHEAT));
+        let changed = view.randomly_ticking_sections(chunk);
+        assert_ne!(changed, initial);
+        assert_eq!(changed, view.store.randomly_ticking_sections(chunk));
+        assert!(view.set_block(pos, blocks::AIR));
+        assert_eq!(view.randomly_ticking_sections(chunk), initial);
+        view.finish_light_updates();
+        let column = view.unload(chunk).unwrap();
+        assert_eq!(view.randomly_ticking_sections(chunk), 0);
+        view.load(chunk, column);
+        assert_eq!(view.randomly_ticking_sections(chunk), initial);
     }
 
     #[test]
