@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -42,6 +43,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.DistanceManager;
+import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.PackType;
@@ -55,6 +59,7 @@ import net.minecraft.util.Util;
 import net.minecraft.util.random.WeightedList;
 import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.level.TicketStorage;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.NaturalSpawner;
@@ -135,6 +140,86 @@ public final class NaturalSpawnOracle {
         }
     }
 
+    // 只走玩家距离追踪，不调度区块加载。
+    // Drive the player distance tracker without scheduling chunk loads.
+    private static final class SpawnDistances extends DistanceManager {
+        SpawnDistances() {
+            super(new TicketStorage(), Runnable::run, Runnable::run);
+        }
+
+        @Override protected boolean isChunkToRemove(long key) { return false; }
+        @Override protected ChunkHolder getChunk(long key) { return null; }
+        @Override protected ChunkHolder updateChunkScheduling(long key, int level, ChunkHolder old, int previous) {
+            throw new AssertionError("unexpected chunk scheduling");
+        }
+    }
+
+    private static void writeOrderCases(Writer out, Unsafe unsafe, Method distance) throws Exception {
+        int[][][] frames = {
+            {{0, 0}}, {{1, 0}}, {{1, 1}}, {{-1, -1}}, {{-1, -1}, {3, 2}},
+            {{0, 0}, {0, 0}}, {{0, 0}, {-3, 4}}, {{1, -1}, {-4, 3}, {13, 19}},
+            {{40, 67}, {-41, 1}, {3, 88}, {32, -60}}, {{40, 67}}, {},
+            {{-49, -6}}, {{0, 0}, {12, 0}}, {{1, 2}, {11, 2}}, {{1, 2}, {11, 2}},
+            {{11, 2}, {1, 2}}, {{0, 0}}, {}
+        };
+        SpawnDistances tracker = new SpawnDistances();
+        ServerPlayer[] players = new ServerPlayer[4];
+        SectionPos[] previous = new SectionPos[players.length];
+        for (int i = 0; i < players.length; i++) {
+            players[i] = (ServerPlayer) unsafe.allocateInstance(ServerPlayer.class);
+            players[i].setId(100 + i);
+        }
+        for (int step = 0; step < frames.length; step++) {
+            int[][] frame = frames[step];
+            List<Vec3> positions = new ArrayList<>();
+            JsonArray centers = new JsonArray();
+            for (int i = 0; i < players.length; i++) {
+                SectionPos next = null;
+                if (i < frame.length) {
+                    int x = frame[i][0], z = frame[i][1];
+                    next = SectionPos.of(x, 0, z);
+                    positions.add(new Vec3(x * 16 + 8, 0, z * 16 + 8));
+                    JsonArray center = new JsonArray();
+                    center.add(x);
+                    center.add(z);
+                    centers.add(center);
+                }
+                if (java.util.Objects.equals(previous[i], next)) continue;
+                if (previous[i] != null) tracker.removePlayer(previous[i], players[i]);
+                if (next != null) tracker.addPlayer(next, players[i]);
+                previous[i] = next;
+            }
+            JsonObject line = new JsonObject();
+            line.addProperty("type", "spawn_order");
+            line.addProperty("step", step);
+            line.add("centers", centers);
+            line.addProperty("count", tracker.getNaturalSpawnChunkCount());
+            List<Long> chunks = new ArrayList<>();
+            var candidates = tracker.getSpawnCandidateChunks();
+            while (candidates.hasNext()) {
+                long key = candidates.nextLong();
+                ChunkPos chunk = ChunkPos.unpack(key);
+                if (Math.floorMod(chunk.x() * 31 + chunk.z(), 5) == 1) continue;
+                for (Vec3 player : positions) {
+                    if ((double) distance.invoke(null, chunk, player) < 16384.0) {
+                        chunks.add(key);
+                        break;
+                    }
+                }
+            }
+            JsonArray before = new JsonArray();
+            chunks.forEach(before::add);
+            line.add("before", before);
+            RandomSource random = RandomSource.create(42L + step);
+            Util.shuffle(chunks, random);
+            JsonArray shuffled = new JsonArray();
+            chunks.forEach(shuffled::add);
+            line.add("shuffled", shuffled);
+            line.addProperty("after", seedAfter(random));
+            out.write(line + "\n");
+        }
+    }
+
     // 跳过构造，只注入官方随机起点方法读取的高度和随机源，不启动世界线程。
     // Skip constructors and inject only the height and RNG read by the official method.
     private static void writePositionCases(Writer out) throws Exception {
@@ -149,6 +234,7 @@ public final class NaturalSpawnOracle {
         origin.setAccessible(true);
         Method distance = ChunkMap.class.getDeclaredMethod("euclideanDistanceSquared", ChunkPos.class, Vec3.class);
         distance.setAccessible(true);
+        writeOrderCases(out, unsafe, distance);
         chunk.pos = new ChunkPos(-3, 2);
         for (boolean empty : new boolean[]{true, false}) {
             chunk.empty = empty;

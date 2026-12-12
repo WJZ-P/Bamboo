@@ -90,6 +90,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let mut dimension_spawns = dimension_spawn::Coverage::default();
     let mut ocean_nautilus = 0;
     let mut coverage = BiomeCoverage::default();
+    let mut order = SpawnOrder::default();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let value: Value =
             serde_json::from_str(line).map_err(|error| format!("bad oracle line: {error}"))?;
@@ -124,6 +125,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
         let mismatch = match kind {
+            "spawn_order" => order.check(&value, options.break_self_test)?,
             "biome_table" => coverage.check(&value, options.break_self_test)?,
             "pick" => replay_pick(
                 &value,
@@ -159,6 +161,12 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         ));
     }
     println!("natural-spawn: {ocean_nautilus} ocean nautilus tables covered");
+    if order.step != 18 {
+        return Err(format!(
+            "expected 18 spawn order frames, got {}",
+            order.step
+        ));
+    }
     if coverage.entries == 0 {
         return Err("natural-spawn saw no biome spawn entries".to_owned());
     }
@@ -169,6 +177,68 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     );
     dimension_spawns.verify()?;
     finish(stats, &options)
+}
+
+#[derive(Default)]
+struct SpawnOrder {
+    tracker: mc_bamboo_game::SpawnOrderReplay,
+    step: i64,
+}
+
+impl SpawnOrder {
+    fn check(&mut self, value: &Value, broken: bool) -> Result<Option<String>, String> {
+        let step = self.step;
+        if value["step"] != step {
+            return Err(format!("missing spawn order step {step}"));
+        }
+        self.step += 1;
+        let centers: Vec<[i32; 2]> = serde_json::from_value(value["centers"].clone())
+            .map_err(|e| format!("bad spawn centers: {e}"))?;
+        let positions = centers.iter().map(|&[x, z]| {
+            (
+                Vec3::new(f64::from(x) * 16.0 + 8.0, 0.0, f64::from(z) * 16.0 + 8.0),
+                false,
+            )
+        });
+        let mut chunks = mc_bamboo_game::spawning_chunk_candidates(positions, |p| {
+            (p.x * 31 + p.z).rem_euclid(5) != 1
+        });
+        let count = self.tracker.order(&centers, &mut chunks);
+        if value["count"] != count {
+            return Ok(Some(format!(
+                "spawn order {step} expected {} candidates, got {count}",
+                value["count"]
+            )));
+        }
+        if broken && step == 0 {
+            chunks.sort_unstable();
+        }
+        let pack = |p: &ChunkPos| (i64::from(p.z) << 32) | i64::from(p.x as u32);
+        let before: Vec<_> = chunks.iter().map(pack).collect();
+        let random = mc_bamboo_blocks::LegacyRandom::new(42 + step);
+        mc_bamboo_blocks::shuffle(&random, &mut chunks);
+        let shuffled: Vec<_> = chunks.iter().map(pack).collect();
+        let after = random.next_int(1000);
+        for (key, actual) in [("before", before), ("shuffled", shuffled)] {
+            let expected: Vec<i64> =
+                serde_json::from_value(value[key].clone()).map_err(|e| e.to_string())?;
+            if expected != actual {
+                let at = expected
+                    .iter()
+                    .zip(&actual)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                return Ok(Some(format!(
+                    "spawn order {step} {key}[{at}] official {:?}, game {:?}, lengths {}/{}",
+                    expected.get(at),
+                    actual.get(at),
+                    expected.len(),
+                    actual.len()
+                )));
+            }
+        }
+        Ok((value["after"] != after).then(|| format!("spawn order {step}: next draw differs")))
+    }
 }
 
 #[derive(Default)]

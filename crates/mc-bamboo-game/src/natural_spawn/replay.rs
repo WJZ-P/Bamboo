@@ -292,3 +292,22 @@ pub fn replay_portal_spawn(scene: &PortalSpawnScene) -> NaturalSpawnSample {
         spawned,
     }
 }
+
+/// 在相邻帧之间保留玩家距离追踪器。 / Keep the player distance tracker across frames.
+#[derive(Default)]
+pub struct SpawnOrderReplay(super::SpawnOrder);
+
+impl SpawnOrderReplay {
+    /// 按玩家编号更新位置，重排已筛选的区块，返回筛选前的候选数。
+    /// Update players by index, order filtered chunks and return the unfiltered count.
+    pub fn order(&mut self, centers: &[[i32; 2]], chunks: &mut Vec<ChunkPos>) -> usize {
+        let count = self.0.sync(
+            centers
+                .iter()
+                .enumerate()
+                .map(|(id, &[x, z])| (PlayerId(id as i32), ChunkPos::new(x, z))),
+        );
+        self.0.reorder(chunks);
+        count
+    }
+}
