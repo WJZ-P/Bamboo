@@ -391,11 +391,7 @@ pub(crate) fn references(data: &Tag) -> StemReferences {
 /// cannot resolve (official `LevelStorageSource.getLevelDataAndDimensions` decodes
 /// `WorldGenSettings` against this run's world registries). Each item names the registry, the key
 /// and the dimension. Tag references and inline definitions are not checked here.
-pub fn unresolved_references(data: &Tag) -> Vec<String> {
-    unresolved_in_world(data, None)
-}
-
-pub(crate) fn unresolved_in_world(
+pub(crate) fn unresolved_references(
     data: &Tag,
     world: Option<&crate::worldgen::GenerationContext>,
 ) -> Vec<String> {

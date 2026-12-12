@@ -223,7 +223,7 @@ impl SaveSession {
                 let path = dir.saved_data("minecraft:world_gen_settings");
                 let missing = read_saved_data_at(&path)
                     .map(|data| {
-                        crate::world_gen_settings::unresolved_in_world(
+                        crate::world_gen_settings::unresolved_references(
                             &data,
                             generation(&validated),
                         )
@@ -1465,7 +1465,7 @@ mod missing_enabled_pack {
                 ..Default::default()
             },
         ));
-        assert!(crate::world_gen_settings::unresolved_references(&healthy).is_empty());
+        assert!(crate::world_gen_settings::unresolved_references(&healthy, None).is_empty());
         let mut lost = healthy.clone();
         replace(&mut lost, "minecraft:plains", "probe:lost_biome");
         replace(&mut lost, "minecraft:the_nether", "probe:lost_type");
