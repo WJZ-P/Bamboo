@@ -387,13 +387,14 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `DragonEggFormEvent` | 不做：末影龙第一次死亡时放龙蛋，属于龙战流程，不是方块逻辑 |
 | `VaultDisplayItemEvent` | 不做：宝库里转动的展示物品只是外观，不影响奖励 |
 | `BlockFailedDispenseEvent` | 不做：发射器空了只发失败音效，没有可拦的变化 |
-| `BlockLockCheckEvent`、`HopperInventorySearchEvent`、`AnvilDamagedEvent` | 不做：分别是容器上锁判定、漏斗找容器和铁砧耗损，属于容器和物品栏事件 |
+| `BlockLockCheckEvent`、`AnvilDamagedEvent` | 不做，容器上锁判定和铁砧耗损属于容器和物品栏事件 |
+| `HopperInventorySearchEvent` | 130 `InventorySearch`，详见物品栏对照 |
 | `EntityInteractEvent` | 149 `EntityInteract`，压力板和绊线。海龟蛋走 61 |
 | 狐狸摘浆果（Paper 走 `EntityChangeBlockEvent`） | 不做，见 61 那一行 |
 
 #### Paper 玩家、实体和物品栏事件对照
 
-按 Paper 的 `org.bukkit.event.player`、`org.bukkit.event.entity`、`org.bukkit.event.vehicle`、`org.bukkit.event.inventory`、`org.bukkit.event.enchantment` 以及 `io.papermc.paper.event` / `com.destroystokyo.paper.event` 里的同类事件对照。方块类事件见上一张表。「热路径」指每刻每个实体或每个移动包都要过的地方；按零开销原则，这类事件点就算只测一位也不接，或者只接在已经有的稀疏触发点上。「并行实体刻」指事件点在按岛并行的实体刻里：要接就得像实体事件那样，有人监听时该岛的实体阶段退回精确驱动。
+按 Paper 的 `org.bukkit.event.player`、`org.bukkit.event.entity`、`org.bukkit.event.vehicle`、`org.bukkit.event.inventory`、`org.bukkit.event.enchantment` 以及 `io.papermc.paper.event` / `com.destroystokyo.paper.event` 里的同类事件对照。方块类事件见上一张表。每刻每个实体或每个移动包都会经过的热路径优先复用已有判定。已接入的事件在无人监听时只测本地监听位。并行实体刻中需要同步裁定的事件一旦有人监听，该岛实体阶段就切到精确驱动，代价见[实体事件和岛线程](#实体事件和岛线程)。
 
 **玩家**
 
@@ -482,7 +483,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `EntityInteractEvent` | 149 `EntityInteract`，压力板和绊线。海龟蛋走 61 |
 | `SheepDyeWoolEvent`、`SheepRegrowWoolEvent`、`SlimeSplitEvent`、`CreeperPowerEvent`、`PigZapEvent`、`StriderTemperatureChangeEvent`、`BatToggleSleepEvent` | 163–169 |
 | `PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent` | 170–176 |
-| `ArrowBodyCountChangeEvent` | 还没有，尚未跟踪体表箭数 |
+| `ArrowBodyCountChangeEvent` | 还没有，待体表箭数的原版路径合并后再接入 |
 | `PotionSplashEvent`、`LingeringPotionSplashEvent`、`AreaEffectCloudApplyEvent`、`ExpBottleEvent`、`FireworkExplodeEvent` | 157–161 |
 | `EntityPlaceEvent` | 162 `EntityPlace` |
 
