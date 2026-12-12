@@ -100,7 +100,7 @@ impl Hub {
                             if seconds!=net.heartbeat{ seconds=net.heartbeat;next=heartbeat(seconds); }
                             hub.config.send_modify(|c|{
                                 c.motd=net.motd;
-                                c.max_players=net.max_players as u32;
+                                c.max_players=net.max_players.max(0) as u32;
                                 c.accepts_transfers=net.transfers;
                                 c.enable_status=net.replies;
                                 c.hide_online_players=net.hide_players;

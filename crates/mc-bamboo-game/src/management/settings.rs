@@ -9,7 +9,7 @@ use crate::{
 use mc_bamboo_protocol::packet::play::{SetChunkCacheRadius, SetSimulationDistance};
 use serde_json::{Value, json};
 
-fn integer(v: &Value) -> Result<i32, String> {
+pub(super) fn integer(v: &Value) -> Result<i32, String> {
     v.as_i64()
         .and_then(|n| i32::try_from(n).ok())
         .ok_or_else(|| format!("Not a number: {v}"))
@@ -79,7 +79,7 @@ pub(super) fn call(global: &mut Global, region: &mut Region, path: &str, v: &Val
                 let text = string(v)?;
                 let d = parse_difficulty(&text)
                     .filter(|d| difficulty_name(*d) == text)
-                    .ok_or("Unknown difficulty")?;
+                    .ok_or_else(|| format!("Unknown element name:{text}"))?;
                 global.properties.difficulty = Some(d);
                 global.set_difficulty(d);
                 region.links.broadcast(&global.difficulty_frames());
@@ -108,7 +108,7 @@ pub(super) fn call(global: &mut Global, region: &mut Region, path: &str, v: &Val
         "max_players" => {
             network = true;
             if set {
-                net.max_players = integer(v)?.max(0);
+                net.max_players = integer(v)?;
             }
             ("max-players", json!(net.max_players))
         }
@@ -141,7 +141,7 @@ pub(super) fn call(global: &mut Global, region: &mut Region, path: &str, v: &Val
                 let text = string(v)?;
                 let mode = parse_game_mode(&text);
                 if game_mode_name(mode) != text {
-                    return Err("Unknown game mode".into());
+                    return Err(format!("Unknown element name:{text}"));
                 }
                 global.properties.game_mode = Some(mode);
                 global.state_mut().default_game_mode = mode;
@@ -159,14 +159,21 @@ pub(super) fn call(global: &mut Global, region: &mut Region, path: &str, v: &Val
         }
         "view_distance" => {
             if set {
-                region.view_distance = integer(v)?.clamp(2, 32);
+                // 配置保存原值，只有实际追踪半径受限。
+                // Keep the requested property, bound only the effective tracking radius.
+                let distance = integer(v)?;
+                service.view_distance = Some(distance);
+                region.view_distance = distance.clamp(2, 32);
                 region
                     .links
                     .broadcast(&crate::links::encode_frames(&SetChunkCacheRadius(
                         region.view_distance,
                     )));
             }
-            ("view-distance", json!(region.view_distance))
+            (
+                "view-distance",
+                json!(service.view_distance.unwrap_or(region.view_distance)),
+            )
         }
         "simulation_distance" => {
             if set {

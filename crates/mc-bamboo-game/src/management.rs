@@ -63,6 +63,7 @@ pub enum Event {
 /// 管理功能启用时才创建。 / Only installed when management is enabled.
 pub struct Service {
     saves: std::collections::BTreeMap<PlayerId, Reply>,
+    view_distance: Option<i32>,
     network: NetworkSettings,
     send: Box<dyn Fn(Event) + Send + Sync>,
 }
@@ -73,6 +74,7 @@ impl Service {
         Self {
             network,
             saves: Default::default(),
+            view_distance: None,
             send: Box::new(send),
         }
     }
@@ -180,8 +182,17 @@ fn message(value: &Value) -> Option<Component> {
     value["literal"].as_str().map(Component::text)
 }
 
+fn required<'a>(object: &'a Value, key: &str) -> Result<&'a Value, String> {
+    object
+        .get(key)
+        .ok_or_else(|| format!("No key {key} in MapLike[{object}]"))
+}
+
 fn system_message(region: &mut Region, arg: &Value) -> Response {
-    let overlay = arg["overlay"].as_bool().ok_or("Expected overlay")?;
+    let overlay = required(arg, "overlay")?
+        .as_bool()
+        .ok_or_else(|| format!("Not a boolean: {}", arg["overlay"]))?;
+    required(arg, "message")?;
     let Some(content) = message(&arg["message"]) else {
         return Ok(json!(false));
     };
@@ -205,8 +216,10 @@ fn system_message(region: &mut Region, arg: &Value) -> Response {
 
 fn kick(region: &mut Region, arg: &Value) -> Response {
     let entries = arg.as_array().ok_or("Expected kick list")?;
-    if entries.iter().any(|v| !v["player"].is_object()) {
-        return Err("Expected player".into());
+    for entry in entries {
+        if !required(entry, "player")?.is_object() {
+            return Err("Expected player".into());
+        }
     }
     let mut kicked = Vec::new();
     for entry in entries {
@@ -242,17 +255,50 @@ pub(crate) fn rule(global: &Global, index: usize) -> Value {
 }
 
 fn change_rule(global: &mut Global, region: &mut Region, arg: &Value) -> Response {
-    let key = arg["key"].as_str().ok_or("Expected game rule key")?;
+    let key = required(arg, "key")?
+        .as_str()
+        .ok_or("Expected game rule key")?;
     let index = RULES
         .iter()
         .position(|r| r.enabled && (r.name == key || r.identifier == key))
-        .ok_or_else(|| format!("Unknown game rule: {key}"))?;
-    match global.rules_mut().assign(index, &arg["value"].to_string()) {
+        .ok_or_else(|| {
+            let id = if key.contains(':') {
+                key.to_owned()
+            } else {
+                format!("minecraft:{key}")
+            };
+            format!(
+                "Unknown registry key in ResourceKey[minecraft:root / minecraft:game_rule]: {id}"
+            )
+        })?;
+    let def = &RULES[index];
+    let value = required(arg, "value")?;
+    let text = match def.kind {
+        GameRuleKind::Bool => value
+            .as_bool()
+            .ok_or_else(|| format!("Not a boolean: {value}"))?
+            .to_string(),
+        GameRuleKind::Int => {
+            let number = settings::integer(value)?;
+            if !(def.min..=def.max).contains(&number) {
+                return Err(format!(
+                    "Value {number} outside of range [{}:{}]",
+                    def.min, def.max
+                ));
+            }
+            number.to_string()
+        }
+    };
+    match global.rules_mut().assign(index, &text) {
         crate::gamerules::Assignment::Updated(_) => {
             global.publish(region);
             crate::gamerules::on_rule_changed(global, region, index);
         }
-        crate::gamerules::Assignment::Unchanged(_) => {}
+        crate::gamerules::Assignment::Unchanged(_) => {
+            if let Some(service) = &global.management {
+                service.notify("gamerules/updated", Some(rule(global, index)));
+            }
+        }
         _ => return Err("Invalid game rule value".into()),
     }
     Ok(rule(global, index))

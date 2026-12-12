@@ -541,7 +541,7 @@ impl World {
                             let view = method == "serversettings/view_distance/set";
                             if view {
                                 for island in self.islands.parked_mut() {
-                                    island.region.view_distance = distance;
+                                    island.region.view_distance = distance.clamp(2, 32);
                                 }
                             }
                             for dim in self.master.host.dims() {

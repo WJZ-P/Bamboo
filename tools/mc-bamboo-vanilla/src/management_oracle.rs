@@ -111,6 +111,52 @@ fn cases() -> Vec<Value> {
         json!({"jsonrpc":"2.0","method":"minecraft:server/save","params":{"flush":false}}),
         json!({"jsonrpc":"2.0","method":"minecraft:server/save","params":{"wrong":false}}),
     ]);
+    for (name, value) in [
+        ("difficulty", json!("extreme")),
+        ("game_mode", json!("abc")),
+        ("simulation_distance", json!(-1)),
+        ("view_distance", json!(55)),
+        ("max_players", json!(-1)),
+        ("entity_broadcast_range", json!(2)),
+        ("player_idle_timeout", json!(-5)),
+        ("operator_user_permission_level", json!(8)),
+        ("status_heartbeat_interval", json!(-2)),
+        ("motd", json!(23)),
+    ] {
+        cases.push(request(&format!("serversettings/{name}/set"), Some(value)));
+        cases.push(request(&format!("serversettings/{name}"), None));
+    }
+    for (key, value) in [
+        ("test", json!(false)),
+        ("random_tick_speed", json!(-2)),
+        ("keep_inventory", json!(2)),
+        ("keep_inventory", json!("false")),
+        ("keep_inventory", json!(true)),
+    ] {
+        cases.push(request(
+            "gamerules/update",
+            Some(json!({"key":key,"value":value})),
+        ));
+    }
+    cases.extend([
+        request("allowlist/add", Some(json!([{"name":"Alex"}]))),
+        request("allowlist/add", Some(json!([{"name":"Alex"}]))),
+        request("allowlist/set", Some(json!([{"name":"Alex"}]))),
+        request("allowlist/clear", None),
+        request("operators/add", Some(json!([{"player":{"name":"Alex"}}]))),
+        request(
+            "operators/add",
+            Some(json!([{"player":{"name":"Alex"},"permissionLevel":2}])),
+        ),
+        request("operators/clear", None),
+        request("bans/add", Some(json!([{"player":{"name":"Alex"}}]))),
+        request("bans/clear", None),
+        request(
+            "server/system_message",
+            Some(json!({"message":{"literal":"Hi"}})),
+        ),
+        request("players/kick", Some(json!([{}]))),
+    ]);
     for (id, case) in cases.iter_mut().enumerate() {
         if case.get("method").is_some() {
             case["id"] = json!(id);
@@ -221,6 +267,11 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
         }
         if broken {
             match input["method"].as_str() {
+                Some("minecraft:serversettings/view_distance")
+                    if got["response"]["result"] == 55 =>
+                {
+                    got["response"]["result"] = json!(32)
+                }
                 Some("rpc.discover") => {
                     got["response"]["result"]["methods"][0]["name"] = json!("changed")
                 }
