@@ -214,7 +214,14 @@ fn kick(region: &mut Region, arg: &Value) -> Response {
             continue;
         };
         let p = &region.players[&id];
-        kicked.push(player(p.uuid, &p.name));
+        let mut dto = json!({});
+        if entry["player"].get("id").is_some() {
+            dto["id"] = json!(p.uuid.to_string());
+        }
+        if let Some(name) = entry["player"]["name"].as_str() {
+            dto["name"] = json!(name);
+        }
+        kicked.push(dto);
         let reason = message(&entry["message"])
             .unwrap_or_else(|| Component::translate("multiplayer.disconnect.kicked", []));
         region.links.kick(id, &reason);

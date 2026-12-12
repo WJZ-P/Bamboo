@@ -135,7 +135,16 @@ pub(super) async fn respond<F: Future<Output = Result<Value, String>>>(
 }
 
 #[cfg(feature = "oracle-samples")]
-/// 用于逐字段核对管理协议。 / Compare the management discovery document.
-pub fn management_discovery() -> Value {
-    DESCRIPTION.clone()
+/// 在内存世界里同步运行一次请求。 / Run one request against a synchronous in-memory world.
+pub fn management_sample(
+    input: &Value,
+    mut handler: impl FnMut(&str, Value) -> Result<Value, String>,
+) -> Option<Value> {
+    use std::task::{Context, Poll, Waker};
+    let mut call = |method: &'static str, arg| std::future::ready(handler(method, arg));
+    let mut task = std::pin::pin!(single(input, &mut call));
+    let Poll::Ready(output) = task.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
+        unreachable!("同步请求不等待")
+    };
+    output
 }

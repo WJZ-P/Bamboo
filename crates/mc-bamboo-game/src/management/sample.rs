@@ -13,7 +13,8 @@ pub struct Sample {
 impl Default for Sample {
     fn default() -> Self {
         let mut global = Global::default();
-        let region = Region::new(10, 20, false);
+        let mut region = Region::new(10, 20, false);
+        region.clock_millis = Some(1_700_000_000_000);
         let (send, events) = mpsc::channel();
         let settings = NetworkSettings {
             motd: "A Minecraft Server".into(),
@@ -39,6 +40,89 @@ impl Sample {
     pub fn invoke(&mut self, method: &str, arg: &Value) -> Response {
         call(&mut self.global, &mut self.region, method, arg)
     }
+    /// 规则落盘格式。 / Persisted rule values.
+    pub fn rules(&self) -> Value {
+        self.global
+            .rules()
+            .enabled_values()
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k.trim_start_matches("minecraft:").to_owned(),
+                    Value::String(v),
+                )
+            })
+            .collect()
+    }
+
+    /// 最近的保存请求。 / Last requested flush flag.
+    pub fn flushed(&self) -> bool {
+        matches!(
+            self.global.save_requests.last(),
+            Some(SaveCommand::SaveAll { flush: true, .. })
+        )
+    }
+
+    /// 是否收到了停服请求。 / Whether shutdown was requested.
+    pub fn stopped(&self) -> bool {
+        self.global.admin.stop_requested
+    }
+
+    /// 模拟外部事件源。 / Supply external events.
+    pub fn event(&mut self, name: &str) -> Result<(), String> {
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+        let id = PlayerId(1);
+        let uuid = Uuid::from_u128(1);
+        let (path, arg) = match name {
+            "joined" => {
+                let game_mode = GameMode::Creative;
+                self.region.insert_player(crate::player::Player::new(
+                    id,
+                    uuid,
+                    "Keeper".into(),
+                    game_mode,
+                    ClientInformation::default(),
+                    mc_bamboo_core::Vec3::new(8.5, 64.0, 8.5),
+                ));
+                self.global.add_player(
+                    id,
+                    crate::global::RosterEntry {
+                        uuid,
+                        name: "Keeper".into(),
+                        properties: Vec::new(),
+                        game_mode,
+                        latency: 0,
+                        permission_level: 0,
+                        show_hat: true,
+                        chat_session: None,
+                    },
+                );
+                return Ok(());
+            }
+            "left" => {
+                self.global.remove_player(id);
+                self.region.remove_player(id);
+                return Ok(());
+            }
+            "heartbeat" => (
+                "server/status",
+                Some(self.invoke("server/status", &Value::Null)?),
+            ),
+            "started" => ("server/started", None),
+            "stopping" => ("server/stopping", None),
+            "saving" => ("server/saving", None),
+            "saved" => ("server/saved", None),
+            "activity" => ("server/activity", None),
+            "upgrade_started" => ("world/upgrade_started", None),
+            "upgrade_progress" => ("world/upgrade_progress", Some(json!(0.25))),
+            "upgrade_finished" => ("world/upgrade_finished", None),
+            "upgrade_failed" => ("world/upgrade_failed", Some(json!("interrupted"))),
+            _ => return Err(format!("unknown event {name}")),
+        };
+        self.global.management.as_ref().unwrap().notify(path, arg);
+        Ok(())
+    }
+
     /// 取出执行期间的通知。 / Drain the generated notifications.
     pub fn notifications(&self) -> Vec<Value> {
         self.events

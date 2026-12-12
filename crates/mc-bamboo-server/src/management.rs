@@ -62,7 +62,7 @@ mod protocol;
 mod tests;
 mod websocket;
 #[cfg(feature = "oracle-samples")]
-pub use protocol::management_discovery;
+pub use protocol::management_sample;
 
 use crate::server::Shared;
 use std::{io, path::Path, sync::Arc};

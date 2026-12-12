@@ -1,17 +1,186 @@
 //! 管理协议逐字段对拍。 / Field-by-field management protocol comparison.
 
+use mc_bamboo_game::management::Sample;
 use serde_json::{Value, json};
-use std::fs;
+use std::{collections::BTreeSet, fs, path::Path};
 
 const SOURCE: &str = "tools/mc-bamboo-vanilla/java/ManagementOracle.java";
+
+fn request(method: &str, arg: Option<Value>) -> Value {
+    let mut v = json!({"jsonrpc":"2.0","method":format!("minecraft:{method}")});
+    if let Some(arg) = arg {
+        v["params"] = json!([arg]);
+    }
+    v
+}
+
+fn cases() -> Vec<Value> {
+    let mut cases = vec![json!({"jsonrpc":"2.0","method":"rpc.discover"})];
+    for event in [
+        "started",
+        "activity",
+        "upgrade_started",
+        "upgrade_progress",
+        "upgrade_finished",
+        "upgrade_failed",
+        "joined",
+        "heartbeat",
+    ] {
+        cases.push(json!({"event":event}));
+    }
+    cases.extend([
+        request("players", None),
+        request("server/status", None),
+        request(
+            "players/kick",
+            Some(json!([{"player":{"name":"Keeper"},"message":{"literal":"bye"}}])),
+        ),
+        json!({"event":"left"}),
+    ]);
+    for (name, entry) in [
+        ("allowlist", json!({"name":"Alex"})),
+        (
+            "operators",
+            json!({"player":{"name":"Alex"},"permissionLevel":3,"bypassesPlayerLimit":true}),
+        ),
+        (
+            "bans",
+            json!({"player":{"name":"Alex"},"expires":"2080-01-01T00:00:00Z","reason":"reason"}),
+        ),
+        ("ip_bans", json!({"ip":"203.0.113.4","reason":"reason"})),
+    ] {
+        let key = entry
+            .get("ip")
+            .cloned()
+            .unwrap_or_else(|| json!({"name":"Alex"}));
+        cases.extend([
+            request(&format!("{name}/add"), Some(json!([entry]))),
+            request(name, None),
+            request(&format!("{name}/remove"), Some(json!([key]))),
+            request(&format!("{name}/set"), Some(json!([entry]))),
+            request(&format!("{name}/clear"), None),
+        ]);
+    }
+    for (name, value) in [
+        ("autosave", json!(false)),
+        ("difficulty", json!("hard")),
+        ("enforce_allowlist", json!(true)),
+        ("use_allowlist", json!(true)),
+        ("max_players", json!(7)),
+        ("pause_when_empty_seconds", json!(7)),
+        ("player_idle_timeout", json!(7)),
+        ("allow_flight", json!(true)),
+        ("motd", json!("hello")),
+        ("spawn_protection_radius", json!(7)),
+        ("force_game_mode", json!(true)),
+        ("game_mode", json!("adventure")),
+        ("view_distance", json!(7)),
+        ("simulation_distance", json!(7)),
+        ("accept_transfers", json!(true)),
+        ("status_heartbeat_interval", json!(7)),
+        ("operator_user_permission_level", json!(3)),
+        ("hide_online_players", json!(true)),
+        ("status_replies", json!(false)),
+        ("entity_broadcast_range", json!(145)),
+    ] {
+        cases.push(request(&format!("serversettings/{name}/set"), Some(value)));
+        cases.push(request(&format!("serversettings/{name}"), None));
+    }
+    cases.extend([
+        request(
+            "gamerules/update",
+            Some(json!({"key":"minecraft:keep_inventory","value":true})),
+        ),
+        request(
+            "gamerules/update",
+            Some(json!({"key":"minecraft:random_tick_speed","value":5})),
+        ),
+        request("gamerules", None),
+        request(
+            "server/system_message",
+            Some(json!({"overlay":false,"message":{"literal":"hello"}})),
+        ),
+        request("server/save", Some(json!(true))),
+        json!({"event":"saving"}),
+        json!({"event":"saved"}),
+        request("server/stop", None),
+        json!({"event":"stopping"}),
+        request("missing", None),
+        request("players", Some(json!(1))),
+        request("server/save", None),
+        json!({"jsonrpc":"2.0","method":"minecraft:server/save","params":{"flush":false}}),
+        json!({"jsonrpc":"2.0","method":"minecraft:server/save","params":{"wrong":false}}),
+    ]);
+    for (id, case) in cases.iter_mut().enumerate() {
+        if case.get("method").is_some() {
+            case["id"] = json!(id);
+        }
+    }
+    cases
+}
+
+fn read(file: &Path) -> Result<Value, String> {
+    serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+fn step(sample: &mut Sample, dir: &Path, input: &Value) -> Result<Value, String> {
+    let mut row = json!({});
+    if let Some(event) = input["event"].as_str() {
+        sample.event(event)?;
+    } else {
+        let method = input["method"].as_str().unwrap();
+        row["response"] =
+            mc_bamboo_server::management_sample(input, |name, arg| sample.invoke(name, &arg))
+                .unwrap_or_default();
+        if matches!(
+            method.split('/').next(),
+            Some(
+                "minecraft:allowlist"
+                    | "minecraft:operators"
+                    | "minecraft:bans"
+                    | "minecraft:ip_bans"
+            )
+        ) {
+            mc_bamboo_server::lists_oracle::write(dir, &sample.lists());
+            for file in [
+                "whitelist.json",
+                "ops.json",
+                "banned-players.json",
+                "banned-ips.json",
+            ] {
+                row["files"][file] = read(&dir.join(file))?;
+            }
+        }
+        if method.contains("gamerules") {
+            row["rules"] = sample.rules();
+        }
+        if method.ends_with("server/save") {
+            row["flushed"] = json!(sample.flushed());
+        }
+        if method.ends_with("server/stop") {
+            row["stopped"] = json!(sample.stopped());
+        }
+    }
+    row["notifications"] = json!(sample.notifications());
+    Ok(row)
+}
 
 pub fn run(java: &str, broken: bool) -> Result<(), String> {
     let path = crate::workspace_root()
         .join("target/agent-tmp")
         .join(format!("management-{}", std::process::id()));
-    fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    let official = path.join("official");
+    let bamboo = path.join("bamboo");
+    for dir in [&official, &bamboo] {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let script = cases();
+    let input = path.join("script.json");
+    fs::write(&input, json!(script).to_string()).map_err(|e| e.to_string())?;
     let result = path.join("official.json");
     let output = crate::official_program(java, SOURCE)?
+        .arg(official)
+        .arg(input)
         .arg(&result)
         .output()
         .map_err(|e| e.to_string())?;
@@ -22,19 +191,86 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let expected: Value = serde_json::from_slice(&fs::read(result).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    let mut actual =
-        json!({"id":1,"jsonrpc":"2.0","result":mc_bamboo_server::management_discovery()});
-    if broken {
-        actual["result"]["methods"][0]["name"] = json!("changed");
+    let expected = read(&result)?;
+    let rows = expected.as_array().ok_or("expected row array")?;
+    if rows.len() != script.len() {
+        return Err("row count mismatch".into());
     }
-    if expected != actual {
-        return Err("rpc.discover mismatch".into());
+    let mut sample = Sample::default();
+    let mut methods = BTreeSet::new();
+    let mut events = BTreeSet::new();
+    let mut failures = 0;
+    let mut file_checks = 0;
+    let mut rule_checks = 0;
+    let mut actual = Vec::new();
+    for (input, want) in script.iter().zip(rows) {
+        let mut got = step(&mut sample, &bamboo, input)?;
+        if let Some(name) = input["method"].as_str()
+            && want["response"].get("result").is_some()
+        {
+            methods.insert(name);
+        }
+        for packet in want["notifications"].as_array().unwrap() {
+            events.insert(packet["method"].as_str().unwrap());
+        }
+        if let Some(files) = want["files"].as_object() {
+            file_checks += files.len();
+        }
+        if let Some(values) = want["rules"].as_object() {
+            rule_checks += values.len();
+        }
+        if broken {
+            match input["method"].as_str() {
+                Some("rpc.discover") => {
+                    got["response"]["result"]["methods"][0]["name"] = json!("changed")
+                }
+                Some("minecraft:players") => got["response"]["result"] = json!([]),
+                Some("minecraft:allowlist/add") => got["files"]["whitelist.json"] = json!([]),
+                Some("minecraft:gamerules") => got["rules"]["keep_inventory"] = json!("false"),
+                _ if input["event"] == "joined" => got["notifications"] = json!([]),
+                _ => (),
+            }
+        }
+        if got != *want {
+            failures += 1;
+            eprintln!("mismatch {input}");
+            for key in [
+                "response",
+                "notifications",
+                "files",
+                "rules",
+                "flushed",
+                "stopped",
+            ] {
+                if want[key] != got[key] {
+                    eprintln!(
+                        "  {key}: official {:.220}, bamboo {:.220}",
+                        want[key].to_string(),
+                        got[key].to_string()
+                    );
+                }
+            }
+        }
+        actual.push(got);
+    }
+    fs::write(path.join("bamboo.json"), json!(actual).to_string()).map_err(|e| e.to_string())?;
+    for entry in rows[0]["response"]["result"]["methods"]
+        .as_array()
+        .ok_or("missing discovery")?
+    {
+        let name = entry["name"].as_str().unwrap();
+        if !methods.contains(name) && !events.contains(name) {
+            return Err(format!("uncovered method {name}"));
+        }
     }
     println!(
-        "management-oracle: rpc.discover matched, {} entries",
-        actual["result"]["methods"].as_array().unwrap().len()
+        "management-oracle: {} cases, rpc.discover + {} methods, {} notifications, {file_checks} list files, {rule_checks} rule values, {failures} mismatches",
+        script.len(),
+        methods.len() - 1,
+        events.len()
     );
+    if failures != 0 {
+        return Err(format!("mismatches saved in {}", path.display()));
+    }
     Ok(())
 }
