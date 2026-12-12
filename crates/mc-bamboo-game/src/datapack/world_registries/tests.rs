@@ -2165,3 +2165,95 @@ fn pack_structure_sets_choose_the_start_chunk_and_guard_invalid_spreads() {
         assert!(load_pack().unwrap_err().to_string().contains(error));
     }
 }
+
+#[test]
+fn pack_template_pools_apply_named_processors_when_placing_a_village() {
+    use crate::{world_options::WorldGenConfig, worldgen_features::game_pipeline};
+    use mc_bamboo_data::blocks;
+
+    let packs = Packs::new("village-processors");
+    plains_villages_at_origin(&packs);
+    let pool = "village/data/minecraft/worldgen/template_pool/village/plains/town_centers.json";
+    let fountain = r#"{"fallback":"empty","elements":[{"weight":1,"element":{
+        "element_type":"legacy_single_pool_element","projection":"rigid",
+        "location":"village/plains/town_centers/plains_fountain_01",
+        "processors":"probe:paint"}}]}"#;
+    packs.write(pool, fountain);
+    let load_pack = || load(&packs.resources(&["vanilla", "file/village"]));
+    assert!(load_pack().unwrap_err().to_string().contains("probe:paint"));
+    let paint_fountain = |paint| {
+        packs.write("village/data/probe/worldgen/processor_list/paint.json",
+            &serde_json::json!({"processors":[{"processor_type":"rule","rules":[
+                {"input_predicate":{"predicate_type":"block_match","block":"cobblestone"},
+                 "location_predicate":{"predicate_type":"always_true"},"output_state":paint},
+                {"input_predicate":{"predicate_type":"block_match","block":"cobblestone"},
+                 "location_predicate":{"predicate_type":"always_true"},"output_state":"diamond_block"}
+            ]}]}).to_string());
+    };
+    paint_fountain("probe:missing_block");
+    assert!(
+        load_pack()
+            .unwrap_err()
+            .to_string()
+            .contains("probe:missing_block")
+    );
+    let generate = |paint| {
+        paint_fountain(paint);
+        let loaded = load_pack().unwrap();
+        assert!(loaded.unsupported.is_empty());
+        let config = WorldGenConfig {
+            generation: loaded.generation,
+            ..Default::default()
+        };
+        let starts = crate::worldgen_structures::structure_starts(&config, 0, 0).unwrap();
+        let start = starts.get("minecraft:village_plains").unwrap();
+        let mc_bamboo_worldgen::structure::pipeline::StartPieces::Jigsaw(pieces) = &start.pieces
+        else {
+            panic!("expected village jigsaw");
+        };
+        assert_eq!(
+            pieces[0].element.location(),
+            Some("minecraft:village/plains/town_centers/plains_fountain_01")
+        );
+        let bb = pieces[0].bounding_box;
+        let result = game_pipeline(
+            &config,
+            (bb.min_x + bb.max_x) >> 5,
+            (bb.min_z + bb.max_z) >> 5,
+        )
+        .unwrap();
+        assert_eq!(result.unsupported_pieces, 0);
+        assert!(
+            !result.placed_blocks.is_empty(),
+            "{bb:?} {:?}",
+            result.references
+        );
+        [
+            blocks::GOLD_BLOCK,
+            blocks::IRON_BLOCK,
+            blocks::DIAMOND_BLOCK,
+        ]
+        .map(|id| {
+            result
+                .blocks
+                .iter()
+                .flatten()
+                .flatten()
+                .filter(|&&b| b == id)
+                .count()
+        })
+    };
+    // 两条规则匹配同一输入，首条命中即返回。重新打开只改变首条的输出。
+    // Both rules match. The first match wins and only its output changes on reopening.
+    let [gold, iron, diamond] = generate("gold_block");
+    assert!(gold > 0);
+    assert_eq!((iron, diamond), (0, 0));
+    assert_eq!(generate("iron_block"), [0, gold, 0]);
+    for weight in [0, 151] {
+        packs.write(
+            pool,
+            &fountain.replace("\"weight\":1", &format!("\"weight\":{weight}")),
+        );
+        assert!(load_pack().unwrap_err().to_string().contains("weight"));
+    }
+}

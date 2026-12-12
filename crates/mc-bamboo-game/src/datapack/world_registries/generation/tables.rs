@@ -81,7 +81,25 @@ impl Tables {
                     continue;
                 }
             }
-            qualify(&mut value, name);
+            // 化石的两条处理链仍直接查核心表，先保护这些引用。
+            // Fossil placement still reads its two chains from the core table.
+            if name == "processor_list"
+                && matches!(
+                    key.as_str(),
+                    "minecraft:fossil_rot" | "minecraft:fossil_coal" | "minecraft:fossil_diamonds"
+                )
+            {
+                unsupported.push(change.clone());
+                continue;
+            }
+            if matches!(name, "template_pool" | "processor_list") {
+                if let Err(error) = super::structures::qualify(&mut value, name) {
+                    errors.push(format!("{change}: {error}"));
+                    continue;
+                }
+            } else {
+                qualify(&mut value, name);
+            }
             // 要塞定位还绑定原有同心环。其他环配置暂交给存档保护。
             // Stronghold location still requires the original ring set. Guard other placements.
             if name == "structure_set"
@@ -111,6 +129,10 @@ impl Tables {
     pub(crate) fn compile(self, errors: &mut Vec<String>) -> Option<Arc<GenerationContext>> {
         let root = self.root?;
         if !errors.is_empty() {
+            return None;
+        }
+        if let Err(error) = super::structures::pools(&root) {
+            errors.push(error);
             return None;
         }
         let result = root

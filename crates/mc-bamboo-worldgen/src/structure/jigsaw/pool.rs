@@ -55,7 +55,8 @@ impl TemplatePool {
             let weight = entry
                 .get("weight")
                 .and_then(Value::as_u64)
-                .ok_or("template_pool entry has no weight")?;
+                .filter(|n| (1..=150).contains(n))
+                .ok_or("template_pool weight must be in [1,150]")?;
             for _ in 0..weight {
                 expanded.push(index);
             }

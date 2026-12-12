@@ -666,7 +666,9 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             | "minecraft:worldgen/material_rule"
             | "minecraft:worldgen/material_condition"
             | "minecraft:worldgen/carver"
-            | "minecraft:worldgen/structure_set" => {
+            | "minecraft:worldgen/structure_set"
+            | "minecraft:worldgen/processor_list"
+            | "minecraft:worldgen/template_pool" => {
                 generation.collect(
                     &resources,
                     table.name,

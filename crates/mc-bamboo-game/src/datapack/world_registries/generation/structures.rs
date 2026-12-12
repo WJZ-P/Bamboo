@@ -81,3 +81,89 @@ pub(super) fn sets(root: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+
+// 处理器也能带任意方块实体数据和状态属性，这些字符串不能补命名空间。
+// Arbitrary block entity data and state property values are literals, never identifiers.
+pub(super) fn qualify(value: &mut Value, field: &str) -> Result<(), String> {
+    match value {
+        Value::Array(values) => values.iter_mut().try_for_each(|v| qualify(v, field))?,
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                if !matches!(key.as_str(), "data" | "Properties" | "properties") {
+                    qualify(value, key)?;
+                }
+            }
+        }
+        Value::String(key)
+            if !key.contains(':')
+                && matches!(
+                    field,
+                    "processor_type"
+                        | "predicate_type"
+                        | "block"
+                        | "block_state"
+                        | "output_state"
+                        | "id"
+                        | "Name"
+                        | "tag"
+                        | "feature"
+                        | "processors"
+                        | "location"
+                        | "fallback"
+                        | "rottable_blocks"
+                        | "blocks"
+                        | "element_type"
+                        | "type"
+                        | "loot_table"
+                        | "value"
+                ) =>
+        {
+            key.insert_str(usize::from(key.starts_with('#')), "minecraft:")
+        }
+        _ => {}
+    }
+    if matches!(field, "output_state" | "block_state" | "block") {
+        mc_bamboo_worldgen::feature::state::parse_state(value)?;
+    }
+    Ok(())
+}
+
+pub(super) fn pools(root: &Value) -> Result<(), String> {
+    use mc_bamboo_worldgen::structure::processor::ProcessorLists;
+
+    fn check_element(root: &Value, element: &Value) -> Result<(), String> {
+        for (field, table) in [
+            ("processors", "processor_list"),
+            ("feature", "placed_feature"),
+        ] {
+            if let Some(key) = element[field].as_str()
+                && root[table].get(key).is_none()
+            {
+                return Err(format!("unknown {table} {key}"));
+            }
+        }
+        if let Some(children) = element["elements"].as_array() {
+            for child in children {
+                check_element(root, child)?;
+            }
+        }
+        Ok(())
+    }
+
+    ProcessorLists::parse(&root["processor_list"])?;
+    let pools = root["template_pool"]
+        .as_object()
+        .ok_or("missing template_pool")?;
+    for (key, pool) in pools {
+        let fallback = pool["fallback"].as_str().ok_or("missing fallback")?;
+        if !pools.contains_key(fallback) {
+            return Err(format!("{key}: unknown fallback {fallback}"));
+        }
+        if let Some(entries) = pool["elements"].as_array() {
+            for entry in entries {
+                check_element(root, &entry["element"]).map_err(|e| format!("{key}: {e}"))?;
+            }
+        }
+    }
+    Ok(())
+}
