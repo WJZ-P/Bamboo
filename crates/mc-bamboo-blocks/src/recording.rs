@@ -292,6 +292,7 @@ pub struct Recording<'a> {
     dispatch_depth: Cell<u32>,
     /// 最外层游戏事件开始分发前的记账模式。
     dispatch_mode: Cell<crate::level::RecordMode>,
+    navigation_mode: Cell<crate::level::RecordMode>,
     /// 越界统计开着没有，和 `World::new` 一样构造时问一次：每次转发读写只剩一次布尔判断，
     /// 不再多一次虚调用。
     ///
@@ -370,6 +371,7 @@ impl<'a> Recording<'a> {
             counted: Cell::new(0),
             dispatch_depth: Cell::new(0),
             dispatch_mode: Cell::new(crate::level::RecordMode::Off),
+            navigation_mode: Cell::new(crate::level::RecordMode::Off),
             partition_enabled,
         }
     }
@@ -1913,6 +1915,22 @@ impl LevelSideState for Recording<'_> {
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
 /// 每个方法都原样转发，返回值和副作用不变。
 impl LevelEntities for Recording<'_> {
+    // 重放时按当时的路径重新通知，生物和寻路读到的地形不属于红石触发的输入。
+    // Notify current paths on replay. Mobs and terrain read by the search are not trigger inputs.
+    fn begin_navigation_update(&self, pos: BlockPos, old: BlockState, new: BlockState) -> bool {
+        self.runtime_effect(ReplayEffect::Navigation { pos, old, new });
+        if !self.level.entities_table().has_navigators() {
+            return false;
+        }
+        self.navigation_mode
+            .set(self.mode.replace(crate::level::RecordMode::Off));
+        true
+    }
+
+    fn end_navigation_update(&self) {
+        self.mode.set(self.navigation_mode.get());
+    }
+
     fn entity_hooks(&self) -> &crate::entity::hooks::EntityHooks {
         self.level.entity_hooks()
     }

@@ -259,6 +259,7 @@ fn apply_effects(world: &mut World<'_>, effects: &[ReplayEffect]) {
                     world.replay_block(*pos, *state, *flags);
                 }
             }
+            ReplayEffect::Navigation { pos, old, new } => world.notify_navigation(*pos, *old, *new),
             ReplayEffect::Comparator { pos, signal } => world.replay_comparator(*pos, *signal),
             ReplayEffect::BlockEvent(event) => world.replay_block_event(*event),
             ReplayEffect::BlockEventPacket {
@@ -617,5 +618,47 @@ mod tests {
                 == 2
         );
         assert_eq!(cached.events, plain.events);
+    }
+
+    #[test]
+    fn a_replayed_piston_notifies_paths_started_after_recording() {
+        use crate::entity::{Entity, mob::living::nav_mob_own};
+        use mc_bamboo_core::Vec3;
+
+        let (mut plain, mut cached) = rigs();
+        let mut now = 40;
+        power(&mut plain, &mut cached, true);
+        let extend = run(&mut plain, &mut cached, &mut now, 5);
+        assert_eq!(extend[0].1, 1);
+        power(&mut plain, &mut cached, false);
+        run(&mut plain, &mut cached, &mut now, 5);
+        power(&mut plain, &mut cached, true);
+
+        let follow = |rig: &mut Rig| {
+            for x in 1..=15 {
+                rig.level
+                    .set(BlockPos::new(x, 71, 17), BlockState(blocks::STONE));
+            }
+            let mut world = World::new(&mut rig.level, &mut rig.ticks);
+            let mut cow = Entity::cow(Vec3::new(2.5, 72.0, 17.5));
+            cow.on_ground = true;
+            cow.with_mob(|me, mob| {
+                let nav = nav_mob_own(me, mob, &world);
+                assert!(
+                    mob.navigation
+                        .move_to(&world, &nav, Vec3::new(14.5, 72.0, 17.5), 1.0)
+                );
+            });
+            world.spawn_entity(cow)
+        };
+        let first = follow(&mut plain);
+        let second = follow(&mut cached);
+        let extend = run(&mut plain, &mut cached, &mut now, 1);
+        assert!(extend[0].0 > 0);
+        let a = plain.level.entities().get(first).unwrap();
+        let b = cached.level.entities().get(second).unwrap();
+        let expected = &a.kind.mob().unwrap().navigation;
+        assert_eq!(expected.time_last_recompute, now);
+        assert_eq!(expected, &b.kind.mob().unwrap().navigation);
     }
 }

@@ -4497,6 +4497,15 @@ impl<'a> World<'a> {
         true
     }
 
+    /// 导航在放置回调完成、邻居更新之前收到碰撞变化。重放也在这个时点通知。
+    /// Notify after placement and before neighbour updates, including during replay.
+    pub(crate) fn notify_navigation(&mut self, pos: BlockPos, old: BlockState, new: BlockState) {
+        if self.level.begin_navigation_update(pos, old, new) {
+            crate::entity::mob::navigation::block_changed(self, pos, old, new);
+            self.level.end_navigation_update();
+        }
+    }
+
     /// `Level.setBlock` 在 `LevelChunk.setBlockState` 之后的部分。
     fn after_block_changed(
         &mut self,
@@ -4507,7 +4516,7 @@ impl<'a> World<'a> {
         limit: u32,
     ) {
         if flags & UPDATE_CLIENTS != 0 {
-            crate::entity::mob::navigation::block_changed(self, pos, old, state);
+            self.notify_navigation(pos, old, state);
         }
         if flags & UPDATE_NEIGHBORS != 0 {
             self.update_neighbors_at(pos, old.block());

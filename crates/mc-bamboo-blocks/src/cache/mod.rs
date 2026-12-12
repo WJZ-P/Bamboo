@@ -227,6 +227,13 @@ impl GameEventEffect {
 /// 不实现 `Hash`：`ItemStack` 没有 `Hash`，而效果序列只按值比较、不进键。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplayEffect {
+    /// 放置回调结束后，按当时的碰撞形状通知导航。
+    /// Notify navigators after placement callbacks with the current collision shapes.
+    Navigation {
+        pos: BlockPos,
+        old: BlockState,
+        new: BlockState,
+    },
     Block {
         pos: BlockPos,
         state: BlockState,
@@ -431,6 +438,7 @@ pub const fn supported_effect(effect: &ReplayEffect) -> bool {
     matches!(
         effect,
         ReplayEffect::Block { .. }
+            | ReplayEffect::Navigation { .. }
             | ReplayEffect::ScheduledTick { .. }
             | ReplayEffect::ScheduledFluidTick { .. }
             | ReplayEffect::Comparator { .. }

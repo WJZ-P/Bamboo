@@ -623,6 +623,16 @@ pub trait LevelEntities {
         &self.entities_table().hooks
     }
 
+    /// 记录导航通知，返回是否有候选路径。返回真时配对调用 `end_navigation_update`。
+    /// Record the notification. Pair a true result with `end_navigation_update`.
+    fn begin_navigation_update(&self, _pos: BlockPos, _old: BlockState, _new: BlockState) -> bool {
+        self.entities_table().has_navigators()
+    }
+
+    /// 导航通知结束，恢复方块逻辑记账。
+    /// Resume accounting for block logic after notifying navigators.
+    fn end_navigation_update(&self) {}
+
     /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
     fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
 

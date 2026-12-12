@@ -950,9 +950,7 @@ pub(crate) fn block_changed(
     old: crate::BlockState,
     new: crate::BlockState,
 ) {
-    if !world.level().entities_table().has_navigators()
-        || !world.level().chunk_ticks_blocks(pos.chunk())
-    {
+    if !world.chunk_ticks_blocks(pos.chunk()) {
         return;
     }
     let before = collision_boxes(world, old, pos, CollisionContext::Empty);
