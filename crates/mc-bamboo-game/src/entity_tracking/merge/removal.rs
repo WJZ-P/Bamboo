@@ -322,6 +322,64 @@ pub fn replay_removal(name: &str, threads: usize) -> Vec<Vec<Vec<u8>>> {
     steps
 }
 
+/// 登记和注销用带符号的编号表示。返回存盘 UUID 的低位及离线、下一刻各自的包。
+/// Signed ids encode registration and deregistration. Collect the saved UUID
+/// suffixes and the packets on logout and on the following tick.
+pub fn replay_pearl_logout(operations: &[i32], threads: usize) -> (Vec<i32>, Vec<Vec<Vec<u8>>>) {
+    use crate::ender_pearl;
+    let (mut region, capture) = scene();
+    let at = Vec3::new(2.5, -60.0, 0.5);
+    region.insert_player(Player::new(
+        PLAYER,
+        Uuid::from_u128(2),
+        "Thrower".into(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        at,
+    ));
+    for &op in operations {
+        if op < 0 {
+            ender_pearl::unregister(&mut region, 2u128.to_be_bytes(), -op);
+        } else {
+            ender_pearl::register(&mut region, PLAYER, op);
+        }
+    }
+    let mut ids = region.players[&PLAYER].ender_pearls.to_vec();
+    ids.sort_unstable();
+    for uid in ids {
+        let ids = region.entities.ids_handle();
+        assert!(uid >= ids.peek());
+        ids.allocate_many(uid - ids.peek());
+        let shot = ThrownEgg::with_kind(
+            &ItemStack::new(items::ENDER_PEARL, 1),
+            ThrowableKind::EnderPearl,
+        );
+        let mut entity = Entity::new(EntityKind::Egg(Box::new(shot)), at);
+        entity.set_uuid((uid as u128).to_be_bytes());
+        assert_eq!(region.entities.spawn_row(entity.split()), uid);
+    }
+    sync(&mut region);
+    assert!(!capture.take(&mut region).is_empty());
+    crate::world::World::logout_pearls_in_scene(&mut region, PLAYER);
+    let saved = crate::player_save::runtime_player_data(&region.players[&PLAYER])
+        .ender_pearls
+        .iter()
+        .map(|tag| {
+            let pearl = ender_pearl::read_tag(tag).unwrap();
+            u128::from_be_bytes(pearl.row.public.uuid) as i32
+        })
+        .collect();
+    let immediate = capture.take(&mut region);
+    assert!(region.players[&PLAYER].ender_pearls.is_empty());
+    assert_eq!(region.entities.iter_public().count(), 0);
+    interaction::run_entity_ticks(threads, &mut region, None);
+    sync(&mut region);
+    if threads != 0 {
+        interaction::release_local_entity_pool();
+    }
+    (saved, vec![immediate, capture.take(&mut region)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -357,6 +415,27 @@ mod tests {
                 replay_removal("kill_rider", threads),
                 [vec![remove(ROOT + 1)], vec![empty]]
             );
+        }
+    }
+
+    #[test]
+    fn saving_and_unpairing_pearls_share_bucket_and_chain_order() {
+        let ops = [
+            ROOT + 15,
+            ROOT + 16,
+            ROOT + 17,
+            ROOT + 1,
+            ROOT + 33,
+            ROOT + 1,
+            -(ROOT + 17),
+            ROOT + 17,
+            ROOT + 65536,
+        ];
+        let expected = [16, 1, 33, 17, 65536, 15].map(|delta| ROOT + delta);
+        for threads in [0, 2] {
+            let (tags, packets) = replay_pearl_logout(&ops, threads);
+            assert_eq!(tags, expected);
+            assert_eq!(packets, [expected.map(remove).to_vec(), Vec::new()]);
         }
     }
 

@@ -12,7 +12,7 @@ mod nether;
 mod removal;
 mod samples;
 pub use nether::{NetherSand, replay_nether_sand};
-pub use removal::replay_removal;
+pub use removal::{replay_pearl_logout, replay_removal};
 
 use super::*;
 use crate::{inbound::PlayerSink, interaction, outgoing::Outgoing};

@@ -1863,7 +1863,53 @@ public final class EntityOracle {
             else removal(official, out, name);
             out.flush();
         }
-        return names.size() + 1;
+        pearlLogout(official, out, "pearls_wrap", 15, 16, 17, 1, 33, 1, -17, 17, 65536);
+        pearlLogout(official, out, "pearls_resize", 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -3, -5, -4);
+        pearlLogout(official, out, "pearls_tree", 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768,
+                832, 896, 960, -256, -64, -128, 1024, -512, -640, -896);
+        return names.size() + 4;
+    }
+
+    /** 正数登记，负数注销。存档和移除顺序分别从真实标签及发给观察者的包读取。
+     * Positive ids register, negative ids deregister. Read save and removal order
+     * independently from the stored tags and the viewer's packets. */
+    private static void pearlLogout(Official official, Writer out, String name, int... offsets) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var owner = allocate(ServerPlayer.class);
+        set(ServerPlayer.class, owner, "enderPearls", new java.util.HashSet<>());
+        var pearls = new java.util.HashMap<Integer, net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl>();
+        var operations = new ArrayList<Integer>();
+        for (int offset : offsets) {
+            int id = FIRST_ITEM_ID + Math.abs(offset);
+            operations.add(offset < 0 ? -id : id);
+            var pearl = pearls.computeIfAbsent(id, key -> {
+                var row = EntityTypes.ENDER_PEARL.create(level, EntitySpawnReason.COMMAND);
+                row.setId(key);
+                row.setUUID(new UUID(0, key));
+                row.setPos(2.5, -60, 0.5);
+                return row;
+            });
+            if (offset < 0) owner.deregisterEnderPearl(pearl);
+            else owner.registerEnderPearl(pearl);
+        }
+        var packets = new DecorPackets(official.registries);
+        for (var pearl : owner.getEnderPearls()) watch(level, pearl, packets).sendChanges();
+        packets.take();
+        var nbt = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        var save = ServerPlayer.class.getDeclaredMethod("saveEnderPearls", net.minecraft.world.level.storage.ValueOutput.class);
+        save.setAccessible(true);
+        save.invoke(owner, nbt);
+        var list = nbt.buildResult().getList("ender_pearls").orElseThrow();
+        var saved = new ArrayList<Integer>();
+        for (int i = 0; i < list.size(); i++) {
+            saved.add(list.getCompound(i).orElseThrow().getIntArray("UUID").orElseThrow()[3]);
+        }
+        for (var pearl : owner.getEnderPearls()) pearl.setRemoved(Entity.RemovalReason.UNLOADED_WITH_PLAYER);
+        String immediate = jsonStrings(packets.take());
+        if (!owner.getEnderPearls().stream().allMatch(Entity::isRemoved)) throw new AssertionError("pearl");
+        out.write("{\"type\":\"pearlLogout\",\"name\":" + jsonString(name) + ",\"operations\":" + operations
+                + ",\"saved\":" + saved + ",\"steps\":[" + immediate + "," + jsonStrings(packets.take()) + "]}\n");
     }
 
     /** 原身活动 200 刻，副本的牵引者在第二刻才出现。

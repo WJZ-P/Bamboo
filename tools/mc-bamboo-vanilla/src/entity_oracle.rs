@@ -60,6 +60,12 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    PearlLogout {
+        name: String,
+        operations: Vec<i32>,
+        saved: Vec<i32>,
+        steps: Vec<Vec<String>>,
+    },
     RemovalKinds {
         kinds: Vec<(String, bool, bool)>,
     },
@@ -826,6 +832,36 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::PearlLogout {
+                    name,
+                    operations,
+                    saved,
+                    steps,
+                } => {
+                    coverage.record("UNLOADED_WITH_PLAYER", &name);
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let (tags, packets) =
+                            mc_bamboo_game::entity_tracking::merge::replay_pearl_logout(
+                                &operations,
+                                threads,
+                            );
+                        let label = format!("removal {name} threads={threads}");
+                        self.field(&label, "saved", &saved, &tags);
+                        self.field(&label, "steps", steps.len(), packets.len());
+                        for (i, (expected, actual)) in steps.iter().zip(packets).enumerate() {
+                            self.compare_packets(
+                                &format!("{label} step {}", i + 1),
+                                expected,
+                                &actual,
+                            );
+                        }
+                    }
+                    println!(
+                        "removal {name} UNLOADED_WITH_PLAYER: {} packets, saved {saved:?}",
+                        steps.iter().map(Vec::len).sum::<usize>()
+                    );
                 }
                 Line::RemovalKinds { kinds } => {
                     self.cases += 1;

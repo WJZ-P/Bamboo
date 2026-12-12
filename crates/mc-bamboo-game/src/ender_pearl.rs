@@ -129,7 +129,7 @@ pub(crate) fn reload_owner(region: &mut Region, before: &EntityRow, after: &mut 
 pub(crate) fn unregister(region: &mut Region, owner: [u8; 16], pearl: i32) {
     for player in region.players.values_mut() {
         if *player.uuid.as_bytes() == owner {
-            player.ender_pearls.remove(&pearl);
+            player.ender_pearls.remove(pearl);
         }
     }
 }
@@ -249,11 +249,7 @@ pub(crate) fn remove_dead_owners_pearls(region: &mut Region, vanish: bool) {
         })
         .flat_map(|(_, player)| {
             let uuid = *player.uuid.as_bytes();
-            player
-                .ender_pearls
-                .iter()
-                .copied()
-                .map(move |uid| (uid, uuid))
+            player.ender_pearls.iter().map(move |uid| (uid, uuid))
         })
         .collect();
     for (uid, uuid) in doomed {
@@ -279,7 +275,7 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    for uid in std::mem::take(&mut player.ender_pearls) {
+    for uid in std::mem::take(&mut player.ender_pearls).iter() {
         if let Some(entity) = region.entities.public_at(uid) {
             region.dirty.mark_entities(entity.chunk_position());
             region.entities.unload(uid);
@@ -288,31 +284,23 @@ pub(crate) fn remove_on_leave(region: &mut Region, id: PlayerId) {
     }
 }
 
-/// 读取这份实体表里玩家登记的活珠。 / Read the player's registered live pearls in this entity table.
-pub(crate) fn local_tags<'a>(
-    region: &'a Region,
-    player: &'a crate::player::Player,
-) -> impl Iterator<Item = Tag> + 'a {
-    player.ender_pearls.iter().filter_map(move |&uid| {
-        let entity = region.entities.get(uid)?;
-        save_tag(
-            region.dim,
-            &entity.split(),
-            region.entities.persistent_data().get(&uid),
-        )
-    })
+/// 在本岛取一枚珍珠的存档。 / Snapshot one pearl on this island.
+pub(crate) fn local_tag(region: &Region, uid: i32) -> Option<Tag> {
+    let entity = region.entities.get(uid)?;
+    save_tag(
+        region.dim,
+        &entity.split(),
+        region.entities.persistent_data().get(&uid),
+    )
 }
 
-/// 保存前刷新这名玩家的 `ender_pearls` 快照。
-///
-/// Refresh one player's `ender_pearls` snapshot before saving.
-pub(crate) fn refresh_snapshot(region: &mut Region, id: PlayerId, mut tags: Vec<Tag>) {
-    if let Some(player) = region.players.get(&id) {
-        tags.extend(local_tags(region, player));
-    }
-    if let Some(player) = region.players.get_mut(&id) {
-        player.saved_ender_pearls = tags;
-    }
+/// 同一玩家在各岛的珍珠必须按同一个集合遍历，不能按岛串接。
+/// Traverse the player's set across all islands, without grouping by island.
+pub(crate) fn ordered_tags(
+    player: &crate::player::Player,
+    lookup: impl FnMut(i32) -> Option<Tag>,
+) -> Vec<Tag> {
+    player.ender_pearls.iter().filter_map(lookup).collect()
 }
 
 /// 推进玩家的物品冷却。 / Advance item cooldowns.

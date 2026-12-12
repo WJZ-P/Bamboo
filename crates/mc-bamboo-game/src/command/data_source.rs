@@ -223,10 +223,11 @@ fn read_with(
                     .get(&id)
                     .map(|p| {
                         let mut data = crate::player_save::runtime_player_data(p);
-                        data.ender_pearls = world
-                            .shares()
-                            .flat_map(|region| crate::ender_pearl::local_tags(region, p))
-                            .collect();
+                        data.ender_pearls = crate::ender_pearl::ordered_tags(p, |uid| {
+                            world
+                                .shares()
+                                .find_map(|region| crate::ender_pearl::local_tag(region, uid))
+                        });
                         crate::player_save::comparison_tag(p, data)
                     })
                     .ok_or("argument.entity.notfound.entity"),

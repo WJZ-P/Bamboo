@@ -2424,7 +2424,7 @@ fn a_stalled_pearl_island_keeps_its_ticket_until_the_next_simulation_tick() {
     assert!(
         player_mut(&mut server, client.id)
             .ender_pearls
-            .contains(&uid)
+            .contains(uid)
     );
 }
 #[test]
@@ -2603,7 +2603,7 @@ fn the_remote_pearl_owner_must_have_seen_the_credits_to_leave_the_end() {
     assert!(
         player_mut(&mut server, client.id)
             .ender_pearls
-            .contains(&uid)
+            .contains(uid)
     );
 }
 #[test]
@@ -2727,7 +2727,7 @@ fn remote_pearl_round_trips_through_logout_and_login() {
         assert_eq!(dim_of_player(&server, rejoin.id), DimId::Nether);
         let known = &player_mut(&mut server, rejoin.id).ender_pearls;
         assert_eq!(known.len(), 1);
-        let new_id = *known.first().unwrap();
+        let new_id = known.iter().next().unwrap();
         assert_ne!(new_id, uid);
         let entities = &region_holding(&mut server, DimId::Overworld, chunk).entities;
         assert_eq!(entities.persistent_data().get(&new_id), Some(&values));
@@ -2776,7 +2776,7 @@ fn dead_remote_pearl_owner_uses_the_owner_rule_and_credits_state() {
         assert_eq!(
             player_mut(&mut server, client.id)
                 .ender_pearls
-                .contains(&uid),
+                .contains(uid),
             alive
         );
         assert_eq!(
@@ -2811,11 +2811,7 @@ fn removing_or_replacing_the_saved_owner_changes_the_pearl_registration() {
         &first,
         &format!("data remove entity {uuid} Owner"),
     );
-    assert!(
-        !player_mut(&mut server, first.id)
-            .ender_pearls
-            .contains(&uid)
-    );
+    assert!(!player_mut(&mut server, first.id).ender_pearls.contains(uid));
     let ints: Vec<_> = second
         .uuid
         .as_bytes()
@@ -2832,7 +2828,7 @@ fn removing_or_replacing_the_saved_owner_changes_the_pearl_registration() {
     assert!(
         player_mut(&mut server, second.id)
             .ender_pearls
-            .contains(&uid)
+            .contains(uid)
     );
 }
 
@@ -2984,4 +2980,67 @@ fn a_pearl_impact_follows_the_owners_earlier_dimension_request() {
         (owner.position(), owner.yaw, owner.pitch),
         (pos, 61.0, 12.0)
     );
+}
+
+#[test]
+fn pearl_snapshot_and_data_command_interleave_dimensions_in_bucket_order() {
+    for parallel in [false, true] {
+        let (mut server, client) = if parallel {
+            let mut server = Harness::new_islands(2, 2);
+            let client = server.join_and_settle("Pearls");
+            player_mut(&mut server, client.id).permission_level = 4;
+            (server, client)
+        } else {
+            precise_world()
+        };
+        let spawn = |region: &mut Region, bucket: i32| {
+            let ids = region.entities.ids_handle();
+            let mut next = ids.peek();
+            while (next ^ (next >> 16)) & 15 != bucket {
+                next += 1;
+            }
+            ids.allocate_many(next - ids.peek());
+            let uid = hovering_pearl(region, &client, Vec3::new(6.5 + bucket as f64, 82.0, 7.5));
+            assert_eq!(uid, next);
+            uid
+        };
+        let chunk = ChunkPos::new(0, 0);
+        load_in(&mut server, DimId::Overworld, chunk);
+        let a = spawn(region_of(&mut server, client.id), 2);
+        let b = spawn(region_of(&mut server, client.id), 0);
+        server.tick();
+        run(
+            &mut server,
+            &client,
+            "execute in minecraft:the_nether run tp @s 8.5 100 8.5",
+        );
+        load_in(&mut server, DimId::Nether, chunk);
+        let c = spawn(region_of(&mut server, client.id), 1);
+        server.tick();
+        run(
+            &mut server,
+            &client,
+            "data modify storage test:pearls saved set from entity @s ender_pearls",
+        );
+        let nbt = server
+            .world
+            .master
+            .global
+            .command_storage
+            .get("test:pearls");
+        let Some(mc_bamboo_nbt::Tag::List(recorded)) =
+            mc_bamboo_blocks::archive::field(&nbt, "saved")
+        else {
+            panic!("missing pearl list")
+        };
+        let order = server.world.snapshot_owned_pearls(client.id);
+        assert_eq!(order, [b, c, a]);
+        let saved = &player_mut(&mut server, client.id).saved_ender_pearls;
+        assert_eq!(saved, recorded);
+        let dims: Vec<_> = saved
+            .iter()
+            .map(|tag| crate::ender_pearl::read_tag(tag).unwrap().dim)
+            .collect();
+        assert_eq!(dims, [DimId::Overworld, DimId::Nether, DimId::Overworld]);
+    }
 }

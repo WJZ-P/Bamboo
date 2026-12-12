@@ -255,13 +255,14 @@ pub(crate) struct Player {
     /// `Player.cooldowns`：右键使用后的物品冷却。
     pub(crate) cooldowns: crate::item_cooldowns::ItemCooldowns,
     /// `ServerPlayer.enderPearls`：这名玩家扔出、还在飞的珍珠实体号。
-    pub(crate) ender_pearls: std::collections::BTreeSet<i32>,
+    pub(crate) ender_pearls: mc_bamboo_core::java_set::JavaSet<i32>,
     /// `Player.fishing`：这名玩家当前抛出的浮漂实体号（不存档）。
     ///
     /// `Player.fishing`: entity id of the player's currently cast fishing bobber (not saved).
     pub(crate) fishing: Option<i32>,
     /// `saveEnderPearls` 的 NBT 快照；`runtime_player_data` 是 `&Player` 的纯函数，
-    /// 每刻由 `ender_pearl::tick` 从实体表刷新。
+    /// 保存玩家前按登记集合的迭代顺序刷新。
+    /// Refreshed in registration set order before saving the player.
     pub(crate) saved_ender_pearls: Vec<mc_bamboo_nbt::Tag>,
     /// 读盘带来、运行时没有建模的存档内容（重生点、配方书等），下一次存盘原样写回。
     ///
@@ -490,7 +491,7 @@ impl Player {
             last_main_hand_item: ItemStack::empty(),
             item_use_stats: Default::default(),
             cooldowns: crate::item_cooldowns::ItemCooldowns::default(),
-            ender_pearls: std::collections::BTreeSet::new(),
+            ender_pearls: Default::default(),
             fishing: None,
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),

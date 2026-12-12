@@ -4652,7 +4652,7 @@ impl World {
     /// 连接任务还没发 `Join` 就结束时走的就是这条路。
     fn on_leave(&mut self, id: PlayerId) {
         self.collect_pearl_events();
-        self.snapshot_owned_pearls(id);
+        let pearls = self.snapshot_owned_pearls(id);
         self.master
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
@@ -4663,7 +4663,7 @@ impl World {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
             // A player in the credits is on no island (dimension design 8.2).
             self.leave_credits(id);
-            self.unload_owned_pearls(id);
+            self.unload_owned_pearls(id, pearls);
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
@@ -4701,7 +4701,7 @@ impl World {
         self.save_one_player(id);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         crate::riding::unload_player_vehicle(region, id);
-        self.unload_owned_pearls(id);
+        self.unload_owned_pearls(id, pearls);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 存完之后按 `UNLOADED_WITH_PLAYER` 把珍珠从世界里移除。
         crate::ender_pearl::remove_on_leave(region, id);

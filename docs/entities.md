@@ -1227,10 +1227,11 @@ B 退出：
 | `KILLED` | true | false | 普通生物死亡动画第 20 刻先发事件 60 再移除。`/kill` 对普通生物施加致死伤害，对物品和船当场移除。不存盘 | 杀乘客后载具下次同步发空名单，杀载具留下乘客。牵引者死亡后被拴者处理断链 | `death` `kill_item` `kill_mount` `kill_rider` `leash` `leash_no_drop` | `death` `kill_item` `kill_mount` `kill_rider` `leash` `leash_no_drop` |
 | `DISCARDED` | true | false | 远离玩家或和平模式消失、合并耗尽均当场移除。拾取物品和最后一份经验时各先发拾取包再移除。不存盘 | 销毁时双向解乘骑。移除回调本身不发断链包 | `despawn_far` `peaceful` `item_merge_tracking` `orb_merge_tracking` `pickup` | `despawn_far` `peaceful` `item_merge_tracking` `orb_merge_tracking` `pickup` |
 | `UNLOADED_TO_CHUNK` | false | true | 区块变隐藏时按段键、入段先后解除跟踪。写盘和卸载时不再发 | 只保存根，乘客嵌在根下。卸载从乘客到根。绳子存持有者 UUID 或结位置 | `chunk` `chunk_reentry` | `chunk` `chunk_reentry` |
-| `UNLOADED_WITH_PLAYER` | false | false | 先存玩家，再移除随玩家离开的载具树、已登记珍珠和玩家。不会作为普通区块实体再存 | 整树只有一名玩家时写入其 `RootVehicle`，玩家下车后各乘客子树按上车顺序先于根移除。其他被该玩家牵的实体自行处理断链 | `logout` | `logout` |
+| `UNLOADED_WITH_PLAYER` | false | false | 先存玩家，再移除随玩家离开的载具树、已登记珍珠和玩家。不会作为普通区块实体再存 | 整树只有一名玩家时写入其 `RootVehicle`，玩家下车后各乘客子树按上车顺序先于根移除。其他被该玩家牵的实体自行处理断链 | `logout` `pearls_wrap` `pearls_resize` `pearls_tree` | `logout` `pearls_wrap` `pearls_resize` `pearls_tree` |
 | `CHANGED_DIMENSION` | false | false | 旧维度不保存原身。乘客子树先于载具离开，目标维度接收副本，正常参与后续存盘 | 目标重新骑乘。原身离表后解绳，副本先按保存的身份等候重连，配对不附旧链接 | `transfer_cow` `transfer_boat` `nether_sand_enter` | `transfer_cow` `transfer_boat` `nether_sand_enter` |
 
 - `death` 从死亡计时 19 开始，检查最后一刻。远距场景先配对再把最近玩家移到 129 格处，和平场景在近处切换难度。对拍分开收集移除动作和下一次同步，避免把迟发的移除包算成相同。命令、卸载和玩家拾取共用两种驱动的外层路径。两次合并对拍另检查剩余数量。
 - `chunk` 和 `chunk_reentry` 使用同一艘船和物品乘客，只有后一组让船先出段再返回，两个移除包的次序正好相反。对拍还检查区块存盘重新读入后只有一棵树，后一组还检查船的拴绳身份。区块在岛间直接交接时不走卸载。
 - `Leashable.tickLeash` 在任一端不能再交互时按实体掉落规则处理。`leash` 和 `leash_no_drop` 都发断链，只有允许掉落时才掉一根拴绳。两组比较牵引者的移除和被拴者的断链，另检查掉落数量。`transfer_cow` 和 `transfer_boat` 比较旧观察者的移除、目标配对以及牵引者晚一刻抵达后的重连包。原身已活动 200 刻，副本的 100 刻等候期从抵达算起。
 - 已接受的编号差异仍保留。换维度时官方为新对象分配网络编号，Bamboo 沿用进程内唯一编号。旧观察者先解除配对，目的地重新配对。比较目标配对字节的场景让两边从同一编号开始分配。跨维乘客树另见第 20 节，整刻阶段顺序见第 19 节。
+- 多枚末影珍珠共用玩家的登记集合。官方 `ServerPlayer.saveEnderPearls` 跳过已经移除的珍珠，`PlayerList.remove` 在卸载载具树之后遍历同一集合。实体的哈希值是网络编号，按打散后的桶号遍历。初始 16 桶，扩容后删除不缩表，同一链表内保留登记顺序，树桶的根可能移到首位。`pearls_wrap`、`pearls_resize`、`pearls_tree` 分别覆盖高位打散与重复登记、扩容后删除、树桶插入与删除，逐项比较存盘 UUID 标记和观察者的移除包。跨岛的命令读取和存盘都按玩家的集合找各枚珍珠，维度不改变顺序。尚未交付的读档记录没有运行时编号，继续按原存档先后附在末尾。
