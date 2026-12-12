@@ -143,11 +143,6 @@ fn rules(config: &WorldGenConfig) -> impl Iterator<Item = (usize, SpawnRule<&[Mo
         .enumerate()
 }
 
-fn has_category(config: &WorldGenConfig, category: MobCategory) -> bool {
-    spawning::has_structure_spawn_override(category)
-        || owned_rules(config).is_some_and(|rules| rules.iter().any(|row| row.category == category))
-}
-
 fn box_contains(box_: &[i32; 6], pos: BlockPos) -> bool {
     box_[0] <= pos.x
         && pos.x <= box_[3]
@@ -441,9 +436,8 @@ pub(crate) fn override_at_loaded<'a, 'w>(
     nether_bricks_below: impl FnOnce() -> bool,
     structures_of: impl Fn(ChunkPos) -> ChunkStructures<'a>,
 ) -> Option<&'w [MobSpawnerDef]> {
-    if !has_category(config, category) {
-        return None;
-    }
+    // 核心试炼密室覆盖全部类别，逐次扫描全局表无法排除任何查询。
+    // Core trial chambers cover every category, so a global scan cannot skip a lookup.
     let Ok(mut index) = index.try_borrow_mut() else {
         return None;
     };
@@ -782,7 +776,7 @@ fn override_at_indexed_mut<'w>(
     pos: BlockPos,
     category: MobCategory,
 ) -> Option<&'w [MobSpawnerDef]> {
-    if !config.generate_structures || !has_category(config, category) {
+    if !config.generate_structures {
         return None;
     }
     let chunk = pos.chunk();
@@ -819,7 +813,7 @@ pub fn override_at_naive_for_bench(
     pos: BlockPos,
     category: MobCategory,
 ) -> Option<&[MobSpawnerDef]> {
-    if !config.generate_structures || !has_category(config, category) {
+    if !config.generate_structures {
         return None;
     }
     let chunk = pos.chunk();
@@ -1248,6 +1242,33 @@ mod tests {
         references: &mc_bamboo_worldgen::structure::References,
     ) -> Tag {
         encode_structures(config, &WorldStructureStarts::default(), references).unwrap()
+    }
+
+    #[test]
+    fn trial_chamber_rows_suppress_every_spawn_category() {
+        let config = WorldGenConfig::default();
+        let structure = "minecraft:trial_chambers";
+        let tag = tag_with_start(
+            &config,
+            structure,
+            [1, 60, 1, 5, 70, 5],
+            &references_to(structure, &[(0, 0)]),
+        );
+        let index = RefCell::new(StructureSpawnIndex::default());
+        for category in MobCategory::ALL {
+            let lookup = |x| {
+                override_at_loaded(
+                    &config,
+                    &index,
+                    BlockPos::new(x, 62, 2),
+                    category,
+                    || false,
+                    |_| ChunkStructures::Loaded(Some(&tag)),
+                )
+            };
+            assert!(lookup(1).is_some_and(<[_]>::is_empty), "{category:?}");
+            assert!(lookup(0).is_none(), "{category:?}");
+        }
     }
 
     #[test]
