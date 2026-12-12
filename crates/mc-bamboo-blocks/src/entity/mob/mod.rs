@@ -831,7 +831,24 @@ impl MobType {
     }
 
     /// 成年和幼年的（宽，高，眼高）。
+    #[inline]
     pub fn dimensions(self, baby: bool) -> (f32, f32, f32) {
+        // ALL 按查找顺序列举，和枚举值顺序不同。只缓存种类的基础尺寸，姿态和大小仍由实体处理。
+        // ALL is in lookup order, not discriminant order. Pose and size overrides stay on the entity.
+        static BASE: [[(f32, f32, f32); 2]; MobType::ALL.len()] = {
+            let mut table = [[(0.0, 0.0, 0.0); 2]; MobType::ALL.len()];
+            let mut i = 0;
+            while i < MobType::ALL.len() {
+                let kind = MobType::ALL[i];
+                table[kind as usize] = [kind.base_dimensions(false), kind.base_dimensions(true)];
+                i += 1;
+            }
+            table
+        };
+        BASE[self as usize][usize::from(baby)]
+    }
+
+    const fn base_dimensions(self, baby: bool) -> (f32, f32, f32) {
         match (self, baby) {
             // 三种骷髅的 `EntityType` 都是 `sized(0.6F, 1.99F).eyeHeight(1.74F)`。
             // All three skeletons are `sized(0.6F, 1.99F).eyeHeight(1.74F)`.
@@ -6929,6 +6946,20 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), MobType::ALL.len());
+    }
+
+    #[test]
+    fn dimension_table_matches_each_kind_and_age_bit_for_bit() {
+        let bits = |(w, h, eye): (f32, f32, f32)| [w.to_bits(), h.to_bits(), eye.to_bits()];
+        for kind in MobType::ALL {
+            for baby in [false, true] {
+                assert_eq!(
+                    bits(kind.dimensions(baby)),
+                    bits(kind.base_dimensions(baby)),
+                    "{kind:?} baby={baby}"
+                );
+            }
+        }
     }
 
     /// 守卫者 / 远古守卫者的注册事实：新增种类时别把名字、ID、掉落表和经验填错。

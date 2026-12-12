@@ -84,7 +84,7 @@ impl Default for PhantomState {
 ///
 /// `Phantom.getDefaultDimensions`: the type's size scaled by `1 + 0.15 * size`, eye
 /// height included.
-pub(super) fn dimensions(size: i32) -> (f32, f32, f32) {
+pub(super) const fn dimensions(size: i32) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[MobType::Phantom.entity_type() as usize];
     let scale = 1.0 + 0.15 * size as f32;
     (facts.width * scale, facts.height * scale, 0.175 * scale)

@@ -86,7 +86,7 @@ pub(super) fn attributes() -> Attributes {
 ///
 /// (width, height, eye height): adults use `sized(1.3964844F, 1.4F)` with the default
 /// eye height; babies use `BABY_DIMENSIONS`.
-pub(super) fn dimensions(baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
     if baby {
         (0.75, 0.85, 0.625)
     } else {

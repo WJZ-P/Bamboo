@@ -38,7 +38,7 @@ use crate::{InteractionResult, state::item_is_tagged};
 ///
 /// `EntityTypes.HAPPY_GHAST`: `sized(4,4).eyeHeight(2.6)`.
 /// `BABY_DIMENSIONS` is the adult size `scale(0.2375).withEyeHeight(0.46875)`.
-pub(super) fn dimensions(baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
     if baby {
         (0.95, 0.95, 0.46875)
     } else {

@@ -114,7 +114,7 @@ const fn eye_height(kind: MobType) -> f32 {
 /// 成年尺寸。鱼没有幼年；鲑鱼按花纹、河豚按膨胀程度再缩放。
 ///
 /// Adult size. Fish have no baby; salmon scale by variant and pufferfish by puff state.
-pub fn dimensions(kind: MobType, variant: i32, puff_state: i32) -> (f32, f32, f32) {
+pub const fn dimensions(kind: MobType, variant: i32, puff_state: i32) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[kind.entity_type() as usize];
     let scale = match kind {
         MobType::Salmon => salmon_scale(variant),
