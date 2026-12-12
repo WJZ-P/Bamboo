@@ -1048,6 +1048,41 @@ mod tests {
         assert_eq!(cow.kind.mob().expect("牛").health, 3.0);
     }
 
+    #[test]
+    fn entity_merge_rebuilds_cached_attributes_after_an_effect() {
+        use mc_bamboo_blocks::entity::KindPublic;
+        use mc_bamboo_data::registries::attribute;
+
+        let (mut global, mut region, id) = world();
+        let uid = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(2.5, -60.0, 2.5)));
+        for command in [
+            "effect give @e[type=cow,limit=1] minecraft:slowness 5",
+            "data merge entity @e[type=cow,limit=1] {Health:3.0f}",
+            "data modify entity @e[type=cow,limit=1] active_effects[0].amplifier set value 1b",
+        ] {
+            on_command(&mut global, &mut region, id, command, None);
+        }
+        let entity = region.entities.get(uid).unwrap();
+        let mob = entity.kind.mob().unwrap();
+        let KindPublic::Mob(snapshot) = &region.entities.public_at(uid).unwrap().kind else {
+            panic!("cow");
+        };
+        assert_eq!(snapshot.health, 3.0);
+        assert_eq!(
+            mob.attributes
+                .get(attribute::MOVEMENT_SPEED)
+                .unwrap()
+                .modifiers
+                .len(),
+            1
+        );
+        assert_eq!(mob.effects.entries()[0].amplifier, 1);
+        assert_eq!(snapshot.status_effects.entries(), mob.effects.entries());
+        assert_eq!(snapshot.attributes.entries, mob.attributes.entries);
+    }
+
     /// 官方 `EntityDataAccessor.setData` 只 `load` 再换回 UUID：骑乘关系两头都不动，
     /// 合并进去的 `id` 和 `UUID` 不生效。
     #[test]

@@ -2333,6 +2333,35 @@ impl EntityStore {
     /// Its departing events and scoreboard record are kept for the sync layer,
     /// riding and caravan links are cut, and the UUID and slot are released.
     pub fn with_mut<R>(&mut self, uid: EntityUid, f: impl FnOnce(&mut Entity) -> R) -> Option<R> {
+        self.edit(uid, |entity, _| f(entity))
+    }
+
+    /// 原位重读实体数据。`Entity.load` 保留骑乘关系与冷却，展示实体的外部移动计数也保留。
+    /// Reload in place, retaining riding links, boarding cooldown and external display movement.
+    pub fn reload(&mut self, uid: EntityUid, row: EntityRow) {
+        let (mut rebuilt, fresh) = row.into_entity_reusing();
+        self.edit(uid, |live, cache| {
+            rebuilt.id = uid;
+            rebuilt.vehicle = live.vehicle;
+            rebuilt.boarding_cooldown = live.boarding_cooldown;
+            rebuilt.passengers = std::mem::take(&mut live.passengers);
+            if let EntityKind::Decor(before) = &live.kind
+                && let Some(after) = rebuilt.decor_mut()
+            {
+                after.push_generation = before.push_generation;
+            }
+            // 代数只在同一份表内有意义。重读后复用新行自带的公开快照。
+            // Generations are local to a table. Reuse the snapshot from the reloaded row.
+            *cache = fresh;
+            *live = rebuilt;
+        });
+    }
+
+    fn edit<R>(
+        &mut self,
+        uid: EntityUid,
+        f: impl FnOnce(&mut Entity, &mut Option<Box<super::mob::MobPublic>>) -> R,
+    ) -> Option<R> {
         let row = *self.index.get(&uid)?;
         let entry = self.slots[row].take()?;
         let old_chunk = entry.public.chunk_position();
@@ -2343,14 +2372,14 @@ impl EntityStore {
         let old_watch =
             (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
         let old_uuid = entry.public.uuid;
-        let (mut entity, mob_public) = entry.into_entity_reusing();
+        let (mut entity, mut mob_public) = entry.into_entity_reusing();
         let result = if self.hooks.mask & super::hooks::TARGET != 0 {
             self.hooks.scope(|| {
                 let _actor = super::hooks::bind_actor(&entity, entity.kind.entity_type());
-                f(&mut entity)
+                f(&mut entity, &mut mob_public)
             })
         } else {
-            f(&mut entity)
+            f(&mut entity, &mut mob_public)
         };
         if entity.removed {
             self.depart_in_place(

@@ -291,28 +291,8 @@ pub(crate) fn write(
                 }
                 let region = world.holder_mut(target);
                 crate::ender_pearl::reload_owner(region, &row, &mut rebuilt);
-                let mut rebuilt = rebuilt.into_entity();
-                rebuilt.id = uid;
-                let position = rebuilt.position;
-                region.entities.with_mut(uid, |live| {
-                    // 官方 `Entity.load` 不碰骑乘关系：载具、乘客（含坐着的玩家）和上下车
-                    // 冷却都原样留着，存档里的 `Passengers` 也不读。
-                    // Vanilla `Entity.load` leaves riding alone: the vehicle, the
-                    // passengers (seated players included) and the boarding cooldown
-                    // stay, and the saved `Passengers` is not read.
-                    let vehicle = live.vehicle;
-                    let cooldown = live.boarding_cooldown;
-                    let passengers = std::mem::take(&mut live.passengers);
-                    if let mc_bamboo_blocks::entity::EntityKind::Decor(before) = &live.kind
-                        && let Some(after) = rebuilt.decor_mut()
-                    {
-                        after.push_generation = before.push_generation;
-                    }
-                    *live = rebuilt;
-                    live.vehicle = vehicle;
-                    live.boarding_cooldown = cooldown;
-                    live.passengers = passengers;
-                });
+                let position = rebuilt.public.position;
+                region.entities.reload(uid, rebuilt);
                 if position != row.public.position {
                     let old_chunk = row.public.chunk_position();
                     let chunk = BlockPos::containing(position).chunk();
