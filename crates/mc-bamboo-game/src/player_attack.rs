@@ -2214,25 +2214,11 @@ fn finish_hit(
         });
         region.links.send_frames(id, &packet);
     }
-    // 风爆 `wind_burst` 的 `pushFromExplosion` 在 `hurtEnemy` 之后：爆炸包发给 64 格内
-    // 每名玩家（被推开的各带自己那份击退，客户端由它拿击退），攻击者再只改服务端速度，
-    // 所以 `set_entity_motion` 里还是下砸冲量。
-    // The wind burst's `pushFromExplosion` follows `hurtEnemy`: the packet goes to every
-    // player within 64 blocks (pushed ones carry their knockback, which the client applies);
-    // the attacker's server velocity is then bumped, so `set_entity_motion` keeps the smash
-    // impulse.
+    // 下砸速度包先发，风爆再给所有命中的玩家叠加冲量。
+    // Send the smash velocity first, then apply Wind Burst to every affected player.
     if let Some(burst) = wind_burst {
+        interaction::apply_explosion_hits(region, &burst.hit_players, None);
         send_wind_burst_explode(region, plan.position, &burst);
-        let knock = burst
-            .hit_players
-            .iter()
-            .find(|(uid, _)| *uid == id.0)
-            .map(|(_, knock)| *knock);
-        if let Some(knock) = knock
-            && let Some(player) = region.players.get_mut(&id)
-        {
-            player.motion.delta = player.motion.delta.add(knock);
-        }
     }
     player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     entity_sync::broadcast_swing(region, id, Hand::Main);

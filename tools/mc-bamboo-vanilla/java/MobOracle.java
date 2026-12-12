@@ -38187,11 +38187,22 @@ public final class MobOracle {
         }
 
         private static void maceSmash(List<Sc> all) {
-            Sc sc = new Sc("hurt_pvp_mace_smash", 42);
+            for (String variant : new String[] {"smash", "breach", "density", "wind_burst"}) {
+                all.add(maceSmash(variant));
+            }
+        }
+
+        private static Sc maceSmash(String variant) {
+            Sc sc = new Sc("hurt_pvp_mace_" + variant, 42);
             sc.trace = true;
             sc.meleeTrace = true;
-            give(sc.player(2.5, 67.0, 0.5, -90.0F, 35.0F), "main", Items.MACE, 1);
-            sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            JsonObject mace = give(sc.player(2.5, 67.0, 0.5, -90.0F, 35.0F), "main", Items.MACE, 1);
+            JsonObject target = sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            if (!variant.equals("smash")) {
+                enchant(mace, variant, variant.equals("breach") ? 4 : 2);
+                give(target, "chest", Items.DIAMOND_CHESTPLATE, 1);
+                give(target, "legs", Items.DIAMOND_LEGGINGS, 1);
+            }
             sc.player(4.5, 64.0, 2.5, 90.0F, 0.0F);
             sc.block(2, 66, 0, Blocks.STONE.defaultBlockState());
             sc.move(19, 0, 2.5, 67.0, 0.5, true)
@@ -38207,7 +38218,7 @@ public final class MobOracle {
                     .move(28, 0, 3.4, 64.37, 0.5, false)
                     .move(29, 0, 3.4, 64.08, 0.5, false)
                     .move(30, 0, 3.4, 64.0, 0.5, true);
-            all.add(sc);
+            return sc;
         }
 
         // 构造器没有种子入口。保留正常使用流程，只在第一次实体刻前重放一次带种子的发射。

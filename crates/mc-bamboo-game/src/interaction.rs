@@ -1074,27 +1074,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 source_type,
                 style,
             } => {
-                // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
-                // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
-                for &(uid, impulse) in hit_players {
-                    // 爆炸包携带本次增量，追踪器读的是叠加之后的速度。
-                    // The explosion packet carries the impulse. Tracking reads the resulting velocity.
-                    if let Some(player) = region.players.get_mut(&PlayerId(uid)) {
-                        let (velocity, grounded) =
-                            crate::player_move::melee_motion(&region.chunks, player);
-                        player.motion.delta = velocity.add(impulse);
-                        player.on_ground = grounded;
-                        player.motion.travel_active = true;
-                        player.sync.needs_sync = true;
-                        if source_type == Some(mc_bamboo_data::registries::entity_type::WIND_CHARGE)
-                        {
-                            player.carried_save.start_impulse(player.position(), false);
-                        } else {
-                            player.carried_save.impulse_grace = 0;
-                        }
-                    }
-                    crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
-                }
+                apply_explosion_hits(region, hit_players, source_type);
                 send_explode(
                     region,
                     center,
@@ -1952,6 +1932,33 @@ pub(crate) fn hears_level_event(player: &Player, pos: BlockPos) -> bool {
     let dy = f64::from(pos.y) - y;
     let dz = f64::from(pos.z) - z;
     dx * dx + dy * dy + dz * dz < LEVEL_EVENT_RADIUS * LEVEL_EVENT_RADIUS
+}
+
+/// 爆炸对命中玩家的服务端冲量及后续效果。 / Apply the server impulse and effects to players hit by an explosion.
+pub(crate) fn apply_explosion_hits(
+    region: &mut Region,
+    hit_players: &[(i32, Vec3)],
+    source_type: Option<i32>,
+) {
+    // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
+    // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
+    for &(uid, impulse) in hit_players {
+        // 爆炸包携带本次增量，追踪器读的是叠加之后的速度。
+        // The explosion packet carries the impulse. Tracking reads the resulting velocity.
+        if let Some(player) = region.players.get_mut(&PlayerId(uid)) {
+            let (velocity, grounded) = crate::player_move::melee_motion(&region.chunks, player);
+            player.motion.delta = velocity.add(impulse);
+            player.on_ground = grounded;
+            player.motion.travel_active = true;
+            player.sync.needs_sync = true;
+            if source_type == Some(mc_bamboo_data::registries::entity_type::WIND_CHARGE) {
+                player.carried_save.start_impulse(player.position(), false);
+            } else {
+                player.carried_save.impulse_grace = 0;
+            }
+        }
+        crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
+    }
 }
 
 /// `ServerLevel.explode` 把 `ClientboundExplodePacket` 发给 64 格内的每名玩家，
