@@ -55,6 +55,7 @@ import net.minecraft.world.level.levelgen.NoiseChunk;
 import net.minecraft.world.level.levelgen.RandomState;
 import net.minecraft.world.level.levelgen.blending.Blender;
 import net.minecraft.world.level.levelgen.densityfunction.DensityVolume;
+import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.levelgen.Aquifer;
 import net.minecraft.world.level.levelgen.material.rule.MaterialRule;
 import java.lang.reflect.Method;
@@ -437,6 +438,18 @@ public final class StructurePipelineOracle {
         line.addProperty("seed", seed);
         line.addProperty("x", cx);
         line.addProperty("z", cz);
+        line.addProperty("min_y", center.getMinY());
+        JsonArray density = new JsonArray();
+        for (int y = 0; y < center.getHeight(); y++) {
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    float sample = beardifier.sampleValue(SamplerContext.EMPTY_UNCACHED,
+                            pos.getMinBlockX() + x, center.getMinY() + y, pos.getMinBlockZ() + z);
+                    density.add(Integer.toUnsignedLong(Float.floatToRawIntBits(sample)));
+                }
+            }
+        }
+        line.add("density", density);
         addBlocks(line, center);
         emit(line);
     }

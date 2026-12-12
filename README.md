@@ -1636,8 +1636,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
     结构件清单、每次调用的写入次数（`STRUCTURE_PLACE_TRACE=1` 时比按顺序的每一次写入）
     和每个写过的位置的最终状态，挖空也比。最终状态里空气家族合并成 `AIR`：
     `ProtoChunk.getBlockState` 对全空气的 section 直接返回 `air`，读不出 `cave_air`。
-  已知限制：布局函数里恶地的 `surfaceHeight` / 府邸的 `startY` 在对拍中仍作为外部输入喂入
-  （前置判定模块已用 `Generator` 的高度原语算出并喂给布局）；jigsaw 与其余旧式结构的结构件
+  独立布局用例传入固定高度。另在 `structure-pipeline` 中从种子 42 算起，核对恶地矿井
+  （-197, -175）的 141 个结构件和林地府邸（-6380, -6052）的 578 个结构件，包括包围盒高度。
+  jigsaw 与其余旧式结构的结构件
   布局和放置后来都已接进 Director：`structure_starts` 从盘上 `structures` 标签恢复或按
   `createStructures` 纯函数重算，`feature` 阶段按引用反查起点、逐个 decoration step 先放
   结构件再放地物，读盘续生成也把 `structures` 标签装回交付盒子（`resume_replay`）。
@@ -1806,13 +1807,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `affectedBox`，以及 NOISE / SURFACE / CARVERS 三个阶段的方块。12 用例（含空、五种
   adjustment、junction、跨区块 / 贴顶贴底边界）共 5,912,076 个比较 0 不一致；
   `--break-self-test` 故意改坏一个 `groundLevelDelta` 报 32 处不一致并失败。
-  **已知限制**：Java 侧的盒是按真实结构尺度构造的代表性输入，覆盖全部 `TerrainAdjustment`，
-  但**不是** `Structure.generate` 跑出来的真实结构起点（本轮不重复实现）。Beardifier 的输入
-  本就只是包围盒 + 调整类型 + 连接点，因此对密度计算是完整逐位对拍；`structure_starts`
-  接进流水线后，`generate_terrain_stage` 从半径 8 的定稿起点 / 引用构造真实 Beardifier
-  注进 `finalDensity`，`structure-e2e` 在村庄 / 前哨 / 要塞等定点区块逐方块比过这条路径。
-  `forStructuresInChunk` 的收集（`isCloseToChunk`、RIGID projection、junction XZ 过滤）
-  只有 Rust 单元测试覆盖，没有单独和官方 `StructureManager` 端到端对拍。
+  独立密度用例用代表性包围盒覆盖全部 `TerrainAdjustment`。另在 `structure-pipeline` 中用真实起点和引用，
+  让官方 `Beardifier.forStructuresInChunk` 从 `StructureManager` 收集结构件和连接点，再逐格比较
+  `sampleValue` 的原始位模式及 CARVERS 方块。32 个区块中共比 3145728 个样本，114904 个非零，
+  0 不一致，包含村庄起点和相邻区块。把采样位置上移一格会报错。
 - 地物（非植被，分支 `cb-wg-feat-a`）：`block_blob`（森林岩石）、`disk`、
   `spring_feature`、`underwater_magma`、`iceberg`（含 `blue_ice` 变体）、`geode`
   （紫水晶晶洞）、`lake`（岩浆湖）、`large_dripstone`（大型滴水石柱）、`blue_ice`
