@@ -20099,6 +20099,8 @@ public final class MobOracle {
         int cases = 0;
         for (String name : List.of(
                 "trial_spawner_full",
+                "trial_spawner_registry_breeze",
+                "trial_spawner_registry_missing",
                 "trial_spawner_inactive",
                 "trial_spawner_inactive_empty",
                 "trial_spawner_inactive_player",
@@ -20114,12 +20116,15 @@ public final class MobOracle {
     }
 
     private static void playTrialSpawnerCase(Official official, Writer out, String name) throws Exception {
-        boolean inactive = name.startsWith("trial_spawner_inactive");
-        boolean empty = name.endsWith("_empty");
+        boolean registry = name.startsWith("trial_spawner_registry_");
+        boolean missing = name.equals("trial_spawner_registry_missing");
+        boolean inactive = registry || name.startsWith("trial_spawner_inactive");
+        boolean empty = missing || name.endsWith("_empty");
         boolean modeTest = name.equals("trial_spawner_creative_spectator");
         boolean ominousTest = name.equals("trial_spawner_ominous");
         boolean multiTest = name.equals("trial_spawner_multiplayer");
         EntityType<?> type = switch (name) {
+            case "trial_spawner_registry_breeze" -> EntityTypes.BREEZE;
             case "trial_spawner_inactive_player" -> EntityTypes.PLAYER;
             case "trial_spawner_inactive_bobber" -> EntityTypes.FISHING_BOBBER;
             default -> EntityTypes.ZOMBIE;
@@ -20133,8 +20138,9 @@ public final class MobOracle {
         int addedPerPlayer = multiTest ? 1 : 0;
         int ticksBetweenItemSpawners = 160;
         int badOmenTick = ominousTest ? 65 : -1;
-        int killTick = modeTest ? -1 : (ominousTest ? 260 : (multiTest ? 120 : 70));
-        int ticks = type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
+        int secondKill = registry && !missing ? 190 : -1;
+        int killTick = registry ? (missing ? -1 : 90) : modeTest ? -1 : (ominousTest ? 260 : (multiTest ? 120 : 70));
+        int ticks = registry && !missing ? 320 : type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
 
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
@@ -20156,34 +20162,49 @@ public final class MobOracle {
         level.blocks.put(spawnerPos.asLong(), spawnerState);
         var be = new net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity(spawnerPos, spawnerState);
         be.setLevel(level);
-        // 自定义配置：只刷僵尸、一次一只、短冷却；不祥场景挂两张战利品表和 40 刻不祥物品冷却。
-        net.minecraft.nbt.CompoundTag entityTag = new net.minecraft.nbt.CompoundTag();
-        entityTag.putString("id", entityId);
-        var spawnData = new net.minecraft.world.level.SpawnData(entityTag,
-                java.util.Optional.empty(), java.util.Optional.empty());
-        var lootTables = ominousTest
-                ? WeightedList.<net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable>>builder()
-                        .add(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_CONSUMABLES, 1)
-                        .add(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY, 1)
-                        .build()
-                : WeightedList.of(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY);
-        var normalConfig = net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerConfig.builder()
-                .totalMobs(totalMobs)
-                .simultaneousMobs(simultaneousMobs)
-                .totalMobsAddedPerPlayer(addedPerPlayer)
-                .simultaneousMobsAddedPerPlayer(addedPerPlayer)
-                .spawnPotentialsDefinition(empty ? WeightedList.of() : WeightedList.of(spawnData))
-                .lootTablesToEject(lootTables)
-                .build();
-        var fullConfig = new net.minecraft.world.level.block.entity.trialspawner.TrialSpawner.FullConfig(
-                Holder.direct(normalConfig), Holder.direct(normalConfig), cooldownLength, playerRange);
-        Field tsField = net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity.class
-                .getDeclaredField("trialSpawner");
-        tsField.setAccessible(true);
-        tsField.set(be, new net.minecraft.world.level.block.entity.trialspawner.TrialSpawner(
-                fullConfig, be,
-                net.minecraft.world.level.block.entity.trialspawner.PlayerDetector.NO_CREATIVE_PLAYERS,
-                net.minecraft.world.level.block.entity.trialspawner.PlayerDetector.EntitySelector.SELECT_FROM_LEVEL));
+        String normalKey = missing ? "minecraft:missing" : "minecraft:trial_chamber/breeze/normal";
+        String ominousKey = "minecraft:trial_chamber/breeze/ominous";
+        if (registry) {
+            var input = new net.minecraft.nbt.CompoundTag();
+            input.putString("normal_config", normalKey);
+            input.putString("ominous_config", ominousKey);
+            be.loadCustomOnly(net.minecraft.world.level.storage.TagValueInput.create(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries, input));
+            var saved = be.saveCustomOnly(official.registries);
+            if (missing) input.remove("normal_config");
+            if (!saved.equals(input)) {
+                throw new IllegalStateException(name + " unexpected saved holders " + saved);
+            }
+        } else {
+            // 自定义配置：只刷僵尸、一次一只、短冷却；不祥场景挂两张战利品表和 40 刻不祥物品冷却。
+            net.minecraft.nbt.CompoundTag entityTag = new net.minecraft.nbt.CompoundTag();
+            entityTag.putString("id", entityId);
+            var spawnData = new net.minecraft.world.level.SpawnData(entityTag,
+                    java.util.Optional.empty(), java.util.Optional.empty());
+            var lootTables = ominousTest
+                    ? WeightedList.<net.minecraft.resources.ResourceKey<net.minecraft.world.level.storage.loot.LootTable>>builder()
+                            .add(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_CONSUMABLES, 1)
+                            .add(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY, 1)
+                            .build()
+                    : WeightedList.of(net.minecraft.world.level.storage.loot.BuiltInLootTables.SPAWNER_TRIAL_CHAMBER_KEY);
+            var normalConfig = net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerConfig.builder()
+                    .totalMobs(totalMobs)
+                    .simultaneousMobs(simultaneousMobs)
+                    .totalMobsAddedPerPlayer(addedPerPlayer)
+                    .simultaneousMobsAddedPerPlayer(addedPerPlayer)
+                    .spawnPotentialsDefinition(empty ? WeightedList.of() : WeightedList.of(spawnData))
+                    .lootTablesToEject(lootTables)
+                    .build();
+            var fullConfig = new net.minecraft.world.level.block.entity.trialspawner.TrialSpawner.FullConfig(
+                    Holder.direct(normalConfig), Holder.direct(normalConfig), cooldownLength, playerRange);
+            Field tsField = net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity.class
+                    .getDeclaredField("trialSpawner");
+            tsField.setAccessible(true);
+            tsField.set(be, new net.minecraft.world.level.block.entity.trialspawner.TrialSpawner(
+                    fullConfig, be,
+                    net.minecraft.world.level.block.entity.trialspawner.PlayerDetector.NO_CREATIVE_PLAYERS,
+                    net.minecraft.world.level.block.entity.trialspawner.PlayerDetector.EntitySelector.SELECT_FROM_LEVEL));
+        }
         level.putBlockEntity(be);
 
         ServerPlayer player = new ServerPlayer(official.server, level,
@@ -20260,7 +20281,7 @@ public final class MobOracle {
                     player.addEffect(new net.minecraft.world.effect.MobEffectInstance(
                             net.minecraft.world.effect.MobEffects.BAD_OMEN, 600, 1));
                 }
-                if (killTick > 0 && tick == killTick) {
+                if (tick == killTick || tick == secondKill) {
                     for (Entity e : new ArrayList<>(level.tracked)) {
                         if (e instanceof Mob mob) {
                             mob.discard();
@@ -20354,6 +20375,9 @@ public final class MobOracle {
         }
         frames.append(']');
         // 确认场景真的走了预期的完整流程，防止空对拍。
+        if (registry && !missing && (maxTotalSpawned != 2 || seen.size() != 2)) {
+            throw new IllegalStateException(name + " expected two breezes, got " + seen.size());
+        }
         if (noDisplay) {
             if (maxState != 0 || maxTotalSpawned != 0 || maxRegistered != 0) {
                 throw new IllegalStateException(name + " activated with no display entity");
@@ -20399,6 +20423,9 @@ public final class MobOracle {
                 + ",\"ticksBetweenItemSpawners\":" + ticksBetweenItemSpawners
                 + ",\"badOmenTick\":" + badOmenTick
                 + ",\"killTick\":" + killTick
+                + ",\"secondKill\":" + secondKill
+                + (registry ? ",\"normalKey\":" + jsonString(normalKey)
+                        + ",\"ominousKey\":" + jsonString(ominousKey) : "")
                 + ",\"inactive\":" + inactive + ",\"empty\":" + empty
                 + ",\"modeTest\":" + modeTest
                 + ",\"ominousTest\":" + ominousTest

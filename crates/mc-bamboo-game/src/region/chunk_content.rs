@@ -319,7 +319,16 @@ pub(crate) fn encode_block_entity(
     // 键优先，不用读盘旧值盖掉运行时改过的内容。
     let raw = parts.chunk().preserved_block_entity(x, y, z);
     let state = BlockState(parts.chunk().block(x, y, z));
-    let saved = crate::structure_editor::additional(name, state, raw);
+    let live = parts.live_additional(world_pos);
+    // 活试炼刷怪笼已解析两份配置，存档时只需清理已省略的旧键。
+    // Live trial spawners already resolved both holders. Only remove stale keys on save.
+    let saved = if name == "minecraft:trial_spawner" && live.is_some() {
+        let keys = mc_bamboo_blocks::behaviour::trial_spawner::TRIAL_SPAWNER_KEYS;
+        entry.omit.extend(keys.iter().copied().map(str::to_owned));
+        None
+    } else {
+        crate::structure_editor::additional(name, state, raw)
+    };
     if name == "minecraft:brushable_block" {
         entry
             .omit
@@ -332,7 +341,7 @@ pub(crate) fn encode_block_entity(
     }
     // 会动的方块实体自己的键。有活实例时由活实例全权负责，避免读盘旧值盖掉已清空的可选键；
     // 没有活实例时才回落到 `resave_additional` 或官方默认值。
-    match parts.live_additional(world_pos) {
+    match live {
         Some(Ok(additional)) => {
             for (key, value) in additional {
                 entry.put(&key, value);

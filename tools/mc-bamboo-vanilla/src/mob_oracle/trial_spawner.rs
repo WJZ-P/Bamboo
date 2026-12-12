@@ -46,6 +46,9 @@ pub(super) struct TrialSpawnerCase {
     #[serde(default)]
     bad_omen_tick: i32,
     kill_tick: i32,
+    second_kill: i32,
+    normal_key: Option<String>,
+    ominous_key: Option<String>,
     #[serde(default)]
     mode_test: bool,
     inactive: bool,
@@ -196,6 +199,17 @@ impl TrialSpawnerCase {
     }
 
     fn spawner(&self, broken: &str) -> TrialSpawner {
+        if let (Some(normal), Some(ominous)) = (&self.normal_key, &self.ominous_key) {
+            let tag = Tag::Compound(vec![
+                ("normal_config".into(), Tag::String(normal.clone())),
+                ("ominous_config".into(), Tag::String(ominous.clone())),
+            ]);
+            let mut spawner = TrialSpawner::read(&tag, TrialSpawnerState::Inactive, false);
+            if broken == "trial_spawner_missing_registry" {
+                spawner.config = FullConfig::default();
+            }
+            return spawner;
+        }
         let kind = if broken == "trial_spawner_wrong_entity" {
             "minecraft:skeleton"
         } else {
@@ -297,8 +311,7 @@ impl Report {
                 }
                 // 到点把已刷出的怪全部清掉，模拟被打死。
                 // 改坏确认 `trial_spawner_no_kill`：故意不清怪，让状态机永远停在 active。
-                if case.kill_tick > 0
-                    && index == case.kill_tick as usize
+                if [case.kill_tick, case.second_kill].contains(&(index as i32))
                     && broken != "trial_spawner_no_kill"
                 {
                     let doomed: Vec<i32> = level
@@ -407,6 +420,7 @@ impl Report {
         self.label_break(
             before,
             &[
+                ("trial_spawner_missing_registry", "trial_spawner_registry_"),
                 ("trial_spawner_far_player", "trial_spawner_"),
                 ("trial_spawner_no_kill", "trial_spawner_"),
                 ("trial_spawner_wrong_entity", "trial_spawner_"),
