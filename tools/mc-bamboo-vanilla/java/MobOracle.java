@@ -1070,6 +1070,7 @@ public final class MobOracle {
                     "guardian_thorns_static", "guardian_thorns_moving",
                     "guardian_thorns_arrow",
                     "laser_mob_victim_squid", "laser_mob_victim_axolotl",
+                    "laser_prey_squid", "laser_prey_glow_squid", "laser_prey_axolotl",
                     "laser_interrupt_close", "laser_interrupt_wall",
                     "laser_interrupt_kill", "laser_interrupt_creative",
                     "elder_fatigue_survival", "elder_fatigue_adventure",
@@ -30554,7 +30555,8 @@ public final class MobOracle {
         boolean laser = name.startsWith("laser_");
         boolean flop = name.startsWith("guardian_flop");
         boolean thorns = name.startsWith("guardian_thorns_");
-        boolean mobVictim = name.startsWith("laser_mob_victim_");
+        boolean prey = name.startsWith("laser_prey_");
+        boolean mobVictim = name.startsWith("laser_mob_victim_") || prey;
         boolean interrupt = name.startsWith("laser_interrupt_");
         boolean fatigue = name.startsWith("elder_fatigue_");
         boolean home = name.startsWith("elder_home_");
@@ -30564,7 +30566,7 @@ public final class MobOracle {
         // Thorns scenes focus on the reflection itself (hurt at tick 5 plus one
         // tick); longer wandering motion is subject to Math.sin/cos platform diffs.
         int ticks = thorns || fatigue ? 6 : (home ? 40
-                : (laser || mobVictim || interrupt ? 100 : 200));
+                : (prey ? 115 : laser || mobVictim || interrupt ? 100 : 200));
         double[] guardianAt = home ? new double[] {30.5, 62.0, 0.5}
                 : flop ? new double[] {0.5, 61.0, 0.5}
                 : new double[] {0.5, 62.0, 0.5};
@@ -30595,7 +30597,10 @@ public final class MobOracle {
                 // The flop scene drains the pool so the guardian stands on stone.
                 if (!flop) {
                     for (int y = 61; y <= 63; y++) {
-                        world.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
+                        // 单独捕食用一条直水渠，保持光束畅通并限制命中后的游动。
+                        // A straight channel keeps the beam clear and confines post-hit swimming.
+                        boolean wall = prey && (z != 0 || x < 0);
+                        world.blocks.put(BlockPos.asLong(x, y, z), (wall ? Blocks.STONE : Blocks.WATER).defaultBlockState());
                     }
                 }
             }
@@ -30634,7 +30639,9 @@ public final class MobOracle {
         // Mob-victim scenes: a squid / axolotl target (both accepted by the selector).
         net.minecraft.world.entity.Mob victim = null;
         if (mobVictim) {
-            victim = name.contains("squid")
+            victim = name.endsWith("glow_squid")
+                    ? (Mob) EntityTypes.GLOW_SQUID.create(world, EntitySpawnReason.COMMAND)
+                    : name.contains("squid")
                     ? (net.minecraft.world.entity.Mob) EntityTypes.SQUID
                             .create(world, EntitySpawnReason.COMMAND)
                     : (net.minecraft.world.entity.Mob) EntityTypes.AXOLOTL
@@ -30664,7 +30671,7 @@ public final class MobOracle {
                 : new double[] {thorns ? 1.5 : 8.5, 61.0, 0.5};
         ServerPlayer player = null;
         Bytes playerSink = null;
-        if (laser || thorns || interrupt || fatigue) {
+        if (!prey && (laser || thorns || interrupt || fatigue)) {
             GameProfile profile = new GameProfile(new UUID(1L, 2L), "GuardianTarget");
             player = new ServerPlayer(official.server, world, profile,
                     ClientInformation.createDefault());
@@ -30817,7 +30824,7 @@ public final class MobOracle {
                 + ",\"interrupt\":" + (interrupt ? "{\"tick\":30,\"kind\":\""
                         + name.substring(name.lastIndexOf('_') + 1) + "\"}" : "null")
                 + ",\"victim\":" + (victim == null ? "null"
-                        : "{\"kind\":" + (name.contains("squid") ? "92" : "93")
+                        : "{\"kind\":" + (name.endsWith("glow_squid") ? "94" : name.contains("squid") ? "92" : "93")
                         + ",\"position\":[" + Double.doubleToRawLongBits(8.5) + ','
                         + Double.doubleToRawLongBits(62.0) + ','
                         + Double.doubleToRawLongBits(0.5) + "],\"seed\":42003}")

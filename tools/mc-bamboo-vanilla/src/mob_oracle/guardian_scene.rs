@@ -23,6 +23,7 @@ fn scene_kind(kind: i32) -> MobType {
         91 => MobType::ElderGuardian,
         92 => MobType::Squid,
         93 => MobType::Axolotl,
+        94 => MobType::GlowSquid,
         _ => unreachable!("unknown guardian kind {kind}"),
     }
 }
@@ -387,6 +388,9 @@ impl GuardianCase {
             // Scene-level break-self-test: break the attack duration / the
             // thorns "not moving" condition.
             match break_test {
+                Some("guardian_prey") => {
+                    mob.target_goals.goals.clear();
+                }
                 Some("guardian_attack_duration") => {
                     mob.guardian.attack_duration_override =
                         if self.guardian.kind == 91 { 59 } else { 79 };
@@ -674,6 +678,7 @@ impl Report {
         let mut level = case.level();
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
+        let before = self.mismatches.len();
         let guardian = case.spawn(&mut level, &mut ticks, self.break_test.as_deref());
         let victim_uid = spawn_victim(case, &mut level, &mut ticks);
         let player_uid = case.player.as_ref().map_or(-1, |setup| setup.uid);
@@ -839,6 +844,19 @@ impl Report {
                 return;
             }
         }
+        if case.name.starts_with("laser_prey_")
+            && (!case
+                .frames
+                .iter()
+                .any(|frame| Some(frame.guardian.attack_target) == victim_uid)
+                || !case
+                    .frames
+                    .windows(2)
+                    .any(|frames| frames[1].victim_health != frames[0].victim_health))
+        {
+            self.mismatch(format!("{}: no laser hit on prey", case.name));
+        }
+        self.label_break(before, &[("guardian_prey", "laser_prey_")], &case.name);
         let laser_ticks = case
             .frames
             .iter()
