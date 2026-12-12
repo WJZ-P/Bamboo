@@ -35789,6 +35789,34 @@ public final class MobOracle {
              * other scenes still run none (without a container `scheduleTick` drops them).
              */
             boolean blockTicks;
+            /**
+             * 方块活起来：假世界按真区块写方块（`FakeLevel.liveBlocks`），每刻照 `ServerLevel.tick` 的
+             * 次序跑计划刻、方块事件（`runBlockEvents`）、实体和方块实体（`tickBlockEntities`）。
+             * 活塞、钟、音符盒、末影箱这些 `blockEvent` 和移动中的活塞才真的动起来。
+             *
+             * Live blocks: the fake level writes blocks as a real chunk would
+             * (`FakeLevel.liveBlocks`) and every tick runs scheduled ticks, block events
+             * (`runBlockEvents`), entities and block entities (`tickBlockEntities`) in
+             * `ServerLevel.tick` order, so pistons, bells, note blocks and ender chests really move.
+             */
+            boolean liveBlocks;
+            /**
+             * 逐刻比每名玩家的位置原始位和所在维度，以及每个场景实体的位置原始位。
+             *
+             * Compare every player's position bits and dimension, and every scene entity's
+             * position bits, per tick.
+             */
+            boolean trace;
+            /**
+             * 第二个维度：再建一个下界假世界（`netherBlocks` 是它的方块），和主世界一起登记进服务端的
+             * 维度表，每刻在主世界之后照同样的次序 tick；玩家经传送门换过去。
+             *
+             * A second dimension: one more fake level for the nether (`netherBlocks` are its
+             * blocks), registered with the overworld in the server's level map and ticked in the
+             * same order right after it every tick; players travel there through portals.
+             */
+            boolean nether;
+            final List<Object[]> netherBlocks = new ArrayList<>();
 
             Sc(String name, int ticks) {
                 this.name = "player_event_" + name;
@@ -35804,6 +35832,13 @@ public final class MobOracle {
 
             Sc block(int x, int y, int z, BlockState state) {
                 blocks.add(new Object[] {new BlockPos(x, y, z), state});
+                return this;
+            }
+
+            /** 下界的一格方块（打开 `nether`）。 / One nether cell (turns `nether` on). */
+            Sc netherBlock(int x, int y, int z, BlockState state) {
+                nether = true;
+                netherBlocks.add(new Object[] {new BlockPos(x, y, z), state});
                 return this;
             }
 
@@ -35863,6 +35898,19 @@ public final class MobOracle {
 
             Sc closeContainer(int tick, int player) {
                 act(tick, "closeContainer", player);
+                return this;
+            }
+
+            /**
+             * 直接写一格方块（flags 3，带邻居更新），排在这一刻的包之前，和 `hurt` 一样。
+             *
+             * Write one cell directly (flags 3, with neighbour updates), before this tick's
+             * packets like `hurt`.
+             */
+            Sc setBlock(int tick, int x, int y, int z, BlockState state) {
+                JsonObject a = act(tick, "setBlock", 0);
+                a.add("pos", spawnInts(x, y, z));
+                a.addProperty("state", Block.getId(state));
                 return this;
             }
 
@@ -36040,6 +36088,83 @@ public final class MobOracle {
          * goes by what the client reports. A client claiming to be airborne while standing on the
          * leaf contradicts itself and is not compared.
          */
+        /**
+         * 活塞推玩家：方块活起来的场景（`liveBlocks`）。第 3 刻在活塞背后放一块红石块，邻居更新让
+         * 活塞排一个方块事件，`runBlockEvents` 伸出、移动中的活塞方块实体逐刻推开站在活塞前面的玩家。
+         * 逐刻比玩家的位置（`trace`）和游戏事件。
+         *
+         * A piston pushes the player (a `liveBlocks` scene): on tick 3 a redstone block lands
+         * behind the piston, the neighbour update queues a block event, `runBlockEvents` extends
+         * it and the moving piston block entity pushes the player in front of it tick by tick.
+         * Compares the player's position (`trace`) and the game events per tick.
+         */
+        private static void pistons(List<Sc> all) {
+            BlockState west = Blocks.PISTON.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.piston.PistonBaseBlock.FACING, Direction.WEST);
+            Sc push = new Sc("piston_push", 16);
+            push.liveBlocks = true;
+            push.trace = true;
+            push.block(5, 64, 0, west);
+            push.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            push.setBlock(3, 6, 64, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
+            all.add(push);
+
+            // 玩家坐在船上，活塞推船：船按 `MoverType.PISTON` 挪开，乘客跟着载具走。
+            // The player sits in a boat and a piston pushes the boat: it moves with
+            // `MoverType.PISTON` and the passenger follows the vehicle.
+            Sc boat = new Sc("piston_push_boat", 20);
+            boat.liveBlocks = true;
+            boat.trace = true;
+            boat.entity("oak_boat", 4.5, 64.0, 0.5);
+            boat.block(6, 64, 0, west);
+            boat.player(3.5, 64.0, 0.5, -90.0F, 0.0F);
+            boat.interact(2, 0, 0, MAIN, false);
+            boat.setBlock(6, 7, 64, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
+            all.add(boat);
+
+            // 活塞把玩家推进下界传送门：推动时 `applyEffectsFromBlocks` 让玩家进门，计时满了换到下界，
+            // 落在那边早就建好的门里；逐刻比到换维度之后几刻。
+            // A piston pushes the player into a nether portal: `applyEffectsFromBlocks` during the
+            // push puts the player inside, and once the timer is up they move to the nether and land
+            // in the portal already built there; compared tick by tick until a few ticks after.
+            Sc portal = new Sc("piston_push_into_portal", 100);
+            portal.liveBlocks = true;
+            portal.trace = true;
+            portal.block(5, 64, 0, west);
+            netherPortal(portal, 3, false);
+            netherPortal(portal, 0, true);
+            for (int x = -2; x <= 2; x++) {
+                for (int z = -2; z <= 3; z++) {
+                    portal.netherBlock(x, 63, z, Blocks.OBSIDIAN.defaultBlockState());
+                }
+            }
+            portal.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            portal.setBlock(3, 6, 64, 0, Blocks.REDSTONE_BLOCK.defaultBlockState());
+            all.add(portal);
+        }
+
+        /**
+         * 沿 Z 的一座下界传送门：门在 `x` 这一列的 (y 64..66, z 0..1)，四周黑曜石框；`inNether` 时放进下界。
+         *
+         * A nether portal along Z: the portal fills (y 64..66, z 0..1) in column `x`, framed with
+         * obsidian; in the nether when `inNether`.
+         */
+        private static void netherPortal(Sc scene, int x, boolean inNether) {
+            BlockState portalState = Blocks.NETHER_PORTAL.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.NetherPortalBlock.AXIS, Direction.Axis.Z);
+            for (int y = 63; y <= 67; y++) {
+                for (int z = -1; z <= 2; z++) {
+                    boolean frame = y == 63 || y == 67 || z == -1 || z == 2;
+                    BlockState state = frame ? Blocks.OBSIDIAN.defaultBlockState() : portalState;
+                    if (inNether) {
+                        scene.netherBlock(x, y, z, state);
+                    } else {
+                        scene.block(x, y, z, state);
+                    }
+                }
+            }
+        }
+
         private static void dripleaf(List<Sc> all) {
             Sc stand = new Sc("dripleaf_stand", 130);
             stand.blockTicks = true;
@@ -36122,6 +36247,7 @@ public final class MobOracle {
             villagerInteraction(all);
             boatPickup(all);
             dripleaf(all);
+            pistons(all);
             honey(all);
             return all;
         }
@@ -38059,6 +38185,7 @@ public final class MobOracle {
             world.gameEventLog = new ArrayList<>();
             world.gameEventSources = true;
             world.respawnsPlayers = true;
+            world.liveBlocks = scene.liveBlocks;
             // 真的 `ServerLevel` 构造器就建好 `sleepStatus`；第二名玩家换游戏模式时
             // `updateSleepingPlayerList` 要用它。
             // A real `ServerLevel` builds `sleepStatus` in its constructor; a second player's
@@ -38067,7 +38194,13 @@ public final class MobOracle {
             setRule(official, GameRules.KEEP_INVENTORY, scene.keepInventory);
             put(ServerLevel.class, world, "blockEvents",
                     new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>());
+            put(ServerLevel.class, world, "blockEventsToReschedule",
+                    new ArrayList<net.minecraft.world.level.BlockEventData>());
             official.server.levels = java.util.Map.of(Level.OVERWORLD, world);
+            FakeLevel nether = scene.nether ? netherLevel(official, scene, world) : null;
+            if (nether != null) {
+                official.server.levels = java.util.Map.of(Level.OVERWORLD, world, Level.NETHER, nether);
+            }
             official.server.sequences = new RandomSequences();
             if (scene.rain) {
                 world.injectedRaining = true;
@@ -38096,8 +38229,12 @@ public final class MobOracle {
                 BlockState state = (BlockState) entry[1];
                 world.blocks.put(pos.asLong(), state);
                 if (state.hasBlockEntity()) {
-                    world.putBlockEntity(((net.minecraft.world.level.block.EntityBlock) state.getBlock())
-                            .newBlockEntity(pos, state));
+                    var be = ((net.minecraft.world.level.block.EntityBlock) state.getBlock())
+                            .newBlockEntity(pos, state);
+                    world.putBlockEntity(be);
+                    // 区块载入时 `registerAllBlockEntitiesAfterLevelLoad` 给每个方块实体绑 ticker。
+                    // On chunk load `registerAllBlockEntitiesAfterLevelLoad` binds every ticker.
+                    if (scene.liveBlocks && be != null) world.bindTicker(be);
                 }
                 blocks.add(spawnInts(pos.getX(), pos.getY(), pos.getZ(), Block.getId(state)));
             }
@@ -38152,7 +38289,18 @@ public final class MobOracle {
                 players.add(player);
                 connections.add(connection);
             }
-            if (scene.blockTicks) {
+            if (scene.liveBlocks) {
+                // 场景周围九个区块都有计划刻容器（Bamboo 一侧每个区块都在）。
+                // The nine chunks around the scene all hold tick containers (every chunk exists
+                // on the Bamboo side).
+                for (int cx = -1; cx <= 1; cx++) {
+                    for (int cz = -1; cz <= 1; cz++) {
+                        var chunk = new net.minecraft.world.level.ChunkPos(cx, cz);
+                        world.getBlockTicks().addContainer(chunk, new net.minecraft.world.ticks.LevelChunkTicks<>());
+                        world.getFluidTicks().addContainer(chunk, new net.minecraft.world.ticks.LevelChunkTicks<>());
+                    }
+                }
+            } else if (scene.blockTicks) {
                 world.getBlockTicks().addContainer(new net.minecraft.world.level.ChunkPos(0, 0),
                         new net.minecraft.world.ticks.LevelChunkTicks<>());
             }
@@ -38180,6 +38328,9 @@ public final class MobOracle {
             JsonArray freezePackets = new JsonArray();
             Method tickPlayer = ServerGamePacketListenerImpl.class.getDeclaredMethod("tickPlayer");
             tickPlayer.setAccessible(true);
+            Method runBlockEvents = ServerLevel.class.getDeclaredMethod("runBlockEvents");
+            runBlockEvents.setAccessible(true);
+            JsonArray traces = new JsonArray();
             world.gameEventLog.clear();
             JsonArray ticks = new JsonArray();
             JsonArray fires = new JsonArray();
@@ -38219,6 +38370,7 @@ public final class MobOracle {
             java.util.Arrays.fill(confirmAt, -1);
             for (int tick = 1; tick <= scene.ticks; tick++) {
                 world.gameTime++;
+                if (nether != null) nether.gameTime++;
                 // 这一刻该发的确认排在直接动作之后、脚本里的第一个包之前。
                 // This tick's confirmations go after the direct actions and before the script's
                 // first packet.
@@ -38226,7 +38378,7 @@ public final class MobOracle {
                 for (JsonObject action : scene.actions) {
                     if (action.get("tick").getAsInt() != tick) continue;
                     String kind = action.get("kind").getAsString();
-                    if (!confirmed && !kind.equals("hurt") && !kind.equals("teleport")) {
+                    if (!confirmed && !kind.equals("hurt") && !kind.equals("teleport") && !kind.equals("setBlock")) {
                         confirmed = true;
                         confirmTeleports(tick, connections, seenTeleport, confirmAt);
                     }
@@ -38291,6 +38443,11 @@ public final class MobOracle {
                         }
                         case "teleport" -> player.setPos(action.get("x").getAsDouble(),
                                 action.get("y").getAsDouble(), action.get("z").getAsDouble());
+                        case "setBlock" -> {
+                            JsonArray at = action.getAsJsonArray("pos");
+                            world.setBlock(new BlockPos(at.get(0).getAsInt(), at.get(1).getAsInt(), at.get(2).getAsInt()),
+                                    Block.stateById(action.get("state").getAsInt()), 3);
+                        }
                         case "move" -> {
                             connection.handleMovePlayer(
                                     new net.minecraft.network.protocol.game.ServerboundMovePlayerPacket.Pos(
@@ -38361,11 +38518,20 @@ public final class MobOracle {
                 if (!confirmed) confirmTeleports(tick, connections, seenTeleport, confirmAt);
                 // `ServerLevel.tick` 在实体之前跑到期的方块计划刻。
                 // `ServerLevel.tick` runs the due block ticks before the entities.
-                if (scene.blockTicks) {
+                if (scene.blockTicks || scene.liveBlocks) {
                     world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (pos, block) -> {
                         BlockState state = world.getBlockState(pos);
                         if (state.is(block)) state.tick(world, pos, world.getRandom());
                     });
+                }
+                if (scene.liveBlocks) {
+                    world.getFluidTicks().tick(world.gameTime, Integer.MAX_VALUE, (pos, fluid) -> {
+                        var state = world.getFluidState(pos);
+                        if (state.is(fluid)) state.tick(world, pos, world.getBlockState(pos));
+                    });
+                    // `ServerLevel.tick` 在实体之前跑排着的方块事件。
+                    // `ServerLevel.tick` runs the queued block events before the entities.
+                    runBlockEvents.invoke(world);
                 }
                 // `ServerChunkCache.tick` 的追踪在实体和连接刻之前。场景的玩家在同一区块，
                 // 第一批区块发出后的第 2 刻开始互相追踪。
@@ -38385,6 +38551,10 @@ public final class MobOracle {
                     world.tickNonPassenger(entity);
                 }
                 world.tracked.removeIf(Entity::isRemoved);
+                // `ServerLevel.tick` 的实体段之后是 `tickBlockEntities`。
+                // `tickBlockEntities` follows the entity part of `ServerLevel.tick`.
+                if (scene.liveBlocks) world.tickLiveBlockEntities();
+                if (nether != null) tickNether(nether, scene, runBlockEvents);
                 // 连接阶段：`ServerGamePacketListenerImpl.tick` 里的 `tickPlayer`。
                 // The connection phase: `tickPlayer` inside `ServerGamePacketListenerImpl.tick`.
                 for (RecordingListener connection : connections) {
@@ -38528,6 +38698,22 @@ public final class MobOracle {
                     for (ServerPlayer player : players) open.add(player.containerMenu.containerId);
                     menus.add(open);
                 }
+                if (scene.trace) {
+                    // 每名玩家 [x, y, z 的原始位, 维度（0 主世界、1 下界、2 末地）]，随后每个场景实体
+                    // [x, y, z 的原始位, 0]（移除了的是全 0）。
+                    // Per player [x, y, z bits, dimension (0 overworld, 1 nether, 2 end)], then per
+                    // scene entity [x, y, z bits, 0] (all zero once removed).
+                    JsonArray row = new JsonArray();
+                    for (ServerPlayer player : players) {
+                        var dim = player.level().dimension();
+                        row.add(traceRow(player.position(),
+                                dim == Level.NETHER ? 1 : dim == Level.END ? 2 : 0));
+                    }
+                    for (Entity entity : entities) {
+                        row.add(entity.isRemoved() ? traceRow(null, 0) : traceRow(entity.position(), 0));
+                    }
+                    traces.add(row);
+                }
             }
 
             JsonObject row = new JsonObject();
@@ -38584,7 +38770,101 @@ public final class MobOracle {
             }
             if (scene.rain) row.addProperty("rain", true);
             if (scene.noGrief) row.addProperty("noGrief", true);
+            if (scene.liveBlocks) row.addProperty("liveBlocks", true);
+            if (nether != null) {
+                JsonArray netherRows = new JsonArray();
+                for (Object[] entry : scene.netherBlocks) {
+                    BlockPos pos = (BlockPos) entry[0];
+                    netherRows.add(spawnInts(pos.getX(), pos.getY(), pos.getZ(), Block.getId((BlockState) entry[1])));
+                }
+                row.add("netherBlocks", netherRows);
+                nether.closeRealPoi();
+            }
+            if (scene.trace) {
+                row.addProperty("tracePositions", true);
+                row.add("trace", traces);
+            }
             return row + "\n";
+        }
+
+        /**
+         * 场景的下界假世界：维度类型、维度键和高度照下界，和主世界共用游戏事件记录，方块照场景放好，
+         * 传送门方块登记进真的 POI 管理器（`PortalForcer.findClosestPortalPosition` 要查）。
+         *
+         * The scene's nether fake level: nether dimension type, key and height, sharing the
+         * overworld's game event log, with the scene's blocks placed and the portal blocks
+         * registered in a real POI manager (`PortalForcer.findClosestPortalPosition` looks there).
+         */
+        private static FakeLevel netherLevel(Official official, Sc scene, FakeLevel world) throws Exception {
+            FakeLevel nether = FakeLevel.create(official);
+            nether.useDimensionHeight = true;
+            put(Level.class, nether, "dimensionTypeRegistration", official.registries
+                    .lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.NETHER));
+            put(Level.class, nether, "dimension", Level.NETHER);
+            ((TickingLevelData) nether.levelData).difficulty = Difficulty.byId(scene.difficulty);
+            nether.injectedSeaLevel = 32;
+            nether.gameTime = START_TIME;
+            nether.mayInteractAnywhere = true;
+            nether.listFresh = true;
+            nether.gameEventLog = world.gameEventLog;
+            nether.gameEventSources = true;
+            nether.respawnsPlayers = true;
+            nether.liveBlocks = scene.liveBlocks;
+            put(ServerLevel.class, nether, "sleepStatus", new net.minecraft.server.players.SleepStatus());
+            put(ServerLevel.class, nether, "blockEvents",
+                    new it.unimi.dsi.fastutil.objects.ObjectLinkedOpenHashSet<net.minecraft.world.level.BlockEventData>());
+            put(ServerLevel.class, nether, "blockEventsToReschedule",
+                    new ArrayList<net.minecraft.world.level.BlockEventData>());
+            put(ServerLevel.class, nether, "entityTickList", new net.minecraft.world.level.entity.EntityTickList());
+            put(ServerLevel.class, nether, "portalForcer", new net.minecraft.world.level.portal.PortalForcer(nether));
+            put(ServerLevel.class, world, "portalForcer", new net.minecraft.world.level.portal.PortalForcer(world));
+            for (Object[] entry : scene.netherBlocks) {
+                nether.blocks.put(((BlockPos) entry[0]).asLong(), (BlockState) entry[1]);
+            }
+            for (int cx = -1; cx <= 1; cx++) {
+                for (int cz = -1; cz <= 1; cz++) {
+                    var chunk = new net.minecraft.world.level.ChunkPos(cx, cz);
+                    nether.getBlockTicks().addContainer(chunk, new net.minecraft.world.ticks.LevelChunkTicks<>());
+                    nether.getFluidTicks().addContainer(chunk, new net.minecraft.world.ticks.LevelChunkTicks<>());
+                }
+            }
+            nether.enableRealPoi();
+            return nether;
+        }
+
+        /** 下界这一刻的 `ServerLevel.tick`：计划刻、方块事件、实体、方块实体。 */
+        private static void tickNether(FakeLevel nether, Sc scene, Method runBlockEvents) throws Exception {
+            if (scene.liveBlocks) {
+                nether.getBlockTicks().tick(nether.gameTime, Integer.MAX_VALUE, (pos, block) -> {
+                    BlockState state = nether.getBlockState(pos);
+                    if (state.is(block)) state.tick(nether, pos, nether.getRandom());
+                });
+                nether.getFluidTicks().tick(nether.gameTime, Integer.MAX_VALUE, (pos, fluid) -> {
+                    var state = nether.getFluidState(pos);
+                    if (state.is(fluid)) state.tick(nether, pos, nether.getBlockState(pos));
+                });
+                runBlockEvents.invoke(nether);
+            }
+            for (Entity entity : new ArrayList<>(nether.tracked)) {
+                if (entity.isRemoved()) continue;
+                Entity vehicle = entity.getVehicle();
+                if (vehicle != null) {
+                    if (!vehicle.isRemoved() && vehicle.hasPassenger(entity)) continue;
+                    entity.stopRiding();
+                }
+                nether.tickNonPassenger(entity);
+            }
+            nether.tracked.removeIf(Entity::isRemoved);
+            if (scene.liveBlocks) nether.tickLiveBlockEntities();
+        }
+
+        private static JsonArray traceRow(Vec3 at, int dimension) {
+            JsonArray one = new JsonArray();
+            one.add(at == null ? 0L : Double.doubleToRawLongBits(at.x));
+            one.add(at == null ? 0L : Double.doubleToRawLongBits(at.y));
+            one.add(at == null ? 0L : Double.doubleToRawLongBits(at.z));
+            one.add(dimension);
+            return one;
         }
 
         /**
@@ -46064,6 +46344,12 @@ public final class MobOracle {
             return (LevelChunk) level.getChunk(chunkX, chunkZ, ChunkStatus.FULL, false);
         }
 
+        /** 过传送门的 `placePortalTicket`：假世界的区块全在，没有票据表，丢掉。 */
+        @Override
+        public void addTicketWithRadius(net.minecraft.server.level.TicketType type,
+                net.minecraft.world.level.ChunkPos pos, int radius) {
+        }
+
         /** 蜜蜂找巢要用 `PoiManager`：临时目录里建一个空的官方实例。 */
         private net.minecraft.world.entity.ai.village.poi.PoiManager poiManager;
 
@@ -46528,6 +46814,179 @@ public final class MobOracle {
             blockEntities.put(be.getBlockPos().asLong(), be);
         }
 
+        /**
+         * 真区块口径：`setBlock` 照 `Level.setBlock` 和 `LevelChunk.setBlockState`（拆旧方块实体、
+         * `affectNeighborsAfterRemoval`、`onPlace`、建新方块实体、邻居和形状更新），`setBlockEntity` /
+         * `removeBlockEntity` 登记到 `blockEntities` 并照 `LevelChunk.updateBlockEntityTicker` 绑定
+         * ticker，[`tickLiveBlockEntities`] 照 `Level.tickBlockEntities` 逐个跑。只有打开它的场景这样，
+         * 别的场景照旧。
+         *
+         * Real-chunk semantics: `setBlock` follows `Level.setBlock` and `LevelChunk.setBlockState`,
+         * `setBlockEntity` / `removeBlockEntity` register in `blockEntities` and bind tickers as
+         * `LevelChunk.updateBlockEntityTicker` does, and [`tickLiveBlockEntities`] runs them as
+         * `Level.tickBlockEntities` does. Only scenes that turn it on; the rest are unchanged.
+         */
+        boolean liveBlocks;
+
+        /** 一个绑定的方块实体 ticker：`RebindableTickingBlockEntityWrapper` 的等价物。 */
+        private static final class LiveTicker {
+            net.minecraft.world.level.block.entity.BlockEntity be;
+            net.minecraft.world.level.block.entity.BlockEntityTicker<net.minecraft.world.level.block.entity.BlockEntity> ticker;
+            boolean removed;
+        }
+
+        private List<LiveTicker> liveTickers;
+        private List<LiveTicker> pendingTickers;
+        private Long2ObjectOpenHashMap<LiveTicker> tickerByPos;
+
+        /** `LevelChunk.updateBlockEntityTicker`：同一格已有 ticker 就原地换绑，没有就排到末尾。 */
+        @SuppressWarnings("unchecked")
+        void bindTicker(net.minecraft.world.level.block.entity.BlockEntity be) {
+            if (liveTickers == null) {
+                liveTickers = new ArrayList<>();
+                pendingTickers = new ArrayList<>();
+                tickerByPos = new Long2ObjectOpenHashMap<>();
+            }
+            long key = be.getBlockPos().asLong();
+            var ticker = (net.minecraft.world.level.block.entity.BlockEntityTicker<net.minecraft.world.level.block.entity.BlockEntity>)
+                    be.getBlockState().getTicker(this,
+                            (net.minecraft.world.level.block.entity.BlockEntityType<net.minecraft.world.level.block.entity.BlockEntity>) be.getType());
+            if (ticker == null) {
+                unbindTicker(key);
+                return;
+            }
+            LiveTicker bound = tickerByPos.get(key);
+            if (bound == null) {
+                bound = new LiveTicker();
+                tickerByPos.put(key, bound);
+                pendingTickers.add(bound);
+            }
+            bound.be = be;
+            bound.ticker = ticker;
+        }
+
+        /** `LevelChunk.removeBlockEntityTicker`。 */
+        void unbindTicker(long key) {
+            if (tickerByPos == null) return;
+            LiveTicker bound = tickerByPos.remove(key);
+            if (bound != null) bound.removed = true;
+        }
+
+        /** `Level.tickBlockEntities` 加 `BoundTickingBlockEntity.tick`。 */
+        void tickLiveBlockEntities() {
+            if (liveTickers == null) return;
+            liveTickers.addAll(pendingTickers);
+            pendingTickers.clear();
+            var iterator = liveTickers.iterator();
+            while (iterator.hasNext()) {
+                LiveTicker bound = iterator.next();
+                if (bound.removed) {
+                    iterator.remove();
+                    continue;
+                }
+                var be = bound.be;
+                if (be.isRemoved() || !be.hasLevel()) continue;
+                BlockPos pos = be.getBlockPos();
+                BlockState state = getBlockState(pos);
+                if (be.getType().isValid(state)) bound.ticker.tick(this, pos, state, be);
+            }
+        }
+
+        /** `LevelChunk.addAndRegisterBlockEntity` 的 `setBlockEntity` 和 ticker 部分。 */
+        private void registerLive(net.minecraft.world.level.block.entity.BlockEntity be) {
+            BlockPos pos = be.getBlockPos();
+            BlockState state = getBlockState(pos);
+            if (!state.hasBlockEntity()) return;
+            BlockState cached = be.getBlockState();
+            if (state != cached) {
+                if (!be.getType().isValid(state)) return;
+                be.setBlockState(state);
+            }
+            be.setLevel(this);
+            be.clearRemoved();
+            var old = blockEntities.put(pos.asLong(), be);
+            if (old != null && old != be) old.setRemoved();
+            bindTicker(be);
+        }
+
+        @Override
+        public void setBlockEntity(net.minecraft.world.level.block.entity.BlockEntity be) {
+            if (!liveBlocks) {
+                super.setBlockEntity(be);
+                return;
+            }
+            if (isInValidBounds(be.getBlockPos())) registerLive(be);
+        }
+
+        @Override
+        public void removeBlockEntity(BlockPos pos) {
+            if (!liveBlocks) {
+                super.removeBlockEntity(pos);
+                return;
+            }
+            if (!isInValidBounds(pos)) return;
+            var be = blockEntities.remove(pos.asLong());
+            if (be != null) be.setRemoved();
+            unbindTicker(pos.asLong());
+        }
+
+        /** 真区块口径的 `Level.setBlock`（见 [`liveBlocks`]）。 */
+        private boolean setBlockLive(BlockPos pos, BlockState state, int flags, int limit) {
+            if (!isInValidBounds(pos)) return false;
+            BlockState old = getBlockState(pos);
+            if (old == state) return false;
+            if (state.isAir()) {
+                blocks.remove(pos.asLong());
+            } else {
+                blocks.put(pos.asLong(), state);
+            }
+            chunkCache.clear();
+            Block block = state.getBlock();
+            boolean changed = !old.is(block);
+            boolean moved = (flags & 64) != 0;
+            boolean sideEffects = (flags & 256) == 0;
+            if (changed && old.hasBlockEntity() && !old.shouldChangedStateKeepBlockEntity(state)) {
+                if (sideEffects) {
+                    var be = getBlockEntity(pos);
+                    if (be != null) be.preRemoveSideEffects(pos, old);
+                }
+                removeBlockEntity(pos);
+            }
+            if ((changed || block instanceof net.minecraft.world.level.block.BaseRailBlock)
+                    && ((flags & 1) != 0 || moved)) {
+                old.affectNeighborsAfterRemoval(this, pos, moved);
+            }
+            if (!getBlockState(pos).is(block)) return true;
+            if ((flags & 512) == 0) state.onPlace(this, pos, old, moved);
+            if (state.hasBlockEntity() && getBlockState(pos).is(block)) {
+                var be = blockEntities.get(pos.asLong());
+                if (be != null && !be.isValidBlockState(state)) {
+                    removeBlockEntity(pos);
+                    be = null;
+                }
+                if (be == null) {
+                    be = ((net.minecraft.world.level.block.EntityBlock) block).newBlockEntity(pos, state);
+                    if (be != null) registerLive(be);
+                } else {
+                    be.setBlockState(state);
+                    bindTicker(be);
+                }
+            }
+            if (getBlockState(pos) != state) return true;
+            if ((flags & 1) != 0) {
+                updateNeighborsAt(pos, old.getBlock());
+                if (state.hasAnalogOutputSignal()) updateNeighbourForOutputSignal(pos, block);
+            }
+            if ((flags & 16) == 0 && limit > 0) {
+                int shapeFlags = flags & -34;
+                old.updateIndirectNeighbourShapes(this, pos, shapeFlags, limit - 1);
+                state.updateNeighbourShapes(this, pos, shapeFlags, limit - 1);
+                state.updateIndirectNeighbourShapes(this, pos, shapeFlags, limit - 1);
+            }
+            updateRealPoi(pos, old, state);
+            return true;
+        }
+
         /** 关闭真 POI 管理器并清理临时目录。 */
         void closeRealPoi() {
             if (realPoi != null) {
@@ -46547,6 +47006,17 @@ public final class MobOracle {
         public net.minecraft.world.level.block.entity.BlockEntity getBlockEntity(BlockPos pos) {
             if (!isInsideBuildHeight(pos)) {
                 return null;
+            }
+            if (liveBlocks) {
+                // `LevelChunk.getBlockEntity(pos, IMMEDIATE)`：没有就当场建一个登记上。
+                // `LevelChunk.getBlockEntity(pos, IMMEDIATE)`: build and register one if missing.
+                var be = blockEntities.get(pos.asLong());
+                BlockState state = getBlockState(pos);
+                if (be == null && state.hasBlockEntity()) {
+                    be = ((net.minecraft.world.level.block.EntityBlock) state.getBlock()).newBlockEntity(pos, state);
+                    if (be != null) registerLive(be);
+                }
+                return be;
             }
             if (blockEntities != null) {
                 var be = blockEntities.get(pos.asLong());
@@ -46702,6 +47172,7 @@ public final class MobOracle {
          *  依赖区块缓存，这里直接写表即可。 */
         @Override
         public boolean setBlock(BlockPos pos, BlockState state, int flags, int limit) {
+            if (liveBlocks) return setBlockLive(pos, state, flags, limit);
             BlockState old = getBlockState(pos);
             // 假世界不跑 `onPlace`；霜冰的 `onPlace` 用世界随机源抽融化延迟。
             // The fake level skips `onPlace`; frosted ice draws its melt delay
@@ -46758,6 +47229,11 @@ public final class MobOracle {
 
         @Override
         public boolean removeBlock(BlockPos pos, boolean moving) {
+            if (liveBlocks) {
+                // `Level.removeBlock`：换成这格流体的方块，flags 3，移动时再加 64。
+                // `Level.removeBlock`: the cell's fluid as a block, flags 3, plus 64 when moving.
+                return setBlock(pos, getFluidState(pos).createLegacyBlock(), 3 | (moving ? 64 : 0));
+            }
             BlockState old = getBlockState(pos);
             blocks.remove(pos.asLong());
             if (blockEntities != null) {
@@ -47433,6 +47909,22 @@ public final class MobOracle {
         @Override
         public void removePlayerImmediately(ServerPlayer player, RemovalReason reason) {
             if (respawnsPlayers) player.remove(reason);
+            // 换维度：真世界的实体管理器在 `remove` 的回调里把玩家移出玩家表和实体 tick 表，
+            // `teleport` 随后 `unsetRemoved`，这里照样移出，免得旧维度接着 tick 他。
+            // Changing dimension: a real level's entity manager drops the player from the player
+            // and tick lists in the `remove` callbacks before `teleport` calls `unsetRemoved`;
+            // drop them here too so the old level stops ticking the player.
+            if (reason == RemovalReason.CHANGED_DIMENSION) {
+                playersList().remove(player);
+                tracked.remove(player);
+            }
+        }
+
+        /** `ServerLevel.addDuringTeleport`：玩家进玩家表，都进 tick 表。 */
+        @Override
+        public void addDuringTeleport(Entity entity) {
+            if (entity instanceof ServerPlayer player) playersList().add(player);
+            tracked.add(entity);
         }
 
         /** 下一次 `addFreshEntity` 要用的种子（只在刷怪蛋场景里设）。 */

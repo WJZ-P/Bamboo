@@ -93,6 +93,12 @@ pub(super) struct PlayerEventsCase {
     /// 逐刻每名玩家完成的场景进度。 / Scene advancements completed per player and tick.
     #[serde(default)]
     awarded: Vec<Vec<Vec<String>>>,
+    /// 场景有 `tracePositions` 时每刻每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体的
+    /// `[x, y, z 的原始位, 0]`。
+    /// With `tracePositions`, every player's `[x, y, z bits, dimension]` per tick, then every
+    /// scene entity's `[x, y, z bits, 0]`.
+    #[serde(default)]
+    trace: Vec<Vec<[i64; 4]>>,
     /// 场景的其余部分（刻数、方块、玩家、实体、动作），原样交给游戏层。
     /// The rest of the scene (ticks, blocks, players, entities, actions), handed on as is.
     #[serde(flatten)]
@@ -136,6 +142,22 @@ fn comparable_sound(sound: &[i64; 7]) -> [i64; 7] {
         sound[3] = 0;
     }
     sound
+}
+
+/// 把原始位的位置换成看得懂的样子，只用在差异信息里。
+///
+/// The raw-bit positions in a readable form, only for mismatch messages.
+fn readable_trace(rows: &[[i64; 4]]) -> Vec<String> {
+    rows.iter()
+        .map(|[x, y, z, dimension]| {
+            format!(
+                "{},{},{} d{dimension}",
+                f64::from_bits(*x as u64),
+                f64::from_bits(*y as u64),
+                f64::from_bits(*z as u64)
+            )
+        })
+        .collect()
 }
 
 /// 把原始位的声音换成看得懂的样子，只用在差异信息里。
@@ -333,6 +355,17 @@ impl Report {
                         "{name} tick {}: official heard {heard:?}, bamboo heard {:?}",
                         index + 1,
                         tick.heard
+                    ));
+                }
+            }
+            if !case.trace.is_empty() {
+                let trace = case.trace.get(index).map_or(&[][..], Vec::as_slice);
+                if trace != tick.trace.as_slice() {
+                    self.mismatch(format!(
+                        "{name} tick {}: official positions {:?}, bamboo {:?}",
+                        index + 1,
+                        readable_trace(trace),
+                        readable_trace(&tick.trace)
                     ));
                 }
             }

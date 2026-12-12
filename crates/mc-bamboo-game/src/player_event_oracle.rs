@@ -65,6 +65,13 @@ pub struct PlayerEvent {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerEventTick {
     pub events: Vec<PlayerEvent>,
+    /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
+    /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
+    ///
+    /// With `tracePositions`, every player's `[x, y, z bits, dimension]` followed by every
+    /// scene entity's `[x, y, z bits, 0]` (all zero once removed), empty otherwise. Dimension
+    /// 0 is the overworld, 1 the nether, 2 the end.
+    pub trace: Vec<[i64; 4]>,
     /// 场景有 `watch` 时每名玩家的 `remainingFireTicks`，否则为空。
     /// Each player's `remainingFireTicks` when the scene has `watch`, empty otherwise.
     pub fires: Vec<i32>,
@@ -644,14 +651,21 @@ impl ClientTeleports {
 /// (index 0 is tick 1).
 pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, String> {
     let (inbox, receiver) = crate::inbound::channel();
-    let mut world = crate::World::new_infinite_flat_for_tests(
-        crate::WorldConfig {
-            islands: false,
-            island_threads: 0,
-            ..Default::default()
-        },
-        receiver,
-    );
+    let nether_blocks = match scene.get("netherBlocks") {
+        Some(_) => Some(list(scene, "netherBlocks")?),
+        None => None,
+    };
+    let mut world = match nether_blocks {
+        Some(cells) => dimension_world(receiver, cells)?,
+        None => crate::World::new_infinite_flat_for_tests(
+            crate::WorldConfig {
+                islands: false,
+                island_threads: 0,
+                ..Default::default()
+            },
+            receiver,
+        ),
+    };
     world
         .master
         .global
@@ -743,7 +757,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     }
     world.master.global.restore_game_time(START_TIME);
     let time = world.master.global.time();
-    world.islands.region.start_clock(time);
+    for island in world.islands.parked_mut() {
+        island.region.start_clock(time);
+    }
     world.publish_global();
 
     // 场景有 `hear` 时逐刻比实体年龄、两只手和 0 号玩家收到的这几种声音。
@@ -767,6 +783,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         None => None,
     };
     let freeze_trace = scene.get("freezeTrace").and_then(Value::as_bool) == Some(true);
+    let trace_positions = scene.get("tracePositions").and_then(Value::as_bool) == Some(true);
     let mut captures = Vec::new();
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
     let mut uids: Vec<EntityUid> = Vec::new();
@@ -891,6 +908,12 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         region.sound_effects.clear();
         region.snowflakes.clear();
     }
+    // 别的维度的岛也录游戏事件：玩家换过去以后他的事件在那边。
+    // Record game events on the other dimensions' islands too: a player who moved there
+    // posts their events there.
+    for island in world.islands.parked_mut() {
+        island.region.game_event_listeners.observed = Some(Vec::new());
+    }
 
     let quota = Arc::new(AtomicUsize::new(0));
     let send = |player: usize, request: PlayRequest| -> Result<(), String> {
@@ -937,7 +960,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 continue;
             }
             let kind = text(action, "kind")?;
-            let direct = matches!(kind, "hurt" | "teleport");
+            let direct = matches!(kind, "hurt" | "teleport" | "setBlock");
             if direct && sent {
                 return Err(format!(
                     "tick {tick}: a direct action ({kind}) must come before this tick's packets"
@@ -1108,6 +1131,22 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 // 客户端一刻的移动：带坐标的移动包，再 `client_tick_end`。
                 // One client tick of movement: a move packet with a position, then
                 // `client_tick_end`.
+                "setBlock" => {
+                    // 直接写一格方块，flags 3（带邻居更新），和官方一侧一样排在这一刻的包之前。
+                    // Write one cell directly with flags 3 (neighbour updates), before this
+                    // tick's packets as on the official side.
+                    let [x, y, z] = ints::<3>(field(action, "pos")?)?;
+                    let state = u32::try_from(int(action, "state")?)
+                        .map_err(|_| "bad block state".to_owned())?;
+                    let region = &mut world.islands.region;
+                    let (mut level, ticks) = region.block_level();
+                    let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    blocks.set_block(
+                        BlockPos::new(x, y, z),
+                        mc_bamboo_blocks::BlockState(state),
+                        3,
+                    );
+                }
                 "move" => {
                     send(
                         player,
@@ -1177,12 +1216,58 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         }
         world.tick_unpaced();
         client.receive(&world, tick);
+        // 位置轨迹按玩家现在所在的岛找（换了维度就在那个维度的岛上）。
+        // The position trace looks each player up on the island they are on now (the other
+        // dimension's island after a change).
+        let trace = if trace_positions {
+            let mut rows: Vec<[i64; 4]> = senders
+                .iter()
+                .map(|(id, _)| {
+                    world
+                        .islands
+                        .parked()
+                        .find_map(|island| {
+                            let player = island.region.players.get(id)?;
+                            let dimension = match crate::island::dim_of(island.id) {
+                                mc_bamboo_core::DimId::Overworld => 0,
+                                mc_bamboo_core::DimId::Nether => 1,
+                                mc_bamboo_core::DimId::End => 2,
+                            };
+                            let [x, y, z] = position_bits(player.position());
+                            Some([x, y, z, dimension])
+                        })
+                        .unwrap_or([0; 4])
+                })
+                .collect();
+            let home = &world.islands.region;
+            rows.extend(uids.iter().map(|&uid| {
+                home.entities.get(uid).map_or([0; 4], |entity| {
+                    let [x, y, z] = position_bits(entity.position);
+                    [x, y, z, 0]
+                })
+            }));
+            rows
+        } else {
+            Vec::new()
+        };
+        // 家岛之外的岛这一刻录下的游戏事件排在家岛的之后。
+        // Game events the other islands recorded this tick come after home's.
+        let mut elsewhere = Vec::new();
+        for island in world.islands.parked_mut() {
+            if island.id == mc_bamboo_world::director::HOME_REGION {
+                continue;
+            }
+            if let Some(events) = island.region.game_event_listeners.observed.as_mut() {
+                elsewhere.append(events);
+            }
+        }
         let region = &mut world.islands.region;
-        let seen = region
+        let mut seen = region
             .game_event_listeners
             .observed
             .replace(Vec::new())
             .unwrap_or_default();
+        seen.append(&mut elsewhere);
         let heard = std::mem::take(&mut region.sound_effects);
         let sounds = if watch.is_empty() {
             Vec::new()
@@ -1357,6 +1442,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             }));
         }
         out.push(PlayerEventTick {
+            trace,
             awarded,
             events,
             fires,
@@ -1374,6 +1460,84 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         });
     }
     Ok(out)
+}
+
+/// 位置的三个原始位。 / The raw bits of a position.
+fn position_bits(at: mc_bamboo_core::Vec3) -> [i64; 3] {
+    [
+        at.x.to_bits() as i64,
+        at.y.to_bits() as i64,
+        at.z.to_bits() as i64,
+    ]
+}
+
+/// 有下界的场景用的世界：不是无限超平坦（那里只有主世界），下界和末地交付测试模板（最底下
+/// 四层超平坦，上面全空），主世界和下界原点周围 3×3 个区块强制加载好，再按场景放好下界的方块
+/// （flags 18，不更新邻居，照常登记传送门的 POI）。加载时就关掉刷怪和随机刻。
+///
+/// The world for scenes with a nether: not infinite flat (which has only the overworld); the
+/// nether and end deliver the test template (four superflat layers at the bottom, air above),
+/// the 3×3 chunks around the origin are force-loaded in the overworld and the nether, then the
+/// scene's nether blocks are placed (flags 18, no neighbour updates, portal POIs registered as
+/// usual). Spawning and random ticks are off while loading.
+fn dimension_world(
+    receiver: crate::inbound::InboundReceiver,
+    cells: &[Value],
+) -> Result<crate::World, String> {
+    use mc_bamboo_core::{ChunkPos, DimId};
+    let mut world = crate::World::new(
+        crate::WorldConfig {
+            view_distance: 2,
+            max_players: 20,
+            island_threads: 0,
+            islands: false,
+            chunk_worker_threads: 0,
+            ..Default::default()
+        },
+        receiver,
+    );
+    world.master.host_setup.template_other_dimensions = true;
+    for (rule, value) in [
+        (mc_bamboo_data::gamerules::SPAWN_MOBS, "false"),
+        (mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0"),
+    ] {
+        let _ = world.master.global.rules_mut().assign(rule, value);
+    }
+    for dim in [DimId::Overworld, DimId::Nether] {
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let chunk = ChunkPos::new(x, z);
+                world.force_chunk_in(dim, chunk, true);
+                for _ in 0..32 {
+                    if world.islands.island_of_chunk_in(dim, chunk).is_some() {
+                        break;
+                    }
+                    let _ = world.tick_unpaced();
+                }
+                if world.islands.island_of_chunk_in(dim, chunk).is_none() {
+                    return Err(format!("{dim:?} chunk {x},{z} did not load"));
+                }
+            }
+        }
+    }
+    for cell in cells {
+        let [x, y, z, state] = ints::<4>(cell)?;
+        let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
+        let pos = BlockPos::new(x, y, z);
+        let island = world
+            .islands
+            .island_of_chunk_in(DimId::Nether, pos.chunk())
+            .ok_or_else(|| format!("nether cell {x},{y},{z} is not loaded"))?;
+        let region = &mut world
+            .islands
+            .get_mut(island)
+            .ok_or("the nether island went away")?
+            .region;
+        let (mut level, ticks) = region.block_level();
+        let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+        blocks.set_block(pos, mc_bamboo_blocks::BlockState(state), 18);
+    }
+    Ok(world)
 }
 
 /// 雪花粒子包按线上字节读回成和官方一侧一样的字段原始位。

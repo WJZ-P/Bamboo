@@ -5923,7 +5923,6 @@ fn run_island_world(
     // after the vehicle; this runs after the entity phase and before the player's
     // own tick.
     crate::riding::tick(region);
-    crate::nether_portal::tick_players(region);
     // `ServerPlayer.tick` 的镜头一段：附身的旁观者跟着镜头实体这一刻的位置走。
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
@@ -5978,6 +5977,15 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     for player in region.players.values_mut() {
         player.in_block_state.take();
     }
+    // 玩家的 `handlePortal` 在 `ServerPlayer.doTick` → `Player.tick` → `Entity.baseTick`
+    // 里，连接阶段、全部维度的方块实体都 tick 完以后才走：活塞在这一刻把玩家推进门里，
+    // 计时当刻就开始。
+    //
+    // The player's `handlePortal` runs in `ServerPlayer.doTick` → `Player.tick` →
+    // `Entity.baseTick`, in the connection phase after every dimension's block
+    // entities: a piston pushing the player into a portal this tick starts the timer
+    // this tick.
+    crate::nether_portal::tick_players(region);
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
