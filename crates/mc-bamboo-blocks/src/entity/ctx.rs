@@ -38,7 +38,7 @@ pub trait BlockView {
 
     /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
     /// Call `run` once with an equivalent block reader scoped to this read-only scan.
-    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
         run(&|pos| self.block_state(pos));
     }
     /// 玩家作为推挤候选时的 onClimbable。
@@ -849,7 +849,7 @@ impl BlockView for World<'_> {
         World::block_state(self, pos)
     }
 
-    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
         World::with_block_reader(self, run);
     }
 

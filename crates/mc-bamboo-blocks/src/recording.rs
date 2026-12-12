@@ -2255,7 +2255,7 @@ impl Level for Recording<'_> {
         value
     }
 
-    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
         self.level.with_block_reader(&mut |read| {
             run(&|pos| {
                 let state = read(pos);
@@ -4077,7 +4077,7 @@ mod tests {
         level.set(pos, BlockState(mc_bamboo_data::blocks::STONE));
         let mut recorder = Recording::new(&mut level);
         let mut ticks = crate::BlockTicks::new();
-        let mut world = crate::World::new(&mut recorder, &mut ticks);
+        let world = crate::World::new(&mut recorder, &mut ticks);
         for batch in [false, true] {
             world.begin_trigger(Trigger::ScheduledTick { pos, kind: 0 });
             let mut scan = |read: &dyn Fn(BlockPos) -> BlockState| {

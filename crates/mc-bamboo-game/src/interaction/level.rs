@@ -1078,7 +1078,7 @@ impl Level for RegionLevel<'_> {
         BlockState(self.chunks.block(pos).unwrap_or(blocks::VOID_AIR))
     }
 
-    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+    fn with_block_reader(&self, run: &mut dyn FnMut(mc_bamboo_blocks::level::BlockReader<'_>)) {
         let chunks = ChunkStoreRef::new(&self.chunks);
         run(&|pos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR)));
     }

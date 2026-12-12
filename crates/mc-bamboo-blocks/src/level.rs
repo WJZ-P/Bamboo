@@ -26,6 +26,10 @@ use crate::{
     world_border::BlockBox,
 };
 
+/// 一次只读扫描内借用的逐格读函数。
+/// A block reader borrowed for one read-only scan.
+pub type BlockReader<'a> = &'a dyn Fn(BlockPos) -> BlockState;
+
 /// 发射器前方一格里、可能被穿上装备的生物。
 ///
 /// A living entity in front of a dispenser that might receive equipment.
@@ -1180,7 +1184,7 @@ pub trait Level: LevelSideState + LevelEntities {
 
     /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
     /// Call `run` once with an equivalent block reader scoped to this read-only scan.
-    fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+    fn with_block_reader(&self, run: &mut dyn FnMut(BlockReader<'_>)) {
         run(&|pos| self.block_state(pos));
     }
 

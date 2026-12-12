@@ -1568,7 +1568,7 @@ impl<'a> World<'a> {
         self.level.block_state(pos)
     }
 
-    pub(crate) fn with_block_reader(&self, run: &mut dyn FnMut(&dyn Fn(BlockPos) -> BlockState)) {
+    pub(crate) fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
         if self.partition_enabled {
             // 记录分区访问时仍要逐格经过 note_access。
             // Keep reporting each cell through note_access while tracing partitions.
