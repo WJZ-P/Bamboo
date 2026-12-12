@@ -701,6 +701,17 @@ public final class EntityOracle {
         {"text_display_bad_text", "minecraft:text_display", "{UUID:[I;1,2,3,6],text:{bogus:1b},alignment:\"middle\"}", ""},
         {"text_display_merge_unchanged_text", "minecraft:text_display",
             "{UUID:[I;1,2,3,7],text:\"Same\",interpolation_duration:4}", "{start_interpolation:0}"},
+        {"block_display_interpolation_restart", "minecraft:block_display",
+            "{UUID:[I;1,2,4,4],block_state:{id:\"minecraft:stone\"},start_interpolation:5,interpolation_duration:7,teleport_duration:4}",
+            "{start_interpolation:5,interpolation_duration:12,teleport_duration:61,"
+                + "transformation:{translation:[1.5f,-2.0f,0.25f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
+                + "scale:[2.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]}}"},
+        {"item_display_interpolation_reset", "minecraft:item_display",
+            "{UUID:[I;1,2,5,4],item:{id:\"minecraft:apple\"},start_interpolation:-1,interpolation_duration:10,teleport_duration:60,"
+                + "transformation:{translation:[1.0f,0.0f,0.0f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
+                + "scale:[2.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]}}",
+            "{start_interpolation:0,interpolation_duration:0,teleport_duration:-1,"
+                + "transformation:{translation:[0.0f,0.0f,0.0f],scale:[1.0f,1.0f,1.0f]}}"},
         {"block_display", "minecraft:block_display",
             "{UUID:[I;1,2,4,1],block_state:{id:\"minecraft:oak_stairs\",properties:{facing:\"east\",half:\"top\"}},"
                 + "transformation:{translation:[-0.5f,0.0f,-0.5f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
