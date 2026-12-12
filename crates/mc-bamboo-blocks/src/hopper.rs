@@ -1539,7 +1539,8 @@ mod tests {
                 suck_from_entity_container(&mut world, POS, &mut hopper)
             });
             assert_eq!(result, Some(false));
-            assert!(count <= 3, "{count} allocations during replay");
+            let limit = if cfg!(debug_assertions) { 3 } else { 1 };
+            assert!(count <= limit, "{count} allocations during replay");
             world.with_listed_entity_mut(uid, &mut |e| {
                 entity_container_slots(e)
                     .unwrap()

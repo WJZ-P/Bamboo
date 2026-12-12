@@ -2252,13 +2252,16 @@ impl<'a> World<'a> {
         let present = self.with_container_inner(
             pos,
             &mut |container| {
+                #[cfg(debug_assertions)]
                 let before = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
                 result = Some(f(&*container));
+                #[cfg(debug_assertions)]
                 let after = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
+                #[cfg(debug_assertions)]
                 debug_assert_eq!(before, after, "peek_container 的回调只准读，不准写");
             },
             WakeMode::OnlyUnpack,
@@ -2287,10 +2290,9 @@ impl<'a> World<'a> {
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
                 result = Some(f(container));
-                let after = (0..container.size())
+                changed = (0..container.size())
                     .map(|slot| container.get(slot))
-                    .collect::<Vec<_>>();
-                changed = after != before;
+                    .ne(before);
             },
             WakeMode::OnlyUnpack,
         );
