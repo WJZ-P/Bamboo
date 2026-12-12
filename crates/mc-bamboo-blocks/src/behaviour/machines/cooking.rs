@@ -464,7 +464,7 @@ impl FurnaceEntity {
                                 .fuel_numbers()
                                 .and_then(|_| {
                                     world.level().workstation_fuel(
-                                        self.pos,
+                                        self,
                                         &self.items,
                                         &fuel,
                                         station,

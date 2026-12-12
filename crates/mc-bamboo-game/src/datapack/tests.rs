@@ -1966,6 +1966,61 @@ fn the_game_loop_sender_is_a_silent_gamemaster() {
 }
 
 #[test]
+fn workstation_fuel_matches_live_nbt_before_consumption() {
+    use mc_bamboo_blocks::{
+        BlockEntity, World,
+        behaviour::machines::{BrewingStandEntity, FurnaceEntity},
+    };
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{CookingKind, blocks, items};
+    use mc_bamboo_protocol::item::ItemStack;
+    let packs = Packs::new("workstation-nbt");
+    packs.pack("one");
+    for (name, condition) in [
+        (
+            "cooking/time_coal",
+            r#"{"type":"minecraft:match_block","blocks":"minecraft:furnace","nbt":"{id:'minecraft:furnace',x:12,y:65,z:-3,lit_time_remaining:0,Items:[{Slot:1b,id:'minecraft:coal'},{Slot:0b,id:'minecraft:raw_iron'}]}"}"#,
+        ),
+        (
+            "brewing/uses_default",
+            r#"{"type":"minecraft:location_check","predicate":{"block":{"nbt":"{id:'minecraft:brewing_stand',y:66,Fuel:0,BrewTime:0,Items:[{Slot:4b,id:'minecraft:blaze_powder'}]}"}}}"#,
+        ),
+    ] {
+        packs.write(&format!("one/data/minecraft/context_int_provider/{name}.json"),
+            &format!(r#"{{"type":"minecraft:conditional","condition":{condition},"on_true":37,"on_false":11}}"#));
+    }
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let _bound = harness.global.packs.data.bind();
+    harness.global.publish(&mut harness.region);
+    let recipes = harness.region.global.data.recipe_source();
+    let pos = BlockPos::new(12, 65, -3);
+    harness.region.chunks.set_block(pos, blocks::FURNACE);
+    harness
+        .region
+        .chunks
+        .set_block(pos.above(), blocks::BREWING_STAND);
+    let (mut level, ticks) = harness.region.block_level();
+    let mut recording = mc_bamboo_blocks::recording::Recording::new(&mut level);
+    let mut world = World::new(&mut recording, ticks);
+    for (input, expected) in [(items::RAW_IRON, 37), (items::RAW_GOLD, 11)] {
+        let mut furnace = FurnaceEntity::new(pos, CookingKind::Smelting);
+        furnace.bind_recipes(&recipes);
+        furnace.set_item(0, ItemStack::new(input, 1));
+        furnace.set_item(1, ItemStack::new(items::COAL, 1));
+        furnace.tick(&mut world);
+        assert_eq!(furnace.data(1), expected);
+        assert!(furnace.item(1).is_empty());
+    }
+    let mut stand = BrewingStandEntity::new(pos.above());
+    stand.bind_recipes(&recipes);
+    stand.set_item(4, ItemStack::new(items::BLAZE_POWDER, 1));
+    stand.tick(&mut world);
+    assert_eq!(stand.data(3), 37);
+}
+
+#[test]
 fn workstation_fuel_uses_the_machine_position_and_consumes_each_random_number_once() {
     use mc_bamboo_blocks::{
         BlockEntity, LegacyRandom, World,

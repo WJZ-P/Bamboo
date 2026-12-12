@@ -2713,13 +2713,13 @@ impl Level for Recording<'_> {
 
     fn workstation_fuel(
         &self,
-        pos: BlockPos,
+        machine: &dyn crate::BlockEntity,
         items: &[ItemStack],
         fuel: &ItemStack,
         station: mc_bamboo_recipes::FuelStation,
     ) -> Option<(i32, f32)> {
         self.uncacheable(Uncacheable::Random);
-        self.level.workstation_fuel(pos, items, fuel, station)
+        self.level.workstation_fuel(machine, items, fuel, station)
     }
 
     fn block_loot_drops(

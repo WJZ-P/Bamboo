@@ -315,7 +315,7 @@ impl BrewingStandEntity {
             .fuel_numbers()
             .and_then(|_| {
                 world.level().workstation_fuel(
-                    self.pos,
+                    self,
                     &self.items,
                     fuel,
                     mc_bamboo_recipes::FuelStation::BrewingStand,

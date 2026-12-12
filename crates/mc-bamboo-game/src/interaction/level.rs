@@ -2240,14 +2240,16 @@ impl Level for RegionLevel<'_> {
 
     fn workstation_fuel(
         &self,
-        pos: BlockPos,
+        machine: &dyn mc_bamboo_blocks::BlockEntity,
         items: &[ItemStack],
         fuel: &ItemStack,
         station: mc_bamboo_recipes::FuelStation,
     ) -> Option<(i32, f32)> {
         use mc_bamboo_data::registries::data_component_type as kinds;
-        use mc_bamboo_loot::{BlockEntityView, LootContext, LootParams, Position};
-        use mc_bamboo_protocol::components::{PatchEntry, defaults};
+        use mc_bamboo_loot::{LootContext, LootParams, Position};
+        use mc_bamboo_protocol::components::defaults;
+
+        let pos = machine.pos();
 
         let numbers = self.loot_global.data.numbers.as_ref()?;
         let kind = match station {
@@ -2256,25 +2258,22 @@ impl Level for RegionLevel<'_> {
         };
         let fuel_patch = fuel.patch();
         let component = defaults::resolve(fuel.item, &fuel_patch, kind)?;
-        let view =
+        let mut view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
         let mut params = LootParams::new(0.0).with_origin(Position::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
             f64::from(pos.z) + 0.5,
         ));
-        params.level = Some(&view);
         params.block_state = Some(self.block_state(pos));
-        // 刻执行时工作站已从方块实体表取出，用消耗燃料前的槽位补齐组件。
-        // The ticking machine is out of the block entity table. Read its slots before consumption.
-        let mut patch = self.block_items.get(&pos).cloned().unwrap_or_default();
-        patch.put(
-            kinds::CONTAINER,
-            PatchEntry::Set(crate::block_items::container_contents_value(items)),
-        );
-        params.block_entity = Some(BlockEntityView {
-            components: crate::loot_stacks::component_json(&patch),
-        });
+        let cells = WorkstationCells {
+            level: self,
+            machine,
+            items,
+        };
+        view.cells = Some(&cells);
+        params.level = Some(&view);
+        params.block_entity = crate::block_drops::BlockAccess::components(&cells, pos);
         numbers.fuel(component, &LootContext::new(&params, self.random.source()))
     }
 
@@ -3100,4 +3099,44 @@ mod tests {
 #[cfg(test)]
 thread_local! {
     pub(crate) static SERIAL_MELEE_COMMITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct WorkstationCells<'a, 'b> {
+    level: &'a RegionLevel<'b>,
+    machine: &'a dyn mc_bamboo_blocks::BlockEntity,
+    items: &'a [ItemStack],
+}
+
+impl crate::block_drops::BlockAccess for WorkstationCells<'_, '_> {
+    fn nbt(&self, pos: BlockPos) -> Option<mc_bamboo_nbt::Tag> {
+        crate::region::block_entity_cell::read_during_tick(self.level, self.machine, pos)
+    }
+    fn components(&self, pos: BlockPos) -> Option<mc_bamboo_loot::BlockEntityView> {
+        if pos == self.machine.pos() {
+            use mc_bamboo_data::registries::data_component_type as kinds;
+            use mc_bamboo_protocol::components::PatchEntry;
+            // 刻执行时工作站已从方块实体表取出，用消耗燃料前的槽位补齐组件。
+            // The ticking machine is out of the block entity table. Read its slots before consumption.
+            let mut patch = self
+                .level
+                .block_items
+                .get(&pos)
+                .cloned()
+                .unwrap_or_default();
+            patch.put(
+                kinds::CONTAINER,
+                PatchEntry::Set(crate::block_items::container_contents_value(self.items)),
+            );
+            return Some(mc_bamboo_loot::BlockEntityView {
+                components: crate::loot_stacks::component_json(&patch),
+            });
+        }
+        crate::block_drops::collect_view(
+            self.level.block_items,
+            self.level.containers,
+            self.level.block_entities,
+            self.level.block_state(pos),
+            pos,
+        )
+    }
 }

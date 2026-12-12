@@ -349,7 +349,7 @@ impl LootCondition {
                 if !predicate.matches_state(state) {
                     return Ok(false);
                 }
-                predicate.matches_block_entity(context.params.block_entity.as_ref())
+                predicate.matches_block_entity(context)
             }
             Self::MatchTool(predicate) => {
                 let Some(tool) = context.params.tool.as_ref() else {

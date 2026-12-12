@@ -627,6 +627,22 @@ impl LevelView for CommandLevel<'_> {
             .map(BlockState)
     }
 
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        crate::region::block_entity_cell::read(self.region, BlockPos::new(x, y, z)).ok()
+    }
+
+    fn block_entity_components(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> mc_bamboo_loot::Result<Option<std::collections::BTreeMap<String, serde_json::Value>>> {
+        Ok(
+            crate::block_drops::collect_from_region(self.region, BlockPos::new(x, y, z))
+                .map(|v| v.components),
+        )
+    }
+
     fn loot_data(&self) -> &mc_bamboo_loot::LootData {
         &self.region.global.data.loot
     }

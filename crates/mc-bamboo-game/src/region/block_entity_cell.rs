@@ -62,7 +62,11 @@ pub(crate) const METADATA: [&str; 4] = ["id", "x", "y", "z"];
 /// 一格已加载方块实体的只读视图。借 region 的表，不克隆整柱。
 /// A read-only view of one loaded cell, borrowing the region tables without cloning the column.
 struct RegionCell<'a> {
-    region: &'a Region,
+    live: Option<&'a dyn mc_bamboo_blocks::BlockEntity>,
+    container: Option<&'a ContainerEntry>,
+    item: Option<&'a ComponentPatch>,
+    command: Option<&'a CommandBlockData>,
+    book: Option<&'a Book>,
     chunk: &'a Chunk,
     redstone: ChunkRedstone,
 }
@@ -70,7 +74,11 @@ struct RegionCell<'a> {
 impl<'a> RegionCell<'a> {
     fn new(region: &'a Region, pos: BlockPos) -> Self {
         Self {
-            region,
+            live: region.block_entities.find_dyn(pos),
+            container: region.containers.get(&pos),
+            item: region.block_items.get(&pos),
+            command: region.command_blocks.get(&pos),
+            book: region.lecterns.books.get(&pos),
             chunk: region.chunks.chunk(pos.chunk()),
             redstone: region
                 .redstone
@@ -84,8 +92,8 @@ impl BlockEntityParts for RegionCell<'_> {
         self.chunk
     }
 
-    fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
-        let live = self.region.block_entities.find_dyn(pos)?;
+    fn live_additional(&self, _pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
+        let live = self.live?;
         Some(
             mc_bamboo_blocks::archive::write_block_entity_additional(live).map_err(|error| error.0),
         )
@@ -95,21 +103,49 @@ impl BlockEntityParts for RegionCell<'_> {
         &self.redstone
     }
 
-    fn container(&self, pos: BlockPos) -> Option<&ContainerEntry> {
-        self.region.containers.get(&pos)
+    fn container(&self, _pos: BlockPos) -> Option<&ContainerEntry> {
+        self.container
     }
 
-    fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch> {
-        self.region.block_items.get(&pos)
+    fn block_item(&self, _pos: BlockPos) -> Option<&ComponentPatch> {
+        self.item
     }
 
-    fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData> {
-        self.region.command_blocks.get(&pos)
+    fn command_block(&self, _pos: BlockPos) -> Option<&CommandBlockData> {
+        self.command
     }
 
-    fn book(&self, pos: BlockPos) -> Option<&Book> {
-        self.region.lecterns.books.get(&pos)
+    fn book(&self, _pos: BlockPos) -> Option<&Book> {
+        self.book
     }
+}
+
+/// 工作站执行时，自己的活实例暂时不在位置表里。
+/// While ticking, the machine is temporarily absent from the position map.
+pub(crate) fn read_during_tick(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    machine: &dyn mc_bamboo_blocks::BlockEntity,
+    pos: BlockPos,
+) -> Option<Tag> {
+    let state = BlockState(level.chunks.block(pos)?);
+    let name = state.block().block_entity_type.and_then(kinds::name_of)?;
+    let live = if machine.pos() == pos {
+        Some(machine)
+    } else {
+        level.block_entities.find_dyn(pos)
+    };
+    let cell = RegionCell {
+        live,
+        container: level.containers.get(&pos),
+        item: level.block_items.get(&pos),
+        command: level.command_blocks.get(&pos),
+        book: None,
+        chunk: level.chunks.chunk(pos.chunk()),
+        redstone: level
+            .redstone
+            .snapshot_chunk(pos.chunk(), level.loot_global.time.0),
+    };
+    read_parts(&cell, pos, name).ok()
 }
 
 /// 读写失败：这一格没有方块实体（`commands.data.block.invalid`），或者编解码出错。

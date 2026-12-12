@@ -555,8 +555,8 @@ impl ItemPredicate {
 pub struct BlockPredicate {
     pub blocks: Option<Vec<i32>>,
     pub properties: Option<StatePropertiesPredicate>,
-    /// NBT 谓词本实现不支持，只记下有这个字段。
-    pub has_nbt: bool,
+    /// 带完整元数据的方块实体标签。 / Block entity tag with full metadata.
+    pub nbt: Option<NbtPredicate>,
     pub components: ComponentMatchers,
 }
 
@@ -569,7 +569,9 @@ impl BlockPredicate {
                 Some(value) => Some(StatePropertiesPredicate::parse(value, what)?),
                 None => None,
             },
-            has_nbt: field(map, "nbt").is_some(),
+            nbt: field(map, "nbt")
+                .map(|v| NbtPredicate::parse(v, what))
+                .transpose()?,
             components: ComponentMatchers::parse_fields(map, what)?,
         })
     }
@@ -587,24 +589,32 @@ impl BlockPredicate {
 
     /// 谓词是否要读方块实体。
     pub fn will_match_block_entity(&self) -> bool {
-        self.has_nbt || !self.components.is_empty()
+        self.nbt.is_some() || !self.components.is_empty()
     }
 
     /// 对应官方 `BlockPredicate.matchesBlockEntity(LevelReader, BlockEntity)`。
-    pub fn matches_block_entity(
-        &self,
-        block_entity: Option<&crate::context::BlockEntityView>,
-    ) -> Result<bool> {
-        if self.has_nbt {
-            return Err(unsupported("block predicate nbt"));
-        }
-        if self.components.is_empty() {
+    pub fn matches_block_entity(&self, context: &LootContext<'_, '_, '_>) -> Result<bool> {
+        if !self.will_match_block_entity() {
             return Ok(true);
         }
-        match block_entity {
-            Some(block_entity) => self.components.matches_components(&block_entity.components),
-            None => Ok(false),
+        let Some(entity) = &context.params.block_entity else {
+            return Ok(false);
+        };
+        if let Some(nbt) = &self.nbt {
+            let Some(origin) = context.params.origin else {
+                return Ok(false);
+            };
+            let (x, y, z) = origin.block_pos();
+            if !context
+                .params
+                .level
+                .and_then(|level| level.block_entity_nbt(x, y, z))
+                .is_some_and(|tag| nbt.matches(&tag))
+            {
+                return Ok(false);
+            }
         }
+        self.components.matches_components(&entity.components)
     }
 
     /// 对应官方 `BlockPredicate.matches(ServerLevel, BlockPos)`。
@@ -629,14 +639,17 @@ impl BlockPredicate {
         if !self.matches_state(state) {
             return Ok(false);
         }
-        if self.will_match_block_entity() {
-            // 官方先判方块实体在不在，不在直接 false，不会去看 NBT。
+        if let Some(nbt) = &self.nbt
+            && !level
+                .block_entity_nbt(x, y, z)
+                .is_some_and(|tag| nbt.matches(&tag))
+        {
+            return Ok(false);
+        }
+        if !self.components.is_empty() {
             let Some(components) = level.block_entity_components(x, y, z)? else {
                 return Ok(false);
             };
-            if self.has_nbt {
-                return Err(unsupported("block predicate nbt"));
-            }
             if !self.components.matches_components(&components)? {
                 return Ok(false);
             }

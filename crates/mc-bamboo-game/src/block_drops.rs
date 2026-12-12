@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use mc_bamboo_blocks::{BlockState, World};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_loot::{BlockDropParams, BlockEntityView, LevelView, LootStack, block_drops};
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::store::ChunkStore;
 use tracing::debug;
@@ -37,7 +38,8 @@ pub(crate) fn drop_broken_block(
     let breaker = region.players.get(&player).map(|player| {
         crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
     });
-    let view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let mut view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    view.cells = Some(region);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -225,9 +227,24 @@ fn pop_loot_stack(world: &mut World, pos: BlockPos, stack: LootStack) {
     world.pop_resource(pos, loot_stacks::loot_stack(&stack));
 }
 
+pub(crate) trait BlockAccess {
+    fn nbt(&self, pos: BlockPos) -> Option<Tag>;
+    fn components(&self, pos: BlockPos) -> Option<BlockEntityView>;
+}
+
+impl BlockAccess for Region {
+    fn nbt(&self, pos: BlockPos) -> Option<Tag> {
+        crate::region::block_entity_cell::read(self, pos).ok()
+    }
+    fn components(&self, pos: BlockPos) -> Option<BlockEntityView> {
+        collect_from_region(self, pos)
+    }
+}
+
 /// 战利品条件读取的世界视图。
 /// World view for loot conditions.
 pub(crate) struct ChunkLevel<'a> {
+    pub(crate) cells: Option<&'a dyn BlockAccess>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -303,6 +320,7 @@ impl<'a> ChunkLevel<'a> {
         dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
     ) -> Self {
         Self {
+            cells: None,
             chunks,
             weather: global.block_weather,
             global: Some(global),
@@ -313,6 +331,24 @@ impl<'a> ChunkLevel<'a> {
 }
 
 impl LevelView for ChunkLevel<'_> {
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<Tag> {
+        self.cells?.nbt(BlockPos::new(x, y, z))
+    }
+
+    fn block_entity_components(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> mc_bamboo_loot::Result<Option<BTreeMap<String, serde_json::Value>>> {
+        let cells = self.cells.ok_or_else(|| {
+            mc_bamboo_loot::LootError::Unsupported("missing block entity view".into())
+        })?;
+        Ok(cells
+            .components(BlockPos::new(x, y, z))
+            .map(|v| v.components))
+    }
+
     fn exploration_map(
         &self,
         request: &mc_bamboo_loot::ExplorationMapRequest<'_>,

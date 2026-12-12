@@ -239,6 +239,9 @@ impl mc_bamboo_loot::LevelView for PinnedBlock<'_> {
     fn dimension(&self) -> Option<&'static str> {
         self.inner?.dimension()
     }
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        self.inner?.block_entity_nbt(x, y, z)
+    }
     fn block_entity_components(
         &self,
         x: i32,

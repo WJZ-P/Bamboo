@@ -29,6 +29,15 @@ impl LevelView for TestLevel {
         Some(BlockState::AIR)
     }
 
+    fn block_entity_nbt(&self, x: i32, y: i32, z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        ((x, y, z) == (0, 1, 0)).then(|| {
+            mc_bamboo_nbt::parse_snbt(
+                "{id:'minecraft:furnace',x:0,y:1,z:0,Items:[{Slot:1b,id:'minecraft:coal'}]}",
+            )
+            .unwrap()
+        })
+    }
+
     fn biome(&self, _: i32, _: i32, _: i32) -> Option<i32> {
         Some(0)
     }
@@ -481,6 +490,35 @@ fn level_based_values_cover_every_formula() {
     )
     .unwrap();
     assert_eq!(squared.calculate(3), 10.0);
+}
+
+#[test]
+fn block_predicate_nbt_is_typed_and_requires_a_block_entity() {
+    let mut params = level_params();
+    params.block_state = Some(BlockState(mc_bamboo_data::blocks::FURNACE));
+    let random = LegacyRandom::new(17);
+    let matches = |value: Value| {
+        LootCondition::parse(&json!({"type":"minecraft:match_block","nbt":value})).unwrap()
+    };
+    assert!(
+        !matches(json!("{}"))
+            .test(&context(&params, &random))
+            .unwrap()
+    );
+    params.block_entity = Some(crate::BlockEntityView::default());
+    for (pattern, expected) in [
+        (json!({"id":"minecraft:furnace"}), true),
+        (json!("{y:1,Items:[{Slot:1b}]}"), true),
+        (json!("{y:1b}"), false),
+        (json!("{Items:[]}"), false),
+        (json!("{keepPacked:0b}"), false),
+    ] {
+        assert_eq!(
+            matches(pattern).test(&context(&params, &random)).unwrap(),
+            expected
+        );
+    }
+    assert!(LootCondition::parse(&json!({"type":"minecraft:match_block","nbt":"[1,2]"})).is_err());
 }
 
 #[test]

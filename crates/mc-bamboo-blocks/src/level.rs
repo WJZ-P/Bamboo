@@ -1804,7 +1804,7 @@ pub trait Level: LevelSideState + LevelEntities {
     /// recipe source's fallback.
     fn workstation_fuel(
         &self,
-        _pos: BlockPos,
+        _machine: &dyn crate::BlockEntity,
         _items: &[ItemStack],
         _fuel: &ItemStack,
         _station: mc_bamboo_recipes::FuelStation,

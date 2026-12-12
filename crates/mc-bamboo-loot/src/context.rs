@@ -367,6 +367,12 @@ pub trait LevelView {
     /// 维度注册表名字，比如 `minecraft:overworld`。
     fn dimension(&self) -> Option<&'static str>;
 
+    /// 需要匹配 NBT 时才按带类型和坐标的形式编码。
+    /// Encode full metadata only when a predicate reads the tag.
+    fn block_entity_nbt(&self, _x: i32, _y: i32, _z: i32) -> Option<mc_bamboo_nbt::Tag> {
+        None
+    }
+
     /// 方块实体的组件，`block_entity` 条件用。返回 `Ok(None)` 表示这个位置没有方块实体；
     /// 默认实现表示调用方没提供这个信息，求值会报不支持。
     fn block_entity_components(
