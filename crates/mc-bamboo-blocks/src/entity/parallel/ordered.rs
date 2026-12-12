@@ -17,13 +17,18 @@ struct Request {
 }
 
 #[derive(Default)]
-enum State {
+enum Phase {
     #[default]
     Running,
-    Ask(Request),
     Answer(bool),
     Done,
     Stopped,
+}
+
+#[derive(Default)]
+struct State {
+    request: Option<Request>,
+    phase: Phase,
 }
 
 #[derive(Default)]
@@ -40,10 +45,10 @@ impl BlockHooks for Slot {
             _ => unreachable!("only damage events are bound"),
         };
         let mut state = self.state.lock();
-        if matches!(*state, State::Stopped) {
+        if matches!(state.phase, Phase::Stopped) {
             return false;
         }
-        *state = State::Ask(Request {
+        state.request = Some(Request {
             subject,
             cause,
             amount,
@@ -51,12 +56,12 @@ impl BlockHooks for Slot {
         self.changed.notify_one();
         loop {
             self.changed.wait(&mut state);
-            match *state {
-                State::Answer(veto) => {
-                    *state = State::Running;
+            match state.phase {
+                Phase::Answer(veto) => {
+                    state.phase = Phase::Running;
                     return veto;
                 }
-                State::Stopped => return false,
+                Phase::Stopped => return false,
                 _ => {}
             }
         }
@@ -67,24 +72,22 @@ impl Slot {
     fn serve(&self, hooks: &EntityHooks) {
         let mut state = self.state.lock();
         loop {
-            match *state {
-                State::Done => return,
-                State::Ask(_) => {
-                    let State::Ask(request) = std::mem::take(&mut *state) else {
-                        unreachable!()
-                    };
-                    drop(state);
-                    let event = match request.amount {
-                        Some(n) => EntityEvent::Hurt(&request.cause, n),
-                        None => EntityEvent::Death(&request.cause),
-                    };
-                    let veto = hooks.notify(request.subject, event);
-                    state = self.state.lock();
-                    *state = State::Answer(veto);
-                    self.changed.notify_one();
-                }
-                _ => self.changed.wait(&mut state),
+            if matches!(state.phase, Phase::Done) {
+                return;
             }
+            let Some(request) = state.request.take() else {
+                self.changed.wait(&mut state);
+                continue;
+            };
+            drop(state);
+            let event = match request.amount {
+                Some(n) => EntityEvent::Hurt(&request.cause, n),
+                None => EntityEvent::Death(&request.cause),
+            };
+            let veto = hooks.notify(request.subject, event);
+            state = self.state.lock();
+            state.phase = Phase::Answer(veto);
+            self.changed.notify_one();
         }
     }
 }
@@ -92,7 +95,7 @@ impl Slot {
 struct Finish<'a>(&'a Slot);
 impl Drop for Finish<'_> {
     fn drop(&mut self) {
-        *self.0.state.lock() = State::Done;
+        self.0.state.lock().phase = Phase::Done;
         self.0.changed.notify_one();
     }
 }
@@ -104,7 +107,7 @@ impl Drop for Abort<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
             for slot in self.0 {
-                *slot.state.lock() = State::Stopped;
+                slot.state.lock().phase = Phase::Stopped;
                 slot.changed.notify_one();
             }
         }
@@ -146,7 +149,7 @@ pub(super) fn run(
     }
     let slots = &cache[..count];
     for slot in slots {
-        *slot.state.lock() = State::Running;
+        slot.state.lock().phase = Phase::Running;
     }
     let mut batches = jobs.into_iter().enumerate();
     let first = Mutex::new(batches.next());

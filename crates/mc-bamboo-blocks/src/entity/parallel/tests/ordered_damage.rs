@@ -261,3 +261,38 @@ fn slow_callback_leaves_a_shared_pool_available_to_other_islands() {
         });
     });
 }
+
+#[test]
+fn assistant_handoffs_do_not_allocate_per_event() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    struct Count(AtomicUsize);
+    impl BlockHooks for Count {
+        fn entity_event(&self, _: Subject, _: EntityEvent<'_>) -> bool {
+            self.0.fetch_add(1, Relaxed);
+            true
+        }
+    }
+    let pool = WorkerPool::new("handoff", 2).unwrap();
+    let count = Arc::new(Count(AtomicUsize::new(0)));
+    let hooks = EntityHooks::new(HURT, count.clone());
+    let sync = Barrier::new(2);
+    let owner = thread::current().id();
+    for _ in 0..2 {
+        let first = || {
+            sync.wait();
+        };
+        let second = || {
+            assert_ne!(thread::current().id(), owner);
+            sync.wait();
+            assert!(ask(0));
+            let (_, allocations) = crate::alloc_count::allocations(|| {
+                for i in 1..=256 {
+                    assert!(ask(i));
+                }
+            });
+            assert_eq!(allocations, 0);
+        };
+        hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
+    }
+    assert_eq!(count.0.load(Relaxed), 514);
+}
