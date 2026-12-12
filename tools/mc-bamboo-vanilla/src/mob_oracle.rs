@@ -8877,6 +8877,37 @@ fn behavior_matrix_covers_every_mob_once() {
 }
 
 #[test]
+fn behavior_matrix_statistics_match_cells() {
+    let doc = include_str!("../../../docs/mob-behavior-coverage.md");
+    let header = doc
+        .lines()
+        .find(|line| line.starts_with("| 类型 |"))
+        .unwrap();
+    let mut total = [0; 4];
+    let labels = header.trim_matches('|').split('|').skip(1).map(str::trim);
+    for (index, label) in labels.enumerate() {
+        let mut counts = [0; 4];
+        for row in doc.lines().filter(|line| line.starts_with("| `")) {
+            let cell = row.split('|').nth(index + 2).unwrap().trim();
+            let column = match cell {
+                "—" => 3,
+                "缺" => 2,
+                _ if cell.starts_with("单 ") => 1,
+                _ => 0,
+            };
+            counts[column] += 1;
+            total[column] += 1;
+        }
+        let [full, single, missing, absent] = counts;
+        let expected = format!("| {label} | {full} | {single} | {missing} | {absent} |");
+        assert!(doc.lines().any(|line| line == expected), "{expected}");
+    }
+    let [full, single, missing, absent] = total;
+    let expected = format!("| 合计 | {full} | {single} | {missing} | {absent} |");
+    assert!(doc.lines().any(|line| line == expected), "{expected}");
+}
+
+#[test]
 fn behavior_matrix_names_match_registered_scenes() {
     use std::collections::BTreeSet;
 
