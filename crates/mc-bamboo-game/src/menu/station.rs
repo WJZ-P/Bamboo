@@ -926,10 +926,23 @@ impl Station {
     }
 
     fn may_pickup(&self, index: usize) -> bool {
-        // 绑定诅咒（`PREVENT_ARMOR_CHANGE`）还没做，盔甲一律能拿下来。
-        // 合成器的结果格是 `NonInteractiveResultSlot`，根本取不出来。
-        //
-        // Binding curse (`PREVENT_ARMOR_CHANGE`) is not implemented, so armor can always be taken.
+        // `ArmorSlot.mayPickup`：玩家的四个盔甲格和坐骑的鞍位、身体位（`HorseInventoryMenu`
+        // 的两个匿名 `ArmorSlot`）里的东西带 `PREVENT_ARMOR_CHANGE`（绑定诅咒）时，
+        // 非创造模式拿不下来。
+        // `ArmorSlot.mayPickup`: outside creative, the player's armour slots and a mount's
+        // saddle and body slots (`HorseInventoryMenu`'s anonymous `ArmorSlot`s) refuse to give
+        // up a `PREVENT_ARMOR_CHANGE` (binding curse) item.
+        if matches!(
+            self.role(index),
+            Role::Armor(_) | Role::MountSaddle | Role::MountBody
+        ) && !self.creative
+            && self.slots.get(index).is_some_and(|stack| {
+                !stack.is_empty()
+                    && mc_bamboo_blocks::entity::mob::equipment::has_prevent_armor_change(stack)
+            })
+        {
+            return false;
+        }
         if matches!(self.role(index), Role::CrafterResult) {
             // 合成器的结果格是 `NonInteractiveResultSlot`，根本取不出来。
             return false;
@@ -4442,6 +4455,47 @@ mod tests {
 
     fn stack(item: i32, count: i32) -> ItemStack {
         ItemStack::new(item, count)
+    }
+
+    /// `ArmorSlot.mayPickup`：玩家物品栏的胸甲格放着绑定诅咒的胸甲，生存拿不下来，创造能拿；
+    /// 没有诅咒的胸甲照常拿。
+    ///
+    /// `ArmorSlot.mayPickup`: a binding-cursed chestplate in the inventory's chest slot stays
+    /// put in survival and comes off in creative; an uncursed one comes off as usual.
+    #[test]
+    fn binding_curse_keeps_armour_in_its_inventory_slot() {
+        use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+        let binding = mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .find(|registry| registry.name == "minecraft:enchantment")
+            .and_then(|registry| {
+                registry
+                    .entries
+                    .iter()
+                    .position(|entry| *entry == "minecraft:binding_curse")
+            })
+            .expect("binding_curse id") as i32;
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(binding, 1)])),
+        );
+        let (added, removed) = patch.to_opaque();
+        let cursed = ItemStack {
+            item: items::IRON_CHESTPLATE,
+            count: 1,
+            added,
+            removed,
+            bundle_selected: None,
+        };
+        let mut station = Station::create(Kind::Inventory, 0, BlockPos::new(0, 0, 0));
+        station.slots[6] = cursed;
+        assert!(!station.may_pickup(6), "生存拿不下绑定诅咒的胸甲");
+        station.creative = true;
+        assert!(station.may_pickup(6), "创造模式能拿");
+        station.creative = false;
+        station.slots[6] = stack(items::IRON_CHESTPLATE, 1);
+        assert!(station.may_pickup(6), "没诅咒的胸甲照常拿");
     }
 
     #[test]
