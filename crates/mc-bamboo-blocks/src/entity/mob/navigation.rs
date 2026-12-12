@@ -687,18 +687,12 @@ impl Navigation {
         // `getMaxVerticalDistanceToWaypoint`: 1 on the ground, 0.5 in water.
         let vertical = if self.flags.swim.is_some() { 0.5 } else { 1.0 };
         let close = dx < limit && dz < limit && dy < vertical;
-        // `FlyingPathNavigation.canMoveDirectly` 也走这条，但把流体也算作阻挡；
-        // [`clear_for_movement`] 只挡源方块水，见已知差异。
-        // `FlyingPathNavigation.canMoveDirectly` also takes this path but counts fluids
-        // as blockers; [`clear_for_movement`] only sees source water (a known difference).
-        let direct =
-            self.flags.swim.is_some() || self.flags.fly || (self.flags.amphibious && mob.in_liquid);
         if close
             || (can_cut_corner(path.next_node().path_type)
                 // `Frog.FrogPathNavigation.canCutCorner`：水边不抄近路。
                 // `Frog.FrogPathNavigation.canCutCorner`: no shortcuts at the water border.
                 && !(self.flags.frog && path.next_node().path_type == PathType::WaterBorder)
-                && should_target_next_node_in_direction(view, mob, path, temp, direct))
+                && should_target_next_node_in_direction(view, mob, path, temp, self.flags))
         {
             path.advance();
         }
@@ -919,18 +913,27 @@ fn ground_y(view: &dyn BlockView, at: Vec3) -> f64 {
 pub(crate) fn static_floor_level(view: &dyn BlockView, pos: BlockPos) -> f64 {
     let below = pos.below();
     let state = view.block_state(below);
+    let shape = collision_boxes(view, state, below, CollisionContext::Empty);
+    f64::from(below.y) + max_y(&shape)
+}
+
+fn collision_boxes(
+    view: &dyn BlockView,
+    state: crate::BlockState,
+    pos: BlockPos,
+    context: CollisionContext,
+) -> crate::shape::Boxes {
     let piston = state
         .is(mc_bamboo_data::blocks::MOVING_PISTON)
-        .then(|| view.moving_piston_shape(below))
+        .then(|| view.moving_piston_shape(pos))
         .flatten();
-    let shape = crate::shape::block_collision_boxes(
+    crate::shape::block_collision_boxes(
         state,
-        below,
-        CollisionContext::Empty,
+        pos,
+        context,
         piston.as_deref(),
-        view.shulker_box_shape(below),
-    );
-    f64::from(below.y) + max_y(&shape)
+        view.shulker_box_shape(pos),
+    )
 }
 
 fn can_cut_corner(path_type: PathType) -> bool {
@@ -939,26 +942,34 @@ fn can_cut_corner(path_type: PathType) -> bool {
         && path_type != PathType::WalkableDoor
 }
 
-/// `PathNavigation.isClearForMovementBetween(mob, start, stop, false)`：碰撞体射线不被挡。
-///
-/// `PathNavigation.isClearForMovementBetween(mob, start, stop, false)`: a collider ray
-/// that hits nothing.
-fn clear_for_movement(view: &dyn BlockView, mob: &NavMob, start: Vec3, stop: Vec3) -> bool {
+/// 飞行的捷径射线还会被流体挡住，水中只看碰撞形状。
+/// Flight shortcuts also hit fluids. Swimming only checks colliders.
+fn clear_for_movement(
+    view: &dyn BlockView,
+    mob: &NavMob,
+    start: Vec3,
+    stop: Vec3,
+    fly: bool,
+) -> bool {
     let to = Vec3::new(stop.x, stop.y + f64::from(mob.path.height) * 0.5, stop.z);
-    view.clip_collider(start, to, mob.path.context).is_none()
+    if !fly {
+        return view.clip_collider(start, to, mob.path.context).is_none();
+    }
+    crate::world::traverse_blocks(start, to, |pos| {
+        let state = view.block_state(pos);
+        let boxes = collision_boxes(view, state, pos, mob.path.context);
+        crate::shape::clip(&boxes, start, to, pos)
+            .or_else(|| crate::world::clip_any(state.fluid(), pos, start, to))
+    })
+    .is_none()
 }
 
-/// `shouldTargetNextNodeInDirection`。`direct` 是这种导航有没有 `canMoveDirectly`
-/// （地面导航恒假，水中导航用 [`clear_for_movement`]）。
-///
-/// `shouldTargetNextNodeInDirection`. `direct` says whether this navigation has a
-/// `canMoveDirectly` (always false on the ground, [`clear_for_movement`] in water).
 fn should_target_next_node_in_direction(
     view: &dyn BlockView,
     mob: &NavMob,
     path: &Path,
     temp: Vec3,
-    direct: bool,
+    flags: EvaluatorFlags,
 ) -> bool {
     if path.next_node_index + 1 >= path.node_count() {
         return false;
@@ -974,7 +985,16 @@ fn should_target_next_node_in_direction(
     if temp.distance_to_sqr(next).partial_cmp(&(2.0 * 2.0)) != Some(std::cmp::Ordering::Less) {
         return false;
     }
-    if direct && clear_for_movement(view, mob, temp, path.next_entity_pos(mob.path.width)) {
+    let direct = flags.swim.is_some() || flags.fly || (flags.amphibious && mob.in_liquid);
+    if direct
+        && clear_for_movement(
+            view,
+            mob,
+            temp,
+            path.next_entity_pos(mob.path.width),
+            flags.fly,
+        )
+    {
         return true;
     }
     let after = bottom_centre(path.nodes[path.next_node_index + 1].pos());

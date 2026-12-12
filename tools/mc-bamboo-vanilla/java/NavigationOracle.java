@@ -35,6 +35,7 @@ final class NavigationOracle {
         var oracle = new NavigationOracle(official, out, prefix);
         oracle.ground();
         oracle.water();
+        oracle.fly();
         return oracle.cases;
     }
 
@@ -105,6 +106,9 @@ final class NavigationOracle {
             int[] goal, boolean grounded, double speed, float pinned, int ticks) throws Exception {
         if (!name.startsWith(prefix)) return;
         var level = MobOracle.FakeLevel.create(official);
+        // 流体形状按状态全局缓存，先读露天水面，固定首次取值。
+        // Prime the global per-state fluid shape cache at an exposed surface.
+        Blocks.WATER.defaultBlockState().getFluidState().getShape(level, new BlockPos(11, 62, 2));
         terrain.place(level);
         level.gameTime = 1000;
         var mob = type.create(level, EntitySpawnReason.LOAD);
@@ -166,5 +170,20 @@ final class NavigationOracle {
                 .fill(15, 60, -1, 15, 63, 5, Blocks.STONE.defaultBlockState()), start, end, false, 1, 0, 175);
         check("nav_water_diagonal", EntityTypes.COD, PathOracle.pool(), start, new int[]{18, 61, 6},
                 false, 1.5, 0, 110);
+    }
+
+    private void fly() throws Exception {
+        int[] start = {11, 61, 2};
+        int[] end = {22, 65, 5};
+        check("nav_fly_rise", EntityTypes.PARROT, new PathOracle.Terrain(), start, end, false, 1, 0, 150);
+        check("nav_fly_dive", EntityTypes.PARROT, new PathOracle.Terrain(), end, start, false, .75, 0, 170);
+        check("nav_fly_wall", EntityTypes.PARROT, new PathOracle.Terrain()
+                .fill(15, 60, -1, 15, 65, 5, Blocks.STONE.defaultBlockState()), start, end, false, 1.2, 0, 105);
+        check("nav_fly_flowing", EntityTypes.PARROT, new PathOracle.Terrain()
+                .fill(10, 61, 1, 13, 61, 3, Blocks.WATER.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, 2)),
+                start, end, false, 1, 0, 155);
+        check("nav_fly_fluid", EntityTypes.PARROT, new PathOracle.Terrain()
+                .fill(10, 60, 1, 13, 62, 3, Blocks.WATER.defaultBlockState()), start, end, false, 1, 0, 160);
     }
 }

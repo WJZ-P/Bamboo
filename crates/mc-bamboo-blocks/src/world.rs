@@ -7765,7 +7765,7 @@ fn clip_source(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option
 /// `ClipContext.Fluid.ANY`：任何非空流体都算命中，高度用流体自己的 `own_height`。
 ///
 /// `ClipContext.Fluid.ANY`: any non-empty fluid hits, at the fluid's own height.
-fn clip_any(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {
+pub(crate) fn clip_any(fluid: FluidState, pos: BlockPos, from: Vec3, to: Vec3) -> Option<BlockHit> {
     if fluid.is_empty() {
         return None;
     }
