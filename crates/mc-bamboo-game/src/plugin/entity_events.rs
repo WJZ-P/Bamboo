@@ -300,7 +300,7 @@ impl BlockHooks for Bound {
                         attacker,
                         attacker_uuid: attacker_uuid(s.attacker_uuid),
                         amount,
-                        damage_type: mc_bamboo_data::damage_type_id(s.kind.name()).unwrap_or(0),
+                        damage_type: s.kind.registry_id().unwrap_or(0),
                     },
                 )
             }
@@ -315,7 +315,7 @@ impl BlockHooks for Bound {
                         subject,
                         attacker,
                         attacker_uuid: attacker_uuid(s.attacker_uuid),
-                        damage_type: mc_bamboo_data::damage_type_id(s.kind.name()).unwrap_or(0),
+                        damage_type: s.kind.registry_id().unwrap_or(0),
                     },
                 )
             }

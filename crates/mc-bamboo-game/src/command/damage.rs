@@ -46,7 +46,7 @@ pub(crate) fn damage(
         .and_then(Value::as_float)
         .ok_or_else(|| fail("command.failed"))?;
     let kind = match parsed.get("damageType").and_then(Value::as_str) {
-        Some(name) => DamageKind::by_name(name).unwrap_or(DamageKind::Generic),
+        Some(name) => DamageKind::from_key(name).ok_or_else(|| fail("command.failed"))?,
         None => DamageKind::Generic,
     };
     let mut source = DamageSource::environment(kind);

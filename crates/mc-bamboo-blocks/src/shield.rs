@@ -150,9 +150,7 @@ fn resolve_reduction(
 fn holder_set_contains(set: &HolderSet, kind: DamageKind) -> bool {
     match set {
         HolderSet::Tag(name) => kind.in_tag(name),
-        HolderSet::Ids(ids) => {
-            mc_bamboo_data::damage_type_id(kind.name()).is_some_and(|id| ids.contains(&id))
-        }
+        HolderSet::Ids(ids) => kind.registry_id().is_some_and(|id| ids.contains(&id)),
     }
 }
 

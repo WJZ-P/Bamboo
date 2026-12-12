@@ -1150,7 +1150,7 @@ fn dealt_amount(
 
 /// `ServerLevel.broadcastDamageEvent`：`damage_event` 发给跟踪者（含自己）。
 fn broadcast_damage_event(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
-    let damage_type = mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0);
+    let damage_type = source.kind.registry_id().unwrap_or(0);
     let packet = frame_from_body(&packet_body(&DamageEvent {
         entity_id: id.0,
         damage_type,

@@ -435,11 +435,10 @@ pub fn attacker_explosion(
                     .map_or(1.0, |value| value.calculate(level));
                 found = Some(AttackerExplosion {
                     attribute_to_user: explode.attribute_to_user,
-                    damage: explode.damage_type.as_deref().map(|key| {
-                        key.strip_prefix("minecraft:")
-                            .and_then(DamageKind::by_name)
-                            .unwrap_or(DamageKind::Generic)
-                    }),
+                    damage: explode
+                        .damage_type
+                        .as_deref()
+                        .map(|key| DamageKind::from_key(key).unwrap_or(DamageKind::Generic)),
                     immune_blocks: explode.immune_blocks.clone(),
                     create_fire: explode.create_fire,
                     block_interaction: explode.block_interaction,

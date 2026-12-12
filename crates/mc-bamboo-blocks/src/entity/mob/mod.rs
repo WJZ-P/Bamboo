@@ -2697,8 +2697,9 @@ pub enum DeathMessageType {
     IntentionalGameDesign,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DamageKind {
+    #[default]
     Generic,
     GenericKill,
     InWall,
@@ -2873,6 +2874,9 @@ pub enum DamageKind {
     /// Dragon breath, `minecraft:dragon_breath`. Nothing in the 26.3 server deals it; only `/damage`
     /// and data packs refer to it.
     DragonBreath,
+    /// 包新增的伤害类型，编号只在绑定的世界中有效。
+    /// A pack-added damage type whose id belongs to the bound world.
+    Pack(i32),
 }
 
 impl DamageKind {
@@ -2934,9 +2938,58 @@ impl DamageKind {
         Self::WitherSkull,
     ];
 
-    /// 注册名。
-    pub const fn name(self) -> &'static str {
+    /// 读取当前世界里的注册名，核心类型直接借用静态键。
+    /// Read the bound registry name, borrowing static keys for core types.
+    pub fn name(self) -> std::borrow::Cow<'static, str> {
+        if let Self::Pack(id) = self {
+            return mc_bamboo_data::keyed::key(mc_bamboo_data::keyed::DAMAGE_TYPE, id)
+                .unwrap_or_default();
+        }
+        std::borrow::Cow::Borrowed(self.core_key())
+    }
+
+    /// 当前世界的网络和标签编号。 / Network and tag id in the current world.
+    pub fn registry_id(self) -> Option<i32> {
         match self {
+            Self::Pack(id) => Some(id),
+            _ => mc_bamboo_data::damage_type_id(self.core_key()),
+        }
+    }
+
+    /// 按当前世界的编号解析物品组件。 / Resolve an item component by world id.
+    pub fn from_id(id: i32) -> Option<Self> {
+        use mc_bamboo_data::keyed;
+        if let Some(core) = keyed::to_core(keyed::DAMAGE_TYPE, id) {
+            Self::ALL.get(core as usize).copied()
+        } else {
+            ((id as usize) < keyed::count(keyed::DAMAGE_TYPE)).then_some(Self::Pack(id))
+        }
+    }
+
+    /// 按完整注册名或省略默认命名空间的路径查找。
+    /// Resolve a full key or a path in the default namespace.
+    pub fn from_key(key: &str) -> Option<Self> {
+        if let Some(core) = Self::by_name(key.strip_prefix("minecraft:").unwrap_or(key)) {
+            return Some(core);
+        }
+        let id = mc_bamboo_data::damage_type_id(key)?;
+        Self::from_id(id)
+    }
+
+    fn with_definition<T>(
+        self,
+        read: impl FnOnce(&mc_bamboo_data::keyed::DamageType) -> T,
+    ) -> Option<T> {
+        use mc_bamboo_data::keyed;
+        match self {
+            Self::Pack(id) => keyed::with_damage_type_id(id, read),
+            _ => keyed::with_damage_type(self.core_key(), read),
+        }
+    }
+
+    const fn core_key(self) -> &'static str {
+        match self {
+            Self::Pack(_) => "",
             Self::Generic => "minecraft:generic",
             Self::GenericKill => "minecraft:generic_kill",
             Self::InWall => "minecraft:in_wall",
@@ -3054,7 +3107,7 @@ impl DamageKind {
     /// This damage's `effects` in the bound world: the pack definition when packs changed the
     /// damage type table.
     pub fn effects(self) -> mc_bamboo_data::keyed::DamageEffects {
-        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.effects)
+        self.with_definition(|def| def.effects)
             .unwrap_or(self.core_effects())
     }
 
@@ -3062,7 +3115,7 @@ impl DamageKind {
     ///
     /// The `message_id` in the bound world.
     pub fn world_message_id(self) -> std::borrow::Cow<'static, str> {
-        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.message_id.clone())
+        self.with_definition(|def| def.message_id.clone())
             .map_or(std::borrow::Cow::Borrowed(self.message_id()), Into::into)
     }
 
@@ -3071,7 +3124,7 @@ impl DamageKind {
     /// The `death_message_type` in the bound world.
     pub fn world_death_message_type(self) -> DeathMessageType {
         use mc_bamboo_data::keyed::DeathMessage;
-        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| match def.death_message {
+        self.with_definition(|def| match def.death_message {
             DeathMessage::Default => DeathMessageType::Default,
             DeathMessage::FallVariants => DeathMessageType::FallVariants,
             DeathMessage::IntentionalGameDesign => DeathMessageType::IntentionalGameDesign,
@@ -3083,7 +3136,7 @@ impl DamageKind {
     ///
     /// The `exhaustion` in the bound world.
     pub fn world_exhaustion(self) -> f32 {
-        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.exhaustion)
+        self.with_definition(|def| def.exhaustion)
             .unwrap_or(self.exhaustion())
     }
 
@@ -3091,7 +3144,7 @@ impl DamageKind {
     ///
     /// The `scaling` in the bound world; the core definition written in code when unchanged.
     pub fn world_scaling(self) -> Option<mc_bamboo_data::keyed::DamageScaling> {
-        mc_bamboo_data::keyed::with_damage_type(self.name(), |def| def.scaling)
+        self.with_definition(|def| def.scaling)
     }
 
     /// `DamageTypeTags.IS_FALL`：摔落伤害（`minecraft:fall` 和 `minecraft:ender_pearl`）。
@@ -3155,6 +3208,7 @@ impl DamageKind {
             Self::OutsideBorder => "outsideBorder",
             Self::Campfire => "inFire",
             Self::DragonBreath => "dragonBreath",
+            Self::Pack(_) => "generic",
         }
     }
 
@@ -3164,7 +3218,7 @@ impl DamageKind {
     pub fn by_name(name: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
-            .find(|kind| kind.name().strip_prefix("minecraft:") == Some(name))
+            .find(|kind| kind.core_key().strip_prefix("minecraft:") == Some(name))
     }
 
     /// `#no_knockback`。
@@ -3241,7 +3295,7 @@ impl DamageKind {
     ///
     /// The shared hot-path entry that reads a `minecraft:damage_type` tag by name.
     pub fn in_tag(self, tag: &str) -> bool {
-        let Some(id) = mc_bamboo_data::damage_type_id(self.name()) else {
+        let Some(id) = self.registry_id() else {
             return false;
         };
         mc_bamboo_data::in_tag("minecraft:damage_type", tag, id)
@@ -3452,7 +3506,7 @@ pub struct DamageSource<Program = crate::enchantment::killer::ValueProgram> {
     /// The direct entity's type (registry id). The projectile is inside its impact
     /// command and absent from the entity table, so loot `direct_entity` conditions (the
     /// ghast's disc) and the ghast's reflected-fireball check read this.
-    pub direct_type: Option<i32>,
+    pub direct_type_plus_one: Option<std::num::NonZeroI32>,
     /// 官方在这一下之后会不会接着跑 `EnchantmentHelper.doPostAttackEffects`（近战、投射物
     /// 命中）。打玩家的伤害延后到效果阶段落地时，落地那一方看它补跑被打者一侧的附魔效果
     /// （荆棘）和攻击者武器的效果；当场落地的路径自己跑，不看它。
@@ -3498,6 +3552,20 @@ impl PostAttack {
     }
 }
 
+impl<Program> DamageSource<Program> {
+    /// 直接实体的类型。加一编码给受伤记忆里的伤害类型编号留位置。
+    /// The direct entity type, offset by one to leave room for the damage id in hurt memories.
+    pub fn direct_type(&self) -> Option<i32> {
+        self.direct_type_plus_one
+            .and_then(|id| id.get().checked_sub(1))
+    }
+
+    /// 记录直接实体的类型。 / Remember the direct entity type.
+    pub fn set_direct_type(&mut self, id: i32) {
+        self.direct_type_plus_one = id.checked_add(1).and_then(std::num::NonZeroI32::new);
+    }
+}
+
 impl DamageSource {
     /// 受伤记忆不参与死亡结算，省去攻击者的两段值效果。
     /// Hurt memories never settle a death, so omit both killer programs.
@@ -3531,7 +3599,7 @@ impl DamageSource {
             disable_blocking_seconds: self.disable_blocking_seconds,
             direct_piercing: self.direct_piercing,
             thrown_potion: self.thrown_potion,
-            direct_type: self.direct_type,
+            direct_type_plus_one: self.direct_type_plus_one,
             post_attack: self.post_attack,
         }
     }
@@ -3585,7 +3653,7 @@ impl DamageSource {
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
             thrown_potion: None,
-            direct_type: None,
+            direct_type_plus_one: None,
             post_attack: PostAttack::No,
         }
     }
@@ -3732,7 +3800,7 @@ impl DamageSource {
             disable_blocking_seconds: 0.0,
             direct_piercing: false,
             thrown_potion: None,
-            direct_type: None,
+            direct_type_plus_one: None,
             post_attack: PostAttack::No,
         }
     }

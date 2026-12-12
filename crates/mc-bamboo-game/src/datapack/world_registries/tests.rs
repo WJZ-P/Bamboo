@@ -1146,7 +1146,7 @@ fn a_damage_type_pack_changes_sounds_messages_exhaustion_and_scaling() {
     );
     packs.write(
         "hurt/data/probe/damage_type/aaa.json",
-        r#"{"message_id":"probe","scaling":"never","exhaustion":0}"#,
+        r#"{"message_id":"probe","scaling":"never","exhaustion":0.375,"effects":"poking"}"#,
     );
     let world = load(&packs.resources(&["vanilla", "file/hurt"]))
         .unwrap()
@@ -1185,6 +1185,27 @@ fn a_damage_type_pack_changes_sounds_messages_exhaustion_and_scaling() {
             Some(core_drown + 1)
         );
         assert_eq!(mc_bamboo_data::damage_type_id("probe:aaa"), Some(0));
+        let kind = DamageKind::from_key("probe:aaa").unwrap();
+        assert_ne!(kind, DamageKind::Generic);
+        assert_eq!(kind.name(), "probe:aaa");
+        assert_eq!(kind.registry_id(), Some(0));
+        assert_eq!(DamageKind::from_id(0), Some(kind));
+        assert_eq!(kind.world_message_id(), "probe");
+        assert_eq!(kind.world_exhaustion(), 0.375);
+        assert_eq!(kind.effects(), DamageEffects::Poking);
+        assert_eq!(
+            DamageKind::from_key("minecraft:drown"),
+            Some(DamageKind::Drown)
+        );
+        assert_eq!(DamageKind::from_id(core_drown + 1), Some(DamageKind::Drown));
+        assert_eq!(DamageKind::from_id(-1), None);
+        assert_eq!(DamageKind::from_id(i32::MAX), None);
+        let source = DamageSource::environment(kind).with_non_player_cause(true);
+        assert!(!source.scales_with_difficulty());
+        assert_eq!(
+            mc_bamboo_blocks::entity::mob::living::killing_blow(&source).damage_type,
+            kind
+        );
     }
     assert_eq!(DamageKind::Drown.effects(), DamageEffects::Drowning);
     assert_eq!(DamageKind::Drown.world_message_id(), "drown");

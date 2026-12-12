@@ -1581,7 +1581,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         // 箭这时在落地命令里、不在实体表中，进度的 `direct_entity`（「瞄准目标」）看它的类型。
         // The arrow is inside its impact and absent from the entity table; advancement
         // `direct_entity` predicates (Take Aim) read its type here.
-        direct_type: Some(arrow.variant.entity_type()),
+        direct_type_plus_one: std::num::NonZeroI32::new(arrow.variant.entity_type() + 1),
         ..DamageSource::environment(DamageKind::Arrow)
     };
     if cause.is_some() {
@@ -1815,7 +1815,9 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         scale_when_non_player: owner
             .as_ref()
             .is_some_and(|p| matches!(p.kind, KindPublic::Mob(_))),
-        direct_type: Some(mc_bamboo_data::registries::entity_type::TRIDENT),
+        direct_type_plus_one: std::num::NonZeroI32::new(
+            mc_bamboo_data::registries::entity_type::TRIDENT + 1,
+        ),
         post_attack: PostAttack::OnHurt,
         ..DamageSource::environment(DamageKind::Trident)
     };

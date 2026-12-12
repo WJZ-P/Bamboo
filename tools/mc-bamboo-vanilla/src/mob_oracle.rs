@@ -2353,7 +2353,7 @@ impl Level for MobLevel {
         // A projectile landing its hit is built from the type the source carries (the
         // ghast's disc needs the large fireball).
         let direct = source.direct.and_then(player).or_else(|| {
-            source.direct_type.map(EntityView::new).or_else(|| {
+            source.direct_type().map(EntityView::new).or_else(|| {
                 source
                     .projectile_motion
                     .map(|_| EntityView::new(entity_type::ARROW))

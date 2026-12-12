@@ -461,12 +461,10 @@ pub(super) fn use_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) 
         }
         if !hits.is_empty() {
             let kind = if let Some(ComponentValue::DamageType(id)) =
-                defaults::resolve(held.item, &patch, data_component_type::DAMAGE_TYPE)
+                defaults::resolve_in_world(held.item, &patch, data_component_type::DAMAGE_TYPE)
+                    .as_deref()
             {
-                mc_bamboo_data::component_registries::registry_names::DAMAGE_TYPE
-                    .get(*id as usize)
-                    .and_then(|name| name.strip_prefix("minecraft:"))
-                    .and_then(super::DamageKind::by_name)
+                super::DamageKind::from_id(*id)
             } else {
                 None
             };

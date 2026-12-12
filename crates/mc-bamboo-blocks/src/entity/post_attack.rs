@@ -260,11 +260,7 @@ fn apply(effect: &EntityEffect, entry: &VictimEffect, site: &mut dyn Site) {
             min_damage,
             max_damage,
         } => {
-            let Some(kind) = DamageKind::by_name(
-                damage_type
-                    .strip_prefix("minecraft:")
-                    .unwrap_or(damage_type),
-            ) else {
+            let Some(kind) = DamageKind::from_key(damage_type) else {
                 return;
             };
             let mut min = min_damage.calculate(entry.level);
@@ -793,12 +789,13 @@ mod tests {
             .iter()
             .find(|registry| registry.name == "minecraft:damage_type")
             .expect("damage_type registry");
-        let names: Vec<&str> = DamageKind::ALL.iter().map(|kind| kind.name()).collect();
+        let names: Vec<_> = DamageKind::ALL.iter().map(|kind| kind.name()).collect();
         assert_eq!(names, registry.entries);
         for (id, kind) in DamageKind::ALL.into_iter().enumerate() {
-            let short = kind.name().strip_prefix("minecraft:").unwrap();
+            let name = kind.name();
+            let short = name.strip_prefix("minecraft:").unwrap();
             assert_eq!(DamageKind::by_name(short), Some(kind), "{short}");
-            assert_eq!(mc_bamboo_data::damage_type_id(kind.name()), Some(id as i32));
+            assert_eq!(mc_bamboo_data::damage_type_id(&name), Some(id as i32));
         }
         assert_eq!(
             DamageKind::by_name("wind_charge"),

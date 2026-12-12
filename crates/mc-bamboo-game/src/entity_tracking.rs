@@ -3896,7 +3896,7 @@ fn event_packet(
             attacker,
             direct,
         } => {
-            let damage_type = mc_bamboo_data::damage_type_id(kind.name()).unwrap_or(0);
+            let damage_type = kind.registry_id().unwrap_or(0);
             EventPacket::Tracking(packet_body(&DamageEvent {
                 entity_id: id,
                 damage_type,

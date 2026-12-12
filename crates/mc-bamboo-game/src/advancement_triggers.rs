@@ -1932,7 +1932,7 @@ fn damage_source_json(
     mut entity: impl FnMut(i32) -> Value,
 ) -> Value {
     serde_json::json!({
-        "type": blow.damage_type,
+        "type": blow.damage_type.name(),
         "direct_entity": blow.direct_type.map_or(Value::Null, &mut entity),
         "source_entity": blow.source_type.map_or(Value::Null, &mut entity),
         "is_direct": blow.is_direct,
@@ -1964,7 +1964,7 @@ pub(crate) fn damage_json(
         "taken": f64::from(hurt.taken),
         "blocked": hurt.blocked,
         "type": {
-            "type": hurt.blow.damage_type,
+            "type": hurt.blow.damage_type.name(),
             "direct_entity": direct,
             "source_entity": source,
             "is_direct": hurt.blow.is_direct,
@@ -2773,7 +2773,7 @@ mod tests {
     fn voluntary_exile_reads_the_victims_head_slot() {
         let official = official("minecraft:adventure/voluntary_exile", "voluntary_exile");
         let blow = mc_bamboo_blocks::KillingBlow {
-            damage_type: "minecraft:player_attack",
+            damage_type: mc_bamboo_blocks::entity::mob::DamageKind::PlayerAttack,
             direct_type: Some(mc_bamboo_data::registries::entity_type::PLAYER),
             source_type: Some(mc_bamboo_data::registries::entity_type::PLAYER),
             is_direct: true,

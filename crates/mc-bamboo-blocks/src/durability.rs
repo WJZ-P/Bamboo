@@ -581,7 +581,7 @@ pub(crate) fn damageable_equipment(
     );
     if !damage_on_hurt
         || !is_damageable(stack.item, &patch)
-        || !crate::entity::item::can_be_hurt_by_type(stack, kind.name())
+        || !crate::entity::item::can_be_hurt_by(stack, kind)
     {
         return None;
     }

@@ -392,6 +392,16 @@ pub fn with_damage_type<R>(key: &str, read: impl FnOnce(&DamageType) -> R) -> Op
     types.get(index).map(read)
 }
 
+/// 按当前世界编号借用伤害定义。 / Borrow a damage definition by world id.
+pub fn with_damage_type_id<R>(id: i32, read: impl FnOnce(&DamageType) -> R) -> Option<R> {
+    let world = world()?;
+    let table = world.keyed(DAMAGE_TYPE)?;
+    let KeyedData::DamageTypes(types) = &table.data else {
+        return None;
+    };
+    types.get(id as usize).map(read)
+}
+
 /// 当前世界里一份试炼刷怪笼配置的 JSON 原文（官方 `TrialSpawnerConfig.CODEC` 按键解析注册表
 /// 引用）；本世界没有这个键时是 `None`。
 ///

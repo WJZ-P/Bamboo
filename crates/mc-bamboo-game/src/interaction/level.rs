@@ -2416,7 +2416,7 @@ impl Level for RegionLevel<'_> {
                 return None;
             }
             source
-                .direct_type
+                .direct_type()
                 .map(mc_bamboo_loot::EntityView::new)
                 .or_else(|| {
                     source
@@ -2481,7 +2481,7 @@ impl Level for RegionLevel<'_> {
             entity: victim,
             origin: loot_position(origin),
             damage_source: mc_bamboo_loot::DamageSourceView {
-                damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or_default(),
+                damage_type: source.kind.registry_id().unwrap_or_default(),
                 direct_entity: direct.clone().map(Box::new),
                 source_entity: attacker.clone().map(Box::new),
                 is_direct: source.direct == source.attacker,
@@ -2601,7 +2601,7 @@ impl Level for RegionLevel<'_> {
         let attacker = Struck::at(mc_bamboo_data::registries::entity_type::PLAYER, position);
         let direct = if source.direct != source.attacker {
             source
-                .direct_type
+                .direct_type()
                 .map(|kind| Struck::at(kind, source.position.unwrap_or(position)))
         } else {
             None

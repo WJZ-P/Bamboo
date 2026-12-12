@@ -5633,13 +5633,13 @@ pub fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
         source.attacker_type
     };
     let is_direct = source.direct == source.attacker;
-    let direct_type = source.direct_type.or_else(|| {
+    let direct_type = source.direct_type().or_else(|| {
         (source.direct.is_some() && is_direct)
             .then_some(source_type)
             .flatten()
     });
     crate::KillingBlow {
-        damage_type: source.kind.name(),
+        damage_type: source.kind,
         direct_type,
         source_type,
         is_direct,

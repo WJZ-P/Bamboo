@@ -708,10 +708,7 @@ fn apply_pack_archetypes(mob: &mut Mob, table: &[sulfur::Archetype], old: &[usiz
         }
         if let Some(contact) = &entry.contact {
             state.contact_damages.push(ContactDamage {
-                damage_type: contact
-                    .damage_type
-                    .strip_prefix("minecraft:")
-                    .and_then(super::DamageKind::by_name)
+                damage_type: super::DamageKind::from_key(&contact.damage_type)
                     .unwrap_or(super::DamageKind::Generic),
                 amount: contact.amount.clone(),
                 attribute_to_source: contact.attribute_to_source,

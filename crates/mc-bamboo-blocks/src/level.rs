@@ -3631,10 +3631,9 @@ pub fn monster_prevents_rest_in<L: Level + ?Sized>(
 /// `isDirect()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KillingBlow {
-    /// 伤害类型的名字，比如 `minecraft:fireball`。
-    ///
-    /// The damage type name, e.g. `minecraft:fireball`.
-    pub damage_type: &'static str,
+    /// 伤害类型，结算进度时在当前世界解析名字。
+    /// Damage type whose key is resolved in this world when evaluating advancements.
+    pub damage_type: crate::entity::mob::DamageKind,
     /// `getDirectEntity()` 的实体类型（注册表 ID）。
     ///
     /// The entity type (registry id) of `getDirectEntity()`.
