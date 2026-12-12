@@ -6,6 +6,8 @@
 //! 的边界；`doPlace` 用 `BitSet` 形状 + 逐点 `nextDouble()`，最后按
 //! `targets` 顺序找第一个 `RuleTest` 命中的状态写进区块。
 
+use std::cell::Cell;
+
 use mc_bamboo_core::mth::sin as mth_sin;
 
 use crate::random::WorldgenRandom;
@@ -61,6 +63,30 @@ pub fn place(
     false
 }
 
+#[derive(Default)]
+struct OreScratch {
+    mask: Vec<bool>,
+    spheres: Vec<[f64; 4]>,
+}
+
+thread_local! {
+    static SCRATCH: Cell<OreScratch> = const { Cell::new(OreScratch {
+        mask: Vec::new(), spheres: Vec::new(),
+    }) };
+}
+
+impl OreScratch {
+    fn take(bit_len: usize, size: usize) -> Self {
+        let mut scratch = SCRATCH.take();
+        // 掩码每次清零，椭球会在第一次读取前逐个重写。
+        // Reset all visited bits. Each sphere is overwritten before its first read.
+        scratch.mask.clear();
+        scratch.mask.resize(bit_len, false);
+        scratch.spheres.resize(size, [0.0; 4]);
+        scratch
+    }
+}
+
 /// `OreFeature.doPlace`，参数顺序照方法签名。
 #[allow(clippy::too_many_arguments)]
 fn do_place(
@@ -84,10 +110,10 @@ fn do_place(
     let bit_len = (size_xz.max(0) as usize)
         .saturating_mul(size_y.max(0) as usize)
         .saturating_mul(size_xz.max(0) as usize);
-    let mut mask = vec![false; bit_len];
+    let mut scratch = OreScratch::take(bit_len, size);
+    let OreScratch { mask, spheres } = &mut scratch;
 
     // 29-185：每条椭球半径。
-    let mut spheres = vec![[0.0_f64; 4]; size];
     for (i, sphere) in spheres.iter_mut().enumerate() {
         let f = i as f32 / ore.size as f32;
         let cx = lerp(f as f64, d0, d1);
@@ -197,6 +223,7 @@ fn do_place(
             }
         }
     }
+    SCRATCH.set(scratch);
     placed > 0
 }
 
@@ -306,6 +333,18 @@ fn is_adjacent_to_air(world: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> bool 
 mod tests {
     use super::*;
     use serde_json::Value;
+
+    #[test]
+    fn ore_scratch_resets_visited_cells_across_sizes() {
+        for (bits, count) in [(512, 32), (64, 8), (64, 8), (2048, 48)] {
+            let mut scratch = OreScratch::take(bits, count);
+            assert_eq!(scratch.spheres.len(), count);
+            assert_eq!(scratch.mask.len(), bits);
+            assert!(!scratch.mask.iter().any(|&bit| bit));
+            scratch.mask.fill(true);
+            SCRATCH.set(scratch);
+        }
+    }
 
     #[test]
     fn scattered_offset_matches_java_round() {
