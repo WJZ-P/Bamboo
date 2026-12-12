@@ -763,6 +763,13 @@ fn make_baby(me: &mut Entity, mob: &mut mc_bamboo_blocks::entity::mob::Mob) {
     mob.eye_height = eye;
 }
 
+fn current_player(world: &crate::World, id: PlayerId) -> Option<&Player> {
+    world
+        .islands
+        .parked()
+        .find_map(|island| island.region.players.get(&id))
+}
+
 /// 客户端对位置同步的回应：官方 `ClientPacketListener.handleMovePlayer` 收到
 /// `player_position` 就回 `accept_teleportation`。服务端在第 `t` 刻发出的同步，客户端在第
 /// `t + delay` 刻开头确认（`delay` 是 0 时永远不确认），坐标用服务端等着的位置，朝向用玩家
@@ -802,7 +809,7 @@ impl ClientTeleports {
             }
             *due = None;
             let id = PlayerId(1 + index as i32);
-            let Some((at, yaw, pitch)) = world.islands.region.players.get(&id).and_then(|player| {
+            let Some((at, yaw, pitch)) = current_player(world, id).and_then(|player| {
                 Some((player.teleport.awaiting_position?, player.yaw, player.pitch))
             }) else {
                 continue;
@@ -826,12 +833,7 @@ impl ClientTeleports {
     /// At the end of the tick, note any new position sync waiting for confirmation.
     fn receive(&mut self, world: &crate::World, tick: i32) {
         for (index, (teleport, due)) in self.seen.iter_mut().enumerate() {
-            let Some(player) = world
-                .islands
-                .region
-                .players
-                .get(&PlayerId(1 + index as i32))
-            else {
+            let Some(player) = current_player(world, PlayerId(1 + index as i32)) else {
                 continue;
             };
             if player.teleport.awaiting_position.is_none() || player.teleport.latest_id == *teleport
@@ -993,6 +995,12 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
     let time = world.master.global.time();
     for island in world.islands.parked_mut() {
         island.region.start_clock(time);
+        if scene.get("traceShots").and_then(Value::as_bool) == Some(true) {
+            island
+                .region
+                .entities
+                .set_entity_seeds(mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED);
+        }
     }
     world.publish_global();
 
@@ -1333,12 +1341,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     send(player, PlayRequest::ContainerClose { container_id })?;
                 }
                 "useItem" => {
-                    let (yaw, pitch) = world
-                        .islands
-                        .region
-                        .players
-                        .get(&id)
-                        .map_or((0.0, 0.0), |player| (player.yaw, player.pitch));
+                    let actor = current_player(&world, id).ok_or("missing item user")?;
+                    let (yaw, pitch) = (actor.yaw, actor.pitch);
                     sequence += 1;
                     send(
                         player,
@@ -1982,7 +1986,14 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         }
         let mut shot = Vec::new();
         if scene.get("traceShots").and_then(Value::as_bool) == Some(true) {
-            let player = &region.players[&senders.first().ok_or("missing shooter")?.0];
+            let id = senders.first().ok_or("missing shooter")?.0;
+            let region = &world
+                .islands
+                .parked()
+                .find(|island| island.region.players.contains_key(&id))
+                .ok_or("missing shooter island")?
+                .region;
+            let player = &region.players[&id];
             let held = player.inventory.held(Hand::Main);
             let charged = match held
                 .patch()
@@ -2000,6 +2011,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 i64::from(player.inventory.held(Hand::Off).count),
                 i64::from(mc_bamboo_blocks::durability::damage_of(held).unwrap_or(0)),
             ]);
+            if region.dim == mc_bamboo_core::DimId::End {
+                shot.push(i64::from(player.on_ground));
+                shot.extend(position_bits(crate::player_weapon::known_movement(
+                    region, player,
+                )));
+                shot.extend(position_bits(player.motion.delta));
+            }
             for entity in region.entities.iter() {
                 if let mc_bamboo_blocks::entity::EntityKind::Arrow(arrow) = &entity.kind {
                     shot.extend([

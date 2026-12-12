@@ -1152,12 +1152,43 @@ pub(crate) fn player_rotation(region: &Region, id: PlayerId) -> (f32, f32) {
         .map_or((0.0, 0.0), |player| (player.yaw, player.pitch))
 }
 
-/// `ServerPlayer.lastKnownClientMovement`。
-///
-/// `ServerPlayer.lastKnownClientMovement`.
+/// `ServerPlayer.getKnownMovement`：乘客继承载具的已知位移，载具由玩家控制时读驾驶员。
+/// Passengers inherit their vehicle's known movement, which uses the driver's last report.
+pub(crate) fn known_movement(region: &Region, player: &Player) -> Vec3 {
+    use mc_bamboo_blocks::entity::{KindPublic, mob::living};
+    let Some(vehicle) = player
+        .riding
+        .vehicle
+        .and_then(|id| region.entities.public_at(id))
+    else {
+        return player.motion.known_movement;
+    };
+    if !vehicle.removed
+        && let Some(&uid) = vehicle.passengers.first()
+        && let Some(driver) = region.players.get(&PlayerId(uid))
+    {
+        let controls = match &vehicle.kind {
+            KindPublic::Boat(_) => true,
+            KindPublic::Mob(mob) if mob.first_passenger_controls && mob.is_alive() => {
+                living::rider_can_steer(
+                    mob.mob_type,
+                    [Hand::Main, Hand::Off].map(|hand| driver.inventory.held(hand).item),
+                )
+            }
+            _ => false,
+        };
+        if controls {
+            return driver.motion.known_movement;
+        }
+    }
+    vehicle.delta
+}
+
+/// `Projectile.shootFromRotation` 不继承落地射手的竖直分量。
+/// Grounded shooters pass only the horizontal components to the projectile.
 pub(crate) fn player_movement(region: &Region, id: PlayerId) -> Option<Vec3> {
     region.players.get(&id).map(|player| {
-        let movement = player.motion.known_movement;
+        let movement = known_movement(region, player);
         Vec3::new(
             movement.x,
             if player.on_ground { 0.0 } else { movement.y },

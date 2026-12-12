@@ -112,7 +112,7 @@
 | `milk_bucket` | `player_event_drink_milk` | 喝奶和空桶 |
 | `honey_bottle` | `player_event_drink_honey_bottle` | 蜂蜜瓶连续饮用 |
 | `ominous_bottle` | `player_event_items_ominous_bottle` | 不祥之瓶的等级和时长 |
-| `bow` | `player_event_hurt_pvp_shot_bow` | 拉弓、松手和命中 |
+| `bow` | `player_event_hurt_pvp_shot_bow`、`player_event_archery_boat_driver`、`player_event_archery_boat_passenger`、`player_event_archery_end_portal` | 拉弓、松手和命中，驾驶员和乘客射箭，换维度中断使用并重新拉弓 |
 | `crossbow` | `player_event_crossbow_load_and_fire` | 装填和再次使用发射 |
 | `trident` | `player_event_trident` | 投掷 |
 | `trident_return` | `trident_loyalty` | 返航和回收 |

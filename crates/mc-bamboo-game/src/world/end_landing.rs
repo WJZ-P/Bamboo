@@ -438,7 +438,7 @@ impl World {
                     from,
                     id,
                     DimId::End,
-                    crate::dimension_change::DimensionTransition::absolute(
+                    crate::dimension_change::DimensionTransition::end_platform(
                         platform_landing(true),
                         yaw,
                         pitch,

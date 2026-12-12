@@ -36429,15 +36429,9 @@ public final class MobOracle {
             sticky.setBlock(15, 7, 66, 0, Blocks.AIR.defaultBlockState());
             all.add(sticky);
 
-            // 走进末地传送门：传送时间 0，同一刻的 `handlePortal` 就换到末地，落在现建的黑曜石平台上
-            // （`ServerLevel.END_SPAWN_POINT`）。只比到落地那一刻：之后官方服务端替没再发移动包的玩家
-            // 跑 `travel`，走路留下的速度让它在平台上出脚步事件，Bamboo 按客户端报的位置不跑这一遍。
-            // Walking into an end portal: the transition time is 0, so the same tick's
-            // `handlePortal` moves the player to the end, onto the obsidian platform built on the
-            // spot (`ServerLevel.END_SPAWN_POINT`). Compared up to the landing tick only: after it
-            // the official server runs `travel` for a player that sends no more moves, and the
-            // walking speed left over emits steps on the platform; Bamboo goes by the client.
-            Sc endPortal = new Sc("end_portal_walk_in", 4);
+            // 走进末地后停止发移动包，检查残余位移在平台上的脚步。
+            // After entering the end, stop sending moves and check steps from the retained motion.
+            Sc endPortal = new Sc("end_portal_walk_in", 16);
             endPortal.liveBlocks = true;
             endPortal.trace = true;
             endPortal.end = true;
@@ -38749,6 +38743,14 @@ public final class MobOracle {
                     net.minecraft.world.item.component.ChargedProjectiles.EMPTY).itemCopies().count();
             JsonArray row = spawnInts(shooter.getTicksUsingItem(), loaded,
                     shooter.getOffhandItem().getCount(), held.getDamageValue());
+            if (world.dimension() == Level.END) {
+                row.add(shooter.onGround() ? 1 : 0);
+                for (Vec3 v : List.of(shooter.getKnownMovement(), shooter.getDeltaMovement())) {
+                    row.add(Double.doubleToRawLongBits(v.x));
+                    row.add(Double.doubleToRawLongBits(v.y));
+                    row.add(Double.doubleToRawLongBits(v.z));
+                }
+            }
             for (Entity entity : world.tracked) {
                 if (entity.isRemoved()
                         || !(entity instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow)) continue;
@@ -38768,6 +38770,31 @@ public final class MobOracle {
         }
 
         private static void rangedAttacks(List<Sc> all) {
+            for (boolean passenger : new boolean[]{false, true}) {
+                Sc sc = new Sc("archery_boat_" + (passenger ? "passenger" : "driver"), 30);
+                sc.trace = true;
+                sc.entity("oak_boat", 4.5, 64.0, 0.5);
+                var shooter = sc.player(3.5, 64.0, 0.5, -90.0F, 0.0F);
+                give(shooter, "main", Items.BOW, 1);
+                give(shooter, "off", Items.ARROW, 3);
+                int driver = passenger ? 1 : 0;
+                if (passenger) sc.player(4.5, 64.0, -2.5, 0.0F, 0.0F);
+                sc.interact(2, driver, 0, MAIN, false);
+                if (passenger) sc.interact(4, 0, 0, MAIN, false);
+                sc.useItem(8, 0, MAIN);
+                sc.steer(25, driver, 4.5, 64.0, 1.0, -90.0F, true);
+                sc.release(25, 0);
+                all.add(sc);
+            }
+            Sc crossing = new Sc("archery_end_portal", 41);
+            crossing.liveBlocks = crossing.trace = crossing.end = true;
+            crossing.block(3, 64, 0, Blocks.END_PORTAL.defaultBlockState());
+            var traveler = crossing.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+            give(traveler, "main", Items.BOW, 1);
+            give(traveler, "off", Items.ARROW, 3);
+            crossing.useItem(1, 0, MAIN).move(16, 0, 3.5, 64.0, 0.5, true)
+                    .loaded(18, 0).release(18, 0).useItem(20, 0, MAIN).release(37, 0);
+            all.add(crossing);
             for (String kind : List.of("flame", "infinity", "crossbow", "multishot", "piercing", "piercing_bounce", "quick_charge")) {
                 Sc sc = new Sc("archery_" + kind, 43);
                 JsonObject shooter = sc.player();
@@ -40109,7 +40136,8 @@ public final class MobOracle {
                         || scene.name.startsWith("player_event_pearl_order_")
                         || scene.name.endsWith("_projectile_protection") || scene.name.endsWith("_blast_protection")) {
                     int index = 0;
-                    for (Entity entity : world.tracked) {
+                    FakeLevel shotWorld = archery ? (FakeLevel) players.getFirst().level() : world;
+                    for (Entity entity : shotWorld.tracked) {
                         if (entity.tickCount == 0 && entity instanceof net.minecraft.world.entity.projectile.Projectile shot) {
                             seedShot(scene.name, shotSeeds, index++, shot);
                         }
@@ -40267,9 +40295,10 @@ public final class MobOracle {
                     snowflakes.add(flakes);
                 }
                 if (archery) {
-                    shots.add(shotStep(world, players.getFirst()));
+                    shots.add(shotStep((FakeLevel) players.getFirst().level(), players.getFirst()));
                     if (tick == scene.ticks && (players.getFirst().getMainHandItem().getDamageValue() == 0
-                            || players.stream().skip(1).anyMatch(p -> p.getHealth() == 20.0F))) {
+                            || players.stream().skip(1).anyMatch(p -> (p.getHealth() == 20.0F)
+                                    != scene.name.equals("player_event_archery_boat_passenger")))) {
                         throw new IllegalStateException(scene.name + " missed");
                     }
                 }

@@ -535,18 +535,19 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 /// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
 fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
     let rider = ctx.player(uid)?;
+    rider_can_steer(kind, [rider.main_hand, rider.off_hand]).then_some(rider.combat.known_movement)
+}
+
+/// 已满足鞍具和座位条件时，控制者的手持物是否允许操纵这种坐骑。
+/// Check held items after the saddle and seat requirements for this mount are met.
+pub fn rider_can_steer(kind: MobType, hands: [i32; 2]) -> bool {
     let stick = match kind {
         MobType::Pig => mc_bamboo_data::items::CARROT_ON_A_STICK,
         MobType::Strider => mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
-        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => {
-            return Some(rider.combat.known_movement);
-        }
-        kind if kind.is_equine() => return Some(rider.combat.known_movement),
-        _ => return None,
+        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => return true,
+        _ => return kind.is_equine(),
     };
-    [rider.main_hand, rider.off_hand]
-        .contains(&stick)
-        .then_some(rider.combat.known_movement)
+    hands.contains(&stick)
 }
 
 /// 活坐骑的 `getKnownMovement` 优先读控制者最近上报的位移。

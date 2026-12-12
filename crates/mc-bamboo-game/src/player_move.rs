@@ -479,6 +479,40 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, position: Vec3) {
     player.motion.received_position_this_tick = false;
 }
 
+/// 计算一次连接刻的临时移动和脚步，保持玩家坐标。
+/// Integrate one connection travel step and its emissions without changing the stored position.
+pub(crate) fn travel_step(region: &mut Region, id: PlayerId) -> Option<TravelSegment> {
+    let (step, segment, bounced) = travel_velocity(
+        region.players.get_mut(&id)?,
+        &PlayerBlocks::new(&region.chunks, &region.block_entities),
+        &region.global.world_border,
+    )?;
+    let end = segment.to;
+    if bounced {
+        emission::Emission::bounce().send(region, id, end);
+    }
+    if let Some(step) = step {
+        step.send(region, id, end);
+    }
+    if let Some(player) = region.players.get_mut(&id)
+        && player.on_ground
+        && !player.sync.shift_key_down
+        && player.motion.delta.y.abs() < 0.1
+    {
+        // SlimeBlock.stepOn 在 travel 施加重力与阻力之后才读纵向速度。
+        // SlimeBlock.stepOn reads the vertical speed after travel applies gravity and drag.
+        let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
+        let on = entity::on_pos(end, player.motion.supporting_block, 0.2, |pos| {
+            blocks.state(pos)
+        });
+        if blocks.state(on).is(blocks::SLIME_BLOCK) {
+            let factor = 0.4 + player.motion.delta.y.abs() * 0.2;
+            player.motion.delta = player.motion.delta.multiply(factor, 1.0, factor);
+        }
+    }
+    Some(segment)
+}
+
 fn airborne_near_boat(player: &Player, chunks: &ChunkStore, entities: &entity::Entities) -> bool {
     if player.motion.no_physics || !entities.has_hard_colliders() || supported(chunks, player) {
         return false;
@@ -545,37 +579,10 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
     if player.riding.is_passenger() {
         player.motion.delta = riding_travel_delta(player);
         player.motion.travel_active = false;
-    } else if FULL_TICK
-        && player.motion.travel_active
-        && let Some((step, segment, bounced)) = travel_velocity(
-            player,
-            &PlayerBlocks::new(&region.chunks, &region.block_entities),
-            &region.global.world_border,
-        )
-    {
-        end = segment.to;
-        travel = Some(segment);
-        if bounced {
-            emission::Emission::bounce().send(region, id, end);
-        }
-        if let Some(step) = step {
-            step.send(region, id, end);
-        }
-        if let Some(player) = region.players.get_mut(&id)
-            && player.on_ground
-            && !player.sync.shift_key_down
-            && player.motion.delta.y.abs() < 0.1
-        {
-            // SlimeBlock.stepOn 在 travel 施加重力与阻力之后才读纵向速度。
-            // SlimeBlock.stepOn reads the vertical speed after travel applies gravity and drag.
-            let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
-            let on = entity::on_pos(end, player.motion.supporting_block, 0.2, |pos| {
-                blocks.state(pos)
-            });
-            if blocks.state(on).is(blocks::SLIME_BLOCK) {
-                let factor = 0.4 + player.motion.delta.y.abs() * 0.2;
-                player.motion.delta = player.motion.delta.multiply(factor, 1.0, factor);
-            }
+    } else if FULL_TICK && player.motion.travel_active {
+        travel = travel_step(region, id);
+        if let Some(segment) = travel {
+            end = segment.to;
         }
     }
     if let Some(player) = region.players.get_mut(&id) {
