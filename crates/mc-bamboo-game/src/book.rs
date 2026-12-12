@@ -184,11 +184,9 @@ pub(crate) fn resolve_for_item(stack: &mut ItemStack) -> bool {
 /// `WrittenBookItem.use` 和 `WritableBookItem.use`：都返回 `SUCCESS`。
 ///
 /// 只有成书带 `written_book_content` 时才发 `open_book`。`resolveForItem` 改了物品才广播格子。
-/// 不记 `Stats.ITEM_USED`。
 ///
 /// Both items return `SUCCESS`. `open_book` is sent only when the stack has
 /// `written_book_content`. The slot is broadcast only when `resolveForItem` changes it.
-/// `Stats.ITEM_USED` is not awarded.
 pub(crate) fn use_in_hand(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let Some(index) = held_index(region, id, hand) else {
         return false;
@@ -197,9 +195,9 @@ pub(crate) fn use_in_hand(region: &mut Region, id: PlayerId, hand: Hand) -> bool
         .players
         .get(&id)
         .map(|player| player.inventory.slots[index].item);
-    if item != Some(items::WRITTEN_BOOK) && item != Some(items::WRITABLE_BOOK) {
+    let Some(item @ (items::WRITTEN_BOOK | items::WRITABLE_BOOK)) = item else {
         return false;
-    }
+    };
     let changed = region
         .players
         .get_mut(&id)
@@ -215,6 +213,7 @@ pub(crate) fn use_in_hand(region: &mut Region, id: PlayerId, hand: Hand) -> bool
     if open {
         region.links.send(id, &OpenBook { hand });
     }
+    crate::item_use_stats::award(region, id, item);
     true
 }
 

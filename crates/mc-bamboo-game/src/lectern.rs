@@ -1387,6 +1387,9 @@ mod tests {
         server.tick();
         let frames = client.take_frames();
         assert!(frames_with_id(&frames, clientbound::OPEN_BOOK).is_empty());
+        let stats = &server.player(&client).item_use_stats;
+        assert_eq!(stats.item_used(items::WRITTEN_BOOK), 2);
+        assert_eq!(stats.item_used(items::WRITABLE_BOOK), 1);
     }
 
     #[test]
