@@ -141,7 +141,7 @@ pub(crate) fn will_destroy_state(state: BlockState, tool: &ItemStack) -> BlockSt
 /// Vanilla `BlockEntity.collectComponents`: the block entity's components (banner
 /// patterns, pot decorations, container contents…) as the JSON map of the `BLOCK_ENTITY`
 /// loot parameter, `None` when the cell has no block entity.
-pub(crate) fn collect_view(
+fn collect_view(
     block_items: &BTreeMap<BlockPos, mc_bamboo_protocol::components::ComponentPatch>,
     containers: &BTreeMap<BlockPos, crate::container::ContainerEntry>,
     block_entities: &mc_bamboo_blocks::BlockEntities,
@@ -154,6 +154,7 @@ pub(crate) fn collect_view(
         return None;
     }
     Some(BlockEntityView {
+        nbt: None,
         components: crate::loot_stacks::component_json(&patch),
     })
 }
@@ -161,13 +162,40 @@ pub(crate) fn collect_view(
 /// 从 [`Region`] 收集方块实体组件，供挖掘和 `/loot mine` 用。
 pub(crate) fn collect_from_region(region: &Region, pos: BlockPos) -> Option<BlockEntityView> {
     let state = BlockState(region.chunks.block(pos).unwrap_or(0));
-    collect_view(
+    let mut view = collect_view(
         &region.block_items,
         &region.containers,
         &region.block_entities,
         state,
         pos,
-    )
+    )?;
+    if region.global.data.loot.entity_inputs.block_nbt {
+        view.nbt = crate::region::block_entity_cell::read(region, pos)
+            .ok()
+            .map(std::sync::Arc::new);
+    }
+    Some(view)
+}
+
+/// 从正在运行方块逻辑的岛上捕获方块实体。
+/// Capture the cell while block logic is running on the island.
+pub(crate) fn collect_from_level(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    state: BlockState,
+    pos: BlockPos,
+) -> Option<BlockEntityView> {
+    let mut view = collect_view(
+        level.block_items,
+        level.containers,
+        level.block_entities,
+        state,
+        pos,
+    )?;
+    if level.loot_global.data.loot.entity_inputs.block_nbt {
+        view.nbt = crate::region::block_entity_cell::read_for_drops(level, state, pos)
+            .map(std::sync::Arc::new);
+    }
+    Some(view)
 }
 
 /// 一格要算掉落的方块：状态、位置、方块实体的组件、`THIS_ENTITY` 来源类型，以及

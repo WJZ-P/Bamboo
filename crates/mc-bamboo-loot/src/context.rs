@@ -303,6 +303,9 @@ pub struct DamageSourceView {
 /// 方块实体侧面，`copy_components` 的 `block_entity` 来源用。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockEntityView {
+    /// 破坏前的完整元数据，只在需要 NBT 来源时捕获。
+    /// Full metadata before removal, captured only for NBT sources.
+    pub nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
     pub components: BTreeMap<String, Value>,
 }
 

@@ -802,6 +802,7 @@ fn every_function_kind_evaluates() {
     assert_eq!(uniform.count, 2);
 
     stored.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [("minecraft:custom_name".to_owned(), json!("Pot"))]
             .into_iter()
             .collect(),
@@ -1740,6 +1741,7 @@ fn extended_functions_evaluate() {
 
     // `copy_name`：方块实体的 custom_name 写到物品。
     params.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [("minecraft:custom_name".to_owned(), json!("Pot"))]
             .into_iter()
             .collect(),
@@ -1810,6 +1812,7 @@ fn block_overrides_add_dynamic_drops() {
     let mut pot = LootParams::new(0.0);
     pot.block_state = Some(BlockState(mc_bamboo_data::blocks::DECORATED_POT));
     pot.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [(
             "minecraft:pot_decorations".to_owned(),
             json!({
@@ -1838,6 +1841,7 @@ fn block_overrides_add_dynamic_drops() {
     let mut shulker = LootParams::new(0.0);
     shulker.block_state = Some(BlockState(mc_bamboo_data::blocks::SHULKER_BOX));
     shulker.block_entity = Some(crate::BlockEntityView {
+        nbt: None,
         components: [(
             "minecraft:container".to_owned(),
             json!([{"slot": 2, "item": {"id": "minecraft:diamond", "count": 7}}]),

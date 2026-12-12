@@ -62,7 +62,11 @@ pub(crate) const METADATA: [&str; 4] = ["id", "x", "y", "z"];
 /// 一格已加载方块实体的只读视图。借 region 的表，不克隆整柱。
 /// A read-only view of one loaded cell, borrowing the region tables without cloning the column.
 struct RegionCell<'a> {
-    region: &'a Region,
+    block_entities: &'a mc_bamboo_blocks::BlockEntities,
+    containers: &'a crate::pos_map::PosMap<ContainerEntry>,
+    block_items: &'a crate::pos_map::PosMap<ComponentPatch>,
+    command_blocks: &'a crate::pos_map::PosMap<CommandBlockData>,
+    lecterns: Option<&'a crate::lectern::Tables>,
     chunk: &'a Chunk,
     redstone: ChunkRedstone,
 }
@@ -70,7 +74,11 @@ struct RegionCell<'a> {
 impl<'a> RegionCell<'a> {
     fn new(region: &'a Region, pos: BlockPos) -> Self {
         Self {
-            region,
+            block_entities: &region.block_entities,
+            containers: &region.containers,
+            block_items: &region.block_items,
+            command_blocks: &region.command_blocks,
+            lecterns: Some(&region.lecterns),
             chunk: region.chunks.chunk(pos.chunk()),
             redstone: region
                 .redstone
@@ -85,7 +93,7 @@ impl BlockEntityParts for RegionCell<'_> {
     }
 
     fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
-        let live = self.region.block_entities.find_dyn(pos)?;
+        let live = self.block_entities.find_dyn(pos)?;
         Some(
             mc_bamboo_blocks::archive::write_block_entity_additional(live).map_err(|error| error.0),
         )
@@ -96,19 +104,19 @@ impl BlockEntityParts for RegionCell<'_> {
     }
 
     fn container(&self, pos: BlockPos) -> Option<&ContainerEntry> {
-        self.region.containers.get(&pos)
+        self.containers.get(&pos)
     }
 
     fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch> {
-        self.region.block_items.get(&pos)
+        self.block_items.get(&pos)
     }
 
     fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData> {
-        self.region.command_blocks.get(&pos)
+        self.command_blocks.get(&pos)
     }
 
     fn book(&self, pos: BlockPos) -> Option<&Book> {
-        self.region.lecterns.books.get(&pos)
+        self.lecterns?.books.get(&pos)
     }
 }
 
@@ -136,6 +144,29 @@ pub(crate) fn read(region: &Region, pos: BlockPos) -> Result<Tag, CellError> {
     let name = type_name(region, pos).ok_or(CellError::NotABlockEntity)?;
     let cell = RegionCell::new(region, pos);
     read_parts(&cell, pos, name)
+}
+
+/// 方块逻辑已分借岛的表时，用同一个存档编码器取得战利品来源。
+/// Use the same archive encoder while block logic holds the split island tables.
+pub(crate) fn read_for_drops(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    state: BlockState,
+    pos: BlockPos,
+) -> Option<Tag> {
+    let name = kinds::name_of(state.block().block_entity_type?)?;
+    level.chunks.block(pos)?;
+    let cell = RegionCell {
+        block_entities: level.block_entities,
+        containers: level.containers,
+        block_items: level.block_items,
+        command_blocks: level.command_blocks,
+        lecterns: None,
+        chunk: level.chunks.chunk(pos.chunk()),
+        redstone: level
+            .redstone
+            .snapshot_chunk(pos.chunk(), level.loot_global.time.0),
+    };
+    read_parts(&cell, pos, name).ok()
 }
 
 /// 从尚未交付的柱或活区块读出同一份带元数据的标签。

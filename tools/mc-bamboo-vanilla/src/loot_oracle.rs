@@ -575,6 +575,7 @@ impl Report {
             level: &level,
             block_entity: (!case.block_entity.is_empty()).then(|| {
                 mc_bamboo_loot::BlockEntityView {
+                    nbt: None,
                     components: case.block_entity.clone(),
                 }
             }),

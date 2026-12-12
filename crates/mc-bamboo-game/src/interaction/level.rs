@@ -2304,13 +2304,7 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         source_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
+        let block_entity = crate::block_drops::collect_from_level(self, state, pos);
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -2337,13 +2331,7 @@ impl Level for RegionLevel<'_> {
         radius: f32,
         source_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
+        let block_entity = crate::block_drops::collect_from_level(self, state, pos);
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,
@@ -2384,13 +2372,7 @@ impl Level for RegionLevel<'_> {
                 pos,
             ))),
             block_state: Some(state),
-            block_entity: crate::block_drops::collect_view(
-                self.block_items,
-                self.containers,
-                self.block_entities,
-                state,
-                pos,
-            ),
+            block_entity: crate::block_drops::collect_from_level(self, state, pos),
             interacting_entity: self
                 .players
                 .get(&PlayerId(player))
@@ -2412,13 +2394,7 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         breaker_type: Option<i32>,
     ) -> Vec<ItemStack> {
-        let block_entity = crate::block_drops::collect_view(
-            self.block_items,
-            self.containers,
-            self.block_entities,
-            state,
-            pos,
-        );
+        let block_entity = crate::block_drops::collect_from_level(self, state, pos);
         crate::block_drops::explosion_loot(
             &self.chunks,
             self.loot_sequences,

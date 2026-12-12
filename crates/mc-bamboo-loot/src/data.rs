@@ -289,6 +289,8 @@ pub struct EntityInputs {
     pub scoreboard: bool,
     /// 非玩家实体的存档标签。 / Serialized non-player entities.
     pub nbt: bool,
+    /// 方块实体的完整元数据。 / Full block entity metadata.
+    pub block_nbt: bool,
     /// 实体移动、支撑方块和水中状态。 / Movement, supporting blocks and water contact.
     pub movement: bool,
 }
@@ -297,6 +299,24 @@ impl EntityInputs {
     fn include(&mut self, value: &Value) {
         match value {
             Value::Object(fields) => {
+                if let Some(kind) = fields.get("type").and_then(Value::as_str) {
+                    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+                        "copy_custom_data" => {
+                            let source = fields.get("source");
+                            if source
+                                .and_then(|s| s.get("target").or(Some(s)))
+                                .and_then(Value::as_str)
+                                == Some("block_entity")
+                            {
+                                self.block_nbt = true;
+                            } else {
+                                self.nbt = true;
+                            }
+                        }
+                        "copy_name" => self.nbt = true,
+                        _ => {}
+                    }
+                }
                 for (key, child) in fields {
                     match key.strip_prefix("minecraft:").unwrap_or(key) {
                         "slots" => self.slots = true,

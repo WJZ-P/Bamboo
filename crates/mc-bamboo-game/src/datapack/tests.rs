@@ -3047,3 +3047,39 @@ fn environment_predicates_use_the_active_timeline_in_commands() {
     assert_eq!(world.score("#burn"), Some(1));
     assert_eq!(world.score("#gift"), Some(1));
 }
+
+#[test]
+fn packed_mining_table_copies_block_entity_metadata() {
+    let packs = Packs::new("copy_cell");
+    packs.pack("cell");
+    packs.write(
+        "cell/data/minecraft/loot_table/blocks/chest.json",
+        r#"{"type":"minecraft:block","pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:stick",
+            "modifier":{"type":"minecraft:copy_custom_data","source":"block_entity","ops":[
+                {"source":"id","target":"box","op":"replace"},
+                {"source":"x","target":"origin","op":"replace"}
+            ]}
+        }]}]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    assert!(world.region.global.data.loot.entity_inputs.block_nbt);
+    let y = mc_bamboo_world::flat::surface_y();
+    world.run("clear @s");
+    world.run(&format!("setblock 2 {y} 2 chest"));
+    world.run(&format!("loot give @s mine 2 {y} 2"));
+    let stack = world.region.players[&world.id]
+        .inventory
+        .slots
+        .iter()
+        .find(|stack| stack.item == mc_bamboo_data::items::STICK)
+        .expect("mined chest");
+    let result = mc_bamboo_loot::LootStack::from_item_stack(stack).unwrap();
+    assert_eq!(
+        result.component("minecraft:custom_data"),
+        Some(&serde_json::json!({"box":"minecraft:chest","origin":2}))
+    );
+}

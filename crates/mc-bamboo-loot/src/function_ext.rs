@@ -1048,19 +1048,30 @@ fn resolve_profile(target: &str, context: &LootContext<'_, '_, '_>) -> Option<Va
 /// `NbtProviders` sources: command storage from the level view, or NBT from an entity view.
 /// An absent entity source leaves the stack unchanged, as in vanilla.
 fn resolve_nbt_source(source: &Value, context: &LootContext<'_, '_, '_>) -> Result<Option<Tag>> {
+    let from_context = |name: &str| {
+        if name == "block_entity" {
+            return context
+                .params
+                .block_entity
+                .as_ref()?
+                .nbt
+                .as_deref()
+                .cloned();
+        }
+        EntityTarget::from_name(name)?
+            .get(context.params)?
+            .nbt
+            .clone()
+    };
     if let Some(target) = source.as_str() {
-        return Ok(EntityTarget::from_name(target)
-            .and_then(|target| target.get(context.params))
-            .and_then(|entity| entity.nbt.clone()));
+        return Ok(from_context(target));
     }
     let map = object(source, "nbt provider source")?;
     let kind = string(required(map, "type", "nbt provider source")?, "type")?;
     match kind {
         "minecraft:context" => {
             let target = string(required(map, "target", "nbt provider source")?, "target")?;
-            Ok(EntityTarget::from_name(target)
-                .and_then(|target| target.get(context.params))
-                .and_then(|entity| entity.nbt.clone()))
+            Ok(from_context(target))
         }
         "minecraft:storage" => {
             let storage = string(required(map, "source", "nbt provider source")?, "source")?;
