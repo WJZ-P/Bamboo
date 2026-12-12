@@ -115,7 +115,7 @@ fn is_lava(state: u32) -> bool {
 /// `ChunkGenerator.spawnOriginalMobs` plus the placement part of
 /// `NaturalSpawner.spawnMobsForChunkGeneration` (the caller checks `SPAWN_MOBS`).
 pub fn spawn_original_mobs(
-    generator: &Generator<'_>,
+    generator: &Generator,
     dimension: Dimension,
     chunk: &SpawnChunk<'_>,
 ) -> Result<Vec<GenerationSpawn>, String> {
@@ -132,7 +132,7 @@ pub fn spawn_original_mobs(
 ///
 /// The `spawnOriginalMobs` random: `WorldgenRandom(LegacyRandomSource)` plus
 /// `setDecorationSeed(levelSeed, minBlockX, minBlockZ)`.
-pub fn decoration_random(generator: &Generator<'_>, chunk: &SpawnChunk<'_>) -> WorldgenRandom {
+pub fn decoration_random(generator: &Generator, chunk: &SpawnChunk<'_>) -> WorldgenRandom {
     let random = WorldgenRandom::new(Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0)));
     random.set_decoration_seed(generator.seed(), chunk.chunk_x * 16, chunk.chunk_z * 16);
     random
@@ -143,7 +143,7 @@ pub fn decoration_random(generator: &Generator<'_>, chunk: &SpawnChunk<'_>) -> W
 /// Like [`spawn_original_mobs`] with a caller-supplied random (the oracle draws once
 /// more afterwards).
 pub fn spawn_original_mobs_with(
-    generator: &Generator<'_>,
+    generator: &Generator,
     dimension: Dimension,
     chunk: &SpawnChunk<'_>,
     random: &WorldgenRandom,

@@ -536,7 +536,7 @@ struct Report {
     dimension: Option<Dimension>,
     /// 按种子缓存的维度生成器（只给生成期刷怪的对拍用）。
     /// Per-seed dimension generators (only for the generation-spawn comparison).
-    generators: HashMap<i64, Generator<'static>>,
+    generators: HashMap<i64, Generator>,
 }
 
 /// 覆盖行要比的起点和引用（游戏层或维度结构状态给出）。
@@ -743,7 +743,7 @@ impl Report {
         &mut self,
         dimension: Dimension,
         seed: i64,
-    ) -> Result<&Generator<'static>, String> {
+    ) -> Result<&Generator, String> {
         let generator = match self.generators.entry(seed) {
             std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::hash_map::Entry::Vacant(entry) => {
@@ -2226,7 +2226,7 @@ fn compare_gen_spawn(
     stats: &mut Stats,
     (seed, x, z): (i64, i32, i32),
     (official, official_random): (&Value, i64),
-    (generator, config): (&Generator<'_>, &WorldGenConfig),
+    (generator, config): (&Generator, &WorldGenConfig),
     dimension: Dimension,
     blocks: &[Vec<u32>],
 ) -> Result<(), String> {

@@ -15,7 +15,7 @@
 //! `cache` 的记忆不跨步，但 `biomes` 那一步的成批结果会留在 R 树的 `lastResult` 里，
 //! 所以查询顺序和平局时选哪条都跟着官方。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use mc_bamboo_data::{block_by_name, blocks};
 use serde_json::Value;
@@ -69,16 +69,22 @@ pub const BIOME_CELLS: usize = 4;
 pub const OVERWORLD_SETTINGS: &str = "minecraft:overworld";
 pub const OVERWORLD_PRESET: &str = "minecraft:overworld";
 
+#[derive(Debug)]
+enum Biomes {
+    MultiNoise(Arc<crate::biome::MultiNoiseBiomeSource>),
+    TheEnd(Arc<crate::biome::TheEndBiomeSource>),
+}
+
 /// 一个维度的生成参数，按种子建一次，可以反复生成区块。
 ///
 /// 对应官方一个 `NoiseGeneratorSettings` 加一个 `RandomState`：八个路由采样器、含水层的
 /// 六条密度函数和所有噪声实例共用一个 [`Compiler`]，所以 `cache` 编号也共用。
 #[derive(Debug)]
-pub struct Generator<'a> {
+pub struct Generator {
     flat_columns: Option<(&'static str, i32, i32)>,
-    worldgen: &'a Worldgen,
-    settings: &'a Settings,
-    biomes: BiomeSource<'a>,
+    noises: Arc<NoiseRegistry>,
+    settings: Arc<Settings>,
+    biomes: Biomes,
     /// 算过的区块群系格（只给多噪声群系源用），见 [`crate::biome_cache`]。
     /// Computed chunk biome cells (multi-noise sources only), see [`crate::biome_cache`].
     biome_cache: crate::biome_cache::BiomeCache,
@@ -120,11 +126,7 @@ pub struct Generator<'a> {
     default_block: u32,
     default_fluid: u32,
     empty: u32,
-    /// 地物注册表，借用 `Worldgen::shared()` 里那一份只读实例。
-    ///
-    /// The feature registry, borrowed from the single read-only instance in
-    /// `Worldgen::shared()`.
-    features: &'a crate::feature::registry::Registry,
+    features: Arc<crate::feature::registry::Registry>,
 }
 
 /// 含水层用的六条密度函数，编译顺序和 `NoiseBasedAquifer` 的构造器一样。
@@ -138,11 +140,11 @@ pub struct AquiferFunctions {
     pub surface_level: Sampler,
 }
 
-impl<'a> Generator<'a> {
+impl Generator {
     /// 从官方数据和种子建一个主世界生成器。
     ///
     /// 官方的 `RandomState` 只按维度建一次；这里也一样，`generate` 不会重新编译采样器。
-    pub fn new(worldgen: &'a Worldgen, seed: i64) -> Result<Self, String> {
+    pub fn new(worldgen: &Worldgen, seed: i64) -> Result<Self, String> {
         Self::with_settings(worldgen, OVERWORLD_SETTINGS, OVERWORLD_PRESET, seed)
     }
 
@@ -156,7 +158,7 @@ impl<'a> Generator<'a> {
     /// per-dimension generation (chunk height from `DimensionType`, `TheEndBiomeSource`
     /// for the end) uses [`Self::for_dimension`].
     pub fn with_settings(
-        worldgen: &'a Worldgen,
+        worldgen: &Worldgen,
         settings_id: &str,
         preset: &str,
         seed: i64,
@@ -165,7 +167,9 @@ impl<'a> Generator<'a> {
             .settings(settings_id)
             .ok_or_else(|| format!("unknown noise settings {settings_id}"))?;
         let biomes = worldgen
-            .preset(preset)
+            .presets
+            .get(preset)
+            .cloned()
             .ok_or_else(|| format!("unknown biome preset {preset}"))?;
         // 旧的 `--settings nether` 路径（区块和噪声一样高）也按下界预设取地物顺序。
         // The legacy `--settings nether` path (chunk as tall as the noise) still takes
@@ -178,7 +182,7 @@ impl<'a> Generator<'a> {
         Self::build(
             worldgen,
             settings_id,
-            BiomeSource::MultiNoise(biomes),
+            Biomes::MultiNoise(biomes),
             (settings.min_y, settings.height),
             feature_dimension,
             seed,
@@ -192,17 +196,19 @@ impl<'a> Generator<'a> {
     /// does: noise settings, biome source and chunk height (`DimensionType`) all follow
     /// the dimension. The overworld is bit-identical to [`Self::new`].
     pub fn for_dimension(
-        worldgen: &'a Worldgen,
+        worldgen: &Worldgen,
         dimension: Dimension,
         seed: i64,
     ) -> Result<Self, String> {
         let biomes = match dimension.biome_source() {
-            BiomeSourceKind::MultiNoise(preset) => BiomeSource::MultiNoise(
+            BiomeSourceKind::MultiNoise(preset) => Biomes::MultiNoise(
                 worldgen
-                    .preset(preset)
+                    .presets
+                    .get(preset)
+                    .cloned()
                     .ok_or_else(|| format!("unknown biome preset {preset}"))?,
             ),
-            BiomeSourceKind::TheEnd => BiomeSource::TheEnd(worldgen.end_biomes()),
+            BiomeSourceKind::TheEnd => Biomes::TheEnd(Arc::clone(&worldgen.end_biomes)),
         };
         let kind = dimension.dimension_type();
         Self::build(
@@ -216,15 +222,16 @@ impl<'a> Generator<'a> {
     }
 
     fn build(
-        worldgen: &'a Worldgen,
+        worldgen: &Worldgen,
         settings_id: &str,
-        biomes: BiomeSource<'a>,
+        biomes: Biomes,
         (level_min_y, level_height): (i32, i32),
         feature_dimension: Dimension,
         seed: i64,
     ) -> Result<Self, String> {
         let settings = worldgen
-            .settings(settings_id)
+            .settings
+            .get(settings_id)
             .ok_or_else(|| format!("unknown noise settings {settings_id}"))?;
         if settings.min_y < level_min_y
             || settings.min_y + settings.height > level_min_y + level_height
@@ -280,10 +287,6 @@ impl<'a> Generator<'a> {
         .map_err(|error| format!("material rules: {error}"))?;
         let carvers =
             Carvers::compile(worldgen.raw()).map_err(|error| format!("carvers: {error}"))?;
-        // 地物注册表借用 Worldgen 里全进程共用的只读实例，不再每条生成线程各解析一份。
-        // Borrow the process-wide read-only feature registry from Worldgen instead of
-        // parsing a fresh copy on every generation thread.
-        let features = worldgen.features();
         let cache_count = compiler.cache_count();
         let positional = compiler.positional_factory();
         let mut material = material;
@@ -292,8 +295,8 @@ impl<'a> Generator<'a> {
         let default_fluid = block_state(raw.get("default_fluid"))?;
         Ok(Self {
             flat_columns: None,
-            worldgen,
-            settings,
+            noises: Arc::clone(&worldgen.noises),
+            settings: Arc::clone(settings),
             biomes,
             biome_cache: crate::biome_cache::BiomeCache::default(),
             biome_leaf_ids: std::sync::OnceLock::new(),
@@ -312,19 +315,22 @@ impl<'a> Generator<'a> {
             default_block,
             default_fluid,
             empty: blocks::AIR,
-            features,
+            features: Arc::clone(&worldgen.features),
         })
     }
 
     pub fn settings(&self) -> &Settings {
-        self.settings
+        &self.settings
     }
 
     /// 供诊断和对拍用的群系来源：等价于 `BiomeManager::new(preset, seed)`。
     ///
     /// A biome source for diagnostics and oracles; equals `BiomeManager::new(preset, seed)`.
-    pub fn biome_source(&self) -> BiomeSource<'a> {
-        self.biomes
+    pub fn biome_source(&self) -> BiomeSource<'_> {
+        match &self.biomes {
+            Biomes::MultiNoise(source) => BiomeSource::MultiNoise(source),
+            Biomes::TheEnd(source) => BiomeSource::TheEnd(source),
+        }
     }
 
     /// 区块的最低方块（`DimensionType.minY`）。
@@ -415,7 +421,7 @@ impl<'a> Generator<'a> {
         // Biome cells cover the whole chunk (`DimensionType` height), not just the noise.
         let sections = (self.level_height / 16) as usize;
         let quart_y = java_floor_div(self.level_min_y, 4);
-        let result = match self.biomes {
+        let result = match self.biome_source() {
             BiomeSource::MultiNoise(source) => {
                 self.biome_cache
                     .get_or_compute(source.parameters(), chunk_x, chunk_z, || {
@@ -753,7 +759,7 @@ impl<'a> Generator<'a> {
             }
         }
         context.release(density);
-        let biome_manager = BiomeManager::new(self.biomes, self.seed);
+        let biome_manager = BiomeManager::new(self.biome_source(), self.seed);
         let biome_getter = match region {
             Some(region) => BiomeGetter::Region {
                 manager: &biome_manager,
@@ -768,7 +774,7 @@ impl<'a> Generator<'a> {
                 &mut layers,
                 chunk_x,
                 chunk_z,
-                self.settings,
+                &self.settings,
                 &mut context,
                 &self.router,
                 &biome_getter,
@@ -784,13 +790,13 @@ impl<'a> Generator<'a> {
                 &mut layers,
                 chunk_x,
                 chunk_z,
-                self.settings,
+                &self.settings,
                 &mut context,
                 &self.router,
                 &biome_manager,
                 &mut aquifer,
                 &self.material,
-                self.worldgen.noises(),
+                &self.noises,
                 self.positional,
                 self.seed,
                 &mut post_processing,
@@ -1099,7 +1105,7 @@ impl<'a> Generator<'a> {
         if let Some((biome, _, _)) = self.flat_columns {
             return Ok(vec![biome.to_owned(); count.max(0) as usize]);
         }
-        let source = match self.biomes {
+        let source = match self.biome_source() {
             BiomeSource::MultiNoise(source) => source,
             // `TheEndBiomeSource` 没有成批路径，`createResolverForChunk` 就是单点。
             // `TheEndBiomeSource` has no batch path; its chunk resolver is single-point.
@@ -1180,7 +1186,7 @@ impl<'a> Generator<'a> {
         let max = ((self.level_min_y + self.level_height) >> 2) - 1;
         let quart_y = quart_y.clamp(min, max);
         let mut context = Context::new(self.cache_count);
-        crate::biome_manager::BiomeManager::new(self.biomes, self.seed).noise_biome(
+        crate::biome_manager::BiomeManager::new(self.biome_source(), self.seed).noise_biome(
             &self.router,
             &mut context,
             quart_x,
@@ -1197,7 +1203,7 @@ impl<'a> Generator<'a> {
     /// directly and does **not** clamp the quart y into the world height.
     pub fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
         let mut context = Context::new(self.cache_count);
-        crate::biome_manager::BiomeManager::new(self.biomes, self.seed).noise_biome(
+        crate::biome_manager::BiomeManager::new(self.biome_source(), self.seed).noise_biome(
             &self.router,
             &mut context,
             quart_x,
@@ -1240,7 +1246,7 @@ impl<'a> Generator<'a> {
         matches: impl Fn(u32) -> bool,
     ) -> Option<((i32, i32, i32), u32)> {
         if !self
-            .biomes
+            .biome_source()
             .possible_biomes()
             .into_iter()
             .any(|name| biome_id(name).is_ok_and(&matches))
@@ -1268,7 +1274,7 @@ impl<'a> Generator<'a> {
                 .chain((1 - r..=r).map(move |x| (x, -r)))
         }));
         let mut context = Context::new(self.cache_count);
-        let manager = BiomeManager::new(self.biomes, self.seed);
+        let manager = BiomeManager::new(self.biome_source(), self.seed);
         for (dx, dz) in offsets {
             let x = origin.0.wrapping_add(dx * HORIZONTAL_STEP);
             let z = origin.2.wrapping_add(dz * HORIZONTAL_STEP);
@@ -1296,7 +1302,7 @@ impl<'a> Generator<'a> {
     /// Clear the biome parameter list's R-tree `lastResult`: structure-start
     /// single-point biome queries mutate it, and chunk arrival order varies.
     pub fn reset_biome_state(&self) {
-        self.biomes.reset();
+        self.biome_source().reset();
     }
 
     /// 这个生成器的维度参数里，区块高度的那两项：`(min_y, height)`。
@@ -1370,7 +1376,7 @@ impl<'a> Generator<'a> {
         ),
         String,
     > {
-        let biomes = BiomeManager::new(self.biomes, self.seed);
+        let biomes = BiomeManager::new(self.biome_source(), self.seed);
         // `WorldGenRegion.random`：`getOrCreateRandomFactory("worldgen_region_random")`
         // 在中心区块的**世界原点**（`center.getWorldPosition()`）上取一个随机源。
         // 整个 `features` 调用共用这一个。
@@ -1393,11 +1399,11 @@ impl<'a> Generator<'a> {
         });
         let region_random = factory.at(input.center_x * 16, 0, input.center_z * 16);
         let context = crate::feature::run::FeatureContext {
-            registry: self.features,
+            registry: &self.features,
             flat,
             samplers: &self.router,
             biomes: &biomes,
-            settings: self.settings,
+            settings: &self.settings,
             seed: self.seed,
             dimension: self.feature_dimension,
             steps_mask,
@@ -1412,11 +1418,11 @@ impl<'a> Generator<'a> {
 
     /// 地物注册表，对拍报告统计用。
     pub fn feature_registry(&self) -> &crate::feature::registry::Registry {
-        self.features
+        &self.features
     }
 
-    fn worldgen_noises(&self) -> &'a NoiseRegistry {
-        self.worldgen.noises()
+    fn worldgen_noises(&self) -> &NoiseRegistry {
+        &self.noises
     }
 }
 
@@ -1562,7 +1568,7 @@ mod tests {
         let worldgen = Worldgen::load().expect("能读数据");
         let generator = Generator::new(&worldgen, 20_261_116).expect("能建生成器");
         let source = generator
-            .biomes
+            .biome_source()
             .multi_noise()
             .expect("主世界是多噪声群系源");
         let parameters = source.parameters();

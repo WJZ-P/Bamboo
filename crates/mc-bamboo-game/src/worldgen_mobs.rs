@@ -165,7 +165,7 @@ fn spawn_in_dimension(
 ///
 /// Run `spawnMobsForChunkGeneration` on one column and return the entity rows.
 fn spawn_in_column(
-    generator: &chunk::Generator<'static>,
+    generator: &chunk::Generator,
     seed: i64,
     pos: ChunkPos,
     column: &RegionColumn,
@@ -218,7 +218,7 @@ fn spawn_in_column(
 /// biomes; no entities, players or block entities. Cells outside the center read as
 /// air (`spawn` only needs neighbors at `biomes`, which are mostly empty in vanilla too).
 struct GenSpawnLevel<'a> {
-    generator: &'a chunk::Generator<'static>,
+    generator: &'a chunk::Generator,
     pos: ChunkPos,
     column: &'a RegionColumn,
     block_entities: BlockEntities,
@@ -236,7 +236,7 @@ impl<'a> GenSpawnLevel<'a> {
     /// chunk and replay identically. Vanilla's entity random is unseeded, so no compared
     /// value depends on this.
     fn new(
-        generator: &'a chunk::Generator<'static>,
+        generator: &'a chunk::Generator,
         seed: i64,
         pos: ChunkPos,
         column: &'a RegionColumn,

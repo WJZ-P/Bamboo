@@ -150,7 +150,7 @@ pub type GeneratedBlockEntity = ((i32, i32, i32), Tag);
 // `ThreadLocal`), so lookup history stays thread-isolated. Vanilla creates and
 // owns its `RandomState` in `ChunkMap`, not on each worker.
 thread_local! {
-    static GENERATORS: RefCell<HashMap<(i64, &'static str), Arc<chunk::Generator<'static>>>> =
+    static GENERATORS: RefCell<HashMap<(i64, &'static str), Arc<chunk::Generator>>> =
         RefCell::new(HashMap::new());
 }
 
@@ -165,7 +165,7 @@ thread_local! {
 /// `NoiseGeneratorSettings`.
 pub(crate) fn with_generator<T>(
     config: &WorldGenConfig,
-    f: impl FnOnce(&chunk::Generator<'static>) -> Result<T, String>,
+    f: impl FnOnce(&chunk::Generator) -> Result<T, String>,
 ) -> Result<T, String> {
     // 世界生成读内置标签（不管是哪条线程、替哪个世界来算）：结果进的是进程里各个世界共用
     // 的缓存，键里没有世界也没有标签的代。

@@ -451,7 +451,7 @@ pub struct GeneratedStart {
 ///
 /// Per-thread evaluation context for the `structure_starts` stage.
 pub struct StartContext<'a> {
-    pub generator: &'a Generator<'a>,
+    pub generator: &'a Generator,
     pub state: &'a WorldStructureState,
     pub dims: (i32, i32, i32),
 }
@@ -794,7 +794,7 @@ fn single_kind(id: &str) -> &'static str {
 /// gated by the allow list.
 pub fn create_structures(
     state: &WorldStructureState,
-    generator: &Generator<'_>,
+    generator: &Generator,
     router: &mut SeededRouter,
     preset: &dyn crate::structure::rings::NoiseBiomeLookup,
     dims: (i32, i32, i32),

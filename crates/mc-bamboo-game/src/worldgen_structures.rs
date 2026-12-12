@@ -83,7 +83,7 @@ struct StructureThread {
     /// 按线程各留一份。
     /// Normal worlds share the single `Worldgen::shared_generator` instance; flat
     /// worlds override the constant columns and keep one per thread.
-    generator: std::sync::Arc<chunk::Generator<'static>>,
+    generator: std::sync::Arc<chunk::Generator>,
     starts: StartsCache,
     locate_starts: HashMap<(usize, i32, i32), Option<String>>,
     /// 每个中心区块的引用结果，纯函数缓存：`features` / `terrain` / 对拍入口
@@ -605,7 +605,7 @@ pub(crate) mod warm_up_gate {
 fn shared_terrain_generator(
     config: &WorldGenConfig,
     settings_id: &str,
-) -> Result<Arc<chunk::Generator<'static>>, String> {
+) -> Result<Arc<chunk::Generator>, String> {
     let worldgen = Worldgen::shared()?;
     if config.dimension == mc_bamboo_core::DimId::Overworld {
         worldgen.shared_generator(settings_id, config.seed)
@@ -2282,7 +2282,7 @@ mod tests {
         .unwrap();
         assert_eq!(local, remote);
         let terrain = crate::worldgen::with_generator(&config, |generator| {
-            Ok(generator as *const chunk::Generator<'static> as usize)
+            Ok(generator as *const chunk::Generator as usize)
         })
         .unwrap();
         assert_eq!(local, terrain);

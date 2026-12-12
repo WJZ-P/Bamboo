@@ -152,7 +152,7 @@ fn valid_inline_feature(feature: &serde_json::Value) -> bool {
 /// settings are −64..320 anyway.
 pub(super) fn generation_context(
     config: &crate::world_options::WorldGenConfig,
-    generator: &mc_bamboo_worldgen::chunk::Generator<'_>,
+    generator: &mc_bamboo_worldgen::chunk::Generator,
     sea_level: i32,
 ) -> WorldGenerationContext {
     if config.is_flat() {

@@ -57,7 +57,7 @@ pub struct FossilStart {
 /// `NetherFossilStructure.findGenerationPoint` plus `NetherFossilPieces.addPieces`;
 /// `None` is vanilla's `Optional.empty()` (no footing above sea level).
 pub fn generate(
-    generator: &Generator<'_>,
+    generator: &Generator,
     seed: i64,
     cx: i32,
     cz: i32,

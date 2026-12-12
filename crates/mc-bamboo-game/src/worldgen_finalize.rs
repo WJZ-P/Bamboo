@@ -62,7 +62,7 @@ use crate::{world_options::WorldGenConfig, worldgen::with_generator};
 struct RegionLevel<'a> {
     facts: &'static DimensionFacts,
     height: LevelHeight,
-    generator: &'a Generator<'static>,
+    generator: &'a Generator,
     random: LevelRandom,
     rules: BlockGameRules,
     block_entities: BlockEntities,
@@ -79,7 +79,7 @@ impl<'a> RegionLevel<'a> {
     /// `first_uid`; the seed source derives from the world seed, `salt` and the chunk.
     fn new(
         config: &WorldGenConfig,
-        generator: &'a Generator<'static>,
+        generator: &'a Generator,
         chunk: ChunkPos,
         first_uid: EntityUid,
         salt: i64,
@@ -147,7 +147,7 @@ fn strip_uuids(fields: &mut Vec<(String, Tag)>) {
 /// `WorldGenRegion.random`: a `LegacyRandomSource` in the nether and end, used
 /// as is; the overworld's is Xoroshiro, which the level random cannot hold, so
 /// its first `long` seeds one (different draws, same distribution).
-fn region_random(generator: &Generator<'static>, chunk: ChunkPos) -> LevelRandom {
+fn region_random(generator: &Generator, chunk: ChunkPos) -> LevelRandom {
     match generator.region_random_at(chunk.x, chunk.z) {
         Random::Legacy(source) => LevelRandom::from_source(source),
         Random::Xoroshiro(source) => LevelRandom::new(source.next_long()),
@@ -487,7 +487,7 @@ fn topmost_vehicle(store: &EntityStore, uid: EntityUid) -> EntityUid {
 /// ids from `first_uid`. `spawn_monsters` is the `SPAWN_MONSTERS` rule.
 pub(crate) fn generation_spawn_rows(
     config: &WorldGenConfig,
-    generator: &Generator<'static>,
+    generator: &Generator,
     chunk: ChunkPos,
     spawned: &[GenerationSpawn],
     spawn_monsters: bool,

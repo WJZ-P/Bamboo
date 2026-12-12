@@ -282,7 +282,7 @@ impl Options {
 #[derive(Debug)]
 struct Report<'a> {
     worldgen: &'a Worldgen,
-    generators: HashMap<i64, Generator<'a>>,
+    generators: HashMap<i64, Generator>,
     /// header 里的 `settings`：`Generator::with_settings` 用它选 `NoiseGeneratorSettings`。
     ///
     /// The `settings` from the header, used by `Generator::with_settings`.
@@ -521,7 +521,7 @@ impl Report<'_> {
         Ok(())
     }
 
-    fn generator(&mut self, seed: i64) -> Result<&Generator<'_>, String> {
+    fn generator(&mut self, seed: i64) -> Result<&Generator, String> {
         if !self.generators.contains_key(&seed) {
             let generator = match self.dimension {
                 Some(dimension) => Generator::for_dimension(self.worldgen, dimension, seed)?,

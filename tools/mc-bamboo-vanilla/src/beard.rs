@@ -301,7 +301,7 @@ fn compare(worldgen: &Worldgen, parsed: &Parsed, break_self_test: bool) -> Resul
     let mut density_cmp = 0_usize;
     let mut volume_cmp = 0_usize;
     let mut block_cmp = 0_usize;
-    let mut generators: HashMap<i64, Generator<'_>> = HashMap::new();
+    let mut generators: HashMap<i64, Generator> = HashMap::new();
 
     let ours_kernel = kernel_values();
     if ours_kernel.len() != parsed.kernel.len() {

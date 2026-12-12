@@ -42,7 +42,7 @@ use crate::{
 /// The structure generation state of one dimension and seed (the read-only part plus
 /// per-chunk caches). Single-threaded: the `SeededRouter` and caches live in `RefCell`s.
 pub struct StructureWorld<'g> {
-    generator: &'g Generator<'g>,
+    generator: &'g Generator,
     state: WorldStructureState,
     router: RefCell<SeededRouter>,
     /// `(minY, height, seaLevel)`：区块（`DimensionType`）的高度范围和噪声设置的海平面。
@@ -63,7 +63,7 @@ impl<'g> StructureWorld<'g> {
     /// dimension and seed.
     pub fn new(
         worldgen: &Worldgen,
-        generator: &'g Generator<'g>,
+        generator: &'g Generator,
         dimension: Dimension,
     ) -> Result<Self, String> {
         let settings = generator.settings();
@@ -92,7 +92,7 @@ impl<'g> StructureWorld<'g> {
         &self.state
     }
 
-    pub fn generator(&self) -> &'g Generator<'g> {
+    pub fn generator(&self) -> &'g Generator {
         self.generator
     }
 
