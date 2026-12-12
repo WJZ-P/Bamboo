@@ -42165,6 +42165,7 @@ public final class MobOracle {
                     .append(',').append(Double.doubleToRawLongBits(velocity.z))
                     .append(',').append(getInt(net.minecraft.world.entity.item.ItemEntity.class, item, "pickupDelay"))
                     .append(',').append(getInt(net.minecraft.world.entity.item.ItemEntity.class, item, "age"))
+                    .append(',').append(item.getId())
                     .append(']');
         }
         return out.append("]}").toString();

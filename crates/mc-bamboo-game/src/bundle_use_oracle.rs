@@ -22,7 +22,9 @@ pub struct BundleUseStep {
     pub using: i32,
     pub selected: i32,
     pub contents: Vec<[i64; 2]>,
-    pub drops: Vec<[i64; 10]>,
+    /// 物品类型、数量、位置、速度、拾取延迟、年龄和实体 ID。
+    /// Item type, count, position, velocity, pickup delay, age and entity ID.
+    pub drops: Vec<[i64; 11]>,
 }
 
 /// 每刻的包，顺序为使用者、旁观者。
@@ -75,7 +77,10 @@ pub fn replay_bundle_use(scene: &ReplayBundleUse) -> (Vec<BundleUseStep>, Vec<Bu
         out
     };
     let mut region = region::Region::new(2, 20, false);
-    let id = inbound::PlayerId(1 << 24);
+    // 官方假世界中使用者占第一个 ID，旁观者只是收包端，不占号。
+    // The user takes the first ID in the fake level. The observer is only a packet sink.
+    let id = inbound::PlayerId(mc_bamboo_blocks::entity::FIRST_ENTITY_ID);
+    region.entities = mc_bamboo_blocks::entity::EntityStore::with_next_id(id.0 + 1);
     let mut player = player::Player::new(
         id,
         Uuid::from_u128(1),
@@ -127,7 +132,7 @@ pub fn replay_bundle_use(scene: &ReplayBundleUse) -> (Vec<BundleUseStep>, Vec<Bu
     // Initial container synchronization consumes one state ID.
     player.inventory.set_state_id(1);
     let capture = Capture::default();
-    let observer_id = inbound::PlayerId(id.0 + 1);
+    let observer_id = inbound::PlayerId(1);
     let observer = Capture::default();
     region.links.add(observer_id, Box::new(observer.clone()));
     region.insert_player(player::Player::new(
@@ -166,6 +171,7 @@ pub fn replay_bundle_use(scene: &ReplayBundleUse) -> (Vec<BundleUseStep>, Vec<Bu
                     entity.delta.z.to_bits() as i64,
                     i64::from(ground.pickup_delay),
                     i64::from(ground.age),
+                    i64::from(entity.id),
                 ]);
             }
         }

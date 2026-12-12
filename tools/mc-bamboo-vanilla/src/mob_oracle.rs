@@ -6684,7 +6684,7 @@ struct BundleUseStepJson {
     using: i32,
     selected: i32,
     contents: Vec<[i64; 2]>,
-    drops: Vec<[i64; 10]>,
+    drops: Vec<[i64; 11]>,
 }
 
 impl PartialEq<mc_bamboo_game::BundleUseStep> for BundleUseStepJson {
