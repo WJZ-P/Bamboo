@@ -439,6 +439,9 @@ mod book_tests;
 #[path = "plugin/connection_tests.rs"]
 mod connection_tests;
 #[cfg(test)]
+#[path = "plugin/grant_tests.rs"]
+mod grant_tests;
+#[cfg(test)]
 #[path = "plugin/motion_tests.rs"]
 mod motion_tests;
 #[cfg(test)]
@@ -603,3 +606,23 @@ mod console_tests;
 #[cfg(test)]
 #[path = "plugin/combined_tests.rs"]
 mod combined_tests;
+
+#[cfg(test)]
+fn install_fixture(
+    h: &mut super::tests::Harness,
+    entry: extern "C" fn() -> *const mc_bamboo_plugin::abi::PluginDescriptor,
+) {
+    if let Some(session) = h.world.plugins.take() {
+        session.hooks.disable();
+        h.world.master.global.plugin_timers = Default::default();
+    }
+    let mut loader = mc_bamboo_plugin::Loader::default();
+    // 各测试导出的静态描述符存活至进程结束。
+    // Each test exports a static descriptor that lives for the process.
+    unsafe {
+        loader
+            .register("fixture", std::path::Path::new("."), entry())
+            .unwrap()
+    }
+    h.world.install_plugins(loader.freeze().unwrap(), false);
+}

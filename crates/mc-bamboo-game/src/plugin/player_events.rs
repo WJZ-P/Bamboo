@@ -739,3 +739,45 @@ pub(crate) fn player_jump(
         },
     )
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn refuses_criterion(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    key: &str,
+    name: &str,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::AdvancementCriterion {
+            header: header::<abi::AdvancementCriterion>(),
+            player: handle(p.id),
+            advancement: abi::Str::borrowed(key),
+            criterion: abi::Str::borrowed(name),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn advancement_done(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    key: &str,
+) {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::AdvancementDone {
+            header: header::<abi::AdvancementDone>(),
+            player: handle(p.id),
+            advancement: abi::Str::borrowed(key),
+        },
+    );
+}

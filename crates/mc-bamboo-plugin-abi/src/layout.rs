@@ -230,3 +230,5 @@ record_layout!(ResourcePackStatus; header: EventHeader, player: Handle, pack: Uu
 record_layout!(PlayerInput; header: EventHeader, player: Handle, previous: u8, flags: u8);
 record_layout!(PlayerJump; header: EventHeader, player: Handle, from: Location, to: Location);
 record_layout!(PlayerKick; header: EventHeader, player: Handle, reason: Bytes);
+record_layout!(AdvancementCriterion; header: EventHeader, player: Handle, advancement: Str, criterion: Str);
+record_layout!(AdvancementDone; header: EventHeader, player: Handle, advancement: Str);

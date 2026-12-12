@@ -866,6 +866,10 @@ pub enum EventData<'a> {
     PlayerJump(abi::PlayerJump),
     /// 已提交踢出，退出前只读 / Committed kick before quit, read only.
     PlayerKick(&'a [u8]),
+    /// 授予新判据前可取消 / Cancellable before granting a new criterion.
+    AdvancementCriterion(&'a str, &'a str),
+    /// 完成进度后发奖励前只读 / Read only after completion before rewards.
+    AdvancementDone(&'a str),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1439,6 +1443,25 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             (
                 e.player,
                 EventData::PlayerKick(unsafe { e.reason.as_slice() }.ok_or(Status::INVALID)?),
+            )
+        }
+        abi::ADVANCEMENT_CRITERION => {
+            let e = record!(abi::AdvancementCriterion);
+            (
+                e.player,
+                EventData::AdvancementCriterion(
+                    unsafe { e.advancement.as_str() }.ok_or(Status::INVALID)?,
+                    unsafe { e.criterion.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
+        abi::ADVANCEMENT_DONE => {
+            let e = record!(abi::AdvancementDone);
+            (
+                e.player,
+                EventData::AdvancementDone(
+                    unsafe { e.advancement.as_str() }.ok_or(Status::INVALID)?,
+                ),
             )
         }
         abi::PLAYER_ATTACK_ENTITY => {

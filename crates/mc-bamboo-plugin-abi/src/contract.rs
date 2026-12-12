@@ -3289,6 +3289,30 @@ macro_rules! records {
                 /// 断开包的网络文本组件 / Network text component from the disconnect packet.
                 reason: Bytes,
             });
+        number!(/// 授予新判据前可取消 / Cancellable before granting a new criterion.
+            ADVANCEMENT_CRITERION: u16 = 137);
+        record!(/// 授予新判据前可取消 / Cancellable before granting a new criterion.
+            AdvancementCriterion {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 进度键 / Advancement key.
+                advancement: Str,
+                /// 判据名 / Criterion name.
+                criterion: Str,
+            });
+        number!(/// 完成进度后发奖励前只读 / Read only after completion before rewards.
+            ADVANCEMENT_DONE: u16 = 138);
+        record!(/// 完成进度后发奖励前只读 / Read only after completion before rewards.
+            AdvancementDone {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 进度键 / Advancement key.
+                advancement: Str,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

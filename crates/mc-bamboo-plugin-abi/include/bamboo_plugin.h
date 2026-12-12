@@ -1740,6 +1740,19 @@ typedef struct BambooPlayerKick {
     BambooHandle player;
     BambooBytes reason;
 } BambooPlayerKick;
+#define BAMBOO_ADVANCEMENT_CRITERION ((uint16_t)137)
+typedef struct BambooAdvancementCriterion {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr advancement;
+    BambooStr criterion;
+} BambooAdvancementCriterion;
+#define BAMBOO_ADVANCEMENT_DONE ((uint16_t)138)
+typedef struct BambooAdvancementDone {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooStr advancement;
+} BambooAdvancementDone;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -65,6 +65,18 @@ pub(crate) fn grant(region: &mut Region, player: PlayerId, index: usize) {
 
 fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<String> {
     let tree = region.global.data.advancements.tree();
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::ADVANCEMENT_DONE)
+        && let Some(p) = region.players.get(&player)
+    {
+        crate::plugin::advancement_done(
+            &mut region.plugins,
+            region.global.time.0,
+            p,
+            &tree.nodes[index].id,
+        );
+    }
     let rewards = tree.nodes[index].advancement.rewards.clone();
     // 官方 `AdvancementRewards.grant` 的顺序：经验 → 战利品表 → 配方 → 函数。
     if rewards.experience != 0 {
