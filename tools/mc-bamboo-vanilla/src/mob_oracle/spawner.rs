@@ -28,6 +28,7 @@ pub(super) struct SpawnerCase {
     entity: String,
     delay: i32,
     pre_place: i32,
+    nearby_type: i32,
     block_light: i32,
     egg: bool,
     frames: Vec<SpawnerFrame>,
@@ -134,6 +135,7 @@ impl Report {
     pub(super) fn replay_spawner(&mut self, case: &SpawnerCase) {
         self.cases += 1;
         let broken = match self.break_test.as_deref() {
+            Some("spawner_boat") => "spawner_boat",
             Some("spawner_delay") => "spawner_delay",
             Some("spawner_lit") => "spawner_lit",
             Some("spawner_entity") => "spawner_entity",
@@ -160,12 +162,24 @@ impl Report {
                 case.delay
             });
             world.set_block_entity(Box::new(spawner));
-            // `MaxNearbyEntities` 封顶场景：预置满额的同种实体。
-            // The cap scene pre-fills the area with the exact entity type.
+            // 船与筏只参与计数，不与落点相交。
+            // Boats and rafts count toward the limit without obstructing spawn boxes.
             for i in 0..case.pre_place {
                 let x = 1.5 + f64::from(i % 3);
                 let z = 1.5 + f64::from(i / 3);
-                world.spawn_entity(Entity::by_mob_type(MobType::Zombie, Vec3::new(x, 64.0, z)));
+                use mc_bamboo_data::registries::entity_type as types;
+                let entity = match case.nearby_type {
+                    types::ZOMBIE => Entity::by_mob_type(MobType::Zombie, Vec3::new(x, 64.0, z)),
+                    kind => Entity::boat(
+                        if broken == "spawner_boat" {
+                            types::BAMBOO_RAFT
+                        } else {
+                            kind
+                        },
+                        Vec3::new(x, 68.0, z),
+                    ),
+                };
+                world.spawn_entity(entity);
             }
         }
         // 预置的封顶实体不是「这一轮刷出来的」：官方放进 `tracked`，这里清掉出生快照。
@@ -213,10 +227,15 @@ impl Report {
                 level_seed: level.random.source().seed(),
             };
             if ours != *expected {
-                self.mismatch(format!(
+                let mismatch = format!(
                     "{} tick {index}: official {expected:?}, bamboo {ours:?}",
                     case.name
-                ));
+                );
+                self.mismatch(if broken.is_empty() {
+                    mismatch
+                } else {
+                    format!("{broken}: {mismatch}")
+                });
             }
             self.steps += 1;
         }

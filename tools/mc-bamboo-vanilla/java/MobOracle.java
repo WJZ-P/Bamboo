@@ -13136,7 +13136,9 @@ public final class MobOracle {
         int cases = 0;
         for (String name : List.of("spawner_zombie", "spawner_skeleton", "spawner_spider",
                 "spawner_cave_spider", "spawner_silverfish", "spawner_near", "spawner_cap",
-                "spawner_lit", "spawner_egg", "spawner_tnt", "spawner_armor_stand")) {
+                "spawner_lit", "spawner_egg", "spawner_tnt", "spawner_armor_stand",
+                "spawner_boat_cap", "spawner_boat_chest_cap", "spawner_boat_raft",
+                "spawner_boat_chest_raft", "spawner_boat_other_class")) {
             if (only != null && !name.startsWith(only)) continue;
             playSpawnerCase(official, out, name);
             cases++;
@@ -13154,10 +13156,19 @@ public final class MobOracle {
             // A non-mob type: no `checkSpawnRules` / `finalizeSpawn` / `spawnAnim`.
             case "spawner_tnt" -> EntityTypes.TNT;
             case "spawner_armor_stand" -> EntityTypes.ARMOR_STAND;
+            case "spawner_boat_cap", "spawner_boat_raft", "spawner_boat_other_class" -> EntityTypes.OAK_BOAT;
+            case "spawner_boat_chest_cap", "spawner_boat_chest_raft" -> EntityTypes.OAK_CHEST_BOAT;
             default -> EntityTypes.ZOMBIE;
         };
         boolean near = !name.equals("spawner_near");
-        boolean cap = name.equals("spawner_cap");
+        EntityType<?> nearby = switch (name) {
+            case "spawner_cap" -> EntityTypes.ZOMBIE;
+            case "spawner_boat_cap" -> EntityTypes.POPLAR_BOAT;
+            case "spawner_boat_chest_cap", "spawner_boat_other_class" -> EntityTypes.BIRCH_CHEST_BOAT;
+            case "spawner_boat_raft" -> EntityTypes.BAMBOO_RAFT;
+            case "spawner_boat_chest_raft" -> EntityTypes.BAMBOO_CHEST_RAFT;
+            default -> null;
+        };
         boolean lit = name.equals("spawner_lit");
         boolean egg = name.equals("spawner_egg");
         FakeLevel level = FakeLevel.create(official);
@@ -13189,11 +13200,14 @@ public final class MobOracle {
         Field delayField = net.minecraft.world.level.BaseSpawner.class.getDeclaredField("spawnDelay");
         delayField.setAccessible(true);
         delayField.setInt(be.getSpawner(), 1);
-        if (cap) {
+        if (nearby != null) {
+            // 船在检测范围里，悬在落点上方，排除碰撞的影响。
+            // Put boats inside the query box but above all candidate spawn boxes.
+            double y = nearby == EntityTypes.ZOMBIE ? 64.0 : 68.0;
             for (int i = 0; i < 6; i++) {
-                Mob zombie = EntityTypes.ZOMBIE.create(level, EntitySpawnReason.COMMAND);
-                zombie.snapTo(1.5 + (i % 3), 64.0, 1.5 + (i / 3), 0.0F, 0.0F);
-                level.tracked.add(zombie);
+                Entity entity = nearby.create(level, EntitySpawnReason.COMMAND);
+                entity.snapTo(1.5 + (i % 3), y, 1.5 + (i / 3), 0.0F, 0.0F);
+                level.tracked.add(entity);
             }
         }
         ServerPlayer player = new ServerPlayer(official.server, level,
@@ -13203,6 +13217,7 @@ public final class MobOracle {
         Field nextField = net.minecraft.world.level.BaseSpawner.class.getDeclaredField("nextSpawnData");
         nextField.setAccessible(true);
         int ticks = near ? 6 : 4;
+        boolean spawnedAny = false;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -13220,6 +13235,7 @@ public final class MobOracle {
                     : ((net.minecraft.world.level.SpawnData) next).getEntityToSpawn()
                             .getString("id").orElse("");
             JsonArray spawned = new JsonArray();
+            spawnedAny |= !level.spawned.isEmpty();
             for (Entity spawnedEntity : level.spawned) {
                 JsonArray row = new JsonArray();
                 row.add(BuiltInRegistries.ENTITY_TYPE.getId(spawnedEntity.getType()));
@@ -13235,22 +13251,20 @@ public final class MobOracle {
                     .append(",\"levelSeed\":").append(levelSeed(level))
                     .append('}');
         }
+        if (name.startsWith("spawner_boat_") && spawnedAny == name.endsWith("_cap")) {
+            throw new AssertionError(name + " did not exercise the expected class limit");
+        }
         out.write("{\"type\":\"spawner\",\"name\":" + jsonString(name)
                 + ",\"pos\":[0,64,0]"
                 + ",\"blocks\":" + blockArray(level.blocks)
                 + ",\"player\":" + (near ? "[0.5,64.0,0.5]" : "[0.5,64.0,30.5]")
                 + ",\"difficulty\":2"
-                + ",\"entity\":" + jsonString(type == EntityTypes.SKELETON ? "minecraft:skeleton"
-                        : type == EntityTypes.SPIDER ? "minecraft:spider"
-                        : type == EntityTypes.CAVE_SPIDER ? "minecraft:cave_spider"
-                        : type == EntityTypes.SILVERFISH ? "minecraft:silverfish"
-                        : type == EntityTypes.TNT ? "minecraft:tnt"
-                        : type == EntityTypes.ARMOR_STAND ? "minecraft:armor_stand"
-                        : "minecraft:zombie")
+                + ",\"entity\":" + jsonString(BuiltInRegistries.ENTITY_TYPE.getKey(type).toString())
                 + ",\"delay\":1"
                 + ",\"spawnCount\":4,\"maxNearbyEntities\":6,\"spawnRange\":4"
                 + ",\"requiredPlayerRange\":16,\"minSpawnDelay\":200,\"maxSpawnDelay\":800"
-                + ",\"prePlace\":" + (cap ? 6 : 0)
+                + ",\"prePlace\":" + (nearby == null ? 0 : 6)
+                + ",\"nearbyType\":" + (nearby == null ? -1 : BuiltInRegistries.ENTITY_TYPE.getId(nearby))
                 + ",\"blockLight\":" + (lit ? 15 : -1)
                 + ",\"egg\":" + egg
                 + ",\"ticks\":" + ticks

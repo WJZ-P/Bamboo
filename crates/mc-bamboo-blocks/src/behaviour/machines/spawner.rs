@@ -789,15 +789,23 @@ fn read_pos(entity: &Tag) -> Option<Vec3> {
     Some(Vec3::new(pos[0], pos[1], pos[2]))
 }
 
-/// `getEntities(精确类, AABB(pos).inflate(spawnRange), NO_SPECTATORS).size()`：范围内
-/// 精确实体类型的数量（含还没被移除的）。
+/// `EntityTypeTest.forExactClass`：不同木材共用 Boat 或 ChestBoat 类，竹筏各自独立。
 ///
-/// The nearby count of the exact entity type within the spawn AABB.
-/// 不是生物的实体按类型计数（官方按精确类：同一个类的几种船算一类，这里按类型分开数）。
-///
-/// Non-mob entities counted by type (vanilla uses the exact class, so the wooden boats that
-/// share one class count together there; here each type counts alone).
+/// Wood variants share Boat or ChestBoat. Each raft has its own exact class.
+fn spawner_class(entity_type: i32) -> i32 {
+    use crate::entity::boat;
+    use mc_bamboo_data::registries::entity_type as types;
+    if !boat::is_boat_entity_type(entity_type) || boat::is_raft(entity_type) {
+        entity_type
+    } else if boat::is_chest(entity_type) {
+        types::OAK_CHEST_BOAT
+    } else {
+        types::OAK_BOAT
+    }
+}
+
 fn count_nearby_of_type(world: &World, pos: BlockPos, spawn_range: i32, entity_type: i32) -> i32 {
+    let class = spawner_class(entity_type);
     let area = Aabb::new(
         f64::from(pos.x),
         f64::from(pos.y),
@@ -816,7 +824,7 @@ fn count_nearby_of_type(world: &World, pos: BlockPos, spawn_range: i32, entity_t
         .level()
         .entities_table()
         .for_each_in(area, &mut |public| {
-            if !public.removed && public.kind.entity_type() == entity_type {
+            if !public.removed && spawner_class(public.kind.entity_type()) == class {
                 count += 1;
             }
         });
