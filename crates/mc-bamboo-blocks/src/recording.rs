@@ -2328,6 +2328,12 @@ impl Level for Recording<'_> {
         self.level.random()
     }
 
+    fn mob_spawn_random(&self) -> &dyn crate::random::RandomSource {
+        self.uncacheable(Uncacheable::Random);
+        self.read(None, K_RANDOM, self.level.random().source().seed());
+        self.level.mob_spawn_random()
+    }
+
     fn next_random_float(&self) -> f32 {
         // 活塞音高取数由 `Observation::PistonPitch` 记成可重放的效果。
         self.level.next_random_float()
