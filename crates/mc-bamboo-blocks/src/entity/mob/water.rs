@@ -68,8 +68,8 @@ pub(super) fn surface_spawn_rules(view: &dyn BlockView, sea_level: i32, pos: Blo
 ///
 /// `SpawnPlacementTypes.IN_WATER.isSpawnPositionOk`: inside the border, water at the
 /// position and no redstone conductor above.
-pub(super) fn in_water_position_ok(world: &World, pos: BlockPos) -> bool {
-    world.world_border().is_within_bounds_pos(pos)
+pub(super) fn in_water_position_ok(world: &World, pos: BlockPos, within_border: bool) -> bool {
+    within_border
         && world.fluid_state(pos).is_tagged(fluid_tags::WATER)
         && !world.block_state(pos.above()).is_redstone_conductor()
 }

@@ -98,6 +98,9 @@ impl PointCharge {
 /// One tick's spawn bookkeeping, vanilla `NaturalSpawner.SpawnState`.
 pub struct SpawnState {
     spawnable_chunk_count: i32,
+    /// 边界只在刻间推进，整轮候选共用同一份整数方块范围。
+    /// The border advances between ticks. All candidates use the same block bounds.
+    border: crate::BlockBox,
     counts: [i32; 8],
     potential: Vec<PointCharge>,
     /// 每名玩家每类的计数，`LocalMobCapCalculator.playerMobCounts`；下标和 `players` 对齐。
@@ -132,6 +135,7 @@ impl SpawnState {
     pub fn create(world: &World, spawnable_chunk_count: i32) -> Self {
         let mut state = Self {
             spawnable_chunk_count,
+            border: world.world_border().block_box(),
             counts: [0; 8],
             potential: Vec::new(),
             player_counts: Vec::new(),
@@ -197,6 +201,13 @@ impl SpawnState {
                     && self.can_spawn_for_category_global(*category)
             })
             .collect()
+    }
+
+    fn chunk_in_bounds(&self, chunk: ChunkPos) -> bool {
+        let x = chunk.x << 4;
+        let z = chunk.z << 4;
+        self.border.contains(BlockPos::new(x, 0, z))
+            && self.border.contains(BlockPos::new(x + 15, 0, z + 15))
     }
 
     fn nearby_players(&mut self, chunk: ChunkPos) -> Range<usize> {
@@ -323,7 +334,7 @@ pub fn spawn_for_chunk(
 ) {
     // `ServerLevel.canSpawnEntitiesInChunk` 的另一半：区块在世界上边界内。
     // The other half of `ServerLevel.canSpawnEntitiesInChunk`: the chunk is in bounds.
-    if categories.is_empty() || !world.world_border().is_within_bounds_chunk(chunk) {
+    if categories.is_empty() || !state.chunk_in_bounds(chunk) {
         return;
     }
     // 名单不变，计数仍在每个类别开始时读。
@@ -407,7 +418,9 @@ fn spawn_category_for_position(
             else {
                 continue;
             };
-            if !is_right_distance_to_player_and_spawn_point(world, chunk, pos, nearest, params) {
+            if !is_right_distance_to_player_and_spawn_point(
+                world, chunk, pos, nearest, params, state,
+            ) {
                 continue;
             }
             // 首次抽到的候选一定在当前位置的刷怪表里。到位置检查前只抽组大小，
@@ -473,6 +486,7 @@ fn is_right_distance_to_player_and_spawn_point(
     pos: BlockPos,
     nearest_player_distance_sqr: f64,
     params: &SpawnParams,
+    state: &SpawnState,
 ) -> bool {
     if nearest_player_distance_sqr <= MIN_SPAWN_DISTANCE_SQR {
         return false;
@@ -489,8 +503,7 @@ fn is_right_distance_to_player_and_spawn_point(
     }
     let chunk_pos = chunk_at(pos);
     chunk_pos == chunk
-        || (world.level().chunk_ticks_entities(chunk_pos)
-            && world.world_border().is_within_bounds_chunk(chunk_pos))
+        || (world.level().chunk_ticks_entities(chunk_pos) && state.chunk_in_bounds(chunk_pos))
 }
 
 /// `NaturalSpawner.isValidSpawnPostitionForType`。
@@ -515,7 +528,7 @@ fn is_valid_spawn_position_for_type(
     {
         return false;
     }
-    if !spawn_placement_ok(world, kind, pos) {
+    if !spawn_placement_at(world, kind, pos, state.border.contains(pos)) {
         return false;
     }
     if !check_spawn_rules(world, kind, pos, sea_level) {
@@ -637,22 +650,27 @@ pub fn sample(entry: &MobSpawnerDef, random: &dyn crate::random::RandomSource) -
     }
 }
 
-/// 已支持的自然生成生物使用 `SpawnPlacements` 的 `ON_GROUND`。
-///
-/// The modelled natural spawns use the `ON_GROUND` placement.
+/// 非自然刷怪的调用方没有本刻刷怪快照。
+/// Callers outside natural spawning have no spawn snapshot for this tick.
 pub(super) fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
+    spawn_placement_at(
+        world,
+        kind,
+        pos,
+        world.world_border().is_within_bounds_pos(pos),
+    )
+}
+
+fn spawn_placement_at(world: &World, kind: MobType, pos: BlockPos, within_border: bool) -> bool {
     // 溺尸、守卫者、远古守卫者和水生生物登记的都是 `SpawnPlacementTypes.IN_WATER`。
     // Drowned, guardians, elder guardians and aquatic mobs all register `IN_WATER`.
     if kind == MobType::Drowned || kind.spawns_in_water() {
-        return super::water::in_water_position_ok(world, pos);
+        return super::water::in_water_position_ok(world, pos, within_border);
     }
     // 炽足兽登记的是 `SpawnPlacementTypes.IN_LAVA`。
     // The strider is registered with `SpawnPlacementTypes.IN_LAVA`.
     if kind == MobType::Strider {
-        return super::strider::in_lava_position_ok(
-            world.world_border().is_within_bounds_pos(pos),
-            world.fluid_state(pos),
-        );
+        return super::strider::in_lava_position_ok(within_border, world.fluid_state(pos));
     }
     // 狐狸和幻翼注册的是 `NO_RESTRICTIONS`，位置恒可用。
     // Foxes and phantoms are registered with `NO_RESTRICTIONS`, which accepts every position.
@@ -663,6 +681,7 @@ pub(super) fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) ->
             kind.fire_immune(),
             kind.immune_to(),
             pos,
+            within_border,
         )
 }
 
@@ -676,7 +695,14 @@ pub(super) fn on_ground_position_ok(
     fire_immune: bool,
     pos: BlockPos,
 ) -> bool {
-    on_ground_position_ok_for(world, entity_type, fire_immune, None, pos)
+    on_ground_position_ok_for(
+        world,
+        entity_type,
+        fire_immune,
+        None,
+        pos,
+        world.world_border().is_within_bounds_pos(pos),
+    )
 }
 
 /// 同上，另带 `EntityType.immuneTo` 的方块标签。
@@ -688,8 +714,9 @@ fn on_ground_position_ok_for(
     fire_immune: bool,
     immune_to: Option<mc_bamboo_data::BlockTag>,
     pos: BlockPos,
+    within_border: bool,
 ) -> bool {
-    if !world.world_border().is_within_bounds_pos(pos) {
+    if !within_border {
         return false;
     }
     let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
@@ -1649,6 +1676,7 @@ mod tests {
                 .collect();
             let mut state = SpawnState {
                 spawnable_chunk_count: 1,
+                border: crate::WorldBorder::default().block_box(),
                 counts: [0; 8],
                 potential: Vec::new(),
                 player_counts: vec![[0; 8]; players.len()],
@@ -1691,6 +1719,43 @@ mod tests {
             }
             let total: i32 = state.player_counts.iter().map(|counts| counts[0]).sum();
             assert_eq!(total as usize, expected_total);
+        }
+    }
+
+    #[test]
+    fn spawn_border_matches_both_corners_and_individual_positions() {
+        let mut level = TestLevel::new();
+        level.border.set_center(-16.25, 12.5);
+        level.border.set_size(63.5);
+        for step in 0..=5 {
+            if step == 1 {
+                level.border.lerp_size_between(63.5, 16.0, 4, 0);
+            }
+            if step > 0 {
+                level.border.tick();
+            }
+            let border = level.border.clone();
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            let state = SpawnState::create(&world, 289);
+            for x in -4..=2 {
+                for z in -3..=3 {
+                    let chunk = ChunkPos::new(x, z);
+                    assert_eq!(
+                        state.chunk_in_bounds(chunk),
+                        border.is_within_bounds_chunk(chunk)
+                    );
+                    for dx in 0..16 {
+                        for dz in 0..16 {
+                            let pos = BlockPos::new(16 * x + dx, 64, 16 * z + dz);
+                            assert_eq!(
+                                state.border.contains(pos),
+                                border.is_within_bounds_pos(pos)
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
