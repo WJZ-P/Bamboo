@@ -260,7 +260,7 @@ public final class PathOracle {
                 .fill(15, 56, -1, 16, 56, 4, Blocks.STONE.defaultBlockState()));
     }
 
-    private static Terrain pool() {
+    static Terrain pool() {
         return new Terrain().fill(7, 60, -2, 24, 64, 7, Blocks.WATER.defaultBlockState());
     }
 

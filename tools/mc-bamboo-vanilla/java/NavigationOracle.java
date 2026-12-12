@@ -34,6 +34,7 @@ final class NavigationOracle {
     static int run(MobOracle.Official official, PrintStream out, String prefix) throws Exception {
         var oracle = new NavigationOracle(official, out, prefix);
         oracle.ground();
+        oracle.water();
         return oracle.cases;
     }
 
@@ -152,5 +153,18 @@ final class NavigationOracle {
                 true, 1.8, 0, 90);
         check("nav_ground_stuck", EntityTypes.COW, new PathOracle.Terrain(), start, end, true, 1, .25f, 110);
         check("nav_ground_timeout", EntityTypes.COW, new PathOracle.Terrain(), start, end, true, 1, 2f, 70);
+    }
+
+    private void water() throws Exception {
+        int[] start = {11, 61, 2};
+        int[] end = {22, 63, 4};
+        check("nav_water_shortcut", EntityTypes.COD, PathOracle.pool(), start, new int[]{16, 62, 4},
+                false, 1.3, 0, 100);
+        check("nav_water_rise", EntityTypes.COD, PathOracle.pool(), start, end, false, 1, 0, 140);
+        check("nav_water_dive", EntityTypes.COD, PathOracle.pool(), end, start, false, 1.4, 0, 110);
+        check("nav_water_wall", EntityTypes.COD, PathOracle.pool()
+                .fill(15, 60, -1, 15, 63, 5, Blocks.STONE.defaultBlockState()), start, end, false, 1, 0, 175);
+        check("nav_water_diagonal", EntityTypes.COD, PathOracle.pool(), start, new int[]{18, 61, 6},
+                false, 1.5, 0, 110);
     }
 }

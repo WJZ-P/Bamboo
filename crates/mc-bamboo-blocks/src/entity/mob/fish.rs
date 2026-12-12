@@ -451,8 +451,7 @@ pub(super) fn travel_in_water(
     super::motion::move_living(me, mob, ctx, movement);
     me.delta = me.delta.scale(0.9);
     if mob.target.is_none() {
-        let delta = me.delta;
-        me.delta = Vec3::new(delta.x, delta.y - 0.005, delta.z);
+        me.delta = me.delta.add(Vec3::new(0.0, -0.005, 0.0));
     }
 }
 
