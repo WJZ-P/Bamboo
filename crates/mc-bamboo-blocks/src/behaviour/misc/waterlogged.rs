@@ -205,15 +205,11 @@ impl Behaviour for DriedGhast {
         true
     }
 
-    /// `DriedGhastBlock.randomTick`：干燥的方块或者已经吸了水的方块排一个 5000 刻的
-    /// 计划刻；含水且水合等级为 0 时不排，改由 `updateShape` 的流体刻推进。
-    ///
-    /// `DriedGhastBlock.randomTick`: dry blocks or hydrated blocks schedule a
-    /// 5000-tick block tick; a waterlogged block at hydration 0 does not, and
-    /// its `updateShape` fluid tick drives hydration instead.
+    /// 含水时开始或继续吸水，离水后仍有水分时继续脱水。
+    /// Schedule hydration while waterlogged and drying while moisture remains.
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
-        let hydrating = !state.get(WATERLOGGED) || state.get(DRIED_GHAST_HYDRATION_LEVELS) > 0;
-        if hydrating && !world.has_scheduled_tick(pos, state.block()) {
+        let needs_tick = state.get(WATERLOGGED) || state.get(DRIED_GHAST_HYDRATION_LEVELS) > 0;
+        if needs_tick && !world.has_scheduled_tick(pos, state.block()) {
             world.schedule_tick(pos, state.block(), DRIED_GHAST_HYDRATION_DELAY);
         }
     }
@@ -281,29 +277,32 @@ impl Behaviour for DriedGhast {
 /// facing `FACING` at the block's bottom centre, with the spawn sound.
 fn spawn_ghastling(state: BlockState, world: &mut World, pos: BlockPos) {
     world.remove_block(pos);
-    let yaw = state.get(HORIZONTAL_FACING).to_yaw();
+    // `Direction.getYRot` 向东返回 -90，`toYRot` 返回 270。
+    // East is -90 in `Direction.getYRot` and 270 in `toYRot`.
+    let yaw = match state.get(HORIZONTAL_FACING) {
+        Direction::East => -90.0,
+        facing => facing.to_yaw(),
+    };
     let mut ghastling =
         world.prepare_entity(Entity::by_mob_type(MobType::HappyGhast, Vec3::default()));
     ghastling.with_mob(|me, mob| {
         living::set_age(me, mob, BABY_START_AGE);
         mob.y_head_rot = yaw;
     });
-    spawn::snap_to(
-        &mut ghastling,
-        Vec3::new(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y),
-            f64::from(pos.z) + 0.5,
-        ),
-        yaw,
-        0.0,
+    let position = Vec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
     );
-    world.add_prepared_entity(ghastling);
-    world.play_block_sound(
-        pos,
+    spawn::snap_to(&mut ghastling, position, yaw, 0.0);
+    world.add_prepared_entity_with_reason(ghastling, crate::entity::hooks::SpawnReason::Breeding);
+    world.play_sound(
+        position,
         sound_event("minecraft:entity.ghastling.spawn"),
+        mc_bamboo_data::sounds::BLOCKS,
         1.0,
         1.0,
+        false,
     );
 }
 
@@ -407,14 +406,15 @@ mod tests {
     /// facing `FACING` and plays the spawn sound.
     #[test]
     fn saturated_tick_hatches_a_ghastling() {
-        let (mut level, mut ticks) = level_with(state(true, MAX_HYDRATION_LEVEL));
-        let effects = tick_level(&mut level, &mut ticks, state(true, MAX_HYDRATION_LEVEL));
+        let saturated = state(true, MAX_HYDRATION_LEVEL).with(HORIZONTAL_FACING, Direction::East);
+        let (mut level, mut ticks) = level_with(saturated);
+        let effects = tick_level(&mut level, &mut ticks, saturated);
         // `removeBlock(pos, false)` 把含水方块换成这一格的水，不是空气。
         // `removeBlock(pos, false)` leaves the water in the cell, not air.
         assert!(level.get(GHAST_POS).fluid().is_water());
         assert!(effects.iter().any(|effect| matches!(
             *effect,
-            Effect::Sound { sound, .. }
+            Effect::Sound { sound, y: 64.0, .. }
                 if sound == i32::from(sound_event("minecraft:entity.ghastling.spawn"))
         )));
         let babies: Vec<_> = level.entities().iter().collect();
@@ -424,18 +424,20 @@ mod tests {
         };
         assert_eq!(mob.mob_type, MobType::HappyGhast);
         assert_eq!(mob.age, BABY_START_AGE);
+        assert_eq!(mob.y_head_rot, -90.0);
+        assert_eq!(babies[0].y_rot, -90.0);
         assert_eq!(babies[0].position, Vec3::new(0.5, 64.0, 0.5));
         assert!(sounds::sound_event("minecraft:entity.ghastling.spawn") > 0);
     }
 
-    /// `randomTick`：含水且水合 0 不排计划刻，干燥或者已经吸了水才排。
-    /// `randomTick`: a waterlogged block at hydration 0 does not schedule a tick.
+    /// 仅完全干燥的方块不用排计划刻。
+    /// Only a fully dry block skips scheduling.
     #[test]
-    fn random_tick_skips_waterlogged_at_zero_hydration() {
+    fn random_tick_schedules_wet_or_partly_hydrated_ghasts() {
         for (waterlogged, hydration, expect_tick) in [
-            (true, 0, false),
+            (true, 0, true),
             (true, 1, true),
-            (false, 0, true),
+            (false, 0, false),
             (false, 3, true),
         ] {
             let (mut level, mut ticks) = level_with(state(waterlogged, hydration));

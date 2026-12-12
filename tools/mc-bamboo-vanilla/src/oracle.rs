@@ -154,7 +154,7 @@ impl Rule {
                 "tick delay: the player's random source picked it, position and type are compared"
             }
             Self::CommandTick => "tick: command blocks run commands, out of scope",
-            Self::TimerTick => "tick: dried ghasts and creaking hearts are out of scope",
+            Self::TimerTick => "tick: creaking heart timers are out of scope",
             Self::EntityTick => "tick: only entities trigger or read this tick, none are simulated",
             Self::EntityRandomTick => "random tick: nether portals spawning piglins",
             Self::EntityTrigger => {
@@ -209,7 +209,6 @@ const OUT_OF_SCOPE_RANDOM_TICKS: &[(BlockAncestor, Rule)] =
 /// `settle` 或 flow 题往后跑时执行它们的话整题排除。以后做了其中某一种时，把它从表里删掉，比较就打开了。
 const OUT_OF_SCOPE_TICKS: &[(BlockAncestor, Rule)] = &[
     (BlockAncestor::CommandBlock, Rule::CommandTick),
-    (BlockAncestor::DriedGhastBlock, Rule::TimerTick),
     (BlockAncestor::CreakingHeartBlock, Rule::TimerTick),
     (BlockAncestor::DetectorRailBlock, Rule::EntityTick),
 ];

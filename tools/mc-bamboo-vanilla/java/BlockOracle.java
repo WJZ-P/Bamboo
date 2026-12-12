@@ -181,6 +181,7 @@ import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.DriedGhastBlock;
 import net.minecraft.world.level.block.SnifferEggBlock;
 import net.minecraft.world.level.block.TurtleEggBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -3684,6 +3685,23 @@ public final class BlockOracle {
                     cases.add(c);
                 }
             }
+            int id = base + 300_000;
+            for (int hydration = 0; hydration <= 3; hydration++) {
+                for (boolean wet : new boolean[] {false, true}) {
+                    for (Kind kind : List.of(Kind.RANDOM, Kind.TICK)) {
+                        for (Direction facing : Direction.Plane.HORIZONTAL) {
+                            Case c = new Case(id++, kind, new Subject(Blocks.DRIED_GHAST, null), height);
+                            c.put(cell.below(), Blocks.STONE.defaultBlockState());
+                            c.put(cell, Blocks.DRIED_GHAST.defaultBlockState()
+                                    .setValue(BlockStateProperties.HORIZONTAL_FACING, facing)
+                                    .setValue(DriedGhastBlock.WATERLOGGED, wet)
+                                    .setValue(DriedGhastBlock.HYDRATION_LEVEL, hydration));
+                            randomTickAt(c, cell);
+                            cases.add(c);
+                        }
+                    }
+                }
+            }
             // 每个裂纹阶段、每种蛋数，另有石头上的对照。
             // Every stage and clutch size, with a control on stone.
             for (int stage = 0; stage <= 2; stage++) {
@@ -6491,7 +6509,8 @@ public final class BlockOracle {
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
             level.liveExplosions = c.liveExplosions;
-            if ((c.kind == Kind.TICK && (c.subject == Blocks.FROGSPAWN || c.subject == Blocks.SNIFFER_EGG))
+            if ((c.kind == Kind.TICK && (c.subject == Blocks.FROGSPAWN || c.subject == Blocks.SNIFFER_EGG
+                    || c.subject == Blocks.DRIED_GHAST))
                     || (c.kind == Kind.RANDOM && c.subject == Blocks.TURTLE_EGG)) {
                 level.hatchlings = new JsonArray();
             }
