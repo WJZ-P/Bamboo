@@ -439,6 +439,9 @@ mod book_tests;
 #[path = "plugin/connection_tests.rs"]
 mod connection_tests;
 #[cfg(test)]
+#[path = "plugin/cooldown_tests.rs"]
+mod cooldown_tests;
+#[cfg(test)]
 #[path = "plugin/grant_tests.rs"]
 mod grant_tests;
 #[cfg(test)]

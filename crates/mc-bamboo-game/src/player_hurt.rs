@@ -275,6 +275,7 @@ fn hurt_from_starvation(region: &mut Region, id: PlayerId) {
 /// inside the entity loop where the region is already split up.
 pub(crate) struct HurtParts<'a> {
     pub hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub now: &'a i64,
     /// 玩家所在的维度（死亡地点 `LastDeathLocation` 带它）。
@@ -384,6 +385,7 @@ impl Region {
         let has_game_event_observers = self.has_game_event_observers();
         HurtParts {
             hook_mask: &self.hook_mask,
+            extended_hooks: &self.extended_hooks,
             plugins: &mut self.plugins,
             now: &self.global.time.0,
             dim: self.dim,

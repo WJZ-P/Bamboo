@@ -2243,9 +2243,7 @@ fn use_held_item(
         && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
     {
         outcome.result = InteractionResult::Success;
-        if let Some(player) = region.players.get_mut(&id)
-            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
-        {
+        if let Some(cooldown) = crate::ender_pearl::apply_cooldown(region, id, &held) {
             region.links.send(id, &cooldown);
         }
         let payload = serde_json::json!({
@@ -2276,9 +2274,7 @@ fn use_held_item(
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
             crate::item_use_stats::award(region, id, held.item);
-            if let Some(player) = region.players.get_mut(&id) {
-                crate::ender_pearl::apply_cooldown(player, &held);
-            }
+            crate::ender_pearl::apply_cooldown(region, id, &held);
             let block = block_name(region, packet.pos);
             let payload = serde_json::json!({
                 "block": block,

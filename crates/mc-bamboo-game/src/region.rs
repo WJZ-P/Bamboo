@@ -1100,6 +1100,7 @@ impl Region {
         });
         let level = RegionLevel {
             hook_mask: &self.hook_mask,
+            extended_hooks: &self.extended_hooks,
             plugins: &mut self.plugins,
             crafted_maps: &mut self.crafted_maps,
             dragon_fight: self

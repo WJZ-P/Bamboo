@@ -83,9 +83,7 @@ pub(crate) fn throw(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     }
     crate::item_use_stats::award(region, id, stack.item);
     consume_one(region, id, hand);
-    if let Some(player) = region.players.get_mut(&id) {
-        crate::ender_pearl::apply_cooldown(player, &stack);
-    }
+    crate::ender_pearl::apply_cooldown(region, id, &stack);
     true
 }
 

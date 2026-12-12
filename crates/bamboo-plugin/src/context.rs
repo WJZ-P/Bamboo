@@ -872,6 +872,8 @@ pub enum EventData<'a> {
     AdvancementDone(&'a str),
     /// 登记告示牌编辑者之前 / Before authorizing a sign editor.
     PlayerOpenSign(abi::PlayerOpenSign),
+    /// 写入冷却前可取消 / Cancellable before setting a cooldown.
+    PlayerItemCooldown(i32, i32, &'a str),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1469,6 +1471,17 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_OPEN_SIGN => {
             let e = record!(abi::PlayerOpenSign);
             (e.player, EventData::PlayerOpenSign(e))
+        }
+        abi::PLAYER_ITEM_COOLDOWN => {
+            let e = record!(abi::PlayerItemCooldown);
+            (
+                e.player,
+                EventData::PlayerItemCooldown(
+                    e.item,
+                    e.ticks,
+                    unsafe { e.group.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

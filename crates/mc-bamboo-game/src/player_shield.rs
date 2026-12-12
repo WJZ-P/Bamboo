@@ -23,7 +23,7 @@ use mc_bamboo_core::{Hand, Vec3};
 use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
     item::ItemStack,
-    packet::play::{Cooldown, EntityEvent, GameMode, Sound},
+    packet::play::{EntityEvent, GameMode, Sound},
 };
 
 use crate::{
@@ -310,13 +310,15 @@ fn disable(
     };
     let stack = player.inventory.held(hand).clone();
     let (_, group) = crate::ender_pearl::use_cooldown(&stack);
-    player.cooldowns.add(stack.item, group.as_deref(), ticks);
-    let group = group
-        .map_or(
-            crate::item_cooldowns::CooldownKey::Item(stack.item),
-            crate::item_cooldowns::CooldownKey::Group,
-        )
-        .group_name();
+    let packet = crate::ender_pearl::start_cooldown(
+        parts.extended_hooks,
+        parts.plugins,
+        *parts.now,
+        player,
+        stack.item,
+        group,
+        ticks,
+    );
     // `LivingEntity.stopUsingItem`。
     let was_using = player.weapon_use.take().is_some();
     player.sync.metadata_dirty = true;
@@ -332,13 +334,7 @@ fn disable(
             context,
         );
     }
-    parts.links.send(
-        id,
-        &Cooldown {
-            group,
-            duration: ticks,
-        },
-    );
+    parts.links.send(id, &packet);
     if let Some(sound) = &component.disabled_sound {
         let pitch = 0.8 + parts.level_random.source().next_float() * 0.4;
         play_sound(parts, sound, position, 0.8, pitch);

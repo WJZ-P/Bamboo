@@ -3328,6 +3328,21 @@ macro_rules! records {
                 /// 背面为零，正面为一 / Back is zero and front is one.
                 side: u8,
             });
+        number!(/// 写入冷却前可取消 / Cancellable before setting a cooldown.
+            PLAYER_ITEM_COOLDOWN: u16 = 140);
+        record!(/// 写入冷却前可取消 / Cancellable before setting a cooldown.
+            PlayerItemCooldown {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 拟写入的刻数 / Proposed ticks.
+                ticks: i32,
+                /// 生效的冷却组键 / Effective cooldown group key.
+                group: Str,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

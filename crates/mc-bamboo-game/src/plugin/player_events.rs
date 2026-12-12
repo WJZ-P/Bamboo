@@ -781,3 +781,27 @@ pub(crate) fn advancement_done(
         },
     );
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn refuses_cooldown(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    item: i32,
+    ticks: i32,
+    group: &str,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerItemCooldown {
+            header: header::<abi::PlayerItemCooldown>(),
+            player: handle(p.id),
+            item,
+            ticks,
+            group: abi::Str::borrowed(group),
+        },
+    )
+}

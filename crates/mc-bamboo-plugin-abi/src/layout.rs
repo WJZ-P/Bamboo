@@ -233,3 +233,4 @@ record_layout!(PlayerKick; header: EventHeader, player: Handle, reason: Bytes);
 record_layout!(AdvancementCriterion; header: EventHeader, player: Handle, advancement: Str, criterion: Str);
 record_layout!(AdvancementDone; header: EventHeader, player: Handle, advancement: Str);
 record_layout!(PlayerOpenSign; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, side: u8);
+record_layout!(PlayerItemCooldown; header: EventHeader, player: Handle, item: i32, ticks: i32, group: Str);

@@ -716,6 +716,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "AdvancementCriterion",
     "AdvancementDone",
     "PlayerOpenSign",
+    "PlayerItemCooldown",
     "command",
     "suggestion",
     "task",
@@ -1252,7 +1253,8 @@ PlayerJump:PLAYER_JUMP,
 PlayerKick:PLAYER_KICK,
 AdvancementCriterion:ADVANCEMENT_CRITERION,
 AdvancementDone:ADVANCEMENT_DONE,
-PlayerOpenSign:PLAYER_OPEN_SIGN);
+PlayerOpenSign:PLAYER_OPEN_SIGN,
+PlayerItemCooldown:PLAYER_ITEM_COOLDOWN);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

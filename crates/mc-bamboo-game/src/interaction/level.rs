@@ -45,6 +45,7 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
     pub(crate) hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
@@ -261,6 +262,7 @@ impl RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1630,6 +1632,7 @@ impl Level for RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1675,6 +1678,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1718,6 +1722,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,

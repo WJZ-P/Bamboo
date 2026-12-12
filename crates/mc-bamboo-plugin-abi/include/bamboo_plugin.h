@@ -1761,6 +1761,14 @@ typedef struct BambooPlayerOpenSign {
     BambooBlockPos pos;
     uint8_t side;
 } BambooPlayerOpenSign;
+#define BAMBOO_PLAYER_ITEM_COOLDOWN ((uint16_t)140)
+typedef struct BambooPlayerItemCooldown {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t item;
+    int32_t ticks;
+    BambooStr group;
+} BambooPlayerItemCooldown;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
