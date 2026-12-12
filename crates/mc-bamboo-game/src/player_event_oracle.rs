@@ -76,6 +76,9 @@ pub struct PlayerEventTick {
     /// 袭击之兆剩余刻、记录的 X、袭击数、中心和等级。
     /// Raid omen ticks, stored X, raid count, center and level.
     pub raid: Option<[i32; 7]>,
+    /// 主手物品、数量、损伤及场中实体类型和掉落堆。
+    /// Main hand, count, damage and the scene's entity types and dropped stacks.
+    pub block_use: Vec<i32>,
     /// 拉弓刻、装填量、弹药、损伤，随后每支箭的属性、坐标和速度。
     /// Draw ticks, load, ammo and wear followed by each arrow's flags, position and velocity.
     pub shot: Vec<i64>,
@@ -1919,6 +1922,26 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
             }
         }
+        let mut block_use = Vec::new();
+        if scene.get("traceBlockUse").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing user")?.0];
+            let hand = player.inventory.held(Hand::Main);
+            block_use.extend([
+                if hand.is_empty() {
+                    mc_bamboo_data::items::AIR
+                } else {
+                    hand.item
+                },
+                hand.count,
+                mc_bamboo_blocks::durability::damage_of(hand).unwrap_or(0),
+            ]);
+            for entity in region.entities.iter() {
+                block_use.push(entity.kind.entity_type());
+                if let mc_bamboo_blocks::entity::EntityKind::Item(drop) = &entity.kind {
+                    block_use.extend([drop.stack.item, drop.stack.count]);
+                }
+            }
+        }
         let raid = if scene.get("traceRaid").and_then(Value::as_bool) == Some(true) {
             let player = &region.players[&senders.first().ok_or("missing raid player")?.0];
             let active = region.raids.raids.values().next();
@@ -2022,6 +2045,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             trace,
             gear,
             item_step,
+            block_use,
             raid,
             pickup,
             shot,

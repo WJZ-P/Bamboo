@@ -305,6 +305,13 @@ public final class MobOracle {
             if ("--list-scenes".equals(only)) {
                 for (Scene scene : Scenes.all()) out.write(scene.name + "\n");
                 for (PlayerEvents.Sc scene : PlayerEvents.scenes(official)) out.write(scene.name + "\n");
+                var overrides = new java.util.TreeSet<String>();
+                for (Item item : BuiltInRegistries.ITEM) {
+                    Class<?> owner = item.getClass().getMethod("useOn", net.minecraft.world.item.context.UseOnContext.class)
+                            .getDeclaringClass();
+                    if (owner != Item.class) overrides.add(owner.getSimpleName());
+                }
+                for (String owner : overrides) out.write("useOn " + owner + "\n");
                 return;
             }
             out.write("{\"type\":\"header\",\"version\":\"");
@@ -36558,6 +36565,7 @@ public final class MobOracle {
             List<Sc> all = new ArrayList<>();
             containers(all);
             itemUse(all);
+            blockItems(all);
             consume(all);
             gear(all);
             itemDetails(all);
@@ -37606,6 +37614,59 @@ public final class MobOracle {
                 row.add(effect == null ? 0 : effect.getAmplifier());
             }
             return row;
+        }
+
+        private static Sc click(String name, Item item, BlockState target, Direction face) {
+            Sc sc = new Sc(name, 3);
+            sc.liveBlocks = true;
+            var player = sc.player();
+            var held = give(player, "main", item, 1);
+            if (item == Items.POTION) potion(held, net.minecraft.world.item.alchemy.Potions.WATER);
+            if (item == Items.DEBUG_STICK) {
+                player.addProperty("op", true);
+                player.addProperty("mode", 1);
+            }
+            sc.block(5, 64, 0, target).watch(5, 64, 0).watch(5, 65, 0).watch(4, 64, 0);
+            sc.useItemOn(2, 0, MAIN, 5, 64, 0, face);
+            return sc;
+        }
+
+        private static void blockItems(List<Sc> all) {
+            all.add(click("use_on_strip", Items.IRON_AXE, Blocks.OAK_LOG.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_scrape", Items.IRON_AXE, BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("oxidized_copper")).defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_unwax", Items.IRON_AXE, BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("waxed_weathered_copper")).defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_wax", Items.HONEYCOMB, BuiltInRegistries.BLOCK.getValue(Identifier.withDefaultNamespace("exposed_copper")).defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_path", Items.IRON_SHOVEL, Blocks.GRASS_BLOCK.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_douse", Items.IRON_SHOVEL, Blocks.CAMPFIRE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_till", Items.IRON_HOE, Blocks.DIRT.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_roots", Items.IRON_HOE, Blocks.ROOTED_DIRT.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_mud", Items.POTION, Blocks.DIRT.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_ignite", Items.FLINT_AND_STEEL, Blocks.STONE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_charge", Items.FIRE_CHARGE, Blocks.CANDLE.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_shears", Items.SHEARS, Blocks.KELP.defaultBlockState(), Direction.WEST)
+                    .block(5, 63, 0, Blocks.STONE.defaultBlockState()));
+            all.add(click("use_on_pumpkin", Items.SHEARS, Blocks.PUMPKIN.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_hive", Items.SHEARS, Blocks.BEEHIVE.defaultBlockState().setValue(
+                    net.minecraft.world.level.block.BeehiveBlock.HONEY_LEVEL, 5), Direction.WEST));
+            all.add(click("use_on_honey", Items.GLASS_BOTTLE, Blocks.BEEHIVE.defaultBlockState().setValue(
+                    net.minecraft.world.level.block.BeehiveBlock.HONEY_LEVEL, 5), Direction.WEST));
+            Sc wire = click("use_on_tripwire", Items.SHEARS, Blocks.TRIPWIRE.defaultBlockState(), Direction.WEST);
+            wire.actions.clear();
+            wire.destroy(2, 0, 5, 64, 0, Direction.WEST);
+            all.add(wire);
+            all.add(click("use_on_debug", Items.DEBUG_STICK, Blocks.OAK_LOG.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_bone_meal", Items.BONE_MEAL, Blocks.WHEAT.defaultBlockState(), Direction.UP)
+                    .block(5, 63, 0, Blocks.FARMLAND.defaultBlockState()));
+            Sc water = click("use_on_water_meal", Items.BONE_MEAL, Blocks.STONE.defaultBlockState(), Direction.UP);
+            water.block(5, 65, 0, Blocks.WATER.defaultBlockState());
+            all.add(water);
+            Sc creative = click("use_on_creative", Items.HONEYCOMB, Blocks.COPPER_BLOCK.weathering().unaffected().defaultBlockState(), Direction.UP);
+            creative.players.getFirst().addProperty("mode", 1);
+            all.add(creative);
+            all.add(click("use_on_no_wax", Items.HONEYCOMB, Blocks.STONE.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_place", Items.COBBLESTONE, Blocks.STONE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_snow", Items.POWDER_SNOW_BUCKET, Blocks.STONE.defaultBlockState(), Direction.UP));
+            all.add(click("use_on_eye", Items.ENDER_EYE, Blocks.END_PORTAL_FRAME.defaultBlockState(), Direction.UP));
         }
 
         private static void itemUse(List<Sc> all) {
@@ -39582,6 +39643,7 @@ public final class MobOracle {
             JsonArray pickups = new JsonArray();
             JsonArray itemSteps = new JsonArray();
             JsonArray raidSteps = new JsonArray();
+            JsonArray blockUses = new JsonArray();
             JsonArray gearSteps = new JsonArray();
             List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
             if (scene.meleeTrace) {
@@ -40052,6 +40114,19 @@ public final class MobOracle {
                         throw new IllegalStateException(scene.name);
                     }
                 }
+                if (scene.name.startsWith("player_event_use_on_")) {
+                    var held = players.getFirst().getMainHandItem();
+                    var step = spawnInts(BuiltInRegistries.ITEM.getId(held.getItem()), held.getCount(), held.getDamageValue());
+                    world.tracked.stream().filter(entity -> !entity.isRemoved() && !(entity instanceof ServerPlayer))
+                            .sorted(java.util.Comparator.comparingInt(Entity::getId)).forEach(entity -> {
+                                step.add(BuiltInRegistries.ENTITY_TYPE.getId(entity.getType()));
+                                if (entity instanceof net.minecraft.world.entity.item.ItemEntity drop) {
+                                    step.add(BuiltInRegistries.ITEM.getId(drop.getItem().getItem()));
+                                    step.add(drop.getItem().getCount());
+                                }
+                            });
+                    blockUses.add(step);
+                }
                 if (scene.name.startsWith("player_event_raid_omen_")) {
                     var player = players.getFirst();
                     var effect = player.getEffect(MobEffects.RAID_OMEN);
@@ -40329,6 +40404,10 @@ public final class MobOracle {
             if (!pickups.isEmpty()) {
                 row.addProperty("tracePickup", true);
                 row.add("pickups", pickups);
+            }
+            if (!blockUses.isEmpty()) {
+                row.addProperty("traceBlockUse", true);
+                row.add("blockUses", blockUses);
             }
             if (!raidSteps.isEmpty()) {
                 row.addProperty("traceRaid", true);

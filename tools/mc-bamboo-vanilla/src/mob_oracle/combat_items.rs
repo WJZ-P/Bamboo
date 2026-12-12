@@ -48,6 +48,14 @@ fn combat_items_matrix_matches_registries() {
         assert!(uses.insert(key), "duplicate {key}");
     }
     assert!(!uses.is_empty());
+    let mut blocks = BTreeSet::new();
+    for (key, _) in rows("物品对方块使用") {
+        assert!(blocks.insert(key), "duplicate {key}");
+    }
+    assert_eq!(
+        blocks.iter().filter(|key| key.ends_with("Item")).count(),
+        22
+    );
 }
 
 /// 未提取官方依赖时，至少核对动态模板的前缀和每一段取值。
@@ -125,10 +133,19 @@ fn combat_items_matrix_names_exist() {
                 .map(str::to_owned),
         );
         assert!(names.contains("player_event_shield"));
+        let overrides = names
+            .iter()
+            .filter_map(|s| s.strip_prefix("useOn "))
+            .collect::<BTreeSet<_>>();
+        let listed = rows("物品对方块使用")
+            .map(|(key, _)| key)
+            .filter(|key| key.ends_with("Item"))
+            .collect::<BTreeSet<_>>();
+        assert_eq!(overrides, listed);
     }
     let movement = include_str!("../../java/MovementOracle.java");
     let entity = include_str!("../../java/EntityOracle.java");
-    for (key, cell) in ["附魔", "状态效果", "物品用法"]
+    for (key, cell) in ["附魔", "状态效果", "物品用法", "物品对方块使用"]
         .into_iter()
         .flat_map(rows)
         .flat_map(|(key, scenes)| scenes.split('、').map(move |scene| (key, scene)))

@@ -26,12 +26,14 @@ const FULL_FLUID: i32 = 8;
 pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     let pos = ctx.clicked_pos();
     if grow_crop(world, pos) {
+        crate::durability::shrink_hand(ctx.hand, 1);
         world.push_effect(Effect::BoneMealUsed { pos });
         return InteractionResult::SuccessServer;
     }
     let face = ctx.clicked_face();
     let water = pos.relative(face);
     if world.is_face_sturdy(pos, face, SupportType::Full) && grow_water_plant(world, water) {
+        crate::durability::shrink_hand(ctx.hand, 1);
         world.push_effect(Effect::BoneMealUsed { pos: water });
         return InteractionResult::Success;
     }

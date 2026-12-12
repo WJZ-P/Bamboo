@@ -136,3 +136,53 @@
 | `mace` | `player_event_hurt_pvp_mace_smash` | 重锤下砸 |
 | `iron_spear` | `player_attack_spear_stab_lunge` | 手持矛刺击 |
 | `golden_dandelion` | `player_event_hands_off_golden_dandelion_baby_chicken` | 副手使用 |
+
+## 物品对方块使用
+
+前 22 行按注册物品的 `useOn` 声明类去重。后面列出 `Item.useOn` 从 `block_transformer` 组件分派的动作和其他常用交互。
+场景名以 `player_event_use_on_` 开头的行逐刻检查游戏事件、主手物品和数量、耐久损伤、实体类型、掉落物及所观察的方块状态。
+剪绊线走破坏方块，命名牌和展示框走实体交互。
+
+| 声明类或动作 | 场景 | 观察 |
+| --- | --- | --- |
+| `ArmorStandItem` | 缺 | 放置盔甲架 |
+| `BlockItem` | `player_event_use_on_place` | 放置圆石 |
+| `BoneMealItem` | `player_event_use_on_bone_meal`、`player_event_use_on_water_meal` | 小麦催熟和水下长海草 |
+| `BrushItem` | `player_event_brush`、`player_event_brush_air` | 开始刷扫和未瞄准方块 |
+| `CompassItem` | 缺 | 绑定磁石 |
+| `CushionItem` | 缺 | 放置坐垫 |
+| `DebugStickItem` | `player_event_use_on_debug` | 创造模式切换原木轴向 |
+| `EndCrystalItem` | 缺 | 黑曜石上放末地水晶 |
+| `EnderEyeItem` | `player_event_use_on_eye` | 向末地传送门框架嵌入末影之眼 |
+| `FireChargeItem` | `player_event_use_on_charge` | 点燃蜡烛 |
+| `FireworkRocketItem` | 缺 | 对方块发射烟花 |
+| `FlintAndSteelItem` | `player_event_use_on_ignite` | 打火石在石头上生火 |
+| `HangingEntityItem` | 缺 | 放置物品展示框 |
+| `HoneycombItem` | `player_event_use_on_wax`、`player_event_use_on_creative`、`player_event_use_on_no_wax` | 铜块上蜡、创造模式与无效目标 |
+| `LeadItem` | 缺 | 把牵引的动物拴到栅栏 |
+| `MapItem` | 缺 | 旗帜标记 |
+| `MinecartItem` | 缺 | 铁轨上放矿车 |
+| `PlaceOnWaterBlockItem` | 缺 | 睡莲浮在水面 |
+| `PotionItem` | `player_event_use_on_mud` | 水瓶浇土成泥并返回玻璃瓶 |
+| `ShearsItem` | `player_event_use_on_shears` | 剪海带至最大年龄 |
+| `SolidBucketItem` | `player_event_use_on_snow` | 放置细雪并返回空桶 |
+| `SpawnEggItem` | 缺 | 刷怪蛋对方块使用 |
+| `axe_strip` | `player_event_use_on_strip` | 原木去皮 |
+| `axe_scrape` | `player_event_use_on_scrape` | 氧化铜刮去一层 |
+| `axe_unwax` | `player_event_use_on_unwax` | 斑驳的铜块去蜡 |
+| `shovel_path` | `player_event_use_on_path` | 草方块压成土径 |
+| `shovel_douse` | `player_event_use_on_douse` | 熄灭营火 |
+| `hoe_till` | `player_event_use_on_till`、`player_event_use_on_roots` | 泥土变耕地、缠根泥土掉垂根 |
+| `shear_pumpkin` | `player_event_use_on_pumpkin` | 南瓜雕刻朝向和种子 |
+| `shear_hive` | `player_event_use_on_hive` | 满蜜蜂箱掉落蜜脾并清空蜜量 |
+| `shear_wire` | `player_event_use_on_tripwire` | 剪断绊线时剪切与破坏事件的顺序 |
+| `honey_bottle` | `player_event_use_on_honey` | 装瓶取蜜和蜜量重置 |
+| `bucket` | 缺 | 舀水和倒水 |
+| `name_tag` | 缺 | 命名生物 |
+| `sign_dye` | 缺 | 告示牌染色 |
+| `sign_glow` | 缺 | 告示牌发光 |
+| `sign_wax` | 缺 | 告示牌打蜡 |
+| `spawner` | 缺 | 刷怪蛋修改刷怪笼 |
+| `trial_spawner` | 缺 | 刷怪蛋修改试炼刷怪笼 |
+| `jukebox` | 缺 | 唱片入机 |
+| `frame_map` | 缺 | 地图挂展示框 |

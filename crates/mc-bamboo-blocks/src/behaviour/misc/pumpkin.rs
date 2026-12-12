@@ -60,6 +60,11 @@ impl Behaviour for Pumpkin {
         world.play_block_sound(pos, sound_event("minecraft:block.pumpkin.carve"), 1.0, 1.0);
         world.set_block(pos, carved, UPDATE_ALL_IMMEDIATE);
         crate::durability::hurt_hand(world, ctx.hand, 1);
+        world.game_event(
+            crate::game_event::GameEvent::Shear,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_actor(ctx.actor, None),
+        );
         InteractionResult::Success
     }
 }
