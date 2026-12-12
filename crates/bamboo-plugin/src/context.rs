@@ -816,6 +816,8 @@ pub enum EventData<'a> {
     RecipeBookClick(abi::RecipeBookClick),
     /// 附魔选项预览 / Enchantment offers.
     PrepareEnchant(abi::PrepareEnchant),
+    /// 取讲台书 / Take a lectern book.
+    LecternTake(abi::LecternTake),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1322,6 +1324,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PREPARE_ENCHANT => {
             let e = record!(abi::PrepareEnchant);
             (e.player, EventData::PrepareEnchant(e))
+        }
+        abi::LECTERN_TAKE => {
+            let e = record!(abi::LecternTake);
+            (e.player, EventData::LecternTake(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

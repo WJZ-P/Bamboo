@@ -1649,6 +1649,15 @@ typedef struct BambooPrepareEnchant {
     int32_t level_1;
     int32_t level_2;
 } BambooPrepareEnchant;
+#define BAMBOO_LECTERN_TAKE ((uint16_t)127)
+typedef struct BambooLecternTake {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t item;
+    int32_t page;
+} BambooLecternTake;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

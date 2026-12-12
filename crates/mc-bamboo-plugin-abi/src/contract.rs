@@ -3117,6 +3117,23 @@ macro_rules! records {
                 /// 选项 2 提示等级 / Offer 2 level hint.
                 level_2: i32,
             });
+        number!(/// 取讲台书 / Take a lectern book.
+            LECTERN_TAKE: u16 = 127);
+        record!(/// 可在移除书本前取消 / Cancellable before removing the book.
+            LecternTake {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 书物品编号 / Book item id.
+                item: i32,
+                /// 当前页，从零开始，空书可能为负一 / Zero-based page, possibly minus one for an empty book.
+                page: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

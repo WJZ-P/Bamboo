@@ -365,6 +365,33 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn lectern_take(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    item: i32,
+    page: i32,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::LecternTake {
+            header: header::<abi::LecternTake>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            item,
+            page,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn prepare_enchant(
     r: &mut Region,
     id: PlayerId,
