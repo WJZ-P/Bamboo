@@ -73,6 +73,9 @@ pub struct PlayerEventTick {
     /// 乘客标记、钻石、总经验、钻石矿石和工具损伤。
     /// Passenger flag, diamonds, total experience, diamond ore and tool damage.
     pub pickup: Option<[i32; 5]>,
+    /// 拉弓刻、装填量、弹药、损伤，随后每支箭的属性、坐标和速度。
+    /// Draw ticks, load, ammo and wear followed by each arrow's flags, position and velocity.
+    pub shot: Vec<i64>,
     pub events: Vec<PlayerEvent>,
     /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
     /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
@@ -1029,6 +1032,11 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     *slot = stack(item)?;
                 }
             }
+            if let Some(value) = spec.get("bounciness").and_then(Value::as_f64) {
+                player
+                    .attributes
+                    .set_base(mc_bamboo_data::registries::attribute::BOUNCINESS, value);
+            }
             if spec.get("effectId").is_some() {
                 player.effects.add(
                     mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_amplifier(
@@ -1816,6 +1824,39 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 ])
             }));
         }
+        let mut shot = Vec::new();
+        if scene.get("traceShots").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing shooter")?.0];
+            let held = player.inventory.held(Hand::Main);
+            let charged = match held
+                .patch()
+                .get(mc_bamboo_data::registries::data_component_type::CHARGED_PROJECTILES)
+            {
+                Some(ComponentValue::ChargedProjectiles(stacks)) => stacks.len(),
+                _ => 0,
+            };
+            shot.extend([
+                player
+                    .weapon_use
+                    .as_ref()
+                    .map_or(0, |using| i64::from(using.time_held())),
+                charged as i64,
+                i64::from(player.inventory.held(Hand::Off).count),
+                i64::from(mc_bamboo_blocks::durability::damage_of(held).unwrap_or(0)),
+            ]);
+            for entity in region.entities.iter() {
+                if let mc_bamboo_blocks::entity::EntityKind::Arrow(arrow) = &entity.kind {
+                    shot.extend([
+                        i64::from(arrow.pierce),
+                        arrow.pickup as i64,
+                        i64::from(entity.remaining_fire_ticks),
+                        i64::from(arrow.critical),
+                    ]);
+                    shot.extend(position_bits(entity.position));
+                    shot.extend(position_bits(entity.delta));
+                }
+            }
+        }
         let pickup = if scene.get("tracePickup").and_then(Value::as_bool) == Some(true) {
             let player = &region.players[&senders.first().ok_or("missing rider")?.0];
             let count = |item| {
@@ -1900,6 +1941,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             gear,
             item_step,
             pickup,
+            shot,
             awarded,
             events,
             fires,

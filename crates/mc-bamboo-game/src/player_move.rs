@@ -536,13 +536,16 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
         player.motion.travel_active = false;
     } else if FULL_TICK
         && player.motion.travel_active
-        && let Some((step, at)) = travel_velocity(
+        && let Some((step, at, bounced)) = travel_velocity(
             player,
             &PlayerBlocks::new(&region.chunks, &region.block_entities),
             &region.global.world_border,
         )
     {
         end = at;
+        if bounced {
+            emission::Emission::bounce().send(region, id, end);
+        }
         if let Some(step) = step {
             step.send(region, id, end);
         }
@@ -644,7 +647,7 @@ fn travel_velocity(
     player: &mut Player,
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
-) -> Option<(Option<emission::Emission>, Vec3)> {
+) -> Option<(Option<emission::Emission>, Vec3, bool)> {
     if player.sync.flying || player.sync.is_fall_flying() || player.motion.no_physics {
         player.motion.travel_active = false;
         return None;
@@ -687,7 +690,9 @@ fn travel_velocity(
         1.0
     };
     player.motion.delta = v;
-    let step = simulate_move(player, v, blocks, border);
+    // 受击后的 travel 和方块推挤都按 EntityDimensions 的 float 尺寸做碰撞。
+    // Knockback travel and block pushes use the float dimensions from EntityDimensions.
+    let step = simulate_movement::<false>(player, v, blocks, border, None, true);
     let end = player.position().add(step.movement);
     apply_simulated_state(player, &step);
     if step.sets_on_ground {
@@ -695,14 +700,9 @@ fn travel_velocity(
     }
     let emission = emission::step(player, blocks, end, step.movement, step.emission_velocity);
     v = step.velocity;
-    if (step.attempted.x - step.movement.x).abs() >= 1.0e-5 {
-        v.x = 0.0;
-    }
-    if (step.attempted.z - step.movement.z).abs() >= 1.0e-5 {
-        v.z = 0.0;
-    }
-    if step.attempted.y != step.movement.y {
-        v.y = 0.0;
+    let bounced = step.bounced;
+    if bounced {
+        player.sync.needs_sync = true;
     }
     let mut gravity = player.attributes.value(attribute::GRAVITY);
     if (if in_water { falling } else { v.y <= 0.0 }) && player.effects.has(mob_effect::SLOW_FALLING)
@@ -737,7 +737,7 @@ fn travel_velocity(
             };
         }
         player.motion.delta = v;
-        return Some((emission, end));
+        return Some((emission, end, bounced));
     }
     if let Some(level) = player.effects.amplifier(mob_effect::LEVITATION) {
         v.y += (0.05 * (f64::from(level) + 1.0) - v.y) * 0.2;
@@ -747,7 +747,7 @@ fn travel_velocity(
     let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
     let drag = f64::from(friction * modified(0.91, modifier));
     player.motion.delta = v.multiply(drag, f64::from(modified(0.98, modifier)), drag);
-    Some((emission, end))
+    Some((emission, end, bounced))
 }
 
 /// 静止玩家碰地后从零应用重力和阻力，按需补算。第一刻还没向下碰撞。
@@ -1844,6 +1844,7 @@ fn reject_speed(player: &mut Player, change: &Attempt, check_speed: bool) -> boo
 }
 
 struct Simulated {
+    bounced: bool,
     emission_velocity: Vec3,
     movement: Vec3,
     attempted: Vec3,
@@ -1878,7 +1879,7 @@ fn simulate_move(
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
 ) -> Simulated {
-    simulate_movement::<false>(player, displacement, blocks, border, None)
+    simulate_movement::<false>(player, displacement, blocks, border, None, false)
 }
 
 fn simulate_movement<const EXTERNAL: bool>(
@@ -1887,6 +1888,7 @@ fn simulate_movement<const EXTERNAL: bool>(
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
     source: Option<PushSource>,
+    travel: bool,
 ) -> Simulated {
     let mut velocity = player.motion.delta;
     let mut stuck_speed = player.motion.stuck_speed;
@@ -1900,6 +1902,7 @@ fn simulate_movement<const EXTERNAL: bool>(
     }
     if player.motion.no_physics {
         return Simulated {
+            bounced: false,
             emission_velocity: velocity,
             movement: delta,
             attempted: delta,
@@ -1914,7 +1917,7 @@ fn simulate_movement<const EXTERNAL: bool>(
     }
     let resolved = sweep_movement(
         delta,
-        if EXTERNAL {
+        if EXTERNAL || travel {
             push_bounds(player)
         } else {
             movement_box(player)
@@ -1938,24 +1941,29 @@ fn simulate_movement<const EXTERNAL: bool>(
     let moved_vertically = delta.y.abs() > 0.0;
     let end = player.position().add(resolved);
     let factor = f64::from(block_speed_factor(player, end, blocks));
-    if player.sync.is_fall_flying() {
-        let restitution = if player.sync.shift_key_down {
+    let mut bounced = false;
+    let hit_x = (delta.x - resolved.x).abs() >= 1.0e-5;
+    let hit_z = (delta.z - resolved.z).abs() >= 1.0e-5;
+    if (travel || player.sync.is_fall_flying()) && (hit_x || hit_z || delta.y != resolved.y) {
+        let restitution = if player.sync.shift_key_down || !(hit_x || hit_z) {
             0.0
         } else {
             player.attributes.value(attribute::BOUNCINESS)
         };
-        if (delta.x - resolved.x).abs() >= 1.0e-5 {
+        bounced = restitution > 0.0;
+        if hit_x {
             velocity.x = -velocity.x * restitution;
         }
         if delta.y != resolved.y {
             velocity.y = 0.0;
         }
-        if (delta.z - resolved.z).abs() >= 1.0e-5 {
+        if hit_z {
             velocity.z = -velocity.z * restitution;
         }
     }
     Simulated {
         emission_velocity: velocity,
+        bounced,
         movement: resolved,
         attempted: delta,
         velocity: velocity.multiply(factor, 1.0, factor),

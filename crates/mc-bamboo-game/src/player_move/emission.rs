@@ -91,6 +91,13 @@ pub(super) struct Emission {
 }
 
 impl Emission {
+    pub(super) fn bounce() -> Self {
+        Self {
+            sounds: Vec::new(),
+            event: Some((GameEvent::Bounce, None)),
+        }
+    }
+
     /// 拆成要放的声音和要发的游戏事件，给不能直接拿整个区域的调用方（被推的玩家）。
     ///
     /// Split into the sounds to play and the game event to emit, for callers without the

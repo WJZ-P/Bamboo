@@ -47,6 +47,8 @@ pub(super) struct PlayerEventsCase {
     item_steps: Vec<[i32; 10]>,
     #[serde(default)]
     pickups: Vec<[i32; 5]>,
+    #[serde(default)]
+    shots: Vec<Vec<i64>>,
     /// 场景有 `watch` 时每刻每名玩家的着火刻数。
     /// Each player's remaining fire ticks per tick, when the scene has `watch`.
     #[serde(default)]
@@ -357,6 +359,16 @@ impl Report {
         }
         for (index, (official, tick)) in case.events.iter().zip(&ticks).enumerate() {
             self.steps += 1;
+            if name.starts_with("player_event_archery_")
+                && case.shots.get(index) != Some(&tick.shot)
+            {
+                self.mismatch(format!(
+                    "{name} tick {}: official shots {:?}, bamboo {:?}",
+                    index + 1,
+                    case.shots.get(index),
+                    tick.shot
+                ));
+            }
             if name.starts_with("player_event_rider_pickup_")
                 || name.starts_with("player_event_mine_")
             {

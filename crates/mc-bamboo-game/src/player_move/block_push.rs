@@ -101,6 +101,7 @@ impl PushPlayers for RegionLevel<'_> {
                     &blocks,
                     &self.world_border,
                     Some(source),
+                    false,
                 );
                 let end = start.add(simulated.movement);
                 player.set_position(side.grid, end);

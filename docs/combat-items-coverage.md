@@ -20,11 +20,11 @@
 | `feather_falling` | `combat_zombie_feather_falling` | 摔落保护对摔伤和石笋的减伤 |
 | `fire_aspect` | `player_event_pve_attack_burn_husk` | 火焰附加点燃尸壳 |
 | `fire_protection` | `player_event_hurt_pvp_modifier_fire_protection` | 火焰保护的燃烧和伤害 |
-| `flame` | 单 | 火矢点燃箭 |
+| `flame` | `player_event_archery_flame` | 火矢的燃烧、弹道和目标着火 |
 | `fortune` | `player_event_mine_fortune` | 时运 III 连挖两块钻石矿，对照普通镐的产量、经验球和工具损伤 |
 | `frost_walker` | `frost_walker_2` | 牛穿冰霜行者 II 靴子，水面结冰 |
 | `impaling` | `player_event_pve_attack_bonus_impaling_turtle` | 穿刺对海龟加伤 |
-| `infinity` | 单 | 无限弓的普通箭消耗和拾取模式 |
+| `infinity` | `player_event_archery_infinity` | 无限弓的普通箭消耗和拾取模式 |
 | `knockback` | `player_event_pve_attack_resistance_armored_husk` | 击退与盔甲击退抗性叠加 |
 | `looting` | `player_event_pve_attack_looting_cow_3` | 抢夺 III 的物品与经验球 |
 | `loyalty` | `trident_loyalty` | 忠诚三叉戟返航 |
@@ -32,13 +32,13 @@
 | `lunge` | `player_attack_spear_stab_lunge` | 突进的冲量、耐久和饥饿消耗 |
 | `lure` | `fishing_bite_catch` | 饵钓 III 咬钩和收竿 |
 | `mending` | `orb_pickup_3` | 实体夹具，经验球修补受损的剑 |
-| `multishot` | 单 | 多重射击的弹道与弹药 |
-| `piercing` | 单 | 穿透箭的发射和等级 |
+| `multishot` | `player_event_archery_multishot` | 多重射击的弹道与弹药 |
+| `piercing` | `player_event_archery_piercing`、`player_event_archery_piercing_bounce` | 穿透 I 连续命中两名玩家，第二名玩家贴墙，弹性分别为 0 和 0.75 |
 | `power` | `arrow_power_punch_hit` | 力量加伤 |
 | `projectile_protection` | `player_event_hurt_pvp_modifier_projectile_protection` | 弹射物保护的减伤 |
 | `protection` | `player_event_hurt_pvp_modifier_protection` | 保护的减伤 |
 | `punch` | `arrow_power_punch_hit` | 冲击的额外击退 |
-| `quick_charge` | 单 | 快速装填时间 |
+| `quick_charge` | `player_event_archery_quick_charge` | 快速装填时间 |
 | `respiration` | `player_event_gear_respiration` | 水下呼吸的耗氧概率 |
 | `riptide` | `trident_riptide` | 激流自旋命中 |
 | `sharpness` | `player_attack_enchant_sharpness` | 锋利 III 的近战伤害 |

@@ -38481,17 +38481,23 @@ public final class MobOracle {
 
         // 构造器没有种子入口。保留正常使用流程，只在第一次实体刻前重放一次带种子的发射。
         // Constructors take no seed. Keep the normal use path and repeat the launch with a seed before the first tick.
-        private static void seedShot(String name, RandomSource seeds,
+        private static void seedShot(String name, RandomSource seeds, int index,
                 net.minecraft.world.entity.projectile.Projectile shot) throws Exception {
             if (!(shot.getOwner() instanceof ServerPlayer player)) throw new IllegalStateException(name);
             setRandom(shot, seeds.nextLong());
             shot.setUUID(Mth.createInsecureUUID(shot.getRandom()));
-            if (name.endsWith("_crossbow")) {
+            if (player.getMainHandItem().is(Items.CROSSBOW)) {
                 var shoot = CrossbowItem.class.getDeclaredMethod("shootProjectile", LivingEntity.class,
                         net.minecraft.world.entity.projectile.Projectile.class, int.class, float.class, float.class,
                         float.class, LivingEntity.class);
                 shoot.setAccessible(true);
-                shoot.invoke(Items.CROSSBOW, player, shot, 0, 3.15F, 1.0F, 0.0F, null);
+                float angle = switch (index) {
+                    case 0 -> 0.0F;
+                    case 1 -> -10.0F;
+                    case 2 -> 10.0F;
+                    default -> throw new IllegalStateException(name + " index " + index);
+                };
+                shoot.invoke(Items.CROSSBOW, player, shot, index, 3.15F, 1.0F, angle, null);
             } else {
                 float power = shot.getType() == EntityTypes.ARROW ? BowItem.getPowerForTime(17) * 3.0F
                         : name.endsWith("_trident") ? 2.5F : 1.5F;
@@ -38499,7 +38505,59 @@ public final class MobOracle {
             }
         }
 
+        private static JsonArray shotStep(FakeLevel world, ServerPlayer shooter) {
+            ItemStack held = shooter.getMainHandItem();
+            int loaded = (int) held.getOrDefault(DataComponents.CHARGED_PROJECTILES,
+                    net.minecraft.world.item.component.ChargedProjectiles.EMPTY).itemCopies().count();
+            JsonArray row = spawnInts(shooter.getTicksUsingItem(), loaded,
+                    shooter.getOffhandItem().getCount(), held.getDamageValue());
+            for (Entity entity : world.tracked) {
+                if (entity.isRemoved()
+                        || !(entity instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow)) continue;
+                row.add(arrow.getPierceLevel());
+                row.add(arrow.pickup.ordinal());
+                row.add(arrow.getRemainingFireTicks());
+                row.add(arrow.isCritArrow() ? 1 : 0);
+                Vec3 v = arrow.getDeltaMovement();
+                row.add(Double.doubleToRawLongBits(arrow.getX()));
+                row.add(Double.doubleToRawLongBits(arrow.getY()));
+                row.add(Double.doubleToRawLongBits(arrow.getZ()));
+                row.add(Double.doubleToRawLongBits(v.x));
+                row.add(Double.doubleToRawLongBits(v.y));
+                row.add(Double.doubleToRawLongBits(v.z));
+            }
+            return row;
+        }
+
         private static void rangedAttacks(List<Sc> all) {
+            for (String kind : List.of("flame", "infinity", "crossbow", "multishot", "piercing", "piercing_bounce", "quick_charge")) {
+                Sc sc = new Sc("archery_" + kind, 43);
+                JsonObject shooter = sc.player();
+                boolean bow = kind.equals("flame") || kind.equals("infinity");
+                JsonObject held = give(shooter, "main", bow ? Items.BOW : Items.CROSSBOW, 1);
+                boolean piercing = kind.startsWith("piercing");
+                if (!kind.equals("crossbow")) enchant(held, piercing ? "piercing" : kind, kind.equals("quick_charge") ? 3 : 1);
+                give(shooter, "off", Items.ARROW, 3);
+                sc.useItem(1, 0, MAIN);
+                if (bow) {
+                    sc.release(18, 0);
+                } else {
+                    int release = kind.equals("quick_charge") ? 14 : 28;
+                    sc.release(release, 0).useItem(release + 2, 0, MAIN);
+                }
+                if (piercing || kind.equals("flame")) {
+                    sc.meleeTrace = true;
+                    sc.watch(6, 63, 0);
+                    sc.player(6.5, 64.0, 0.5, 90.0F, 0.0F);
+                    if (piercing) {
+                        JsonObject second = sc.player(9.5, 64.0, 0.5, 90.0F, 0.0F);
+                        if (kind.endsWith("_bounce")) second.addProperty("bounciness", 0.75);
+                    }
+                }
+                for (int z = -3; z <= 3; z++) sc.block(10, 65, z, Blocks.STONE.defaultBlockState());
+                all.add(sc);
+            }
+
             // 两条射线垂直相交。先落地的珍珠会让投掷者离开另一支箭的轨迹。
             // The two paths cross at right angles. Landing first moves the thrower out of the arrow's path.
             for (String path : List.of("", "riding_", "portal_")) {
@@ -39387,6 +39445,9 @@ public final class MobOracle {
                         player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.byName(slot), stack(official, item));
                     }
                 }
+                if (spec.has("bounciness")) {
+                    player.getAttribute(Attributes.BOUNCINESS).setBaseValue(spec.get("bounciness").getAsDouble());
+                }
                 if (spec.has("effect")) {
                     var effect = BuiltInRegistries.MOB_EFFECT.get(Identifier.withDefaultNamespace(spec.get("effect").getAsString()))
                             .orElseThrow();
@@ -39456,6 +39517,8 @@ public final class MobOracle {
             JsonArray hitPackets = new JsonArray();
             JsonArray hitEffects = new JsonArray();
             JsonArray hitDamage = new JsonArray();
+            boolean archery = scene.name.startsWith("player_event_archery_");
+            JsonArray shots = new JsonArray();
             JsonArray pickups = new JsonArray();
             JsonArray itemSteps = new JsonArray();
             JsonArray gearSteps = new JsonArray();
@@ -39743,11 +39806,13 @@ public final class MobOracle {
                 // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
                 // players share a chunk and start tracking one another on tick 2, after the first batch.
                 if (trackers != null) trackers.sync(tick);
-                if (scene.name.startsWith("player_event_hurt_pvp_shot_") || scene.name.startsWith("player_event_pearl_order_")
+                if (archery || scene.name.startsWith("player_event_hurt_pvp_shot_")
+                        || scene.name.startsWith("player_event_pearl_order_")
                         || scene.name.endsWith("_projectile_protection") || scene.name.endsWith("_blast_protection")) {
+                    int index = 0;
                     for (Entity entity : world.tracked) {
                         if (entity.tickCount == 0 && entity instanceof net.minecraft.world.entity.projectile.Projectile shot) {
-                            seedShot(scene.name, shotSeeds, shot);
+                            seedShot(scene.name, shotSeeds, index++, shot);
                         }
                     }
                 }
@@ -39900,6 +39965,13 @@ public final class MobOracle {
                     }
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
+                }
+                if (archery) {
+                    shots.add(shotStep(world, players.getFirst()));
+                    if (tick == scene.ticks && (players.getFirst().getMainHandItem().getDamageValue() == 0
+                            || players.stream().skip(1).anyMatch(p -> p.getHealth() == 20.0F))) {
+                        throw new IllegalStateException(scene.name + " missed");
+                    }
                 }
                 if (mining || scene.name.startsWith("player_event_rider_pickup_")) {
                     ServerPlayer player = players.getFirst();
@@ -40169,6 +40241,10 @@ public final class MobOracle {
                 row.add("watched", watched);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
+            }
+            if (archery) {
+                row.addProperty("traceShots", true);
+                row.add("shots", shots);
             }
             if (!pickups.isEmpty()) {
                 row.addProperty("tracePickup", true);
