@@ -154,7 +154,7 @@ fn body_anchor_y(
     } else {
         STANDUP_DURATION_TICKS
     };
-    let pose_time = time - camel.last_pose_change_tick.abs();
+    let pose_time = time.wrapping_sub(camel.last_pose_change_tick.wrapping_abs());
     let transition = pose_time < length;
     if transition {
         let (split, weight) = match (sitting, first) {
@@ -232,7 +232,7 @@ pub fn is_camel_sitting(mob: &Mob) -> bool {
 
 /// `getPoseTime()`：`gameTime - abs(LAST_POSE_CHANGE_TICK)`。
 pub fn pose_time(mob: &Mob, time: i64) -> i64 {
-    time - mob.camel.last_pose_change_tick.abs()
+    time.wrapping_sub(mob.camel.last_pose_change_tick.wrapping_abs())
 }
 
 /// `isInPoseTransition()`：`poseTime < (坐着 ? 40 : 52)`。
@@ -252,14 +252,16 @@ pub fn refuse_to_move(mob: &Mob, time: i64) -> bool {
     is_camel_sitting(mob) || is_in_pose_transition(mob, time)
 }
 
-/// `canCamelChangePose()`：目标姿势不会窒息。对拍场景都在开阔平地，站着坐着都放得下，
-/// 恒为真；真正做 `wouldNotSuffocateAtTargetPose` 需要碰撞箱，留给已知限制。
+/// `wouldNotSuffocateAtTargetPose` 只检查目标姿势的方块碰撞。两种姿势宽度相同。
 ///
-/// `canCamelChangePose()`: the target pose would not suffocate. Oracle scenes are on open
-/// flat ground where both poses fit, so this is always true; a faithful
-/// `wouldNotSuffocateAtTargetPose` needs the bounding box and is left a known limitation.
-pub(super) fn can_camel_change_pose(_mob: &Mob) -> bool {
-    true
+/// `wouldNotSuffocateAtTargetPose` checks blocks at the target pose. Both poses have the same width.
+pub(super) fn can_camel_change_pose(me: &Entity, mob: &Mob, ctx: &dyn EntityCtx) -> bool {
+    let mut bounds = me.bounding_box();
+    let (_, height, _) = dimensions(mob.is_baby(), !is_camel_sitting(mob));
+    bounds.max_y = bounds.min_y + f64::from(height);
+    ctx.blocks()
+        .block_collisions(bounds, me.mob_collision_context(mob))
+        .is_empty()
 }
 
 /// `resetLastPoseChangeTick(long)`：同步字段赋值。
@@ -373,7 +375,7 @@ pub(super) fn before_move_control(
         && !super::leash::is_leashed(mob)
         && is_camel_sitting(mob)
         && !is_in_pose_transition(mob, time)
-        && can_camel_change_pose(mob)
+        && can_camel_change_pose(me, mob, ctx)
     {
         stand_up_in(me, mob, ctx, time);
     }
@@ -465,7 +467,7 @@ impl Behavior {
             && mob
                 .controlling_passenger(cx.me.passengers.first().copied())
                 .is_none()
-            && can_camel_change_pose(mob)
+            && can_camel_change_pose(cx.me, mob, cx.ctx)
     }
 
     pub(super) fn start(&self, cx: &mut Cx) {
@@ -675,6 +677,14 @@ pub fn read_pose(mob: &mut Mob, pose_tick: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pose_time_wraps_for_the_minimum_saved_tick() {
+        let mut mob = Mob::new(MobType::Camel);
+        read_pose(&mut mob, i64::MIN);
+        assert_eq!(pose_time(&mob, 1000), i64::MIN + 1000);
+        assert!(is_in_pose_transition(&mob, 1000));
+    }
 
     /// 场景里的骆驼 `LAST_POSE_CHANGE_TICK = 0`：`gameTime` 小于是过渡、大于是站直。
     /// A scene camel has `LAST_POSE_CHANGE_TICK = 0`: transitioning early, standing later.

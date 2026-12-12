@@ -2449,6 +2449,10 @@ public final class MobOracle {
     // This method calls farmVariant, which declares throws Exception, so it must declare it too;
     // without it the whole single-file mob-oracle source fails to compile. Do not revert this in merges.
     static String caseVariant(Mob mob) throws Exception {
+        if (mob.getType() == EntityTypes.CAMEL) {
+            return "camel:" + (mob.getPose() == net.minecraft.world.entity.Pose.SITTING) + "|"
+                    + mob.getEntityData().get(net.minecraft.world.entity.animal.camel.Camel.LAST_POSE_CHANGE_TICK);
+        }
         if (mob instanceof net.minecraft.world.entity.monster.Strider strider) {
             return StriderChecks.state(strider);
         }
@@ -2962,6 +2966,8 @@ public final class MobOracle {
                     mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.USING_TONGUE;
                 case "frog_breed", "frog_breed_bank" -> mobs.stream()
                         .anyMatch(mob -> mob.getBrain().hasMemoryValue(MemoryModuleType.IS_PREGNANT));
+                case "camel_seated_open", "camel_seated_roof" ->
+                    mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.WALK_TARGET);
                 case "sniffer_interrupted" -> mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING);
                 case "goat_ram_cow" -> mobs.get(1).getHealth() < mobs.get(1).getMaxHealth();
                 default -> true;
@@ -3570,6 +3576,17 @@ public final class MobOracle {
             Scenes.ground(sit, 15);
             sit.mob(20, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
             scenes.add(sit);
+            // 同样的仙人掌诱惑，只有露天的骆驼有空间站起来。
+            // With the same cactus lure, only the camel outdoors has room to stand.
+            for (boolean roof : new boolean[] {true, false}) {
+                Scene seated = new Scene(roof ? "camel_seated_roof" : "camel_seated_open").ticks(200);
+                Scenes.ground(seated, 12);
+                if (roof) seated.fill(-1, 66, -1, 1, 66, 1, Scenes.STONE);
+                seated.mob(20, 0.5, 64.0, 0.5, 0.0F, 37L, 0);
+                seated.player(7.5, 64.0, 0.5, Items.CACTUS);
+                seated.sensorDelay = 1;
+                scenes.add(seated);
+            }
             // 拿仙人掌的玩家：跟随诱惑；幼崽跟着大人。
             // A player holding cactus tempts it; the baby follows the adult.
             Scene tempt = new Scene("camel_tempt").ticks(300);
@@ -40021,6 +40038,11 @@ public final class MobOracle {
             mob.snapTo(at[0], at[1], at[2], scene.yaws.get(i)[0], 0.0F);
             mob.setYHeadRot(scene.yaws.get(i)[0]);
             mob.setYBodyRot(scene.yaws.get(i)[0]);
+            if (scene.name.startsWith("camel_seated_")) {
+                var camel = (net.minecraft.world.entity.animal.camel.Camel) mob;
+                camel.setPose(net.minecraft.world.entity.Pose.SITTING);
+                camel.resetLastPoseChangeTick(-1L);
+            }
             if (mob instanceof net.minecraft.world.entity.animal.sheep.Sheep sheep) {
                 // 唤魔者 wololo 场景：`wool` 携带羊毛颜色（低 4 位）和剪毛标记。
                 // Evoker wololo scenes: `wool` carries the colour (low four bits) and shear mark.
@@ -40966,6 +40988,10 @@ public final class MobOracle {
                         || !mobs.get(0).isVehicle())) {
                 break;
             }
+        }
+        if (scene.name.startsWith("camel_seated_")
+                && (mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.SITTING) != scene.name.endsWith("_roof")) {
+            throw new IllegalStateException(scene.name + " missed the intended pose");
         }
         if (!brainExercised && scene.ticks > 0) {
             throw new IllegalStateException(scene.name + " did not exercise its brain behavior");

@@ -3994,6 +3994,10 @@ impl Report {
                             yaw
                         };
                         mob.y_body_rot = yaw;
+                        if case.name.starts_with("camel_seated_") {
+                            mc_bamboo_blocks::entity::mob::camel::read_pose(mob, -1);
+                            entity.dimensions = mob.dimensions();
+                        }
                         if kind == mc_bamboo_blocks::entity::mob::MobType::Mooshroom {
                             // 哞菇场景借 wool 字段选品种。
                             // Mooshroom scenes reuse the wool field for the type.
@@ -8511,6 +8515,11 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.axolotl.variant,
             u8::from(mob.axolotl.playing_dead),
             u8::from(mob.axolotl.from_bucket),
+        ),
+        MobType::Camel => format!(
+            "camel:{}|{}",
+            mob.camel.pose == mc_bamboo_blocks::entity::mob::camel::Pose::Sitting,
+            mob.camel.last_pose_change_tick,
         ),
         // 鹦鹉螺：驯服。 / Nautiluses: tamed.
         MobType::Nautilus => format!(

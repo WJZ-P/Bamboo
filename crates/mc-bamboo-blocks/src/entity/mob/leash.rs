@@ -582,7 +582,7 @@ fn on_elastic_leash_pull(
     if matches!(mob.mob_type, MobType::Camel | MobType::CamelHusk)
         && super::camel::is_camel_sitting(mob)
         && !super::camel::is_in_pose_transition(mob, time)
-        && super::camel::can_camel_change_pose(mob)
+        && super::camel::can_camel_change_pose(me, mob, ctx)
     {
         super::camel::stand_up_in(me, mob, ctx, time);
     }
