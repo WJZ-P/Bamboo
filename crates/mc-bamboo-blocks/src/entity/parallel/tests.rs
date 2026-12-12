@@ -2662,3 +2662,37 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
     }
 }
+
+#[test]
+fn piercing_arrow_uses_the_moved_target_for_the_first_and_following_segments() {
+    use crate::entity::{EntityKind, mob::MobType};
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let targets = [2.0, 3.5, 5.5].map(|x| {
+            let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(x, 65.0, 0.5));
+            target.with_mob(|_, mob| mob.no_ai = x != 2.0);
+            if x == 2.0 {
+                target.delta = Vec3::new(0.0, 0.0, 2.0);
+            }
+            world.spawn_entity(target)
+        });
+        let mut arrow = Entity::arrow(Vec3::new(0.5, 66.0, 0.5));
+        if let EntityKind::Arrow(data) = &mut arrow.kind {
+            data.pierce = 1;
+            data.base_damage = 0.5;
+        }
+        arrow.shoot_arrow(Vec3::new(1.0, 0.0, 0.0), 6.0, 0.0);
+        world.spawn_entity(arrow);
+        if parallel {
+            tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+        } else {
+            world.tick_entities();
+        }
+        let moved = world.entity(targets[0]).unwrap().position;
+        assert!(moved.z > 2.0, "{moved:?}, parallel={parallel}");
+        let health = targets.map(|id| world.entity(id).unwrap().kind.mob().unwrap().health);
+        assert_eq!(health, [10.0, 7.0, 7.0], "parallel={parallel}");
+    }
+}

@@ -1401,9 +1401,12 @@ fn run_single_entity(
             plan,
         };
         use super::EntityKind;
+        // 穿透箭的首段和后续重查共用落地时的实体表，避免同一条射线上混用两刻的位置。
+        // Use the same committed positions for the first and subsequent piercing segments.
+        let piercing = matches!(&me.kind, EntityKind::Arrow(a) if a.pierce > 0 && !a.in_ground);
         // 珍珠可能改变随后投射物的命中目标，提交时再读玩家表。
         // A pearl can change a later shot's target. Read players at commit time in that case.
-        if matches!(
+        let after_pearl = matches!(
             me.kind,
             EntityKind::Arrow(_)
                 | EntityKind::Egg(_)
@@ -1421,8 +1424,8 @@ fn run_single_entity(
             .entities
             .uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_PEARL)
             .next()
-            .is_some()
-        {
+            .is_some();
+        if piercing || after_pearl {
             ctx.commands.push(Command::ProjectileTick(plan));
         } else if candidate {
             tick_player_melee_candidate(&mut me, &mut ctx);
