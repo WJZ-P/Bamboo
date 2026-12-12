@@ -4,12 +4,31 @@
 use std::collections::HashMap;
 
 use crate::biome_temperature::BiomeClimate;
+use mc_bamboo_data::spawning::{MobSpawnCostDef, MobSpawnerDef};
+
+/// 群系的服务端环境属性。 / Server-side environment attributes of a biome.
+#[derive(Debug)]
+pub struct BiomeGameplay {
+    /// 按生物类别排列。 / Spawn lists in category order.
+    pub spawns: [Box<[MobSpawnerDef]>; 8],
+    /// 实体的刷怪费用。 / Spawn costs by entity type.
+    pub costs: Vec<MobSpawnCostDef>,
+    /// 生成期动物群的概率。 / Probability of a group during generation.
+    pub creature_spawn_probability: f32,
+    /// 雪傀儡是否融化。 / Whether snow golems melt.
+    pub snow_golem_melts: Option<bool>,
+    /// 允许巡逻队。 / Whether patrols may spawn.
+    pub can_patrol: Option<bool>,
+    /// 火焰更快熄灭。 / Increased fire burnout.
+    pub increased_fire_burnout: Option<bool>,
+}
 
 /// 包里的名字、气候与标签共享同一组稠密编号。
 /// Names, climates and tags in a pack world share one dense numbering.
 #[derive(Debug)]
 pub struct BiomeRegistry {
     entries: Vec<(String, BiomeClimate)>,
+    gameplay: Vec<BiomeGameplay>,
     ids: HashMap<String, u32>,
     tags: HashMap<String, Vec<i32>>,
 }
@@ -38,7 +57,26 @@ impl BiomeRegistry {
                 return Err(format!("invalid biome in #{name}"));
             }
         }
-        Ok(Self { entries, ids, tags })
+        Ok(Self {
+            entries,
+            ids,
+            tags,
+            gameplay: Vec::new(),
+        })
+    }
+
+    /// 冻结同一顺序的游戏属性。 / Freeze gameplay settings in the same order.
+    pub fn with_gameplay(mut self, gameplay: Vec<BiomeGameplay>) -> Result<Self, String> {
+        if gameplay.len() != self.entries.len() {
+            return Err("missing biome gameplay settings".into());
+        }
+        self.gameplay = gameplay;
+        Ok(self)
+    }
+
+    /// 按编号借用游戏属性。 / Borrow the settings of a biome by id.
+    pub fn gameplay(&self, id: u32) -> Option<&BiomeGameplay> {
+        self.gameplay.get(id as usize)
     }
 
     /// 按名字查注册编号。 / Resolve a key to its registry id.

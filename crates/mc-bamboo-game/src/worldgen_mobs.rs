@@ -24,8 +24,8 @@ use mc_bamboo_blocks::{
     },
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
-use mc_bamboo_data::spawning::{self, MobCategory};
 use mc_bamboo_world::LevelHeight;
+use mc_bamboo_worldgen::gen_spawn::creature_spawns;
 use mc_bamboo_worldgen::{
     chunk,
     random::{Random, WorldgenRandom},
@@ -182,12 +182,7 @@ fn spawn_in_column(
     // （`Vec3.atCenterOf` 再取整，回到同一格），概率走 quart 群系。
     // `sourcePos` is the chunk origin at the top; the table reads the full-resolution
     // biome, the probability the quart biome.
-    let table = spawning::for_biome_id(generator.region_biome(min_x, max_y, min_z) as i32);
-    let probability =
-        spawning::for_biome_id(
-            generator.region_noise_biome(min_x >> 2, max_y >> 2, min_z >> 2) as i32,
-        )
-        .creature_spawn_probability;
+    let (mobs, probability) = creature_spawns(generator, min_x, max_y, min_z);
     let decoration = WorldgenRandom::new(Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0)))
         .set_decoration_seed(seed, min_x, min_z);
     let random = mc_bamboo_blocks::LegacyRandom::new(decoration);
@@ -200,7 +195,7 @@ fn spawn_in_column(
         &mut world,
         &GenSpawn {
             chunk: pos,
-            mobs: table.mobs_to_spawn(MobCategory::Creature),
+            mobs,
             probability,
             random: &random,
             region_random: &region_random,

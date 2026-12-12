@@ -113,6 +113,32 @@ fn is_lava(state: u32) -> bool {
 /// 部分（`SPAWN_MOBS` 由调用方查）。`generator` 必须是同一维度、同一种子的。
 ///
 /// `ChunkGenerator.spawnOriginalMobs` plus the placement part of
+/// 刷怪列表和生成概率分别取自整格和四分之一分辨率群系。
+/// Spawn lists use full-resolution biomes and probabilities use quart biomes.
+pub fn creature_spawns(
+    generator: &Generator,
+    min_x: i32,
+    max_y: i32,
+    min_z: i32,
+) -> (&[MobSpawnerDef], f32) {
+    let full = generator.region_biome(min_x, max_y, min_z);
+    let quart = generator.region_noise_biome(min_x >> 2, max_y >> 2, min_z >> 2);
+    if let Some(registry) = generator.biome_registry() {
+        return (
+            registry.gameplay(full).map_or(&[], |settings| {
+                &settings.spawns[MobCategory::Creature.index()]
+            }),
+            registry
+                .gameplay(quart)
+                .map_or(0.1, |settings| settings.creature_spawn_probability),
+        );
+    }
+    (
+        spawning::for_biome_id(full as i32).mobs_to_spawn(MobCategory::Creature),
+        spawning::for_biome_id(quart as i32).creature_spawn_probability,
+    )
+}
+
 /// `NaturalSpawner.spawnMobsForChunkGeneration` (the caller checks `SPAWN_MOBS`).
 pub fn spawn_original_mobs(
     generator: &Generator,
@@ -158,15 +184,10 @@ pub fn spawn_original_mobs_with(
     // `center.getWorldPosition().atY(region.getMaxY())`：刷怪表读全分辨率群系，概率读 quart
     // 群系（和主世界游戏层同一口径）。
     // The spawn table reads the full-resolution biome, the probability the quart biome.
-    let table = spawning::for_biome_id(generator.region_biome(min_x, max_y, min_z) as i32);
-    let probability =
-        spawning::for_biome_id(
-            generator.region_noise_biome(min_x >> 2, max_y >> 2, min_z >> 2) as i32,
-        )
-        .creature_spawn_probability;
+    let (mobs, probability) = creature_spawns(generator, min_x, max_y, min_z);
     spawn_mobs_for_chunk_generation(
         chunk,
-        table.mobs_to_spawn(MobCategory::Creature),
+        mobs,
         probability,
         random,
         dimension.dimension_type().has_ceiling,

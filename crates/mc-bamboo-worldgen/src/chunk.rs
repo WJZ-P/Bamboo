@@ -1554,7 +1554,22 @@ mod tests {
                 .enumerate()
                 .map(|(id, &key)| (key.to_owned(), BiomeClimate::of(id as i32))),
         );
-        let table = Arc::new(BiomeRegistry::new(entries, HashMap::new()).unwrap());
+        let gameplay = (0..entries.len())
+            .map(|id| crate::biome_registry::BiomeGameplay {
+                spawns: Default::default(),
+                costs: Vec::new(),
+                creature_spawn_probability: (id as f32) / 100.0,
+                snow_golem_melts: None,
+                can_patrol: None,
+                increased_fire_burnout: None,
+            })
+            .collect();
+        let table = Arc::new(
+            BiomeRegistry::new(entries, HashMap::new())
+                .unwrap()
+                .with_gameplay(gameplay)
+                .unwrap(),
+        );
         let weak = Arc::downgrade(&table);
         let changed =
             Worldgen::from_root_with_biomes(root.as_object().unwrap(), Some(table)).unwrap();
@@ -1568,6 +1583,12 @@ mod tests {
             let b = Generator::for_dimension(&changed, dimension, 1234).unwrap();
             let cells = a.biomes(0, 0).unwrap();
             let other = b.biomes(0, 0).unwrap();
+            let (animals, probability) = crate::gen_spawn::creature_spawns(&b, 0, 0, 0);
+            assert!(animals.is_empty());
+            assert_eq!(
+                probability,
+                (a.region_noise_biome(0, 0, 0) + 1) as f32 / 100.0
+            );
             assert_eq!(cells.len(), other.len());
             for (original, shifted) in cells.iter().flatten().zip(other.iter().flatten()) {
                 assert_eq!(*original + 1, *shifted);

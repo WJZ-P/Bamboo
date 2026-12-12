@@ -8,7 +8,7 @@ use super::{
     registry::Registry,
     world::{FeatureWorld, HeightmapKind, is_heightmap_opaque},
 };
-use mc_bamboo_data::{blocks, registries};
+use mc_bamboo_data::blocks;
 
 const LAKES: [&str; 2] = [
     "minecraft:lake_lava_underground",
@@ -34,8 +34,8 @@ impl FlatDecoration<'_> {
     }
 
     fn names_at<'a>(&self, registry: &'a Registry, step: usize) -> &'a [String] {
-        let is_void =
-            registries::biome::NAMES.get(self.biome as usize) == Some(&"minecraft:the_void");
+        let is_void = crate::biome_registry::name(registry.biomes.as_deref(), self.biome as i32)
+            == Some("minecraft:the_void");
         let void_layers = self
             .layers
             .iter()
