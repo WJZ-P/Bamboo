@@ -1,16 +1,21 @@
 //! `BlockTransformer.transformBlock`：斧子、锄头、锹右键时按数据驱动的规则改方块。
 //!
-//! 规则是从官方注册表生成的，在 `mc_bamboo_data::block_transformers`。锄头翻生根泥土时
-//! 在改方块之前按点击的面 `popResourceFromFace` 掉一根垂根。
-//!
-//! Hoeing rooted dirt calls `popResourceFromFace` for one hanging roots before the block changes.
+//! 未改动的世界直接读静态表，包覆盖时读冻结的规则。两者共用相同的掉落和写入顺序。
+//! Static and pack-defined rules share the same loot and block write order.
 
 use mc_bamboo_core::{BlockPos, Hand};
 use mc_bamboo_data::{
-    BlockAncestor, BlockPredicate, BlockTransform, BlockTransformer, StateProvider, StateRule,
-    blocks, items,
+    BlockAncestor, BlockPredicate, BlockTransformer, StateProvider, StateRule, block_transformers,
+    blocks, keyed,
+    registries::data_component_type::BLOCK_TRANSFORMER,
+    sounds,
+    transformer::{Predicate, Provider, StateTest},
+    variant::SoundRef,
 };
-use mc_bamboo_protocol::item::ItemStack;
+use mc_bamboo_protocol::{
+    components::cursor::{Cursor, Registry},
+    item::ItemStack,
+};
 
 use crate::{
     behaviour::{common::item_of, machines::chest::connected_direction},
@@ -20,38 +25,153 @@ use crate::{
     world::{UPDATE_ALL_IMMEDIATE, World},
 };
 
-/// `transformBlock`：第一项给出新状态的规则生效。
+/// `Item.useOn` 的补丁已经是世界 ID，物品默认值仍指向核心表。
+/// Patches hold world ids, whereas item defaults still point into the core table.
 pub(super) fn transform_block(
     world: &mut World,
-    transformer: &BlockTransformer,
+    default: Option<&BlockTransformer>,
     ctx: &UseContext,
 ) -> InteractionResult {
-    if has_blocking_item_use_intent(ctx) {
+    let mut core = default;
+    let mut selected = None;
+    if let Some(stack) = ctx.stack {
+        if stack.removed.contains(&BLOCK_TRANSFORMER) {
+            return InteractionResult::Pass;
+        }
+        if let Some((_, bytes)) = stack.added.iter().find(|(id, _)| *id == BLOCK_TRANSFORMER) {
+            let mut cursor = Cursor::new(bytes);
+            let Ok(id) = cursor.registry_id(Registry::BLOCK_TRANSFORMER) else {
+                return InteractionResult::Pass;
+            };
+            if !cursor.remaining().is_empty() {
+                return InteractionResult::Pass;
+            }
+            selected = Some(id);
+        }
+    }
+    if (core.is_none() && selected.is_none()) || has_blocking_item_use_intent(ctx) {
         return InteractionResult::Pass;
     }
     let pos = ctx.clicked_pos();
     let face = ctx.clicked_face().id();
+    if keyed::changed(keyed::BLOCK_TRANSFORMER) {
+        let Some(id) = selected.or_else(|| keyed::id(keyed::BLOCK_TRANSFORMER, core?.name)) else {
+            return InteractionResult::Pass;
+        };
+        return keyed::with_transformer(id, |entries| {
+            for entry in entries {
+                if entry.disallowed_faces & (1 << face) == 0
+                    && let Some(state) = sample(&entry.provider, world, pos)
+                {
+                    return apply(
+                        world,
+                        ctx,
+                        state,
+                        Action {
+                            update_from_neighbors: entry.update_from_neighbors,
+                            consume_on_use: entry.consume_on_use,
+                            item_damage_per_use: entry.item_damage_per_use,
+                            particle: entry.particle,
+                            copper_chest: entry.copper_chest,
+                            loot: entry.loot.as_deref(),
+                            clicked_face: entry.clicked_face,
+                            sound: entry.sound.as_ref().map(Sound::Pack),
+                        },
+                    );
+                }
+            }
+            InteractionResult::Pass
+        })
+        .unwrap_or(InteractionResult::Pass);
+    }
+    if let Some(id) = selected {
+        core = [
+            &block_transformers::AXE,
+            &block_transformers::HOE,
+            &block_transformers::SHOVEL,
+        ]
+        .into_iter()
+        .find(|entry| {
+            keyed::core_keys(keyed::BLOCK_TRANSFORMER).get(id as usize) == Some(&entry.name)
+        });
+    }
+    let Some(transformer) = core else {
+        return InteractionResult::Pass;
+    };
     let found = transformer
         .transforms
         .iter()
         .filter(|transform| !transform.disallowed_faces.contains(&face))
         .find_map(|transform| Some((transform, optional_state(&transform.provider, world, pos)?)));
-    let Some((transform, state)) = found else {
+    let Some((entry, state)) = found else {
         return InteractionResult::Pass;
     };
+    let roots = transformer.name == block_transformers::HOE.name
+        && world.block_state(pos).is(blocks::ROOTED_DIRT);
+    apply(
+        world,
+        ctx,
+        state,
+        Action {
+            update_from_neighbors: entry.update_from_neighbors,
+            consume_on_use: entry.consume_on_use,
+            item_damage_per_use: entry.item_damage_per_use,
+            particle: entry.particle,
+            copper_chest: entry.copper_chest,
+            loot: roots.then_some("minecraft:till/rooted_dirt"),
+            clicked_face: roots,
+            sound: entry.sound.map(Sound::Core),
+        },
+    )
+}
+
+enum Sound<'a> {
+    Core(u16),
+    Pack(&'a SoundRef),
+}
+
+struct Action<'a> {
+    update_from_neighbors: bool,
+    consume_on_use: bool,
+    item_damage_per_use: i32,
+    particle: i32,
+    copper_chest: bool,
+    loot: Option<&'a str>,
+    clicked_face: bool,
+    sound: Option<Sound<'a>>,
+}
+
+fn apply(
+    world: &mut World,
+    ctx: &UseContext,
+    state: BlockState,
+    transform: Action,
+) -> InteractionResult {
+    let pos = ctx.clicked_pos();
     let old = world.block_state(pos);
-    let state = fitted_to_neighbours(transform, world, state, pos);
-    // `BlockTransformer` 先掉落再 `setBlock`。只有锄头翻生根泥土这一项带掉落表，结果是常量 1。
-    // 耐久也在写方块之前扣，和官方 `transformBlock` 一样。
-    //
-    // Loot runs before `setBlock`. Only hoeing rooted dirt has a table, and it is a constant 1.
-    // Durability is spent before the block write too, as in `transformBlock`.
-    if world.block_state(pos).is(blocks::ROOTED_DIRT) {
-        world.pop_resource_from_face(
+    let state = if transform.update_from_neighbors {
+        world.update_from_neighbour_shapes(state, pos)
+    } else {
+        state
+    };
+    // 掉落条件读取变换前的方块和扣耐久前的物品。
+    // Loot conditions see the old state and the tool before durability is spent.
+    if let Some(table) = transform.loot {
+        let default = ItemStack::new(ctx.item, 1);
+        let stacks = world.level_mut().interact_loot(
             pos,
-            ctx.clicked_face(),
-            ItemStack::new(items::HANGING_ROOTS, 1),
+            old,
+            table,
+            ctx.actor.uid,
+            ctx.stack.unwrap_or(&default),
         );
+        for stack in stacks {
+            if transform.clicked_face {
+                world.pop_resource_from_face(pos, ctx.clicked_face(), stack);
+            } else {
+                world.pop_resource(pos, stack);
+            }
+        }
     }
     crate::durability::pay_for_transform(
         world,
@@ -61,8 +181,23 @@ pub(super) fn transform_block(
     );
     world.set_block(pos, state, UPDATE_ALL_IMMEDIATE);
     // `transformBlock`：写方块之后按这一项配的音效和粒子出声，都跳过动手的玩家。
-    if let Some(sound) = transform.sound {
-        world.play_block_sound_except(pos, sound, 1.0, 1.0);
+    match transform.sound {
+        Some(Sound::Core(sound)) => world.play_block_sound_except(pos, sound, 1.0, 1.0),
+        Some(Sound::Pack(SoundRef::Registered(name))) => {
+            world.play_block_sound_except(pos, sounds::sound_event(name), 1.0, 1.0)
+        }
+        Some(Sound::Pack(SoundRef::Inline { id, range })) => {
+            world.push_effect(crate::level::Effect::InlineSound {
+                id: id.clone(),
+                range: *range,
+                position: crate::world::block_center_public(pos),
+                source: sounds::BLOCKS,
+                volume: 1.0,
+                pitch: 1.0,
+                except_initiator: true,
+            })
+        }
+        None => {}
     }
     if transform.particle != 0 {
         world.level_event_except(transform.particle, pos, 0);
@@ -106,17 +241,65 @@ fn has_blocking_item_use_intent(ctx: &UseContext) -> bool {
         && !ctx.is_secondary_use_active()
 }
 
-/// `updateFromNeighbors` 为真时按六个邻居更新一遍。铜门和铜箱子不更新，另一半由写入后的形状更新跟上。
-fn fitted_to_neighbours(
-    transform: &BlockTransform,
-    world: &mut World,
-    state: BlockState,
-    pos: BlockPos,
-) -> BlockState {
-    if transform.update_from_neighbors {
-        world.update_from_neighbour_shapes(state, pos)
-    } else {
-        state
+fn sample(provider: &Provider, world: &World, pos: BlockPos) -> Option<BlockState> {
+    match provider {
+        Provider::Simple(id) => Some(BlockState(*id)),
+        Provider::CopyProperties(source) => {
+            let old = world.block_state(pos);
+            Some(
+                sample(source, world, pos)
+                    .unwrap_or(old)
+                    .with_properties_of(old),
+            )
+        }
+        Provider::RuleBased { rules, fallback } => rules
+            .iter()
+            .filter(|(predicate, _)| matches_rule(predicate, world, pos))
+            .find_map(|(_, provider)| sample(provider, world, pos))
+            .or_else(|| sample(fallback.as_deref()?, world, pos)),
+        Provider::Weighted { entries, total } => {
+            let mut selection = world.random().next_int(*total);
+            for &(weight, state) in entries {
+                selection -= weight;
+                if selection < 0 {
+                    return Some(BlockState(state));
+                }
+            }
+            None
+        }
+        Provider::RandomBlock(set) => {
+            let id =
+                set.random_element("minecraft:block", |bound| world.random().next_int(bound))?;
+            Some(BlockState(blocks::BLOCKS.get(id as usize)?.default_state))
+        }
+    }
+}
+
+fn matches_rule(predicate: &Predicate, world: &World, pos: BlockPos) -> bool {
+    match predicate {
+        Predicate::All(parts) => parts.iter().all(|part| matches_rule(part, world, pos)),
+        Predicate::Any(parts) => parts.iter().any(|part| matches_rule(part, world, pos)),
+        Predicate::Not(part) => !matches_rule(part, world, pos),
+        Predicate::At(offset, test) => {
+            let target = offset_of(pos, *offset);
+            match test {
+                StateTest::InsideWorldBounds => world.is_in_world_bounds(target),
+                StateTest::Blocks(set) => set.contains(
+                    "minecraft:block",
+                    world.block_state(target).block_id() as i32,
+                ),
+                StateTest::Fluids(set) => {
+                    set.contains("minecraft:fluid", world.block_state(target).fluid().fluid())
+                }
+                StateTest::Solid => world.block_state(target).is_solid(),
+                StateTest::Replaceable => world.block_state(target).is_replaceable(),
+                StateTest::Unobstructed => world.is_unobstructed(
+                    world.block_state(target),
+                    target,
+                    crate::shape::CollisionContext::Empty,
+                ),
+            }
+        }
     }
 }
 

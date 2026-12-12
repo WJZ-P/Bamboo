@@ -76,7 +76,7 @@ impl Registry {
     pub const BLOCK_ENTITY_TYPE: Self =
         Self::new("minecraft:block_entity_type", sizes::BLOCK_ENTITY_TYPE);
     pub const BLOCK_TRANSFORMER: Self =
-        Self::new("minecraft:block_transformer", sizes::BLOCK_TRANSFORMER);
+        Self::world("minecraft:block_transformer", sizes::BLOCK_TRANSFORMER);
     pub const CAT_SOUND_VARIANT: Self =
         Self::world("minecraft:cat_sound_variant", sizes::CAT_SOUND_VARIANT);
     pub const CAT_VARIANT: Self = Self::world("minecraft:cat_variant", sizes::CAT_VARIANT);

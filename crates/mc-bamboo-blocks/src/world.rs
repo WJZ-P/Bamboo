@@ -1551,6 +1551,7 @@ impl<'a> World<'a> {
             ),
             mc_bamboo_data::variant::SoundRef::Inline { id, range } => {
                 self.push_effect(Effect::InlineSound {
+                    except_initiator: false,
                     id: id.clone(),
                     range: *range,
                     source,

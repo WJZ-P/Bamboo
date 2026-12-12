@@ -863,6 +863,10 @@ fn state_provider(value: &Value) -> R<Tag> {
 /// 官方 `BlockState.FULL_CODEC`：`id` 和全部属性（按 `StateDefinition` 的顺序）。
 /// Official `BlockState.FULL_CODEC`: `id` and every property (in `StateDefinition` order).
 fn block_state(value: &Value) -> R<Tag> {
+    decoded_state(value).map(|(_, tag)| tag)
+}
+
+pub(super) fn decoded_state(value: &Value) -> R<(u32, Tag)> {
     let record = Record::new(value)?;
     let id = identifier(record.get("id").ok_or("No key id")?)?;
     let block = mc_bamboo_data::block_by_name(&id)
@@ -881,9 +885,12 @@ fn block_state(value: &Value) -> R<Tag> {
     }
     let mut out = vec![("id".to_owned(), Tag::String(id))];
     if !block.properties.is_empty() {
+        // 每次追加属性都把新属性放在第二项，成对编码时先写第二项。
+        // Each appended property is the second codec in a pair, encoded before the first.
         let properties = block
             .properties
             .iter()
+            .rev()
             .filter_map(|property| {
                 state
                     .property_text(property.name)
@@ -892,12 +899,16 @@ fn block_state(value: &Value) -> R<Tag> {
             .collect();
         out.push(("properties".to_owned(), top_level_order(properties)));
     }
-    Ok(top_level_order(out))
+    Ok((state.0, top_level_order(out)))
+}
+
+pub(super) fn block_set(value: &Value) -> R<Tag> {
+    holder_set(value, Registry::Block)
 }
 
 /// 官方世界生成 `BlockPredicate.CODEC`（`replace_block`、`replace_disk` 用）。
 /// Official worldgen `BlockPredicate.CODEC` (used by `replace_block` and `replace_disk`).
-fn block_predicate(value: &Value) -> R<Tag> {
+pub(super) fn block_predicate(value: &Value) -> R<Tag> {
     dispatched(value, |name, record| match name {
         "minecraft:matching_block_tag" => {
             record.defaulted("offset", vec3i, is_zero_vec3i)?;

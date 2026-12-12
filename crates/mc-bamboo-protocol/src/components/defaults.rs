@@ -87,6 +87,7 @@ fn in_world(value: &ComponentValue) -> Option<Option<ComponentValue>> {
     let (registry, core) = match value {
         ComponentValue::JukeboxPlayable(Holder::Id(id)) => (keyed::JUKEBOX_SONG, *id),
         ComponentValue::ProvidesTrimMaterial(Holder::Id(id)) => (keyed::TRIM_MATERIAL, *id),
+        ComponentValue::BlockTransformer(id) => (keyed::BLOCK_TRANSFORMER, *id),
         ComponentValue::Instrument(Holder::Id(id)) => (keyed::INSTRUMENT, *id),
         _ => return None,
     };
@@ -101,6 +102,7 @@ fn in_world(value: &ComponentValue) -> Option<Option<ComponentValue>> {
         ComponentValue::ProvidesTrimMaterial(_) => {
             ComponentValue::ProvidesTrimMaterial(Holder::Id(id))
         }
+        ComponentValue::BlockTransformer(_) => ComponentValue::BlockTransformer(id),
         _ => ComponentValue::Instrument(Holder::Id(id)),
     }))
 }

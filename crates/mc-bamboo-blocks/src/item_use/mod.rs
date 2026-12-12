@@ -104,8 +104,5 @@ pub(crate) fn use_on(world: &mut World, item: &Item, ctx: &UseContext) -> Intera
 
 /// `Item.useOn` 的默认实现：只看 `block_transformer` 组件。
 fn default_use_on(world: &mut World, item: &Item, ctx: &UseContext) -> InteractionResult {
-    item.block_transformer
-        .map_or(InteractionResult::Pass, |rules| {
-            transformer::transform_block(world, rules, ctx)
-        })
+    transformer::transform_block(world, item.block_transformer, ctx)
 }

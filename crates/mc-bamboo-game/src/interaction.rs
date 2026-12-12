@@ -1061,6 +1061,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 send_sound(region, except, &packet);
             }
             Effect::InlineSound {
+                except_initiator,
                 ref id,
                 range,
                 source,
@@ -1079,7 +1080,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     pitch,
                     seed: region.sound_seed_generator.source().next_long(),
                 };
-                send_ranged_sound(&region.players, &mut region.links, None, &packet, range);
+                send_ranged_sound(
+                    &region.players,
+                    &mut region.links,
+                    initiator.filter(|_| except_initiator),
+                    &packet,
+                    range,
+                );
             }
             Effect::Explode {
                 center,

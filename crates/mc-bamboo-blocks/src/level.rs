@@ -1803,6 +1803,23 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// 转换方块前的交互掉落表。独立方块环境只提供核心的垂根掉落。
+    /// Block interaction loot before transformation. Standalone levels only know the core roots drop.
+    fn interact_loot(
+        &mut self,
+        _pos: BlockPos,
+        _state: BlockState,
+        table: &str,
+        _player: i32,
+        _tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        if table == "minecraft:till/rooted_dirt" {
+            vec![ItemStack::new(mc_bamboo_data::items::HANGING_ROOTS, 1)]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// 求值一张考古战利品表，返回第一个物品堆。
     /// Evaluate an archaeology loot table and return its first stack.
     fn brush_loot(
@@ -4031,6 +4048,7 @@ pub enum Effect {
     /// `playSound(null, …)`. The network holder writes 0, the identifier and the optional fixed
     /// range; the seed is drawn by the network layer.
     InlineSound {
+        except_initiator: bool,
         id: String,
         range: Option<f32>,
         source: SoundSource,

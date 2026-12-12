@@ -209,6 +209,8 @@ fn core_definitions_encode_to_the_official_frames() {
     // Clocks and timelines: network NBT equal to the official core frames byte for byte (timelines
     // keep only syncable tracks).
     for full in [false, true] {
+        let (frame, _) = frame_of("minecraft:block_transformer", transformer::decode, full);
+        assert_eq!(frame, core_frame("minecraft:block_transformer", full));
         let (frame, _) = frame_of(
             "minecraft:sulfur_cube_archetype",
             |value| {
@@ -1614,4 +1616,150 @@ fn sulfur_cube_packs_stack_in_registry_order_and_reapply_on_load() {
         &first.replace("\"fuse\":7", "\"fuse\":0"),
     );
     assert!(load(&packs.resources(&["vanilla", "file/magma"])).is_err());
+}
+
+#[test]
+fn block_transformer_packs_drive_item_defaults_overrides_and_drops() {
+    use crate::{inbound::PlayerId, interaction, player::Player, region::Region};
+    use mc_bamboo_blocks::{BlockHit, BlockState, InteractionResult, level::Effect, state::AXIS};
+    use mc_bamboo_core::{Axis, BlockPos, Direction, Hand, Vec3};
+    use mc_bamboo_data::{blocks, items, registries::data_component_type::BLOCK_TRANSFORMER};
+    use mc_bamboo_protocol::{
+        components::{ComponentValue, cursor::Registry, defaults},
+        item::ItemStack,
+        packet::play::GameMode,
+    };
+
+    let packs = Packs::new("transforms");
+    packs.pack("tools");
+    packs.write(
+        "tools/data/probe/block_transformer/aaa.json",
+        r#"[{
+        "block_state_provider":{"id":"gold_block"},"disallowed_faces":["down"],
+        "sound":{"sound_id":"probe:click","range":6},"particle":"wax_off",
+        "loot":"minecraft:till/rooted_dirt","drop_strategy":"clicked_face"
+    }]"#,
+    );
+    packs.write(
+        "tools/data/minecraft/block_transformer/axe.json",
+        r#"[{
+        "block_state_provider":{"type":"rule_based","rules":[
+            {"if_true":{"type":"matching_blocks","blocks":"stone"},"then":{"id":"sand"}},
+            {"if_true":{"type":"matching_blocks","blocks":["oak_log"]},
+             "then":{"type":"copy_properties","source":{"id":"birch_log"}}}
+        ]},"update_from_neighbors":false,"particle":"wax_on","item_damage_per_use":2
+    },{"block_state_provider":{"id":"iron_block"}}]"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/tools"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let frames = read_frames(world.frames.frames(true));
+    let (_, entries) = frames
+        .iter()
+        .find(|(key, _)| key == "minecraft:block_transformer")
+        .unwrap();
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries[0].0, "probe:aaa");
+    assert!(entries[0].1.is_some() && entries[1].1.is_some() && entries[2].1.is_none());
+    let data = mc_bamboo_data::WorldData {
+        registries: world_registries::WorldRegistries::new(&world.tables)
+            .unwrap()
+            .map(Arc::new),
+        ..Default::default()
+    };
+    let _bound = data.bind();
+    assert_eq!(Registry::BLOCK_TRANSFORMER.entry_count(), 4);
+    assert_eq!(
+        defaults::default_in_world(items::IRON_AXE, BLOCK_TRANSFORMER).as_deref(),
+        Some(&ComponentValue::BlockTransformer(1))
+    );
+
+    let mut region = Region::new(2, 20, false);
+    let id = PlayerId(1);
+    let player = Player::new(
+        id,
+        uuid::Uuid::from_u64_pair(1, 9),
+        "Farmer".into(),
+        GameMode::Survival,
+        Default::default(),
+        Vec3::new(0.5, 64.0, 3.5),
+    );
+    let mut actor = interaction::actor_of(&player, id);
+    region.insert_player(player);
+    let pos = BlockPos::new(0, 64, 0);
+    let log = BlockState(blocks::OAK_LOG).with(AXIS, Axis::X);
+    let mut click = |stack: &ItemStack, face: Direction, old: u32| {
+        actor.main_hand = stack.item;
+        region.chunks.set_block(pos, old);
+        let hit = BlockHit {
+            pos,
+            face,
+            location: Vec3::new(0.5, 65.0, 0.5),
+            inside: false,
+        };
+        let result = {
+            let (mut level, ticks) = region.block_level();
+            mc_bamboo_blocks::use_item_on_with_stack(
+                &mut level,
+                ticks,
+                &actor,
+                Hand::Main,
+                &hit,
+                stack,
+            )
+        };
+        (region.chunks.block(pos).unwrap(), result)
+    };
+    let mut axe = ItemStack::new(items::IRON_AXE, 1);
+    let (state, result) = click(&axe, Direction::Up, log.0);
+    assert_eq!(
+        BlockState(state),
+        BlockState(blocks::BIRCH_LOG).with(AXIS, Axis::X)
+    );
+    assert!(result.effects.iter().any(|e| matches!(
+        e,
+        Effect::LevelEvent {
+            event: 3003,
+            except_initiator: true,
+            ..
+        }
+    )));
+    assert_eq!(
+        click(&axe, Direction::Up, blocks::DIRT).0,
+        blocks::IRON_BLOCK
+    );
+    axe.removed.push(BLOCK_TRANSFORMER);
+    assert_eq!(
+        click(&axe, Direction::Up, log.0).1.result,
+        InteractionResult::Pass
+    );
+    let mut stick = ItemStack::new(items::STICK, 2);
+    stick.added.push((BLOCK_TRANSFORMER, vec![0]));
+    assert_eq!(click(&stick, Direction::Down, log.0).0, log.0);
+    let (state, result) = click(&stick, Direction::Up, log.0);
+    assert_eq!(state, blocks::GOLD_BLOCK);
+    assert!(result.effects.iter().any(
+        |e| matches!(e, Effect::InlineSound{id, except_initiator:true,..} if id=="probe:click")
+    ));
+    assert!(
+        result
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::LevelEvent { event: 3004, .. }))
+    );
+    assert!(region.entities.ids().into_iter().any(|uid| {
+        region.entities.public_at(uid).is_some_and(|e| matches!(&e.kind, mc_bamboo_blocks::entity::KindPublic::Item{stack,..} if stack.item == items::HANGING_ROOTS))
+    }));
+    packs.write(
+        "tools/data/probe/block_transformer/aaa.json",
+        r#"[{"block_state_provider":{"id":"stone"},"item_damage_per_use":-1}]"#,
+    );
+    assert!(
+        load(&packs.resources(&["vanilla", "file/tools"]))
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("item_damage_per_use")
+    );
 }

@@ -2232,6 +2232,47 @@ impl Level for RegionLevel<'_> {
     ///
     /// The `getDrops` of `destroyBlock`: no radius as in explosions, an empty tool, and the
     /// breaking entity as `THIS_ENTITY`.
+    fn interact_loot(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        table: &str,
+        player: i32,
+        tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
+            return Vec::new();
+        };
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(loot_position(mc_bamboo_blocks::world::block_center_public(
+                pos,
+            ))),
+            block_state: Some(state),
+            block_entity: crate::block_drops::collect_view(
+                self.block_items,
+                self.containers,
+                self.block_entities,
+                state,
+                pos,
+            ),
+            interacting_entity: self
+                .players
+                .get(&PlayerId(player))
+                .map(|p| player_loot_view(&self.chunks, self.block_entities, p)),
+            tool: Some(game_stack_to_loot(tool)),
+            ..Default::default()
+        };
+        table
+            .get_random_items_with_seed(&params, 0, Some(self.loot_sequences), self.random.source())
+            .unwrap_or_default()
+            .iter()
+            .map(crate::loot_stacks::loot_stack)
+            .collect()
+    }
+
     fn block_loot_drops(
         &mut self,
         state: BlockState,

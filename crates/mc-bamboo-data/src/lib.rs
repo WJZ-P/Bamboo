@@ -68,6 +68,7 @@ pub mod sulfur;
 pub mod tag_set;
 pub mod tag_snapshot;
 pub mod timeline;
+pub mod transformer;
 pub mod world_data;
 pub use tag_set::{DerivedSlot, TagSet, built_in_tags};
 pub use world_data::{TagIds, WorldData, active_tags, tagged};

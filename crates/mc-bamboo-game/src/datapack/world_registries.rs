@@ -753,6 +753,16 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 });
                 trades.get_or_insert_with(FrozenTrades::default).trades = layer;
             }
+            mc_bamboo_data::keyed::BLOCK_TRANSFORMER => {
+                let decoded = decode_table(table.name, &files, &mut errors, transformer::decode);
+                let (keys, rules) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::Transformers(rules),
+                ));
+                changed.push((table.name, decoded.entries));
+            }
             mc_bamboo_data::keyed::SULFUR_CUBE => {
                 let damage_types = effective(&resources, "minecraft:damage_type");
                 let decoded = decode_table(table.name, &files, &mut errors, |value| {
@@ -872,4 +882,5 @@ mod sulfur;
 #[cfg(test)]
 mod tests;
 pub(crate) mod timeline;
+mod transformer;
 mod variants;

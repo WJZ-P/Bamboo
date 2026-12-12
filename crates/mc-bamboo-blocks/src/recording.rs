@@ -1333,6 +1333,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             count.hash(&mut hasher);
         }
         Effect::InlineSound {
+            except_initiator,
             ref id,
             range,
             source,
@@ -1340,6 +1341,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             volume,
             pitch,
         } => {
+            if except_initiator {
+                except_initiator.hash(&mut hasher);
+            }
             id.hash(&mut hasher);
             range.map(f32::to_bits).hash(&mut hasher);
             source.id().hash(&mut hasher);
@@ -2737,6 +2741,18 @@ impl Level for Recording<'_> {
         self.read(Some(pos), K_DROPS, (1_u8, state.0, hash_slots(&value)));
         self.uncacheable(Uncacheable::Random);
         value
+    }
+
+    fn interact_loot(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        table: &str,
+        player: i32,
+        tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.interact_loot(pos, state, table, player, tool)
     }
 
     fn brush_loot(

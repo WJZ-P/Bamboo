@@ -248,6 +248,7 @@ fn an_inline_sound_writes_its_identifier_and_fixed_range() {
         &mut region,
         None,
         &[Effect::InlineSound {
+            except_initiator: false,
             id: "probe:chime".to_owned(),
             range: Some(8.0),
             source: mc_bamboo_data::sounds::PLAYERS,

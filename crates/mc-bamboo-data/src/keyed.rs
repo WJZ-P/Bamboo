@@ -39,6 +39,8 @@ pub const KEYED_TABLES: &[&str] = &[
 
 /// `minecraft:banner_pattern`。
 pub const BANNER_PATTERN: &str = "minecraft:banner_pattern";
+/// `minecraft:block_transformer`。
+pub const BLOCK_TRANSFORMER: &str = "minecraft:block_transformer";
 /// `minecraft:damage_type`。
 pub const DAMAGE_TYPE: &str = "minecraft:damage_type";
 /// `minecraft:decorated_pot_pattern`。
@@ -157,6 +159,8 @@ pub enum KeyedData {
     TrialSpawners(Vec<String>),
     /// 按注册顺序匹配的硫磺方块怪原型。 / Sulfur cube archetypes in registry order.
     SulfurCubes(Vec<crate::sulfur::Archetype>),
+    /// 方块转换规则。 / Block transformation rules.
+    Transformers(Vec<Vec<crate::transformer::Transform>>),
     /// 解析好的附魔表（已按官方 `DIRECT_CODEC` 校验）。
     /// The parsed enchantment table (checked with the official `DIRECT_CODEC`).
     Enchantments(std::sync::Arc<crate::enchantment::EnchantmentTable>),
@@ -438,6 +442,19 @@ pub fn instrument(id: i32) -> Option<Instrument> {
         range: def.range,
         durability_damage: def.durability_damage,
     })
+}
+
+/// 包改了转换表时，在当前世界的 ID 空间查规则。
+/// Look up a transformer by world id when packs changed the table.
+pub fn with_transformer<R>(
+    id: i32,
+    read: impl FnOnce(&[crate::transformer::Transform]) -> R,
+) -> Option<R> {
+    let world = world()?;
+    let KeyedData::Transformers(entries) = &world.keyed(BLOCK_TRANSFORMER)?.data else {
+        return None;
+    };
+    Some(read(entries.get(usize::try_from(id).ok()?)?))
 }
 
 #[cfg(test)]
