@@ -368,7 +368,19 @@ impl Action {
     }
 }
 
-/// 官方的答案。`spawned` 和 `rng` 只是记录，不读。
+/// 孵化刻添加到世界的幼体，位置和朝向按原始位传输。
+/// Hatchlings at insertion, with coordinates and rotation sent as raw bits.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Hatchling {
+    pub kind: String,
+    pub x: Double,
+    pub y: Double,
+    pub z: Double,
+    pub yaw: Float,
+    pub persistent: bool,
+}
+
+/// 官方的答案。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
@@ -404,6 +416,10 @@ pub struct Answer {
     /// 这次动作生成的实体类型，按生成顺序；虫蚀方块刷蠹虫时用它比较。
     #[serde(default)]
     pub spawned: Vec<String>,
+    /// 只有孵化题有这个字段，即使没有孵出幼体也给空列表。
+    /// Present for hatching cases even when no babies spawn.
+    #[serde(default)]
+    pub hatchlings: Option<Vec<Hatchling>>,
 }
 
 /// 写成 IEEE 754 位的 `double`：十进制不保证往返，这些数在边界上差一位结果就变。

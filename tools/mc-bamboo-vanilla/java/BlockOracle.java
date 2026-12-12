@@ -1,4 +1,5 @@
 import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
 import com.google.common.collect.ImmutableList;
 import com.mojang.authlib.GameProfile;
 import com.mojang.serialization.DataResult;
@@ -121,6 +122,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
@@ -390,9 +392,10 @@ import sun.misc.Unsafe;
  *     itemReached  place、use：方块没有吃掉这次点击，轮到了手里的物品（ServerPlayerGameMode 走到了 itemStack.useOn）。
  *               和 itemUseOn 同时为真时结果来自物品自己的 useOn，不在 mc-bamboo-blocks 的范围里。别的题永远是假。
  *     gained    [item id,...] 只有 item 题有内容：物品栏里新出现的物品。创造模式用空桶舀起东西时，装满的桶放进物品栏。
- *     spawned   [entity type id,...] 这次动作生成的实体，比如掉落物。只是记录，不用比较。
+ *     spawned   [entity type id,...] 这次动作生成的实体，比较虫蚀方块的蠹虫数量。
+ *     hatchlings 孵化刻新生的幼体，按生成顺序记录类型、位置、朝向和持久性。
  *     rng       碰过随机数但是结果不依赖它，比如开门的音调。只是记录，不用比较。
- *     randomSeed 结束时世界随机源（LegacyRandomSource）的内部种子。跑过发射器或合成器计划刻的题会逐位比较，
+ *     randomSeed 结束时世界随机源（LegacyRandomSource）的内部种子。发射器、合成器和孵化刻等题会逐位比较，
  *               这样吐到空气时少取一个 triangle 也会被发现。其它题里官方还会为没移植的实体和声音取数，不比较。
  *
  * skip 行没有答案，表示这题只能排除。reason 的前缀：
@@ -1659,6 +1662,7 @@ public final class BlockOracle {
         private List<GameEventPlay> gameEvents;
         private List<SoundPlay> sounds;
         private List<String> spawned;
+        private JsonArray hatchlings;
         private Set<String> ranBlocks;
         private boolean analogContent;
         private FixedLevelData data;
@@ -2402,7 +2406,18 @@ public final class BlockOracle {
 
         @Override
         public boolean addFreshEntity(Entity entity) {
-            spawned.add(EntityType.getKey(entity.getType()).toString());
+            String type = EntityType.getKey(entity.getType()).toString();
+            spawned.add(type);
+            if (hatchlings != null && entity instanceof Mob mob) {
+                JsonObject baby = new JsonObject();
+                baby.addProperty("kind", type);
+                baby.addProperty("x", Long.toHexString(Double.doubleToRawLongBits(mob.getX())));
+                baby.addProperty("y", Long.toHexString(Double.doubleToRawLongBits(mob.getY())));
+                baby.addProperty("z", Long.toHexString(Double.doubleToRawLongBits(mob.getZ())));
+                baby.addProperty("yaw", Integer.toHexString(Float.floatToRawIntBits(mob.getYRot())));
+                baby.addProperty("persistent", mob.isPersistenceRequired());
+                hatchlings.add(baby);
+            }
             // 画的变体是官方 `Painting.create` 用实体自己的 `RandomSource.create()`（nanoTime 播种）
             // 从最大面积的候选里抽的，每次跑都不同，放置音效的坐标跟着变。照 mob 对拍的实体种子源
             // 给这张画换种、重挑一遍变体，再把已经记下的 place 音效坐标挪到新变体的位置。
@@ -2949,6 +2964,7 @@ public final class BlockOracle {
         final List<ScheduledBlockTick> ticks = new ArrayList<>();
         final List<ContainerStack> contents = new ArrayList<>();
         final List<String> spawned;
+        final JsonArray hatchlings;
         final List<String> ran;
         final boolean itemReached;
         final boolean analogContent;
@@ -2968,6 +2984,7 @@ public final class BlockOracle {
             this.gameEvents = level.gameEvents;
             this.sounds = level.sounds;
             this.spawned = level.spawned;
+            this.hatchlings = level.hatchlings;
             this.ran = List.copyOf(level.ranBlocks);
             this.analogContent = level.analogContent;
             collectChanges(level, c.scene);
@@ -3637,6 +3654,20 @@ public final class BlockOracle {
                 cases.add(c);
             }
             return cases;
+        }
+
+        /** 孵化刻取不同种子，另给一格失去支撑的蛙卵。 */
+        /** Hatch with different seeds and include frogspawn that lost its support. */
+        private void hatchCases(List<Case> cases, int base) {
+            BlockPos cell = new BlockPos(-3, 64, 2);
+            for (int i = 0; i < 9; i++) {
+                Case c = new Case(base + i * Oracle.TREE_ID_STEP, Kind.TICK,
+                        new Subject(Blocks.FROGSPAWN, null), height);
+                c.put(cell.below(), (i == 0 ? Blocks.STONE : Blocks.WATER).defaultBlockState());
+                c.put(cell, Blocks.FROGSPAWN.defaultBlockState());
+                randomTickAt(c, cell);
+                cases.add(c);
+            }
         }
 
         /** 以 `center` 为中心、边长 `2 * radius + 1` 的一层地板。 */
@@ -5871,6 +5902,7 @@ public final class BlockOracle {
         private static final int TREE_CASE_BASE = 9_000_000;
         /** 维度规则的固定题的 id 从这里开始，远在长树题按 {@link #TREE_ID_STEP} 找题能走到的号段之外。 */
         private static final int DIMENSION_CASE_BASE = 2_000_000_000;
+        private static final int HATCH_CASE_BASE = 2_001_000_000;
         /**
          * 找题时题号每次跳这么多。世界随机源的种子是 `seed * 31 + id`，相邻种子的头几个数几乎一样
          * （`java.util.Random` 的老毛病），跳一个大素数才能换到不一样的随机数。
@@ -5928,12 +5960,14 @@ public final class BlockOracle {
             List<Case> golemCases = generator.golemCases(GOLEM_CASE_BASE);
             List<Case> machineCases = generator.machineCases(MACHINE_CASE_BASE);
             boolean single = options.single >= 0;
-            List<Case> dimensionCases = new ArrayList<>();
-            for (Case c : generator.dimensionCases(DIMENSION_CASE_BASE)) {
+            List<Case> fixed = generator.dimensionCases(DIMENSION_CASE_BASE);
+            generator.hatchCases(fixed, HATCH_CASE_BASE);
+            List<Case> selected = new ArrayList<>();
+            for (Case c : fixed) {
                 boolean wanted = single ? c.id == options.single
                         : options.only == null || Subjects.matches(options.only, c.subject);
                 if (wanted) {
-                    dimensionCases.add(c);
+                    selected.add(c);
                 }
             }
             boolean trees = single ? options.single >= TREE_CASE_BASE && options.single < DIMENSION_CASE_BASE
@@ -5973,7 +6007,7 @@ public final class BlockOracle {
                     + (armorStands ? armorStandCases.size() : 0)
                     + (machines ? machineCases.size() : 0)
                     + treeCases.size()
-                    + dimensionCases.size()
+                    + selected.size()
                     + mines.size());            int first = Math.max(options.single, 0);
             int end = single && options.single < PISTON_CASE_BASE ? options.single + 1 : options.cases;
             for (int id = 0; id < end; id++) {
@@ -6044,7 +6078,7 @@ public final class BlockOracle {
                     runBuilt(c, statsOf(c.subject));
                 }
             }
-            for (Case c : dimensionCases) {
+            for (Case c : selected) {
                 runBuilt(c, statsOf(c.subject));
             }
             for (MineSpec spec : mines) {
@@ -6427,6 +6461,9 @@ public final class BlockOracle {
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
             level.liveExplosions = c.liveExplosions;
+            if (c.kind == Kind.TICK && c.subject == Blocks.FROGSPAWN) {
+                level.hatchlings = new JsonArray();
+            }
             level.seedPositions(new LegacyRandomSource(~caseSeed(c)).nextInt());
             if (c.sourceMapScale != null) {
                 level.nextMapId = c.sourceMapId;
@@ -6729,6 +6766,9 @@ public final class BlockOracle {
             line.append(",\"itemReached\":").append(outcome.itemReached);
             strings("gained", outcome.gained);
             strings("spawned", outcome.spawned);
+            if (outcome.hatchlings != null) {
+                line.append(",\"hatchlings\":").append(outcome.hatchlings);
+            }
             line.append(",\"rng\":").append(outcome.touchedRandom);
             line.append(",\"randomSeed\":").append(outcome.randomSeed).append('}');
         }

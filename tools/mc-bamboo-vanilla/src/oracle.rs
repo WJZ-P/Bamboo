@@ -215,7 +215,6 @@ const OUT_OF_SCOPE_RANDOM_TICKS: &[(BlockAncestor, Rule)] = &[
 /// `settle` 或 flow 题往后跑时执行它们的话整题排除。以后做了其中某一种时，把它从表里删掉，比较就打开了。
 const OUT_OF_SCOPE_TICKS: &[(BlockAncestor, Rule)] = &[
     (BlockAncestor::CommandBlock, Rule::CommandTick),
-    (BlockAncestor::FrogspawnBlock, Rule::TimerTick),
     (BlockAncestor::SnifferEggBlock, Rule::TimerTick),
     (BlockAncestor::DriedGhastBlock, Rule::TimerTick),
     (BlockAncestor::CreakingHeartBlock, Rule::TimerTick),
@@ -1469,13 +1468,15 @@ fn compare(
         ticks: !same_queues(&official, &ours),
         compared_ticks: (official, ours),
         gained: answer.gained != replayed.gained,
-        random: (compares_dispenser_seed(case)
+        random: (answer.hatchlings.is_some()
+            || compares_dispenser_seed(case)
             || crafter_tick_ran(case)
             || grows_a_feature(case, names)?)
             && answer
                 .random_seed
                 .is_some_and(|seed| seed != replayed.random_seed),
-        spawned: infested_spawns(&answer.spawned) != infested_spawns(&replayed.spawned),
+        spawned: infested_spawns(&answer.spawned) != infested_spawns(&replayed.spawned)
+            || answer.hatchlings != replayed.hatchlings,
         panic: None,
     })
 }

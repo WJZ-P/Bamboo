@@ -34,8 +34,8 @@ use mc_bamboo_protocol::{
 use super::{
     Names,
     lines::{
-        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Header, Kind,
-        LevelPlay, SoundPlay,
+        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Hatchling,
+        Header, Kind, LevelPlay, SoundPlay,
     },
 };
 
@@ -87,6 +87,8 @@ pub struct Replayed {
     pub random_seed: i64,
     /// 这题生成的实体类型，按生成顺序。
     pub spawned: Vec<String>,
+    /// 孵化题的幼体快照。 / Hatchling snapshots for egg cases.
+    pub hatchlings: Option<Vec<Hatchling>>,
 }
 
 /// 排着队的计划刻。
@@ -1309,6 +1311,28 @@ pub fn replay(
 
     let (level_events, sounds) = events_of(&outcome);
     let game_events = game_events_of(&level, action.kind);
+    let snapshots = level.world_entities.take_spawn_snapshots();
+    let hatching = action.kind == Kind::Tick && case.block == "minecraft:frogspawn";
+    let hatchlings = hatching.then(|| {
+        snapshots
+            .iter()
+            .filter_map(|entity| {
+                let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &entity.kind else {
+                    return None;
+                };
+                Some(Hatchling {
+                    kind: entity_type::name_of(entity.kind.entity_type())
+                        .unwrap_or("minecraft:unknown")
+                        .to_owned(),
+                    x: Double(entity.position.x),
+                    y: Double(entity.position.y),
+                    z: Double(entity.position.z),
+                    yaw: Float(entity.yaw),
+                    persistent: mob.persistence_required,
+                })
+            })
+            .collect()
+    });
     Ok(Replayed {
         result: result_name(action.kind, outcome.result),
         changes: level.changes(&case.scene),
@@ -1321,9 +1345,8 @@ pub fn replay(
         gained: gained_of(&outcome, &actor),
         touched: level.touched.into_inner(),
         random_seed: level.random.source().seed(),
-        spawned: level
-            .world_entities
-            .take_spawn_snapshots()
+        hatchlings,
+        spawned: snapshots
             .iter()
             .map(|entity| {
                 mc_bamboo_data::registries::entity_type::name_of(entity.kind.entity_type())
