@@ -172,6 +172,13 @@ struct PerlinColumnXz {
     perm_x1: i32,
 }
 
+#[derive(Clone, Copy, Default)]
+struct PerlinRow {
+    floor: i32,
+    smooth: f32,
+    gradient_y: f32,
+}
+
 impl GradientNoise {
     /// 官方 `addToVolume` 在 x 循环里算的那些量，和逐点路径逐字相同。
     fn column_xz(&self, block_x: i32, block_z: i32, xz_scale: f64) -> PerlinColumnXz {
@@ -192,18 +199,7 @@ impl GradientNoise {
         }
     }
 
-    /// 一个点在这一层上的贡献，和 `add_to_point` 是同一串运算。x/z 的量由
-    /// [`Self::column_xz`] 算好，八个角的梯度按 `floor_y` 缓存在 [`PerlinColumnYCache`]
-    /// （官方 `addToVolume` 也是用 `lastY != floorY` 这么缓存的）。
-    fn column_value(
-        &self,
-        xz: &PerlinColumnXz,
-        cache: &mut PerlinColumnYCache,
-        block_y: i32,
-        y_scale: f64,
-        amplitude: f32,
-        fudge: Option<f64>,
-    ) -> f32 {
+    fn row(&self, block_y: i32, y_scale: f64, fudge: Option<f64>) -> PerlinRow {
         let original_y = f64::from(block_y) * y_scale;
         let y_value = wrap(original_y) + self.offset_y;
         let floor_y = floor(y_value);
@@ -222,9 +218,29 @@ impl GradientNoise {
                 (relative_y - fudge) as f32
             }
         };
+        // 平滑权重始终使用原来的相对高度，只有点积使用修正高度。
+        // Only the dot products use the adjusted height, never the smoothing weight.
+        PerlinRow {
+            floor: floor_y,
+            smooth: smoothstep(relative_y_f32),
+            gradient_y: fudged,
+        }
+    }
+
+    // 让每列的八个角留在内层循环中，避免逐点传递整个缓存。
+    // Inline both lookups to keep the eight corners local to the column loop.
+    #[inline(always)]
+    fn column_value(
+        &self,
+        xz: &PerlinColumnXz,
+        cache: &mut PerlinColumnYCache,
+        row: PerlinRow,
+        amplitude: f32,
+    ) -> f32 {
+        let fudged = row.gradient_y;
         let slice = cache.at(
             self,
-            floor_y,
+            row.floor,
             xz.floor_z,
             xz.perm_x0,
             xz.perm_x1,
@@ -245,7 +261,7 @@ impl GradientNoise {
             slice[6].0 + slice[6].1 * (fudged - 1.0),
             slice[7].0 + slice[7].1 * (fudged - 1.0),
         ];
-        amplitude * lerp3((xz.smooth_x, smoothstep(relative_y_f32), xz.smooth_z), dots)
+        amplitude * lerp3((xz.smooth_x, row.smooth, xz.smooth_z), dots)
     }
 }
 
@@ -266,6 +282,7 @@ impl PerlinColumnYCache {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn at(
         &mut self,
         base: &GradientNoise,
@@ -819,6 +836,17 @@ impl Noise {
                 return self.add_to_volume_points(out, volume, xz_scale, y_scale, amplitude);
             }
         };
+        // 同一层噪声的所有列共享 y 轴。单列和超高体积直接计算，避免额外分配。
+        // Columns of a noise layer share the y axis. Compute single or very tall columns directly.
+        let mut scratch = [PerlinRow::default(); 384];
+        let mut rows = scratch
+            .get_mut(..volume.size_y as usize)
+            .filter(|_| volume.size_x > 1 || volume.size_z > 1);
+        if let Some(rows) = rows.as_deref_mut() {
+            for (y, row) in rows.iter_mut().enumerate() {
+                *row = perlin.row(volume.block_y(y as i32), y_scale, fudge);
+            }
+        }
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
             for x in 0..volume.size_x {
@@ -826,15 +854,15 @@ impl Noise {
                 let mut cache = PerlinColumnYCache::empty();
                 let start = volume.index(x, 0, z);
                 let column = &mut out[start..start + volume.size_y as usize];
-                for (y, value) in column.iter_mut().enumerate() {
-                    *value += perlin.column_value(
-                        &xz,
-                        &mut cache,
-                        volume.block_y(y as i32),
-                        y_scale,
-                        amplitude,
-                        fudge,
-                    );
+                if let Some(rows) = rows.as_deref() {
+                    for (value, &row) in column.iter_mut().zip(rows) {
+                        *value += perlin.column_value(&xz, &mut cache, row, amplitude);
+                    }
+                } else {
+                    for (y, value) in column.iter_mut().enumerate() {
+                        let row = perlin.row(volume.block_y(y as i32), y_scale, fudge);
+                        *value += perlin.column_value(&xz, &mut cache, row, amplitude);
+                    }
                 }
             }
         }
@@ -1373,9 +1401,20 @@ mod tests {
             0.75,
         );
         builder.add(Noise::Perlin(PerlinNoise::new(&xoroshiro(5))), 0.125, 1.0);
+        builder.add(
+            Noise::Smeared(SmearedPerlinNoise::new(&xoroshiro(7), 0.125)),
+            0.25,
+            -0.5,
+        );
         let noise = Noise::Stack(builder.build());
-        for step in [(1, 1, 1), (4, 8, 4)] {
-            let volume = Volume::new((5, 49, 5), (-16, -64, 32), step);
+        for (size, step) in [
+            ((5, 49, 5), (1, 1, 1)),
+            ((5, 49, 5), (4, 8, 4)),
+            ((1, 128, 1), (1, 1, 1)),
+            ((2, 384, 2), (1, 1, 1)),
+            ((2, 385, 2), (1, 1, 1)),
+        ] {
+            let volume = Volume::new(size, (-16, -64, 32), step);
             let mut actual = vec![0.0; volume.len()];
             let mut expected = actual.clone();
             noise.add_to_volume(&mut actual, &volume, 0.35, 0.7, 1.5);
