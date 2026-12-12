@@ -1658,6 +1658,44 @@ fn fill_cell(
     let end_x = size.0.min(volume.size_x - offset_x) - 1;
     let end_y = size.1.min(volume.size_y - offset_y) - 1;
     let end_z = size.0.min(volume.size_z - offset_z) - 1;
+    let offset = [offset_x, offset_y, offset_z];
+    let start = [start_x, start_y, start_z];
+    let end = [end_x, end_y, end_z];
+    // 整格给出常量边界，便于展开逐次累加。裁过的格子仍从原格起点算偏移。
+    // Fixed bounds unroll the repeated additions. Clipped cells keep their original offsets.
+    match (size, start, end) {
+        ((4, 8), [0, 0, 0], [3, 7, 3]) => fill_cell_rows(
+            out,
+            volume,
+            offset,
+            [0; 3],
+            [3, 7, 3],
+            values,
+            (0.25, 0.125),
+        ),
+        ((8, 4), [0, 0, 0], [7, 3, 7]) => fill_cell_rows(
+            out,
+            volume,
+            offset,
+            [0; 3],
+            [7, 3, 7],
+            values,
+            (0.125, 0.25),
+        ),
+        _ => fill_cell_rows(out, volume, offset, start, end, values, inverse),
+    }
+}
+
+#[inline(always)]
+fn fill_cell_rows(
+    out: &mut [f32],
+    volume: &Volume,
+    [offset_x, offset_y, offset_z]: [i32; 3],
+    [start_x, start_y, start_z]: [i32; 3],
+    [end_x, end_y, end_z]: [i32; 3],
+    values: CellCorners,
+    inverse: (f32, f32),
+) {
     let [l00, l10, l01, l11] = values.lower;
     let [u00, u10, u01, u11] = values.upper;
     for local_z in start_z..=end_z {
@@ -2743,6 +2781,48 @@ mod tests {
                     );
                     assert_eq!(out[volume.index(x, y, z)], (bx + 2 * by + 3 * bz) as f32);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn whole_cell_interpolation_preserves_serial_y_additions() {
+        let values = CellCorners {
+            lower: [-0.0, 5.6, -3.2, 0.1234567],
+            upper: [1.1, -2.345, 3.45678, 0.0],
+        };
+        for (xz, y) in [(4, 8), (8, 4)] {
+            let volume = Volume::blocks((16, 32, 16), (-16, -64, 0));
+            let corners = Volume::new((4, 4, 4), (-16, -64, 0), (xz, y, xz));
+            let inverse = (1.0 / xz as f32, 1.0 / y as f32);
+            let mut actual = vec![0.0; volume.len()];
+            let mut expected = actual.clone();
+            fill_cell(
+                &mut actual,
+                &volume,
+                &corners,
+                (1, 1, 1),
+                values,
+                (xz, y),
+                inverse,
+            );
+            for dx in 0..xz {
+                for dz in 0..xz {
+                    let plane = |[a, b, c, d]: [f32; 4]| {
+                        let f = dz as f32 / xz as f32;
+                        lerp(dx as f32 / xz as f32, lerp(f, a, c), lerp(f, b, d))
+                    };
+                    let lo = plane(values.lower);
+                    let delta = (plane(values.upper) - lo) / y as f32;
+                    let mut v = lo + delta * 0.0;
+                    for dy in 0..y {
+                        expected[volume.index(xz + dx, y + dy, xz + dz)] = v;
+                        v += delta;
+                    }
+                }
+            }
+            for (i, (&a, &b)) in actual.iter().zip(&expected).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "index {i}, cell {xz}x{y}");
             }
         }
     }
