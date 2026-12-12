@@ -38119,6 +38119,13 @@ public final class MobOracle {
             contact.entity("pig", 5.5, 64.0, 0.5);
             contact.player(5.0, 64.0, 0.5, -90.0F, 0.0F);
             all.add(contact);
+            Sc rejected = new Sc("pve_defend_iron_golem_contact", 5);
+            rejected.incoming = rejected.meleeTrace = true;
+            rejected.difficulty = 2;
+            rejected.entity("adult:iron_golem", 5.5, 64.0, 0.5);
+            rejected.player(5.0, 64.0, 0.5, -90.0F, 0.0F).addProperty("invulnerable", true);
+            rejected.act(1, "mobAttack", 0);
+            all.add(rejected);
             for (String kind : List.of("edge", "overlap", "above", "spectator")) {
                 Sc push = new Sc("boat_push_" + kind, 5);
                 push.trace = push.meleeTrace = true;
@@ -39686,6 +39693,7 @@ public final class MobOracle {
                         player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.byName(slot), stack(official, item));
                     }
                 }
+                if (spec.has("invulnerable")) player.setPermanentlyInvulnerable(true);
                 if (spec.has("raidX")) {
                     put(ServerLevel.class, world, "raids", new Raids());
                     player.setRaidOmenPosition(new BlockPos(spec.get("raidX").getAsInt(), 67, -3));
@@ -39943,7 +39951,9 @@ public final class MobOracle {
                                 // 岛的第一个实体种子给了射手。The first entity seed belongs to the archer.
                                 world.entitySeeds.nextLong();
                                 archer.performRangedAttack(player, 1.0F);
-                            } else if (!attacker.doHurtTarget(world, player)) throw new IllegalStateException(scene.name);
+                            } else if (attacker.doHurtTarget(world, player) == player.isPermanentlyInvulnerable()) {
+                                throw new IllegalStateException(scene.name);
+                            }
                         }
                         case "hurt" -> {
                             var sources = world.damageSources();
@@ -40498,8 +40508,11 @@ public final class MobOracle {
                     motionPackets.add(motions);
                     if (scene.incoming) {
                         hitPackets.add(hits);
-                        if (tick == scene.ticks && combatDamage(players.getFirst()) <= 0.0F) {
-                            throw new IllegalStateException(scene.name + " missing damage");
+                        if (tick == scene.ticks) {
+                            float total = combatDamage(players.getFirst());
+                            if (players.getFirst().isPermanentlyInvulnerable() ? total != 0.0F : total <= 0.0F) {
+                                throw new IllegalStateException(scene.name + " unexpected damage " + total);
+                            }
                         }
                         hitEffects.add(effects);
                         hitDamage.add(damageHistory);

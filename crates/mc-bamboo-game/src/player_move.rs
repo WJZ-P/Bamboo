@@ -479,6 +479,17 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, position: Vec3) {
     player.motion.received_position_this_tick = false;
 }
 
+fn airborne_near_boat(player: &Player, chunks: &ChunkStore, entities: &entity::Entities) -> bool {
+    if player.motion.no_physics || !entities.has_hard_colliders() || supported(chunks, player) {
+        return false;
+    }
+    let mut near = false;
+    entities.for_each_in(movement_box(player).inflated(0.2), &mut |other| {
+        near |= !other.removed && matches!(other.kind, entity::KindPublic::Boat(_));
+    });
+    near
+}
+
 fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, inside: bool) {
     let splashed = {
         let Region {
@@ -495,7 +506,7 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
             // Gravity can bring an airborne arrival into contact before the first movement packet.
             if player.motion.tick_count == 0
                 && (crate::player_glide::on_climbable(player, &sample)
-                    || (!player.motion.no_physics && !supported(chunks, player)))
+                    || airborne_near_boat(player, chunks, entities))
             {
                 player.motion.travel_active = true;
             }

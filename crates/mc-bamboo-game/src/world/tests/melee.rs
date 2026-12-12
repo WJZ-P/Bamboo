@@ -538,7 +538,11 @@ fn visible_golem_player_lift() {
         let hit = attack(MobType::IronGolem, threads, Defense::None, false);
         assert!(hit.player_delta.y >= f64::from(0.4_f32), "{hit:?}");
         let refused = attack(MobType::IronGolem, threads, Defense::Invulnerability, false);
-        assert_eq!(refused.player_delta.y, 0.0);
+        // 拒绝伤害时也会水平推挤，纵向只剩重力和空气阻力。
+        // Rejected hits still push sideways. Only gravity and air drag affect Y.
+        assert_eq!(refused.health, 20.0);
+        assert!(refused.player_delta.x < 0.0);
+        assert_eq!(refused.player_delta.y, -0.08 * f64::from(0.98_f32));
     }
 }
 

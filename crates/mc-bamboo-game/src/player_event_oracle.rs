@@ -1138,6 +1138,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     *slot = stack(item)?;
                 }
             }
+            if spec.get("invulnerable").is_some() {
+                player.health.invulnerable_time = i32::MAX;
+            }
             if spec.get("raidX").is_some() {
                 player.raid_omen_position = Some(BlockPos::new(int(spec, "raidX")?, 67, -3));
             }
