@@ -6156,6 +6156,22 @@ public final class MobOracle {
                 scenes.add(chase);
             }
             {
+                // 蛛网：蜘蛛和洞穴蜘蛛穿过一排两格高的蛛网追玩家。`Spider.makeStuckInBlock` 对蛛网
+                // 什么也不做，照常走；同一排里的牛照 `Entity.makeStuckInBlock` 减速。
+                // Cobwebs: a spider and a cave spider chase the player through a row of
+                // two-high cobwebs. `Spider.makeStuckInBlock` ignores cobwebs, so they walk on;
+                // a cow in the same row is slowed by `Entity.makeStuckInBlock`.
+                Scene web = new Scene("spider_cobweb").ticks(160).difficulty(2);
+                web.clockStart = 18000;
+                web.fill(-12, 63, -12, 12, 63, 12, bedrock);
+                web.fill(2, 64, -2, 4, 65, 2, Blocks.COBWEB.defaultBlockState());
+                web.mob(41, 0.5, 64.0, 0.5, 0.0F, 97L, 0);
+                web.mob(42, 0.5, 64.0, -1.5, 0.0F, 101L, 0);
+                web.mob(0, 3.5, 64.0, 1.5, 0.0F, 103L, 0);
+                web.player(8.5, 64.0, 0.5, Items.AIR);
+                scenes.add(web);
+            }
+            {
                 // 翻墙：一整面石墙挡住视线和去路，先被打一下记仇（`SpiderTargetGoal` 要看得见），
                 // 路径只到墙脚，`WallClimberNavigation` 再朝目标方块推，蜘蛛贴墙往上爬、翻过去。
                 // 爬在墙上时 `createPath` 返回空，`MeleeAttackGoal.tick` 的三参数 `moveTo`
