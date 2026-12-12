@@ -1559,6 +1559,15 @@ typedef struct BambooEnchantItem {
     int32_t required_level;
     int32_t enchantments;
 } BambooEnchantItem;
+#define BAMBOO_TRADE_SELECT ((uint16_t)119)
+typedef struct BambooTradeSelect {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle merchant;
+    int32_t index;
+    int32_t item;
+    int32_t count;
+} BambooTradeSelect;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

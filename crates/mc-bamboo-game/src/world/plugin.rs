@@ -432,6 +432,10 @@ mod teleport_tests;
 mod inventory_tests;
 
 #[cfg(test)]
+#[path = "plugin/trade_tests.rs"]
+mod trade_tests;
+
+#[cfg(test)]
 #[path = "plugin/bucket_tests.rs"]
 mod bucket_tests;
 

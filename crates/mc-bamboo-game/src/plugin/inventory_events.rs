@@ -32,6 +32,33 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
 }
 #[cold]
 #[inline(never)]
+pub(crate) fn trade_select(
+    r: &mut Region,
+    id: PlayerId,
+    merchant: i32,
+    index: i32,
+    result: &mc_bamboo_protocol::item::ItemStack,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::TradeSelect {
+            header: header::<abi::TradeSelect>(),
+            player: handle(id),
+            merchant: handle(PlayerId(merchant)),
+            index,
+            item: result.item,
+            count: result.count,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn enchant_item(
     r: &mut Region,
     id: PlayerId,

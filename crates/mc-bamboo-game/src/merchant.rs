@@ -461,39 +461,38 @@ pub(crate) fn on_select_trade(region: &mut Region, player: PlayerId, slot: i32) 
     let Some(mut menu) = region.menus.remove(&player) else {
         return;
     };
-    if let Some(state) = menu.merchant.as_mut() {
-        state.selection_hint = slot.max(0);
-        try_move_items(region, player, &mut menu, slot);
-        slots_changed(region, player, &mut menu);
+    if let Some(trader) = valid_trader(region, player, &menu)
+        && let Some(state) = menu.merchant.as_mut()
+    {
+        let offer = usize::try_from(slot)
+            .ok()
+            .and_then(|i| trader.offers.as_ref()?.get(i));
+        if let Some(offer) = offer
+            && region.hook_mask & (1 << mc_bamboo_plugin::abi::TRADE_SELECT) != 0
+            && crate::plugin::trade_select(region, player, state.villager, slot, &offer.result)
+        {
+            crate::menu::broadcast_full_state(region, player, &mut menu);
+            send_offers(region, player, &menu);
+        } else {
+            state.selection_hint = slot.max(0);
+            if let Some(offer) = offer
+                && let Some(p) = region.players.get_mut(&player)
+            {
+                try_move_items(&mut p.inventory, state, offer);
+            }
+            slots_changed(region, player, &mut menu);
+        }
     }
     region.menus.insert(player, menu);
 }
 
-/// `MerchantMenu.tryMoveItems(slot)`：先把旧的付款搬回背包，两格都空时按选中交易的
-/// A / B 成本从背包自动填付款格。
-///
-/// `MerchantMenu.tryMoveItems(slot)`: move any existing payment back to the inventory,
-/// then auto-fill both payment slots from the inventory when they are empty.
-fn try_move_items(region: &mut Region, player: PlayerId, menu: &mut Menu, slot: i32) {
-    if slot < 0 {
-        return;
-    }
-    let Some(villager_id) = menu.target.villager() else {
-        return;
-    };
-    let Some(offers) = villager_offers(region, villager_id) else {
-        return;
-    };
-    if slot as usize >= offers.len() {
-        return;
-    }
-    let Some(player_data) = region.players.get_mut(&player) else {
-        return;
-    };
-    let inventory = &mut player_data.inventory;
-    let Some(state) = menu.merchant.as_mut() else {
-        return;
-    };
+/// `MerchantMenu.tryMoveItems` 退回旧付款，再按选中的报价自动填入两格。
+/// Return prior payments and auto-fill both slots for the selected offer.
+fn try_move_items(
+    inventory: &mut crate::inventory::Inventory,
+    state: &mut MerchantMenu,
+    offer: &MerchantOffer,
+) {
     // 旧的付款搬回背包；搬不动就停下，不自动填。
     for payment in [0, 1] {
         if state.payment[payment].is_empty() {
@@ -504,7 +503,6 @@ fn try_move_items(region: &mut Region, player: PlayerId, menu: &mut Menu, slot: 
         }
     }
     if state.payment[0].is_empty() && state.payment[1].is_empty() {
-        let offer = &offers[slot as usize];
         move_from_inventory_to_payment(inventory, &mut state.payment[0], &offer.base_cost_a);
         if let Some(cost) = &offer.cost_b {
             move_from_inventory_to_payment(inventory, &mut state.payment[1], cost);
@@ -998,31 +996,15 @@ pub(crate) fn cost_matches(cost: &ItemCost, stack: &ItemStack) -> bool {
 
 /// `stillValid`：交易玩家相同、村民活着、4 格距离内。
 pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> bool {
-    let Some(state) = menu.merchant.as_ref() else {
-        return false;
-    };
-    let Some(p) = region.players.get(&player) else {
-        return false;
-    };
-    let Some(public) = region.entities.public_at(state.villager) else {
-        return false;
-    };
+    valid_trader(region, player, menu).is_some()
+}
+
+fn valid_trader(region: &Region, player: PlayerId, menu: &Menu) -> Option<Villager> {
+    let state = menu.merchant.as_ref()?;
+    let p = region.players.get(&player)?;
+    let public = region.entities.public_at(state.villager)?;
     if public.removed {
-        return false;
-    }
-    // `AbstractVillager.stillValid(Player)`：`getTradingPlayer() == player`。
-    let same_trader = region
-        .entities
-        .get(state.villager)
-        .and_then(|entity| match &entity.kind {
-            mc_bamboo_blocks::entity::EntityKind::Mob(mob) => {
-                Some(mob.villager.still_valid_trading(player.0))
-            }
-            _ => None,
-        })
-        .unwrap_or(false);
-    if !same_trader {
-        return false;
+        return None;
     }
     let eye = Vec3::new(
         p.position().x,
@@ -1038,7 +1020,16 @@ pub(crate) fn still_valid(region: &Region, player: PlayerId, menu: &Menu) -> boo
         public.position.y - eye.y,
         public.position.z - eye.z,
     );
-    delta.length_sqr() < reach * reach
+    if delta.length_sqr() >= reach * reach {
+        return None;
+    }
+    let entity = region.entities.get(state.villager)?;
+    let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = entity.kind else {
+        return None;
+    };
+    mob.villager
+        .still_valid_trading(player.0)
+        .then_some(mob.villager)
 }
 
 /// 延后补齐村民的升级报价。

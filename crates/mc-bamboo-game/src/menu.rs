@@ -2388,7 +2388,7 @@ fn broadcast_changes(region: &mut Region, id: PlayerId, menu: &mut Menu) {
 }
 
 /// 官方 `broadcastFullState`：每个槽都当成变了，打包成一个 `container_set_content`。
-fn broadcast_full_state(region: &mut Region, id: PlayerId, menu: &mut Menu) {
+pub(crate) fn broadcast_full_state(region: &mut Region, id: PlayerId, menu: &mut Menu) {
     let items = network_slots(region, id, menu);
     let state_id = menu.take_full_state(&items);
     region.links.send(

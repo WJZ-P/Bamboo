@@ -2945,6 +2945,23 @@ macro_rules! records {
                 /// 抽中的附魔数量 / Number of rolled enchantments.
                 enchantments: i32,
             });
+        number!(/// 选择商人报价 / Merchant offer selection.
+            TRADE_SELECT: u16 = 119);
+        record!(/// 选择有效报价后、自动填入付款前 / Before filling payments for a valid offer.
+            TradeSelect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 商人 / Merchant.
+                merchant: Handle,
+                /// 交易序号，从零开始 / Zero-based offer index.
+                index: i32,
+                /// 出售的物品编号 / Result item id.
+                item: i32,
+                /// 单笔数量 / Items sold per trade.
+                count: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };
