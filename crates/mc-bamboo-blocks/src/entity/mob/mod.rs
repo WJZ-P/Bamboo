@@ -4350,6 +4350,13 @@ pub struct Mob {
 /// 要发给客户端的一次生物事件。
 #[derive(Debug, Clone, PartialEq)]
 pub enum MobEvent {
+    /// 已通过动画间隔检查的挥手，包内保留组件的原时长。
+    /// An accepted swing, with the original component duration on the wire.
+    Swing {
+        hand: mc_bamboo_core::Hand,
+        animation: mc_bamboo_protocol::packet::play::SwingAnimationType,
+        duration: i32,
+    },
     /// 有主人的可驯服动物死亡，交给游戏层生成死亡消息。
     /// An owned tame animal died; the game layer renders its death message.
     OwnerDeathMessage(Box<tame::combat::Death>),

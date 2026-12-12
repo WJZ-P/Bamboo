@@ -32,6 +32,7 @@ pub(super) struct CreakingCase {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct CreakingFrame {
+    swings: Vec<String>,
     heart_state: String,
     bound: bool,
     creaking_present: bool,
@@ -82,7 +83,7 @@ impl CreakingCase {
             containers: Default::default(),
             container_open_counts: Default::default(),
             shoulder: Default::default(),
-            entities: Entities::with_next_id(self.first_id),
+            entities: Entities::with_next_id(self.first_id + 1),
             players: Vec::new(),
             game: None,
             inhabited: Default::default(),
@@ -192,10 +193,12 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     // `creaking_watched / creaking_unwatched / creaking_hurt / creaking_heart_broken`
     // 预先绑定一只嘎枝；`creaking_night` 让心在夜里自己刷出一只。
     let pre_bound = !case.name.starts_with("creaking_night");
-    let id = case.first_id;
+    // 官方夹具先创建玩家，嘎枝从下一号开始，挥手包直接比较实体编号。
+    // The fixture creates the player first. Give the creaking the next id for packet comparison.
+    let id = case.first_id + 1;
     if pre_bound {
         let mut entity = Entity::by_mob_type(MobType::Creaking, Vec3::new(3.5, 61.0, 0.5));
-        entity.id = case.first_id;
+        entity.id = id;
         entity.random = JavaRandom::new(0x5EED_5EED);
         entity.y_rot = 0.0;
         entity.set_uuid(1_u128.to_be_bytes());
@@ -314,6 +317,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
         let resin = resin_clumps(&world);
         drop(world);
         // 位置取官方同一套原始位；嘎枝已移除的帧两边都写 0。
+        let swings = super::take_swings(&mut level);
         let mut ours = level.entities.get(id).map(|entity| {
             let mob = entity.kind.mob().expect("creaking is a mob");
             let (x, z) = if entity.removed {
@@ -325,6 +329,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 )
             };
             CreakingFrame {
+                swings: swings.clone(),
                 heart_state: heart_state.clone(),
                 bound,
                 creaking_present: !entity.removed,
@@ -342,6 +347,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             broken(break_test.as_deref(), frame);
         } else {
             ours = Some(CreakingFrame {
+                swings,
                 heart_state,
                 bound,
                 creaking_present: false,
@@ -375,16 +381,9 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             .unwrap_or_default()
             .into_iter()
             .map(|(event, at, mut context)| {
-                // 两边的实体 ID 差一位：Java 的玩家先拿 `FIRST_ID`、嘎枝是 `FIRST_ID + 1`；
-                // Bamboo 的玩家是 1025、嘎枝是 `first_id`。比来源前换成 Java 的编号。
-                // Entity ids differ by one: Java's player takes `FIRST_ID` and the creaking
-                // `FIRST_ID + 1`; Bamboo's player is 1025 and the creaking `first_id`. Map
-                // sources to the Java ids before comparing.
-                context.source_entity = context.source_entity.map(|uid| match uid {
-                    1025 => case.first_id,
-                    uid if uid >= case.first_id => uid + 1,
-                    uid => uid,
-                });
+                if context.source_entity == Some(1025) {
+                    context.source_entity = Some(case.first_id);
+                }
                 super::game_event_line(event, at, &context)
             })
             .collect();

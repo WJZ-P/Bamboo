@@ -1352,6 +1352,7 @@ fn trigger_melee(cx: &mut Cx) -> bool {
     }
     cx.memories
         .set(LookTarget, MemoryValue::Look(entity_tracker(target, true)));
+    crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Bool(true), 20);
@@ -2556,11 +2557,14 @@ fn throw_items_toward_random_pos(
 /// `PiglinAi.throwItemsTowardPos`：非空才挥手，逐件 `BehaviorUtils.throwItem(pos + (0, 1, 0))`。
 fn throw_items_toward(
     me: &mut Entity,
-    mob: &Mob,
+    mob: &mut Mob,
     ctx: &mut dyn EntityCtx,
     stacks: Vec<ItemStack>,
     target: Vec3,
 ) {
+    if !stacks.is_empty() {
+        super::swing::toss(me.tick_count, mob);
+    }
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
     for stack in stacks {
         if stack.is_empty() {
@@ -2604,17 +2608,11 @@ fn throw_barter_items(
         None => goals::land_random_pos(me, mob, ctx.blocks(), 4, 2).unwrap_or(me.position),
     };
     let request = super::EntityLootRequest::new(BARTER_LOOT_TABLE, me, mob, None);
-    let eye_y = me.position.y + f64::from(mob.eye_height);
-    ctx.emit(
-        Command::PiglinBarter {
-            thrower: me.uuid,
-            request,
-            position: me.position,
-            eye_y,
-            target,
-        },
-        me,
-    );
+    if !ctx.with_world(&mut |world| {
+        apply_barter(world, me, mob, request.clone(), target);
+    }) {
+        ctx.emit(Command::PiglinBarter { request, target }, me);
+    }
 }
 
 /// `BuiltInLootTables.PIGLIN_BARTERING`。
@@ -2623,13 +2621,18 @@ pub const BARTER_LOOT_TABLE: &str = "minecraft:gameplay/piglin_bartering";
 /// 落地 [`Command::PiglinBarter`]：抽表、逐件扔出。
 pub(crate) fn apply_barter(
     world: &mut crate::World<'_>,
+    me: &Entity,
+    mob: &mut Mob,
     request: super::EntityLootRequest,
-    position: Vec3,
-    eye_y: f64,
     target: Vec3,
-    thrower: [u8; 16],
 ) {
+    let position = request.origin;
+    let thrower = me.uuid;
+    let eye_y = position.y + f64::from(mob.eye_height);
     let stacks = world.entity_loot_drops(request);
+    if !stacks.is_empty() {
+        super::swing::toss(me.tick_count, mob);
+    }
     let aim = target.add(Vec3::new(0.0, 1.0, 0.0));
     let origin = Vec3::new(position.x, eye_y - f64::from(0.3_f32), position.z);
     let speed = f64::from(0.3_f32);

@@ -54,6 +54,7 @@ pub(super) struct NetherMobCase {
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct NetherFrame {
+    swings: Vec<String>,
     /// `[ID, 种类, 已移除, x, y, z, dx, dy, dz, yRot, xRot, yHeadRot, 血量位, 着火刻数,
     /// 随机源, 甲, 乙, 丙]`。
     entities: Vec<[i64; 18]>,
@@ -498,7 +499,7 @@ impl Report {
             for gone in level.entities.log_departures(false) {
                 known.entry(gone.id).or_insert(gone.kind.entity_type());
             }
-            let _ = level.entities.take_mob_events();
+            let swings = super::take_swings(&mut level);
             let world = World::new(&mut level, &mut ticks);
             for id in world.entity_ids() {
                 if let Some(entity) = world.entity(id) {
@@ -547,6 +548,7 @@ impl Report {
                 player
             });
             let ours = NetherFrame {
+                swings,
                 entities: rows,
                 brains,
                 player,

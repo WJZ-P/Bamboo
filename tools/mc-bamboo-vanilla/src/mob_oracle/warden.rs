@@ -38,6 +38,7 @@ pub(super) struct WardenCase {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct WardenFrame {
+    swings: Vec<String>,
     pose: String,
     anger: i32,
     anger_level: String,
@@ -329,6 +330,13 @@ impl Report {
                 level.players = views;
             }
 
+            let swings = super::take_swings(&mut level);
+            if swings != expected.swings {
+                self.mismatch(format!(
+                    "{} tick {tick} swings: official {:?}, bamboo {swings:?}",
+                    case.name, expected.swings
+                ));
+            }
             let Some(entity) = level.entities.get(warden_id) else {
                 if !expected.removed {
                     self.mismatch(format!(

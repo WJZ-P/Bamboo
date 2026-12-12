@@ -2758,10 +2758,7 @@ pub enum Command {
     /// A piglin barter: rolls `gameplay/piglin_bartering` when it lands and throws the
     /// stacks toward above `target`.
     PiglinBarter {
-        thrower: [u8; 16],
         request: super::mob::EntityLootRequest,
-        position: Vec3,
-        eye_y: f64,
         target: Vec3,
     },
     /// 海豚把玩具抛回水里，40 刻后可以再捡。
@@ -4107,14 +4104,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::PiglinAlert { others, alert } => {
             super::mob::piglin_ai::apply_alert(world, &others, alert);
         }
-        Command::PiglinBarter {
-            thrower,
-            request,
-            position,
-            eye_y,
-            target,
-        } => {
-            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target, thrower);
+        Command::PiglinBarter { request, target } => {
+            me.with_mob(|me, mob| {
+                super::mob::piglin_ai::apply_barter(world, me, mob, request, target);
+            });
         }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;

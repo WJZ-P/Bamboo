@@ -797,7 +797,7 @@ pub(crate) fn on_punch(region: &mut Region, id: PlayerId) {
         return;
     };
     let (animation, duration) =
-        crate::player_attack::attack_swing(player.inventory.held(Hand::Main));
+        mc_bamboo_blocks::entity::mob::swing::attack_swing(player.inventory.held(Hand::Main));
     broadcast_swing_with(region, id, Hand::Main, animation, duration);
     crate::player_attack::on_punch(region, id);
 }

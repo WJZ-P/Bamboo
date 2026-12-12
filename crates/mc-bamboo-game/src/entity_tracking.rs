@@ -3837,6 +3837,18 @@ fn event_packet(
         | MobEvent::Tamed { .. }
         | MobEvent::CuredZombieVillager { .. }
         | MobEvent::MerchantOffersChanged { .. } => EventPacket::Nothing,
+        MobEvent::Swing {
+            hand,
+            animation,
+            duration,
+        } => EventPacket::Tracking(packet_body(
+            &mc_bamboo_protocol::packet::play::SwingAnimation {
+                entity_id: id,
+                hand: *hand,
+                animation: *animation,
+                duration: *duration,
+            },
+        )),
         MobEvent::EntityEvent { event } => EventPacket::Tracking(packet_body(&EntityEvent {
             entity_id: id,
             event: *event,

@@ -693,7 +693,7 @@ struct Case {
     helmet: i32,
     #[serde(default)]
     helmet_damage: i32,
-    /// 每刻生物发出的 `entity_event` 和 `set_equipment`（base64，按发生顺序）。
+    /// 每刻生物发出的 `entity_event`、`set_equipment` 和 `swing_animation`（base64，按发生顺序）。
     #[serde(default)]
     mob_event_packets: Option<Vec<Vec<String>>>,
     #[serde(default)]
@@ -5122,7 +5122,7 @@ impl Report {
             if let Some(expected) = &case.mob_event_packets
                 && let Some(expected) = expected.get(index)
             {
-                // 只比 `entity_event`（34）和 `set_equipment`（104）；音效不取种子。
+                // 比 `entity_event`（34）、`set_equipment`（104）和 `swing_animation`（123）；音效不取种子。
                 let events = level.entities.take_mob_events();
                 if let Some(packets) = &case.pet_chat {
                     let game = level.game.as_mut().unwrap();
@@ -5160,7 +5160,7 @@ impl Report {
                 }
                 let ours: Vec<Vec<u8>> = event_packets(&events, || 0)
                     .into_iter()
-                    .filter(|body| matches!(body.first(), Some(34 | 104)))
+                    .filter(|body| matches!(body.first(), Some(34 | 104 | 123)))
                     .collect();
                 compare_packet_list(
                     &mut self.mismatches,
@@ -7587,6 +7587,14 @@ fn compare_packet_list(
             return;
         }
     }
+}
+
+fn take_swings(level: &mut MobLevel) -> Vec<String> {
+    event_packets(&level.entities.take_mob_events(), || 0)
+        .into_iter()
+        .filter(|packet| packet.first() == Some(&123))
+        .map(|packet| hex(&packet))
+        .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {

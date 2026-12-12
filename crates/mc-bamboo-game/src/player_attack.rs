@@ -14,7 +14,7 @@ use mc_bamboo_blocks::{
     CollisionContext, EntityContext, ExplosionStyle, World,
     entity::{
         arrow::{clip_entity, clip_including_border},
-        mob::{DamageSource, MobType, PostAttack},
+        mob::{DamageSource, MobType, PostAttack, swing::attack_swing},
         post_attack::{self, Victim},
         weapon::{damage_bonus, post_attack_effects},
     },
@@ -28,6 +28,8 @@ use mc_bamboo_data::{
     sounds,
     tags::item_tags,
 };
+#[cfg(test)]
+use mc_bamboo_protocol::packet::play::SwingAnimationType;
 use mc_bamboo_protocol::{
     codec::write_varint,
     components::{
@@ -36,7 +38,6 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
         Animate, EntityEvent, GameMode, LevelParticles, Randomization, SetEntityMotion,
-        SwingAnimationType,
     },
 };
 
@@ -2730,42 +2731,6 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
     // 武器 `attack_animation` 组件给的动画（长矛是 `stab` + 对应时长），不是缺省挥手。
     let (animation, duration) = attack_swing(&setup.held);
     entity_sync::broadcast_swing_with(region, id, Hand::Main, animation, duration);
-}
-
-/// `ItemStack.getAttackAnimation()`：`attack_animation` 组件，没有时是
-/// `SwingAnimation.DEFAULT`（`whack`、时长 6）。
-///
-/// `ItemStack.getAttackAnimation()`: the `attack_animation` component, else
-/// `SwingAnimation.DEFAULT` (`whack`, duration 6).
-pub(crate) fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
-    use mc_bamboo_protocol::components::{cursor::Cursor, value::SwingAnimation};
-
-    let kind = kinds::ATTACK_ANIMATION;
-    let swing = if held.is_empty() {
-        None
-    } else if let Some((_, bytes)) = held.added.iter().find(|(id, _)| *id == kind) {
-        let mut cursor = Cursor::new(bytes);
-        SwingAnimation::read(&mut cursor)
-            .ok()
-            .filter(|_| cursor.finish().is_ok())
-    } else if held.removed.contains(&kind) {
-        None
-    } else if let Some(ComponentValue::AttackAnimation(swing)) =
-        defaults::of_item(held.item).get(kind)
-    {
-        Some(*swing)
-    } else {
-        None
-    };
-    let Some(swing) = swing else {
-        return (SwingAnimationType::Whack, 6);
-    };
-    let animation = match swing.kind {
-        0 => SwingAnimationType::None,
-        2 => SwingAnimationType::Stab,
-        _ => SwingAnimationType::Whack,
-    };
-    (animation, swing.duration)
 }
 
 /// `handlePlayerAction` STAB 分支的读玩家部分，也把 `PiercingWeapon.attack`

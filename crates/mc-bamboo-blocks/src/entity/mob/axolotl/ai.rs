@@ -1,17 +1,14 @@
 //! 美西螈的大脑：官方 `AxolotlAi`、`PlayDead`、`ValidatePlayDead` 和
 //! `AxolotlAttackablesSensor`。传感器和行为的顺序、优先级、进入条件照官方登记表。
 //!
-//! 改世界的那一部分没有建模：`swingForAttack` 的挥手动画。见 README 的已知限制；其余分支
-//! 逐条按官方源码翻译。`Axolotl.onStopAttacking` 的援助效果交给命令落地
+//! `Axolotl.onStopAttacking` 的援助效果交给命令落地
 //! （[`super::on_stop_attacking`]）。
 //!
 //! The axolotl's brain: vanilla `AxolotlAi`, `PlayDead`, `ValidatePlayDead` and
 //! `AxolotlAttackablesSensor`. The sensors and behaviours keep vanilla's registration
 //! order, priorities and entry conditions.
 //!
-//! The branch that writes to the world and is not modelled is the `swingForAttack` arm-swing
-//! animation, listed in the README's known limits; every other branch is a line-by-line
-//! translation. `Axolotl.onStopAttacking`'s supporting effects land through a command
+//! `Axolotl.onStopAttacking`'s supporting effects land through a command
 //! ([`super::on_stop_attacking`]).
 
 use mc_bamboo_core::{BlockPos, Vec3};
@@ -630,9 +627,7 @@ fn melee_attack(cx: &mut Cx, cooldown: i32) -> bool {
             target_eye: false,
         }),
     );
-    // `swingForAttack(InteractionHand.MAIN_HAND)`：挥手动画没有建模，见模块文档。
-    // `swingForAttack(InteractionHand.MAIN_HAND)`: the swing animation is not modelled,
-    // see the module docs.
+    crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
     cx.memories
         .set_with_ttl(AttackCoolingDown, MemoryValue::Unit, i64::from(cooldown));

@@ -550,6 +550,7 @@ impl Behavior {
                         target_eye: false,
                     }),
                 );
+                crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
                 melee_damage(cx, target);
                 cx.memories
                     .set_with_ttl(M::AttackCoolingDown, MemoryValue::Bool(true), 18);

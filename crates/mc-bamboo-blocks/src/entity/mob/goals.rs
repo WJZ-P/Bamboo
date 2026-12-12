@@ -5041,6 +5041,9 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 )
             {
                 *ticks_until_next_attack = adjusted_tick_delay(true, 20);
+                if mob.mob_type != super::MobType::Fox {
+                    super::swing::attack(me.tick_count, mob);
+                }
                 if mob.mob_type == super::MobType::IronGolem {
                     super::iron_golem::do_hurt_target(me, mob, ctx, target);
                 } else {
@@ -5338,7 +5341,7 @@ pub(crate) fn break_door_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
     if mob.door_open_dir[0] * to_x + mob.door_open_dir[1] * to_z < 0.0 {
         mob.door_passed = true;
     }
-    // `BreakDoorGoal.tick`：1/20 敲门声（挥手动画不建模，不取随机数），
+    // `BreakDoorGoal.tick`：1/20 敲门声，同时尝试挥手，
     // 每十分之一进度发一次裂纹，到点在有效难度下拆门。
     if me.random.next_int_bounded(20) == 0 {
         ctx.emit(
@@ -5349,6 +5352,7 @@ pub(crate) fn break_door_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
             },
             me,
         );
+        super::swing::knock(me.tick_count, mob);
     }
     mob.door_break_time += 1;
     let progress = (mob.door_break_time as f32 / DOOR_BREAK_TIME as f32 * 10.0) as i32;

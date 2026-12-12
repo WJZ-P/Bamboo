@@ -2338,6 +2338,19 @@ public final class MobOracle {
         }
     }
 
+    private static Bytes trackSwings(FakeLevel world) {
+        Bytes sink = new Bytes(world.registryAccess());
+        sink.filter = p -> p instanceof net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket;
+        world.mobPackets = sink::add;
+        return sink;
+    }
+
+    private static String takeSwings(Bytes sink) {
+        var hex = java.util.HexFormat.ofDelimiter(" ");
+        return sink.takeRaw().stream().map(body -> jsonString(hex.formatHex(body)))
+                .collect(java.util.stream.Collectors.joining(",", "[", "]"));
+    }
+
     /** 把官方包按 `StreamCodec` 写成「包 ID 的 VarInt + 包体」。 */
     private static final class Bytes implements ServerEntity.Synchronizer {
         private final ProtocolInfo<ClientGamePacketListener> protocol;
@@ -16427,14 +16440,7 @@ public final class MobOracle {
                 }
                 events.add(packet);
             };
-            level.chunkSource.events = packet -> {
-                // 近战挥手动画 Bamboo 不建模（见 `goals.rs`），与僵尸对拍一致跳过挥手包。
-                if (packet instanceof net.minecraft.network.protocol.game.ClientboundAnimatePacket
-                        || packet instanceof net.minecraft.network.protocol.game.ClientboundSwingAnimationPacket) {
-                    return;
-                }
-                events.add(packet);
-            };
+            level.chunkSource.events = events::add;
             if (name.equals("bee_full_anger_swarm")) {
                 player = new LifePlayer(official.server, level,
                         new GameProfile(new UUID(1L, 2L), "BeeSwarmTarget"),
@@ -24198,6 +24204,7 @@ public final class MobOracle {
             String sensors = BrainOracle.sensorDelays(mob);
             long mobSeed = randomSeed(mob);
             long levelSeed = randomSeed(world.getRandom());
+            Bytes swings = trackSwings(world);
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= s.ticks(); tick++) {
                 if (tick > 0) {
@@ -24249,6 +24256,7 @@ public final class MobOracle {
                             + Double.doubleToRawLongBits(v.z) + ']';
                 }
                 frames.append("{\"pose\":").append(jsonString(mob.getPose().name()))
+                        .append(",\"swings\":").append(takeSwings(swings))
                         .append(",\"anger\":").append(mob.getClientAngerLevel())
                         .append(",\"angerLevel\":").append(jsonString(mob.getAngerLevel().name()))
                         .append(",\"brain\":").append(jsonString(BrainOracle.dump(mob)))
@@ -24296,6 +24304,8 @@ public final class MobOracle {
         record AScene(String name, int ticks, int[] note, int[] jukeboxStart,
                 int[] jukeboxStop, int[] interact, int[] drop, boolean player) {}
         List<AScene> scenes = List.of(
+                new AScene("allay_take", 40, null, null, null,
+                        new int[] {1, 0, 5}, null, true),
                 new AScene("allay_give_player", 180, null, null, null,
                         new int[] {1, 0, 0}, new int[] {30, 6, 64, 0, 2, 0}, true),
                 new AScene("allay_note_block", 220, new int[] {20, 4, 64, 0}, null, null,
@@ -24392,6 +24402,7 @@ public final class MobOracle {
                 allay.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND, held);
             }
 
+            Bytes swings = trackSwings(world);
             long mobSeed = randomSeed(allay);
             long levelSeed = randomSeed(world.getRandom());
             StringBuilder frames = new StringBuilder("[");
@@ -24424,6 +24435,10 @@ public final class MobOracle {
                         player.getInventory().setItem(player.getInventory().getSelectedSlot(),
                                 new ItemStack(scene.interact()[1] == 0
                                         ? Items.WHEAT_SEEDS : Items.AMETHYST_SHARD, 4));
+                        player.interactOn(allay, InteractionHand.MAIN_HAND, allay.position());
+                    }
+                    if (scene.interact() != null && tick == scene.interact()[2]) {
+                        player.getInventory().setItem(player.getInventory().getSelectedSlot(), ItemStack.EMPTY);
                         player.interactOn(allay, InteractionHand.MAIN_HAND, allay.position());
                     }
                     if (scene.drop() != null && tick == scene.drop()[0]) {
@@ -24467,6 +24482,7 @@ public final class MobOracle {
                                 .filter(e -> e instanceof net.minecraft.world.entity.item.ItemEntity)
                                 .count())
                         .append(",\"thrownDelays\":").append(thrownPickupDelays(world, spawnedMark))
+                        .append(",\"swings\":").append(takeSwings(swings))
                         .append(",\"mobSeed\":").append(randomSeed(allay))
                         .append(",\"levelSeed\":").append(randomSeed(world.getRandom()))
                         .append(",\"gameEvents\":").append(world.gameEventLog.stream().map(MobOracle::jsonString)
@@ -25092,6 +25108,7 @@ public final class MobOracle {
         String sensors = BrainOracle.sensorDelays(mob);
         long mobSeed = randomSeed(mob);
         long levelSeed = randomSeed(world.getRandom());
+        Bytes swings = trackSwings(world);
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= 150; tick++) {
             if (tick > 0) {
@@ -25101,6 +25118,7 @@ public final class MobOracle {
             }
             if (tick > 0) frames.append(',');
             frames.append("{\"pose\":").append(jsonString(mob.getPose().name()))
+                    .append(",\"swings\":").append(takeSwings(swings))
                     .append(",\"anger\":").append(mob.getClientAngerLevel())
                     .append(",\"angerLevel\":").append(jsonString(mob.getAngerLevel().name()))
                     .append(",\"brain\":").append(jsonString(BrainOracle.dump(mob)))
@@ -26142,6 +26160,7 @@ public final class MobOracle {
         // 官方 `addFreshEntity` 返回时新实体当场可查：死亡掉落同一刻就挨得到随后的爆炸。
         // Vanilla lists a fresh entity at once: a death drop is in reach of the blast that follows.
         level.listFresh = true;
+        Bytes swings = trackSwings(level);
         StringBuilder frames = new StringBuilder("[");
         boolean deflected = false;
         long[] punch = new long[0];
@@ -26259,6 +26278,7 @@ public final class MobOracle {
                     .map(text -> text.replace(" ", ""))
                     .collect(java.util.stream.Collectors.joining(",", "[", "]")));
             level.levelEvents.clear();
+            frames.append(",\"swings\":").append(takeSwings(swings));
             frames.append(",\"seed\":").append(randomSeed(level.getRandom())).append('}');
         }
         frames.append(']');
@@ -39656,7 +39676,7 @@ public final class MobOracle {
                 level.tracked.add(players.get(i));
             }
         }
-        // 实体事件和 `sendToTrackingPlayers` 的包：这里只比装备和实体事件两种。
+        // 实体事件和 `sendToTrackingPlayers` 的包：逐刻核对装备、实体事件和挥手。
         Bytes mobSink = new Bytes(official.registries);
         level.mobPackets = mobSink::add;
         // 生物捡起掉落物时的 `take_item_entity`：每刻记 [掉落物, 捡的生物, 个数]。
@@ -40962,10 +40982,10 @@ public final class MobOracle {
         }
     }
 
-    /** `entity_event`（34）和 `set_equipment`（104）。 */
-    private static final java.util.Set<Integer> ZOMBIE_MOB_PACKETS = java.util.Set.of(34, 104);
+    /** `entity_event`（34）、`set_equipment`（104）和 `swing_animation`（123）。 */
+    private static final java.util.Set<Integer> ZOMBIE_MOB_PACKETS = java.util.Set.of(34, 104, 123);
 
-    /** 把这一刻生物自己的那两种包按 base64 追加成 JSON 数组的一项（第 0 刻是空表）。 */
+    /** 把这一刻生物自己的包按 base64 追加成 JSON 数组的一项（第 0 刻是空表）。 */
     private static void appendMobEvents(StringBuilder out, List<byte[]> packets) {
         out.append("],[");
         boolean any = false;
@@ -45487,6 +45507,7 @@ public final class MobOracle {
             level.gameEventLog = new ArrayList<>();
             level.gameEventSources = true;
         }
+        Bytes swings = trackSwings(level);
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick != 0) {
@@ -45580,6 +45601,7 @@ public final class MobOracle {
                     .append(",\"resin\":").append(resin)
                     .append(",\"playerHealth\":")
                     .append(Float.floatToRawIntBits(player.getHealth()))
+                    .append(",\"swings\":").append(takeSwings(swings))
                     .append(",\"attackAnimation\":").append(attackAnim)
                     .append(",\"x\":").append(xBits)
                     .append(",\"z\":").append(zBits)

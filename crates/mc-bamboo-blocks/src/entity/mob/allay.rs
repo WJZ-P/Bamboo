@@ -397,6 +397,7 @@ pub(super) fn interact(
             .map(|event| vec![(event, false)])
             .unwrap_or_default();
         super::living::play_sound(me, mob, "minecraft:entity.allay.item_taken", 2.0, 1.0);
+        super::swing::interact(me.tick_count, mob, &held);
         let thrown = mob.allay.remove_all();
         if let Some(brain) = mob.brain.as_mut() {
             brain
