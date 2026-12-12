@@ -201,6 +201,7 @@ impl Behaviour for Composter {
         };
         if level < MAX_LEVEL {
             compost_fill(state, world, ctx.clicked_pos(), layers, Some(ctx.actor.uid));
+            world.set_item_exchange(crate::ItemExchange::Shrink);
         }
         InteractionResult::Success
     }

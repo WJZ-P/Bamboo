@@ -84,6 +84,9 @@ fn with_item(before: BlockState, after: BlockState, result: InteractionResult) -
             before.block_id() != after.block_id() && after.is_a(BlockAncestor::FlowerPotBlock);
         return potted.then_some(Award::Custom(custom_stat::POT_FLOWER));
     }
+    if before.is_a(BlockAncestor::ComposterBlock) {
+        return (before.get(state::LEVEL_COMPOSTER) < 7).then_some(Award::HeldItemUsed);
+    }
     if before.is_a(BlockAncestor::CakeBlock) {
         return after
             .is_a(BlockAncestor::CandleCakeBlock)
@@ -138,6 +141,44 @@ mod tests {
 
     fn state(block: u32) -> BlockState {
         BlockState(block)
+    }
+
+    #[test]
+    fn composting_uses_a_seed_even_when_the_roll_adds_nothing() {
+        use mc_bamboo_blocks::{BlockHit, ItemExchange, use_item_on};
+        use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+        use mc_bamboo_data::items;
+
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(1);
+        let player = crate::player::Player::new(
+            id,
+            uuid::Uuid::from_u128(1),
+            "Farmer".into(),
+            mc_bamboo_protocol::packet::play::GameMode::Survival,
+            Default::default(),
+            Vec3::new(12.0, 65.0, 1.0),
+        );
+        let mut actor = crate::interaction::actor_of(&player, id);
+        actor.main_hand = items::WHEAT_SEEDS;
+        let pos = BlockPos::new(12, 65, 2);
+        let hit = BlockHit {
+            pos,
+            face: Direction::Up,
+            location: Vec3::new(12.5, 66.0, 2.5),
+            inside: false,
+        };
+        for (level, expected) in [(3, Some(Award::HeldItemUsed)), (7, None)] {
+            let before = state(blocks::COMPOSTER).with(state::LEVEL_COMPOSTER, level);
+            region.chunks.set_block(pos, before.0);
+            let (mut world, ticks) = region.block_level();
+            world.random.source().set_seed(0);
+            let result = use_item_on(&mut world, ticks, &actor, Hand::Main, &hit);
+            assert_eq!(result.result, InteractionResult::Success);
+            assert_eq!(region.chunks.block(pos), Some(before.0));
+            assert_eq!(result.item_exchange, expected.map(|_| ItemExchange::Shrink));
+            assert_eq!(classify(before, before, &result), expected);
+        }
     }
 
     #[test]
