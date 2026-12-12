@@ -42,7 +42,8 @@ pub(crate) struct EntityBridge {
     session: Arc<Session>,
     now: AtomicI64,
     global: Mutex<GlobalSnapshot>,
-    lease: Mutex<Option<Arc<Lease>>>,
+    // 首次查询租约也处在事件分发路径上。 / The first lease lookup is on the dispatch path too.
+    lease: parking_lot::Mutex<Option<Arc<Lease>>>,
     effects: Mutex<Vec<GlobalEffect>>,
     pub(super) state: Mutex<super::island_state::IslandState>,
     /// 本窗里各插件抽中回调的自身耗时之和，按装载序。 / Sampled time per plugin this window.
@@ -62,7 +63,7 @@ impl EntityBridge {
             session,
             now: AtomicI64::new(0),
             global: Mutex::default(),
-            lease: Mutex::default(),
+            lease: Default::default(),
             effects: Mutex::default(),
             state: Mutex::default(),
         }
@@ -87,7 +88,7 @@ impl EntityBridge {
         }
     }
     pub(super) fn lease(&self) -> Option<Arc<Lease>> {
-        self.lease.lock().unwrap().clone()
+        self.lease.lock().clone()
     }
     pub(super) fn now(&self) -> i64 {
         self.now.load(Ordering::Relaxed)
@@ -102,7 +103,7 @@ impl EntityBridge {
         read(&self.global.lock().unwrap())
     }
     pub(crate) fn set_lease(&self, lease: Arc<Lease>) {
-        *self.lease.lock().unwrap() = Some(lease);
+        *self.lease.lock() = Some(lease);
     }
     pub(crate) fn append(&self, effects: Vec<GlobalEffect>) {
         if !effects.is_empty() {
@@ -149,7 +150,7 @@ impl EntityBridge {
         subject: abi::EntitySubject,
         mut e: E,
     ) -> bool {
-        let lease = owner.lease.lock().unwrap().clone();
+        let lease = owner.lease();
         let mut ctx = Call {
             local: Some(owner),
             access: Access::Entity(subject),
@@ -693,6 +694,26 @@ impl super::IslandPlugins {
 #[cfg(test)]
 mod label_tests {
     use super::*;
+
+    #[test]
+    fn bridge_first_lease_read_and_replacement_do_not_allocate() {
+        let bridge = EntityBridge::new(Arc::new(Session {
+            hooks: mc_bamboo_plugin::noop(),
+            commands: None,
+            names: None,
+        }));
+        let first = Arc::new(Lease::default());
+        let second = Arc::new(Lease::default());
+        let (_, count) = crate::alloc_count::allocations(|| {
+            assert!(bridge.lease().is_none());
+            bridge.set_lease(first.clone());
+            let old = bridge.lease().unwrap();
+            bridge.set_lease(second.clone());
+            assert!(Arc::ptr_eq(&old, &first));
+            assert!(Arc::ptr_eq(&bridge.lease().unwrap(), &second));
+        });
+        assert_eq!(count, 0);
+    }
 
     #[test]
     fn islands_are_named_by_dimension_and_local_id() {

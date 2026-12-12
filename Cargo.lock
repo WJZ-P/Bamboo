@@ -2169,6 +2169,7 @@ dependencies = [
  "mc-bamboo-world",
  "mc-bamboo-worldgen",
  "md-5",
+ "parking_lot",
  "rand_core",
  "rsa",
  "serde_json",
