@@ -1,9 +1,8 @@
 //! 鹦鹉：可驯服（复用 [`super::tame`]）、五种颜色、飞行移动与飞行寻路、模仿附近敌对
-//! 生物的叫声、停在主人肩膀上（未做，见 README）、吃曲奇中毒死亡。
+//! 生物的叫声、停在主人肩膀上、吃曲奇中毒死亡。
 //!
 //! Parrots: tamable (reusing [`super::tame`]), five variants, flying movement and
-//! pathfinding, imitating nearby hostile mobs, landing on the owner's shoulder (not
-//! modelled yet, see the README) and dying from cookies.
+//! pathfinding, imitating nearby hostile mobs, landing on the owner's shoulder and dying from cookies.
 
 use mc_bamboo_core::{BlockPos, Vec3, mth};
 use mc_bamboo_data::{
@@ -290,10 +289,8 @@ pub enum ParrotGoal {
         recalc: i32,
         old_water_cost: f32,
     },
-    /// `LandOnOwnersShoulderGoal`：目标本身会跑，但上肩的落地还没做（见 README）。
-    ///
-    /// `LandOnOwnersShoulderGoal`: the goal itself runs, but landing on the shoulder is
-    /// not implemented yet (see the README).
+    /// `LandOnOwnersShoulderGoal`：与主人接触后落到空肩上。
+    /// Land on an empty shoulder when touching the owner.
     LandOnShoulder { sitting_on_shoulder: bool },
 }
 
@@ -368,10 +365,10 @@ impl ParrotGoal {
                 let Some(owner) = tame::owner(mob, view) else {
                     return false;
                 };
-                // 玩家的飞行、水里和细雪状态还没进 `PlayerView`，这里只按已知的三项过滤。
-                // Player flying / water / powder-snow state is not in `PlayerView` yet, so
-                // only the three known conditions are checked.
-                !owner.spectator && !me.in_water && !mob.in_powder_snow
+                !owner.spectator
+                    && !owner.flying
+                    && !owner.combat.in_water
+                    && !owner.combat.in_powder_snow
             }
         }
     }

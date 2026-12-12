@@ -13600,7 +13600,8 @@ public final class MobOracle {
     private static int playParrotShoulder(Official official, Writer out, String only) throws Exception {
         String[] names = {"parrot_shoulder_jump", "parrot_shoulder_water",
                 "parrot_shoulder_hurt", "parrot_shoulder_sleep", "parrot_shoulder_snow",
-                "parrot_shoulder_flying"};
+                "parrot_shoulder_flying", "parrot_shoulder_block_water",
+                "parrot_shoulder_block_snow", "parrot_shoulder_block_flying"};
         int written = 0;
         for (int scene = 0; scene < names.length; scene++) {
             if (only != null && !selected(out, only, names[scene]) && !"parrot_shoulder".startsWith(only)) {
@@ -13663,6 +13664,11 @@ public final class MobOracle {
             for (int tick = 1; tick <= 130; tick++) {
                 world.gameTime++;
                 // 受伤是最早的离肩判据之一，但要等两只都上肩且过了 20 刻锁。
+                // 主人恢复正常前不能上肩，恢复后重新尝试。
+                // Block landing until the owner returns to normal, then try again.
+                if (scene == 6) put(Entity.class, player, "wasTouchingWater", tick < 116);
+                if (scene == 7) put(Entity.class, player, "isInPowderSnow", tick < 116);
+                if (scene == 8) player.getAbilities().flying = tick < 116;
                 if (scene == 2 && tick == 130) {
                     player.hurtServer(world, world.damageSources().generic(), 1.0f);
                 }
@@ -13727,7 +13733,7 @@ public final class MobOracle {
             steps.append(']');
             written++;
             out.write("{\"type\":\"parrotShoulder\",\"name\":\"" + names[scene] + "\","
-                    + "\"removal\":\"" + new String[] {"jump", "water", "hurt", "sleep", "snow", "flying"}[scene] + "\","
+                    + "\"removal\":\"" + names[scene].substring("parrot_shoulder_".length()) + "\","
                     + "\"playerX\":" + Double.doubleToRawLongBits(player.getX())
                     + ",\"playerY\":" + Double.doubleToRawLongBits(player.getY())
                     + ",\"playerZ\":" + Double.doubleToRawLongBits(player.getZ())

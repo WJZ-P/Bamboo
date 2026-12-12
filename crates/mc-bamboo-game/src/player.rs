@@ -772,6 +772,8 @@ impl Player {
             pitch: self.pitch,
             combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
                 known_movement: self.motion.known_movement,
+                in_water: self.motion.was_touching_water,
+                in_powder_snow: self.environment.in_powder_snow,
                 vehicle: self.riding.vehicle,
                 ..self.combat_memory.view(self.entity_ticks)
             },

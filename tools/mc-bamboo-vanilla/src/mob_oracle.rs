@@ -3213,7 +3213,15 @@ impl Report {
                 Line::EquineInteract(case) => self.replay_equine_interact(case),
                 Line::EquineDeath(case) => self.replay_equine_death(case),
                 Line::EquineSave(case) => self.replay_equine_save(case),
-                Line::ParrotShoulder(case) => self.replay_parrot_shoulder(&case),
+                Line::ParrotShoulder(case) => {
+                    let before = self.mismatches.len();
+                    self.replay_parrot_shoulder(&case);
+                    self.label_break(
+                        before,
+                        &[("parrot_ignore_owner", "parrot_shoulder_block_")],
+                        &case.name,
+                    );
+                }
                 Line::LlamaSpit(case) => self.replay_llama_spit(&case),
                 Line::Leash(case) => self.replay_leash(&case),
                 Line::LeashEvent(case) => self.replay_leash_event(&case),
@@ -3315,6 +3323,7 @@ impl Report {
         self.cases += 1;
         let break_test = self.break_test.as_deref();
         shoulder::set_oracle_tamper(break_test.unwrap_or(""));
+        let ignore_owner = break_test == Some("parrot_ignore_owner");
 
         let player_pos = Vec3::new(
             f64::from_bits(case.player_x as u64),
@@ -3434,6 +3443,11 @@ impl Report {
         }
         for (index, expected) in case.steps.iter().enumerate() {
             let tick = index as i32 + 1;
+            let blocked = tick < 116 && !ignore_owner;
+            let owner = &mut level.players[0];
+            owner.combat.in_water = blocked && case.removal == "block_water";
+            owner.combat.in_powder_snow = blocked && case.removal == "block_snow";
+            owner.flying = blocked && case.removal == "block_flying";
             // 官方 `Player.hurtServer` 在 tick 130 直接清肩；Bamboo 走共享生产函数。
             let mut facts = shoulder::RemovalFacts::default();
             if tick == 130 {

@@ -36,7 +36,7 @@ pub fn tick(region: &mut Region) {
         let mut state = player.shoulder_state();
         let facts = shoulder::RemovalFacts {
             fall_distance: player.motion.fall_distance,
-            in_water: player.motion.swimming,
+            in_water: player.motion.was_touching_water,
             flying: player.sync.flying,
             sleeping: player.sleep.is_some(),
             in_powder_snow: player.environment.in_powder_snow,

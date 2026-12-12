@@ -810,6 +810,12 @@ pub struct PlayerView {
 pub struct PlayerCombat {
     /// 客户端上报的运动与当前载具，用于动能接触。 / Reported movement and mount for kinetic contacts.
     pub known_movement: Vec3,
+    /// 玩家自己的接触状态，供靠近玩家的生物判断。
+    /// The player's contact flags for approaching mobs.
+    pub in_water: bool,
+    /// 玩家当前是否在细雪中。
+    /// Whether the player is in powder snow.
+    pub in_powder_snow: bool,
     pub vehicle: Option<EntityUid>,
     /// 玩家自己的 `tickCount`（两个时间戳都按它记）。
     ///
