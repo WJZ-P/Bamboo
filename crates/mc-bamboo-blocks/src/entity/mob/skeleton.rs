@@ -254,7 +254,7 @@ fn look_at_now(me: &mut Entity, mob: &mut Mob, eye: Vec3) {
     mob.x_rot = control::rotate_towards(mob.x_rot, pitch, 30.0);
 }
 
-fn shoot(
+pub(super) fn shoot(
     me: &mut Entity,
     mob: &mut Mob,
     ctx: &mut dyn EntityCtx,

@@ -5377,22 +5377,23 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
     );
 }
 
-/// 对拍直接在命中点进入近战结算，跳过选敌和寻路。
-/// Enter melee resolution at the hit, without target selection or pathfinding.
+/// 对拍直接触发攻击，跳过选敌和寻路。
+/// Trigger an attack without target selection or pathfinding.
 #[cfg(feature = "oracle-samples")]
 pub fn attack_for_oracle(me: &mut Entity, ctx: &mut dyn EntityCtx, target: i32) {
     me.with_mob(|me, mob| {
-        if mob.mob_type == MobType::IronGolem {
-            if let Some(player) = super::goals::player_by_uid(ctx.blocks(), target) {
-                super::iron_golem::do_hurt_target(
-                    me,
-                    mob,
-                    ctx,
-                    super::goals::CombatTarget::player(player, false),
-                );
+        let Some(player) = super::goals::player_by_uid(ctx.blocks(), target) else {
+            return;
+        };
+        let victim = super::goals::CombatTarget::player(player, true);
+        match mob.mob_type {
+            MobType::IronGolem => super::iron_golem::do_hurt_target(me, mob, ctx, victim),
+            MobType::Skeleton | MobType::Stray => {
+                if let Some(slot) = super::skeleton::bow_slot(mob) {
+                    super::skeleton::shoot(me, mob, ctx, victim, slot);
+                }
             }
-        } else {
-            do_hurt_target(me, mob, ctx, target);
+            _ => do_hurt_target(me, mob, ctx, target),
         }
     });
 }

@@ -38520,6 +38520,14 @@ public final class MobOracle {
         }
 
         private static void mobAttacks(List<Sc> all) {
+            for (String kind : new String[] {"skeleton", "stray"}) {
+                Sc sc = incomingHit("arrow_" + kind, kind, 2, 36);
+                sc.block(6, 67, 0, Blocks.STONE.defaultBlockState());
+                sc.entities.getFirst().addProperty("x", 6.5);
+                sc.entities.getFirst().addProperty("hand", BuiltInRegistries.ITEM.getId(Items.BOW));
+                sc.act(15, "mobAttack", 0);
+                all.add(sc);
+            }
             for (String kind : new String[] {"wither_skeleton", "ravager", "vex", "phantom", "iron_golem"}) {
                 Sc sc = incomingHit(kind, kind, 2, kind.equals("wither_skeleton") ? 60 : 32);
                 Item weapon = switch (kind) {
@@ -38835,7 +38843,11 @@ public final class MobOracle {
         private static Entity namedMob(FakeLevel world, String kind) {
             String name = kind.substring(kind.indexOf(':') + 1);
             var type = BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse("minecraft:" + name));
-            Entity entity = type.create(world, EntitySpawnReason.COMMAND);
+            Entity entity = switch (kind) {
+                case "adult:skeleton" -> new OracleSkeleton(world);
+                case "adult:stray" -> new OracleStray(world);
+                default -> type.create(world, EntitySpawnReason.COMMAND);
+            };
             if (kind.startsWith("adult:")) {
                 if (entity instanceof net.minecraft.world.entity.monster.cubemob.SulfurCube cube) cube.setSize(2, true);
                 if (entity instanceof net.minecraft.world.entity.animal.equine.Llama llama) {
@@ -39349,7 +39361,12 @@ public final class MobOracle {
                         case "mobAttack" -> {
                             Mob attacker = (Mob) entities.getFirst();
                             setRandom(attacker, 7351L);
-                            if (!attacker.doHurtTarget(world, player)) throw new IllegalStateException(scene.name);
+                            if (attacker instanceof net.minecraft.world.entity.monster.skeleton.AbstractSkeleton archer
+                                    && archer.getMainHandItem().is(Items.BOW)) {
+                                // 岛的第一个实体种子给了射手。The first entity seed belongs to the archer.
+                                world.entitySeeds.nextLong();
+                                archer.performRangedAttack(player, 1.0F);
+                            } else if (!attacker.doHurtTarget(world, player)) throw new IllegalStateException(scene.name);
                         }
                         case "hurt" -> {
                             var sources = world.damageSources();
