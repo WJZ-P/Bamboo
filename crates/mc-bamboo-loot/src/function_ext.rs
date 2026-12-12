@@ -121,8 +121,8 @@ pub struct CopyCustomDataSpec {
 
 #[derive(Debug)]
 pub struct CopyOp {
-    source_path: String,
-    target_path: String,
+    source_path: NbtPath,
+    target_path: NbtPath,
     op: MergeStrategy,
 }
 
@@ -459,11 +459,42 @@ pub fn run(
             let Some(source) = source else {
                 return Ok(stack);
             };
-            let mut target = json_to_compound(stack.effective(CUSTOM_DATA).as_deref());
+            let mut target = None;
             for op in &spec.ops {
-                apply_copy_op(&mut target, &source, op)?;
+                let values = op.source_path.get(&source);
+                if let Some(last) = values.last() {
+                    let root = target.get_or_insert_with(|| {
+                        Tag::Compound(json_to_compound(stack.effective(CUSTOM_DATA).as_deref()))
+                    });
+                    match op.op {
+                        MergeStrategy::Replace => op.target_path.replace(root, last),
+                        MergeStrategy::Append => {
+                            for dest in op.target_path.get_or_create(root, &Tag::List(Vec::new())) {
+                                if let Tag::List(items) = dest {
+                                    items.extend(values.iter().copied().cloned());
+                                }
+                            }
+                        }
+                        MergeStrategy::Merge => {
+                            for dest in op
+                                .target_path
+                                .get_or_create(root, &Tag::Compound(Vec::new()))
+                            {
+                                if let Tag::Compound(entries) = dest {
+                                    for source in &values {
+                                        if let Tag::Compound(data) = source {
+                                            merge_compound(entries, data);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            stack.set_component(CUSTOM_DATA, tag_to_json(&Tag::Compound(target)));
+            if let Some(target) = target {
+                stack.set_component(CUSTOM_DATA, tag_to_json(&target));
+            }
         }
         Extended::SetBannerPattern { patterns, append } => {
             let base = array_field(stack.effective(BANNER_PATTERNS).as_deref());
@@ -718,8 +749,16 @@ fn parse_copy_custom_data(map: &Map<String, Value>) -> Result<CopyCustomDataSpec
             other => return Err(invalid(format!("unknown copy_custom_data op `{other}`"))),
         };
         ops.push(CopyOp {
-            source_path: string(required(entry, "source", "copy operation")?, "source")?.to_owned(),
-            target_path: string(required(entry, "target", "copy operation")?, "target")?.to_owned(),
+            source_path: NbtPath::parse(string(
+                required(entry, "source", "copy operation")?,
+                "source",
+            )?)
+            .map_err(|_| invalid("invalid copy_custom_data source path"))?,
+            target_path: NbtPath::parse(string(
+                required(entry, "target", "copy operation")?,
+                "target",
+            )?)
+            .map_err(|_| invalid("invalid copy_custom_data target path"))?,
             op: strategy,
         });
     }
@@ -1036,105 +1075,6 @@ fn resolve_nbt_source(source: &Value, context: &LootContext<'_, '_, '_>) -> Resu
         }
         other => Err(invalid(format!("unknown nbt provider source `{other}`"))),
     }
-}
-
-/// `CopyCustomDataFunction` 的一条 op。目标路径按复合标签键分层，来源用 `NbtPath.get`
-/// 取最后一个匹配值；`Replace` 覆盖、`Append` 往列表追加、`Merge` 并进复合标签。
-///
-/// One `CopyCustomDataFunction` op. The target is a compound-key path; the source is
-/// the last `NbtPath.get` match. `Replace` overwrites, `Append` extends a list, `Merge`
-/// merges a compound.
-fn apply_copy_op(target: &mut Vec<(String, Tag)>, source: &Tag, op: &CopyOp) -> Result<()> {
-    let path = NbtPath::parse(&op.source_path)
-        .map_err(|_| invalid("copy_custom_data source path is invalid"))?;
-    let found = path.get(source);
-    let Some(last) = found.last() else {
-        return Ok(());
-    };
-    let value = (**last).clone();
-    let keys = compound_keys(&op.target_path);
-    match op.op {
-        MergeStrategy::Replace => set_in_compound(target, &keys, value),
-        MergeStrategy::Append => append_in_compound(target, &keys, &value),
-        MergeStrategy::Merge => merge_in_compound(target, &keys, &value),
-    }
-    Ok(())
-}
-
-fn set_in_compound(entries: &mut Vec<(String, Tag)>, keys: &[String], value: Tag) {
-    let Some((first, rest)) = keys.split_first() else {
-        return;
-    };
-    let index = match entries.iter().position(|(name, _)| name == first) {
-        Some(index) => index,
-        None => {
-            entries.push((first.clone(), Tag::Compound(Vec::new())));
-            entries.len() - 1
-        }
-    };
-    if rest.is_empty() {
-        entries[index].1 = value;
-        return;
-    }
-    if !matches!(entries[index].1, Tag::Compound(_)) {
-        entries[index].1 = Tag::Compound(Vec::new());
-    }
-    if let Tag::Compound(child) = &mut entries[index].1 {
-        set_in_compound(child, rest, value);
-    }
-}
-
-fn append_in_compound(entries: &mut [(String, Tag)], keys: &[String], source: &Tag) {
-    let Some((first, rest)) = keys.split_first() else {
-        return;
-    };
-    let index = match entries.iter().position(|(name, _)| name == first) {
-        Some(index) => index,
-        None => return,
-    };
-    if rest.is_empty() {
-        if let Tag::List(list) = &mut entries[index].1
-            && let Tag::List(items) = source
-        {
-            list.extend(items.iter().cloned());
-        }
-        return;
-    }
-    if let Tag::Compound(child) = &mut entries[index].1 {
-        append_in_compound(child, rest, source);
-    }
-}
-
-fn merge_in_compound(entries: &mut Vec<(String, Tag)>, keys: &[String], source: &Tag) {
-    let Some((first, rest)) = keys.split_first() else {
-        return;
-    };
-    let index = match entries.iter().position(|(name, _)| name == first) {
-        Some(index) => index,
-        None => {
-            entries.push((first.clone(), Tag::Compound(Vec::new())));
-            entries.len() - 1
-        }
-    };
-    if !matches!(entries[index].1, Tag::Compound(_)) {
-        entries[index].1 = Tag::Compound(Vec::new());
-    }
-    if let Tag::Compound(child) = &mut entries[index].1 {
-        if rest.is_empty() {
-            if let Tag::Compound(source_entries) = source {
-                merge_compound(child, source_entries);
-            }
-        } else {
-            merge_in_compound(child, rest, source);
-        }
-    }
-}
-
-fn compound_keys(path: &str) -> Vec<String> {
-    path.split('.')
-        .filter(|key| !key.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 // ---- NBT <-> JSON ----

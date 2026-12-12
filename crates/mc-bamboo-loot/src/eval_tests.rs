@@ -2058,3 +2058,39 @@ fn loot_updates_and_tool_copies_include_the_item_prototype() {
     let item = apply(copy, LootStack::new(items::STONE, 1), &params).unwrap();
     assert_eq!(item.component("minecraft:max_damage"), None);
 }
+
+#[test]
+fn copy_custom_data_visits_list_matches_and_creates_filtered_parents() {
+    let mut params = level_params();
+    let mut holder = EntityView::new(0);
+    holder.nbt = Some(
+        mc_bamboo_nbt::parse_snbt("{values:[2,3],records:[{a:1},{b:2}],nested:[4,5]}").unwrap(),
+    );
+    params.this_entity = Some(holder);
+    let mut item = LootStack::new(items::STONE, 1);
+    item.set_component(
+        "minecraft:custom_data",
+        json!({"rows":[{"id":1},{"id":2}],"scalar":7}),
+    );
+    let copied = apply(
+        json!({"type":"minecraft:copy_custom_data","source":"this","ops":[
+            {"source":"values[]","target":"rows[].list","op":"append"},
+            {"source":"values[]","target":"rows[-1].last","op":"replace"},
+            {"source":"nested","target":"rows[{id:1}].list","op":"append"},
+            {"source":"records[]","target":"rows[{id:3}].data","op":"merge"},
+            {"source":"values[0]","target":"\"quoted.key\"[].v","op":"replace"},
+            {"source":"values[0]","target":"scalar.illegal","op":"replace"},
+            {"source":"values[0]","target":"rows[{id:9}]","op":"replace"}
+        ]}),
+        item,
+        &params,
+    )
+    .unwrap();
+    assert_eq!(
+        copied.component("minecraft:custom_data"),
+        Some(&json!({
+            "rows":[{"id":1,"list":[2,3,[4,5]]},{"id":2,"list":[2,3],"last":3},{"id":3,"data":{"a":1,"b":2}}],
+            "scalar":7,"quoted.key":[{"v":2}]
+        }))
+    );
+}
