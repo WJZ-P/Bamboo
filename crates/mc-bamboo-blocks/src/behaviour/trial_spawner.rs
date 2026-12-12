@@ -802,13 +802,12 @@ impl TrialSpawner {
         ctx: &mut C,
     ) -> TrialSpawnerState {
         let now = ctx.game_time();
-        let config = self.config.active(self.ominous).clone();
         match self.state {
             TrialSpawnerState::Inactive => {
-                if ctx.has_display_entity(
-                    TrialSpawnerState::WaitingForPlayers,
-                    self.data.next_spawn_data.as_ref(),
-                ) {
+                let data = self.get_or_create_next_spawn_data(ctx);
+                if spawn_data_id(data).is_some()
+                    && ctx.has_display_entity(TrialSpawnerState::WaitingForPlayers, Some(data))
+                {
                     TrialSpawnerState::WaitingForPlayers
                 } else {
                     TrialSpawnerState::Inactive
@@ -837,16 +836,16 @@ impl TrialSpawner {
                 if !self.has_mob_to_spawn(ctx) {
                     return TrialSpawnerState::Inactive;
                 }
-                // 官方在探测玩家之前就算 additional，之后加进来的人不影响这一刻。
+                // 探测可能切换到不祥状态，本刻仍用探测前的配置和额外玩家数。
+                // Detection can switch to ominous. This tick retains the previous config and player count.
+                let was_ominous = self.ominous;
                 let additional = self.data.additional_players();
                 self.try_detect_players(pos, ctx);
                 if self.ominous {
-                    self.spawn_ominous_item_spawner(pos, ctx, &config);
+                    self.spawn_ominous_item_spawner(pos, ctx, was_ominous);
                 }
-                if self
-                    .data
-                    .has_finished_spawning_all_mobs(&config, additional)
-                {
+                let config = self.config.active(was_ominous);
+                if self.data.has_finished_spawning_all_mobs(config, additional) {
                     if self.data.current_mobs.is_empty() {
                         self.data.cooldown_ends_at =
                             now.saturating_add(i64::from(self.config.target_cooldown_length));
@@ -854,9 +853,9 @@ impl TrialSpawner {
                         self.data.next_mob_spawns_at = 0;
                         return TrialSpawnerState::WaitingForRewardEjection;
                     }
-                } else if self.data.ready_to_spawn_next_mob(now, &config, additional)
-                    && let Some(data) = self.data.next_spawn_data.clone()
-                    && let Some(uuid) = ctx.spawn_mob(pos, &data, self.ominous, config.spawn_range)
+                } else if self.data.ready_to_spawn_next_mob(now, config, additional)
+                    && let Some(data) = self.data.next_spawn_data.as_ref()
+                    && let Some(uuid) = ctx.spawn_mob(pos, data, self.ominous, config.spawn_range)
                 {
                     self.data.current_mobs.insert(uuid);
                     self.data.total_mobs_spawned = self.data.total_mobs_spawned.saturating_add(1);
@@ -888,11 +887,12 @@ impl TrialSpawner {
                 }
                 if let Some(first) = self.data.detected_players.iter().next().copied() {
                     if self.data.ejecting_loot_table.is_none() {
+                        let config = self.config.active(self.ominous);
                         self.data.ejecting_loot_table =
                             pick(&config.loot_tables_to_eject, ctx.random());
                     }
-                    if let Some(table) = self.data.ejecting_loot_table.clone()
-                        && ctx.eject_reward(pos, &table)
+                    if let Some(table) = self.data.ejecting_loot_table.as_deref()
+                        && ctx.eject_reward(pos, table)
                     {
                         ctx.level_event(level_event::EJECT_ITEM, pos, 0);
                     }
@@ -922,20 +922,20 @@ impl TrialSpawner {
         }
     }
 
-    /// `hasMobToSpawn` 会顺手把 `nextSpawnData` 从 `spawnPotentials` 里抽出来。
-    fn has_mob_to_spawn<C: TrialSpawnerContext>(&mut self, ctx: &C) -> bool {
+    /// 显示实体与实际刷怪共用第一次选择，空候选也要缓存默认的 `SpawnData`。
+    /// Display and spawning share one selection, including the empty default.
+    fn get_or_create_next_spawn_data<C: TrialSpawnerContext>(&mut self, ctx: &C) -> &Tag {
         let config = self.config.active(self.ominous);
-        if self.data.next_spawn_data.is_none()
-            && !config.spawn_potentials.is_empty()
-            && let Some(data) = pick(&config.spawn_potentials, ctx.random())
-        {
-            self.data.next_spawn_data = Some(data);
-        }
-        self.data
-            .next_spawn_data
-            .as_ref()
-            .is_some_and(spawn_data_has_id)
-            || !config.spawn_potentials.is_empty()
+        self.data.next_spawn_data.get_or_insert_with(|| {
+            pick(&config.spawn_potentials, ctx.random()).unwrap_or_else(|| {
+                Tag::Compound(vec![("entity".to_owned(), Tag::Compound(Vec::new()))])
+            })
+        })
+    }
+
+    fn has_mob_to_spawn<C: TrialSpawnerContext>(&mut self, ctx: &C) -> bool {
+        spawn_data_id(self.get_or_create_next_spawn_data(ctx)).is_some()
+            || !self.config.active(self.ominous).spawn_potentials.is_empty()
     }
 
     /// `tryDetectPlayers`：`(pos.asLong + gameTime) % 20 == 0` 才扫。
@@ -1036,9 +1036,10 @@ impl TrialSpawner {
         &mut self,
         pos: BlockPos,
         ctx: &mut C,
-        config: &Config,
+        was_ominous: bool,
     ) {
         if self.data.dispensing.is_none() {
+            let config = self.config.active(was_ominous);
             let entries: Vec<Weighted<ItemStack>> = ctx
                 .ominous_dispensing(pos, &config.items_to_drop_when_ominous)
                 .into_iter()
@@ -1074,10 +1075,11 @@ impl TrialSpawner {
     }
 }
 
-fn spawn_data_has_id(tag: &Tag) -> bool {
-    field(tag, "entity")
-        .and_then(|entity| field(entity, "id"))
-        .is_some_and(|id| matches!(id, Tag::String(text) if !text.is_empty()))
+fn spawn_data_id(tag: &Tag) -> Option<&str> {
+    match field(field(tag, "entity")?, "id")? {
+        Tag::String(id) if !id.is_empty() => Some(id),
+        _ => None,
+    }
 }
 
 /// `calculatePositionToSpawnSpawner` 的一个候选实体。
@@ -1218,8 +1220,19 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
             .collect()
     }
 
-    fn has_display_entity(&self, _state: TrialSpawnerState, _spawn_data: Option<&Tag>) -> bool {
-        self.world.trial_spawner_has_display_entity()
+    fn has_display_entity(&self, _state: TrialSpawnerState, spawn_data: Option<&Tag>) -> bool {
+        use mc_bamboo_data::registries::entity_type;
+
+        // 展示用的生成请求跳过常规生成限制，玩家的工厂仍然返回空。
+        // Display requests ignore spawn checks, but the player factory returns null.
+        let Some(id) = spawn_data.and_then(spawn_data_id) else {
+            return false;
+        };
+        !matches!(id, "minecraft:player" | "player")
+            && entity_type::NAMES
+                .iter()
+                .any(|name| *name == id || name.strip_prefix("minecraft:") == Some(id))
+            && self.world.trial_spawner_has_display_entity()
     }
 
     fn mob_untracked(&self, uuid: [u8; 16], pos: BlockPos) -> bool {
@@ -1244,10 +1257,7 @@ impl TrialSpawnerContext for TrialSpawnerWorld<'_, '_> {
             f64::from(pos.z) + (random.next_double() - random.next_double()) * range + 0.5,
         );
         // `noCollision(entityType.getSpawnAABB(x,y,z))`：生点周围不能撞方块。
-        let id = field(entity_tag, "id").and_then(|value| match value {
-            Tag::String(text) if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        })?;
+        let id = spawn_data_id(spawn_data)?;
         let kind = MobType::by_name(id)?;
         // `EntityType.getSpawnAABB(x,y,z)`：生点周围的碰撞盒，与普通刷怪笼共用
         // `natural::spawn_aabb_at`。
@@ -1885,6 +1895,40 @@ mod tests {
         fake.display = true;
         spawner.tick(BlockPos::new(0, 0, 0), false, &mut fake);
         assert_eq!(spawner.state, TrialSpawnerState::WaitingForPlayers);
+    }
+
+    #[test]
+    fn inactive_selects_spawn_data_once_even_before_players_arrive() {
+        let mut spawner = spawner_with(1.0, TrialSpawnerState::Inactive);
+        let mut fake = Fake::new(1);
+        let expected = LegacyRandom::new(7);
+        let _ = expected.next_int(1);
+        for tick in 1..=3 {
+            fake.time = tick;
+            spawner.tick(BlockPos::new(0, 64, 0), false, &mut fake);
+            assert_eq!(spawner.state, TrialSpawnerState::WaitingForPlayers);
+            assert_eq!(
+                spawner.data.next_spawn_data,
+                Some(spawn_data("minecraft:zombie"))
+            );
+            assert_eq!(fake.random.seed(), expected.seed());
+        }
+    }
+
+    #[test]
+    fn inactive_without_potentials_caches_empty_spawn_data_and_stays_inactive() {
+        let mut spawner = TrialSpawner::default();
+        let mut fake = Fake::new(1);
+        let seed = fake.random.seed();
+        let empty = Tag::Compound(vec![("entity".to_owned(), Tag::Compound(Vec::new()))]);
+        for tick in 1..=40 {
+            fake.time = tick;
+            spawner.tick(BlockPos::new(0, 64, 0), false, &mut fake);
+            assert_eq!(spawner.state, TrialSpawnerState::Inactive);
+            assert_eq!(spawner.data.next_spawn_data.as_ref(), Some(&empty));
+            assert_eq!(fake.random.seed(), seed);
+        }
+        assert!(fake.states.is_empty());
     }
 
     /// 不祥物品选址的生物候选：只看这台刷怪笼记着的生物，留下活着、离中心不超过

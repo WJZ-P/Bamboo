@@ -20093,12 +20093,16 @@ public final class MobOracle {
      * 试炼刷怪笼完整流程逐刻对拍：等玩家 → 激活刷怪 → 怪被打死 → 等待弹奖励 → 弹出 →
      * 冷却。逐刻比状态机（state/ominous）、`registered_players` / `current_mobs` 数量、
      * 冷却计时、刷出的怪（类型 + 精确位置）、弹出的奖励、世界事件和世界随机源。
-     * 场景从 `waiting_for_players` 起步，避开还没建模的显示实体。
+     * 非激活场景还覆盖第一次抽取展示用的生成数据和空候选。
      */
     private static int playTrialSpawner(Official official, Writer out, String only) throws Exception {
         int cases = 0;
         for (String name : List.of(
                 "trial_spawner_full",
+                "trial_spawner_inactive",
+                "trial_spawner_inactive_empty",
+                "trial_spawner_inactive_player",
+                "trial_spawner_inactive_bobber",
                 "trial_spawner_creative_spectator",
                 "trial_spawner_ominous",
                 "trial_spawner_multiplayer")) {
@@ -20110,10 +20114,18 @@ public final class MobOracle {
     }
 
     private static void playTrialSpawnerCase(Official official, Writer out, String name) throws Exception {
+        boolean inactive = name.startsWith("trial_spawner_inactive");
+        boolean empty = name.endsWith("_empty");
         boolean modeTest = name.equals("trial_spawner_creative_spectator");
         boolean ominousTest = name.equals("trial_spawner_ominous");
         boolean multiTest = name.equals("trial_spawner_multiplayer");
-        EntityType<?> type = EntityTypes.ZOMBIE;
+        EntityType<?> type = switch (name) {
+            case "trial_spawner_inactive_player" -> EntityTypes.PLAYER;
+            case "trial_spawner_inactive_bobber" -> EntityTypes.FISHING_BOBBER;
+            default -> EntityTypes.ZOMBIE;
+        };
+        String entityId = BuiltInRegistries.ENTITY_TYPE.getKey(type).toString();
+        boolean noDisplay = empty || type == EntityTypes.PLAYER;
         int cooldownLength = 100;
         int playerRange = 14;
         int totalMobs = 1;
@@ -20122,7 +20134,7 @@ public final class MobOracle {
         int ticksBetweenItemSpawners = 160;
         int badOmenTick = ominousTest ? 65 : -1;
         int killTick = modeTest ? -1 : (ominousTest ? 260 : (multiTest ? 120 : 70));
-        int ticks = modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
+        int ticks = type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
 
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
@@ -20139,13 +20151,14 @@ public final class MobOracle {
         BlockPos spawnerPos = new BlockPos(0, 64, 0);
         BlockState spawnerState = Blocks.TRIAL_SPAWNER.defaultBlockState()
                 .setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.TRIAL_SPAWNER_STATE,
-                        net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerState.WAITING_FOR_PLAYERS);
+                        inactive ? net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerState.INACTIVE
+                                : net.minecraft.world.level.block.entity.trialspawner.TrialSpawnerState.WAITING_FOR_PLAYERS);
         level.blocks.put(spawnerPos.asLong(), spawnerState);
         var be = new net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity(spawnerPos, spawnerState);
         be.setLevel(level);
         // 自定义配置：只刷僵尸、一次一只、短冷却；不祥场景挂两张战利品表和 40 刻不祥物品冷却。
         net.minecraft.nbt.CompoundTag entityTag = new net.minecraft.nbt.CompoundTag();
-        entityTag.putString("id", BuiltInRegistries.ENTITY_TYPE.getKey(type).toString());
+        entityTag.putString("id", entityId);
         var spawnData = new net.minecraft.world.level.SpawnData(entityTag,
                 java.util.Optional.empty(), java.util.Optional.empty());
         var lootTables = ominousTest
@@ -20159,7 +20172,7 @@ public final class MobOracle {
                 .simultaneousMobs(simultaneousMobs)
                 .totalMobsAddedPerPlayer(addedPerPlayer)
                 .simultaneousMobsAddedPerPlayer(addedPerPlayer)
-                .spawnPotentialsDefinition(WeightedList.of(spawnData))
+                .spawnPotentialsDefinition(empty ? WeightedList.of() : WeightedList.of(spawnData))
                 .lootTablesToEject(lootTables)
                 .build();
         var fullConfig = new net.minecraft.world.level.block.entity.trialspawner.TrialSpawner.FullConfig(
@@ -20210,6 +20223,8 @@ public final class MobOracle {
         fCooldown.setAccessible(true);
         Field fNext = data.getClass().getDeclaredField("nextMobSpawnsAt");
         fNext.setAccessible(true);
+        Field fSpawnData = data.getClass().getDeclaredField("nextSpawnData");
+        fSpawnData.setAccessible(true);
         Field fTotal = data.getClass().getDeclaredField("totalMobsSpawned");
         fTotal.setAccessible(true);
 
@@ -20299,6 +20314,12 @@ public final class MobOracle {
                 gameEventsArr.add(ge);
             }
             int st = be.getTrialSpawner().getState().ordinal();
+            var next = (java.util.Optional<net.minecraft.world.level.SpawnData>) fSpawnData.get(data);
+            String nextId = next.map(d -> d.getEntityToSpawn().getString("id").orElse("")).orElse(null);
+            if (inactive && tick == 1 && (st != (noDisplay ? 0 : 1)
+                    || !java.util.Objects.equals(nextId, empty ? "" : entityId))) {
+                throw new IllegalStateException(name + " missed the initial display selection");
+            }
             boolean nowOminous = level.getBlockState(spawnerPos)
                     .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS);
             maxState = Math.max(maxState, st);
@@ -20316,6 +20337,7 @@ public final class MobOracle {
             }
             if (tick > 0) frames.append(',');
             frames.append("{\"state\":").append(st)
+                    .append(",\"nextEntity\":").append(nextId == null ? "null" : jsonString(nextId))
                     .append(",\"ominous\":").append(nowOminous)
                     .append(",\"registered\":").append(((java.util.Set<?>) fDetected.get(data)).size())
                     .append(",\"mobs\":").append(((java.util.Set<?>) fMobs.get(data)).size())
@@ -20332,7 +20354,13 @@ public final class MobOracle {
         }
         frames.append(']');
         // 确认场景真的走了预期的完整流程，防止空对拍。
-        if (modeTest) {
+        if (noDisplay) {
+            if (maxState != 0 || maxTotalSpawned != 0 || maxRegistered != 0) {
+                throw new IllegalStateException(name + " activated with no display entity");
+            }
+        } else if (type == EntityTypes.FISHING_BOBBER) {
+            if (maxState != 1) throw new IllegalStateException(name + " missed the display");
+        } else if (modeTest) {
             if (maxStateCreativeSpectator != 1 || maxState < 2 || maxTotalSpawned < 1) {
                 throw new IllegalStateException(name + " missed the flow: maxCreativeSpectator="
                         + maxStateCreativeSpectator + " maxState=" + maxState
@@ -20362,7 +20390,7 @@ public final class MobOracle {
                 + ",\"blocks\":" + initialBlocks
                 + ",\"player\":[0.5,64.0,0.5]"
                 + ",\"difficulty\":2"
-                + ",\"entity\":\"minecraft:zombie\""
+                + ",\"entity\":" + jsonString(entityId)
                 + ",\"totalMobs\":" + totalMobs
                 + ",\"simultaneousMobs\":" + simultaneousMobs
                 + ",\"addedPerPlayer\":" + addedPerPlayer
@@ -20371,6 +20399,7 @@ public final class MobOracle {
                 + ",\"ticksBetweenItemSpawners\":" + ticksBetweenItemSpawners
                 + ",\"badOmenTick\":" + badOmenTick
                 + ",\"killTick\":" + killTick
+                + ",\"inactive\":" + inactive + ",\"empty\":" + empty
                 + ",\"modeTest\":" + modeTest
                 + ",\"ominousTest\":" + ominousTest
                 + ",\"multiTest\":" + multiTest

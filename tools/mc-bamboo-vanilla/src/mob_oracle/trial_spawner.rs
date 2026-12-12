@@ -1,15 +1,13 @@
 //! 试炼刷怪笼完整流程逐刻对拍：等玩家 → 激活刷怪 → 怪被打死 → 等待弹奖励 → 弹出 →
 //! 冷却。逐刻比状态机（state/ominous）、`registered_players` / `current_mobs` 数量、
 //! 冷却计时、刷出的怪（类型 + 精确位置）、弹出的奖励物品、世界事件（3011/3012/3013/
-//! 3014）和世界随机源。场景从 `waiting_for_players` 起步，避开还没建模的
-//! `inactive → waiting_for_players` 显示实体（`getOrCreateDisplayEntity`）。
+//! 3014）、展示用的下一份生成数据和世界随机源。
 //!
 //! Full-flow trial spawner parity: wait for players → spawn → kill the mob → wait for
 //! reward ejection → eject → cooldown. Each tick compares the state machine
 //! (state/ominous), the `registered_players` / `current_mobs` counts, cooldown timers,
 //! the mobs spawned (type + exact position), the ejected items, the level events and
-//! the level random. Scenes start in `waiting_for_players` to skip the not-yet-modelled
-//! display entity of the `inactive → waiting_for_players` transition.
+//! the next spawn data used for the display and the level random.
 
 use std::collections::HashMap;
 
@@ -50,6 +48,8 @@ pub(super) struct TrialSpawnerCase {
     kill_tick: i32,
     #[serde(default)]
     mode_test: bool,
+    inactive: bool,
+    empty: bool,
     #[serde(default)]
     ominous_test: bool,
     #[serde(default)]
@@ -65,6 +65,7 @@ fn default_item_spawner_ticks() -> i64 {
 #[serde(rename_all = "camelCase")]
 struct TrialSpawnerFrame {
     state: i32,
+    next_entity: Option<String>,
     ominous: bool,
     registered: i32,
     mobs: i32,
@@ -222,7 +223,11 @@ impl TrialSpawnerCase {
             total_mobs_added_per_player: self.added_per_player as f32,
             simultaneous_mobs_added_per_player: self.added_per_player as f32,
             ticks_between_spawn: 40,
-            spawn_potentials: vec![Weighted::new(spawn_data, 1)],
+            spawn_potentials: if self.empty {
+                Vec::new()
+            } else {
+                vec![Weighted::new(spawn_data, 1)]
+            },
             loot_tables_to_eject,
             items_to_drop_when_ominous:
                 "minecraft:spawners/trial_chamber/items_to_drop_when_ominous".to_owned(),
@@ -242,7 +247,11 @@ impl TrialSpawnerCase {
             ominous_raw: None,
         };
         TrialSpawner {
-            state: TrialSpawnerState::WaitingForPlayers,
+            state: if self.inactive {
+                TrialSpawnerState::Inactive
+            } else {
+                TrialSpawnerState::WaitingForPlayers
+            },
             ominous: false,
             config,
             data: StateData::default(),
@@ -252,6 +261,7 @@ impl TrialSpawnerCase {
 
 impl Report {
     pub(super) fn replay_trial_spawner(&mut self, case: &TrialSpawnerCase) {
+        let before = self.mismatches.len();
         self.cases += 1;
         let broken = self.break_test.clone().unwrap_or_default();
         let pos = BlockPos::new(case.pos[0], case.pos[1], case.pos[2]);
@@ -366,6 +376,13 @@ impl Report {
                 .unwrap_or_default();
             let ours = TrialSpawnerFrame {
                 state: state_ordinal(spawner.state),
+                next_entity: spawner.data.next_spawn_data.as_ref().map(|data| {
+                    use mc_bamboo_blocks::archive::field;
+                    match field(data, "entity").and_then(|tag| field(tag, "id")) {
+                        Some(Tag::String(id)) => id.clone(),
+                        _ => String::new(),
+                    }
+                }),
                 ominous: spawner.ominous,
                 registered: spawner.data.detected_players.len() as i32,
                 mobs: spawner.data.current_mobs.len() as i32,
@@ -387,6 +404,16 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[
+                ("trial_spawner_far_player", "trial_spawner_"),
+                ("trial_spawner_no_kill", "trial_spawner_"),
+                ("trial_spawner_wrong_entity", "trial_spawner_"),
+                ("trial_spawner_long_cooldown", "trial_spawner_"),
+            ],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }
