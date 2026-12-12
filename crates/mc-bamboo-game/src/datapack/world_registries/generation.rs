@@ -49,10 +49,12 @@ use mc_bamboo_data::world_registries::{CORE_FILES, CORE_TABLES};
 use mc_bamboo_nbt::Tag;
 use serde_json::Value;
 
+mod dimensions;
 mod parameters;
 mod spawns;
 mod structures;
 mod tables;
+pub(crate) use dimensions::Dimensions;
 pub(crate) use tables::{Tables, prepare};
 
 use super::{Change, directory};

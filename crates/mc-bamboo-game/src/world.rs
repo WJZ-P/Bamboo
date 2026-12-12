@@ -867,6 +867,7 @@ impl World {
                     loaded,
                     config.properties.function_permission_level,
                     &config.world_gen,
+                    config.world_preset.as_ref(),
                     plugins.as_ref(),
                 )
             }) {
@@ -969,11 +970,27 @@ impl World {
         // `level-seed` is written on first save, and a restart must reuse it
         // (vanilla behaviour) instead of rolling a new one. `level-type` from
         // `server.properties` only applies to a fresh world.
-        let mut world_gen = save
+        let saved = save.as_ref().and_then(|session| session.loaded_world_gen());
+        let mut world_gen = saved.unwrap_or(&config.world_gen).clone();
+        let definitions = global
+            .packs
+            .data
+            .world
             .as_ref()
-            .and_then(|session| session.loaded_world_gen())
-            .cloned()
-            .unwrap_or_else(|| config.world_gen.clone());
+            .map(|world| &world.dimensions);
+        if saved.is_none()
+            && let Some(d) = definitions
+        {
+            d.preset(&mut world_gen, config.world_preset.as_ref());
+        }
+        // WorldGenSettings 保存 bake 前的维度；删掉 dimension 覆盖后仍能恢复原预设。
+        // WorldGenSettings stores unbaked stems so removing an override restores the preset.
+        if let Some(save) = save.as_mut() {
+            save.set_world_gen(world_gen.clone());
+        }
+        if let Some(d) = definitions {
+            d.bake(&mut world_gen);
+        }
         if let Some(generation) = &global.packs.data.generation {
             world_gen.generation = Some(Arc::clone(generation));
         }
@@ -981,9 +998,6 @@ impl World {
             && (!world_gen.level_type.is_flat()
                 || world_gen.generate_structures
                 || world_gen.flat != crate::world_options::FlatSettings::default());
-        if let Some(save) = save.as_mut() {
-            save.set_world_gen(world_gen.clone());
-        }
         // 种子进 `WorldState`（`hashed_seed` 进 login 包、天气），按名随机序列在主控上
         // （岛的实施计划 3.3「岛的随机源」第 2 条）。`level.dat` 里没有建模的 seed 字段，
         // `apply_level_data` 不动它。

@@ -2462,3 +2462,53 @@ fn flat_generator_presets_validate_all_layers_and_stay_server_side() {
         );
     }
 }
+
+#[test]
+fn flat_world_preset_uses_explicit_layers_only_for_the_flat_key() {
+    use crate::world_options::{PresetSelection, WorldGenConfig};
+    let packs = Packs::new("flat-select");
+    packs.pack("presets");
+    let (_, mut flat) = core_values("minecraft:worldgen/world_preset")
+        .into_iter()
+        .find(|(k, _)| k == "minecraft:flat")
+        .unwrap();
+    flat["dimensions"]["minecraft:overworld"]["generator"]["settings"]["layers"] =
+        serde_json::json!([{"block":"stone","height":3}]);
+    for file in [
+        "minecraft/worldgen/world_preset/flat",
+        "demo/worldgen/world_preset/sand",
+    ] {
+        packs.write(&format!("presets/data/{file}.json"), &flat.to_string());
+    }
+    let read = || load(&packs.resources(&["vanilla", "file/presets"]));
+    let world = read().unwrap().world.unwrap();
+    for (name, json, expected) in [
+        ("flat", "{}", 3),
+        ("flat", r#"{"layers":[]}"#, 0),
+        ("demo:sand", r#"{"layers":[]}"#, 3),
+    ] {
+        let (mut config, _) = WorldGenConfig::from_properties("1", name, json, false);
+        let request = PresetSelection::from_properties(name, json);
+        world.dimensions.preset(&mut config, Some(&request));
+        assert!(config.is_flat());
+        assert_eq!(
+            config
+                .flat
+                .layers
+                .iter()
+                .map(|(_, height)| height)
+                .sum::<i32>(),
+            expected
+        );
+    }
+    packs.write(
+        "presets/data/demo/worldgen/world_preset/sand.json",
+        r#"{"dimensions":{}}"#,
+    );
+    assert!(
+        read()
+            .unwrap_err()
+            .to_string()
+            .contains("Missing overworld dimension")
+    );
+}

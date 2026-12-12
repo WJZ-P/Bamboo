@@ -149,6 +149,21 @@ pub fn with_all_stems(data: Tag) -> Tag {
     Tag::Compound(fields)
 }
 
+/// 检查这次实际使用的维度层时保留其他维度的全部引用。
+/// Preserve all other dimensions' references when checking the effective overworld stem.
+pub(crate) fn with_overworld(mut saved: Tag, config: &WorldGenConfig) -> Tag {
+    let generated = encode(config);
+    if let Some(next) =
+        field(&generated, "dimensions").and_then(|d| field(d, "minecraft:overworld"))
+        && let Tag::Compound(fields) = &mut saved
+        && let Some((_, Tag::Compound(dims))) = fields.iter_mut().find(|(k, _)| k == "dimensions")
+        && let Some((_, stem)) = dims.iter_mut().find(|(k, _)| k == "minecraft:overworld")
+    {
+        *stem = next.clone();
+    }
+    saved
+}
+
 fn string_tag(value: &str) -> Tag {
     Tag::String(value.to_owned())
 }

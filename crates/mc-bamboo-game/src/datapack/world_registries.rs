@@ -49,6 +49,7 @@ use tracing::warn;
 #[derive(Debug)]
 pub(crate) struct WorldData {
     pub(crate) tables: WorldTables,
+    pub(crate) dimensions: generation::Dimensions,
     providers: Option<std::collections::BTreeMap<String, providers::Provider>>,
     pub(crate) frames: Arc<NetworkRegistries>,
 }
@@ -647,6 +648,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut providers = None;
     let mut state_holders = None;
     let mut generation = generation::Tables::default();
+    let mut dimensions = generation::Dimensions::default();
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -770,6 +772,15 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 };
                 tables.keyed.push(KeyedTable::new(table.name, keys, data));
                 changed.push((table.name, decoded.entries));
+            }
+            "minecraft:dimension" | "minecraft:worldgen/world_preset" => {
+                dimensions.collect(
+                    &resources,
+                    table.name,
+                    &files,
+                    &mut errors,
+                    &mut unsupported,
+                );
             }
             "minecraft:worldgen/flat_level_generator_preset" => {
                 let decoded = decode_table(table.name, &files, &mut errors, |value| {
@@ -923,7 +934,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
         ));
     }
     let trades = trades.map(Arc::new);
-    if changed.is_empty() && tables.is_core() && providers.is_none() {
+    if changed.is_empty() && tables.is_core() && providers.is_none() && dimensions.is_empty() {
         return Ok(Loaded {
             world: None,
             generation,
@@ -940,6 +951,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     Ok(Loaded {
         world: Some(WorldData {
             tables,
+            dimensions,
             providers,
             frames: Arc::new(frames),
         }),

@@ -489,6 +489,7 @@ impl PackState {
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         permission: u8,
         new_world: &crate::world_options::WorldGenConfig,
+        selection: Option<&crate::world_options::PresetSelection>,
         plugins: Option<&mc_bamboo_plugin::HookTable>,
     ) -> std::io::Result<Self> {
         use mc_bamboo_storage::world_dir::LevelSource;
@@ -522,7 +523,7 @@ impl PackState {
             };
             std::io::Error::new(error.kind(), format!("{}: {error}", file.display()))
         })?;
-        state.check_generation(dir, loaded, new_world)?;
+        state.check_generation(dir, loaded, new_world, selection)?;
         Ok(state)
     }
 
@@ -538,9 +539,14 @@ impl PackState {
         dir: &mc_bamboo_storage::world_dir::WorldDir,
         loaded: &mc_bamboo_storage::world_dir::LoadedLevel,
         new_world: &crate::world_options::WorldGenConfig,
+        selection: Option<&crate::world_options::PresetSelection>,
     ) -> std::io::Result<()> {
         use mc_bamboo_storage::world_dir::LevelSource;
-        if self.data.startup_changes.is_empty() && self.data.generation.is_none() {
+        let definitions = self.data.world.as_ref().map(|world| &world.dimensions);
+        if self.data.startup_changes.is_empty()
+            && self.data.generation.is_none()
+            && definitions.is_none_or(|d| d.is_empty())
+        {
             return Ok(());
         }
         // 和开世界后选生成参数的规则一致：读得懂的存档设置优先，否则用配置建新的。
@@ -554,25 +560,40 @@ impl PackState {
             })
             .flatten()
             .filter(|data| crate::world_gen_settings::decode(data).is_some());
-        if let Some(context) = &self.data.generation {
-            let config = saved.as_ref().and_then(crate::world_gen_settings::decode);
-            world_registries::generation::prepare(context, config.as_ref().unwrap_or(new_world))
-                .map_err(|message| {
-                    std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        format!(
-                            "{}: {message}; the world was not opened and the save is unchanged",
-                            dir.root().join("datapacks").display()
-                        ),
-                    )
-                })?;
+        let mut config = saved
+            .as_ref()
+            .and_then(crate::world_gen_settings::decode)
+            .unwrap_or_else(|| new_world.clone());
+        let preset = saved
+            .is_none()
+            .then(|| selection.map_or_else(|| new_world.level_type.id(), |s| s.key.as_str()));
+        if saved.is_none()
+            && let Some(d) = definitions
+        {
+            d.preset(&mut config, selection);
         }
-        let (settings, preset) = match saved {
-            Some(data) => (crate::world_gen_settings::with_all_stems(data), None),
-            None => (
-                crate::world_gen_settings::encode(new_world),
-                Some(new_world.level_type.id()),
-            ),
+        let baked = definitions.is_some_and(|d| d.bake(&mut config));
+        if let Some(context) = &self.data.generation {
+            world_registries::generation::prepare(context, &config).map_err(|message| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "{}: {message}; the world was not opened and the save is unchanged",
+                        dir.root().join("datapacks").display()
+                    ),
+                )
+            })?;
+        }
+        let settings = match saved {
+            Some(data) => {
+                let saved = crate::world_gen_settings::with_all_stems(data);
+                if baked {
+                    crate::world_gen_settings::with_overworld(saved, &config)
+                } else {
+                    saved
+                }
+            }
+            None => crate::world_gen_settings::encode(&config),
         };
         let conflicts = world_registries::generation::conflicts(
             &self.data.startup_changes,

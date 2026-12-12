@@ -1404,7 +1404,14 @@ mod missing_enabled_pack {
                 dir.level_dat()
             };
             let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
+                crate::datapack::PackState::open_world(
+                    dir,
+                    level,
+                    2,
+                    &Default::default(),
+                    None,
+                    None,
+                )
             });
             let error = outcome.err().unwrap().to_string();
             assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1475,7 +1482,7 @@ mod missing_enabled_pack {
         let level_before = fs::read(dir.level_dat()).unwrap();
 
         let outcome = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None, None)
         });
         let error = outcome.err().unwrap().to_string();
         assert!(error.contains(file.to_str().unwrap()), "{error}");
@@ -1507,7 +1514,7 @@ mod missing_enabled_pack {
 
         write_saved_data(&dir, "minecraft:world_gen_settings", &healthy).unwrap();
         let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None)
+            crate::datapack::PackState::open_world(dir, level, 2, &Default::default(), None, None)
         });
         assert!(opened.is_ok(), "{:?}", opened.err().map(|e| e.to_string()));
     }
@@ -1561,6 +1568,89 @@ mod missing_enabled_pack {
     }
 
     #[test]
+    fn world_presets_are_saved_before_dimension_overrides_and_reopened_by_stem() {
+        use crate::world_options::{LevelType, PresetSelection, WorldGenConfig};
+        use mc_bamboo_storage::world_dir::read_saved_data_at;
+        let tmp = D6TempDir::new("overworld-stems");
+        let dir = WorldDir::new(&tmp.0);
+        let selected = PresetSelection::from_properties("probe:ridges", "{}");
+        let preset = "data/probe/worldgen/world_preset/ridges.json";
+        let dimension = "data/minecraft/dimension/overworld.json";
+        let amplified = core_definition("minecraft/worldgen/world_preset/amplified.json");
+        let large = core_definition("minecraft/worldgen/world_preset/large_biomes.json");
+        let flat = r#"{"type":"overworld","generator":{"type":"flat","settings":{"layers":[{"block":"stone","height":7}],"structure_overrides":[]}}}"#;
+        let config = WorldGenConfig {
+            level_type: LevelType::Normal,
+            seed: 7913,
+            generate_structures: false,
+            ..Default::default()
+        };
+        let open = |seed: i64| {
+            let (_sender, receiver) = inbound::channel();
+            World::new(
+                WorldConfig {
+                    world_dir: Some(dir.root().to_owned()),
+                    world_gen: WorldGenConfig {
+                        seed,
+                        ..config.clone()
+                    },
+                    world_preset: Some(selected.clone()),
+                    ..Default::default()
+                },
+                receiver,
+            )
+        };
+        write_pack(&dir, "stems", &[(preset, amplified), (dimension, flat)]);
+        let world = open(config.seed);
+        let runtime = &world.master.global.world_gen;
+        assert_eq!(runtime.level_type, LevelType::Flat);
+        assert_eq!(runtime.flat.layers, [(mc_bamboo_data::blocks::STONE, 7)]);
+        let chunk = crate::worldgen::generate_biomes(runtime, 0, 0).unwrap();
+        assert_eq!(chunk.blocks[6][0], mc_bamboo_data::blocks::STONE);
+        assert_eq!(chunk.blocks[7][0], mc_bamboo_data::blocks::AIR);
+        world.run();
+        let saved = || read_saved_data_at(&dir.saved_data("minecraft:world_gen_settings")).unwrap();
+        let original = saved();
+        let base = crate::world_gen_settings::decode(&original).unwrap();
+        assert_eq!(base.level_type, LevelType::Amplified);
+        assert_eq!(base.seed, config.seed);
+        write_pack(&dir, "stems", &[(preset, large), (dimension, flat)]);
+        let world = open(921);
+        assert_eq!(world.master.global.world_gen.level_type, LevelType::Flat);
+        assert_eq!(world.master.global.world_gen.seed, config.seed);
+        world.run();
+        assert_eq!(saved(), original);
+        write_pack(&dir, "stems", &[(preset, large)]);
+        let world = open(922);
+        assert_eq!(
+            world.master.global.world_gen.level_type,
+            LevelType::Amplified
+        );
+        assert_eq!(world.master.global.world_gen.seed, config.seed);
+        drop(world);
+        write_pack(
+            &dir,
+            "stems",
+            &[(
+                dimension,
+                r#"{"type":"overworld","generator":{"type":"probe:unknown"}}"#,
+            )],
+        );
+        let before = snapshot(dir.root());
+        let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2, &config, Some(&selected), None)
+        });
+        assert!(
+            opened
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("minecraft:dimension minecraft:overworld")
+        );
+        assert_eq!(snapshot(dir.root()), before);
+    }
+
+    #[test]
     fn saved_flat_structure_overrides_resolve_in_the_opened_world() {
         use crate::world_options::{FlatSettings, WorldGenConfig};
         use mc_bamboo_storage::world_dir::write_saved_data;
@@ -1594,7 +1684,7 @@ mod missing_enabled_pack {
         .unwrap();
         let open = || {
             super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &config, None)
+                crate::datapack::PackState::open_world(dir, level, 2, &config, None, None)
             })
         };
         write_pack(
@@ -1659,7 +1749,7 @@ mod missing_enabled_pack {
         }"#).unwrap();
         let before = snapshot(dir.root());
         let opened = super::SaveSession::open_with(dir.root(), |dir, level| {
-            crate::datapack::PackState::open_world(dir, level, 2, &config, None)
+            crate::datapack::PackState::open_world(dir, level, 2, &config, None, None)
         });
         let error = opened.err().unwrap().to_string();
         assert!(error.contains("file/surface filters out minecraft:worldgen/material_rule minecraft:overworld_caves (used by dimension minecraft:overworld)"), "{error}");
@@ -1687,7 +1777,7 @@ mod missing_enabled_pack {
         };
         let open = |dir: &WorldDir| {
             super::SaveSession::open_with(dir.root(), |dir, level| {
-                crate::datapack::PackState::open_world(dir, level, 2, &normal, None)
+                crate::datapack::PackState::open_world(dir, level, 2, &normal, None, None)
             })
         };
         let run = |root: &std::path::Path| {
