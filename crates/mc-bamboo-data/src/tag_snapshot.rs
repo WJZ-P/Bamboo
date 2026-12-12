@@ -13,10 +13,17 @@ use crate::{
 /// Named tags in one registry, including bound empty tags.
 pub type Bindings = BTreeMap<String, Vec<i32>>;
 
+/// 只在服务端使用，成员用结构键表示，不加入同步帧。
+/// Server-only structure tags store keys and never enter the network groups.
+pub type StructureTags = BTreeMap<String, Vec<String>>;
+
 /// 未改变的组借用内置表，重新绑定的组随世界代回收。
 /// Unchanged groups borrow the core table. Rebound groups live with their generation.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct TagSnapshot {
+    /// 未覆盖时用内置结构标签。
+    /// Use core structure tags when absent.
+    pub structures: Option<Arc<StructureTags>>,
     changed: BTreeMap<&'static str, Arc<Bindings>>,
 }
 
@@ -128,7 +135,7 @@ impl TagSnapshot {
     /// 旧读者按编译时槽位取值。缺失的内置名字在此投影中占一个空槽。
     /// Older readers use compiled slots. Missing core names occupy empty slots in this projection.
     pub fn numeric_slots(&self) -> Option<TagTable> {
-        if self.changed.is_empty() {
+        if self.changed.is_empty() && self.structures.is_none() {
             return None;
         }
         let mut table = crate::tag_set::built_in_table();
@@ -176,6 +183,24 @@ fn core_group(registry: &str) -> &'static [Tag] {
 
 thread_local! {
     static PARSER: RefCell<Option<Arc<TagSnapshot>>> = const { RefCell::new(None) };
+}
+
+/// 结构补全使用解析所在世界的名字，包含显式为空的标签。
+/// Complete structure names from the parsing world, including explicitly empty tags.
+pub fn for_each_structure_tag(mut visit: impl FnMut(&str)) {
+    let bound = PARSER.with_borrow(|snapshot| match snapshot {
+        Some(snapshot) => snapshot.structures.clone(),
+        None => crate::active_tags().structures.clone(),
+    });
+    if let Some(tags) = bound {
+        for name in tags.keys() {
+            visit(name);
+        }
+    } else {
+        for (name, _) in crate::structure_map_tags::STRUCTURE_TAGS {
+            visit(name);
+        }
+    }
 }
 
 /// 读本次命令所属世界的标签。单独嵌入命令解析器的调用者沿用原标签接口。

@@ -531,9 +531,9 @@ impl ArgumentType {
                 registry: "minecraft:worldgen/structure",
             } => {
                 suggest_structures(lower, out);
-                for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
-                    suggest_tag(name, lower, out);
-                }
+                mc_bamboo_data::tag_snapshot::for_each_structure_tag(|name| {
+                    suggest_tag(name, lower, out)
+                });
             }
             // 官方 `ResourceOrIdArgument.listSuggestions` → `suggestRegistryElements`：可重载
             // 注册表里这一代的全部名字。

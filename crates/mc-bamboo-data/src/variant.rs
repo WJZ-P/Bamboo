@@ -121,12 +121,14 @@ pub trait SpawnContext {
 
 const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
 
-/// 一组结构里有没有哪个结构让 `hit` 返回真。标签按生成的结构标签表展开（成员里的 `#标签`
-/// 递归展开），不分配。
-///
-/// Whether `hit` holds for any structure of a set. Tags expand through the generated structure tag
-/// table (a `#tag` member expands recursively) without allocating.
-pub fn any_structure(set: &HolderSet, hit: &mut dyn FnMut(&str) -> bool) -> bool {
+/// 对当前世界的结构标签逐个测试，找到匹配项就停止。
+/// Test members of this world's structure tag until one matches.
+pub fn any_structure_in_tag(name: &str, hit: &mut dyn FnMut(&str) -> bool) -> bool {
+    if let Some(tags) = &crate::active_tags().structures {
+        return tags
+            .get(name)
+            .is_some_and(|keys| keys.iter().any(|key| hit(key)));
+    }
     fn tag(name: &str, depth: u8, hit: &mut dyn FnMut(&str) -> bool) -> bool {
         // 静态表里的嵌套很浅；深度上限只防环。
         // Nesting in the static table is shallow; the depth limit only guards against cycles.
@@ -144,8 +146,14 @@ pub fn any_structure(set: &HolderSet, hit: &mut dyn FnMut(&str) -> bool) -> bool
             None => hit(member),
         })
     }
+    tag(name, 0, hit)
+}
+
+/// 按本世界的绑定匹配结构集合，不分配。
+/// Check a structure set using this world's bindings without allocating.
+pub fn any_structure(set: &HolderSet, hit: &mut dyn FnMut(&str) -> bool) -> bool {
     match set {
-        HolderSet::Tag(name) => tag(name, 0, hit),
+        HolderSet::Tag(name) => any_structure_in_tag(name, hit),
         HolderSet::Direct(keys) => keys.iter().any(|key| hit(key)),
     }
 }

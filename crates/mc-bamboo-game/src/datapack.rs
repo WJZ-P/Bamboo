@@ -332,9 +332,11 @@ fn load(
     let tags = match previous.filter(|last| last.tag_snapshot == tag_snapshot) {
         Some(last) => Arc::clone(&last.bound.tags),
         None => match tag_snapshot.numeric_slots() {
-            Some(table) => {
-                Arc::new(mc_bamboo_data::TagSet::from_table(table).map_err(std::io::Error::other)?)
-            }
+            Some(table) => Arc::new(
+                mc_bamboo_data::TagSet::from_table(table)
+                    .map_err(std::io::Error::other)?
+                    .with_structures(&tag_snapshot),
+            ),
             None if enchantments.is_some() => Arc::new(
                 mc_bamboo_data::TagSet::from_table(mc_bamboo_data::tag_set::built_in_table())
                     .map_err(std::io::Error::other)?,

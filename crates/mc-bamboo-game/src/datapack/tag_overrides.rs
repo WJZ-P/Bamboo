@@ -129,6 +129,24 @@ pub(crate) fn build(
             snapshot.bind(registry, names);
         }
     }
+    const DIRECTORY: &str = "tags/worldgen/structure";
+    if !resources.unchanged(DIRECTORY, ".json", true) {
+        // 已支持的结构按核心键放置，重载不从包中重新发现结构定义。
+        // Supported structures use core keys. Reload does not rediscover structure definitions.
+        let structures = mc_bamboo_data::world_registries::CORE_TABLES
+            .iter()
+            .find(|table| table.name == "minecraft:worldgen/structure")
+            .map_or(&[][..], |table| table.keys);
+        let resolved = tags::build(
+            &tags::load(resources, DIRECTORY)?,
+            |id| structures.contains(&id).then(|| id.to_owned()),
+            String::eq,
+        );
+        snapshot.structures = match previous {
+            Some(last) if resolved.is_empty() => last.structures.clone(),
+            _ => Some(std::sync::Arc::new(resolved.into_iter().collect())),
+        };
+    }
     Ok(snapshot)
 }
 

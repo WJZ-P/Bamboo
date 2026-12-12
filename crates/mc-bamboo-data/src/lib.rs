@@ -129,6 +129,11 @@ pub fn expand_structure_map_destination(destination: &str) -> Option<Vec<String>
         }
         Some(())
     }
+    if let Some(name) = destination.strip_prefix('#')
+        && let Some(tags) = &active_tags().structures
+    {
+        return tags.get(name).cloned();
+    }
     let mut out = Vec::new();
     expand(destination, &mut std::collections::HashSet::new(), &mut out)?;
     Some(out)

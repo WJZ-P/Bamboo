@@ -1792,6 +1792,48 @@ fn filtered_frozen_tags_keep_renumbered_paintings_and_trades_until_a_named_resul
 }
 
 #[test]
+fn structure_tags_reload_for_maps_variants_and_suggestions_without_network_ids() {
+    use mc_bamboo_data::{expand_structure_map_destination as expand, tag_snapshot, variant};
+    let packs = Packs::new("structure-tags");
+    packs.pack("one");
+    let path = "one/data/probe/tags/worldgen/structure/target.json";
+    packs.write(path, r##"{"values":["#minecraft:eye_of_ender_located","minecraft:stronghold",{"id":"probe:missing","required":false}]}"##);
+    packs.write(
+        "one/data/minecraft/tags/worldgen/structure/cats_spawn_as_black.json",
+        r##"{"replace":true,"values":["#probe:target"]}"##,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let old = Arc::clone(&world.global.packs.data);
+    let check = |data: &DataGeneration, wanted: &str| {
+        let _bound = data.bind();
+        assert_eq!(expand("#probe:target").unwrap(), [wanted]);
+        assert!(variant::any_structure_in_tag(
+            "minecraft:cats_spawn_as_black",
+            &mut |key| key == wanted
+        ));
+        assert!(
+            !data
+                .tag_snapshot
+                .network_groups()
+                .any(|(key, _)| key == "minecraft:worldgen/structure")
+        );
+        let mut seen = false;
+        data.tag_snapshot.with_parser(|| {
+            tag_snapshot::for_each_structure_tag(|key| seen |= key == "probe:target")
+        });
+        assert!(seen);
+    };
+    check(&old, "minecraft:stronghold");
+    packs.write(path, r#"{"values":["minecraft:fortress"]}"#);
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    check(&world.global.packs.data, "minecraft:fortress");
+    check(&old, "minecraft:stronghold");
+}
+
+#[test]
 fn named_item_bindings_and_recipe_candidates_commit_together() {
     let packs = Packs::new("transaction-item-tags");
     let mut world = harness(&[], &[]);
