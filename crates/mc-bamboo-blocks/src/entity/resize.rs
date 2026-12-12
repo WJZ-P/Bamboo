@@ -7,6 +7,29 @@ use mc_bamboo_core::{Aabb, Axis, Vec3, mth};
 use super::{Entity, ctx::BlockView};
 use crate::CollisionContext;
 
+/// 载具移除时在乘客碰撞盒内找最近的无碰撞落点。
+/// Find the nearest free dismount inside the passenger box when the vehicle is removed.
+pub fn removed_vehicle_landing(
+    view: &dyn BlockView,
+    context: CollisionContext,
+    feet: Vec3,
+    (width, height): (f64, f64),
+) -> Vec3 {
+    if width > 4.0 || height > 4.0 {
+        return feet;
+    }
+    let offset = Vec3::new(0.0, height / 2.0, 0.0);
+    let center = feet.add(offset);
+    find_free_position(
+        view,
+        context,
+        of_size(center, width, height, width),
+        center,
+        [width, height, width],
+    )
+    .map_or(feet, |free| free.add(Vec3::new(0.0, -height / 2.0, 0.0)))
+}
+
 /// `Entity.fudgePositionAfterSizeChange`：先尝试新尺寸，宽高同时增大时再尝试保留旧高度。
 ///
 /// `Entity.fudgePositionAfterSizeChange`: try the new size first and retry at the old

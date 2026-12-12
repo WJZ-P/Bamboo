@@ -307,13 +307,14 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Spectator {
         return;
     }
+    let owner = *player.uuid.as_bytes();
+    let creative = player.game_mode == GameMode::Creative;
+    let default_reach = player.bounding_box().inflate(1.0, 0.5, 1.0);
     let reach = player
         .riding
         .vehicle
-        .and_then(|vehicle| crate::riding::pickup_reach(region, player, vehicle))
-        .unwrap_or_else(|| player.bounding_box().inflate(1.0, 0.5, 1.0));
-    let owner = *player.uuid.as_bytes();
-    let creative = player.game_mode == GameMode::Creative;
+        .and_then(|vehicle| crate::riding::pickup_reach(region, id, vehicle))
+        .unwrap_or(default_reach);
     // 官方 `Player.aiStep` 用一次 `Level.getEntities(this, aabb)` 按实体分区
     // 顺序（`SectionPos.asLong` 升序）取候选：经验球和非经验球都在这个顺序里，
     // 最后 `Util.getRandom(orbs, random)` 只挑一颗。`for_each_in_section_order`

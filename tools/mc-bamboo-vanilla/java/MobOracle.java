@@ -37974,6 +37974,22 @@ public final class MobOracle {
             boat.interact(2, 0, 0, MAIN, false).input(6, 0, true).input(8, 0, false);
             all.add(boat);
 
+            for (boolean destroyed : new boolean[] {false, true}) {
+                Sc sc = new Sc(destroyed ? "rider_pickup_destroyed" : "rider_pickup_dismount", 9);
+                sc.trace = true;
+                sc.entity("oak_boat", 5.5, 64.0, 0.5);
+                sc.entity("delayed_diamond", destroyed ? 6.7 : 7.6, 64.0, 0.5);
+                sc.player();
+                sc.interact(2, 0, 0, MAIN, false);
+                if (destroyed) {
+                    sc.player(5.5, 64.0, -2.5, 0.0F, 0.0F).addProperty("mode", 1);
+                    sc.attack(5, 1, 0);
+                } else {
+                    sc.input(5, 0, true).input(6, 0, false);
+                }
+                all.add(sc);
+            }
+
             for (String kind : List.of("edge", "above", "orb", "return")) {
                 Sc sc = new Sc("rider_pickup_" + kind, 14);
                 sc.trace = true;
@@ -40004,8 +40020,9 @@ public final class MobOracle {
                     int mined = player.getInventory().countItem(Items.DIAMOND_ORE);
                     int damage = player.getMainHandItem().getDamageValue();
                     pickups.add(spawnInts(player.isPassenger() ? 1 : 0, gems, player.totalExperience, mined, damage));
+                    boolean off = scene.name.endsWith("_dismount") || scene.name.endsWith("_destroyed");
                     if (tick == scene.ticks && (mining ? damage != 2
-                            : !player.isPassenger() || gems + player.totalExperience == 0)) {
+                            : player.isPassenger() == off || gems + player.totalExperience == 0)) {
                         throw new IllegalStateException(scene.name);
                     }
                 }

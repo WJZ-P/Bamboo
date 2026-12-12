@@ -1592,6 +1592,9 @@ struct TakenSlot {
 /// longer in the table, so it reads this record instead.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DepartedVehicle {
+    /// 离表前的脚底高度，用于乘客下车落位。
+    /// Feet height at removal for the passenger's dismount.
+    pub y: f64,
     /// 那时载具身上的效果（`getActiveEffects()` 的顺序）。杀死和丢弃（`KILLED` /
     /// `DISCARDED`）在 `LivingEntity.remove` 里先 `triggerOnDeathMobEffects` 清空效果，
     /// 再 `setRemoved`，所以只有卸载才留着。
@@ -3500,6 +3503,7 @@ impl EntityStore {
         );
         let uuid = entry.public.uuid;
         let vehicle = entry.public.vehicle;
+        let vehicle_y = entry.public.position.y;
         let passengers = std::mem::take(&mut entry.public.passengers);
         let caravan = match &entry.public.kind {
             KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
@@ -3525,7 +3529,7 @@ impl EntityStore {
         self.grid_remove_range(row, sections);
         self.free.push(row);
         self.release_uuid(uuid, uid);
-        self.cut_departed_links(uid, vehicle, &passengers, caravan, effects);
+        self.cut_departed_links(uid, vehicle_y, vehicle, &passengers, caravan, effects);
     }
 
     /// [`Self::with_mut`] 的回调把实体标成 removed：这一行当场离表。行已经从槽位里
@@ -3581,7 +3585,14 @@ impl EntityStore {
             .mob()
             .and_then(|mob| mob.equine.as_ref())
             .map(|equine| equine.caravan);
-        self.cut_departed_links(uid, entity.vehicle, &entity.passengers, caravan, Vec::new());
+        self.cut_departed_links(
+            uid,
+            entity.position.y,
+            entity.vehicle,
+            &entity.passengers,
+            caravan,
+            Vec::new(),
+        );
         if let Some(log) = &mut self.departure_log {
             log.push(entity.clone());
         }
@@ -3643,6 +3654,7 @@ impl EntityStore {
     fn cut_departed_links(
         &mut self,
         uid: EntityUid,
+        y: f64,
         vehicle: Option<EntityUid>,
         passengers: &crate::entity::riding::Passengers,
         caravan: Option<super::mob::equine::caravan::Links>,
@@ -3679,6 +3691,7 @@ impl EntityStore {
             self.note_departed_vehicle(
                 uid,
                 DepartedVehicle {
+                    y,
                     effects,
                     passengers: passengers.to_vec(),
                 },

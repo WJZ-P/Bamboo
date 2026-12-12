@@ -129,7 +129,7 @@
 | `ender_pearl` | `player_event_pearl_order_pearl_first`、`player_event_pearl_order_arrow_first` | 珍珠与箭同刻命中 |
 | `pearl_riding` | `player_event_pearl_order_riding_pearl_first`、`player_event_pearl_order_riding_arrow_first` | 骑乘者珍珠和箭同刻命中 |
 | `pearl_portal_cooldown` | `player_event_pearl_order_portal_pearl_first`、`player_event_pearl_order_portal_arrow_first` | 传送门冷却中的珍珠和箭同刻命中 |
-| `rider_pickup` | `player_event_rider_pickup_edge`、`player_event_rider_pickup_above`、`player_event_rider_pickup_orb`、`player_event_rider_pickup_return` | 移船后船侧、上方掉落物和经验球的拾取刻 |
+| `rider_pickup` | `player_event_rider_pickup_edge`、`player_event_rider_pickup_above`、`player_event_rider_pickup_orb`、`player_event_rider_pickup_return`、`player_event_rider_pickup_dismount`、`player_event_rider_pickup_destroyed` | 移船后、主动下船和船被摧毁当刻的物品与经验拾取 |
 | `wind_charge` | `player_event_hurt_pvp_shot_wind_charge` | 命中玩家的冲量 |
 | `experience_bottle` | `thrown_experience_bottle` | 命中后生成经验球 |
 | `mace` | `player_event_hurt_pvp_mace_smash` | 重锤下砸 |

@@ -7198,6 +7198,7 @@ impl<'a> World<'a> {
             self.level.entities_table_mut().note_departed_vehicle(
                 vehicle.id,
                 crate::entity::DepartedVehicle {
+                    y: vehicle.position.y,
                     effects: Vec::new(),
                     passengers: list.clone(),
                 },

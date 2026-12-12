@@ -705,9 +705,10 @@ fn mount_boat(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    player.yaw = yaw;
-    player.head_yaw = yaw;
-    player.pitch = 0.0;
+    // 船只限制乘客相对船头的转角，下船方向取决于乘客朝向。
+    // Boats only clamp relative yaw. Dismount direction depends on the passenger's yaw.
+    let delta = wrap_degrees(player.yaw - yaw);
+    player.yaw = player.yaw + delta.clamp(-105.0, 105.0) - delta;
     player.riding.vehicle = Some(vehicle);
     player.riding.last_vehicle = Some(vehicle);
     player.riding.first_good = position;
@@ -867,13 +868,37 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
     if rejects_ride(region, id.0, vehicle, false, reason) {
         return false;
     }
-    // 官方 `stopRiding → dismountVehicle → getDismountLocationForPassenger`：先按载具
-    // 现在的姿态找落点，再摘关系。载具已经不在表里时官方也保持原位。
+    let target = dismount_target(region, id, vehicle);
+    // 官方 `Entity.stopRiding` → `removeVehicle`：`Entity.removePassenger` 先给乘客 60 刻冷却，
+    // 玩家的 `Player.removeVehicle` 随后又把它清成 0，所以玩家下车后马上就能再上。
     //
-    // Vanilla `stopRiding → dismountVehicle → getDismountLocationForPassenger`: find
-    // the spot from the vehicle's current pose, then clear the links. A vehicle that
-    // already left the table leaves the player where it is, as vanilla does.
-    let target = region.entities.public_at(vehicle).and_then(|public| {
+    // Vanilla `Entity.stopRiding` → `removeVehicle`: `Entity.removePassenger` sets a
+    // 60-tick cooldown, then `Player.removeVehicle` clears it, so a player may mount
+    // again right away.
+    if unlink(region, id, target, 0) {
+        teleport_after_dismount(region, id);
+        return true;
+    }
+    false
+}
+
+fn dismount_target(region: &mut Region, id: PlayerId, vehicle: EntityUid) -> Option<Vec3> {
+    let player = region.players.get(&id)?;
+    if let Some(departed) = region.entities.departed_vehicle(vehicle) {
+        let mut feet = player.position();
+        feet.y = feet.y.max(departed.y);
+        let context = crate::player_move::move_context(player);
+        let bb = player.bounding_box_at(Vec3::new(0.0, 0.0, 0.0));
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        return Some(mc_bamboo_blocks::entity::removed_vehicle_landing(
+            &world,
+            context,
+            feet,
+            (bb.max_x - bb.min_x, bb.max_y),
+        ));
+    }
+    region.entities.public_at(vehicle).and_then(|public| {
         if matches!(public.kind, KindPublic::Boat(_)) {
             // `AbstractBoat.getDismountLocationForPassenger`：
             // `getCollisionHorizontalEscapeVector(bbWidth*SQRT_OF_TWO, ...)` +
@@ -960,18 +985,7 @@ pub(crate) fn dismount_with_reason(region: &mut Region, id: PlayerId, reason: Ri
             f64::from(height),
             public.yaw,
         )
-    });
-    // 官方 `Entity.stopRiding` → `removeVehicle`：`Entity.removePassenger` 先给乘客 60 刻冷却，
-    // 玩家的 `Player.removeVehicle` 随后又把它清成 0，所以玩家下车后马上就能再上。
-    //
-    // Vanilla `Entity.stopRiding` → `removeVehicle`: `Entity.removePassenger` sets a
-    // 60-tick cooldown, then `Player.removeVehicle` clears it, so a player may mount
-    // again right away.
-    if unlink(region, id, target, 0) {
-        teleport_after_dismount(region, id);
-        return true;
-    }
-    false
+    })
 }
 
 /// `Entity.setRemoved` 里的 `stopRiding`：已经被移除的玩家（死后第 20 刻、提前重生）
@@ -1324,14 +1338,27 @@ fn passenger_offset(
 /// Player.aiStep 在 positionRider 之后执行。这里只投影本刻座位，不提前更新骑乘统计。
 /// Player.aiStep runs after positionRider. Project the current seat without advancing riding statistics.
 pub(crate) fn pickup_reach(
-    region: &Region,
-    player: &crate::player::Player,
+    region: &mut Region,
+    id: PlayerId,
     vehicle: EntityUid,
 ) -> Option<mc_bamboo_core::Aabb> {
-    let public = region.entities.public_at(vehicle)?;
-    if public.removed || !public.passengers.contains(&player.id.0) {
-        return None;
+    let player = region.players.get(&id)?;
+    let public = region.entities.public_at(vehicle);
+    // 本刻下车时只用落地后的玩家碰撞盒，摘链和同步仍交给骑乘阶段。
+    // Use the dismounted player's box on this tick. Leave unlinking and sync to the riding phase.
+    if player.sync.shift_key_down
+        || public.is_none_or(|p| p.removed || !p.passengers.contains(&id.0))
+    {
+        let feet = dismount_target(region, id, vehicle)?;
+        return Some(
+            region
+                .players
+                .get(&id)?
+                .bounding_box_at(feet)
+                .inflate(1.0, 0.5, 1.0),
+        );
     }
+    let public = public?;
     let scale = player.attributes.value(attribute::SCALE) as f32;
     let rider = player.bounding_box_at(seat(public, player.id, scale, region.tick.game_time()));
     let mount = public.bounding_box();
