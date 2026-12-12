@@ -977,10 +977,17 @@ impl Server {
             #[cfg(test)]
             world_stop_timeout,
         } = self;
-        spawn_admin_writer(Arc::clone(&shared), message_receiver, inbox_sender);
+
         let slots = Arc::new(Semaphore::new(shared.config.max_pre_play_connections));
         let cancel = CancellationToken::new();
         let tasks = TaskTracker::new();
+        if shared.config.management.is_some()
+            && let Err(error) = crate::management::start(&shared, &tasks, cancel.clone()).await
+        {
+            error!(%error,"failed to start management server");
+            return None;
+        }
+        spawn_admin_writer(Arc::clone(&shared), message_receiver, inbox_sender);
         if shared.config.enable_rcon
             && let Ok(address) = listener.local_addr()
         {

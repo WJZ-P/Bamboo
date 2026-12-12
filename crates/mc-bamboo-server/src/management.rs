@@ -54,3 +54,105 @@ impl std::fmt::Debug for ManagementConfig {
             .finish_non_exhaustive()
     }
 }
+
+mod protocol;
+#[cfg(test)]
+mod tests;
+mod websocket;
+#[cfg(feature = "oracle-samples")]
+pub use protocol::management_discovery;
+
+use crate::server::Shared;
+use std::{io, path::Path, sync::Arc};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, BufReader},
+    net::TcpListener,
+    time::timeout,
+};
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use websocket::{DEADLINE, Event};
+
+pub(crate) async fn start(
+    shared: &Arc<Shared>,
+    tasks: &TaskTracker,
+    stop: CancellationToken,
+) -> io::Result<()> {
+    let Some(config) = shared.config.management.as_deref() else {
+        return Ok(());
+    };
+    let base = shared
+        .config
+        .properties_directory
+        .as_deref()
+        .unwrap_or(Path::new("."));
+    let tls = websocket::security(config, base)?;
+    let port =
+        u16::try_from(config.port).map_err(|_| io::Error::other("invalid management port"))?;
+    let listener = TcpListener::bind((config.host.as_str(), port)).await?;
+    tracing::info!(address=%listener.local_addr()?,tls=tls.is_some(),"management listener ready");
+    let shared = shared.clone();
+    let clients = tasks.clone();
+    let slots = Arc::new(tokio::sync::Semaphore::new(
+        shared.config.max_pre_play_connections,
+    ));
+    tasks.spawn(async move {
+        loop {
+            let accepted = tokio::select! {
+                biased;
+                ()=stop.cancelled()=>return,
+                a=listener.accept()=>a,
+            };
+            let Ok((stream, _)) = accepted else { return };
+            let Ok(permit) = slots.clone().try_acquire_owned() else {
+                continue;
+            };
+            let shared = shared.clone();
+            let tls = tls.clone();
+            let stop = stop.clone();
+            clients.spawn(async move {
+                let _permit = permit;
+                let client = async {
+                    if let Some(tls) = tls {
+                        let stream = timeout(DEADLINE, tls.accept(stream))
+                            .await?
+                            .map_err(io::Error::other)?;
+                        serve(stream, &shared).await
+                    } else {
+                        serve(stream, &shared).await
+                    }
+                };
+                tokio::select! {
+                    ()=stop.cancelled()=>(),
+                    _=client=>(),
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: &Shared) -> io::Result<()> {
+    let mut stream = BufReader::new(stream);
+    let Some(config) = shared.config.management.as_deref() else {
+        return Ok(());
+    };
+    timeout(DEADLINE, websocket::upgrade(&mut stream, config)).await??;
+    let mut reader = websocket::Reader::default();
+    loop {
+        match reader.read(&mut stream).await? {
+            Event::Close(bytes) => return websocket::write(&mut stream, 8, &bytes).await,
+            Event::Ping(bytes) => websocket::write(&mut stream, 10, &bytes).await?,
+            Event::Text(text) => {
+                if let Some(reply) = protocol::respond(&text, |name, _| async move {
+                    Err(format!(
+                        "Method cannot be dispatched pre server initialization: {name}"
+                    ))
+                })
+                .await
+                {
+                    websocket::write(&mut stream, 1, reply.as_bytes()).await?;
+                }
+            }
+        }
+    }
+}

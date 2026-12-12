@@ -235,6 +235,8 @@ mod loot_oracle;
 #[cfg(feature = "oracle")]
 mod machine;
 #[cfg(feature = "oracle")]
+mod management_oracle;
+#[cfg(feature = "oracle")]
 mod map_oracle;
 #[cfg(feature = "oracle")]
 mod menu;
@@ -563,6 +565,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla poi-oracle <java 路径> [--show N] [--break-self-test NAME]
       mc-bamboo-vanilla storage <java 路径> [--show N]
       mc-bamboo-vanilla saved-data <java 路径>
+      mc-bamboo-vanilla management-oracle <java 路径> [--break-self-test]
       mc-bamboo-vanilla admin-lists <java 路径>
       mc-bamboo-vanilla map-oracle <java 路径> [--explorer | --break color|save|packet|fluid|banner-toggle|banner-check|map-extend]
       mc-bamboo-vanilla player-attributes <java 路径> [--cases N] [--mining-cases N] [--seed S] [--show N] [--break-self-test]
@@ -712,6 +715,10 @@ fn run() -> Result<(), String> {
         ["storage", java, ref options @ ..] => storage_oracle(java, options),
         ["poi-oracle", java, ref options @ ..] => poi_oracle_cli(java, options),
         ["saved-data", java] => saved_data_cli(java),
+        #[cfg(feature = "oracle")]
+        ["management-oracle", java] => management_oracle::run(java, false),
+        #[cfg(feature = "oracle")]
+        ["management-oracle", java, "--break-self-test"] => management_oracle::run(java, true),
         ["admin-lists", java] => admin_lists_cli(java),
         ["map-oracle", java, ref options @ ..] => map_oracle_cli(java, options),
         ["player-attributes", java, ref options @ ..] => player_attributes_oracle(java, options),

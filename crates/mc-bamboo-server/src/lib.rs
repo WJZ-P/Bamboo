@@ -30,6 +30,8 @@ pub use config::{
 };
 pub use event::{PlayerInfo, ServerEvent};
 pub use management::ManagementConfig;
+#[cfg(feature = "oracle-samples")]
+pub use management::management_discovery;
 pub use mc_bamboo_plugin::{PluginInfo, PluginSource, PluginState, SkipReason};
 pub use mc_bamboo_protocol::{GAME_VERSION, PROTOCOL_VERSION};
 pub use server::{Server, ServerHandle};
