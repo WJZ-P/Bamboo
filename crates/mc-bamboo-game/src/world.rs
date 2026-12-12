@@ -1289,6 +1289,9 @@ impl World {
             // 「岛的随机源」第 4 条、8.2 第 6 条），不碰任何岛的。
             // With several islands the weather (its cycle and `/weather`
             // durations) uses the master's own random source (plan 3.3, 8.2 item 6).
+            world.master.global.spawners = Some(crate::village_spawn::Schedule::new(
+                crate::region::unique_seed(),
+            ));
             world.master.global.weather_random = Some(mc_bamboo_blocks::random::LevelRandom::new(
                 crate::region::unique_seed(),
             ));
@@ -2963,6 +2966,12 @@ impl World {
         self.other_dimension_preludes();
         if !self.master.global.plugin_world_effects.is_empty() {
             self.drain_plugin_world_events();
+        }
+        if simulate && self.master.global.spawners.is_some() {
+            let rules = self.master.global.rules().block_snapshot();
+            if let Some(schedule) = &mut self.master.global.spawners {
+                schedule.advance(&self.islands, rules);
+            }
         }
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
         // Publish again after weather, skip and time; this tick's block logic reads it.

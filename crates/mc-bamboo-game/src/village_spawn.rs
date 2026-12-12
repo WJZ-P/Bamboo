@@ -2,24 +2,75 @@
 //!
 //! 官方把它们登记在主世界的 `customSpawners` 里，排在 `PatrolSpawner` 之后、
 //! `WanderingTraderSpawner` 之前；`tickCustomSpawners` 只在 `SPAWN_MOBS` 打开时调，
-//! `spawnEnemies` 是 `SPAWN_MOBS && SPAWN_MONSTERS`。两个都不存档，每岛一份，岛拆分时
-//! 两边各带一份。
+//! `spawnEnemies` 是 `SPAWN_MOBS && SPAWN_MONSTERS`。两个都不存档。
 //!
 //! The island tick's two village custom spawners: vanilla `CatSpawner` and
 //! `VillageSiege`. Vanilla registers them in the overworld's `customSpawners` after
 //! `PatrolSpawner` and before `WanderingTraderSpawner`; `tickCustomSpawners` only runs
 //! with `SPAWN_MOBS` on, and `spawnEnemies` is `SPAWN_MOBS && SPAWN_MONSTERS`. Neither is
-//! saved; there is one per island and a split carries one to each side.
+//! saved.
 
 use mc_bamboo_blocks::{
     World,
-    entity::mob::village_spawners::{SiegePlayer, VillageSiege},
+    entity::mob::{
+        phantom_spawner::PhantomSpawner,
+        village_spawners::{CatSpawner, SiegePlayer, VillageSiege},
+    },
 };
-use mc_bamboo_core::Vec3;
 use mc_bamboo_data::dimension::DimId;
 use mc_bamboo_protocol::packet::play::GameMode;
 
-use crate::region::Region;
+use crate::{PlayerId, island::Islands, region::Region};
+
+/// 多岛时主世界的一次调度。 / One overworld decision for all islands.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Plan {
+    pub(crate) phantom: bool,
+    cat: Option<PlayerId>,
+}
+
+pub(crate) struct Schedule {
+    random: mc_bamboo_blocks::random::LegacyRandom,
+    cats: CatSpawner,
+    phantoms: PhantomSpawner,
+    pub(crate) plan: Plan,
+}
+
+impl Schedule {
+    pub(crate) fn new(seed: i64) -> Self {
+        Self {
+            random: mc_bamboo_blocks::random::LegacyRandom::new(seed),
+            cats: CatSpawner::default(),
+            phantoms: PhantomSpawner::default(),
+            plan: Plan::default(),
+        }
+    }
+
+    pub(crate) fn advance(&mut self, islands: &Islands, rules: mc_bamboo_blocks::BlockGameRules) {
+        self.plan = Plan::default();
+        if !rules.spawn_mobs {
+            return;
+        }
+        self.plan.phantom = self
+            .phantoms
+            .advance(&self.random, crate::phantom_spawn::spawner_rules(rules));
+        if self.cats.advance() {
+            // 按玩家编号排，拆合岛不会改变同一抽签对应的玩家。
+            // Sort by player id so a split or merge cannot change the outcome of a draw.
+            let mut alive: Vec<_> = islands
+                .parked()
+                .filter(|island| has_custom_spawners(&island.region))
+                .flat_map(|island| island.region.players.values())
+                .filter(|p| !p.health.is_dead_or_dying())
+                .map(|p| p.id)
+                .collect();
+            if !alive.is_empty() {
+                alive.sort_unstable();
+                self.plan.cat = Some(alive[self.random.next_int(alive.len() as i32) as usize]);
+            }
+        }
+    }
+}
 
 /// 这个岛的维度有没有自定义刷怪器：官方 `MinecraftServer.createLevels` 只给主世界登记
 /// 幻翼、巡逻队、刷猫、围城、流浪商人五个，下界和末地是空表。
@@ -40,14 +91,30 @@ pub(crate) fn tick(region: &mut Region) {
         return;
     }
     let spawn_enemies = rules.spawn_mobs && rules.spawn_monsters;
-    // `getPlayers(LivingEntity::isAlive)`：活着的玩家，旁观者也算。
-    // `getPlayers(LivingEntity::isAlive)`: living players, spectators included.
-    let alive: Vec<Vec3> = region
-        .players
-        .values()
-        .filter(|player| !player.health.is_dead_or_dying())
-        .map(|player| player.position())
-        .collect();
+    let cat = match region.global.spawn_plan {
+        Some(plan) => plan
+            .cat
+            .and_then(|id| region.players.get(&id))
+            .filter(|p| !p.health.is_dead_or_dying())
+            .map(|p| p.position()),
+        None if region.cat_spawner.advance() => {
+            let alive = || {
+                region
+                    .players
+                    .values()
+                    .filter(|p| !p.health.is_dead_or_dying())
+            };
+            let count = alive().count();
+            if count == 0 {
+                None
+            } else {
+                alive()
+                    .nth(region.random.source().next_int(count as i32) as usize)
+                    .map(|p| p.position())
+            }
+        }
+        None => None,
+    };
     // `level.players()`：全部玩家，旁观者在围城里跳过。
     // `level.players()`: every player; the siege skips spectators.
     let everyone: Vec<SiegePlayer> = region
@@ -58,16 +125,16 @@ pub(crate) fn tick(region: &mut Region) {
             spectator: player.game_mode == GameMode::Spectator,
         })
         .collect();
-    let mut cats = region.cat_spawner;
     let mut siege: VillageSiege = region.village_siege;
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        cats.tick(&mut world, &alive);
+        if let Some(player) = cat {
+            CatSpawner::try_spawn(&mut world, player);
+        }
         siege.tick(&mut world, &everyone, spawn_enemies);
         world.into_effects()
     };
-    region.cat_spawner = cats;
     region.village_siege = siege;
     crate::interaction::send_effects(region, None, &effects);
 }
@@ -92,6 +159,100 @@ mod tests {
             region.cat_spawner.next_tick,
             region.wandering_trader_spawner.tick_delay,
         )
+    }
+
+    fn island(id: u32) -> Box<crate::island::Island> {
+        Box::new(crate::island::Island::new(
+            id,
+            Region::new(2, 20, false),
+            Default::default(),
+        ))
+    }
+
+    #[test]
+    fn custom_spawn_clocks_survive_moving_players_between_islands() {
+        use super::{Islands, PlayerId, Schedule};
+        use crate::{global::Global, player::Player};
+        use mc_bamboo_protocol::packet::play::GameMode;
+        let mut islands = Islands::new(island(0));
+        islands.insert(island(1));
+        for (id, owner) in [(1, 1), (2, 0)] {
+            islands
+                .get_mut(owner)
+                .unwrap()
+                .region
+                .insert_player(Player::new(
+                    PlayerId(id),
+                    uuid::Uuid::from_u128(id as u128),
+                    format!("Viewer{id}"),
+                    GameMode::Survival,
+                    Default::default(),
+                    Default::default(),
+                ));
+        }
+        let mut global = Global::default();
+        global.spawners = Some(Schedule::new(39));
+        let random = mc_bamboo_blocks::random::LegacyRandom::new(39);
+        let mut phantom = 0;
+        let mut cat = 0;
+        for tick in 0..6001 {
+            if tick == 1111 || tick == 3535 {
+                let (from, to) = if tick == 1111 { (1, 0) } else { (0, 1) };
+                let player = islands
+                    .get_mut(from)
+                    .unwrap()
+                    .region
+                    .remove_player(PlayerId(1))
+                    .unwrap();
+                islands.get_mut(to).unwrap().region.insert_player(player);
+            }
+            let mut rules = mc_bamboo_blocks::BlockGameRules::vanilla();
+            rules.spawn_mobs = !(2000..2020).contains(&tick);
+            rules.spawn_phantoms = !(100..400).contains(&tick);
+            let mut due = false;
+            let mut chosen = None;
+            if rules.spawn_mobs {
+                if rules.spawn_phantoms {
+                    phantom -= 1;
+                    if phantom <= 0 {
+                        phantom += (60 + random.next_int(60)) * 20;
+                        due = true;
+                    }
+                }
+                cat -= 1;
+                if cat <= 0 {
+                    cat = 1200;
+                    chosen = Some(PlayerId(1 + random.next_int(2)));
+                }
+            }
+            let schedule = global.spawners.as_mut().unwrap();
+            schedule.advance(&islands, rules);
+            assert_eq!(
+                (schedule.cats.next_tick, schedule.phantoms.next_tick),
+                (cat, phantom)
+            );
+            if chosen.is_some() || due || tick % 100 == 0 {
+                let mut selected = Vec::new();
+                for island in islands.parked_mut() {
+                    let r = &mut island.region;
+                    global.publish(r);
+                    let plan = r.global.spawn_plan.unwrap();
+                    assert_eq!(plan.phantom, due);
+                    if let Some(id) = plan.cat
+                        && r.players.contains_key(&id)
+                    {
+                        selected.push(id);
+                    }
+                    crate::phantom_spawn::tick(r);
+                    super::tick(r);
+                    assert_eq!(
+                        (r.cat_spawner.next_tick, r.phantom_spawner.next_tick),
+                        (0, 0)
+                    );
+                }
+                assert_eq!(selected.as_slice(), chosen.as_slice());
+            }
+        }
     }
 
     #[test]

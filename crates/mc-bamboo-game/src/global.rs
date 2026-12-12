@@ -353,6 +353,7 @@ pub(crate) struct Global {
     /// `None` with one island: the weather uses that island's `Level.random`
     /// as vanilla does.
     pub(crate) weather_random: Option<mc_bamboo_blocks::random::LevelRandom>,
+    pub(crate) spawners: Option<crate::village_spawn::Schedule>,
     /// 全服一份的 `WanderingTraderData`（`data/minecraft/wandering_trader.dat`）。
     ///
     /// The one `WanderingTraderData` (`data/minecraft/wandering_trader.dat`).
@@ -505,6 +506,7 @@ impl Default for Global {
             shadow: false,
             random_sequences: mc_bamboo_loot::RandomSequences::new(crate::world_state::WORLD_SEED),
             weather_random: None,
+            spawners: None,
             world_gen: crate::world_options::WorldGenConfig::default(),
             properties: crate::server_properties::ServerProperties::default(),
             wandering_trader_data: mc_bamboo_blocks::entity::mob::wandering_trader_spawner::WanderingTraderData::default(),
@@ -791,6 +793,7 @@ impl Global {
             lodestones: Arc::clone(&self.lodestones.facts[dim]),
             waypoints: Arc::clone(&self.waypoints),
             wandering_trader_data: self.wandering_trader_data,
+            spawn_plan: self.spawners.as_ref().map(|s| s.plan),
             templates: self.packs.templates.clone(),
             data: Arc::clone(&self.packs.data),
             functions_on_islands: self.functions_on_islands,
@@ -1339,6 +1342,7 @@ impl Global {
 /// the three command booleans) are ready-made hot-path copies published along.
 #[derive(Clone)]
 pub(crate) struct GlobalView {
+    pub(crate) spawn_plan: Option<crate::village_spawn::Plan>,
     pub(crate) ticking: crate::tick_rate::TickSnapshot,
     pub(crate) time: GameTime,
     /// 主世界时钟。

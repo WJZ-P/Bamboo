@@ -753,9 +753,8 @@ impl Region {
             partitioning: self.partitioning.fresh_like(),
             dirty,
             sleep: crate::sleep::SleepStatus::default(),
-            // 官方只有一个刷怪器；拆岛时两边从同一个倒数继续，合并时吸收方保留自己的。
-            // Vanilla has one spawner; a split continues both from the same countdown,
-            // and a merge keeps the absorber's.
+            // 多岛从主控快照取刷新时机，本地倒数只供单岛驱动使用。
+            // Multiple islands read the master's plan. Only a single island runs local timers.
             phantom_spawner: self.phantom_spawner,
             wandering_trader_spawner: self.wandering_trader_spawner,
             cat_spawner: self.cat_spawner,

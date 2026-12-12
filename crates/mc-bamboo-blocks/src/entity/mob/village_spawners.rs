@@ -43,17 +43,30 @@ impl CatSpawner {
     /// are the feet of `getPlayers(LivingEntity::isAlive)` in `ServerLevel.players()`
     /// order; the caller only runs it with `SPAWN_MOBS` on, like `tickCustomSpawners`.
     pub fn tick(&mut self, world: &mut World, alive_players: &[Vec3]) {
-        self.next_tick -= 1;
-        if self.next_tick > 0 {
+        if !self.advance() {
             return;
         }
-        self.next_tick = CAT_TICK_DELAY;
         // `getRandomPlayer()`：名单空着时不取数。
         // `getRandomPlayer()`: an empty list draws nothing.
         if alive_players.is_empty() {
             return;
         }
         let player = alive_players[world.random().next_int(alive_players.len() as i32) as usize];
+        Self::try_spawn(world, player);
+    }
+
+    /// 每个主世界只推进一次。 / Advance only once for the entire overworld.
+    pub fn advance(&mut self) -> bool {
+        self.next_tick -= 1;
+        if self.next_tick > 0 {
+            return false;
+        }
+        self.next_tick = CAT_TICK_DELAY;
+        true
+    }
+
+    /// 在抽中的那名玩家附近尝试。 / Attempt near the single chosen player.
+    pub fn try_spawn(world: &mut World, player: Vec3) {
         let dx = (8 + world.random().next_int(24)) * sign(world.random().next_boolean());
         let dz = (8 + world.random().next_int(24)) * sign(world.random().next_boolean());
         let pos = BlockPos::containing(player).offset(dx, 0, dz);

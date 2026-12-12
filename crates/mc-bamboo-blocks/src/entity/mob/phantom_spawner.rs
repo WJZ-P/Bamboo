@@ -64,17 +64,35 @@ impl PhantomSpawner {
     /// `PhantomSpawner.tick(level, spawnEnemies)`: with `spawn_mobs` off vanilla
     /// never calls `tickCustomSpawners`, so this does nothing and draws nothing.
     pub fn tick(&mut self, world: &mut World, players: &[SpawnerPlayer], rules: SpawnerRules) {
+        if self.advance(world.random(), rules) {
+            Self::try_spawn(world, players, rules.has_sky_light);
+        }
+    }
+
+    /// 推进主世界的倒数，返回各岛这一刻是否都要尝试。
+    /// Advance the overworld countdown and report whether every island should attempt this tick.
+    pub fn advance(
+        &mut self,
+        random: &dyn crate::random::RandomSource,
+        rules: SpawnerRules,
+    ) -> bool {
         if !rules.spawn_mobs || !rules.spawn_monsters || !rules.spawn_phantoms {
-            return;
+            return false;
         }
         self.next_tick -= 1;
         if self.next_tick > 0 {
-            return;
+            return false;
         }
-        self.next_tick += (60 + world.random().next_int(60)) * 20;
+        self.next_tick += (60 + random.next_int(60)) * 20;
+        true
+    }
+
+    /// 只处理本地玩家，不再次抽取刷新间隔。
+    /// Attempt local players without drawing another interval.
+    pub fn try_spawn(world: &mut World, players: &[SpawnerPlayer], has_sky_light: bool) {
         // `getSkyDarken() >= 5 || !hasSkyLight()`：夜里 / 雷暴，或没有天空光的维度。
         // `getSkyDarken() >= 5 || !hasSkyLight()`: night/thunder, or a skylight-less dimension.
-        if world.sky_darken() < 5 && rules.has_sky_light {
+        if world.sky_darken() < 5 && has_sky_light {
             return;
         }
         for player in players {
@@ -83,7 +101,7 @@ impl PhantomSpawner {
             }
             let feet = BlockPos::containing(player.position);
             // `!hasSkyLight() || playerPos.y >= seaLevel && canSeeSky(playerPos)`。
-            if rules.has_sky_light && (feet.y < world.sea_level() || !world.can_see_sky(feet)) {
+            if has_sky_light && (feet.y < world.sea_level() || !world.can_see_sky(feet)) {
                 continue;
             }
             // `difficulty.isHarderThan(random.nextFloat() * 3.0F)`：先取数再比较。
