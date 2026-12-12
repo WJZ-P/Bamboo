@@ -69,6 +69,7 @@ public final class PathOracle {
                 oracle.aerial();
                 oracle.doors();
                 oracle.nether();
+                oracle.sizes();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -85,7 +86,7 @@ public final class PathOracle {
     private record Case(String name, String mob, List<int[]> fills, int[] missing,
             int[] start, boolean grounded, int[] goal, float distance, int range,
             int limit, float multiplier, boolean breaker, boolean sample, List<int[]> samples,
-            List<Long> targets, Result result) {}
+            List<Long> targets, boolean baby, int[] size, Result result) {}
 
     private static int bits(float value) {
         return Float.floatToRawIntBits(value);
@@ -113,6 +114,7 @@ public final class PathOracle {
         final List<int[]> fills = new ArrayList<>();
         int[] missing;
         boolean breaker;
+        boolean baby;
         boolean sample;
 
         Terrain() {
@@ -154,6 +156,7 @@ public final class PathOracle {
         terrain.place(level);
         if (terrain.breaker) level.setPathDifficulty(Difficulty.HARD);
         Mob mob = type.create(level, EntitySpawnReason.LOAD);
+        if (terrain.baby) mob.setBaby(true);
         if (terrain.breaker) ((Zombie) mob).setCanBreakDoors(true);
         mob.snapTo(start[0] + .5, start[1], start[2] + .5, 0, 0);
         mob.setOnGround(grounded);
@@ -184,7 +187,8 @@ public final class PathOracle {
                 distance, range, multiplier);
         out.println(JSON.toJson(new Case(name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
                 terrain.fills, terrain.missing, start, grounded, goal, distance, range,
-                limit, multiplier, terrain.breaker, terrain.sample, samples, targets, snapshot(path))));
+                limit, multiplier, terrain.breaker, terrain.sample, samples, targets, terrain.baby,
+                new int[]{bits(mob.getBbWidth()), bits(mob.getBbHeight())}, snapshot(path))));
         cases++;
     }
 
@@ -374,6 +378,33 @@ public final class PathOracle {
         for (Block block : List.of(Blocks.LAVA, Blocks.FIRE, Blocks.MAGMA_BLOCK, Blocks.WATER)) {
             special("nether_strider_" + BuiltInRegistries.BLOCK.getKey(block).getPath(), EntityTypes.STRIDER,
                     new Terrain().barrier(block.defaultBlockState()));
+        }
+    }
+
+    private static Terrain passage(int width, int height) {
+        return new Terrain().fill(14, 60, -2, 16, 64, 7, Blocks.STONE.defaultBlockState())
+                .fill(14, 60, 2, 16, 59 + height, 1 + width, Blocks.AIR.defaultBlockState());
+    }
+
+    private void sizes() throws Exception {
+        for (var type : List.of(EntityTypes.RAVAGER, EntityTypes.SPIDER, EntityTypes.IRON_GOLEM,
+                EntityTypes.COW, EntityTypes.VILLAGER, EntityTypes.ZOMBIE, EntityTypes.CHICKEN)) {
+            boolean ageable = type == EntityTypes.COW || type == EntityTypes.VILLAGER
+                    || type == EntityTypes.ZOMBIE || type == EntityTypes.CHICKEN;
+            for (boolean baby : ageable ? List.of(false, true) : List.of(false)) {
+                String name = "size_" + BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath()
+                        + (baby ? "_baby_" : "_adult_");
+                for (int width = 1; width <= 2; width++) {
+                    for (int height = 1; height <= 3; height++) {
+                        var terrain = passage(width, height);
+                        terrain.baby = baby;
+                        special(name + width + "x" + height, type, terrain);
+                    }
+                }
+                Terrain leaves = new Terrain().fill(15, 60, 0, 15, 63, 5, Blocks.OAK_LEAVES.defaultBlockState());
+                leaves.baby = baby;
+                special(name + "leaves", type, leaves);
+            }
         }
     }
 }

@@ -52,6 +52,7 @@ struct Case {
     limit: i32,
     multiplier: f32,
     breaker: bool,
+    baby: bool,
     sample: bool,
     #[serde(flatten)]
     facts: Facts,
@@ -62,6 +63,7 @@ struct Case {
 struct Facts {
     samples: Vec<[i32; 5]>,
     targets: Vec<i64>,
+    size: [i32; 2],
 }
 
 #[derive(Deserialize)]
@@ -97,6 +99,18 @@ impl BlockSource for Terrain {
     }
 }
 
+fn set_baby(entity: &mut Entity) {
+    entity.with_mob(|me, mob| {
+        if mob.mob_type.uses_baby_metadata() {
+            mob.set_zombie_baby(true);
+        } else {
+            mob.age = -24_000;
+        }
+        me.dimensions = mob.dimensions();
+        mob.eye_height = mob.mob_type.dimensions(true).2;
+    });
+}
+
 impl Case {
     fn replay(&self, facts: &mut Facts) -> Result<Option<Answer>, String> {
         let mut states = HashMap::new();
@@ -122,10 +136,14 @@ impl Case {
             Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5),
         );
         entity.on_ground = self.grounded;
+        if self.baby {
+            set_baby(&mut entity);
+        }
         if self.breaker {
             enable_break_doors_for_oracle(entity.kind.mob_mut().ok_or("missing zombie")?);
         }
         let (mob, flags) = inputs_for_oracle(&view, &mut entity).ok_or("missing navigation")?;
+        facts.size = [mob.width.to_bits() as i32, mob.height.to_bits() as i32];
         let [x, y, z] = self.goal;
         let request = PathRequest {
             mob,
