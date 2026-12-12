@@ -364,6 +364,10 @@ mod drop_tests;
 mod dig_tests;
 
 #[cfg(test)]
+#[path = "plugin/fish_tests.rs"]
+mod fish_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

@@ -110,6 +110,15 @@ pub const CAN_BUILD: u64 = 1 << 46;
 pub const HARVEST: u64 = 1 << 47;
 /// 玩家剪实体。 / Players shearing entities.
 pub const PLAYER_SHEAR: u64 = 1 << 48;
+/// 玩家钓鱼。 / Players fishing.
+pub const FISH: u64 = 1 << 49;
+/// 只由玩家动作分发的位：计划刻、方块事件和方块实体刻里不会碰到它们的事件点，
+/// 只登记这些时红石缓存照常可用。
+///
+/// Bits dispatched only from player actions. Scheduled ticks, block events and block
+/// entity ticks never reach their event points, so the redstone cache stays usable when
+/// only these are registered.
+pub const PLAYER_ONLY: u64 = DAMAGE | DAMAGE_ABORT | HARVEST | PLAYER_SHEAR | FISH;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -191,6 +200,23 @@ pub enum DropCause {
     Entity = 2,
     /// 方块逻辑 / Block logic.
     Block = 3,
+}
+
+/// 钓鱼事件的状态，编号和 ABI 的 `FISH_*` 一致。
+/// Fishing event states, numbered like the ABI's `FISH_*`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum FishState {
+    /// 抛竿 / Casting.
+    Cast = 0,
+    /// 钓到东西 / Caught items.
+    CaughtFish = 1,
+    /// 钩住实体 / Hooked an entity.
+    CaughtEntity = 2,
+    /// 浮漂落在地上 / Bobber on the ground.
+    InGround = 3,
+    /// 空收 / Reeled in empty.
+    ReelIn = 4,
 }
 
 /// 传送门生成的原因，编号和 ABI 的 `PORTAL_*` 一致。
@@ -658,6 +684,27 @@ pub enum BlockChange<'a> {
         /// 要掉的东西 / What the cut drops.
         drops: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     },
+    /// 玩家抛竿或收竿结算之前（Paper 的 `PlayerFishEvent`）。钓到东西时监听方可以改或清空
+    /// `items`；别的状态下 `items` 是空的，改了也不用。
+    ///
+    /// Before a player casts or settles a reel-in. On a catch listeners may edit or clear
+    /// `items`; in other states it is empty and ignored.
+    Fish {
+        /// 钓鱼的玩家 / Fishing player.
+        player: EntityUid,
+        /// 浮漂，抛竿时没有 / Bobber; none when casting.
+        hook: Option<EntityUid>,
+        /// 钩住的实体 / Hooked entity.
+        caught: Option<EntityUid>,
+        /// 玩家所在 / Player position.
+        at: Vec3,
+        /// 状态，见 [`FishState`] / State, see [`FishState`].
+        state: FishState,
+        /// 用的手 / Hand used.
+        hand: mc_bamboo_core::Hand,
+        /// 钓到的东西 / Caught items.
+        items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    },
     /// 玩家剪实体之前（Paper 的 `PlayerShearEntityEvent`）。监听方可以改或清空 `drops`。
     /// Before a player shears an entity; listeners may edit or clear `drops`.
     PlayerShear {
@@ -891,6 +938,7 @@ impl BlockChange<'_> {
             Self::Vault { .. } => VAULT,
             Self::Shear { .. } => SHEAR,
             Self::PlayerShear { .. } => PLAYER_SHEAR,
+            Self::Fish { .. } => FISH,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -946,7 +994,7 @@ impl BlockChange<'_> {
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
-            Self::PlayerShear { at, .. } => BlockPos::containing(*at),
+            Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
         }
     }
 }
@@ -1129,6 +1177,33 @@ impl crate::world::World<'_> {
     ///
     /// Ask before a player shears an entity; true vetoes and `drops` may change. The caller
     /// tests [`PLAYER_SHEAR`] first.
+    /// 玩家抛竿或收竿之前问监听方，返回真表示拒绝；钓到东西时监听方可以改 `items`。
+    /// 游戏层先测 [`FISH`] 位再调。
+    ///
+    /// Ask before a player casts or reels in; true vetoes, and on a catch `items` may
+    /// change. The game layer tests [`FISH`] first.
+    #[allow(clippy::too_many_arguments)]
+    pub fn vetoes_fish(
+        &self,
+        player: EntityUid,
+        hook: Option<EntityUid>,
+        caught: Option<EntityUid>,
+        at: Vec3,
+        state: FishState,
+        hand: mc_bamboo_core::Hand,
+        items: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> bool {
+        self.vetoes(BlockChange::Fish {
+            player,
+            hook,
+            caught,
+            at,
+            state,
+            hand,
+            items,
+        })
+    }
+
     pub(crate) fn vetoes_player_shear(
         &self,
         player: EntityUid,

@@ -16,6 +16,7 @@
 
 use mc_bamboo_blocks::{
     BlockState, World,
+    block_hooks::FishState,
     entity::{
         Entity, EntityKind, KindPublic,
         fishing_hook::{FishingHookCast, caught_item_velocity, should_stop_fishing},
@@ -64,7 +65,7 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
 
     let existing = region.players.get(&id).and_then(|player| player.fishing);
     if let Some(hook_uid) = existing {
-        let dmg = retrieve_hook(region, id, hook_uid, &stack);
+        let dmg = retrieve_hook(region, id, hook_uid, &stack, hand);
         if dmg > 0 {
             crate::durability::run(region, id, hand, |region| {
                 let (mut level, ticks) = region.block_level();
@@ -84,6 +85,19 @@ pub(crate) fn use_rod(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
         }
         cause_use_vibration(region, id, &stack, GameEvent::ItemInteractFinish);
     } else {
+        // 世界方块事件（Paper 的 `PlayerFishEvent` 的 `FISHING`）：拒绝时什么都不发生。
+        // The world block event's cast state: a refusal does nothing at all.
+        if fish_refused(
+            region,
+            id,
+            None,
+            None,
+            FishState::Cast,
+            hand,
+            &mut Vec::new(),
+        ) {
+            return true;
+        }
         let pitch = 0.4 / (level_random_float(region) * 0.4 + 0.8);
         if let Some(pos) = player_position(region, id) {
             play_neutral_sound(
@@ -246,7 +260,13 @@ fn prune_player_hook(region: &mut Region, id: PlayerId) {
 }
 
 /// `FishingHook.retrieve(ItemStack)`：结算拉拽实体或战利品、经验球、统计与进度，返回耐久消耗。
-fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemStack) -> i32 {
+fn retrieve_hook(
+    region: &mut Region,
+    id: PlayerId,
+    hook_uid: i32,
+    rod: &ItemStack,
+    hand: Hand,
+) -> i32 {
     let Some(mut hook_entity) = region.entities.take(hook_uid) else {
         if let Some(player) = region.players.get_mut(&id) {
             player.fishing = None;
@@ -257,17 +277,52 @@ fn retrieve_hook(region: &mut Region, id: PlayerId, hook_uid: i32, rod: &ItemSta
         player.fishing = None;
     }
 
-    let damage = retrieve_taken(region, id, &mut hook_entity, rod);
+    let Some(damage) = retrieve_taken(region, id, &mut hook_entity, rod, hand) else {
+        // 钓鱼事件拒绝了这次收竿：浮漂放回去，还挂在玩家身上，钓竿不掉耐久，和 Paper 一样。
+        // The fishing event refused the reel-in: the bobber goes back and stays the
+        // player's, and the rod takes no damage, as in Paper.
+        region.entities.put(hook_entity);
+        if let Some(player) = region.players.get_mut(&id) {
+            player.fishing = Some(hook_uid);
+        }
+        return 0;
+    };
     region.entities.notify_removed(&hook_entity);
     damage
 }
 
+/// 世界方块事件（Paper 的 `PlayerFishEvent`）：返回真表示拒绝。没人听时只测一位。
+///
+/// The world block event; true refuses. Unheard it costs one bit test.
+fn fish_refused(
+    region: &mut Region,
+    id: PlayerId,
+    hook: Option<i32>,
+    caught: Option<i32>,
+    state: FishState,
+    hand: Hand,
+    items: &mut Vec<ItemStack>,
+) -> bool {
+    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::FISH == 0 {
+        return false;
+    }
+    let Some(at) = region.players.get(&id).map(|player| player.position()) else {
+        return false;
+    };
+    let (mut level, ticks) = region.block_level();
+    let world = World::new(&mut level, ticks);
+    world.vetoes_fish(id.0, hook, caught, at, state, hand, items)
+}
+
+/// 收竿结算；钓鱼事件拒绝时返回 `None`，什么都没做。
+/// Settle a reel-in; `None` when the fishing event refused it and nothing happened.
 fn retrieve_taken(
     region: &mut Region,
     id: PlayerId,
     hook_entity: &mut Entity,
     rod: &ItemStack,
-) -> i32 {
+    hand: Hand,
+) -> Option<i32> {
     let Some((owner_view, owner_pos, player_luck)) = region.players.get(&id).map(|player| {
         (
             player.view(id),
@@ -275,24 +330,56 @@ fn retrieve_taken(
             player.attributes.value(attribute::LUCK) as f32,
         )
     }) else {
-        return 0;
+        return Some(0);
     };
 
     if hook_entity.removed || should_stop_fishing(hook_entity.position, &owner_view) {
-        return 0;
+        return Some(0);
     }
 
     let hook_pos = hook_entity.position;
     let on_ground = hook_entity.on_ground;
     let (hooked_in, nibble, open_water, hook_luck) = match &hook_entity.kind {
         EntityKind::FishingHook(hook) => (hook.hooked_in, hook.nibble, hook.open_water, hook.luck),
-        _ => return 0,
+        _ => return Some(0),
     };
 
     let rod_name = item_name(rod.item);
     let mut dmg = 0;
+    // 钓鱼事件按 Paper 的先后只问一次：钩住实体、钓到东西、浮漂在地上、空收。
+    // The fishing event is asked once, in Paper's precedence.
+    let empty_state = if on_ground {
+        FishState::InGround
+    } else {
+        FishState::ReelIn
+    };
+    if hooked_in.is_none()
+        && nibble <= 0
+        && fish_refused(
+            region,
+            id,
+            Some(hook_entity.id),
+            None,
+            empty_state,
+            hand,
+            &mut Vec::new(),
+        )
+    {
+        return None;
+    }
 
     if let Some(target_uid) = hooked_in {
+        if fish_refused(
+            region,
+            id,
+            Some(hook_entity.id),
+            Some(target_uid),
+            FishState::CaughtEntity,
+            hand,
+            &mut Vec::new(),
+        ) {
+            return None;
+        }
         let (hooked_is_item, target_type, hooked_item_name) =
             describe_hooked_target(region, target_uid);
         {
@@ -324,10 +411,23 @@ fn retrieve_taken(
             open_water,
             hook_luck as f32 + player_luck,
         );
-        let caught: Vec<ItemStack> = loot_stacks
+        let mut caught: Vec<ItemStack> = loot_stacks
             .iter()
             .map(crate::loot_stacks::loot_stack)
             .collect();
+        // 钓到的东西算好之后问钓鱼事件，监听方可以改或清空。
+        // Ask the fishing event once the catch is rolled; listeners may edit or clear it.
+        if fish_refused(
+            region,
+            id,
+            Some(hook_entity.id),
+            None,
+            FishState::CaughtFish,
+            hand,
+            &mut caught,
+        ) {
+            return None;
+        }
         let caught_names: Vec<&str> = caught.iter().map(|s| item_name(s.item)).collect();
         crate::advancement_triggers::record(
             region,
@@ -375,7 +475,7 @@ fn retrieve_taken(
         dmg = 2;
     }
     // 浮漂已从表里取出且不再放回，即完成 `discard()`。
-    dmg
+    Some(dmg)
 }
 
 /// 评估官方 `minecraft:gameplay/fishing` 战利品表。

@@ -144,12 +144,15 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
     }
 }
 
-/// 红石缓存开着，而且岛上没人监听世界方块事件：命中的触发直接重放结果，不会经过事件点。
+/// 红石缓存开着，而且岛上没人监听方块逻辑里的世界方块事件：命中的触发直接重放结果，
+/// 不会经过事件点。只由玩家动作分发的位不影响缓存。
 ///
-/// The redstone cache is on and nobody on the island listens for world block events;
-/// a cache hit replays its writes without reaching the event points.
+/// The redstone cache is on and nobody on the island listens for world block events raised
+/// inside block logic; a cache hit replays its writes without reaching the event points.
+/// Bits raised only by player actions leave the cache alone.
 fn cache_usable(region: &Region) -> bool {
-    region.redstone_cache.config().enabled && region.entities.hooks.blocks == 0
+    region.redstone_cache.config().enabled
+        && region.entities.hooks.blocks & !mc_bamboo_blocks::block_hooks::PLAYER_ONLY == 0
 }
 
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。

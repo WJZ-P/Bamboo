@@ -1364,6 +1364,21 @@ typedef struct BambooPlayerShearEntity {
     int32_t tool;
     uint8_t hand;
 } BambooPlayerShearEntity;
+#define BAMBOO_PLAYER_FISH ((uint16_t)100)
+typedef struct BambooPlayerFish {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle hook;
+    BambooHandle caught;
+    BambooHandle dimension;
+    uint8_t state;
+    uint8_t hand;
+} BambooPlayerFish;
+#define BAMBOO_FISH_CAST ((uint8_t)0)
+#define BAMBOO_FISH_CAUGHT_FISH ((uint8_t)1)
+#define BAMBOO_FISH_CAUGHT_ENTITY ((uint8_t)2)
+#define BAMBOO_FISH_IN_GROUND ((uint8_t)3)
+#define BAMBOO_FISH_REEL_IN ((uint8_t)4)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

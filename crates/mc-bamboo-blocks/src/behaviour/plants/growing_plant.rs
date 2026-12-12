@@ -217,6 +217,7 @@ fn pick_berries(
     world: &mut World,
     pos: BlockPos,
     source: crate::entity::EntityUid,
+    hand: mc_bamboo_core::Hand,
 ) -> InteractionResult {
     if state.try_get(BERRIES) != Some(true) {
         return InteractionResult::Pass;
@@ -226,13 +227,7 @@ fn pick_berries(
     //
     // Drop the glow berries first. Only players reach here (foxes use their own command); a
     // refusing listener leaves everything as is, still a success as in Paper.
-    if !world.harvest(
-        "minecraft:harvest/cave_vine",
-        state,
-        pos,
-        source,
-        mc_bamboo_core::Hand::Main,
-    ) {
+    if !world.harvest("minecraft:harvest/cave_vine", state, pos, source, hand) {
         return InteractionResult::Success;
     }
     // `CaveVines.use` 摘果子前取一个音高，`Mth.randomBetween` 只用一个 `nextFloat`。
@@ -304,7 +299,7 @@ impl Behaviour for GrowingPlantHead {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid)
+        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid, ctx.hand)
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
@@ -418,7 +413,7 @@ impl Behaviour for GrowingPlantBody {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid)
+        pick_berries(state, world, ctx.clicked_pos(), ctx.actor.uid, ctx.hand)
     }
 
     fn tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {

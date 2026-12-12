@@ -876,6 +876,26 @@ impl EntityBridge {
                     primary: u8::from(primary),
                 },
             ),
+            BlockChange::Fish {
+                player,
+                hook,
+                caught,
+                state: fish,
+                hand,
+                items,
+                ..
+            } => {
+                let e = abi::PlayerFish {
+                    header: header::<abi::PlayerFish>(),
+                    player: entity_handle(player),
+                    hook: hook.map_or(0, entity_handle),
+                    caught: caught.map_or(0, entity_handle),
+                    dimension: d,
+                    state: fish as u8,
+                    hand: hand as u8,
+                };
+                self.items(owner, world, dim, items, e)
+            }
             BlockChange::Damage {
                 player,
                 pos,

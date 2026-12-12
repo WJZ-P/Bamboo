@@ -2574,6 +2574,35 @@ macro_rules! records {
                 /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
                 hand: u8,
             });
+        number!(/// 玩家抛竿或收竿前 / Player about to cast or reel in.
+            PLAYER_FISH: u16 = 100);
+        record!(/// 玩家拿钓鱼竿抛出浮漂之前，或收竿结算之前（Paper 的 PlayerFishEvent）；钓到东西时收获物用 event_items 读写 / Before a player casts a bobber or settles a reel-in; caught items via event_items.
+            PlayerFish {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 钓鱼的玩家 / Fishing player.
+                player: Handle,
+                /// 浮漂，抛竿时为零 / Bobber; zero when casting.
+                hook: Handle,
+                /// 钩住的实体，没有为零 / Hooked entity; zero if none.
+                caught: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// FISH_* 状态 / FISH_* state.
+                state: u8,
+                /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
+        number!(/// 抛竿 / Casting.
+            FISH_CAST: u8 = 0);
+        number!(/// 钓到东西 / Caught items.
+            FISH_CAUGHT_FISH: u8 = 1);
+        number!(/// 钩住实体 / Hooked an entity.
+            FISH_CAUGHT_ENTITY: u8 = 2);
+        number!(/// 浮漂落在地上 / Bobber on the ground.
+            FISH_IN_GROUND: u8 = 3);
+        number!(/// 空收 / Reeled in empty.
+            FISH_REEL_IN: u8 = 4);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };
