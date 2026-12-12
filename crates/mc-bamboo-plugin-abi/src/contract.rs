@@ -2485,6 +2485,44 @@ macro_rules! records {
                 /// 事件源坐标 / Event source position.
                 location: Location,
             });
+        number!(/// 玩家开始挖一格前 / Player about to start digging a block.
+            BLOCK_DAMAGE: u16 = 95);
+        record!(/// 生存或冒险模式的玩家开始挖一格（START_DESTROY_BLOCK）、敲过方块算出这一下的进度之后，决定是否当场挖掉之前（Paper 的 BlockDamageEvent）；是否瞬间挖掉用 event_amount 读写，0 或 1 / After a survival or adventure player starts digging and the first hit's progress is known, before deciding whether the block breaks at once; instant break via event_amount, 0 or 1.
+            BlockDamage {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 挖方块的玩家 / Digging player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 被挖的格 / Dug cell.
+                pos: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+                /// 点到的面，Direction 编号 / Clicked face, a Direction id.
+                face: u8,
+                /// 主手物品编号 / Main-hand item id.
+                item: i32,
+                /// 官方判定是否当场挖掉 / Whether vanilla breaks it at once.
+                insta_break: u8,
+            });
+        number!(/// 玩家中途放弃挖一格 / Player stopped digging a block midway.
+            BLOCK_DAMAGE_ABORT: u16 = 96);
+        record!(/// 玩家挖到一半放弃（ABORT_DESTROY_BLOCK），清掉裂纹之后（Paper 的 BlockDamageAbortEvent）；不可取消 / After a player aborts digging and the cracks are cleared; not cancellable.
+            BlockDamageAbort {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 挖方块的玩家 / Digging player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 放弃的格 / Aborted cell.
+                pos: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+                /// 主手物品编号 / Main-hand item id.
+                item: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

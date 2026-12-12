@@ -671,6 +671,8 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BlockDispenseLoot",
     "VaultChangeState",
     "EntityReceiveGameEvent",
+    "BlockDamage",
+    "BlockDamageAbort",
     "command",
     "suggestion",
     "task",
@@ -1153,7 +1155,9 @@ SpawnerSpawn:SPAWNER_SPAWN,
 BeaconEffect:BEACON_EFFECT,
 BlockDispenseLoot:BLOCK_DISPENSE_LOOT,
 VaultChangeState:VAULT_CHANGE_STATE,
-EntityReceiveGameEvent:ENTITY_RECEIVE_GAME_EVENT);
+EntityReceiveGameEvent:ENTITY_RECEIVE_GAME_EVENT,
+BlockDamage:BLOCK_DAMAGE,
+BlockDamageAbort:BLOCK_DAMAGE_ABORT);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

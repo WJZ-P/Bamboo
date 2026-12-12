@@ -1317,6 +1317,26 @@ typedef struct BambooEntityReceiveGameEvent {
     uint8_t event;
     BambooLocation location;
 } BambooEntityReceiveGameEvent;
+#define BAMBOO_BLOCK_DAMAGE ((uint16_t)95)
+typedef struct BambooBlockDamage {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+    uint8_t face;
+    int32_t item;
+    uint8_t insta_break;
+} BambooBlockDamage;
+#define BAMBOO_BLOCK_DAMAGE_ABORT ((uint16_t)96)
+typedef struct BambooBlockDamageAbort {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+    int32_t item;
+} BambooBlockDamageAbort;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

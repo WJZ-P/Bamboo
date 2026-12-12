@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = ENTITY_RECEIVE_GAME_EVENT as usize + 1;
+pub const EVENT_COUNT: usize = BLOCK_DAMAGE_ABORT as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -150,6 +150,7 @@ pub const fn cancellable(kind: u16) -> bool {
                 | DATAPACK_RELOAD
                 | BLOCK_EXP
                 | BLOCK_DROP_ITEM
+                | BLOCK_DAMAGE_ABORT
                 | COOK_START
                 | FURNACE_EXTRACT
         )

@@ -855,6 +855,44 @@ impl EntityBridge {
                     primary: u8::from(primary),
                 },
             ),
+            BlockChange::Damage {
+                player,
+                pos,
+                state: block,
+                face,
+                item,
+                insta_break,
+            } => {
+                let e = abi::BlockDamage {
+                    header: header::<abi::BlockDamage>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                    face: face.id() as u8,
+                    item,
+                    insta_break: u8::from(*insta_break != 0),
+                };
+                self.amount(owner, world, dim, (insta_break, 0..=1), e)
+            }
+            BlockChange::DamageAbort {
+                player,
+                pos,
+                state: block,
+                item,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::BlockDamageAbort {
+                    header: header::<abi::BlockDamageAbort>(),
+                    player: entity_handle(player),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                    item,
+                },
+            ),
             BlockChange::Loot {
                 player,
                 pos,

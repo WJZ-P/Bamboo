@@ -248,7 +248,37 @@ fn start_destroy_block(
 
     snapshot.mining.progress_start = snapshot.mining.ticks;
     // 官方先去 `attack`，再按攻击前的状态算这一下的进度；龙蛋会当场传送走，但这里用的还是旧状态。
-    let (state, progress) = attack_and_progress(region, snapshot, pos);
+    let (state, mut progress) = attack_and_progress(region, snapshot, pos);
+    // 世界方块事件（Paper 的 `BlockDamageEvent`）：拒绝时不开始挖，把这一格发回去；
+    // 监听方可以改成当场挖掉或不挖掉。没人听时只测一位。
+    //
+    // The world block event: a veto starts nothing and resends the cell; listeners may force
+    // or suppress the instant break. Unheard it costs one bit test.
+    if !state.is_air() && region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::DAMAGE != 0
+    {
+        let mut insta_break = i32::from(progress >= 1.0);
+        let item = region
+            .players
+            .get(&snapshot.id)
+            .map_or(0, |player| player.inventory.held(Hand::Main).item);
+        let current = block_state(region, pos);
+        let refused = {
+            let (mut level, ticks) = region.block_level();
+            let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.vetoes_damage(snapshot.id.0, pos, current, face, item, &mut insta_break)
+        };
+        if refused {
+            send_current_block(region, snapshot.id, pos);
+            return;
+        }
+        // Paper 把 `instaBreak` 写成进度 2；改成不当场挖掉时压到 1 以下。
+        // Paper writes `instaBreak` as progress 2; turning it off keeps progress below 1.
+        progress = if insta_break != 0 {
+            2.0
+        } else {
+            progress.min(0.999_999_9)
+        };
+    }
     if !state.is_air() && progress >= 1.0 {
         destroy_and_ack(region, snapshot, pos);
         return;
@@ -351,6 +381,18 @@ fn abort_destroy_block(region: &mut Region, snapshot: &mut Snapshot, pos: BlockP
         send_destroy_progress(region, snapshot.entity_id, snapshot.mining.pos, -1);
     }
     send_destroy_progress(region, snapshot.entity_id, pos, -1);
+    // 世界方块事件（Paper 的 `BlockDamageAbortEvent`），只通知。没人听时只测一位。
+    // The world block event, a notice only. Unheard it costs one bit test.
+    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::DAMAGE_ABORT != 0 {
+        let item = region
+            .players
+            .get(&snapshot.id)
+            .map_or(0, |player| player.inventory.held(Hand::Main).item);
+        let state = block_state(region, pos);
+        let (mut level, ticks) = region.block_level();
+        let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.note_damage_abort(snapshot.id.0, pos, state, item);
+    }
 }
 
 /// `destroyAndAck`：挖掉；没挖掉就把这一格现在的状态发回去，客户端的预测靠它回滚。

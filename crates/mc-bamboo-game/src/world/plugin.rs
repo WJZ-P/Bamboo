@@ -360,6 +360,10 @@ mod chime_tests;
 mod drop_tests;
 
 #[cfg(test)]
+#[path = "plugin/dig_tests.rs"]
+mod dig_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

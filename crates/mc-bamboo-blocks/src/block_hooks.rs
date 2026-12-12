@@ -100,6 +100,10 @@ pub const LOOT: u64 = 1 << 41;
 pub const VAULT: u64 = 1 << 42;
 /// 实体监听者收振动。 / Entity listeners accepting vibrations.
 pub const ENTITY_RECEIVE: u64 = 1 << 43;
+/// 玩家开始挖方块。 / Players starting to dig.
+pub const DAMAGE: u64 = 1 << 44;
+/// 玩家放弃挖方块。 / Players aborting a dig.
+pub const DAMAGE_ABORT: u64 = 1 << 45;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -666,6 +670,37 @@ pub enum BlockChange<'a> {
         /// 要加的层数 / Layers to add.
         layers: &'a mut i32,
     },
+    /// 生存或冒险模式的玩家开始挖一格、算出第一下的进度之后（Paper 的 `BlockDamageEvent`）。
+    /// 监听方可以拒绝（不开始挖），或改 `insta_break`（0 或 1）决定当场挖掉与否。
+    ///
+    /// After a survival or adventure player starts digging and the first hit's progress is
+    /// known; listeners may refuse, or set `insta_break` (0 or 1) to break it at once or not.
+    Damage {
+        /// 挖方块的玩家 / Digging player.
+        player: EntityUid,
+        /// 被挖的格 / Dug cell.
+        pos: BlockPos,
+        /// 方块状态 / Block state.
+        state: BlockState,
+        /// 点到的面 / Clicked face.
+        face: Direction,
+        /// 主手物品 / Main-hand item.
+        item: i32,
+        /// 是否当场挖掉，0 或 1 / Whether it breaks at once, 0 or 1.
+        insta_break: &'a mut i32,
+    },
+    /// 玩家挖到一半放弃（Paper 的 `BlockDamageAbortEvent`），不能拒绝。
+    /// A player aborted digging; not vetoable.
+    DamageAbort {
+        /// 挖方块的玩家 / Digging player.
+        player: EntityUid,
+        /// 放弃的格 / Aborted cell.
+        pos: BlockPos,
+        /// 方块状态 / Block state.
+        state: BlockState,
+        /// 主手物品 / Main-hand item.
+        item: i32,
+    },
     /// 监守者、悦灵这类实体监听者记下一次振动候选之前（实体侧的 `BlockReceiveGameEvent`）。
     /// Before an entity listener records a vibration candidate.
     EntityGameEvent {
@@ -791,6 +826,8 @@ impl BlockChange<'_> {
             Self::Compost { .. } => COMPOST,
             Self::SpawnerSpawn { .. } => SPAWNER,
             Self::EntityGameEvent { .. } => ENTITY_RECEIVE,
+            Self::Damage { .. } => DAMAGE,
+            Self::DamageAbort { .. } => DAMAGE_ABORT,
             Self::BeaconEffect { .. } => BEACON,
             Self::Loot { .. } => LOOT,
             Self::Vault { .. } => VAULT,
@@ -842,6 +879,8 @@ impl BlockChange<'_> {
             | Self::BeaconEffect { pos, .. }
             | Self::Loot { pos, .. }
             | Self::Vault { pos, .. }
+            | Self::Damage { pos, .. }
+            | Self::DamageAbort { pos, .. }
             | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
@@ -1051,6 +1090,47 @@ impl crate::world::World<'_> {
                 item,
                 layers,
             })
+    }
+
+    /// 玩家开始挖一格时问监听方，返回真表示拒绝；监听方可以改 `insta_break`（0 或 1）。
+    /// 游戏层的挖掘逻辑调用；先用 [`Self::watches`] 测 [`DAMAGE`] 位。
+    ///
+    /// Ask when a player starts digging; true vetoes, and listeners may set `insta_break`
+    /// (0 or 1). Called by the game layer's mining after testing [`DAMAGE`].
+    pub fn vetoes_damage(
+        &self,
+        player: EntityUid,
+        pos: BlockPos,
+        state: BlockState,
+        face: Direction,
+        item: i32,
+        insta_break: &mut i32,
+    ) -> bool {
+        self.vetoes(BlockChange::Damage {
+            player,
+            pos,
+            state,
+            face,
+            item,
+            insta_break,
+        })
+    }
+
+    /// 玩家放弃挖一格之后告诉监听方。游戏层先测 [`DAMAGE_ABORT`] 位。
+    /// Tell listeners a player aborted digging; the game layer tests [`DAMAGE_ABORT`] first.
+    pub fn note_damage_abort(
+        &self,
+        player: EntityUid,
+        pos: BlockPos,
+        state: BlockState,
+        item: i32,
+    ) {
+        let _ = self.vetoes(BlockChange::DamageAbort {
+            player,
+            pos,
+            state,
+            item,
+        });
     }
 
     /// 实体监听者记下振动候选之前问监听方，返回真表示拒绝。
