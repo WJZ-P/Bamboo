@@ -6401,6 +6401,14 @@ public final class MobOracle {
                 carry.mob(43, 0.5, 64.0, 0.5, 0.0F, 61L, 0);
                 carry.player(11.5, 64.0, 0.5, Items.AIR);
                 scenes.add(carry);
+                Scene death = new Scene("enderman_carried_death").ticks(28).difficulty(2).drops();
+                death.clockStart = 14000;
+                death.carried = Blocks.GRASS_BLOCK.defaultBlockState();
+                death.fill(-12, 63, -12, 12, 63, 12, bedrock);
+                death.mob(43, -1.125, 64.0, 2.875, 0.0F, 67L, 0);
+                death.player(-1.125, 64.0, 5.5, Items.AIR);
+                death.hurts.add(new double[] {3, 0, 100.0, 0});
+                scenes.add(death);
                 Scene place = new Scene("enderman_place").ticks(30000).difficulty(2).gameEvents();
                 place.clockStart = 14000;
                 place.monstersBurn = false;

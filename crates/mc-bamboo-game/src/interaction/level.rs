@@ -2404,25 +2404,8 @@ impl Level for RegionLevel<'_> {
         // `Enderman.dropCustomDeathLoot`: the carried block's table is rolled with a fake
         // silk-touch diamond axe.
         if let Some(carried) = loot.carried {
-            let mut tool = mc_bamboo_loot::LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
-            if let Some(silk_touch) = mc_bamboo_loot::enchantment_id("minecraft:silk_touch") {
-                tool.enchant(silk_touch, 1);
-            }
-            let at = mc_bamboo_core::BlockPos::containing(origin);
-            let view =
-                crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-            let block = mc_bamboo_loot::BlockDropParams {
-                state: carried,
-                pos: (at.x, at.y, at.z),
-                level: &view,
-                block_entity: None,
-                breaker: None,
-                tool: Some(tool),
-                explosion_radius: None,
-                luck: 0.0,
-            };
-            match mc_bamboo_loot::block_drops(
-                &block,
+            match params.carried_block_drops(
+                carried,
                 Some(self.loot_sequences),
                 self.random.source(),
             ) {

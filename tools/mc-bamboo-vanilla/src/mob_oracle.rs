@@ -2344,6 +2344,7 @@ impl Level for MobLevel {
         let mut victim = EntityView::new(loot.victim.entity_type());
         victim.is_living = true;
         victim.is_on_fire = loot.on_fire;
+        victim.position = Some(Position::new(origin.x, origin.y, origin.z));
         describe_farm_animal(&mut victim, loot.victim, loot.wool, None);
         let player = |uid| {
             let index = self.players.iter().position(|p| p.uid == uid)?;
@@ -2424,7 +2425,7 @@ impl Level for MobLevel {
             .loot_table
             .as_deref()
             .unwrap_or_else(|| loot.victim.loot_table());
-        match entity_death_drops(
+        let mut stacks: Vec<_> = match entity_death_drops(
             table,
             &params,
             loot.loot_table_seed,
@@ -2436,7 +2437,18 @@ impl Level for MobLevel {
                 .map(|stack| mc_bamboo_protocol::item::ItemStack::new(stack.item, stack.count))
                 .collect(),
             Err(_) => Vec::new(),
+        };
+        if let Some(carried) = loot.carried {
+            let drops = params
+                .carried_block_drops(carried, Some(&self.loot_sequences), self.random.source())
+                .expect("carried block table");
+            stacks.extend(
+                drops
+                    .into_iter()
+                    .map(|s| mc_bamboo_protocol::item::ItemStack::new(s.item, s.count)),
+            );
         }
+        stacks
     }
 
     fn entity_loot_drops(
@@ -3615,6 +3627,7 @@ impl Report {
                 ("creeper_avoid_cat", "creeper_avoid_"),
                 ("nautilus_breed_owner", "nautilus_breed"),
                 ("frog_drop", "frog_tongue_"),
+                ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
                 ("brain_sensors", ""),
                 ("brain_shuffle", ""),
@@ -5197,6 +5210,8 @@ impl Report {
                 // 改坏掉落物数量。 / Corrupt the item count.
                 if (self.break_test.as_deref() == Some("sniffer_drop")
                     && case.name.starts_with("sniffer_"))
+                    || (self.break_test.as_deref() == Some("enderman_drop")
+                        && case.name.starts_with("enderman_carried_death"))
                     || (self.break_test.as_deref() == Some("slime_drop")
                         && case.name == "slime_loot")
                     || (self.break_test.as_deref() == Some("frog_drop")
