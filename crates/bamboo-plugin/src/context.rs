@@ -774,6 +774,8 @@ pub enum EventData<'a> {
     EntityPortal(abi::EntityPortal),
     /// 玩家切换潜行、疾跑或飞行前 / PlayerToggle.
     PlayerToggle(abi::PlayerToggle),
+    /// 玩家交换主副手物品前 / PlayerSwapHands.
+    PlayerSwapHands(abi::PlayerSwapHands),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1208,6 +1210,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_TOGGLE => {
             let e = record!(abi::PlayerToggle);
             (e.player, EventData::PlayerToggle(e))
+        }
+        abi::PLAYER_SWAP_HANDS => {
+            let e = record!(abi::PlayerSwapHands);
+            (e.player, EventData::PlayerSwapHands(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

@@ -631,6 +631,24 @@ pub(crate) fn swap_hands(region: &mut Region, id: PlayerId) {
     if player.inventory.slots[main_hand] == player.inventory.slots[OFF_HAND] {
         return;
     }
+    // 插件事件 `PlayerSwapHands`（Paper 的 `PlayerSwapHandItemsEvent`）：拒绝时两只手不动，
+    // 把两格发回去。没人听时只测一位。
+    //
+    // The `PlayerSwapHands` plugin event: a refusal keeps both hands and resends the two
+    // slots. Unheard it costs one bit test.
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_SWAP_HANDS) != 0
+        && crate::plugin::swap_hands(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            main_hand,
+            OFF_HAND,
+        )
+    {
+        send_slot(player, &mut region.links, main_hand);
+        send_slot(player, &mut region.links, OFF_HAND);
+        return;
+    }
     player.inventory.slots.swap(main_hand, OFF_HAND);
     send_slot(player, &mut region.links, main_hand);
     send_slot(player, &mut region.links, OFF_HAND);

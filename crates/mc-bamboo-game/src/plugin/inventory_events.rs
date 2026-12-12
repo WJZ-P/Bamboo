@@ -189,3 +189,29 @@ pub(crate) fn craft_result(
     event.player = handle(p.id);
     subject_event(local, now, p, event)
 }
+
+#[cold]
+#[inline(never)]
+pub(crate) fn swap_hands(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    main_slot: usize,
+    off_slot: usize,
+) -> bool {
+    let main = &p.inventory.slots[main_slot];
+    let off = &p.inventory.slots[off_slot];
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerSwapHands {
+            header: header::<abi::PlayerSwapHands>(),
+            player: handle(p.id),
+            main_hand: main.item,
+            main_count: main.count,
+            off_hand: off.item,
+            off_count: off.count,
+        },
+    )
+}

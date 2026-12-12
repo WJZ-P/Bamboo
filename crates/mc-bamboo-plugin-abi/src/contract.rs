@@ -2704,6 +2704,23 @@ macro_rules! records {
             TOGGLE_SPRINT: u8 = 1);
         number!(/// 飞行 / Flight.
             TOGGLE_FLIGHT: u8 = 2);
+        number!(/// 玩家交换主副手物品前 / Player about to swap hand items.
+            PLAYER_SWAP_HANDS: u16 = 106);
+        record!(/// 玩家按交换主副手键、两只手的物品不一样、交换之前（Paper 的 PlayerSwapHandItemsEvent，这里只能取消） / Before a player's swap-hands key exchanges two different hand items; cancel only.
+            PlayerSwapHands {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手物品编号 / Main hand item id.
+                main_hand: i32,
+                /// 主手数量 / Main hand count.
+                main_count: i32,
+                /// 副手物品编号 / Off hand item id.
+                off_hand: i32,
+                /// 副手数量 / Off hand count.
+                off_count: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

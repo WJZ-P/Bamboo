@@ -6,14 +6,19 @@ use std::{path::Path, sync::Mutex};
 
 use super::super::tests::Harness;
 
-/// 不许潜行和飞行，疾跑放行；记下每次 (切换的是什么, 新状态)。
-/// Refuses sneaking and flight, allows sprinting; records (toggle, new state).
+/// 不许潜行、飞行和交换主副手，疾跑放行；记下每次 (切换的是什么, 新状态)，交换主副手记成
+/// `(SWAP, 主手数量)`。
+///
+/// Refuses sneaking, flight and hand swaps, allows sprinting; records (toggle, new state), a
+/// swap as `(SWAP, main hand count)`.
 struct Drill;
 static SEEN: Mutex<Vec<(u8, u8)>> = Mutex::new(Vec::new());
+const SWAP: u8 = 0xff;
 
 impl Plugin for Drill {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.event(abi::PLAYER_TOGGLE, abi::NORMAL, false, 0)?;
+        reg.event(abi::PLAYER_SWAP_HANDS, abi::NORMAL, false, 0)?;
         Ok(Self)
     }
     fn on_enable(&self) -> Status {
@@ -23,11 +28,19 @@ impl Plugin for Drill {
         Status::OK
     }
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
-        if let EventData::PlayerToggle(toggle) = event.data {
-            SEEN.lock().unwrap().push((toggle.toggle, toggle.state));
-            if toggle.toggle != abi::TOGGLE_SPRINT {
+        match event.data {
+            EventData::PlayerToggle(toggle) => {
+                SEEN.lock().unwrap().push((toggle.toggle, toggle.state));
+                if toggle.toggle != abi::TOGGLE_SPRINT {
+                    assert_eq!(event.set_cancelled(true), Status::OK);
+                }
+            }
+            EventData::PlayerSwapHands(swap) => {
+                assert_eq!(swap.off_hand, 0);
+                SEEN.lock().unwrap().push((SWAP, swap.main_count as u8));
                 assert_eq!(event.set_cancelled(true), Status::OK);
             }
+            _ => {}
         }
         Ok(())
     }
@@ -63,11 +76,17 @@ fn a_real_plugin_hears_and_refuses_toggles() {
     crate::entity_sync::on_player_command(region, id, PlayerCommandKind::StartSprinting, 0);
     crate::entity_sync::on_player_command(region, id, PlayerCommandKind::StartSprinting, 0);
     crate::entity_sync::on_player_abilities(region, id, ABILITY_FLAG_FLYING);
+    let player = region.players.get_mut(&id).expect("player");
+    let main = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+    player.inventory.slots[main] =
+        mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::STICK, 3);
+    crate::inventory::swap_hands(region, id);
 
     let player = region.players.get(&id).expect("player");
     assert!(!player.sync.shift_key_down);
     assert!(player.sync.is_sprinting());
     assert!(!player.sync.flying);
+    assert_eq!(player.inventory.held(mc_bamboo_core::Hand::Main).count, 3);
     let seen = std::mem::take(&mut *SEEN.lock().unwrap());
     assert_eq!(
         seen,
@@ -75,6 +94,7 @@ fn a_real_plugin_hears_and_refuses_toggles() {
             (abi::TOGGLE_SNEAK, 1),
             (abi::TOGGLE_SPRINT, 1),
             (abi::TOGGLE_FLIGHT, 1),
+            (SWAP, 3),
         ]
     );
     h.world.plugins.as_ref().unwrap().hooks.disable();

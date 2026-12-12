@@ -1432,6 +1432,15 @@ typedef struct BambooPlayerToggle {
 #define BAMBOO_TOGGLE_SNEAK ((uint8_t)0)
 #define BAMBOO_TOGGLE_SPRINT ((uint8_t)1)
 #define BAMBOO_TOGGLE_FLIGHT ((uint8_t)2)
+#define BAMBOO_PLAYER_SWAP_HANDS ((uint16_t)106)
+typedef struct BambooPlayerSwapHands {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t main_hand;
+    int32_t main_count;
+    int32_t off_hand;
+    int32_t off_count;
+} BambooPlayerSwapHands;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
