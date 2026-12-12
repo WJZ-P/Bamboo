@@ -1428,6 +1428,100 @@ pub fn prime_on_hurt(
     false
 }
 
+/// `SulfurCube.playerTouch` → `playerPush`：吞了方块的方块怪被玩家（骑着东西时取最底下的
+/// 载具）挤到时——水平距离小于 1.3、玩家脚不高于方块怪顶、玩家头高于方块怪脚——被推开：
+/// 方向是方块怪减玩家的水平单位向量乘 `max(0, 1 − 击退抗性)`，在地上时竖直加
+/// `0.3 × 同一系数`，再乘 `clamp(|getKnownSpeed| × 2 × (骑着 0.16 / 走着 0.3), 0, 0.5)`。
+/// 冲量平方超过原型推声阈值的平方、推声冷却到了时，冷却置 `20 × 原型冷却秒数` 并放推声；
+/// 最后 `applyContactDamage`（HOT 原型烫玩家）。返回推到没有。
+///
+/// `SulfurCube.playerTouch` → `playerPush`: a cube holding a block that the player (or the
+/// player's root vehicle) squeezes — horizontal distance under 1.3, the player's feet no
+/// higher than the cube's top and head above its feet — gets pushed: the horizontal unit
+/// vector from player to cube times `max(0, 1 − knockback resistance)`, plus `0.3 ×` that
+/// factor upwards when on the ground, times `clamp(|getKnownSpeed| × 2 × (0.16 riding / 0.3
+/// walking), 0, 0.5)`. When the impulse squared beats the archetype's push threshold squared
+/// and the push cooldown is over, the cooldown becomes `20 ×` the archetype's seconds and the
+/// push sound plays; `applyContactDamage` (the HOT archetype burning the player) follows.
+/// Returns whether the push happened.
+pub fn player_push(
+    world: &mut crate::world::World<'_>,
+    uid: crate::entity::EntityUid,
+    player: crate::entity::EntityUid,
+) -> bool {
+    let Some(view) = world.level().player_view(player) else {
+        return false;
+    };
+    let riding = view.combat.vehicle;
+    // `getRootVehicle()`：沿 `vehicle` 一路往下；`getKnownSpeed()`：骑着别人控制的载具时取
+    // 载具的速度，否则取客户端报来的移动。
+    // `getRootVehicle()` follows `vehicle` down; `getKnownSpeed()` is the vehicle's motion
+    // when someone else controls it, the client-reported movement otherwise.
+    let (mut root_position, mut root_height) = (view.position, view.height);
+    let mut known = view.combat.known_movement;
+    if let Some(vehicle) = riding {
+        let mut next = Some(vehicle);
+        let mut first = true;
+        let mut steps = 0;
+        while let Some(current) = next.take() {
+            steps += 1;
+            if steps > 64 {
+                break;
+            }
+            world.level().with_entity_public(current, &mut |public| {
+                root_position = public.position;
+                root_height = public.kind.dimensions().1;
+                if first && public.passengers.first() != Some(&player) {
+                    known = public.delta;
+                }
+                next = public.vehicle;
+            });
+            first = false;
+        }
+    }
+    let mut pushed = false;
+    world.with_entity_mut(uid, &mut |entity| {
+        entity.with_mob(|me, mob| {
+            if mob.mob_type != MobType::SulfurCube || !has_body_item(mob) {
+                return;
+            }
+            let offset = me.position.subtract(root_position);
+            let bottom = me.position.y;
+            let top = bottom + f64::from(me.dimensions.1);
+            let head = root_position.y + f64::from(root_height);
+            let horizontal = (offset.x * offset.x + offset.z * offset.z).sqrt();
+            if !(horizontal < f64::from(1.3_f32) && root_position.y <= top && head > bottom) {
+                return;
+            }
+            let factor = (1.0 - mob.attributes.value(attribute::KNOCKBACK_RESISTANCE)).max(0.0);
+            let direction = Vec3::new(offset.x, 0.0, offset.z).normalize().scale(factor);
+            let scale = if riding.is_some() { 0.16_f32 } else { 0.3_f32 };
+            let speed = (known.length() * 2.0 * f64::from(scale)).clamp(0.0, 0.5);
+            let lift = if me.on_ground {
+                factor * f64::from(0.3_f32)
+            } else {
+                0.0
+            };
+            let impulse = Vec3::new(direction.x, lift, direction.z).scale(speed);
+            mob.knockback_sync = true;
+            let settings = mob.sulfur_cube.sound_settings;
+            let threshold = settings.push_sound_impulse_threshold;
+            if impulse.length_sqr() > f64::from(threshold * threshold)
+                && mob.sulfur_cube.push_sound_cooldown <= 0
+            {
+                mob.sulfur_cube.push_sound_cooldown = (settings.push_sound_cooldown * 20.0) as i32;
+                crate::entity::mob::living::play_sound(me, mob, settings.push_sound, 1.0, 1.0);
+            }
+            me.delta = me.delta.add(impulse);
+            pushed = true;
+        });
+    });
+    if pushed {
+        contact_player_touch(world, uid, player);
+    }
+    pushed
+}
+
 /// `SulfurCube.applyContactDamage` 的玩家那一半：HOT 原型在真被推到时
 /// 造成 1 点 `sulfur_cube_hot` 伤害。`attributeToSource=false` 时给玩家
 /// 归因到这只立方体，其它实体不归因。
@@ -1644,6 +1738,129 @@ mod tests {
             assert!((me.delta.y - v).abs() < 1e-6, "{} vs {v}", me.delta.y);
             assert_eq!(me.delta.z, 0.0);
         });
+    }
+
+    fn pushing_player(uid: i32, position: Vec3, known: Vec3) -> crate::entity::ctx::PlayerView {
+        crate::entity::ctx::PlayerView {
+            main_arm_right: true,
+            fall_flying: false,
+            shoulder_left: None,
+            shoulder_right: None,
+            uid,
+            uuid: Some([1; 16]),
+            position,
+            delta: Vec3::default(),
+            width: 0.6,
+            height: 1.8,
+            eye_height: 1.62,
+            health: 20.0,
+            look_direction: Vec3::default(),
+            gaze_disguise: false,
+            piglin_safe_armor: false,
+            alive: true,
+            spectator: false,
+            game_mode: 0,
+            mining_fatigue: None,
+            creative: false,
+            flying: false,
+            explosion_knockback_resistance: 0.0,
+            sneaking: false,
+            sprinting: false,
+            swimming: false,
+            invisible: false,
+            armor_cover: 0.0,
+            main_hand: 0,
+            off_hand: 0,
+            team: None,
+            combat: crate::entity::ctx::PlayerCombat {
+                known_movement: known,
+                ..Default::default()
+            },
+            effects: Default::default(),
+            yaw: 0.0,
+            pitch: 0.0,
+        }
+    }
+
+    /// `SulfurCube.playerPush`：走着的玩家从 -x 一侧挤过来（已知速度 0.5），吞了方块的方块怪
+    /// 被推开 `(1, 0.3, 0) × (1 − 击退抗性) × clamp(0.5 × 2 × 0.3)`（在地上才有竖直），冲量
+    /// 超过推声阈值放推声、冷却置 `20 × 秒数`；冷却期间再推不放声。离得太远或空着都不推。
+    ///
+    /// `SulfurCube.playerPush`: a walking player squeezing in from -x (known speed 0.5) pushes
+    /// a cube holding a block by `(1, 0.3, 0) × (1 − resistance) × clamp(0.5 × 2 × 0.3)` (the
+    /// lift only on the ground); an impulse over the push threshold plays the push sound and
+    /// sets the cooldown to `20 ×` the seconds, and a push during the cooldown is silent. Too
+    /// far away or an empty cube means no push.
+    #[test]
+    fn a_walking_player_squeezes_a_cube_holding_a_block_away() {
+        use crate::{BlockTicks, World};
+        let mut level = crate::testing::TestLevel::new();
+        level.players.push(pushing_player(
+            7,
+            Vec3::new(-0.5, 64.0, 0.5),
+            Vec3::new(0.5, 0.0, 0.0),
+        ));
+        level.players.push(pushing_player(
+            8,
+            Vec3::new(-3.0, 64.0, 0.5),
+            Vec3::new(0.5, 0.0, 0.0),
+        ));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            assert!(equip_item(me, mob, &ItemStack::new(items::STONE, 1)).is_some());
+            me.on_ground = true;
+        });
+        let uid = world.spawn_entity(cube);
+        let read =
+            |world: &World| {
+                world
+                    .entity(uid)
+                    .and_then(|mut entity| {
+                        entity.with_mob(|me, mob| {
+                            (
+                            me.delta,
+                            mob.sulfur_cube.push_sound_cooldown,
+                            mob.events
+                                .iter()
+                                .filter(|event| matches!(
+                                    event,
+                                    crate::entity::mob::MobEvent::Sound { sound, .. }
+                                        if *sound == mob.sulfur_cube.sound_settings.push_sound
+                                ))
+                                .count(),
+                            mob.attributes.value(attribute::KNOCKBACK_RESISTANCE),
+                            mob.sulfur_cube.sound_settings,
+                        )
+                        })
+                    })
+                    .unwrap()
+            };
+        assert!(!player_push(&mut world, uid, 8), "1.3 格外不推");
+        assert!(player_push(&mut world, uid, 7));
+        let (delta, cooldown, sounds, resistance, settings) = read(&world);
+        let factor = (1.0 - resistance).max(0.0);
+        let speed = (0.5 * 2.0 * f64::from(0.3_f32)).clamp(0.0, 0.5);
+        let expected = Vec3::new(factor, factor * f64::from(0.3_f32), 0.0).scale(speed);
+        assert_eq!(delta, expected);
+        let loud = expected.length_sqr()
+            > f64::from(
+                settings.push_sound_impulse_threshold * settings.push_sound_impulse_threshold,
+            );
+        assert_eq!(sounds, usize::from(loud));
+        if loud {
+            assert_eq!(cooldown, (settings.push_sound_cooldown * 20.0) as i32);
+            assert!(player_push(&mut world, uid, 7));
+            let (_, _, sounds, _, _) = read(&world);
+            assert_eq!(sounds, 1, "冷却期间不再放推声");
+        }
+        world.with_entity_mut(uid, &mut |entity| {
+            entity.with_mob(|_, mob| {
+                mob.equipment.set(EquipmentSlot::Body, ItemStack::empty());
+            });
+        });
+        assert!(!player_push(&mut world, uid, 7), "空着的方块怪不被挤");
     }
 
     /// `SulfurCube.hurtServer`：吞了方块时对 `#sulfur_cube_with_block_immune_to`（摔落）

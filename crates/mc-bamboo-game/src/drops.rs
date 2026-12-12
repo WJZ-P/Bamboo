@@ -215,14 +215,11 @@ fn slime_touch(region: &mut Region, id: PlayerId, slime: mc_bamboo_blocks::entit
     }
 }
 
-/// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家
-/// 发一次 `PUFFER_FISH_STING` 游戏事件（客户端播蜇刺声）。官方在 `Player.aiStep` 的
-/// `touch(entity)` 里调，没有近战范围判定。
+/// `SulfurCube.playerTouch`：吞了方块的方块怪被玩家挤开（`playerPush`），挤到了再烫玩家
+/// （HOT 原型的 `applyContactDamage`）。
 ///
-/// `Pufferfish.playerTouch`: hurt and poison a player touching an inflated pufferfish,
-/// then send the `PUFFER_FISH_STING` game event to that player unless silenced. Vanilla
-/// calls it from `touch(entity)` in `Player.aiStep` with no melee-range check.
-/// `SulfurCube.playerTouch` 里 HOT 原型的接触伤害。
+/// `SulfurCube.playerTouch`: a cube holding a block is squeezed away by the player
+/// (`playerPush`), then burns the player when squeezed (the HOT `applyContactDamage`).
 fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::entity::EntityUid) {
     let alive = region
         .players
@@ -233,9 +230,16 @@ fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::
     }
     let (mut level, ticks) = region.entity_level();
     let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    mc_bamboo_blocks::entity::mob::sulfur_cube::contact_player_touch(&mut world, cube, id.0);
+    mc_bamboo_blocks::entity::mob::sulfur_cube::player_push(&mut world, cube, id.0);
 }
 
+/// `Pufferfish.playerTouch`：玩家碰到膨胀的河豚时受伤、中毒，没被静音时再给这名玩家
+/// 发一次 `PUFFER_FISH_STING` 游戏事件（客户端播蜇刺声）。官方在 `Player.aiStep` 的
+/// `touch(entity)` 里调，没有近战范围判定。
+///
+/// `Pufferfish.playerTouch`: hurt and poison a player touching an inflated pufferfish,
+/// then send the `PUFFER_FISH_STING` game event to that player unless silenced. Vanilla
+/// calls it from `touch(entity)` in `Player.aiStep` with no melee-range check.
 fn puffer_touch(
     region: &mut Region,
     id: PlayerId,
