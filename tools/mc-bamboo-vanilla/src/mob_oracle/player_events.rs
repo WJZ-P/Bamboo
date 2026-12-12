@@ -53,6 +53,8 @@ pub(super) struct PlayerEventsCase {
     healths: Vec<Vec<f32>>,
     #[serde(default, rename = "meleeStates")]
     melee_states: Vec<Vec<[i64; 15]>>,
+    #[serde(default, rename = "mobHits")]
+    mob_hits: Vec<Vec<[i64; 11]>>,
     #[serde(default, rename = "motionPackets")]
     motion_packets: Vec<Vec<Vec<u8>>>,
     #[serde(default, rename = "freezePackets")]
@@ -399,6 +401,20 @@ impl Report {
                         tick.freeze_packets
                     ));
                 }
+            }
+            if case
+                .scene
+                .get("traceMobHits")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+                && case.mob_hits.get(index) != Some(&tick.mob_hits)
+            {
+                self.mismatch(format!(
+                    "{name} tick {}: official mob hits {:?}, bamboo {:?}",
+                    index + 1,
+                    case.mob_hits.get(index),
+                    tick.mob_hits
+                ));
             }
             if let Some(states) = case.mob_states.get(index)
                 && states != &tick.mob_states

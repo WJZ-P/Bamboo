@@ -85,6 +85,8 @@ pub struct PlayerEventTick {
     /// 最后五项为造成、受到、格挡、抵抗和对方抵抗的伤害统计。
     /// The final fields track damage dealt, taken, blocked, resisted and resisted by the target.
     pub melee_states: Vec<[i64; 15]>,
+    /// 生物血量、受击量、实际伤害、计时、缓慢、速度。 / Mob health, incoming and applied damage, timers, slowness and motion.
+    pub mob_hits: Vec<[i64; 11]>,
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
@@ -1568,6 +1570,33 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 })
                 .collect()
         };
+        let mut mob_hits = Vec::new();
+        if scene.get("traceMobHits").and_then(Value::as_bool) == Some(true) {
+            for &uid in &uids {
+                let Some(entity) = region.entities.get(uid) else {
+                    continue;
+                };
+                let Some(mob) = entity.kind.mob() else {
+                    continue;
+                };
+                let slow = mob
+                    .effects
+                    .get(mc_bamboo_data::registries::mob_effect::SLOWNESS);
+                mob_hits.push([
+                    i64::from(mob.health.to_bits()),
+                    i64::from(mob.last_hurt.to_bits()),
+                    i64::from(mob.combat_damage_bits),
+                    i64::from(mob.hurt_time),
+                    i64::from(mob.damage_cooldown),
+                    i64::from(entity.remaining_fire_ticks),
+                    slow.map_or(0, |effect| i64::from(effect.duration)),
+                    slow.map_or(0, |effect| i64::from(effect.amplifier)),
+                    entity.delta.x.to_bits() as i64,
+                    entity.delta.y.to_bits() as i64,
+                    entity.delta.z.to_bits() as i64,
+                ]);
+            }
+        }
         let mut mob_states = Vec::new();
         if scene.get("traceMobs").and_then(Value::as_bool) == Some(true) {
             let only_offspring = scene.get("onlyOffspring").and_then(Value::as_bool) == Some(true);
@@ -1601,6 +1630,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             frozens,
             healths,
             melee_states,
+            mob_hits,
             motion_packets,
             freeze_packets,
             watched,

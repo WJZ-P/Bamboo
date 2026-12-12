@@ -35948,6 +35948,7 @@ public final class MobOracle {
             boolean freezeTrace;
             /** 逐刻比玩家状态和所有收件人的速度包。 / Compare player states and all recipients' velocity packets. */
             boolean meleeTrace;
+            boolean mobHits;
             boolean noPvp;
             /** 非空时前两名玩家同队。 / When set, the first two players share a team. */
             Boolean friendlyFire;
@@ -38117,6 +38118,51 @@ public final class MobOracle {
             }
         }
 
+        private static float combatDamage(LivingEntity target) throws Exception {
+            var entries = (List<?>) get(net.minecraft.world.damagesource.CombatTracker.class,
+                    target.getCombatTracker(), "entries");
+            return entries.isEmpty() ? 0.0F
+                    : ((net.minecraft.world.damagesource.CombatEntry) entries.getLast()).damage();
+        }
+
+        private static Sc mobTarget(String name, String kind, int ticks) {
+            Sc sc = new Sc("pve_attack_" + name, ticks);
+            sc.meleeTrace = sc.mobHits = true;
+            sc.player();
+            sc.move(13, 0, 2.5, 64.0, 0.5, true);
+            sc.entity("adult:" + kind, 4.5, 64.0, 0.5);
+            sc.entities.getFirst().addProperty("seed", 7351);
+            return sc;
+        }
+
+        private static void attackMobs(List<Sc> all) {
+            Sc sweep = mobTarget("sweep", "cow", 34);
+            give(sweep.players.getFirst(), "main", Items.DIAMOND_SWORD, 1);
+            sweep.entity("adult:cow", 4.5, 64.0, 1.7);
+            sweep.entity("adult:cow", 6.5, 64.0, 2.5);
+            sweep.attack(20, 0, 0);
+            all.add(sweep);
+
+            Sc sprint = mobTarget("sprint", "cow", 34);
+            give(sprint.players.getFirst(), "main", Items.DIAMOND_SWORD, 1);
+            sprint.act(20, "startSprint", 0);
+            sprint.attack(20, 0, 0);
+            all.add(sprint);
+
+            Sc crit = mobTarget("critical", "cow", 34);
+            give(crit.players.getFirst(), "main", Items.IRON_SWORD, 1);
+            fallingAttack(crit);
+            crit.attack(21, 0, 0);
+            all.add(crit);
+        }
+
+        private static void fallingAttack(Sc crit) {
+            double[] heights = {0.42, 0.75, 1.0, 1.16, 1.24, 1.24, 1.15, 0.98, 0.73, 0.41, 0.02, 0};
+            for (int i = 0; i < heights.length; i++) {
+                crit.move(14 + i, 0, 2.5, 64.0 + heights[i], 0.5, heights[i] == 0);
+            }
+        }
+
         private static void meleeAttacks(List<Sc> all) {
             Sc crit = new Sc("hurt_pvp_critical", 30);
             crit.meleeTrace = true;
@@ -38124,10 +38170,7 @@ public final class MobOracle {
             give(crit.player(), "main", Items.DIAMOND_SWORD, 1);
             crit.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
             crit.move(13, 0, 2.5, 64.0, 0.5, true);
-            double[] heights = {0.42, 0.75, 1.0, 1.16, 1.24, 1.24, 1.15, 0.98, 0.73, 0.41, 0.02, 0};
-            for (int i = 0; i < heights.length; i++) {
-                crit.move(14 + i, 0, 2.5, 64.0 + heights[i], 0.5, heights[i] == 0);
-            }
+            fallingAttack(crit);
             crit.attackPlayer(21, 0, 1);
             all.add(crit);
 
@@ -38381,6 +38424,7 @@ public final class MobOracle {
         }
 
         private static void damage(List<Sc> all) {
+            attackMobs(all);
             combatModifiers(all);
             rangedAttacks(all);
             maceSmash(all);
@@ -39040,6 +39084,7 @@ public final class MobOracle {
 
             RandomSource shotSeeds = RandomSource.create(ENTITY_RANDOM_SEED);
             PlayerTrackers trackers = scene.freezeTrace || scene.meleeTrace ? new PlayerTrackers(world, players, connections) : null;
+            JsonArray mobHits = new JsonArray();
             JsonArray meleeStates = new JsonArray();
             JsonArray motionPackets = new JsonArray();
             if (scene.meleeTrace) {
@@ -39435,6 +39480,28 @@ public final class MobOracle {
                     world.snowflakeLog.clear();
                     snowflakes.add(flakes);
                 }
+                if (scene.mobHits) {
+                    JsonArray hits = new JsonArray();
+                    for (Entity target : entities) {
+                        if (!(target instanceof Mob mob) || mob.isRemoved()) continue;
+                        var slow = mob.getEffect(MobEffects.SLOWNESS);
+                        JsonArray hit = spawnInts(Float.floatToRawIntBits(mob.getHealth()),
+                                Float.floatToRawIntBits(getFloat(LivingEntity.class, mob, "lastHurt")),
+                                Float.floatToRawIntBits(combatDamage(mob)), mob.hurtTime, mob.damageCooldownTime,
+                                mob.getRemainingFireTicks(), slow == null ? 0 : slow.getDuration(),
+                                slow == null ? 0 : slow.getAmplifier());
+                        Vec3 v = mob.getDeltaMovement();
+                        hit.add(Double.doubleToRawLongBits(v.x));
+                        hit.add(Double.doubleToRawLongBits(v.y));
+                        hit.add(Double.doubleToRawLongBits(v.z));
+                        hits.add(hit);
+                    }
+                    if (tick == (scene.name.endsWith("_critical") ? 21 : 20)
+                            && combatDamage((Mob) entities.getFirst()) <= 0.0F) {
+                        throw new IllegalStateException(scene.name + " attack missed");
+                    }
+                    mobHits.add(hits);
+                }
                 if (scene.meleeTrace) {
                     JsonArray states = new JsonArray();
                     JsonArray motions = new JsonArray();
@@ -39449,11 +39516,7 @@ public final class MobOracle {
                         state.add(Float.floatToRawIntBits(getFloat(LivingEntity.class, player, "lastHurt")));
                         state.add(player.isBlocking() ? 1 : 0);
                         state.add(player.getCooldowns().isOnCooldown(new ItemStack(Items.SHIELD)) ? 1 : 0);
-                        var entries = (List<?>) get(net.minecraft.world.damagesource.CombatTracker.class,
-                                player.getCombatTracker(), "entries");
-                        float taken = entries.isEmpty() ? 0.0F
-                                : ((net.minecraft.world.damagesource.CombatEntry) entries.getLast()).damage();
-                        state.add(Float.floatToRawIntBits(taken));
+                        state.add(Float.floatToRawIntBits(combatDamage(player)));
                         var counter = player.getStats();
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_DEALT)));
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_TAKEN)));
@@ -39601,6 +39664,10 @@ public final class MobOracle {
                 row.add("watched", watched);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
+            }
+            if (scene.mobHits) {
+                row.addProperty("traceMobHits", true);
+                row.add("mobHits", mobHits);
             }
             if (scene.meleeTrace) {
                 row.addProperty("meleeTrace", true);

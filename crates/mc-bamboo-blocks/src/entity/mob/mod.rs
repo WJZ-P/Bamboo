@@ -3861,6 +3861,9 @@ pub struct Mob {
     /// 实体共享潜行标志，和蹲姿独立。 The shift-key flag, independent of pose.
     pub shift_key_down: bool,
     pub last_hurt: f32,
+    /// 实际扣血前的伤害原始位。 / Raw damage bits just before health subtraction.
+    #[cfg(feature = "oracle-samples")]
+    pub combat_damage_bits: u32,
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
     pub last_damage_stamp: i64,
@@ -4928,6 +4931,8 @@ impl Mob {
             damage_cooldown: 0,
             shift_key_down: false,
             last_hurt: 0.0,
+            #[cfg(feature = "oracle-samples")]
+            combat_damage_bits: 0,
             last_damage_source: None,
             last_damage_stamp: 0,
             skip_drop_experience: false,

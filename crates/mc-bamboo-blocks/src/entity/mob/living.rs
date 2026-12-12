@@ -5157,6 +5157,10 @@ fn actually_hurt(
     if mob.tame.owner.is_some() && super::tame::is_tamable(mob.mob_type) {
         super::tame::combat::record(me, mob, ctx.blocks(), source, amount);
     }
+    #[cfg(feature = "oracle-samples")]
+    {
+        mob.combat_damage_bits = amount.to_bits();
+    }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
     // 扣血之后 `this.gameEvent(ENTITY_DAMAGE)`：来源是自己，在自己的位置。
     // `this.gameEvent(ENTITY_DAMAGE)` after the health drops: from this mob at its position.
