@@ -5013,7 +5013,9 @@ impl Mob {
                 MobType::Tadpole => fish::malus(),
                 // 蝙蝠直接继承 `Mob`，没有 `Animal` 的两项覆盖。
                 // Bats extend `Mob` directly, without the two `Animal` overrides.
-                MobType::Bat | MobType::Phantom | MobType::Ghast => Malus::monster(),
+                MobType::Bat | MobType::Phantom | MobType::Ghast | MobType::Creaking => {
+                    Malus::monster()
+                }
                 MobType::CopperGolem => {
                     // `CopperGolem` 构造函数的三项寻路代价。
                     // The three pathfinding maluses from the `CopperGolem` constructor.

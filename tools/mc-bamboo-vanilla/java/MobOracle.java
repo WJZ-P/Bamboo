@@ -1026,8 +1026,9 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("creaking_night", "creaking_watched", "creaking_unwatched",
-                    "creaking_hurt", "creaking_heart_broken", "creaking_chase",
-                    "creaking_heart_removed")) {
+                    "creaking_hurt", "creaking_hurt_unowned", "creaking_heart_broken", "creaking_chase",
+                    "creaking_heart_removed", "creaking_heart_other", "creaking_heart_reload",
+                    "creaking_free_command", "creaking_free_egg")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playCreaking(official, out, name);
                 cases++;
@@ -45804,7 +45805,11 @@ public final class MobOracle {
         level.injectedCanSeeSky = true;
         level.clock = 12600L;
 
+        boolean free = name.startsWith("creaking_free_");
+        boolean other = name.equals("creaking_heart_other");
         int ticks = switch (name) {
+            case "creaking_free_command", "creaking_free_egg" -> 26;
+            case "creaking_heart_other" -> 22;
             case "creaking_night" -> 40;
             case "creaking_heart_broken" -> 55;
             case "creaking_chase" -> 60;
@@ -45830,7 +45835,8 @@ public final class MobOracle {
         level.blocks.put(heartPos.above().asLong(), log);
         level.blocks.put(heartPos.below().asLong(), log);
         var heartBe = new net.minecraft.world.level.block.entity.CreakingHeartBlockEntity(heartPos, heartState);
-        level.putBlockEntity(heartBe);
+        if (free) level.blocks.remove(heartPos.asLong());
+        else level.putBlockEntity(heartBe);
 
         // 环境属性：day 时间线的 `creaking_active` 在夜里为真。
         EnvironmentAttributeSystem.Builder builder = EnvironmentAttributeSystem.builder().addStaticLayers(level);
@@ -45873,11 +45879,23 @@ public final class MobOracle {
         level.tracked.add(player);
 
         // 预绑定场景：一只 UUID (0,1) 的嘎枝绑在心上；`creaking_night` 让心自己刷。
-        boolean preBound = !name.startsWith("creaking_night");
+        boolean preSpawned = !name.startsWith("creaking_night");
         Creaking creaking = null;
-        if (preBound) {
-            creaking = EntityTypes.CREAKING.create(level, EntitySpawnReason.COMMAND);
+        if (preSpawned) {
+            creaking = EntityTypes.CREAKING.create(level, name.equals("creaking_free_egg")
+                    ? EntitySpawnReason.SPAWN_ITEM_USE : EntitySpawnReason.COMMAND);
             creaking.setUUID(new UUID(0L, 1L));
+            if (name.equals("creaking_heart_reload")) {
+                creaking.setTransient(heartPos);
+                var saved = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                creaking.saveWithoutId(saved);
+                int id = creaking.getId();
+                creaking = EntityTypes.CREAKING.create(level, EntitySpawnReason.LOAD);
+                creaking.load(net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, saved.buildResult()));
+                creaking.setId(id);
+            }
             setRandom(creaking, 0x5EED_5EEDL);
             // 官方构造时两个传感器各取一次 `nextInt(20)`，起始延迟再被夹具定成 1；
             // 闸门洗牌随机源是不带种子的静态源，按同一个种子在两边重设。
@@ -45885,8 +45903,10 @@ public final class MobOracle {
             creaking.snapTo(3.5, 61.0, 0.5, 0.0F, 0.0F);
             creaking.setYHeadRot(0.0F);
             creaking.setYBodyRot(0.0F);
-            creaking.setTransient(heartPos);
-            heartBe.setCreakingInfo(new UUID(0L, 1L));
+            if (!free) {
+                if (!name.equals("creaking_heart_reload")) creaking.setTransient(heartPos);
+                heartBe.setCreakingInfo(new UUID(0L, other ? 2L : 1L));
+            }
             level.tracked.add(creaking);
         }
 
@@ -45949,8 +45969,14 @@ public final class MobOracle {
                     net.minecraft.world.level.block.entity.CreakingHeartBlockEntity.serverTick(
                             level, heartPos, level.getBlockState(heartPos), heartBe);
                 }
-                if (name.equals("creaking_hurt") && tick == 5 && creaking != null) {
+                if ((free || name.equals("creaking_hurt")) && tick == 5 && creaking != null) {
                     creaking.hurtServer(level, level.damageSources().playerAttack(player), 3.0F);
+                }
+                if (name.equals("creaking_hurt_unowned") && tick == 5) {
+                    var arrow = new net.minecraft.world.entity.projectile.arrow.Arrow(EntityTypes.ARROW, level);
+                    if (!creaking.hurtServer(level, level.damageSources().arrow(arrow, null), 3.0F)) {
+                        throw new IllegalStateException(name + " did not accept the hit");
+                    }
                 }
                 if (name.equals("creaking_heart_broken") && tick == 3) {
                     heartBe.removeProtector(level.damageSources().playerAttack(player));
@@ -45983,6 +46009,17 @@ public final class MobOracle {
                     : "air";
             boolean bound = infoF.get(heartBe) != null;
             boolean present = creaking != null && !creaking.isRemoved();
+            BlockPos home = present ? creaking.getHomePos() : null;
+            int[] malus = null;
+            if (present) {
+                malus = new int[] {
+                    Float.floatToRawIntBits(creaking.getPathfindingMalus(net.minecraft.world.level.pathfinder.PathType.DAMAGING)),
+                    Float.floatToRawIntBits(creaking.getPathfindingMalus(net.minecraft.world.level.pathfinder.PathType.POWDER_SNOW)),
+                    Float.floatToRawIntBits(creaking.getPathfindingMalus(net.minecraft.world.level.pathfinder.PathType.LAVA)),
+                    Float.floatToRawIntBits(creaking.getPathfindingMalus(net.minecraft.world.level.pathfinder.PathType.FIRE)),
+                    Float.floatToRawIntBits(creaking.getPathfindingMalus(net.minecraft.world.level.pathfinder.PathType.FIRE_IN_NEIGHBOR))
+                };
+            }
             boolean canMove = present && creaking.getEntityData().get(CAN_MOVE);
             boolean active = present && creaking.getEntityData().get(IS_ACTIVE);
             boolean tearing = present && creaking.getEntityData().get(IS_TEARING_DOWN);
@@ -46007,6 +46044,10 @@ public final class MobOracle {
             frames.append("{\"heartState\":\"").append(heartStateName)
                     .append("\",\"bound\":").append(bound)
                     .append(",\"creakingPresent\":").append(present)
+                    .append(",\"home\":").append(home == null ? "null"
+                            : Arrays.toString(new int[] {home.getX(), home.getY(), home.getZ()}))
+                    .append(",\"malus\":").append(Arrays.toString(malus))
+                    .append(",\"health\":").append(present ? Float.floatToRawIntBits(creaking.getHealth()) : 0)
                     .append(",\"canMove\":").append(canMove)
                     .append(",\"active\":").append(active)
                     .append(",\"tearingDown\":").append(tearing)
@@ -46017,6 +46058,10 @@ public final class MobOracle {
                     .append(",\"x\":").append(xBits)
                     .append(",\"z\":").append(zBits)
                     .append('}');
+        }
+        if ((free || other) && !creaking.isRemoved()) throw new IllegalStateException(name + " survived");
+        if (name.equals("creaking_heart_reload") && !heartBe.isProtector(creaking)) {
+            throw new IllegalStateException(name + " did not resolve the protector");
         }
         frames.append(']');
         StringBuilder events = new StringBuilder();

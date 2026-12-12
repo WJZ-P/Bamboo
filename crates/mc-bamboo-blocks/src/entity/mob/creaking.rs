@@ -68,7 +68,13 @@ impl CreakingState {
 
 /// `setTransient(homePos)`：绑定心。
 pub fn bind(mob: &mut Mob, home: BlockPos) {
+    use mc_bamboo_data::PathType;
     mob.creaking.home_pos = Some(home);
+    for kind in [PathType::Damaging, PathType::PowderSnow, PathType::Lava] {
+        mob.malus.set(kind, 8.0);
+    }
+    mob.malus.set(PathType::Fire, 0.0);
+    mob.malus.set(PathType::FireInNeighbor, 0.0);
 }
 
 /// `isHeartBound()`。
@@ -89,6 +95,22 @@ pub fn home_from_tag(tag: &mc_bamboo_nbt::Tag) -> Option<BlockPos> {
     (values.len() == 3).then(|| BlockPos::new(values[0], values[1], values[2]))
 }
 
+fn is_protector(me: &Entity, home: BlockPos, ctx: &dyn EntityCtx) -> bool {
+    use crate::behaviour::misc::creaking_heart_entity::uuid_ints;
+    ctx.blocks().creaking_protector(home) == Some(uuid_ints(&me.uuid))
+}
+
+/// 失去绑定时在普通死亡计时之前清空生命值，不再调用一次 die。
+///
+/// A stale binding sets health to zero before the normal death tick without calling die.
+pub(super) fn tick_before(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+    if let Some(home) = mob.creaking.home_pos
+        && !is_protector(me, home, ctx)
+    {
+        mob.health = 0.0;
+    }
+}
+
 /// `Creaking.hurtServer` 的分流结果。
 ///
 /// Outcome of `Creaking.hurtServer`.
@@ -102,7 +124,7 @@ pub(super) enum CreakingHurt {
     /// 绑定心且命中：不掉血，由家里的心（`isProtector` 时）`creakingHurt()` 放树脂和连线。
     /// Heart-bound hit: no damage; the home heart runs `creakingHurt()` (when `isProtector`)
     /// to spread resin and link particles.
-    Hurt { home: BlockPos },
+    Hurt { notify: Option<BlockPos> },
 }
 
 /// `source.getDirectEntity()` 是否是 `LivingEntity` 或 `Projectile`（官方 `Creaking.hurtServer`）。
@@ -139,12 +161,10 @@ fn direct_is_living_or_projectile(source: &DamageSource, ctx: &dyn EntityCtx) ->
     )
 }
 
-/// `Creaking.hurtServer`：绑定心、非无视无敌时永不掉血，命中就通知心放树脂和连线
-/// （官方的 `heart.creakingHurt()` 不看是谁打的）。
+/// `Creaking.hurtServer`：绑定心时只有无视无敌的伤害会扣血，只有能归责给玩家的命中才让心放树脂。
 ///
 /// `Creaking.hurtServer`: a heart-bound creaking takes no damage unless the source bypasses
-/// invulnerability; a hit notifies the heart to emit particles and spread resin (vanilla's
-/// `heart.creakingHurt()` does not care who struck).
+/// invulnerability. Only player-attributed hits make the matching heart spread resin.
 pub(super) fn hurt_server(
     me: &mut Entity,
     mob: &mut Mob,
@@ -171,15 +191,26 @@ pub(super) fn hurt_server(
     // a living entity or a projectile: the blame is recorded even for a rejected hit, and a
     // later blast death reads it for the kill credit.
     living::blame_source_for_damage(me, mob, ctx, source);
-    let player_credit = source.attacker_is_player;
+    // 归责可能沿用上一次命中的玩家，或指向驯服狼的主人。
+    // Credit may still belong to a previous player or to a tamed wolf's owner.
+    let mut player_credit = source.attacker_is_player;
+    if !player_credit && let Some(uuid) = mob.last_hurt_by_player_ref {
+        ctx.blocks()
+            .for_each_player(&mut |player| player_credit |= player.uuid == Some(uuid));
+    }
     if !player_credit && !direct_is_living_or_projectile(source, &*ctx) {
         return CreakingHurt::Rejected;
     }
     mob.creaking.invulnerability_animation = 8;
     mob.events.push(super::MobEvent::EntityEvent { event: 66 });
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
-    living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
-    CreakingHurt::Hurt { home }
+    let protector = is_protector(me, home, ctx);
+    if protector {
+        living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
+    }
+    CreakingHurt::Hurt {
+        notify: (protector && player_credit).then_some(home),
+    }
 }
 
 /// `Creaking.aiStep`：被玩家看着时 `CAN_MOVE=false`，看着的玩家走开后解冻。
@@ -215,14 +246,6 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
     }
     mob.creaking.can_move = can_move;
-    if let Some(home) = mob.creaking.home_pos {
-        // `BlockView` 的并行快照没有方块实体表；精确视图用 `has_block_entity` 认出心还在。
-        // 拆解流程由 `removeProtector(null)` 自己置位，这里不误判成心消失。
-        if !ctx.blocks().has_block_entity(home) && !mob.creaking.tearing_down {
-            mob.health = 0.0;
-            mob.dead = true;
-        }
-    }
 }
 
 /// `isLookingAtMe(player, 0.5, false, true, [eyeY, y+0.5, mid])` 的 Bamboo 版。

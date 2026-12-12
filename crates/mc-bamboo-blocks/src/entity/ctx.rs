@@ -208,6 +208,13 @@ pub trait BlockView {
         false
     }
 
+    /// 心记录的嘎枝 UUID。读档首刻可能还没解析出实体引用。
+    ///
+    /// The heart's saved UUID, including the first tick before its reference resolves.
+    fn creaking_protector(&self, _pos: BlockPos) -> Option<[i32; 4]> {
+        None
+    }
+
     /// 官方 `PoiManager.getInRange(#bee_home, center, radius, ANY)` 的全部位置，
     /// 保持官方遍历序；有 POI 数据的视图覆盖它，没有的默认返回空。
     fn beehives_near(&self, _center: BlockPos, _radius: i32) -> Vec<BlockPos> {
@@ -1029,6 +1036,12 @@ impl BlockView for World<'_> {
 
     fn game_time(&self) -> i64 {
         World::game_time(self)
+    }
+
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        use crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        self.block_entity::<CreakingHeartEntity>(pos)
+            .and_then(CreakingHeartEntity::creaking_uuid)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {

@@ -818,6 +818,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.has_block_entity(pos)
     }
 
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.inner.creaking_protector(pos)
+    }
+
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         self.inner.beehives_near(center, radius)
     }

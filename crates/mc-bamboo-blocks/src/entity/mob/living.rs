@@ -158,6 +158,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     mob.y_rot_o = me.y_rot;
     mob.x_rot_o = mob.x_rot;
     me.tick_count += 1;
+    if mob.mob_type == super::MobType::Creaking {
+        super::creaking::tick_before(me, mob, ctx);
+    }
     // `ZombieVillager.tick`：转化倒计时在 `super.tick()` 之前。
     // `ZombieVillager.tick`: the cure countdown runs ahead of `super.tick()`.
     if mob.mob_type == super::MobType::ZombieVillager {
@@ -4299,8 +4302,10 @@ pub(crate) fn hurt_server(
         match super::creaking::hurt_server(me, mob, ctx, &source) {
             super::creaking::CreakingHurt::PassToSuper => {}
             super::creaking::CreakingHurt::Rejected => return false,
-            super::creaking::CreakingHurt::Hurt { home } => {
-                ctx.emit(super::super::ctx::Command::CreakingHeartHurt { home }, me);
+            super::creaking::CreakingHurt::Hurt { notify } => {
+                if let Some(home) = notify {
+                    ctx.emit(super::super::ctx::Command::CreakingHeartHurt { home }, me);
+                }
                 return true;
             }
         }

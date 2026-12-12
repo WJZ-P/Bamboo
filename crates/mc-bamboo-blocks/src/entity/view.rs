@@ -230,6 +230,13 @@ pub trait BlockSource {
         false
     }
 
+    /// 心记录的嘎枝 UUID。读档首刻可能还没解析出实体引用。
+    ///
+    /// The heart's saved UUID, including the first tick before its reference resolves.
+    fn creaking_protector(&self, _pos: BlockPos) -> Option<[i32; 4]> {
+        None
+    }
+
     /// 官方 `PoiManager.getInRange(#bee_home, ...)` 的全部位置，供
     /// `BeeLocateHiveGoal` 用；有 POI 表的视图覆盖它，没有 POI 数据的默认返回空。
     /// 并行视图没有方块实体表，`beehive_full` 按未满处理。
@@ -798,6 +805,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn game_time(&self) -> i64 {
         self.0.facts().game_time
+    }
+
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.0.creaking_protector(pos)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {

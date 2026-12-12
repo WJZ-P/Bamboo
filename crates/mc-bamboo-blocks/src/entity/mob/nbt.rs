@@ -1050,9 +1050,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             let timeout = tag::int_or(tag, super::happy_ghast::STILL_TIMEOUT_KEY, 0);
             mob.happy_ghast.set_still_timeout(timeout);
         }
-        if mob.mob_type == MobType::Creaking {
-            mob.creaking.home_pos =
-                tag::field(tag, "home_pos").and_then(super::creaking::home_from_tag);
+        if mob.mob_type == MobType::Creaking
+            && let Some(home) = tag::field(tag, "home_pos").and_then(super::creaking::home_from_tag)
+        {
+            super::creaking::bind(mob, home);
         }
         if mob.mob_type == MobType::SulfurCube {
             let state = &mut mob.sulfur_cube;

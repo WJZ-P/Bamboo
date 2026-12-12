@@ -5,8 +5,7 @@
 //! 它和精确模式的 `World` 共用 `mc_bamboo_blocks::entity::view` 的查询实现。
 //!
 //! 方块实体表不是 `Sync`（里面是 `Box<dyn BlockEntity>`），所以算阶段只带
-//! 「哪些格子的潜影盒是开着的」和「移动中活塞的碰撞形状」这两份按位置拷出来的
-//! 只读事实，不借整张表。
+//! 按位置拷出的潜影盒和活塞碰撞形状、嘎枝之心的绑定等只读事实。
 //!
 //! 读方块分两种视图，查询实现是同一份（[`WorldReads`]）：
 //!
@@ -61,8 +60,12 @@ pub(crate) struct ReadOnlyWorld<'a> {
     ///
     /// The island's dimension facts.
     pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
-    /// 盖子开着的潜影盒位置。`isFaceSturdy` 要读，别的方块实体数据算阶段用不到。
+    /// 盖子开着的潜影盒位置，供 `isFaceSturdy` 查询。
     pub(crate) open_shulker_boxes: BTreeSet<BlockPos>,
+    /// 按心的位置排序的绑定快照。
+    ///
+    /// Bindings sorted by heart position.
+    pub(crate) creaking_hearts: &'a [(BlockPos, [i32; 4])],
     /// 移动中活塞的碰撞形状。`isFaceSturdy` 读它，和精确驱动从方块实体表里
     /// 读到的形状必须一致。
     pub(crate) moving_piston_shapes: BTreeMap<BlockPos, Vec<Aabb>>,
@@ -348,6 +351,13 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
             .collect()
     }
 
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.creaking_hearts
+            .binary_search_by_key(&pos, |(at, _)| *at)
+            .ok()
+            .map(|index| self.creaking_hearts[index].1)
+    }
+
     fn container_open_count(&self, pos: BlockPos) -> i32 {
         self.container_open_counts
             .binary_search_by_key(&pos, |(at, _)| *at)
@@ -597,6 +607,7 @@ mod tests {
             facts,
             dimension: region.facts,
             open_shulker_boxes: BTreeSet::new(),
+            creaking_hearts: &region.creaking_hearts,
             moving_piston_shapes: BTreeMap::new(),
             shulker_box_shapes: BTreeMap::new(),
             container_snapshot: Vec::new(),

@@ -451,6 +451,7 @@ fn with_entity_view<R>(
         poi,
         entities,
         block_entities,
+        creaking_hearts,
         containers,
         global,
         tick_levels,
@@ -470,6 +471,19 @@ fn with_entity_view<R>(
         .collect();
     let player_sleeps = crate::player::player_sleeps(players);
     let block_entity_shapes = crate::entity_view::block_entity_shapes(chunks, block_entities);
+    creaking_hearts.clear();
+    for uid in entities.uids_of_type(mc_bamboo_data::registries::entity_type::CREAKING) {
+        use mc_bamboo_blocks::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        if let Some(public) = entities.public_at(uid)
+            && let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &public.kind
+            && let Some(home) = mob.creaking.home_pos
+            && let Some(heart) = block_entities.get::<CreakingHeartEntity>(home)
+            && let Some(uuid) = heart.creaking_uuid()
+        {
+            creaking_hearts.push((home, uuid));
+        }
+    }
+    creaking_hearts.sort_unstable_by_key(|(home, _)| *home);
     // 算阶段开始的容器槽位快照（按位置升序），铜傀儡只读查询用它；
     // 精确驱动读的是当前容器表。只有铜傀儡读，没有铜傀儡就不拷整张容器表。
     // The start-of-tick container snapshot for the copper golem's queries;
@@ -519,6 +533,7 @@ fn with_entity_view<R>(
         facts,
         dimension,
         open_shulker_boxes: block_entity_shapes.open_shulker_boxes,
+        creaking_hearts,
         moving_piston_shapes: block_entity_shapes.moving_piston_shapes,
         shulker_box_shapes: block_entity_shapes.shulker_box_shapes,
         container_snapshot,

@@ -7,9 +7,9 @@ use mc_bamboo_blocks::{
     BlockEntity,
     behaviour::misc::creaking_heart_entity::CreakingHeartEntity,
     entity::ctx::PlayerView,
-    entity::mob::{DamageSource, MobType, nbt},
+    entity::mob::{DamageKind, DamageSource, MobType, nbt},
 };
-use mc_bamboo_data::{blocks, registries::entity_type};
+use mc_bamboo_data::blocks;
 use mc_bamboo_nbt::Tag;
 
 use super::*;
@@ -35,6 +35,9 @@ struct CreakingFrame {
     heart_state: String,
     bound: bool,
     creaking_present: bool,
+    home: Option<[i32; 3]>,
+    malus: Option<[i32; 5]>,
+    health: i32,
     can_move: bool,
     active: bool,
     tearing_down: bool,
@@ -183,6 +186,10 @@ fn broken(break_test: Option<&str>, frame: &mut CreakingFrame) {
 
 pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     report.cases += 1;
+    let before = report.mismatches.len();
+    let free = case.name.starts_with("creaking_free_");
+    let other = case.name == "creaking_heart_other";
+    let reload = case.name == "creaking_heart_reload";
     let mut level = case.level();
     let mut ticks = BlockTicks::default();
     ticks.set_time(1000);
@@ -191,18 +198,27 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     let player = gaze_player(&case.name);
     // `creaking_watched / creaking_unwatched / creaking_hurt / creaking_heart_broken`
     // 预先绑定一只嘎枝；`creaking_night` 让心在夜里自己刷出一只。
-    let pre_bound = !case.name.starts_with("creaking_night");
+    let pre_spawned = !case.name.starts_with("creaking_night");
     let id = case.first_id;
-    if pre_bound {
+    if pre_spawned {
         let mut entity = Entity::by_mob_type(MobType::Creaking, Vec3::new(3.5, 61.0, 0.5));
         entity.id = case.first_id;
         entity.random = JavaRandom::new(0x5EED_5EED);
         entity.y_rot = 0.0;
         entity.set_uuid(1_u128.to_be_bytes());
+        if !free || report.break_test.as_deref() == Some("creaking_free") {
+            entity.with_mob(|_, mob| mc_bamboo_blocks::entity::mob::creaking::bind(mob, home));
+            if reload {
+                let saved = nbt::write_mob(&entity.split()).expect("save creaking");
+                entity = Entity::by_mob_type(MobType::Creaking, Vec3::default());
+                nbt::load_into(&mut entity, &saved).expect("reload creaking");
+                entity.id = id;
+                entity.random = JavaRandom::new(0x5EED_5EED);
+            }
+        }
         entity.with_mob(|me, mob| {
             mob.y_head_rot = 0.0;
             mob.y_body_rot = 0.0;
-            mc_bamboo_blocks::entity::mob::creaking::bind(mob, home);
             // `Brain.Provider.makeBrain` 的两个 20 刻传感器各取一次 `nextInt(20)`；
             // 夹具把实体随机源覆写成场景种子后重放这两次取数、把延迟定成 1、并按
             // 推进后的状态重设闸门洗牌。Bamboo 构造时用 `ENTITY_RANDOM_SEED` 取过一轮，
@@ -215,11 +231,14 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 }
             }
         });
-        heart.set_creaking_info([0, 0, 0, 1], false);
+        let wrong = other ^ (report.break_test.as_deref() == Some("creaking_uuid"));
+        heart.set_creaking_info([0, 0, 0, if wrong { 2 } else { 1 }], true);
         assert!(level.entities.admit_row(entity.split()));
         let _ = level.entities.take_spawn_snapshots();
     }
-    level.block_entities.insert(Box::new(heart));
+    if !free {
+        level.block_entities.insert(Box::new(heart));
+    }
     level.players.push(player);
     if case.game_events.is_some() {
         level.game_event_listeners.observed = Some(Vec::new());
@@ -253,7 +272,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             world.tick_entities();
             let _ =
                 world.with_block_entity::<CreakingHeartEntity, _>(home, |be, world| be.tick(world));
-            if !pre_bound && !spawned_initialized {
+            if !pre_spawned && !spawned_initialized {
                 // 夜里心刷出的那只由 `prepare_entity` 按实体种子源建；心把它交给
                 // 世界的那一刻（只一次）按夹具覆盖成和预绑定场景一样的初值。
                 // `with_entity_mut` 返回这一刻实体是否已经出现。
@@ -270,9 +289,17 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                     });
                 });
             }
-            if case.name == "creaking_hurt" && tick == 5 {
+            if (free || case.name == "creaking_hurt") && tick == 5 {
                 let mut source = DamageSource::player(1025, Vec3::new(4.5, 61.0, 0.5), false);
                 source.attacker_uuid = Some(((1_u128 << 64) | 2).to_be_bytes());
+                let _ = world.hurt_mob(id, source, 3.0);
+            }
+            if case.name == "creaking_hurt_unowned" && tick == 5 {
+                let source = if break_test.as_deref() == Some("creaking_credit") {
+                    DamageSource::player(1025, Vec3::new(4.5, 61.0, 0.5), false)
+                } else {
+                    DamageSource::environment(DamageKind::Arrow)
+                };
                 let _ = world.hurt_mob(id, source, 3.0);
             }
             if case.name == "creaking_heart_broken" && tick == 3 {
@@ -328,6 +355,13 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 heart_state: heart_state.clone(),
                 bound,
                 creaking_present: !entity.removed,
+                home: mob.creaking.home_pos.map(|p| [p.x, p.y, p.z]),
+                health: mob.health.to_bits() as i32,
+                malus: Some({
+                    use mc_bamboo_data::PathType::*;
+                    [Damaging, PowderSnow, Lava, Fire, FireInNeighbor]
+                        .map(|kind| mob.pathfinding_malus(kind).to_bits() as i32)
+                }),
                 can_move: mob.creaking.can_move,
                 active: mob.creaking.active,
                 tearing_down: mob.creaking.tearing_down,
@@ -345,6 +379,9 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 heart_state,
                 bound,
                 creaking_present: false,
+                home: None,
+                health: 0,
+                malus: None,
                 can_move: false,
                 active: false,
                 tearing_down: false,
@@ -397,9 +434,18 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     }
 
     // 存档往返：home_pos 和心的 creaking UUID 都不许丢（拆解 / 移走场景里嘎枝已移除，跳过）。
-    if pre_bound && case.name != "creaking_heart_broken" && case.name != "creaking_heart_removed" {
+    if pre_spawned
+        && !free
+        && !other
+        && case.name != "creaking_heart_broken"
+        && case.name != "creaking_heart_removed"
+    {
         let mut copy = Entity::by_mob_type(MobType::Creaking, Vec3::default());
-        let row = level.entities.get(id).expect("bound creaking exists");
+        let Some(row) = level.entities.get(id) else {
+            report.mismatch(format!("{} missing bound creaking", case.name));
+            report.label_break(before, &[("creaking_uuid", "creaking_")], &case.name);
+            return;
+        };
         let written = nbt::write_mob(&row.clone().split()).expect("write creaking");
         nbt::load_into(&mut copy, &written).expect("load creaking");
         let home_saved = copy.kind.mob().and_then(|mob| mob.creaking.home_pos);
@@ -417,5 +463,13 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             report.mismatch(format!("{} heart save lost creaking UUID", case.name));
         }
     }
-    let _ = entity_type::CREAKING;
+    report.label_break(
+        before,
+        &[
+            ("creaking_uuid", "creaking_heart_"),
+            ("creaking_free", "creaking_free_"),
+            ("creaking_credit", "creaking_hurt_unowned"),
+        ],
+        &case.name,
+    );
 }

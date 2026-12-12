@@ -5353,3 +5353,39 @@ fn real_explosion_block_experience_requires_player_indirect_source_and_chains_th
         "an ownerless blast leaves the chained TNT without an igniter"
     );
 }
+
+#[test]
+fn parallel_creaking_checks_the_bound_uuid_each_tick() {
+    use mc_bamboo_blocks::{
+        behaviour::misc::creaking_heart_entity::{CreakingHeartEntity, uuid_ints},
+        entity::{
+            Entity,
+            mob::{MobType, creaking},
+        },
+    };
+    let mut region = crate::region::Region::new(2, 20, false);
+    region.tick_levels.disable();
+    let home = BlockPos::new(0, 64, 0);
+    let mut entity = Entity::by_mob_type(MobType::Creaking, Vec3::new(3.5, 61.0, 0.5));
+    entity.with_mob(|_, mob| creaking::bind(mob, home));
+    let id = region.entities.spawn(entity);
+    let uuid = uuid_ints(&region.entities.public_at(id).unwrap().uuid);
+    let mut heart = CreakingHeartEntity::new(home);
+    heart.set_creaking_info(uuid, true);
+    region.block_entities.insert(Box::new(heart));
+    let _ = super::parallel_entity_ticks(1, &mut region, None);
+    let health = |region: &crate::region::Region| {
+        region.entities.get(id).unwrap().kind.mob().unwrap().health
+    };
+    assert_eq!(health(&region), 1.0);
+    let mut other = uuid;
+    other[3] ^= 1;
+    region
+        .block_entities
+        .get_mut::<CreakingHeartEntity>(home)
+        .unwrap()
+        .set_creaking_info(other, true);
+    region.tick = region.tick.plus(1);
+    let _ = super::parallel_entity_ticks(1, &mut region, None);
+    assert_eq!(health(&region), 0.0);
+}
