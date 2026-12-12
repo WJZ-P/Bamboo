@@ -2269,26 +2269,23 @@ fn clip_face(
 }
 
 /// `BlockPos.betweenClosed(AABB)`。访问顺序只影响同一个方块被访问几次，没有副作用。
-fn between_closed(bounds: Aabb) -> Vec<BlockPos> {
+fn between_closed(bounds: Aabb) -> impl Iterator<Item = BlockPos> {
     let min_x = mth::floor(bounds.min_x);
     let min_y = mth::floor(bounds.min_y);
     let min_z = mth::floor(bounds.min_z);
     let max_x = mth::floor(bounds.max_x);
     let max_y = mth::floor(bounds.max_y);
     let max_z = mth::floor(bounds.max_z);
-    let mut positions = Vec::new();
-    for z in min_z..=max_z {
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                positions.push(BlockPos::new(x, y, z));
-            }
-        }
-    }
-    positions
+    (min_z..=max_z).flat_map(move |z| {
+        (min_y..=max_y).flat_map(move |y| (min_x..=max_x).map(move |x| BlockPos::new(x, y, z)))
+    })
 }
 
 /// `BlockPos.betweenCornersInDirection(AABB, direction)`。
-fn between_corners_in_direction_box(bounds: Aabb, direction: Vec3) -> Vec<BlockPos> {
+fn between_corners_in_direction_box(
+    bounds: Aabb,
+    direction: Vec3,
+) -> impl Iterator<Item = BlockPos> {
     let first = BlockPos::new(
         mth::floor(bounds.min_x),
         mth::floor(bounds.min_y),
@@ -2307,7 +2304,7 @@ fn between_corners_in_direction(
     first: BlockPos,
     second: BlockPos,
     direction: Vec3,
-) -> Vec<BlockPos> {
+) -> impl Iterator<Item = BlockPos> {
     let min = BlockPos::new(
         first.x.min(second.x),
         first.y.min(second.y),
@@ -2334,10 +2331,13 @@ fn between_corners_in_direction(
         step.normal()
     });
     let limits = axes.map(|axis| pick(axis, diff));
-    let mut positions = Vec::new();
+    let mut done = false;
     let (mut first_index, mut second_index, mut third_index) = (0_i32, 0_i32, 0_i32);
-    loop {
-        positions.push(BlockPos::new(
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        let pos = BlockPos::new(
             start.x
                 + steps[0].0 * first_index
                 + steps[1].0 * second_index
@@ -2350,7 +2350,7 @@ fn between_corners_in_direction(
                 + steps[0].2 * first_index
                 + steps[1].2 * second_index
                 + steps[2].2 * third_index,
-        ));
+        );
         if third_index < limits[2] {
             third_index += 1;
         } else if second_index < limits[1] {
@@ -2361,10 +2361,10 @@ fn between_corners_in_direction(
             third_index = 0;
             second_index = 0;
         } else {
-            break;
+            done = true;
         }
-    }
-    positions
+        Some(pos)
+    })
 }
 
 #[cfg(test)]
