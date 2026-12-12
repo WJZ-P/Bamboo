@@ -161,10 +161,19 @@ struct Running {
 
 struct Dispatch {
     queues: Mutex<Queues>,
-    wake: Condvar,
+    // 线程编号只增不复用，预留替补的槽位，等待期间不移动条件变量。
+    // Indices are never reused. Reserve replacement slots so the condition
+    // variables stay put while workers wait.
+    wake: Box<[Condvar]>,
 }
 
 impl Dispatch {
+    fn wake_all(&self) {
+        for wake in &self.wake {
+            wake.notify_one();
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Queues> {
         // 线程在 `catch_unwind` 外面 panic 才会毒化；状态只是几条队列，照常用。
         // Poisoned only if a thread panics outside `catch_unwind`; the state
@@ -217,7 +226,9 @@ impl IslandPool {
                 alive: threads,
                 closed: false,
             }),
-            wake: Condvar::new(),
+            wake: (0..threads + MAX_ABANDONED_THREADS)
+                .map(|_| Condvar::new())
+                .collect(),
         });
         let mut handles = Vec::with_capacity(threads);
         for index in 0..threads {
@@ -228,7 +239,7 @@ impl IslandPool {
                     // 起不来：让已经起来的线程退出。
                     // Could not start: let the threads already running exit.
                     dispatch.lock().closed = true;
-                    dispatch.wake.notify_all();
+                    dispatch.wake_all();
                     return Err(error);
                 }
             }
@@ -431,7 +442,7 @@ impl IslandPool {
                 "too many island tick threads were abandoned; not starting another"
             );
         }
-        self.dispatch.wake.notify_all();
+        self.dispatch.wake_all();
         true
     }
 
@@ -516,7 +527,13 @@ impl IslandPool {
             }
         }
         drop(queues);
-        self.dispatch.wake.notify_all();
+        // 只有指定线程能取自己的队列。进公共队列时全部线程都有活，
+        // 它们回到锁内会先查公共队列再睡。
+        // Only the selected worker can take its private queue. When a job goes
+        // to the shared queue all workers have work and check it before sleeping.
+        if let Some(index) = idle {
+            self.dispatch.wake[index].notify_one();
+        }
         Ok(())
     }
 
@@ -547,7 +564,7 @@ impl Drop for IslandPool {
             queues.closed = true;
             (queues.busy.clone(), queues.retired.clone())
         };
-        self.dispatch.wake.notify_all();
+        self.dispatch.wake_all();
         for (index, handle) in self.handles.iter_mut().enumerate() {
             let Some(handle) = handle.take() else {
                 continue;
@@ -596,7 +613,13 @@ impl Drop for Alive<'_> {
             queues.retired[self.1] = true;
             let waiting: Vec<Job> = queues.own[self.1].drain(..).collect();
             queues.busy[self.1] = queues.busy[self.1].saturating_sub(waiting.len());
-            queues.shared.extend(waiting);
+            if !waiting.is_empty() {
+                queues.shared.extend(waiting);
+                drop(queues);
+                // 原来的唤醒只给了退出的线程。
+                // Only the departing worker received the original wake.
+                self.0.wake_all();
+            }
         }
     }
 }
@@ -651,8 +674,7 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
                 if queues.closed {
                     return;
                 }
-                queues = dispatch
-                    .wake
+                queues = dispatch.wake[index]
                     .wait(queues)
                     .unwrap_or_else(PoisonError::into_inner);
             };
@@ -752,6 +774,55 @@ mod tests {
         );
         island.test_hook = Some(IslandTestHook::Stall(Arc::clone(gate)));
         Box::new(island)
+    }
+
+    fn exchange(
+        pool: &mut IslandPool,
+        island: Box<Island>,
+        hint: usize,
+        ticket: u64,
+    ) -> Box<Island> {
+        assert!(pool.dispatch(hint, island, ticket).is_ok());
+        let Wait::Back(back) = pool.wait(Duration::from_secs(10)) else {
+            panic!("指定线程没有交回岛");
+        };
+        assert_eq!(back.ticket, ticket);
+        assert_eq!(back.worker, hint);
+        assert!(!back.queued);
+        assert!(back.panic.is_none());
+        back.island
+    }
+
+    #[test]
+    fn every_idle_worker_receives_its_own_island() {
+        let mut pool = IslandPool::new(4, stall_body).expect("起线程池");
+        let mut island = stalled_island(&Arc::new(AtomicBool::new(true)));
+        for ticket in 0..128 {
+            island = exchange(&mut pool, island, (ticket % 4) as usize, ticket);
+        }
+    }
+
+    /// 单岛连续派给同一条线程，固定交接次数。
+    /// Repeated handoffs of one island to the same idle worker.
+    #[test]
+    #[ignore = "压力基准，手工跑"]
+    fn single_island_handoff_cost() {
+        let mut pool = IslandPool::new(7, stall_body).expect("起线程池");
+        let mut island = stalled_island(&Arc::new(AtomicBool::new(true)));
+        let mut times = Vec::with_capacity(20_000);
+        for ticket in 0..20_000 {
+            let started = Instant::now();
+            island = exchange(&mut pool, island, 0, ticket);
+            times.push(started.elapsed());
+        }
+        times.sort_unstable();
+        println!(
+            "handoffs={} p50={:?} p99={:?} max={:?}",
+            times.len(),
+            times[9_999],
+            times[19_799],
+            times[19_999],
+        );
     }
 
     /// 等派出号 `ticket` 在某条线程上开跑。
