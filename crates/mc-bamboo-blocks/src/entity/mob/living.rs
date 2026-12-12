@@ -5733,6 +5733,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                     base,
                     roll,
                     ignore_consumed: false,
+                    killer: source.mob_experience,
                 },
                 me,
             );
@@ -5757,6 +5758,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                     base,
                     roll,
                     ignore_consumed: false,
+                    killer: source.mob_experience,
                 },
                 me,
             );
@@ -5784,6 +5786,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                     base,
                     roll,
                     ignore_consumed: false,
+                    killer: source.mob_experience,
                 },
                 me,
             );
@@ -5866,6 +5869,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 base,
                 roll,
                 ignore_consumed: false,
+                killer: source.mob_experience,
             },
             me,
         );
@@ -6011,17 +6015,13 @@ fn animal_death_drops(
             Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
             me,
         );
-        let looting = if source.attacker_is_player {
-            source.looting_level
-        } else {
-            0
-        };
         for slot in super::equipment::SLOTS {
             if let Some(stack) = super::skeleton_drops::drop_slot(
                 &mut mob.equipment,
                 slot,
                 by_player,
-                looting,
+                &source,
+                ctx,
                 &mut me.random,
             ) {
                 super::skeleton_drops::drop_worn_stack(me, ctx, stack);
@@ -6049,6 +6049,7 @@ fn animal_death_drops(
                 base,
                 roll,
                 ignore_consumed: false,
+                killer: source.mob_experience,
             },
             me,
         );

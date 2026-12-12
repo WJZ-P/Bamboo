@@ -18,6 +18,7 @@ pub mod attack;
 pub mod entity;
 pub mod eval;
 pub mod item;
+pub mod killer;
 pub mod location;
 pub mod parse;
 

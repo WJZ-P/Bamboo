@@ -2693,11 +2693,59 @@ impl Level for MobLevel {
     fn player_mob_attack(
         &self,
         uid: i32,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        _victim: Option<&mc_bamboo_blocks::enchantment::attack::Struck>,
     ) -> Option<mc_bamboo_blocks::entity::mob::PlayerMobAttack> {
+        use mc_bamboo_blocks::enchantment::{
+            attack::{Hit, Struck},
+            killer::{ValueProgram, equipment_drop_program},
+        };
         let index = self.players.iter().position(|player| player.uid == uid)?;
+        // 场景给的抢夺等级挂在一把剑上，按定义求掉落几率的效果。
+        // The scene's Looting level sits on a sword; the drop chance effects follow the
+        // definition.
+        let looting = self.looting.get(index).copied().unwrap_or(0);
+        let drop_chance = match mc_bamboo_blocks::enchantment::id("minecraft:looting") {
+            Some(id) if looting > 0 => {
+                let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
+                patch.put(
+                    mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+                    mc_bamboo_protocol::components::PatchEntry::Set(
+                        mc_bamboo_protocol::components::ComponentValue::Enchantments(vec![(
+                            id, looting,
+                        )]),
+                    ),
+                );
+                let (added, removed) = patch.to_opaque();
+                let sword = mc_bamboo_protocol::item::ItemStack {
+                    item: mc_bamboo_data::items::DIAMOND_SWORD,
+                    count: 1,
+                    bundle_selected: None,
+                    added,
+                    removed,
+                };
+                let attacker = Struck::of_type(mc_bamboo_data::registries::entity_type::PLAYER);
+                let hit = Hit {
+                    struck: Some(attacker),
+                    kind: source.kind,
+                    direct: None,
+                    attacker: Some(attacker),
+                };
+                equipment_drop_program(
+                    [(
+                        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                        &sword,
+                    )],
+                    &hit,
+                    &mut || 0.0,
+                )
+            }
+            _ => ValueProgram::EMPTY,
+        };
         Some(mc_bamboo_blocks::entity::mob::PlayerMobAttack {
             uuid: self.players[index].uuid?,
-            looting: self.looting.get(index).copied().unwrap_or(0),
+            drop_chance,
+            mob_experience: ValueProgram::EMPTY,
             may_build: true,
         })
     }

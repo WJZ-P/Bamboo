@@ -596,3 +596,76 @@ fn location_changed_effects_follow_the_definitions() {
     );
     assert!(active.is_empty());
 }
+
+/// 抢夺的 `equipment_drops` 照官方 `equipmentDropsCodec`：`affected` 固定是 `victim`。按定义
+/// 只在主手、造成者是玩家时生效，每级加 `linear(0.01, 0.01)`；`remove_binomial` 从给的随机源
+/// 逐个抽。
+///
+/// Looting's `equipment_drops` follows the official `equipmentDropsCodec`: `affected` is always
+/// `victim`. Per the definition it applies only in the main hand and with a player as the causing
+/// entity, adding `linear(0.01, 0.01)` per level; `remove_binomial` draws one trial at a time.
+#[test]
+fn killer_programs_follow_the_definitions() {
+    use super::attack::{Hit, Struck};
+    use super::killer::{ValueProgram, equipment_drop_program, mob_experience_program};
+    use mc_bamboo_data::enchantment::Target;
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    let looting = enchantment("minecraft:looting");
+    assert_eq!(looting.effects.equipment_drops.len(), 1);
+    assert_eq!(
+        looting.effects.equipment_drops[0].enchanted,
+        Target::Attacker
+    );
+    assert_eq!(looting.effects.equipment_drops[0].affected, Target::Victim);
+
+    let sword = enchanted(
+        mc_bamboo_data::items::DIAMOND_SWORD,
+        &[("minecraft:looting", 3)],
+    );
+    let player = Struck::of_type(mc_bamboo_data::registries::entity_type::PLAYER);
+    let by_player = Hit {
+        struck: Some(player),
+        kind: crate::entity::mob::DamageKind::PlayerAttack,
+        direct: None,
+        attacker: Some(player),
+    };
+    let mut no_draw = || -> f32 { panic!("looting draws nothing") };
+    let program = equipment_drop_program(
+        [(EquipmentSlot::MainHand, &sword)],
+        &by_player,
+        &mut no_draw,
+    );
+    let per_level = 0.01_f32 + 0.01_f32 * 2.0;
+    assert_eq!(program.apply(0.085, &mut no_draw), 0.085_f32 + per_level);
+
+    // 副手里的抢夺不算（`slots: [mainhand]`）；造成者是僵尸时条件不过。
+    // Looting in the off hand does not count (`slots: [mainhand]`); a zombie cause fails the
+    // condition.
+    let off_hand =
+        equipment_drop_program([(EquipmentSlot::OffHand, &sword)], &by_player, &mut no_draw);
+    assert!(off_hand.is_empty());
+    let zombie = Struck::of_type(mc_bamboo_data::registries::entity_type::ZOMBIE);
+    let by_zombie = Hit {
+        struck: Some(zombie),
+        kind: crate::entity::mob::DamageKind::MobAttack,
+        direct: None,
+        attacker: Some(zombie),
+    };
+    assert!(
+        equipment_drop_program(
+            [(EquipmentSlot::MainHand, &sword)],
+            &by_zombie,
+            &mut no_draw
+        )
+        .is_empty()
+    );
+
+    // 原版没有附魔带 `mob_experience`：经验原样。
+    // No vanilla enchantment has `mob_experience`: experience is unchanged.
+    let cow = Struck::of_type(mc_bamboo_data::registries::entity_type::COW);
+    let experience =
+        mob_experience_program([(EquipmentSlot::MainHand, &sword)], &cow, &mut no_draw);
+    assert_eq!(experience, ValueProgram::EMPTY);
+    assert_eq!(experience.apply(7.0, &mut no_draw), 7.0);
+}

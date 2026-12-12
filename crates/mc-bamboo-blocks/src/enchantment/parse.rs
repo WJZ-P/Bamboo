@@ -315,9 +315,15 @@ impl Reader<'_> {
                 "hit_block" => effects.hit_block = self.entities(values()),
                 "item_damage" => effects.item_damage = self.values(values()),
                 "equipment_drops" => {
+                    // 官方 `TargetedConditionalEffect.equipmentDropsCodec` 不读 `affected`，固定是
+                    // `victim`。
+                    // Official `equipmentDropsCodec` reads no `affected`; it is always `victim`.
                     effects.equipment_drops = values()
                         .iter()
-                        .map(|entry| self.targeted(entry, |reader, tag| reader.value_effect(tag)))
+                        .map(|entry| Targeted {
+                            affected: Target::Victim,
+                            ..self.targeted(entry, |reader, tag| reader.value_effect(tag))
+                        })
                         .collect();
                 }
                 "location_changed" => effects.location_changed = self.entities(values()),

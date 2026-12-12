@@ -2468,28 +2468,47 @@ impl Level for RegionLevel<'_> {
     fn player_mob_attack(
         &self,
         uid: i32,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        victim: Option<&mc_bamboo_blocks::enchantment::attack::Struck>,
     ) -> Option<mc_bamboo_blocks::entity::mob::PlayerMobAttack> {
-        let player = self.players.get(&PlayerId(uid))?;
-        let held = player.inventory.held(mc_bamboo_core::Hand::Main);
-        let patch = held.patch();
-        let enchantments = mc_bamboo_protocol::components::defaults::resolve(
-            held.item,
-            &patch,
-            kinds::ENCHANTMENTS,
-        );
-        let looting = match (
-            mc_bamboo_loot::enchantment_id("minecraft:looting"),
-            enchantments,
-        ) {
-            (Some(id), Some(ComponentValue::Enchantments(levels))) => levels
-                .iter()
-                .find_map(|&(kind, level)| (kind == id).then_some(level))
-                .unwrap_or(0),
-            _ => 0,
+        use mc_bamboo_blocks::enchantment::{
+            attack::{Hit, Struck},
+            killer::{ValueProgram, equipment_drop_program, mob_experience_program},
         };
+        let player = self.players.get(&PlayerId(uid))?;
+        // `processEquipmentDropChance` 的伤害上下文：`THIS_ENTITY` 和造成者都是这名玩家，
+        // 直接实体不是它时（箭、三叉戟）另记。
+        // The damage context of `processEquipmentDropChance`: `THIS_ENTITY` and the causing
+        // entity are this player; a different direct entity (an arrow, a trident) is kept apart.
+        let position = player.position();
+        let attacker = Struck::at(mc_bamboo_data::registries::entity_type::PLAYER, position);
+        let direct = if source.direct != source.attacker {
+            source
+                .direct_type
+                .map(|kind| Struck::at(kind, source.position.unwrap_or(position)))
+        } else {
+            None
+        };
+        let hit = Hit {
+            struck: Some(attacker),
+            kind: source.kind,
+            direct,
+            attacker: Some(attacker),
+        };
+        let empty = ItemStack::empty();
+        let equipment = mc_bamboo_blocks::entity::mob::equipment::SLOTS
+            .iter()
+            .map(|&slot| (slot, player.inventory.equipment(slot).unwrap_or(&empty)));
+        let random = self.random().source();
+        let mut level_random = || random.next_float();
+        let drop_chance = equipment_drop_program(equipment.clone(), &hit, &mut level_random);
+        let mob_experience = victim.map_or(ValueProgram::EMPTY, |victim| {
+            mob_experience_program(equipment, victim, &mut level_random)
+        });
         Some(mc_bamboo_blocks::entity::mob::PlayerMobAttack {
             uuid: *player.uuid.as_bytes(),
-            looting,
+            drop_chance,
+            mob_experience,
             may_build: !matches!(
                 player.game_mode,
                 mc_bamboo_protocol::packet::play::GameMode::Adventure

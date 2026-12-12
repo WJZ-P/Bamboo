@@ -2177,6 +2177,10 @@ pub enum Command {
         base: i32,
         roll: crate::game_event::dispatch::ExperienceRoll,
         ignore_consumed: bool,
+        /// 杀手装备上的 `mob_experience` 效果（`processMobExperience`），命中时求好条件。
+        /// The killer's `mob_experience` effects (`processMobExperience`), conditions fixed at
+        /// the hit.
+        killer: crate::enchantment::killer::ValueProgram,
     },
     /// `SculkSensorBlock.stepOn`：踩在未激活的幽匿 / 校频幽匿感测体上，强制排入 `STEP` 振动。
     ///
@@ -3723,6 +3727,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             base,
             roll,
             ignore_consumed,
+            killer,
         } => {
             if !ignore_consumed
                 && (me.experience_consumed
@@ -3730,7 +3735,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             {
                 return;
             }
-            let reward = roll.sample(base, &mut me.random);
+            let mut reward = roll.sample(base, &mut me.random);
+            // `getExperienceReward` → `processMobExperience`：值效果的随机数取死者自己的。
+            // `getExperienceReward` → `processMobExperience`: value effects draw from the dying
+            // mob's own random.
+            if !killer.is_empty() {
+                let random = &mut me.random;
+                reward = crate::enchantment::killer::int_value(
+                    killer.apply(reward as f32, &mut || random.next_float()),
+                );
+            }
             if reward > 0 {
                 super::orb::award(world, me.position, reward);
             }

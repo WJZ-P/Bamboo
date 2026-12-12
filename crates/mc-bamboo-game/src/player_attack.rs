@@ -5742,6 +5742,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// 包里的 `mob_experience` 按定义改死亡经验：一把带“赏金”（目标是牛时 `set 50`）和包里
+    /// 每级加 5 的锋利 II 的剑一击打死牛，掉的经验球加起来正好 50；没有赏金时是原版的
+    /// `1 + nextInt(3)`。
+    ///
+    /// A pack's `mob_experience` changes death experience per its definition: a sword carrying
+    /// "bounty" (`set 50` when the target is a cow) and the pack's +5 per level Sharpness II kills
+    /// a cow in one blow, and the dropped orbs add up to exactly 50; without the bounty it is the
+    /// vanilla `1 + nextInt(3)`.
+    #[test]
+    fn a_pack_mob_experience_effect_sets_the_death_experience() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+
+        let root =
+            std::env::temp_dir().join(format!("bamboo-attack-pack-bounty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "bounty/pack.mcmeta",
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+        write(
+            "bounty/data/probe/enchantment/bounty.json",
+            r##"{"description":"Bounty","supported_items":"#minecraft:enchantable/weapon","weight":2,"max_level":1,"min_cost":{"base":5,"per_level_above_first":8},"max_cost":{"base":25,"per_level_above_first":8},"anvil_cost":4,"slots":["mainhand"],"effects":{"minecraft:mob_experience":[{"effect":{"type":"minecraft:set","value":50},"requirements":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:cow"}}}]}}"##,
+        );
+        write(
+            "bounty/data/minecraft/enchantment/sharpness.json",
+            r##"{"description":"Keen","supported_items":"#minecraft:enchantable/sharp_weapon","weight":3,"max_level":2,"min_cost":{"base":1,"per_level_above_first":11},"max_cost":{"base":21,"per_level_above_first":11},"anvil_cost":2,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":5,"per_level_above_first":5}}}]}}"##,
+        );
+        let config = mc_bamboo_datapack::PackConfig {
+            enabled: vec!["vanilla".to_owned(), "file/bounty".to_owned()],
+            disabled: Vec::new(),
+        };
+        let packs = crate::datapack::PackState::open(Some(root.clone()), &config, 2).unwrap();
+        let bound = packs.data.bind();
+
+        let orbs_after_kill = |with_bounty: bool| {
+            let bounty = mc_bamboo_loot::enchantment_id("probe:bounty").expect("registered");
+            let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+            let mut levels = vec![(sharpness, 2)];
+            if with_bounty {
+                levels.push((bounty, 1));
+            }
+            let mut patch = ComponentPatch::new();
+            patch.put(
+                kinds::ENCHANTMENTS,
+                PatchEntry::Set(ComponentValue::Enchantments(levels)),
+            );
+            let (added, removed) = patch.to_opaque();
+            let sword = ItemStack {
+                item: mc_bamboo_data::items::DIAMOND_SWORD,
+                count: 1,
+                bundle_selected: None,
+                added,
+                removed,
+            };
+            let mut region = Region::new(2, 20, false);
+            let id = PlayerId(1);
+            region.insert_player(Player::new(
+                id,
+                uuid::Uuid::nil(),
+                "Test".to_owned(),
+                GameMode::Survival,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                Vec3::new(0.5, 64.0, 0.5),
+            ));
+            let slot = region.players[&id].inventory.hand_slot(Hand::Main);
+            region.players.get_mut(&id).unwrap().inventory.slots[slot] = sword;
+            crate::player_attributes::rebuild(&mut region);
+            region.players.get_mut(&id).unwrap().attack_strength_ticker = 100;
+            let cow = region
+                .entities
+                .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
+            on_attack(&mut region, id, cow);
+            region
+                .entities
+                .iter()
+                .filter_map(|entity| match &entity.kind {
+                    EntityKind::ExperienceOrb(orb) => Some(orb.value),
+                    _ => None,
+                })
+                .sum::<i32>()
+        };
+        assert_eq!(orbs_after_kill(true), 50);
+        assert!((1..=3).contains(&orbs_after_kill(false)));
+        drop(bound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 创造模式攻击者横扫时，官方 `doSweepAttack` 复用的 `damageSource` 带着
     /// `isCreativePlayer()`，能绕过被横扫目标的临时无敌帧。横扫来源如果写死成
     /// 非创造，带无敌帧的第二头牛就漏了伤害。

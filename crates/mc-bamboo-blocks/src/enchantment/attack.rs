@@ -101,7 +101,7 @@ struct DamageContext<'a> {
 impl Hit {
     /// 伤害上下文里 `EntityTarget` 对应的实体。
     /// The entity an `EntityTarget` names in damage context.
-    fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
+    pub(super) fn entity(&self, target: EntityTarget) -> Option<&dyn EntityFacts> {
         let entity = match target {
             EntityTarget::This => self.struck.as_ref(),
             EntityTarget::DirectAttacker => self.direct.as_ref().or(self.attacker.as_ref()),
@@ -112,7 +112,7 @@ impl Hit {
     }
 
     /// 伤害来源的事实。 / The facts of the damage source.
-    fn damage(&self) -> DamageFacts<'_> {
+    pub(super) fn damage(&self) -> DamageFacts<'_> {
         let direct = self.direct.as_ref().or(self.attacker.as_ref());
         DamageFacts {
             kind: self.kind,

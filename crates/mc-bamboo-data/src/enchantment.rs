@@ -277,10 +277,10 @@ pub struct Conditional<T> {
     pub requirements: Option<Condition>,
 }
 
-/// 官方 `TargetedConditionalEffect`。`equipment_drops` 没有 `affected`，这时它等于 `enchanted`。
+/// 官方 `TargetedConditionalEffect`。`equipment_drops` 没有 `affected`，官方固定成 `victim`。
 ///
-/// Official `TargetedConditionalEffect`. `equipment_drops` has no `affected`; it equals
-/// `enchanted` then.
+/// Official `TargetedConditionalEffect`. `equipment_drops` has no `affected`; vanilla fixes it to
+/// `victim`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Targeted<T> {
     pub enchanted: Target,

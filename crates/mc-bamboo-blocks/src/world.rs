@@ -5408,10 +5408,11 @@ impl<'a> World<'a> {
     pub(crate) fn resolve_player_attacker(
         &self,
         source: crate::entity::mob::DamageSource,
+        victim: Option<&crate::enchantment::attack::Struck>,
     ) -> crate::entity::mob::DamageSource {
         if source.attacker_is_player
             && let Some(uid) = source.attacker
-            && let Some(player) = self.level.player_mob_attack(uid)
+            && let Some(player) = self.level.player_mob_attack(uid, &source, victim)
         {
             return source.with_player_mob_attack(player);
         }
@@ -5474,7 +5475,13 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return crate::entity::shulker_bullet::hurt(self, id);
         }
-        source = self.resolve_player_attacker(source);
+        source = self.resolve_player_attacker(
+            source,
+            Some(&crate::enchantment::attack::Struck::at(
+                entity.kind.entity_type(),
+                entity.position,
+            )),
+        );
         if matches!(entity.kind, crate::entity::EntityKind::Item(_)) {
             self.level.put_entity(entity);
             let griefing_blocked = !self.block_game_rules().mob_griefing
@@ -5881,7 +5888,13 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(owner) else {
             return false;
         };
-        source = self.resolve_player_attacker(source);
+        source = self.resolve_player_attacker(
+            source,
+            Some(&crate::enchantment::attack::Struck::at(
+                entity.kind.entity_type(),
+                entity.position,
+            )),
+        );
         if crate::entity::hooks::rejects_damage(&entity, &source, amount) {
             self.level.put_entity(entity);
             return false;

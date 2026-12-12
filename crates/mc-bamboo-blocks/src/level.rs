@@ -2057,7 +2057,17 @@ pub trait Level: LevelSideState + LevelEntities {
     /// Update the shooter's attack memory at impact, clearing it for nonliving hits.
     fn set_player_last_hurt_mob(&mut self, _uid: EntityUid, _target: Option<EntityUid>) {}
 
-    fn player_mob_attack(&self, _uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+    /// 玩家 `uid` 造成 `source` 这次伤害时要带上的信息；`victim` 是被打的生物（求
+    /// `mob_experience` 的条件用）。
+    ///
+    /// What a damage `source` caused by player `uid` carries; `victim` is the mob struck (for the
+    /// `mob_experience` conditions).
+    fn player_mob_attack(
+        &self,
+        _uid: EntityUid,
+        _source: &crate::entity::mob::DamageSource,
+        _victim: Option<&crate::enchantment::attack::Struck>,
+    ) -> Option<crate::entity::mob::PlayerMobAttack> {
         None
     }
 

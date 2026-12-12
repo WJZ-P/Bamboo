@@ -36,6 +36,7 @@ pub(super) fn drop_on_death(
                 base,
                 roll,
                 ignore_consumed: false,
+                killer: source.mob_experience,
             },
             me,
         );
@@ -55,17 +56,13 @@ pub(super) fn drop_equipment(
     source: DamageSource,
     player_kill: bool,
 ) {
-    let looting = if source.attacker_is_player {
-        source.looting_level
-    } else {
-        0
-    };
     for slot in SLOTS {
         if let Some(stack) = drop_slot(
             &mut mob.equipment,
             slot,
             player_kill,
-            looting,
+            &source,
+            ctx,
             &mut me.random,
         ) {
             drop_worn_stack(me, ctx, stack);
@@ -88,21 +85,65 @@ pub(super) fn drop_worn_stack(me: &mut Entity, ctx: &mut dyn EntityCtx, stack: I
     }
 }
 
+/// 一个槽按 `Mob.dropCustomDeathLoot` 掉不掉：几率不是 0 时先过攻击者装备上的
+/// `equipment_drops`（`processEquipmentDropChance`，原版抢夺每级加 0.01，`remove_binomial` 取
+/// 攻击者的随机源），再看物品、消失诅咒和是不是玩家击杀，最后用死者的随机源抽一次。
+///
+/// Whether one slot drops per `Mob.dropCustomDeathLoot`: a non-zero chance first passes the
+/// attacker's `equipment_drops` (`processEquipmentDropChance`; vanilla Looting adds 0.01 per
+/// level, `remove_binomial` draws from the attacker's random), then the stack, Curse of Vanishing
+/// and the player-kill test, and finally one draw from the dying mob's random.
 pub(super) fn drop_slot(
     equipment: &mut MobEquipment,
     slot: EquipmentSlot,
     player_kill: bool,
-    looting: i32,
+    source: &DamageSource,
+    ctx: &mut dyn EntityCtx,
+    random: &mut JavaRandom,
+) -> Option<ItemStack> {
+    roll_slot(
+        equipment,
+        slot,
+        player_kill,
+        |base| {
+            if source.drop_chance.is_empty() {
+                return base;
+            }
+            let attacker = source.attacker;
+            source.drop_chance.apply(base, &mut || {
+                let mut value = None;
+                if let Some(uid) = attacker {
+                    ctx.with_world(&mut |world| value = world.player_random_float_now(uid));
+                }
+                value.unwrap_or(0.0)
+            })
+        },
+        random,
+    )
+}
+
+/// [`drop_slot`] 去掉伤害来源之后的部分：`chance` 把非零的基础几率换成最终几率。
+///
+/// [`drop_slot`] without the damage source: `chance` turns a non-zero base chance into the final
+/// one.
+fn roll_slot(
+    equipment: &mut MobEquipment,
+    slot: EquipmentSlot,
+    player_kill: bool,
+    chance: impl FnOnce(f32) -> f32,
     random: &mut JavaRandom,
 ) -> Option<ItemStack> {
     let base = equipment.drop_chance(slot);
+    if base == 0.0 {
+        return None;
+    }
+    let chance = chance(base);
     let stack = equipment.get(slot);
     let preserve = equipment.is_preserved(slot);
-    if base == 0.0
-        || stack.is_empty()
+    if stack.is_empty()
         || crate::enchantment::item::prevents_equipment_drop(stack)
         || (!player_kill && !preserve)
-        || random.next_float() >= base + 0.01 * looting as f32
+        || random.next_float() >= chance
     {
         return None;
     }
@@ -178,11 +219,11 @@ mod tests {
         equipment.set(slot, bow.clone());
         let mut rng = JavaRandom::new(12);
         let seed = rng.state();
-        assert!(drop_slot(&mut equipment, slot, false, 0, &mut rng).is_none());
+        assert!(roll_slot(&mut equipment, slot, false, |base| base, &mut rng).is_none());
         assert_eq!(rng.state(), seed);
         equipment.set_drop_chance(slot, 2.0);
         assert_eq!(
-            drop_slot(&mut equipment, slot, false, 0, &mut rng),
+            roll_slot(&mut equipment, slot, false, |base| base, &mut rng),
             Some(bow)
         );
         assert!(equipment.get(slot).is_empty());

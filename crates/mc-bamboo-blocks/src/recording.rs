@@ -3441,9 +3441,14 @@ impl Level for Recording<'_> {
         self.level.set_player_last_hurt_mob(uid, target);
     }
 
-    fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+    fn player_mob_attack(
+        &self,
+        uid: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        victim: Option<&crate::enchantment::attack::Struck>,
+    ) -> Option<crate::entity::mob::PlayerMobAttack> {
         self.note_entities(28);
-        self.level.player_mob_attack(uid)
+        self.level.player_mob_attack(uid, source, victim)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {

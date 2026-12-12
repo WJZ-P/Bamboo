@@ -3373,7 +3373,12 @@ pub struct DamageSource {
     ///
     /// The owner of a tamed wolf attacker, credited as the responsible player.
     pub owner_credit: Option<[u8; 16]>,
-    pub(super) looting_level: i32,
+    /// 攻击者装备上的 `equipment_drops` 效果（原版抢夺），命中时求好条件。
+    /// The attacker's `equipment_drops` effects (vanilla Looting), conditions fixed at the hit.
+    pub drop_chance: crate::enchantment::killer::ValueProgram,
+    /// 攻击者装备上的 `mob_experience` 效果，命中时求好条件。
+    /// The attacker's `mob_experience` effects, conditions fixed at the hit.
+    pub mob_experience: crate::enchantment::killer::ValueProgram,
     /// 攻击者的实体类型（注册表 ID）。打人的生物自己正在 tick、不在实体表里，战利品表的
     /// `source_entity` 条件（青蛙吃史莱姆）查不到它，就靠这个。
     ///
@@ -3532,7 +3537,8 @@ impl DamageSource {
             arrow_ignite_ticks: 0,
             arrow_punch: 0.0,
             owner_credit: None,
-            looting_level: 0,
+            drop_chance: crate::enchantment::killer::ValueProgram::EMPTY,
+            mob_experience: crate::enchantment::killer::ValueProgram::EMPTY,
             attacker_type: None,
             attacker_frog_variant_plus_one: None,
             charged_creeper: false,
@@ -3652,7 +3658,8 @@ impl DamageSource {
     /// Capture the causing player's UUID and their main-hand Looting at impact.
     pub(crate) fn with_player_mob_attack(mut self, player: PlayerMobAttack) -> Self {
         self.attacker_uuid = Some(player.uuid);
-        self.looting_level = player.looting;
+        self.drop_chance = player.drop_chance;
+        self.mob_experience = player.mob_experience;
         self.attacker_may_build = player.may_build;
         self
     }
@@ -3677,7 +3684,8 @@ impl DamageSource {
             arrow_ignite_ticks: 0,
             arrow_punch: 0.0,
             owner_credit: None,
-            looting_level: 0,
+            drop_chance: crate::enchantment::killer::ValueProgram::EMPTY,
+            mob_experience: crate::enchantment::killer::ValueProgram::EMPTY,
             attacker_type: None,
             attacker_frog_variant_plus_one: None,
             charged_creeper: false,
@@ -3716,7 +3724,10 @@ impl DamageSource {
 #[derive(Debug, Clone, Copy)]
 pub struct PlayerMobAttack {
     pub uuid: [u8; 16],
-    pub looting: i32,
+    /// 装备上的 `equipment_drops` 效果。 / The equipment's `equipment_drops` effects.
+    pub drop_chance: crate::enchantment::killer::ValueProgram,
+    /// 装备上的 `mob_experience` 效果。 / The equipment's `mob_experience` effects.
+    pub mob_experience: crate::enchantment::killer::ValueProgram,
     /// `Player.getAbilities().mayBuild`。
     pub may_build: bool,
 }

@@ -387,7 +387,10 @@ impl CreakingHeartEntity {
         source: &crate::entity::mob::DamageSource,
     ) {
         if let Some((id, _, _)) = self.protector(world) {
-            let source = world.resolve_player_attacker(*source);
+            let victim = world.level().entity(id).map(|entity| {
+                crate::enchantment::attack::Struck::at(entity.kind.entity_type(), entity.position)
+            });
+            let source = world.resolve_player_attacker(*source, victim.as_ref());
             world.run_on_mob(id, |me, mob, ctx| {
                 mob_creaking::death_effects(me, mob, ctx, source);
             });

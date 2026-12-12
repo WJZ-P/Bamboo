@@ -322,8 +322,13 @@ impl Site for HeldSite<'_> {
         if self.wearer.player {
             let uid = self.wearer.uid;
             let mut attack = None;
-            self.ctx
-                .with_world(&mut |world| attack = world.level().player_mob_attack(uid));
+            let victim = crate::enchantment::attack::Struck::at(
+                self.me.kind.entity_type(),
+                self.me.position,
+            );
+            self.ctx.with_world(&mut |world| {
+                attack = world.level().player_mob_attack(uid, &source, Some(&victim));
+            });
             if let Some(attack) = attack {
                 source = source.with_player_mob_attack(attack);
             }

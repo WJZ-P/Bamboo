@@ -539,6 +539,10 @@ pub(super) fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
                 base: mth::floor_f32(total as f32 * 0.08),
                 roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
                 ignore_consumed: true,
+                // `tickDeath` 直接 `ExperienceOrb.award`，不过杀手的附魔。
+                // `tickDeath` calls `ExperienceOrb.award` directly, without the killer's
+                // enchantments.
+                killer: crate::enchantment::killer::ValueProgram::EMPTY,
             },
             me,
         );
@@ -566,6 +570,7 @@ pub(super) fn tick_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx
                     base: mth::floor_f32(total as f32 * 0.2),
                     roll: crate::game_event::dispatch::ExperienceRoll::Fixed,
                     ignore_consumed: true,
+                    killer: crate::enchantment::killer::ValueProgram::EMPTY,
                 },
                 me,
             );
