@@ -2562,7 +2562,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `function`（单个函数和标签、嵌套调用）、`return <值>` / `fail` / `run function`——热身三刻以后一百刻
   **一次都不分配**（为此 `/function` 不再为单个函数建 `Arc<[_]>`、不复制名字、来源静默时不建反馈组件）。
   `the_commands_that_still_allocate_are_pinned` 还检查两条常用命令。
-  单来源 `execute if score … run return 1` 热身后不分配，静默 `scoreboard players add` 在测试小表上每次 53 次。
+  单来源 `execute if score … run return 1` 热身后不分配，静默 `scoreboard players add` 跳过反馈构造，在测试小表上每次 15 次。
 - **多岛时 `#tick` / 计划事件和官方的差异**（用户 2026-11-28 接受，换各岛并行；只有一个岛时没有这些差异）：
   1. 每个岛各跑一遍 `#tick`，选择器和方块条件只看得见这个岛：`@a` / `@e` 是这个岛上的实体，`if entity` /
      `unless entity` / `if block` 只按这个岛判断，别的岛的区块算没加载。所有岛合起来每个实体正好被处理一次。

@@ -733,6 +733,26 @@ impl Scoreboard {
         }
     }
 
+    /// 字面名字没有显示名。调用方已核实目标可写，静默命令仍要同步计分板。
+    ///
+    /// Literal names have no display name. The caller checked writability.
+    /// Silent commands still notify scoreboard viewers.
+    pub(crate) fn set_named_score(
+        &mut self,
+        name: &str,
+        objective: &str,
+        value: i32,
+        region: &mut Region,
+    ) {
+        let fresh = self.ensure_score(name, objective);
+        if let Some(score) = self.score_mut(name, objective)
+            && (fresh || score.value != value)
+        {
+            score.value = value;
+            self.send_score_now(name, objective, region);
+        }
+    }
+
     pub(crate) fn set_score(
         &mut self,
         holder: &Holder,
@@ -1289,7 +1309,10 @@ impl Scoreboard {
     }
 
     fn ensure_score(&mut self, player: &str, objective: &str) -> bool {
-        let scores = self.scores.entry(player.to_owned()).or_default();
+        let scores = match self.scores.get_mut(player) {
+            Some(scores) => scores,
+            None => self.scores.entry(player.to_owned()).or_default(),
+        };
         if scores.contains_key(objective) {
             false
         } else {

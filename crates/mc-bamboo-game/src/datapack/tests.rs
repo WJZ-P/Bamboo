@@ -1489,7 +1489,7 @@ fn the_commands_that_still_allocate_are_pinned() {
 ///
 /// See [`the_commands_that_still_allocate_are_pinned`].
 const EXECUTE_ALLOCATIONS: f64 = 0.0;
-const SCOREBOARD_ALLOCATIONS: f64 = 53.0;
+const SCOREBOARD_ALLOCATIONS: f64 = 15.0;
 
 /// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了
 /// （`command.unknown.command`）。`execute if function <名字>` 没有 `run` 就是这样：敲出来是解析
