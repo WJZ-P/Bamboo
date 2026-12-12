@@ -3634,6 +3634,7 @@ impl Report {
                 ("frog_drop", "frog_tongue_"),
                 ("loaded_columns", "enderman_day_unloaded"),
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
+                ("drowned_night", "drowned_day_"),
                 ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
@@ -3757,7 +3758,9 @@ impl Report {
                 baby_villager_activity: None,
                 sky_darken: case.sky_darken,
                 difficulty: case.difficulty,
-                bright_outside: case.bright_outside || !zombie_style(&case.name),
+                bright_outside: (case.bright_outside || !zombie_style(&case.name))
+                    && !(case.name.starts_with("drowned_day_")
+                        && self.break_test.as_deref() == Some("drowned_night")),
                 monsters_burn: if zombie_style(&case.name) {
                     case.monsters_burn
                 } else {

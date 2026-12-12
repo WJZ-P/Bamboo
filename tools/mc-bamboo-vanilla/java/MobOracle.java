@@ -8507,6 +8507,21 @@ public final class MobOracle {
             drownedFlat.mob(52, 0.5, 64.0, 0.5, 0.0F, 3L, 0);
             drownedFlat.player(6.5, 64.0, 0.5, Items.AIR);
             scenes.add(drownedFlat);
+            for (String kind : List.of("still", "flow", "dry")) {
+                Scene shore = new Scene("drowned_day_" + kind).ticks(144).difficulty(2).sea(64);
+                shore.brightOutside = true;
+                shore.monstersBurn = false;
+                ground(shore, 14);
+                if (!kind.equals("dry")) {
+                    var water = kind.equals("still") ? WATER
+                            : WATER.setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, 2);
+                    shore.fill(-12, 59, -12, 12, 63, 12, water);
+                    shore.fill(-1, 59, -1, 1, 63, 1, STONE);
+                    shore.fill(-12, 58, -12, 12, 58, 12, STONE);
+                }
+                shore.mob(52, 0.5, 64, 0.5, 0, 3L, 0);
+                scenes.add(shore);
+            }
             for (boolean chase : new boolean[] {true, false}) {
                 String name = chase ? "drowned_water_chase_3" : "drowned_swim_up_3";
                 Scene swim = new Scene(name).ticks(40).difficulty(2).sea(70);
