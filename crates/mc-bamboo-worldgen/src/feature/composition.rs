@@ -267,7 +267,11 @@ fn place_feature<'a>(
     // `VegetationPatch::parse` turns on the waterlogged branch by kind, so both kinds
     // are dispatched here.
     if kind == "minecraft:vegetation_patch" || kind == "minecraft:waterlogged_vegetation_patch" {
-        let Some(patch) = super::vegetation_patch::VegetationPatch::parse(kind, config) else {
+        let Some(patch) =
+            super::vegetation_patch::VegetationPatch::parse_with(kind, config, &|id| {
+                registry.state_provider(id)
+            })
+        else {
             return PlaceOutcome::unsupported();
         };
         return patch.place(registry, world, env, random, pos);
@@ -311,7 +315,10 @@ fn place_feature<'a>(
     // `SingleBlockPillarFeature`: after the pillar, place `cap_feature` one step back
     // (`PlacedFeature.place`, no biome check).
     if kind == "minecraft:single_block_pillar" {
-        let Some(pillar) = super::single_block_pillar::SingleBlockPillarFeature::parse(config)
+        let Some(pillar) =
+            super::single_block_pillar::SingleBlockPillarFeature::parse_with(config, &|id| {
+                registry.state_provider(id)
+            })
         else {
             return PlaceOutcome::unsupported();
         };

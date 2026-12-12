@@ -32,6 +32,14 @@ pub struct HugeMushroomFeature {
 
 impl HugeMushroomFeature {
     pub fn parse(kind: &str, config: &Value) -> Option<Self> {
+        Self::parse_with(kind, config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        kind: &str,
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         let red = match kind {
             "minecraft:huge_red_mushroom" => true,
@@ -44,8 +52,8 @@ impl HugeMushroomFeature {
         }
         Some(Self {
             red,
-            cap_provider: StateProvider::parse(object.get("cap_provider")?)?,
-            stem_provider: StateProvider::parse(object.get("stem_provider")?)?,
+            cap_provider: StateProvider::parse_with(object.get("cap_provider")?, lookup)?,
+            stem_provider: StateProvider::parse_with(object.get("stem_provider")?, lookup)?,
             foliage_radius: object
                 .get("foliage_radius")
                 .and_then(Value::as_i64)
@@ -85,7 +93,7 @@ impl HugeMushroomFeature {
         }
         // `placeTrunk`。
         for dy in 0..tree_height {
-            if let Some(stem) = self.stem_provider.get_state(random) {
+            if let Some(stem) = self.stem_provider.get_optional_state(world, random, origin) {
                 place_mushroom_block(world, (origin.0, origin.1 + dy, origin.2), stem);
             }
         }
@@ -165,7 +173,8 @@ impl HugeMushroomFeature {
                 let east = max_x || z_edge && dx == r - 1;
                 let north = min_z || x_edge && dz == 1 - r;
                 let south = max_z || x_edge && dz == r - 1;
-                let Some(state) = self.cap_provider.get_state(random) else {
+                let Some(state) = self.cap_provider.get_optional_state(world, random, origin)
+                else {
                     continue;
                 };
                 let state = with_sides(
@@ -210,7 +219,8 @@ impl HugeMushroomFeature {
                     if dy < tree_height && x_edge == z_edge {
                         continue;
                     }
-                    let Some(state) = self.cap_provider.get_state(random) else {
+                    let Some(state) = self.cap_provider.get_optional_state(world, random, origin)
+                    else {
                         continue;
                     };
                     let state = with_sides(

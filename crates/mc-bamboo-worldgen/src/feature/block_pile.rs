@@ -31,8 +31,15 @@ pub struct BlockPileFeature {
 
 impl BlockPileFeature {
     pub fn parse(config: &Value) -> Option<Self> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         Some(Self {
-            provider: StateProvider::parse(config.get("state_provider")?)?,
+            provider: StateProvider::parse_with(config.get("state_provider")?, lookup)?,
         })
     }
 }

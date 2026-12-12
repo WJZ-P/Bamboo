@@ -233,7 +233,11 @@ impl Registry {
     ///
     /// The config of one `block_state_provider` registry entry.
     pub fn state_provider(&self, name: &str) -> Option<&Value> {
-        self.state_providers.get(name)
+        match name.split_once(':') {
+            Some(("", path)) => self.state_providers.get(&format!("minecraft:{path}")),
+            None => self.state_providers.get(&format!("minecraft:{name}")),
+            _ => self.state_providers.get(name),
+        }
     }
 
     pub fn feature(&self, id: usize) -> Option<&FeatureDef> {

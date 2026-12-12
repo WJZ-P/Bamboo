@@ -143,18 +143,18 @@ pub fn parse_leaf<'a>(
     let leaf = match kind {
         "minecraft:bamboo" => Leaf::Bamboo(BambooFeature::parse(config)?),
         "minecraft:block_blob" => Leaf::BlockBlob(BlockBlobFeature::parse(config).ok()?),
-        "minecraft:block_pile" => Leaf::BlockPile(BlockPileFeature::parse(config)?),
+        "minecraft:block_pile" => Leaf::BlockPile(BlockPileFeature::parse_with(config, lookup)?),
         "minecraft:block_column" => Leaf::BlockColumn(BlockColumnFeature::parse(config, lookup)?),
         "minecraft:blue_ice" => Leaf::BlueIce(BlueIceFeature::parse(config).ok()?),
-        "minecraft:disk" => Leaf::Disk(DiskFeature::parse(config).ok()?),
+        "minecraft:disk" => Leaf::Disk(DiskFeature::parse_with(config, lookup).ok()?),
         "minecraft:fallen_tree" => Leaf::FallenTree(Box::new(FallenTreeFeature::parse(config)?)),
         "minecraft:fossil" => Leaf::Fossil(Box::new(FossilFeature::parse(config)?)),
-        "minecraft:geode" => Leaf::Geode(Box::new(GeodeFeature::parse(config).ok()?)),
-        "minecraft:huge_brown_mushroom" | "minecraft:huge_red_mushroom" => {
-            Leaf::HugeMushroom(Box::new(HugeMushroomFeature::parse(kind, config)?))
-        }
+        "minecraft:geode" => Leaf::Geode(Box::new(GeodeFeature::parse_with(config, lookup).ok()?)),
+        "minecraft:huge_brown_mushroom" | "minecraft:huge_red_mushroom" => Leaf::HugeMushroom(
+            Box::new(HugeMushroomFeature::parse_with(kind, config, lookup)?),
+        ),
         "minecraft:iceberg" => Leaf::Iceberg(IcebergFeature::parse(config).ok()?),
-        "minecraft:lake" => Leaf::Lake(Box::new(LakeFeature::parse(config).ok()?)),
+        "minecraft:lake" => Leaf::Lake(Box::new(LakeFeature::parse_with(config, lookup).ok()?)),
         "minecraft:large_dripstone" => {
             Leaf::LargeDripstone(LargeDripstoneFeature::parse(config).ok()?)
         }

@@ -250,7 +250,7 @@ fn is_ported(registry: &Registry, name: &str) -> bool {
     };
     match kind.as_str() {
         "minecraft:vegetation_patch" | "minecraft:waterlogged_vegetation_patch" => {
-            VegetationPatch::parse(&kind, config).is_some()
+            VegetationPatch::parse_with(&kind, config, &|id| registry.state_provider(id)).is_some()
         }
         "minecraft:overlay"
         | "minecraft:random_selector"
@@ -482,7 +482,8 @@ impl FeaturePlacer for LivePlacer {
     fn huge_mushroom_foliage_radius(&self, feature: &str) -> Option<i32> {
         let registry = registry()?;
         let def = registry.feature(registry.feature_id(feature)?)?;
-        HugeMushroomFeature::parse(&def.kind, &def.config).map(|mushroom| mushroom.foliage_radius())
+        HugeMushroomFeature::parse_with(&def.kind, &def.config, &|id| registry.state_provider(id))
+            .map(|mushroom| mushroom.foliage_radius())
     }
 
     fn bone_meal_flowers(&self, biome: i32) -> &[String] {

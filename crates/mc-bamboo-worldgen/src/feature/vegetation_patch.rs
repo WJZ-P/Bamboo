@@ -127,12 +127,20 @@ impl VegetationPatch {
     ///
     /// Parse by the official codec; defaults match `makeCodec`.
     pub fn parse(kind: &str, config: &Value) -> Option<Self> {
+        Self::parse_with(kind, config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        kind: &str,
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         let float = |name: &str| -> Option<f32> { Some(object.get(name)?.as_f64()? as f32) };
         let integer = |name: &str| -> Option<i32> { Some(object.get(name)?.as_i64()? as i32) };
         Some(Self {
             replaceable: parse_block_set(object.get("replaceable")?)?,
-            ground_state: StateProvider::parse(object.get("ground_state")?)?,
+            ground_state: StateProvider::parse_with(object.get("ground_state")?, lookup)?,
             vegetation_feature: object.get("vegetation_feature")?.clone(),
             surface: CaveSurface::parse(object.get("surface")?.as_str()?)?,
             depth: super::provider::IntProvider::parse(object.get("depth")?).ok()?,
@@ -278,7 +286,7 @@ impl VegetationPatch {
         let (dx, dy, dz) = self.surface.direction();
         let mut pos = below;
         for i in 0..depth {
-            let Some(state) = self.ground_state.get_state(random) else {
+            let Some(state) = self.ground_state.get_optional_state(world, random, pos) else {
                 return i != 0;
             };
             let existing = world.get_block(pos.0, pos.1, pos.2);

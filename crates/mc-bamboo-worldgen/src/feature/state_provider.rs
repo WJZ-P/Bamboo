@@ -86,7 +86,14 @@ impl StateProvider {
         lookup: &dyn Fn(&str) -> Option<&'a Value>,
     ) -> Option<Self> {
         let object = match value {
-            Value::String(name) => return Self::parse_with(lookup(name)?, lookup),
+            Value::String(name) => {
+                let entry = lookup(name)?;
+                // 仅屏蔽当前引用链上的条目，兄弟分支仍可共用同一个提供器。
+                // Reject cycles along this path without blocking reuse in sibling branches.
+                return Self::parse_with(entry, &|key| {
+                    lookup(key).filter(|other| !std::ptr::eq(*other, entry))
+                });
+            }
             Value::Object(object) => object,
             _ => return None,
         };
@@ -270,8 +277,14 @@ impl StateProvider {
     ) -> Option<u32> {
         match self {
             Self::Simple(state) => Some(*state),
-            Self::Weighted { .. } | Self::RandomizedInt { .. } | Self::RandomBlock(_) => {
-                self.get_state(random)
+            Self::Weighted { .. } | Self::RandomBlock(_) => self.get_state(random),
+            Self::RandomizedInt {
+                source,
+                property,
+                values,
+            } => {
+                let base = source.get_optional_state(world, random, pos)?;
+                with_property(base, property, &values.sample(random).to_string())
             }
             Self::Noise(provider) => provider.get_state(random, pos),
             // 官方先把 `direction` 定下来（缺省时 `Direction.getRandom(random)` 消费一次
@@ -427,6 +440,95 @@ mod tests {
         })
         .unwrap();
         assert_eq!(provider.possible_states().len(), 1);
+    }
+
+    #[test]
+    fn feature_fields_resolve_state_provider_holders() {
+        use crate::feature::{
+            dispatch::parse_leaf, single_block_pillar::SingleBlockPillarFeature,
+            vegetation_patch::VegetationPatch,
+        };
+        let registry = crate::Worldgen::shared().unwrap().features();
+        let feature = |name| {
+            &registry
+                .feature(registry.feature_id(name).unwrap())
+                .unwrap()
+                .config
+        };
+        for (name, fields) in [
+            ("minecraft:pile_hay", &["/state_provider"][..]),
+            ("minecraft:disk_clay", &["/state_provider"]),
+            ("minecraft:lake_lava", &["/fluid", "/barrier"]),
+            (
+                "minecraft:huge_brown_mushroom",
+                &["/cap_provider", "/stem_provider"],
+            ),
+            (
+                "minecraft:huge_red_mushroom",
+                &["/cap_provider", "/stem_provider"],
+            ),
+            (
+                "minecraft:amethyst_geode",
+                &[
+                    "/blocks/filling_provider",
+                    "/blocks/inner_layer_provider",
+                    "/blocks/alternate_inner_layer_provider",
+                    "/blocks/middle_layer_provider",
+                    "/blocks/outer_layer_provider",
+                ],
+            ),
+        ] {
+            let mut config = feature(name).clone();
+            for path in fields {
+                *config.pointer_mut(path).unwrap() = json!("minecraft:cave_vines_body");
+            }
+            let kind = config["type"].as_str().unwrap();
+            assert!(
+                parse_leaf(kind, &config, &|key| registry.state_provider(key)).is_some(),
+                "{name}"
+            );
+            assert!(parse_leaf(kind, &config, &|_| None).is_none(), "{name}");
+        }
+        let mut patch = feature("minecraft:clay_with_dripleaves").clone();
+        patch["ground_state"] = json!("soil_beneath_tree");
+        let ground = VegetationPatch::parse_with("minecraft:vegetation_patch", &patch, &|key| {
+            registry.state_provider(key)
+        })
+        .unwrap();
+        assert_eq!(ground.ground_states(), [mc_bamboo_data::blocks::DIRT]);
+        let mut pillar = feature("minecraft:basalt_pillar")["features"][0]["feature"].clone();
+        pillar["block"] = json!(":cave_vines_body");
+        assert!(
+            SingleBlockPillarFeature::parse_with(&pillar, &|key| registry.state_provider(key))
+                .is_some()
+        );
+        pillar["block"] = json!("other:cave_vines_body");
+        assert!(
+            SingleBlockPillarFeature::parse_with(&pillar, &|key| registry.state_provider(key))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn state_provider_references_reject_cycles_but_allow_shared_subtrees() {
+        let a = json!({"type":"minecraft:rotated", "state":"test:b"});
+        let b = json!({"type":"minecraft:rotated", "state":"test:a"});
+        let stone = json!({"id":"minecraft:stone"});
+        let lookup = |id: &str| match id {
+            "test:a" => Some(&a),
+            "test:b" => Some(&b),
+            "test:stone" => Some(&stone),
+            _ => None,
+        };
+        let start = json!("test:a");
+        assert!(StateProvider::parse_with(&start, &lookup).is_none());
+        let shared = json!({"type":"minecraft:rule_based","fallback":"test:stone",
+            "rules":[{"if_true":{"type":"minecraft:true"},"then":"test:stone"}]});
+        let provider = StateProvider::parse_with(&shared, &lookup).unwrap();
+        assert_eq!(
+            provider.possible_states(),
+            [mc_bamboo_data::blocks::STONE; 2]
+        );
     }
 
     #[test]

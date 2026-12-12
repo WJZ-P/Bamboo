@@ -42,13 +42,20 @@ impl SingleBlockPillarFeature {
     ///
     /// Parse the config; `direction` must be `up` or `down`.
     pub fn parse(config: &Value) -> Option<Self> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         let up = match object.get("direction")?.as_str()? {
             "up" => true,
             "down" => false,
             _ => return None,
         };
-        let block = StateProvider::parse(object.get("block")?)?;
+        let block = StateProvider::parse_with(object.get("block")?, lookup)?;
         if !block.supported() {
             return None;
         }

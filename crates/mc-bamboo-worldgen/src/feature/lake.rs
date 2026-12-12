@@ -39,6 +39,13 @@ pub struct LakeFeature {
 
 impl LakeFeature {
     pub fn parse(config: &Value) -> Result<Self, String> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Result<Self, String> {
         let object = config.as_object().ok_or("lake feature must be an object")?;
         let field = |name: &str| -> Result<&Value, String> {
             object
@@ -46,9 +53,9 @@ impl LakeFeature {
                 .ok_or_else(|| format!("lake has no {name}"))
         };
         Ok(Self {
-            fluid: StateProvider::parse(field("fluid")?)
+            fluid: StateProvider::parse_with(field("fluid")?, lookup)
                 .ok_or("lake fluid state provider is unported")?,
-            barrier: StateProvider::parse(field("barrier")?)
+            barrier: StateProvider::parse_with(field("barrier")?, lookup)
                 .ok_or("lake barrier state provider is unported")?,
             can_place_feature: BlockPredicate::parse(field("can_place_feature")?),
             can_replace_with_air_or_fluid: BlockPredicate::parse(field(
