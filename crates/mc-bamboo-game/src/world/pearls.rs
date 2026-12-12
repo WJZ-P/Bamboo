@@ -819,3 +819,45 @@ fn remove_traveling_pearl(uid: i32, rows: &mut Vec<EntityRow>, riders: &mut Vec<
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::tests::Harness;
+    use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn pearl_impact_checks_the_live_connection_before_inheriting_portal_cooldown() {
+        for (open, cooldown) in [(true, true), (true, false), (false, true)] {
+            let mut server = Harness::new(4);
+            let client = server.join_and_settle("Pearl");
+            let region = server.region();
+            let player = &region.players[&client.id];
+            let owner = *player.uuid.as_bytes();
+            let before = player.position();
+            let target = before.add(Vec3::new(0.25, 1.0, 0.25));
+            if !open {
+                region.links.kick(
+                    client.id,
+                    &mc_bamboo_protocol::text::Component::text("left"),
+                );
+            }
+            region.entities.pearl_events.push(PearlEvent::Impact {
+                owner,
+                landing: PearlLanding {
+                    position: target,
+                    portal_cooldown: cooldown,
+                    endermite: false,
+                },
+            });
+            land_local_hits(region);
+            let player = &region.players[&client.id];
+            assert_eq!(player.position(), if open { target } else { before });
+            assert_eq!(
+                player.portal.cooldown,
+                if open && cooldown { 10 } else { 0 }
+            );
+            assert_eq!(region.entities.pearl_events.len(), usize::from(open));
+        }
+    }
+}
