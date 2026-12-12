@@ -1994,39 +1994,74 @@ fn parse_permission_level(value: &str, file: &Path, key: &str, default: u8) -> u
     })
 }
 
+const MUTABLE_PROPERTIES: &[&str] = &[
+    "player-idle-timeout",
+    "difficulty",
+    "enforce-whitelist",
+    "white-list",
+    "max-players",
+    "pause-when-empty-seconds",
+    "allow-flight",
+    "motd",
+    "spawn-protection",
+    "force-gamemode",
+    "gamemode",
+    "view-distance",
+    "simulation-distance",
+    "accepts-transfers",
+    "status-heartbeat-interval",
+    "op-permission-level",
+    "hide-online-players",
+    "enable-status",
+    "entity-broadcast-range-percentage",
+];
+
+#[cfg(feature = "oracle-samples")]
+/// 只读取管理接口能改动的键，排除密钥。 / Read mutable properties only, excluding secrets.
+pub fn stored_settings(directory: &Path) -> io::Result<std::collections::BTreeMap<String, String>> {
+    let text = fs::read_to_string(directory.join(PROPERTIES_FILE))?;
+    Ok(text
+        .lines()
+        .map(split_property)
+        .filter(|(k, _)| MUTABLE_PROPERTIES.contains(&k.as_str()))
+        .collect())
+}
+
 /// 在名单写盘线程串行更新可变设置。 / Serialize mutable settings on the list writer.
 pub fn store_property(directory: &Path, key: &str, value: &str) -> io::Result<()> {
-    if !matches!(
-        key,
-        "player-idle-timeout"
-            | "difficulty"
-            | "enforce-whitelist"
-            | "white-list"
-            | "max-players"
-            | "pause-when-empty-seconds"
-            | "allow-flight"
-            | "motd"
-            | "spawn-protection"
-            | "force-gamemode"
-            | "gamemode"
-            | "view-distance"
-            | "simulation-distance"
-            | "accepts-transfers"
-            | "status-heartbeat-interval"
-            | "op-permission-level"
-            | "hide-online-players"
-            | "enable-status"
-            | "entity-broadcast-range-percentage"
-    ) {
+    if !MUTABLE_PROPERTIES.contains(&key) {
         warn!(key, "this server.properties entry is not written back");
         return Ok(());
     }
     let path = directory.join(PROPERTIES_FILE);
-    let old = read_official(&path)?;
-    let mut text = format!("{key}={}\n", escape_value(value));
-    text.push_str(&old.to_properties());
-    let official = OfficialConfig::from_properties(&text, &path);
-    fs::write(path, official.to_properties())
+    // 已在管理接口校验过。用启动配置的无符号类型再解析会丢掉负数和超范围的视距。
+    // Management already validated this value. Startup's unsigned fields would lose
+    // negative numbers and large view distances when writing an unrelated setting.
+    let old = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            OfficialConfig::default().to_properties()
+        }
+        Err(error) => return Err(error),
+    };
+    let entry = format!("{key}={}\n", escape_value(value));
+    let mut text = String::with_capacity(old.len() + entry.len());
+    let mut found = false;
+    for line in old.lines() {
+        if split_property(line).0 == key {
+            if !found {
+                text.push_str(&entry);
+                found = true;
+            }
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    if !found {
+        text.push_str(&entry);
+    }
+    fs::write(path, text)
 }
 
 fn parse_bool(value: &str) -> bool {
@@ -2073,15 +2108,15 @@ fn split_property(line: &str) -> (String, String) {
         if ch == '\\' {
             escaped = true;
         } else if ch == '=' || ch == ':' || ch.is_whitespace() {
-            separator = Some(index);
+            separator = Some((index, ch.len_utf8()));
             break;
         }
     }
-    let Some(at) = separator else {
+    let Some((at, width)) = separator else {
         return (unescape(line), String::new());
     };
     let key = unescape(&line[..at]);
-    let rest = &line[at + 1..];
+    let rest = &line[at + width..];
     let rest = rest.trim_start_matches(|c: char| c == '=' || c == ':' || c.is_whitespace());
     (key, unescape(rest))
 }
@@ -2099,6 +2134,7 @@ fn unescape(value: &str) -> String {
             Some('n') => out.push('\n'),
             Some('r') => out.push('\r'),
             Some('t') => out.push('\t'),
+            Some('f') => out.push('\u{c}'),
             Some(other) => out.push(other),
             None => out.push('\\'),
         }
@@ -3272,6 +3308,31 @@ mod tests {
         // 别的键不受影响。
         // Other keys are untouched.
         assert!(text.contains("motd=A Minecraft Server\n"));
+    }
+
+    #[test]
+    fn management_writes_preserve_other_settings_and_signed_values() {
+        let dir = Temp::new();
+        let file = dir.path().join(PROPERTIES_FILE);
+        fs::write(
+            &file,
+            "# comment\nextra\u{3000}value\nmotd=old\nmotd=older\n",
+        )
+        .unwrap();
+        store_property(dir.path(), "max-players", "-1").unwrap();
+        store_property(dir.path(), "view-distance", "512").unwrap();
+        let motd = " 宣言\nline\u{c}key=value:ok\\";
+        store_property(dir.path(), "motd", motd).unwrap();
+        let saved = fs::read_to_string(&file).unwrap();
+        assert!(saved.starts_with("# comment\nextra\u{3000}value\n"));
+        assert!(saved.contains("max-players=-1\n"));
+        assert!(saved.contains("view-distance=512\n"));
+        assert_eq!(saved.matches("motd=").count(), 1);
+        let line = saved
+            .lines()
+            .find(|line| line.starts_with("motd="))
+            .unwrap();
+        assert_eq!(split_property(line).1, motd);
     }
 
     #[test]

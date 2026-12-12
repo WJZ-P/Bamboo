@@ -1,6 +1,7 @@
 //! 管理协议逐字段对拍。 / Field-by-field management protocol comparison.
 
 use mc_bamboo_game::management::Sample;
+use mc_bamboo_server::config_files;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
@@ -199,6 +200,12 @@ fn step(ready: bool, sample: &mut Sample, dir: &Path, input: &Value) -> Result<V
                 row["files"][file] = read(&dir.join(file))?;
             }
         }
+        if method.starts_with("minecraft:serversettings/") {
+            for (key, value) in sample.property_changes() {
+                config_files::store_property(dir, key, &value).map_err(|e| e.to_string())?;
+            }
+            row["settings"] = json!(config_files::stored_settings(dir).map_err(|e| e.to_string())?);
+        }
         if method.contains("gamerules") {
             row["rules"] = sample.rules();
         }
@@ -222,6 +229,8 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
     for dir in [&official, &bamboo] {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    fs::write(bamboo.join("server.properties"), "white-list=false\n").map_err(|e| e.to_string())?;
+    config_files::load_or_create(&bamboo, true).map_err(|e| e.to_string())?;
     let script = cases();
     let input = path.join("script.json");
     fs::write(&input, json!(script).to_string()).map_err(|e| e.to_string())?;
@@ -250,6 +259,7 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
     let mut failures = 0;
     let mut file_checks = 0;
     let mut rule_checks = 0;
+    let mut setting_checks = 0;
     let mut actual = Vec::new();
     let mut ready = false;
     for (input, want) in script.iter().zip(rows) {
@@ -269,12 +279,18 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
         if let Some(values) = want["rules"].as_object() {
             rule_checks += values.len();
         }
+        if let Some(values) = want["settings"].as_object() {
+            setting_checks += values.len();
+        }
         if broken {
             match input["method"].as_str() {
                 Some("minecraft:serversettings/view_distance")
                     if got["response"]["result"] == 55 =>
                 {
                     got["response"]["result"] = json!(32)
+                }
+                Some("minecraft:serversettings/max_players") if got["response"]["result"] == -1 => {
+                    got["settings"]["max-players"] = json!("20");
                 }
                 Some("minecraft:server/status") if !ready => {
                     got["response"]["error"]["code"] = json!(-32602)
@@ -296,6 +312,7 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
                 "response",
                 "notifications",
                 "files",
+                "settings",
                 "rules",
                 "flushed",
                 "stopped",
@@ -322,7 +339,7 @@ pub fn run(java: &str, broken: bool) -> Result<(), String> {
         }
     }
     println!(
-        "management-oracle: {} cases, rpc.discover + {} methods, {} notifications, {file_checks} list files, {rule_checks} rule values, {failures} mismatches",
+        "management-oracle: {} cases, rpc.discover + {} methods, {} notifications, {file_checks} list files, {rule_checks} rule values, {setting_checks} settings, {failures} mismatches",
         script.len(),
         methods.len() - 1,
         events.len()

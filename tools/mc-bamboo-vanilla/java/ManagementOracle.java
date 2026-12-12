@@ -153,6 +153,7 @@ public final class ManagementOracle {
         var settingsFile = path.resolve("server.properties");
         Files.writeString(settingsFile,"white-list=false\n");
         var settings = new DedicatedServerSettings(settingsFile);
+        settings.forceSave();
         var stream = allocate(StreamOnly.class);
         field(ManagementServer.class,stream,"connections",new HashSet<Connection>());
         field(DedicatedServer.class,host,"settings",settings);
@@ -214,6 +215,24 @@ public final class ManagementOracle {
                 var files = new JsonObject();
                 for (var name : FILES) files.add(name,JsonParser.parseString(Files.readString(dir.resolve(name))));
                 row.add("files",files);
+            }
+            if (method.startsWith("minecraft:serversettings/")) {
+                var stored = new Properties();
+                try (var reader = Files.newBufferedReader(dir.resolve("server.properties"))) {
+                    stored.load(reader);
+                }
+                var snapshot = new JsonObject();
+                for (String key : List.of(
+                        "player-idle-timeout", "difficulty", "enforce-whitelist",
+                        "white-list", "max-players", "pause-when-empty-seconds",
+                        "allow-flight", "motd", "spawn-protection",
+                        "force-gamemode", "gamemode", "view-distance",
+                        "simulation-distance", "accepts-transfers", "status-heartbeat-interval",
+                        "op-permission-level", "hide-online-players", "enable-status",
+                        "entity-broadcast-range-percentage")) {
+                    snapshot.addProperty(key, stored.getProperty(key));
+                }
+                row.add("settings", snapshot);
             }
             if (method.contains("gamerules")) {
                 var values = new JsonObject();

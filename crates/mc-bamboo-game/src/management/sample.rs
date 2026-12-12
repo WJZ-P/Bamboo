@@ -8,6 +8,7 @@ pub struct Sample {
     global: Global,
     region: Region,
     events: mpsc::Receiver<Event>,
+    writes: mpsc::Receiver<crate::admin::AdminMessage>,
 }
 
 impl Default for Sample {
@@ -16,6 +17,8 @@ impl Default for Sample {
         let mut region = Region::new(10, 20, false);
         region.clock_millis = Some(1_700_000_000_000);
         let (send, events) = mpsc::channel();
+        let (admin, writes) = mpsc::channel();
+        global.admin_messages = Some(admin);
         let settings = NetworkSettings {
             motd: "A Minecraft Server".into(),
             max_players: 20,
@@ -31,6 +34,7 @@ impl Default for Sample {
             global,
             region,
             events,
+            writes,
         }
     }
 }
@@ -146,6 +150,14 @@ impl Sample {
             })
             .collect()
     }
+    /// 取出真实设置写盘队列中的改动。 / Drain the actual property writer queue.
+    pub fn property_changes(&self) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        self.writes.try_iter().filter_map(|event| match event {
+            crate::admin::AdminMessage::StoreProperty { key, value } => Some((key, value)),
+            _ => None,
+        })
+    }
+
     /// 写盘使用的快照。 / Snapshot used for persistence.
     pub fn lists(&self) -> crate::admin::AdminSnapshot {
         self.global.admin.snapshot()
