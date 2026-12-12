@@ -864,8 +864,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   已知限制：① 地物写到没加载的区块时官方会同步加载它，Bamboo 读到 `void_air`、写不进去（随机刻只在
   周围已加载的区块里跑、骨粉在玩家身边，树又最多伸出十几格，实际很难碰到；岛和岛之间隔着没加载的区块，
   也不会写进别的岛）；② 实时世界不记 `markPosForPostProcessing`（官方记进 `LevelChunk`、重新加载才处理），
-  能到这里的地物都不走它；③ 草方块骨粉的花按 `Level.getBiome` 取的真群系挑，方块 oracle 的假世界只有平原，
-  别的群系的花表没有逐方块对拍。菌用骨粉成功时照 `FungusBlock.performBonemeal` 当场放
+  能到这里的地物都不走它。草方块骨粉的花按 `Level.getBiome` 取的真群系挑：方块 oracle 在平原批之外，再对花表各不相同的九种群系
+  （普通森林、温暖、桦木林、樱花林、繁花森林、草甸、苍白之园、沼泽和一朵花也没有的恶地）各跑一批草方块题
+  （`--biome`，含长花固定题，0 不一致）。菌用骨粉成功时照 `FungusBlock.performBonemeal` 当场放
   `crimson_fungus_planted` / `warped_fungus_planted`（`huge_fungus`，菌岩上才长）。
 - 运行时光照引擎和官方一样：屋顶下面的天空光从四边漏进来，玻璃透光，树叶和水减弱光，半砖、楼梯这些方块按形状挡光，
   火把、萤石、岩浆这些方块发光。区块包带着真实的天空光和方块光，光照变化按官方的规则发给玩家。
@@ -2735,8 +2736,11 @@ session server 顶替 Mojang，让官方客户端代码走完加密登录，全�
 最后让官方代码给方块行为出题和给答案，用 `mc-bamboo-blocks` 重放，比较两边的结果：
 
 ```bash
-cargo run --release -p mc-bamboo-vanilla -- oracle <java 路径> [--cases N] [--only <方块或类名>] [--weather clear|rain|thunder] [--clock-ticks N]
+cargo run --release -p mc-bamboo-vanilla -- oracle <java 路径> [--cases N] [--only <方块或类名>] [--weather clear|rain|thunder] [--clock-ticks N] [--biome <群系>]
 ```
+
+默认全量（或 `--only grass_block`）跑完五批天气 / 时钟题后，再在九种骨粉花表各不相同的群系里各跑一批草方块题
+（`--biome` 换假世界处处的群系，缺省平原；没给 `--cases` 时每批 1000 道随机题，长花的固定题每批都跑）。
 
 树苗、杜鹃、蘑菇、草方块、苔藓块和菌岩当场放地物另有一组固定题（题号从 9,000,000 起）：每种树苗的骨粉和
 随机刻、四种 2×2 大树的四个角、旁边有花、长出蜂巢、长不下、泡水的胎生苗、两种杜鹃、两种蘑菇、草方块、两种

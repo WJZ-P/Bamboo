@@ -92,6 +92,12 @@ pub struct Header {
     /// batches omit it.
     #[serde(default)]
     pub dimension: Option<String>,
+    /// 假世界处处是的群系（`--biome`）。平原批和旧题面没有这一项。
+    ///
+    /// The biome everywhere in the fake level (`--biome`). Plains batches and older
+    /// batches omit it.
+    #[serde(default)]
+    pub biome: Option<String>,
 }
 
 impl Header {
@@ -103,6 +109,17 @@ impl Header {
             None => Ok(&mc_bamboo_data::dimension::OVERWORLD),
             Some(key) => mc_bamboo_data::dimension::DimensionFacts::by_key(key)
                 .ok_or_else(|| format!("unknown oracle dimension {key}")),
+        }
+    }
+
+    /// 这批题的群系注册表编号；不认识的群系键是错误。
+    ///
+    /// The batch's biome registry id; an unknown key is an error.
+    pub fn biome(&self) -> Result<i32, String> {
+        match &self.biome {
+            None => Ok(mc_bamboo_data::registries::biome::PLAINS),
+            Some(key) => mc_bamboo_data::registries::biome::by_name(key)
+                .ok_or_else(|| format!("unknown oracle biome {key}")),
         }
     }
 }

@@ -51,7 +51,7 @@ const LOG_TAIL: usize = 60;
 /// `--show` 的默认值。
 const DEFAULT_SHOW: usize = 3;
 
-const USAGE: &str = "usage: oracle <java> [--cases N] [--seed S] [--only <block or class>] [--pure] [--case I] [--show N] [--show-blocked] [--rule name=value] [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--redstone-cache]";
+const USAGE: &str = "usage: oracle <java> [--cases N] [--seed S] [--only <block or class>] [--pure] [--case I] [--show N] [--show-blocked] [--rule name=value] [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--biome <biome>] [--redstone-cache]";
 
 /// 不比较的内容。每一条都有原因，第 4 章要求排除的内容进最后的报告。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -304,7 +304,7 @@ impl Options {
         while let Some(&arg) = args.next() {
             match arg {
                 "--cases" | "--seed" | "--only" | "--case" | "--weather" | "--clock-ticks"
-                | "--dimension" => {
+                | "--dimension" | "--biome" => {
                     let value = args.next().ok_or(USAGE)?;
                     options
                         .forwarded
@@ -355,6 +355,7 @@ impl Options {
                 || pair[0] == "--weather"
                 || pair[0] == "--clock-ticks"
                 || pair[0] == "--dimension"
+                || pair[0] == "--biome"
             {
                 args.extend_from_slice(pair);
             }
@@ -487,12 +488,81 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
     for batch in weather_batches {
         run_batch(&command, &options, batch)?;
     }
+    for batch in biome_batches(&options, other_dimension) {
+        run_batch(&command, &options, batch)?;
+    }
     Ok(())
 }
 
+/// 骨粉在草方块上长的花按 `Level.getBiome` 挑，平原批只覆盖平原的花表。花表不同的另外九种
+/// 群系（`#can_spawn_from_bone_meal` 展开后各不相同：普通森林、温暖、桦木林、樱花林、繁花森林、
+/// 草甸、苍白之园、沼泽，加上一朵花也没有的恶地）各跑一批只出草方块的题。
+///
+/// Bone meal on grass picks its flowers by `Level.getBiome`, and the plains batches cover only
+/// the plains list. Nine more biomes whose expanded `#can_spawn_from_bone_meal` lists all differ
+/// (default forest, warm, birch forest, cherry grove, flower forest, meadow, pale garden, swamp,
+/// and flowerless badlands) each get a batch of grass-only cases.
+const BONE_MEAL_FLOWER_BIOMES: [&str; 9] = [
+    "dark_forest",
+    "jungle",
+    "birch_forest",
+    "cherry_grove",
+    "flower_forest",
+    "meadow",
+    "pale_garden",
+    "swamp",
+    "badlands",
+];
+
+/// 群系批：只在没指定维度、天气、时钟、群系和单题，`--only` 也没有或者就是草方块时加。题数没
+/// 指定时每批 1000 道随机题，长花的固定题每批都跑。
+///
+/// The biome batches, added only without an explicit dimension, weather, clock, biome or single
+/// case, and when `--only` is absent or names grass. Without `--cases` each batch draws 1000
+/// random cases; the fixed flower cases always run.
+fn biome_batches(options: &Options, other_dimension: bool) -> Vec<Vec<String>> {
+    let pairs = || options.forwarded.chunks(2);
+    let pinned = pairs().any(|pair| {
+        matches!(
+            pair[0].as_str(),
+            "--weather" | "--clock-ticks" | "--biome" | "--case"
+        )
+    });
+    let grass = pairs().all(|pair| {
+        pair[0] != "--only"
+            || matches!(
+                pair[1].as_str(),
+                "grass_block" | "minecraft:grass_block" | "GrassBlock"
+            )
+    });
+    if other_dimension || pinned || !grass {
+        return Vec::new();
+    }
+    let cases = !pairs().any(|pair| pair[0] == "--cases");
+    BONE_MEAL_FLOWER_BIOMES
+        .iter()
+        .map(|biome| {
+            let mut batch = vec![
+                "--biome".to_owned(),
+                (*biome).to_owned(),
+                "--only".to_owned(),
+                "grass_block".to_owned(),
+            ];
+            if cases {
+                batch.extend(["--cases".to_owned(), "1000".to_owned()]);
+            }
+            batch
+        })
+        .collect()
+}
+
 fn run_batch(command: &Command, options: &Options, extra: Vec<String>) -> Result<(), String> {
-    let mut java_args = options.java_args();
-    java_args.extend(extra);
+    // 这一批的参数也记进重现命令（官方取同名参数的最后一个）。
+    // The batch's own arguments join the rerun command too (vanilla keeps the last of a name).
+    let mut options = options.clone();
+    options.forwarded.extend(extra);
+    let options = &options;
+    let java_args = options.java_args();
     let mut child = command
         .program_and_args(&java_args)
         .stdout(Stdio::piped())
@@ -1894,6 +1964,41 @@ mod tests {
         assert!(Options::parse(&["--seed"]).is_err());
         assert!(Options::parse(&["--show", "many"]).is_err());
         assert!(Options::parse(&["--nonsense"]).is_err());
+    }
+
+    /// 群系批只在默认全量和只出草方块时加，带上群系、草方块和缺省 1000 题。
+    ///
+    /// Biome batches join only the default full run and grass-only runs.
+    #[test]
+    fn biome_batches_follow_the_grass_filter() {
+        let plain = Options::parse(&[]).expect("合法");
+        let batches = biome_batches(&plain, false);
+        assert_eq!(batches.len(), BONE_MEAL_FLOWER_BIOMES.len());
+        assert_eq!(
+            batches[0],
+            [
+                "--biome",
+                "dark_forest",
+                "--only",
+                "grass_block",
+                "--cases",
+                "1000"
+            ]
+        );
+        let grass = Options::parse(&["--only", "grass_block", "--cases", "50"]).expect("合法");
+        assert_eq!(biome_batches(&grass, false)[0].len(), 4);
+        for args in [
+            &["--only", "SlabBlock"][..],
+            &["--weather", "rain"],
+            &["--biome", "swamp"],
+            &["--case", "3"],
+        ] {
+            let options = Options::parse(args).expect("合法");
+            assert!(biome_batches(&options, false).is_empty(), "{args:?}");
+        }
+        assert!(biome_batches(&plain, true).is_empty());
+        let biome = Options::parse(&["--biome", "swamp"]).expect("合法");
+        assert_eq!(biome.rerun_args(), "--biome swamp");
     }
 
     #[test]

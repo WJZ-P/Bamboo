@@ -537,6 +537,7 @@ public final class BlockOracle {
                         new MultiPackResourceManager(PackType.SERVER_DATA, repository.openAllSelected());
                 Writer out = new BufferedWriter(new OutputStreamWriter(stdout, StandardCharsets.UTF_8), OUTPUT_BUFFER)) {
             Official official = Official.load(resources);
+            official.useBiome(options.biome);
             official.useDimension(options.dimension);
             official.weather = options.weather;
             official.clockTicks = options.clockTicks;
@@ -794,10 +795,10 @@ public final class BlockOracle {
     }
 
     private record Options(long seed, int cases, String only, Set<String> avoid, Set<String> untick, Set<String> unrandom, int single,
-            boolean explain, Map<String, String> rules, String weather, int clockTicks, String dimension) {
+            boolean explain, Map<String, String> rules, String weather, int clockTicks, String dimension, String biome) {
         private static final String USAGE = "usage: BlockOracle [--seed S] [--cases N] [--only <block id, item id or class>] [--avoid <classes>]"
                 + " [--untick <classes>] [--unrandom <classes>] [--case I] [--explain] [--rule name=value]"
-                + " [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end]";
+                + " [--weather clear|rain|thunder] [--clock-ticks N] [--dimension overworld|the_nether|the_end] [--biome <biome>]";
 
         static Options parse(String[] args) {
             long seed = 1;
@@ -812,6 +813,7 @@ public final class BlockOracle {
             String weather = "clear";
             int clockTicks = NOON_TICKS;
             String dimension = "minecraft:overworld";
+            String biome = "minecraft:plains";
             for (int i = 0; i < args.length; i++) {
                 switch (args[i]) {
                     case "--seed" -> seed = Long.parseLong(value(args, ++i));
@@ -825,6 +827,10 @@ public final class BlockOracle {
                     case "--weather" -> weather = value(args, ++i);
                     case "--clock-ticks" -> clockTicks = Integer.parseInt(value(args, ++i));
                     case "--dimension" -> dimension = dimensionKey(value(args, ++i));
+                    case "--biome" -> {
+                        String key = value(args, ++i);
+                        biome = key.contains(":") ? key : "minecraft:" + key;
+                    }
                     case "--rule" -> {
                         String pair = value(args, ++i);
                         int split = pair.indexOf('=');
@@ -843,7 +849,8 @@ public final class BlockOracle {
             if (!dimension.equals("minecraft:overworld") && !weather.equals("clear")) {
                 throw new IllegalArgumentException("--dimension " + dimension + " has no weather: " + USAGE);
             }
-            return new Options(seed, cases, only, avoid, untick, unrandom, single, explain, rules, weather, clockTicks, dimension);
+            return new Options(seed, cases, only, avoid, untick, unrandom, single, explain, rules, weather, clockTicks, dimension,
+                    biome);
         }
 
         /** `--dimension` 的写法：可以省掉命名空间，nether、end 是简写。 */
@@ -886,7 +893,8 @@ public final class BlockOracle {
         /** 假世界的维度类型和维度键，`--dimension` 换。 */
         Holder<DimensionType> dimensionType;
         ResourceKey<Level> dimensionKey = Level.OVERWORLD;
-        final Holder<Biome> plains;
+        /** 假世界处处是这一个群系，默认平原，`--biome` 换。 */
+        Holder<Biome> plains;
         final BiomeManager biomes;
         final DamageSources damageSources;
         final FakeServer server;
@@ -951,7 +959,9 @@ public final class BlockOracle {
             this.overworld = registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(BuiltinDimensionTypes.OVERWORLD);
             this.dimensionType = overworld;
             this.plains = registries.lookupOrThrow(Registries.BIOME).getOrThrow(Biomes.PLAINS);
-            this.biomes = new BiomeManager((x, y, z) -> plains, 0L);
+            // 每次都读字段：`useBiome` 换了群系，之后的查询跟着换。
+            // Reads the field each time, so `useBiome` changes later lookups.
+            this.biomes = new BiomeManager((x, y, z) -> this.plains, 0L);
             // 树苗、骨粉放地物时官方把它传给 `Feature.place`；能到的地物都不读它，给一个平原的超平坦。
             // Saplings and bone meal hand it to `Feature.place`; no reachable feature reads it.
             this.chunkSource.generator = new FlatLevelSource(new FlatLevelGeneratorSettings(Optional.empty(), plains, List.of()));
@@ -1017,6 +1027,19 @@ public final class BlockOracle {
          * 有维度和生物群系这两层，再照 `addDynamicLayers` 叠上维度的时间线，时钟停在题面的
          * {@link #clockTicks}（眼眸花开合、嘎枝之心、蜜蜂回巢读它们）。天气层不加。
          */
+        /**
+         * 换成 `key` 这个群系：之后建的假世界处处是它（草方块骨粉的花表、降水温度都跟着换）。
+         * 要在 {@link #useDimension} 之前调，环境属性的群系层按它重建。
+         *
+         * <p>Switches every later fake level to the biome {@code key} (the grass bone meal flowers and
+         * the precipitation temperature follow). Call it before {@link #useDimension}, which rebuilds the
+         * attribute layers.
+         */
+        void useBiome(String key) {
+            plains = registries.lookupOrThrow(Registries.BIOME)
+                    .getOrThrow(ResourceKey.create(Registries.BIOME, Identifier.parse(key)));
+        }
+
         void useDimension(String key) {
             dimensionKey = ResourceKey.create(Registries.DIMENSION, Identifier.parse(key));
             ResourceKey<DimensionType> typeKey = dimensionKey == Level.NETHER ? BuiltinDimensionTypes.NETHER
@@ -6525,6 +6548,9 @@ public final class BlockOracle {
             line.append(",\"clockTicks\":").append(options.clockTicks);
             if (!options.overworld()) {
                 line.append(",\"dimension\":\"").append(options.dimension).append('"');
+            }
+            if (!options.biome.equals("minecraft:plains")) {
+                line.append(",\"biome\":\"").append(options.biome).append('"');
             }
             line.append(",\"skyDarken\":").append(official.skyDarkenValue);
             line.append(",\"blockBrightness\":").append(official.blockBrightness);

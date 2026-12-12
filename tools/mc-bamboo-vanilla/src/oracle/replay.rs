@@ -152,7 +152,11 @@ struct OracleLevel {
     block_brightness: i32,
     /// 题面的维度（`--dimension`），方块逻辑的维度规则读它。
     dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
-    /// 假世界的降水条件：平原、海平面 63、按位置算真实官方温度。
+    /// 假世界处处是的群系（`--biome`，默认平原）。
+    ///
+    /// The biome everywhere in the fake level (`--biome`, plains by default).
+    biome: i32,
+    /// 假世界的降水条件：题面的群系、海平面 63、按位置算真实官方温度。
     precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
     /// 发出的游戏事件，按发生顺序；官方假世界只记不分发，这里也一样。
     ///
@@ -407,9 +411,8 @@ impl OracleLevel {
             clock_ticks: header.clock_ticks,
             block_brightness: header.block_brightness,
             dimension: header.dimension()?,
-            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
-                mc_bamboo_data::registries::biome::PLAINS,
-            ),
+            biome: header.biome()?,
+            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(header.biome()?),
             game_events: Vec::new(),
         })
     }
@@ -736,11 +739,11 @@ impl Level for OracleLevel {
     ///
     /// The vanilla fake world is plains everywhere.
     fn biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     /// 官方 `FakePlayer` 先加进世界，再加旁观者。格子都是空的，主副手用题目里的物品。
@@ -1874,6 +1877,7 @@ mod tests {
             clock_ticks: 6000,
             block_brightness: 15,
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            biome: mc_bamboo_data::registries::biome::PLAINS,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
                 mc_bamboo_data::registries::biome::PLAINS,
             ),
