@@ -1345,6 +1345,7 @@ struct End {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ZombieFacts {
+    locates_structures: bool,
     halloween: bool,
     non_ticking_chunk: Option<mc_bamboo_core::ChunkPos>,
     /// 主世界时钟（真实时间模式逐刻推进，否则 0）。
@@ -1636,6 +1637,10 @@ impl EntityTables for MobLevel {
 }
 
 impl Level for MobLevel {
+    fn locates_structures(&self) -> bool {
+        self.facts.locates_structures
+    }
+
     fn chunk_ticks_entities(&self, chunk: mc_bamboo_core::ChunkPos) -> bool {
         self.facts.non_ticking_chunk != Some(chunk)
     }
@@ -3692,6 +3697,7 @@ impl Report {
             looting: case.players.iter().map(|player| player.looting).collect(),
             rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
             facts: ZombieFacts {
+                locates_structures: false,
                 halloween: false,
                 non_ticking_chunk: None,
                 clock: 0,

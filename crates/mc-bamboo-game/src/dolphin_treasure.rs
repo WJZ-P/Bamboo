@@ -18,13 +18,9 @@
 //! no extra work. The search is the `/locate structure` one (`locate_structure_with`):
 //! unloaded chunks get their structure starts from the generator by placement rules.
 
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    sync::{
-        Mutex,
-        mpsc::{self, Sender},
-    },
+use std::sync::{
+    Mutex,
+    mpsc::{self, Sender},
 };
 
 use mc_bamboo_blocks::entity::{EntityUid, mob::dolphin::TreasureSlot};
@@ -33,9 +29,9 @@ use mc_bamboo_nbt::Tag;
 
 use crate::{region::Region, world_options::WorldGenConfig};
 
-/// `DolphinSwimToTreasureGoal.start` 传给 `findNearestMapStructure` 的搜索半径（区块）。
+/// `DolphinSwimToTreasureGoal.start` 传给 `findNearestMapStructure` 的搜索半径（放置网格圈数）。
 ///
-/// The search radius (in chunks) `DolphinSwimToTreasureGoal.start` passes to
+/// The search radius (in placement cells) `DolphinSwimToTreasureGoal.start` passes to
 /// `findNearestMapStructure`.
 const RADIUS: i32 = 50;
 
@@ -70,13 +66,27 @@ impl Drop for Fill {
 struct Job {
     config: WorldGenConfig,
     origin: BlockPos,
-    loaded: BTreeMap<ChunkPos, Option<Tag>>,
+    loaded: Vec<(ChunkPos, Option<Box<Tag>>)>,
+    destination: Vec<String>,
     fill: Fill,
 }
 
 impl Job {
-    fn run(self) {
-        let found = search(&self.config, self.origin, &self.loaded);
+    fn run(mut self) {
+        self.loaded.sort_unstable_by_key(|(pos, _)| *pos);
+        let found = crate::worldgen_structures::locate_structure(
+            &self.config,
+            &self.destination,
+            self.origin,
+            RADIUS,
+            |pos| {
+                self.loaded
+                    .binary_search_by_key(&pos, |(chunk, _)| *chunk)
+                    .ok()
+                    .map(|index| self.loaded[index].1.as_deref())
+            },
+        )
+        .map(|(pos, _)| pos);
         self.fill.set(found);
     }
 }
@@ -86,22 +96,46 @@ impl Job {
 /// The resident background thread, started by the first dolphin that looks for treasure.
 static WORKER: Mutex<Option<Sender<(mc_bamboo_data::world_data::Carried, Job)>>> = Mutex::new(None);
 
-/// `findNearestMapStructure(#dolphin_located, origin, 50, false)`：已加载的区块读提交时
-/// 存下的结构，其余从生成器取起点；不认领起点。
-///
-/// `findNearestMapStructure(#dolphin_located, origin, 50, false)`: loaded chunks read the
-/// structures stored at submission, other chunks read generator starts; no start is
-/// claimed.
-fn search(
-    config: &WorldGenConfig,
-    origin: BlockPos,
-    loaded: &BTreeMap<ChunkPos, Option<Tag>>,
-) -> Option<BlockPos> {
-    let destination = mc_bamboo_data::expand_structure_map_destination(TAG)?;
-    crate::worldgen_structures::locate_structure_with(config, &destination, origin, RADIUS, |pos| {
-        Ok(loaded.get(&pos).map(|tag| tag.as_ref().map(Cow::Borrowed)))
-    })
-    .map(|(pos, _)| pos)
+/// 半径是放置网格圈数，候选起点可能远在 50 个区块之外。所有已加载区块都要记下，
+/// 否则没有起点的区块会回退到生成器。只拷贝目标起点，不拷贝引用和无关结构件。
+/// The radius counts placement cells. Even distant loaded chunks with no start
+/// must suppress generator fallback. Copy only matching starts, never references.
+fn snapshot(
+    chunks: &mc_bamboo_world::store::ChunkStore,
+    destination: &[String],
+) -> Vec<(ChunkPos, Option<Box<Tag>>)> {
+    chunks
+        .loaded_unordered()
+        .map(|pos| {
+            let tag = chunks
+                .chunk(pos)
+                .archive()
+                .structures
+                .as_ref()
+                .and_then(|tag| {
+                    let Tag::Compound(starts) = mc_bamboo_storage::chunk_nbt::field(tag, "starts")?
+                    else {
+                        return None;
+                    };
+                    let wanted = starts
+                        .iter()
+                        .filter(|(name, _)| {
+                            destination.iter().any(|id| {
+                                id == name || id.strip_prefix("minecraft:") == Some(name.as_str())
+                            })
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>();
+                    (!wanted.is_empty()).then(|| {
+                        Box::new(Tag::Compound(vec![(
+                            "starts".to_owned(),
+                            Tag::Compound(wanted),
+                        )]))
+                    })
+                });
+            (pos, tag)
+        })
+        .collect()
 }
 
 /// 落地 [`mc_bamboo_blocks::Effect::LocateDolphinTreasure`]：海豚还在等时，拍下搜索范围内
@@ -128,24 +162,15 @@ pub(crate) fn request(region: &mut Region, dolphin: EntityUid, origin: BlockPos)
         fill.set(None);
         return;
     }
-    let centre = ChunkPos::new(origin.x >> 4, origin.z >> 4);
-    // 起点格可能离搜索格一格（`RandomSpread` 的偏移），多拍一圈。
-    // A start may sit one chunk off its search cell; take one extra ring.
-    let reach = RADIUS + 1;
-    let chunks = &region.chunks;
-    let loaded = if chunks.is_loaded_mode() {
-        chunks
-            .loaded_unordered()
-            .filter(|pos| (pos.x - centre.x).abs() <= reach && (pos.z - centre.z).abs() <= reach)
-            .map(|pos| (pos, chunks.chunk(pos).archive().structures.clone()))
-            .collect()
-    } else {
-        BTreeMap::new()
+    let Some(destination) = mc_bamboo_data::expand_structure_map_destination(TAG) else {
+        return;
     };
+    let loaded = snapshot(&region.chunks, &destination);
     let job = Job {
         config: region.global.world_gen.clone(),
         origin,
         loaded,
+        destination,
         fill,
     };
     submit(job);
@@ -222,7 +247,7 @@ mod tests {
             RADIUS,
             false,
         )
-        .expect("an ocean ruin or shipwreck within 50 chunks");
+        .expect("an ocean ruin or shipwreck within 50 placement cells");
         let mut region = Region::new(10, 20, false);
         region.global.world_gen = config;
         // 真服务端的区块表是「已加载」模式：没加载的区块从生成器取起点。
@@ -269,7 +294,7 @@ mod tests {
             RADIUS,
             false,
         )
-        .expect("an ocean ruin or shipwreck within 50 chunks");
+        .expect("an ocean ruin or shipwreck within 50 placement cells");
         let start = ChunkPos::new(nearest.x >> 4, nearest.z >> 4);
         let ask = |loaded: &[ChunkPos]| {
             let mut region = Region::new(10, 20, false);
@@ -306,6 +331,27 @@ mod tests {
         .map(|(pos, _)| pos);
         assert_ne!(without, Some(nearest));
         assert_eq!(ask(&[start]), without);
+    }
+
+    #[test]
+    fn treasure_snapshot_keeps_distant_loaded_cells_and_only_matching_starts() {
+        let mut chunks = mc_bamboo_world::store::ChunkStore::loaded();
+        let empty = ChunkPos::new(-80, 3);
+        let saved = ChunkPos::new(76, -91);
+        chunks.mark_loaded(empty);
+        chunks.mark_loaded(saved);
+        let tag = mc_bamboo_nbt::parse_snbt(
+            r#"{starts:{shipwreck:{ChunkX:76},"minecraft:village_plains":{}},References:{}}"#,
+        )
+        .unwrap();
+        assert!(chunks.set_structures(saved, tag));
+        let loaded = snapshot(
+            &chunks,
+            &mc_bamboo_data::expand_structure_map_destination(TAG).unwrap(),
+        );
+        assert!(loaded.contains(&(empty, None)));
+        let wanted = mc_bamboo_nbt::parse_snbt("{starts:{shipwreck:{ChunkX:76}}}").unwrap();
+        assert!(loaded.contains(&(saved, Some(Box::new(wanted)))));
     }
 
     /// 不生成结构时当场填「没找到」，不起线程；守卫在任务被丢掉时也填「没找到」。

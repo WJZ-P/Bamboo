@@ -414,10 +414,10 @@ impl Report {
     }
 }
 
-/// 海豚恩惠逐刻场景：开着 AI 的海豚和 4 格外泡在水里的玩家（玩家不动）。
+/// 海豚陪游或引路。寻宝场景在发出请求后填入结果，等下一次目标检查再取。
 ///
-/// Dolphin's Grace per tick: a dolphin with AI and a still player in the water four
-/// blocks away.
+/// Swimming alongside a player or leading to treasure. Complete the lookup after
+/// the request tick for consumption on the next goal check.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct DolphinGraceCase {
@@ -425,6 +425,8 @@ pub(super) struct DolphinGraceCase {
     first_id: i32,
     blocks: Vec<[i32; 4]>,
     swimming: bool,
+    treasure: bool,
+    destination: Option<i64>,
     frames: Vec<GraceFrame>,
 }
 
@@ -435,6 +437,9 @@ pub(super) struct DolphinGraceCase {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct GraceFrame {
+    fish: Option<bool>,
+    event38: Option<usize>,
+    path: Option<i64>,
     grants: Vec<[i32; 2]>,
     /// 这一刻发出的游戏事件（`名字@x,y,z`），海豚游动的 `SWIM` 在这里。
     ///
@@ -466,6 +471,10 @@ impl DolphinGraceCase {
             frames: Vec::new(),
         };
         let mut level = water.level();
+        if self.treasure {
+            level.facts.locates_structures = true;
+            return level;
+        }
         level.players.push(PlayerView {
             main_arm_right: true,
             fall_flying: false,
@@ -523,6 +532,7 @@ impl Report {
                 entity.old_position = start;
                 entity.set_uuid((2_u128 << 64 | 1).to_be_bytes());
                 if let Some(mob) = entity.kind.mob_mut() {
+                    mob.dolphin.got_fish = case.treasure;
                     mob.x_rot = 0.0;
                     mob.y_rot_o = 0.0;
                     mob.x_rot_o = 0.0;
@@ -532,6 +542,15 @@ impl Report {
             });
             id
         };
+        let broken =
+            case.destination.is_some() && self.break_test.as_deref() == Some("dolphin_treasure");
+        let mut event38 = 0;
+        let mut requests = 0;
+        let goal = if case.treasure {
+            "DolphinSwimToTreasureGoal"
+        } else {
+            "DolphinSwimWithPlayerGoal"
+        };
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut grants = Vec::new();
             if tick != 0 {
@@ -539,6 +558,26 @@ impl Report {
                 let mut world = World::new(&mut level, &mut ticks);
                 world.tick_entities();
                 for effect in world.into_effects() {
+                    if let mc_bamboo_blocks::Effect::LocateDolphinTreasure { dolphin, origin } =
+                        effect
+                    {
+                        requests += 1;
+                        assert_eq!((dolphin, origin), (id, BlockPos::new(0, 63, 0)));
+                        let entity = level.entities.get(id).expect("dolphin");
+                        let slot = entity
+                            .kind
+                            .mob()
+                            .unwrap()
+                            .dolphin
+                            .pending_slot()
+                            .expect("lookup");
+                        let destination = if broken {
+                            None
+                        } else {
+                            case.destination.map(BlockPos::unpack)
+                        };
+                        slot.0.set(destination).expect("one completion");
+                    }
                     if let mc_bamboo_blocks::Effect::PlayerEffect {
                         target,
                         effect,
@@ -553,7 +592,8 @@ impl Report {
                     }
                 }
             }
-            let label = format!("{} tick {tick}", case.name);
+            let prefix = if broken { "dolphin_treasure: " } else { "" };
+            let label = format!("{prefix}{} tick {tick}", case.name);
             let events: Vec<String> = level
                 .game_event_listeners
                 .observed
@@ -582,14 +622,42 @@ impl Report {
                     expected.grants
                 ));
             }
+            if case.treasure {
+                for (_, events) in level.entities.take_mob_events() {
+                    event38 += events
+                        .iter()
+                        .filter(|event| {
+                            matches!(
+                                event,
+                                mc_bamboo_blocks::entity::mob::MobEvent::EntityEvent { event: 38 }
+                            )
+                        })
+                        .count();
+                }
+            }
             let Some(entity) = level.entities.get(id) else {
                 self.mismatch(format!("{label}: the dolphin is gone"));
                 return;
             };
             let mob = entity.kind.mob().expect("a dolphin is a mob");
-            let running = mob.goals.goals.iter().any(|wrapped| {
-                wrapped.running && wrapped.goal.name() == "DolphinSwimWithPlayerGoal"
-            });
+            if case.treasure {
+                let got = (
+                    Some(mob.dolphin.got_fish),
+                    Some(event38),
+                    mob.navigation.target_pos.map(BlockPos::pack),
+                );
+                let want = (expected.fish, expected.event38, expected.path);
+                if got != want {
+                    self.mismatch(format!(
+                        "{label} fish, event 38, path: official {want:?}, bamboo {got:?}"
+                    ));
+                }
+            }
+            let running = mob
+                .goals
+                .goals
+                .iter()
+                .any(|wrapped| wrapped.running && wrapped.goal.name() == goal);
             if running != expected.running {
                 self.mismatch(format!(
                     "{label} running: official {}, bamboo {running}",
@@ -621,6 +689,9 @@ impl Report {
             if self.mismatches.len() >= self.show {
                 return;
             }
+        }
+        if requests != usize::from(case.treasure) {
+            self.mismatch(format!("{}: {requests} treasure requests", case.name));
         }
         println!("{}: {} ticks", case.name, case.frames.len());
     }

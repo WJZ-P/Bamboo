@@ -150,12 +150,11 @@ pub(super) fn malus() -> Malus {
 
 /// `Dolphin.registerGoals` 的十四个目标：优先级、标志位和注册次序照官方。
 /// 通用目标直接复用 `goals.rs` 的变体，海豚专属的放进 `dolphin_goals` 模块。
-/// 引路去宝藏还没接结构定位（见 `dolphin_goals` 的说明和 README 已知差异）。
+/// 寻宝目标把结构定位交给游戏层异步执行。
 ///
 /// `Dolphin.registerGoals`'s fourteen goals: priorities, flags and registration order
 /// follow vanilla. Shared goals reuse the variants in `goals.rs`; the dolphin-specific
-/// ones live in the `dolphin_goals` module. Leading to treasure has no structure lookup
-/// yet (see `dolphin_goals` and the README known differences).
+/// goals live in `dolphin_goals`. Treasure lookups run asynchronously in the game layer.
 pub(super) fn goals() -> GoalSelector {
     use super::dolphin_goals::DolphinGoal as D;
     let registered = vec![

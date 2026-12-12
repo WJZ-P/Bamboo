@@ -701,7 +701,8 @@ public final class MobOracle {
                 playGoatTeleportHead(official, out);
                 cases++;
             }
-            for (String name : List.of("dolphin_grace_swimming", "dolphin_grace_walking")) {
+            for (String name : List.of("dolphin_grace_swimming", "dolphin_grace_walking",
+                    "dolphin_treasure_swim", "dolphin_treasure_near", "dolphin_treasure_missing")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playDolphinGrace(official, out, name);
                 cases++;
@@ -15930,12 +15931,14 @@ public final class MobOracle {
      */
     private static void playDolphinGrace(Official official, Writer out, String name) throws Exception {
         boolean swimming = name.equals("dolphin_grace_swimming");
-        int ticks = 40;
+        boolean treasure = name.startsWith("dolphin_treasure_");
+        int ticks = name.endsWith("_swim") ? 64 : treasure ? 8 : 40;
+        int east = treasure ? 40 : 8;
         FakeLevel world = FakeLevel.create(official);
         ((TickingLevelData) world.levelData).difficulty = Difficulty.NORMAL;
-        for (int x = -8; x <= 8; x++) {
+        for (int x = -8; x <= east; x++) {
             for (int z = -8; z <= 8; z++) {
-                boolean wall = Math.abs(x) == 8 || Math.abs(z) == 8;
+                boolean wall = x == -8 || x == east || Math.abs(z) == 8;
                 world.blocks.put(BlockPos.asLong(x, 60, z), Blocks.STONE.defaultBlockState());
                 for (int y = 61; y <= 66; y++) {
                     world.blocks.put(BlockPos.asLong(x, y, z),
@@ -15954,22 +15957,57 @@ public final class MobOracle {
         dolphin.setPos(0.5, 63.0, 0.5);
         world.tracked.add(dolphin);
         List<int[]> grants = new ArrayList<>();
-        // 玩家不 tick、没有连接：只记下海豚给的效果，不真的加上去。
-        // The player never ticks and has no connection: record the dolphin's grants only.
-        ServerPlayer player = new ServerPlayer(official.server, world,
-                new GameProfile(new UUID(3L, 4L), "GraceOracle"), ClientInformation.createDefault()) {
-            @Override
-            public boolean addEffect(MobEffectInstance effect, Entity source) {
-                if (effect.is(MobEffects.DOLPHINS_GRACE) && source == dolphin) {
-                    grants.add(new int[] {effect.getDuration(), effect.getAmplifier()});
+        WrappedGoal treasureGoal = null;
+        if (treasure) {
+            dolphin.setGotFish(true);
+            world.treasureScene = true;
+            world.treasure = name.endsWith("_missing") ? null
+                    : new BlockPos(name.endsWith("_near") ? 2 : 30, 42, 0);
+            treasureGoal = dolphin.getGoalSelector().getAvailableGoals().stream()
+                    .filter(w -> w.getGoal().getClass().getSimpleName().equals("DolphinSwimToTreasureGoal"))
+                    .findFirst().orElseThrow();
+            // 服务端异步查找，固定在下一次 canContinueToUse 交付。官方目标的 start
+            // 同步取结果，因此把调用推迟到该刻，其余判断、导航与动作仍由原目标执行。
+            // Deliver on the next continuation check. Defer the synchronous start to
+            // that point, leaving all decisions and movement to the original goal.
+            var goal = treasureGoal.getGoal();
+            put(WrappedGoal.class, treasureGoal, "goal", new net.minecraft.world.entity.ai.goal.Goal() {
+                private boolean pending;
+                { setFlags(goal.getFlags()); }
+                @Override public boolean canUse() { return goal.canUse(); }
+                @Override public boolean isInterruptable() { return goal.isInterruptable(); }
+                @Override public void start() {
+                    pending = true;
+                    dolphin.getNavigation().stop();
                 }
-                return true;
-            }
-        };
-        player.setId(FIRST_ID + 1);
-        player.setPos(4.5, 63.0, 0.5);
-        player.setSwimming(swimming);
-        world.playersList().add(player);
+                @Override public boolean canContinueToUse() {
+                    if (pending) {
+                        goal.start();
+                        pending = false;
+                    }
+                    return goal.canContinueToUse();
+                }
+                @Override public void tick() { if (!pending) goal.tick(); }
+                @Override public void stop() { goal.stop(); }
+            });
+        } else {
+            // 玩家不 tick、没有连接：只记下海豚给的效果，不真的加上去。
+            // The player never ticks and has no connection: record the dolphin's grants only.
+            ServerPlayer player = new ServerPlayer(official.server, world,
+                    new GameProfile(new UUID(3L, 4L), "GraceOracle"), ClientInformation.createDefault()) {
+                @Override
+                public boolean addEffect(MobEffectInstance effect, Entity source) {
+                    if (effect.is(MobEffects.DOLPHINS_GRACE) && source == dolphin) {
+                        grants.add(new int[] {effect.getDuration(), effect.getAmplifier()});
+                    }
+                    return true;
+                }
+            };
+            player.setId(FIRST_ID + 1);
+            player.setPos(4.5, 63.0, 0.5);
+            player.setSwimming(swimming);
+            world.playersList().add(player);
+        }
         var frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             if (tick > 0) {
@@ -15980,7 +16018,7 @@ public final class MobOracle {
                     dolphin.tick();
                 }
             }
-            boolean running = dolphin.getGoalSelector().getAvailableGoals().stream().anyMatch(
+            boolean running = treasure ? treasureGoal.isRunning() : dolphin.getGoalSelector().getAvailableGoals().stream().anyMatch(
                     goal -> goal.isRunning() && goal.getGoal().getClass().getSimpleName()
                             .equals("DolphinSwimWithPlayerGoal"));
             frames.append(tick == 0 ? "" : ",");
@@ -15996,14 +16034,29 @@ public final class MobOracle {
                 frames.append(jsonString(world.gameEventLog.get(i)));
             }
             world.gameEventLog.clear();
-            frames.append("],\"running\":").append(running)
+            frames.append(']');
+            if (treasure) {
+                var path = dolphin.getNavigation().getTargetPos();
+                frames.append(",\"fish\":").append(dolphin.gotFish())
+                        .append(",\"event38\":").append(world.treasureEvents)
+                        .append(",\"path\":").append(path == null ? "null" : path.asLong());
+            }
+            frames.append(",\"running\":").append(running)
                     .append(",\"seed\":").append(randomSeed(dolphin))
                     .append(",\"levelSeed\":").append(randomSeed(world.getRandom()))
                     .append(",\"motion\":").append(projectileMotion(dolphin))
                     .append('}');
         }
+        if (treasure && (world.treasureLookups != 1
+                || (world.treasure != null) != (world.treasureEvents > 0)
+                || (name.endsWith("_swim") && dolphin.getX() <= 1.0)
+                || (!name.endsWith("_swim") && dolphin.gotFish()))) {
+            throw new AssertionError(name + " did not exercise treasure goal");
+        }
         out.write("{\"type\":\"dolphinGrace\",\"name\":" + jsonString(name) + ",\"firstId\":" + FIRST_ID
                 + ",\"blocks\":" + blocks + ",\"swimming\":" + swimming
+                + ",\"treasure\":" + treasure + ",\"destination\":"
+                + (world.treasure == null ? "null" : world.treasure.asLong())
                 + ",\"frames\":" + frames + "]}\n");
         out.flush();
     }
@@ -48087,8 +48140,25 @@ public final class MobOracle {
         /** 盾牌 / 图腾场景：玩家自己的实体事件转给他自己的连接。 */
         java.util.function.Consumer<Packet<? super ClientGamePacketListener>> playerEvents;
 
+        boolean treasureScene;
+        BlockPos treasure;
+        int treasureEvents;
+        int treasureLookups;
+
+        @Override
+        public BlockPos findNearestMapStructure(net.minecraft.tags.TagKey<Structure> tag,
+                BlockPos origin, int radius, boolean skipKnown) {
+            if (!treasureScene) return super.findNearestMapStructure(tag, origin, radius, skipKnown);
+            if (!tag.equals(net.minecraft.tags.StructureTags.DOLPHIN_LOCATED) || radius != 50 || skipKnown) {
+                throw new AssertionError("wrong treasure lookup " + tag + " " + radius + " " + skipKnown);
+            }
+            treasureLookups++;
+            return treasure;
+        }
+
         @Override
         public void broadcastEntityEvent(Entity entity, byte event) {
+            if (treasureScene && event == 38) treasureEvents++;
             if (fishingScene && entity instanceof net.minecraft.world.entity.projectile.FishingHook && event == 31) {
                 fishingEvent31 = true;
             }
