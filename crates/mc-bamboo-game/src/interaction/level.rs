@@ -92,6 +92,8 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) block_weather: mc_bamboo_blocks::BlockWeather,
     /// `Level.getSkyDarken()`：这一刻由全局快照算好的天色变暗值。
     pub(crate) sky_darken: i32,
+    /// 该维度的时间线。 / The timelines for this dimension.
+    pub(crate) timelines: mc_bamboo_blocks::sky::Timelines,
     /// 村民 / 幼年村民日程活动快照，和 `sky_darken` 一同从 `GlobalView` 读入。
     pub(crate) villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     pub(crate) baby_villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
@@ -1314,6 +1316,10 @@ impl Level for RegionLevel<'_> {
 
     /// `getSkyDarken()`：权威副本在 `GlobalView`，精确模式的 `World` 和
     /// 并行的 `SourceView` 都读这一份。
+    fn timelines(&self) -> mc_bamboo_blocks::sky::Timelines {
+        self.timelines
+    }
+
     fn sky_darken(&self) -> i32 {
         self.sky_darken
     }
@@ -1399,7 +1405,7 @@ impl Level for RegionLevel<'_> {
     /// `getNoiseBiomeAtPosition`.
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let biome = self.noise_biome_id(pos);
-        mc_bamboo_blocks::entity::mob::patrol::can_patrol_spawn_at(self.clock_ticks, biome)
+        self.timelines.allows_patrol(self.clock_ticks, biome)
     }
 
     /// `ServerLevel.hasChunksAt(x - margin, z - margin, x + margin, z + margin)`。

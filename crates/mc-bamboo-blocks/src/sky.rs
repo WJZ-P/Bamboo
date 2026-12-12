@@ -35,6 +35,143 @@ pub const fn has_day_timeline(dimension: &DimensionFacts) -> bool {
     matches!(dimension.dim, DimId::Overworld)
 }
 
+/// 维度的内置时间线和测试环境追加的层。四条时间线共用主世界时钟，
+/// 村民日程在所有维度都存在。重复叠加只有天光的乘法会改变服务端结果。
+///
+/// Built-in timelines and layers appended by the test environment. All four use the
+/// overworld clock. Every dimension has the villager schedule. Of the server-side
+/// tracks only sky light multiplication changes when applied more than once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Timelines {
+    days: u32,
+    moon: bool,
+    early_game: bool,
+}
+
+impl Timelines {
+    /// 维度标签展开后的默认层。 / The dimension's default layers after tag expansion.
+    pub const fn of(dimension: &DimensionFacts) -> Self {
+        let overworld = has_day_timeline(dimension);
+        Self {
+            days: overworld as u32,
+            moon: overworld,
+            early_game: overworld,
+        }
+    }
+
+    /// `TestEnvironmentDefinition.Timelines` 从默认层重新构造，再依次追加。
+    /// Start with default layers for each definition, then append its timelines in order.
+    pub fn for_test(dimension: &DimensionFacts, names: &[String]) -> Self {
+        let mut layers = Self::of(dimension);
+        for name in names {
+            match name.as_str() {
+                "minecraft:day" => layers.days = layers.days.saturating_add(1),
+                "minecraft:moon" => layers.moon = true,
+                "minecraft:early_game" => layers.early_game = true,
+                _ => {}
+            }
+        }
+        layers
+    }
+
+    /// 是否有昼夜轨道。 / Whether day tracks are active.
+    pub const fn has_day(self) -> bool {
+        self.days != 0
+    }
+
+    /// 巡逻队生成的时间线条件，和群系条件取交集。
+    /// The timeline gate for patrols is combined with the biome gate using AND.
+    pub const fn allows_patrol(self, clock: i64, biome: i32) -> bool {
+        use crate::entity::mob::patrol;
+        patrol::can_patrol_spawn_at(
+            if self.early_game {
+                clock
+            } else {
+                patrol::EARLY_GAME_END
+            },
+            biome,
+        )
+    }
+
+    /// 先求默认时间线，再依次施加雨、雷和测试时间线，最后才转成整数。
+    /// Apply default timelines, rain, thunder and finally test timelines before truncation.
+    pub fn sky_darken(
+        self,
+        dimension: &DimensionFacts,
+        clock: i64,
+        rain: f32,
+        thunder: f32,
+    ) -> i32 {
+        let mut value = dimension.attributes.sky_light_level;
+        let factor = if self.has_day() {
+            day_sky_light_factor(clock)
+        } else {
+            1.0
+        };
+        let default_day = has_day_timeline(dimension);
+        if default_day {
+            value *= factor;
+        }
+        if dimension.can_have_weather() {
+            value = sky_light_level_with_weather(value, rain, thunder);
+        }
+        for _ in u32::from(default_day)..self.days {
+            let previous = value;
+            value *= factor;
+            if value == previous {
+                break;
+            }
+        }
+        (MAX_SKY_LIGHT - value.clamp(0.0, MAX_SKY_LIGHT)) as i32
+    }
+
+    /// 无月相轨道时取满月。 / Without a moon phase track the default is full moon.
+    pub fn moon_brightness(self, clock: i64) -> f32 {
+        if self.moon {
+            moon_brightness(clock)
+        } else {
+            MOON_BRIGHTNESS_PER_PHASE[0]
+        }
+    }
+
+    /// 地表史莱姆的月相概率。 / Moon track for surface slime spawns.
+    pub fn surface_slime_spawn_chance(self, clock: i64) -> f32 {
+        if self.moon {
+            surface_slime_spawn_chance(clock)
+        } else {
+            0.0
+        }
+    }
+
+    /// 海龟蛋在昼夜轨道的指定时段将缺省概率提升到 1。
+    /// The day track raises the base turtle egg hatch chance to one during its hatch window.
+    pub fn turtle_egg_hatch_chance(self, clock: i64) -> f32 {
+        if self.has_day() && (21_062..21_905).contains(&clock.rem_euclid(DAY_PERIOD)) {
+            1.0
+        } else {
+            0.002
+        }
+    }
+
+    /// 猫在主人醒来时的礼物概率。 / Gift probability when a cat's owner wakes.
+    pub fn cat_waking_up_gift_chance(self, clock: i64) -> f32 {
+        if self.has_day() && !(CAT_GIFT_OFF..CAT_GIFT_ON).contains(&clock.rem_euclid(DAY_PERIOD)) {
+            CAT_GIFT_CHANCE
+        } else {
+            0.0
+        }
+    }
+
+    /// 日光探测器读取的太阳角度。 / The sun angle read by daylight detectors.
+    pub fn sun_angle(self, clock: i64) -> f32 {
+        if self.has_day() {
+            sun_angle(clock)
+        } else {
+            0.0
+        }
+    }
+}
+
 /// 按维度求 `Level.updateSkyBrightness()`：有 `day` 时间线的维度就是 [`sky_darken`]；
 /// 别的维度用维度层的 `sky_light_level`（下界 4、末地 15），天气层只有
 /// `Level.canHaveWeather()` 的维度才叠（`EnvironmentAttributeSystem.addDynamicLayers`）。
@@ -43,14 +180,7 @@ pub const fn has_day_timeline(dimension: &DimensionFacts) -> bool {
 /// applies, otherwise the dimension layer's `sky_light_level` (4 in the Nether, 15 in the
 /// End). Weather layers only exist where `Level.canHaveWeather()` holds.
 pub fn sky_darken_in(dimension: &DimensionFacts, total_ticks: i64, rain: f32, thunder: f32) -> i32 {
-    if has_day_timeline(dimension) {
-        return sky_darken(total_ticks, rain, thunder);
-    }
-    let mut level = dimension.attributes.sky_light_level;
-    if dimension.can_have_weather() {
-        level = sky_light_level_with_weather(level, rain, thunder);
-    }
-    (MAX_SKY_LIGHT - level.clamp(0.0, MAX_SKY_LIGHT)) as i32
+    Timelines::of(dimension).sky_darken(dimension, total_ticks, rain, thunder)
 }
 
 /// 按维度求 `EnvironmentAttributes.MONSTERS_BURN`：只有 `day` 时间线会把它设成真。
@@ -76,22 +206,14 @@ pub fn eyeblossom_open_in(dimension: &DimensionFacts, total_ticks: i64) -> Optio
 /// `ServerLevel.getMoonBrightness` per dimension: without the `moon` timeline the phase
 /// stays at the `MOON_PHASE` default, a full moon (brightness 1).
 pub fn moon_brightness_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    if has_day_timeline(dimension) {
-        moon_brightness(total_ticks)
-    } else {
-        MOON_BRIGHTNESS_PER_PHASE[0]
-    }
+    Timelines::of(dimension).moon_brightness(total_ticks)
 }
 
 /// 按维度求 `SURFACE_SLIME_SPAWN_CHANCE`：没有 `moon` 时间线时是缺省值 0。
 ///
 /// `SURFACE_SLIME_SPAWN_CHANCE` per dimension: the default 0 without the `moon` timeline.
 pub fn surface_slime_spawn_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    if has_day_timeline(dimension) {
-        surface_slime_spawn_chance(total_ticks)
-    } else {
-        0.0
-    }
+    Timelines::of(dimension).surface_slime_spawn_chance(total_ticks)
 }
 
 /// 按维度求 `BEES_STAY_IN_HIVE` 的时间线部分；天气层由调用方另加。
@@ -115,15 +237,7 @@ const CAT_GIFT_CHANCE: f32 = 0.7;
 /// `EnvironmentAttributes.CAT_WAKING_UP_GIFT_CHANCE` per dimension: the 0 default
 /// without the `day` timeline.
 pub fn cat_waking_up_gift_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    if !has_day_timeline(dimension) {
-        return 0.0;
-    }
-    let ticks = total_ticks.rem_euclid(DAY_PERIOD);
-    if (CAT_GIFT_OFF..CAT_GIFT_ON).contains(&ticks) {
-        0.0
-    } else {
-        CAT_GIFT_CHANCE
-    }
+    Timelines::of(dimension).cat_waking_up_gift_chance(total_ticks)
 }
 
 /// 主世界 `minecraft:day` 时间线的周期。
@@ -374,11 +488,7 @@ pub fn sun_angle(total_ticks: i64) -> f32 {
 ///
 /// `SUN_ANGLE` per dimension: 0 (the default) without the `day` timeline.
 pub fn sun_angle_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    if has_day_timeline(dimension) {
-        sun_angle(total_ticks)
-    } else {
-        0.0
-    }
+    Timelines::of(dimension).sun_angle(total_ticks)
 }
 
 /// 按周期关键帧表（官方 `KeyframeTrackSampler` + `LerpFunction.ofConstant()`）查当前活动：
@@ -533,6 +643,47 @@ pub fn weather_levels(o_rain: f32, rain: f32, o_thunder: f32, thunder: f32) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeline_layers_append_after_weather_and_keep_repeated_multipliers() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let day = ["minecraft:day".to_owned()];
+        let overworld = Timelines::for_test(&OVERWORLD, &day);
+        let nether = Timelines::for_test(&NETHER, &day);
+        let end = Timelines::for_test(&END, &day);
+        // 午夜 day 乘 4/15。主世界默认层先把 15 变成 4，天气混向 4，再乘一次。
+        // At midnight day multiplies by 4/15. Weather blends towards 4 before the second day layer.
+        assert_eq!(overworld.sky_darken(&OVERWORLD, 18_000, 1.0, 1.0), 13);
+        assert_eq!(nether.sky_darken(&NETHER, 18_000, 1.0, 1.0), 13);
+        assert_eq!(end.sky_darken(&END, 18_000, 1.0, 1.0), 11);
+        let twice = Timelines::for_test(
+            &OVERWORLD,
+            &["minecraft:day".into(), "minecraft:day".into()],
+        );
+        assert_eq!(twice.sky_darken(&OVERWORLD, 18_000, 1.0, 1.0), 14);
+        assert_eq!(end.sun_angle(18_000), 180.0);
+        assert_eq!(end.cat_waking_up_gift_chance(23_667), 0.7);
+        assert_eq!(end.turtle_egg_hatch_chance(21_062), 1.0);
+        assert_eq!(end.turtle_egg_hatch_chance(21_905), 0.002);
+        assert_eq!(Timelines::of(&END).turtle_egg_hatch_chance(21_062), 0.002);
+        assert_eq!(end.moon_brightness(96_000), 1.0);
+    }
+
+    #[test]
+    fn timeline_moon_and_early_game_keep_the_biome_and_dimension_layers() {
+        use mc_bamboo_data::{dimension::NETHER, registries::biome};
+        let layers = Timelines::for_test(
+            &NETHER,
+            &["minecraft:moon".into(), "minecraft:early_game".into()],
+        );
+        assert!(!layers.has_day());
+        assert_eq!(layers.moon_brightness(96_000), 0.0);
+        assert_eq!(layers.surface_slime_spawn_chance(24_000), 0.375);
+        assert!(!layers.allows_patrol(119_999, biome::PLAINS));
+        assert!(layers.allows_patrol(120_000, biome::PLAINS));
+        assert!(!layers.allows_patrol(120_000, biome::MUSHROOM_FIELDS));
+        assert!(Timelines::of(&NETHER).allows_patrol(0, biome::PLAINS));
+    }
 
     #[test]
     fn the_cat_gift_chance_follows_the_day_timeline_steps() {

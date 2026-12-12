@@ -672,3 +672,68 @@ fn pack_dialogs_join_the_synchronized_table_and_resolve_by_key() {
     assert!(error.contains("minecraft:dialog probe:broken"), "{error}");
     assert!(error.contains("minecraft:dialog probe:untagged"), "{error}");
 }
+
+/// `EnvironmentAttributes` 的同步标志同时控制维度、群系和时间线，客户端自行采样昼夜和天气。
+/// Sync flags apply to dimensions, biomes and timelines. The client samples the clock and weather.
+#[test]
+fn timeline_and_environment_frames_include_only_syncable_attributes() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let syncable = |key: &str| {
+        key.starts_with("minecraft:visual/")
+            || key.starts_with("minecraft:audio/")
+            || matches!(
+                key,
+                "minecraft:gameplay/sky_light_level"
+                    | "minecraft:gameplay/water_evaporates"
+                    | "minecraft:gameplay/fast_lava"
+                    | "minecraft:gameplay/piglins_zombify"
+                    | "minecraft:gameplay/creaking_active"
+            )
+    };
+    for (registry, field) in [
+        ("minecraft:worldgen/biome", "attributes"),
+        ("minecraft:dimension_type", "attributes"),
+        ("minecraft:timeline", "tracks"),
+    ] {
+        let definitions: BTreeMap<_, _> = core_values(registry).into_iter().collect();
+        assert!(!definitions.is_empty());
+        for full in [true, false] {
+            let mut body =
+                mc_bamboo_protocol::components::cursor::Cursor::new(core_frame(registry, full));
+            body.varint().unwrap();
+            assert_eq!(
+                body.varint(),
+                Ok(packets::configuration::clientbound::REGISTRY_DATA)
+            );
+            assert_eq!(body.identifier().unwrap(), registry);
+            assert_eq!(body.varint().unwrap() as usize, definitions.len());
+            for _ in 0..definitions.len() {
+                let key = body.identifier().unwrap();
+                assert_eq!(body.bool().unwrap(), full, "{registry} {key}");
+                if !full {
+                    continue;
+                }
+                let Tag::Compound(fields) = body.nbt_tag().unwrap() else {
+                    panic!("{key}")
+                };
+                let expected: BTreeSet<_> = definitions[&key][field]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|values| values.keys())
+                    .filter(|name| syncable(name))
+                    .collect();
+                let actual: BTreeSet<_> = fields
+                    .iter()
+                    .filter(|(name, _)| name == field)
+                    .flat_map(|(_, value)| {
+                        let Tag::Compound(map) = value else {
+                            panic!("{key} {field}")
+                        };
+                        map.iter().map(|(name, _)| name)
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{registry} {key}");
+            }
+        }
+    }
+}

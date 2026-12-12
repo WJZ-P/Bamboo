@@ -507,7 +507,9 @@ fn with_entity_view<R>(
         game_time,
         weather: global.block_weather,
         clock_ticks: global.clock.total_ticks,
-        monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(dimension, global.clock.total_ticks),
+        timelines: global.timelines,
+        monsters_burn: global.timelines.has_day()
+            && mc_bamboo_blocks::sky::monsters_burn(global.clock.total_ticks),
         sea_level: crate::natural_spawn::sea_level_of(global),
         ..ViewFacts::default()
     };

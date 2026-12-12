@@ -3567,6 +3567,12 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        let value = self.level.timelines();
+        self.time(48, value);
+        value
+    }
+
     fn clock_ticks(&self) -> i64 {
         let value = self.level.clock_ticks();
         self.time(32, value);

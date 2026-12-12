@@ -668,10 +668,9 @@ impl CatGoal {
                 if timer >= 100 {
                     let view = ctx.blocks();
                     let roll = view.level_random_float();
-                    let chance = crate::sky::cat_waking_up_gift_chance_in(
-                        view.dimension(),
-                        view.clock_ticks(),
-                    );
+                    let chance = view
+                        .timelines()
+                        .cat_waking_up_gift_chance(view.clock_ticks());
                     if roll < chance {
                         give_morning_gift(me, mob, ctx);
                     }

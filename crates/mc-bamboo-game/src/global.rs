@@ -785,6 +785,8 @@ impl Global {
             rules: Arc::clone(&self.rules),
             weather,
             block_weather: weather.snapshot(),
+            timelines: self.game_tests.timelines[dim]
+                .unwrap_or_else(|| mc_bamboo_blocks::sky::Timelines::of(facts)),
             sky_darken: self.sky_darken_of(dim),
             villager_activity: self.villager_activity(),
             baby_villager_activity: self.baby_villager_activity(),
@@ -827,15 +829,22 @@ impl Global {
     /// current overworld clock and smoothed weather levels. Vanilla calls it
     /// once per `ServerLevel.tick`, after the weather step and before `tickTime`
     /// and block ticks; recomputing at every publish is equivalent.
-    /// 维度 `dim` 的天色。主世界照 [`Self::sky_darken`]；下界和末地按维度层的
-    /// `SKY_LIGHT_LEVEL`（`skyDarken = (int)(15 - 它)`）。时间线（`#in_nether` / `#in_end`）
-    /// 改它的部分没有建模，玩家进不去这两个维度之前用不到。
-    ///
-    /// The sky darkening of `dim`: the overworld per [`Self::sky_darken`]; the
-    /// nether and end from the dimension-level `SKY_LIGHT_LEVEL`
-    /// (`skyDarken = (int)(15 - it)`). Timeline changes to it (`#in_nether` /
-    /// `#in_end`) are not modelled; nobody can be there yet.
     pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
+        if let Some(timelines) = self.game_tests.timelines[dim] {
+            let weather = &self.state.weather;
+            let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
+                weather.o_rain_level,
+                weather.rain_level,
+                weather.o_thunder_level,
+                weather.thunder_level,
+            );
+            return timelines.sky_darken(
+                mc_bamboo_data::dimension::DimensionFacts::of(dim),
+                self.clock.total_ticks,
+                rain,
+                thunder,
+            );
+        }
         if dim == DimId::Overworld {
             return self.sky_darken();
         }
@@ -1404,6 +1413,8 @@ pub(crate) struct GlobalView {
     pub(crate) weather: Weather,
     /// 方块逻辑读的天气。
     pub(crate) block_weather: BlockWeather,
+    /// 该维度的时间线，包含测试环境追加的层。 / Dimension timelines including test layers.
+    pub(crate) timelines: mc_bamboo_blocks::sky::Timelines,
     /// `Level.getSkyDarken()`：按官方 `updateSkyBrightness` 从主世界时钟和天气算出，
     /// 每刻随全局快照一起发布。精确模式的 `World`、并行的实体视图和两种驱动读同一份。
     ///

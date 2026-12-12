@@ -56,7 +56,7 @@ fn update_signal_strength(state: BlockState, world: &mut World, pos: BlockPos) {
         MAX_SIGNAL - brightness
     } else if brightness > 0 {
         let clock = world.level().clock_ticks();
-        let mut sun = crate::sky::sun_angle_in(world.dimension(), clock) * DEG_TO_RAD;
+        let mut sun = world.level().timelines().sun_angle(clock) * DEG_TO_RAD;
         let noon = if sun < PI { 0.0 } else { TWO_PI };
         sun += (noon - sun) * SUN_PULL;
         crate::shield::java_round(brightness as f32 * mc_bamboo_core::mth::cos(f64::from(sun)))

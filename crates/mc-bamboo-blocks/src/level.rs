@@ -2143,22 +2143,27 @@ pub trait Level: LevelSideState + LevelEntities {
         self.dimension().has_fixed_time
     }
 
-    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`：`day` 时间线（只有主世界有）和天气层。
+    /// 维度默认时间线及当前测试追加的层。 / Default dimension timelines plus any active test layers.
+    fn timelines(&self) -> crate::sky::Timelines {
+        crate::sky::Timelines::of(self.dimension())
+    }
+
+    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`：`day` 时间线和天气层。
     /// 没有天气的维度主控发布的是晴天，天气层自然不起作用。
     /// 对拍夹具可以直接给官方那一侧算出的布尔值。
     ///
-    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`: the `day` timeline (overworld only) and
+    /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`: the `day` timeline and
     /// the weather layers. Dimensions without weather are published as clear.
     fn bees_stay_in_hive(&self) -> bool {
-        crate::sky::bees_stay_in_hive_in(self.dimension(), self.clock_ticks())
+        (self.timelines().has_day() && crate::sky::bees_stay_in_hive(self.clock_ticks()))
             || self.block_weather().rain_level > 0.0
             || self.block_weather().thunder_level > 0.0
     }
 
-    /// `EnvironmentAttributes.CREAKING_ACTIVE`：主世界按 `day` 时间线求值；
-    /// 有固定时间的维度没有这条时间线，恒假。
+    /// `EnvironmentAttributes.CREAKING_ACTIVE`：有 `day` 时间线时按当前时钟求值。
+    /// Use the current clock when the day track is active.
     fn creaking_active(&self) -> bool {
-        !self.dimension_has_fixed_time() && crate::sky::creaking_active(self.clock_ticks())
+        self.timelines().has_day() && crate::sky::creaking_active(self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`：主世界按 `day` 时间线求值；
@@ -2167,13 +2172,15 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`: the `day` timeline in the overworld,
     /// `None` (`DEFAULT`) in dimensions without it.
     fn eyeblossom_open(&self) -> Option<bool> {
-        crate::sky::eyeblossom_open_in(self.dimension(), self.clock_ticks())
+        self.timelines()
+            .has_day()
+            .then(|| crate::sky::eyeblossom_open(self.clock_ticks()))
     }
 
-    /// `EnvironmentAttributes.MONSTERS_BURN`：主世界按 `day` 时间线在
-    /// [`Level::clock_ticks`] 处求值；有固定时间的维度没有这条时间线，恒假。
+    /// `EnvironmentAttributes.MONSTERS_BURN`：按 `day` 时间线在 [`Level::clock_ticks`] 处求值。
+    /// Read the day track at the current clock tick.
     fn monsters_burn(&self) -> bool {
-        !self.dimension_has_fixed_time() && crate::sky::monsters_burn(self.clock_ticks())
+        self.timelines().has_day() && crate::sky::monsters_burn(self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：主控按主世界时钟和

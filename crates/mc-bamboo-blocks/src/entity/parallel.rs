@@ -911,6 +911,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.sea_level()
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.inner.timelines()
+    }
+
     fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
         self.inner.dimension()
     }

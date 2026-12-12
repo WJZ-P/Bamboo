@@ -418,6 +418,13 @@ pub(crate) fn decode_environment(json: &Value) -> Result<(Environment, Tag), Str
                 .iter()
                 .map(|value| identifier(Some(value), "timelines"))
                 .collect::<Result<Vec<_>, _>>()?;
+            for name in &timelines {
+                if mc_bamboo_data::world_registries::id_of("minecraft:timeline", name).is_none() {
+                    return Err(format!(
+                        "Unbound values in registry ResourceKey[minecraft:root / minecraft:timeline]: [{name}]"
+                    ));
+                }
+            }
             out.push((
                 "timelines".to_owned(),
                 Tag::List(timelines.iter().cloned().map(Tag::String).collect()),

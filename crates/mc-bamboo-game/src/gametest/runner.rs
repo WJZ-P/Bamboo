@@ -17,6 +17,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use mc_bamboo_blocks::{
     Aabb, BlockState, World,
     behaviour::misc::test_block,
+    sky::Timelines,
     state::{TEST_BLOCK_MODE, TestBlockMode},
     world::UPDATE_ALL,
 };
@@ -51,6 +52,8 @@ const CLEAR_FLAGS: u32 = 818;
 #[derive(Default)]
 pub(crate) struct Tests {
     runner: Option<Runner>,
+    /// 当前测试替换的维度属性。 / Per-level environment overrides of the current test.
+    pub(crate) timelines: PerDim<Option<Timelines>>,
     /// `FailedTestTracker`：上一轮失败过的测试，`/test runfailed` 用。
     ///
     /// `FailedTestTracker`: the tests that failed last run, for `/test runfailed`.
@@ -551,10 +554,9 @@ enum Activation {
     Weather(WeatherKind),
     /// `Functions`：收尾函数。 / `Functions`: the teardown function.
     Function(Option<String>),
-    /// 环境找不到，或 `Timelines`（Bamboo 没有环境属性层，什么也不改）。
-    ///
-    /// A missing environment, or `Timelines` (Bamboo has no environment attribute layers and
-    /// changes nothing).
+    /// 原来的属性系统，空值表示维度的默认层。
+    /// The previous attribute system, or the dimension defaults when absent.
+    Timelines(Option<Timelines>),
     Nothing,
 }
 
@@ -1341,7 +1343,12 @@ fn activate(
             }
             Activation::Function(teardown.clone())
         }
-        Environment::Timelines(_) => Activation::Nothing,
+        Environment::Timelines(names) => {
+            let layers = Timelines::for_test(cx.region.facts, names);
+            let previous = cx.global.game_tests.timelines[cx.region.dim].replace(layers);
+            cx.global.publish(cx.region);
+            Activation::Timelines(previous)
+        }
     }
 }
 
@@ -1369,6 +1376,10 @@ fn teardown(cx: &mut Cx<'_>, activation: Activation) {
             weather.thundering = false;
             set_weather(cx, weather);
             apply_weather(cx, kind);
+        }
+        Activation::Timelines(previous) => {
+            cx.global.game_tests.timelines[cx.region.dim] = previous;
+            cx.global.publish(cx.region);
         }
         Activation::Function(Some(name)) => run_function(cx, &name),
         Activation::Function(None) | Activation::Nothing => {}

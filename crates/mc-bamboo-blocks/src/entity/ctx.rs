@@ -362,6 +362,11 @@ pub trait BlockView {
         &mc_bamboo_data::dimension::OVERWORLD
     }
 
+    /// 维度默认时间线及当前测试追加的层。 / Dimension timelines including active test layers.
+    fn timelines(&self) -> crate::sky::Timelines {
+        crate::sky::Timelines::of(self.dimension())
+    }
+
     /// `canSeeSky(pos)`：天空光是 15 就看得见天。
     fn can_see_sky(&self, _pos: BlockPos) -> bool {
         false
@@ -414,13 +419,13 @@ pub trait BlockView {
         false
     }
 
-    /// `EnvironmentAttributes.CLOUD_HEIGHT`：主世界缺省 192。没有环境属性表的
+    /// `EnvironmentAttributes.CLOUD_HEIGHT`：主世界缺省 192.33。没有环境属性表的
     /// 视图按主世界算；别的维度可以覆盖。
     ///
-    /// `EnvironmentAttributes.CLOUD_HEIGHT`: the overworld default is 192. Views
+    /// `EnvironmentAttributes.CLOUD_HEIGHT`: the overworld default is 192.33. Views
     /// without the attribute table use the overworld value; other dimensions override.
     fn cloud_height(&self) -> f32 {
-        192.0
+        192.33
     }
 
     /// `Entity.isInClouds()`：云的颜色 alpha 不为 0（只有主世界），且实体从脚底到头顶跨过
@@ -434,8 +439,8 @@ pub trait BlockView {
         if self.dimension().dim != mc_bamboo_data::dimension::DimId::Overworld {
             return false;
         }
-        let cloud = f64::from(self.cloud_height());
-        y + f64::from(height) >= cloud && y <= cloud + 4.0
+        let cloud = self.cloud_height();
+        y + f64::from(height) >= f64::from(cloud) && y <= f64::from(cloud + 4.0)
     }
 
     /// `Level.isThundering()`：担心基因的熊猫在雷雨天会坐下。
@@ -487,7 +492,7 @@ pub trait BlockView {
     ///
     /// `EnvironmentAttributes.MONSTERS_BURN`: only the overworld `day` timeline sets it.
     fn monsters_burn(&self) -> bool {
-        crate::sky::monsters_burn_in(self.dimension(), self.clock_ticks())
+        self.timelines().has_day() && crate::sky::monsters_burn(self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：成年村民当前日程活动。
@@ -587,7 +592,7 @@ pub trait BlockView {
             self.difficulty(),
             clock,
             0,
-            crate::sky::moon_brightness_in(self.dimension(), clock),
+            self.timelines().moon_brightness(clock),
         )
     }
 
@@ -921,6 +926,10 @@ impl BlockView for World<'_> {
         World::sea_level(self)
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.level().timelines()
+    }
+
     fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
         World::dimension(self)
     }
@@ -1168,7 +1177,7 @@ impl BlockView for World<'_> {
             clock,
             self.level()
                 .inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            crate::sky::moon_brightness_in(self.level().dimension(), clock),
+            self.level().timelines().moon_brightness(clock),
         )
     }
 

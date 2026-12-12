@@ -603,3 +603,64 @@ fn gametest_batch_completion_clears_all_forced_chunks_only_in_its_dimension() {
     assert!(server.global().forced_in(DimId::Nether).contains(&outside));
     server.shut_down();
 }
+
+#[test]
+fn gametest_timeline_attributes_replace_only_the_test_level_and_restore_on_stop() {
+    use mc_bamboo_blocks::Level;
+    use mc_bamboo_core::DimId;
+
+    let dir = WorldDir::new("gametest_timelines");
+    pack(&dir);
+    dir.write(
+        "datapacks/probe/data/probe/test_instance/layers.json",
+        r#"{"type":"minecraft:function","function":"minecraft:always_pass",
+            "environment":{"type":"minecraft:all_of","definitions":[
+                {"type":"minecraft:clock_time","clock":"minecraft:overworld","time":114000},
+                {"type":"minecraft:timeline_attributes","timelines":["minecraft:day","minecraft:day"]},
+                {"type":"minecraft:timeline_attributes","timelines":["minecraft:day","minecraft:moon"]}
+            ]},"structure":"minecraft:empty","dimension":"minecraft:the_end",
+            "max_ticks":5,"setup_ticks":10}"#,
+    );
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join_and_settle("Tester");
+    player_mut(&mut server, client.id).permission_level = 4;
+    client.take_frames();
+    for stop in [true, false] {
+        command(&mut server, &client, "test run probe:layers");
+        tick_until(&mut server, &client, "commands.test.batch.starting");
+        server.tick();
+        let region = &mut server
+            .world
+            .islands
+            .parked_mut()
+            .find(|island| island.region.dim == DimId::End)
+            .expect("末地测试岛")
+            .region;
+        let (level, _) = region.block_level();
+        // 每个定义均从默认层开始。末地的默认天光为 15，单次 day 在午夜将它乘以 4/15。
+        // Each definition rebuilds the defaults. One day layer multiplies the End's 15 by 4/15 at midnight.
+        assert_eq!(level.sky_darken(), 11);
+        assert_eq!(level.timelines().moon_brightness(level.clock_ticks()), 0.0);
+        assert_eq!(level.eyeblossom_open(), Some(true));
+        assert!(level.creaking_active());
+        assert!(level.bees_stay_in_hive());
+        assert!(!level.monsters_burn());
+        assert_eq!(server.global().sky_darken_of(DimId::Nether), 11);
+        assert!(server.global().game_tests.timelines[DimId::Overworld].is_none());
+        if stop {
+            command(&mut server, &client, "test stop");
+            server.tick();
+        } else {
+            tick_until(
+                &mut server,
+                &client,
+                "commands.test.summary.all_required_passed",
+            );
+        }
+        let restored = server.global().view_for(DimId::End);
+        assert!(!restored.timelines.has_day());
+        assert_eq!(restored.timelines.moon_brightness(96_000), 1.0);
+        assert_eq!(restored.sky_darken, 0);
+    }
+    server.shut_down();
+}
