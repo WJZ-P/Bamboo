@@ -2453,7 +2453,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `filter`（屏蔽排在下面的包里命中的资源）都生效。启用顺序按 `MinecraftServer.configurePackRepository`：
   `level.dat` 的 `DataPacks.Enabled` 在前，新出现且不在 `Disabled` 里的包按 id 顺序接在后面；启用列表在存档时
   写回 `level.dat`（等于缺省值时不写这个键）。
-- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。列包时重新扫描目录和归档，保留仍存在的已选包，不修改存档配置。重载和启停命令只定「选哪些包」
+- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。列包时重新扫描目录和归档，
+  保留仍存在的已选包，不修改存档配置。随插件提供的包按当前数据代的来源扫描，插件来源在重载成功时切换。
+  重载和启停命令只定「选哪些包」
   并立刻发成功反馈；发现包、读文件、编译函数在后台线程 `bamboo-datapack` 上做，结果在之后某一刻的刻首一次换进来
   （世界线程不等 IO）。换代后的第一刻跑 `#minecraft:load`。
 - **函数**：`data/<命名空间>/function/**.mcfunction` 在加载时一次编译成指令序列——每一行解析成参数值加动作指针，

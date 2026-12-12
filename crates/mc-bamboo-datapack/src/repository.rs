@@ -207,13 +207,29 @@ impl Repository {
         self.discovery
     }
 
-    /// 列包可能在加载期间刷新了目录，此时只提交选中顺序。
-    /// A listing may have refreshed the directory during loading. In that case commit only the selection.
+    /// 列包可能在加载期间刷新了目录。保留较新的扫描，只接收选中顺序和变动的插件来源。
+    /// Preserve newer listings while committing the selection and any plugin source changes.
     pub fn accept_scan(&mut self, scanned: Self, discovery: u64) {
         if self.discovery == discovery {
             *self = scanned;
         } else {
-            self.set_selected(scanned.selected());
+            if self.plugin_folders != scanned.plugin_folders {
+                for source in &self.plugin_folders {
+                    if !scanned.plugin_folders.contains(source) {
+                        self.available.remove(&format!("plugin/{}", source.0));
+                    }
+                }
+                for source in &scanned.plugin_folders {
+                    if !self.plugin_folders.contains(source) {
+                        let id = format!("plugin/{}", source.0);
+                        if let Some(pack) = scanned.pack(&id) {
+                            self.available.insert(id, pack.clone());
+                        }
+                    }
+                }
+                self.plugin_folders = scanned.plugin_folders;
+            }
+            self.set_selected(&scanned.selected);
         }
     }
 
@@ -582,6 +598,32 @@ pub(crate) mod tests {
         let (removed, _) = repo.configure(&config);
         assert!(!removed.enabled.contains(&"plugin/demo".into()));
         assert!(repo.pack("plugin/demo").is_none());
+    }
+
+    #[test]
+    fn listing_during_reload_keeps_new_world_files_and_switches_plugin_sources_at_commit() {
+        let world = Scratch::new("listed-world");
+        let plugins = Scratch::new("listed-plugins");
+        plugins.pack("old");
+        plugins.pack("new");
+        let mut repo = Repository::new(Some(world.0.clone()));
+        repo.set_plugin_folders(vec![("old".into(), plugins.0.join("old"))]);
+        repo.configure(&PackConfig::default());
+        let revision = repo.discovery();
+        let mut loaded = repo.clone();
+        loaded.set_plugin_folders(vec![("new".into(), plugins.0.join("new"))]);
+        let (selection, _) = loaded.discover_new(&[]);
+        loaded.set_selected(&selection);
+        world.pack("late");
+        repo.reload();
+        assert!(repo.is_selected("plugin/old"));
+        repo.accept_scan(loaded, revision);
+        assert_eq!(repo.selected(), ids(&["vanilla", "plugin/new"]));
+        assert!(repo.pack("plugin/old").is_none());
+        assert!(repo.pack("file/late").is_some());
+        repo.reload();
+        assert!(repo.is_selected("plugin/new"));
+        assert!(repo.pack("plugin/old").is_none());
     }
 
     #[test]

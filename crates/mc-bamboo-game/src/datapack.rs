@@ -722,7 +722,8 @@ impl PackState {
     /// 只更新可见目录，列包不修改存档中的启停配置。
     /// Refresh discovery without changing the saved pack configuration.
     pub(crate) fn refresh_listing(&mut self) {
-        refresh_plugin_folders(&mut self.repository, self.plugins.as_ref());
+        // 插件来源跟随已安装的数据代，列包只重新扫描这些来源。
+        // The installed generation owns the plugin sources. Listing rescans those sources.
         self.repository.reload();
     }
 
