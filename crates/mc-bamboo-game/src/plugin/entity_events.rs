@@ -202,6 +202,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_COMBUST, hooks::COMBUST),
         (abi::ITEM_DESPAWN, hooks::ITEM_DESPAWN),
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
+        (abi::ENTITY_RESURRECT, hooks::RESURRECT),
         (abi::PLAYER_FISH, hooks::FISH),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
@@ -541,6 +542,31 @@ impl BlockHooks for Bound {
                     target_count,
                 },
             ),
+            EntityEvent::Resurrect(protection) => {
+                let mut header = header::<abi::EntityResurrect>();
+                let (hand, item_id) = match protection {
+                    Some((hand, item)) => (hand as u8, item),
+                    None => {
+                        header.flags |= abi::CANCELLED;
+                        (abi::RESURRECT_NO_HAND, 0)
+                    }
+                };
+                hooks.dispatch(
+                    owner,
+                    subject,
+                    abi::EntityResurrect {
+                        header,
+                        subject,
+                        player: if e.kind == mc_bamboo_data::registries::entity_type::PLAYER {
+                            subject.entity
+                        } else {
+                            0
+                        },
+                        hand,
+                        item_id,
+                    },
+                )
+            }
             EntityEvent::Death(s) => {
                 let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
                 hooks.dispatch(

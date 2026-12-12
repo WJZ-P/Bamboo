@@ -536,19 +536,18 @@ pub(crate) fn rejects_combust(
     source: Option<i32>,
     ticks: i32,
 ) -> bool {
-    hooks.rejects_combust(
-        || {
-            Some(Subject {
-                uid: player.id.0,
-                uuid: *player.uuid.as_bytes(),
-                kind: entity_type::PLAYER,
-                position: player.position(),
-            })
-        },
-        cause,
-        source,
-        ticks,
-    )
+    hooks.rejects_combust(|| Some(player.entity_subject()), cause, source, ticks)
+}
+
+impl Player {
+    pub(crate) fn entity_subject(&self) -> Subject {
+        Subject {
+            uid: self.id.0,
+            uuid: *self.uuid.as_bytes(),
+            kind: entity_type::PLAYER,
+            position: self.position(),
+        }
+    }
 }
 
 /// 收集器的五种效果落在玩家身上。

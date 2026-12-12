@@ -690,6 +690,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "EntityCombust",
     "ItemDespawn",
     "ItemMerge",
+    "EntityResurrect",
     "command",
     "suggestion",
     "task",
@@ -1200,7 +1201,8 @@ EntityPickupItem:ENTITY_PICKUP_ITEM,
 EntityTeleport:ENTITY_TELEPORT,
 EntityCombust:ENTITY_COMBUST,
 ItemDespawn:ITEM_DESPAWN,
-ItemMerge:ITEM_MERGE);
+ItemMerge:ITEM_MERGE,
+EntityResurrect:ENTITY_RESURRECT);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

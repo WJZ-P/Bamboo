@@ -3811,10 +3811,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
         Command::PlayerMeleeTick(plan) => {
-            if world.level().entity_hooks().mask
-                & (super::hooks::HURT | super::hooks::DEATH | super::hooks::TARGET)
-                != 0
-            {
+            if world.level().entity_hooks().mask & super::hooks::DAMAGE_EVENTS != 0 {
                 world
                     .level()
                     .entity_hooks()

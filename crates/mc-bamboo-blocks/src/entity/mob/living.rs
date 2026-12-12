@@ -4769,21 +4769,37 @@ pub(crate) fn check_totem_death_protection(
     if source.kind.bypasses_invulnerability() {
         return false;
     }
-    let mut effects = None;
-    for slot in [EquipmentSlot::MainHand, EquipmentSlot::OffHand] {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    use mc_bamboo_core::Hand;
+    let found = [
+        (EquipmentSlot::MainHand, Hand::Main),
+        (EquipmentSlot::OffHand, Hand::Off),
+    ]
+    .into_iter()
+    .find_map(|(slot, hand)| {
         let stack = mob.equipment.get(slot);
-        if let Some(found) = crate::shield::death_protection(stack) {
-            let mut rest = stack.clone();
-            rest.count -= 1;
-            if rest.count <= 0 {
-                rest = mc_bamboo_protocol::item::ItemStack::empty();
-            }
-            mob.equipment.set(slot, rest);
-            effects = Some(found);
-            break;
-        }
+        crate::shield::death_protection(stack).map(|effects| (slot, (hand, stack.item), effects))
+    });
+    let listening = hooks::active(hooks::RESURRECT);
+    if listening
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Resurrect(found.as_ref().map(|f| f.1)),
+        )
+    {
+        return false;
     }
-    let Some(effects) = effects else {
+    let effects = if let Some((slot, _, effects)) = found {
+        let mut rest = mob.equipment.get(slot).clone();
+        rest.count -= 1;
+        if rest.count <= 0 {
+            rest = mc_bamboo_protocol::item::ItemStack::empty();
+        }
+        mob.equipment.set(slot, rest);
+        effects
+    } else if listening && let Some(effects) = crate::shield::default_death_protection() {
+        effects
+    } else {
         return false;
     };
     let max = mob.attributes.value(attribute::MAX_HEALTH) as f32;

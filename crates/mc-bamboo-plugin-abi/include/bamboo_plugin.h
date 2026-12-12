@@ -1510,6 +1510,15 @@ typedef struct BambooItemMerge {
     int32_t count;
     int32_t target_count;
 } BambooItemMerge;
+#define BAMBOO_ENTITY_RESURRECT ((uint16_t)114)
+typedef struct BambooEntityResurrect {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle player;
+    int32_t item_id;
+    uint8_t hand;
+} BambooEntityResurrect;
+#define BAMBOO_RESURRECT_NO_HAND ((uint8_t)255)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

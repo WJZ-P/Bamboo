@@ -141,6 +141,8 @@ pub enum EntityEvent<'a> {
         mc_bamboo_core::Hand,
         crate::block_hooks::FishState,
     ),
+    /// 致命伤害后的死亡保护物品 / Death protection after lethal damage.
+    Resurrect(Option<(mc_bamboo_core::Hand, i32)>),
     /// 掉落物到期 / Ground item reaching its lifetime.
     ItemDespawn(&'a mc_bamboo_protocol::item::ItemStack),
     /// 来源堆要并入的目标、来源物品、目标数量 / Destination, source stack and destination count.
@@ -259,6 +261,9 @@ pub const ITEM_DESPAWN: u32 = 1 << 13;
 pub const ITEM_MERGE: u32 = 1 << 14;
 /// 浮漂刻里的钓鱼状态 / Fishing transitions during the bobber tick.
 pub const FISH: u32 = 1 << 15;
+/// 致命伤害后复生 / Resurrection after lethal damage.
+pub const RESURRECT: u32 = 1 << 16;
+pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT;
 
 /// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
 /// 拒绝、这次不着火。`kind` 是实体类型。只有精确驱动绑定了监听位才会问，没人听时只测一位。
@@ -370,6 +375,19 @@ impl EntityHooks {
     ) -> bool {
         self.mask & COMBUST != 0
             && subject().is_some_and(|s| self.notify(s, EntityEvent::Combust(cause, source, ticks)))
+    }
+
+    /// 无死亡保护物品时默认拒绝复生。 / By default, refuse resurrection without protection.
+    #[inline]
+    pub fn rejects_resurrection(
+        &self,
+        subject: impl FnOnce() -> Subject,
+        protection: Option<(mc_bamboo_core::Hand, i32)>,
+    ) -> bool {
+        if self.mask & RESURRECT == 0 {
+            return protection.is_none();
+        }
+        self.notify(subject(), EntityEvent::Resurrect(protection))
     }
 
     /// 关系两端改变之前检查，强制解绑只通知。 / Decide before changing either end of a riding edge.
@@ -531,6 +549,7 @@ pub(crate) mod testing {
                 EntityEvent::Fish(..) => "fish",
                 EntityEvent::ItemDespawn(_) => "item_despawn",
                 EntityEvent::ItemMerge(..) => "item_merge",
+                EntityEvent::Resurrect(..) => "resurrect",
             };
             self.seen.lock().unwrap().push(name);
             self.refuse

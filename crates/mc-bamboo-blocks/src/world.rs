@@ -5562,8 +5562,7 @@ impl<'a> World<'a> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
-        use crate::entity::hooks::{DEATH, HURT};
-        if self.level.entity_hooks().mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
+        if self.level.entity_hooks().mask & crate::entity::hooks::DAMAGE_EVENTS != 0 {
             return self
                 .level
                 .entity_hooks()

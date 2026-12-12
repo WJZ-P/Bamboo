@@ -207,3 +207,4 @@ record_layout!(EntityTeleport; header: EventHeader, subject: EntitySubject, to: 
 record_layout!(EntityCombust; header: EventHeader, subject: EntitySubject, combuster: Handle, ticks: i32, cause: u8);
 record_layout!(ItemDespawn; header: EventHeader, subject: EntitySubject, item_id: i32, count: i32);
 record_layout!(ItemMerge; header: EventHeader, subject: EntitySubject, target: Handle, item_id: i32, count: i32, target_count: i32);
+record_layout!(EntityResurrect; header: EventHeader, subject: EntitySubject, player: Handle, item_id: i32, hand: u8);

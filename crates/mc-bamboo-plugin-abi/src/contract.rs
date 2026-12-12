@@ -2852,6 +2852,23 @@ macro_rules! records {
                 /// 目标堆数量 / Destination count.
                 target_count: i32,
             });
+        number!(/// 实体复生 / Entity resurrection.
+            ENTITY_RESURRECT: u16 = 114);
+        record!(/// 致命伤害后，消耗死亡保护物品前。没有物品时初始为取消 / After lethal damage and before consuming protection. Initially cancelled without protection.
+            EntityResurrect {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 受伤实体 / Victim.
+                subject: EntitySubject,
+                /// 受伤玩家，生物为零 / Victim player, zero for a mob.
+                player: Handle,
+                /// 物品编号，无物品为零 / Item id, zero if absent.
+                item_id: i32,
+                /// 主手 0、副手 1、没有物品 RESURRECT_NO_HAND / Main 0, off 1 or RESURRECT_NO_HAND.
+                hand: u8,
+            });
+        number!(/// 没有死亡保护物品 / No death protection item.
+            RESURRECT_NO_HAND: u8 = 255);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -211,6 +211,12 @@ pub fn death_protection(stack: &ItemStack) -> Option<Vec<ConsumeEffect>> {
     }
 }
 
+/// 插件放行无物品的复生时，用默认图腾的效果。 / Default totem effects for a granted itemless resurrection.
+#[cold]
+pub fn default_death_protection() -> Option<Vec<ConsumeEffect>> {
+    death_protection(&ItemStack::new(mc_bamboo_data::items::TOTEM_OF_UNDYING, 1))
+}
+
 /// `Holder<SoundEvent>` 拆成音效包的两项：注册表 ID，或者内联的名字。
 ///
 /// Split a `Holder<SoundEvent>` into the sound packet's registry id or inline name.

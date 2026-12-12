@@ -790,6 +790,8 @@ pub enum EventData<'a> {
     ItemDespawn(abi::ItemDespawn),
     /// 掉落物合并前 / Before two ground items merge.
     ItemMerge(abi::ItemMerge),
+    /// 玩家或生物复生前 / Before a player or mob is saved from death.
+    EntityResurrect(abi::EntityResurrect),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1245,6 +1247,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ENTITY_COMBUST => (0, EventData::EntityCombust(record!(abi::EntityCombust))),
         abi::ITEM_DESPAWN => (0, EventData::ItemDespawn(record!(abi::ItemDespawn))),
         abi::ITEM_MERGE => (0, EventData::ItemMerge(record!(abi::ItemMerge))),
+        abi::ENTITY_RESURRECT => {
+            let e = record!(abi::EntityResurrect);
+            (e.player, EventData::EntityResurrect(e))
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

@@ -1407,9 +1407,8 @@ pub(crate) fn blast_entities_for_test(
 /// same key (a player's uid is below every entity's, so it leads its section). The oracles'
 /// `MobOracle` / `EntityOracle` query in section order inside explosions as well.
 fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
-    use super::hooks::{DEATH, HURT};
     let hooks = world.level().entity_hooks();
-    if hooks.mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
+    if hooks.mask & crate::entity::hooks::DAMAGE_EVENTS != 0 {
         return hooks.clone().scope(|| hurt_entities_inner(world, blast));
     }
     hurt_entities_inner(world, blast)

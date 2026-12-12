@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置、上床和物品掉耐久事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），另有实体事件 109–113，见[实体事件和岛线程](#实体事件和岛线程)。新增方块事件 51–99 和走同一条边界的玩家、实体事件 100–104、107、108，见[世界发起的方块事件](#世界发起的方块事件)；还有玩家切换事件 105 和交换主副手 106，见[玩家状态事件](#玩家状态事件)和[事件与命令](#事件与命令)的物品栏事件表。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖、能否放置、上床和物品掉耐久事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获、剪毛和钓鱼事件用），另有实体事件 109–114，见[实体事件和岛线程](#实体事件和岛线程)。新增方块事件 51–99 和走同一条边界的玩家、实体事件 100–104、107、108，见[世界发起的方块事件](#世界发起的方块事件)；还有玩家切换事件 105 和交换主副手 106，见[玩家状态事件](#玩家状态事件)和[事件与命令](#事件与命令)的物品栏事件表。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -123,12 +123,13 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 111 | `EntityCombust` | 玩家或实体受阳光、火、熔岩、着火的箭、小火球、火焰附加或着火僵尸的空手攻击点燃时触发。`ticks` 为施加的基础刻数，`combuster` 为弹射物或攻击者，环境点火时为零 | 跳过此次点火，直接伤害照常结算 |
 | 112 | `ItemDespawn` | 地上物品在自己的刻里年龄达到 6000，因到期移除前。无限寿命和因伤害等已移除的物品不触发 | 年龄归零，再过 6000 刻才到期 |
 | 113 | `ItemMerge` | 两堆物品通过归属、堆叠等检查之后，数量、拾取延迟和年龄改变之前。`subject` 是并入另一堆的来源，`target` 是接收方。小堆并入大堆，等量时发起检查的并入对方。爆炸生成实体之前合并的掉落列表不经过这里 | 跳过这一对，继续检查其余候选。另一堆在自己的刻里仍可尝试合并 |
+| 114 | `EntityResurrect` | 玩家或生物受到致命伤害后，先查主手再查副手的死亡保护，消耗前问一次。绕过无敌的伤害不问。没有保护时手为 `RESURRECT_NO_HAND`，事件初始取消，解除取消可让实体回复 1 点生命并应用默认图腾效果，不耗物品、不记使用 | 保留物品，继续死亡流程 |
 
 共享载具上一名玩家离服时只摘下这一名乘客。随车跨维度的玩家在源岛解绑、到达后重新挂接，两步都用 `RIDE_DIMENSION`。矛击落骑手和拴绳转换引起的强制下车用 `RIDE_OTHER`。恢复存档及同维度整树迁岛保留原有关系。在途实体行记录到达时要恢复的关系，清理未交付的记录不会触发骑乘回调。`set_cancelled` 对只读事件返回 `INVALID`。原生监听器改写强制事件的取消位时，宿主忽略它并记 debug 日志。
 
 | 已登记的监听 | 本岛的实体阶段 |
 | --- | --- |
-| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
+| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
 | 仅登记其余事件，含玩家攻击 31、手持格 38、消耗 39、拖拽 40、合成 41 | 保留配置的实体并行度 |
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
@@ -198,7 +199,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 107、108 的 `hand` 使用装备槽编号，主手、副手、脚、腿、胸、头依次为 `WEAR_MAIN_HAND`（0）到 `WEAR_HEAD`（5）。手持物品包括挖掘、近战、打火石、剪刀、刷子、钓竿、弓弩和三叉戟等。三叉戟投出前至少保留 1 点耐久，即使调高扣减量也不会用坏。装备损耗包括头盔单独受击、护甲受击、盾牌格挡、鞘翅滑翔、荆棘反伤和灵魂疾行。一次伤害可以触发多次，每个槽、每种损耗分别结算。装备在游戏层串行结算，回调能读主体玩家资料，不能读方块。单独登记这两个事件不改变实体并行度。
 
-只要登记 100，整岛的实体阶段就退回精确驱动，与 103、109–113 相同，岛内失去实体并行，岛之间仍能并行。浮漂刻中的回调运行在浮漂所属岛，使用实体事件的访问权限。`hook` 是浮漂句柄，`caught` 为零，`hand` 取主人当前拿竿的手，双手都拿竿时取主手。
+只要登记 100，整岛的实体阶段就退回精确驱动，与 103、109–114 相同，岛内失去实体并行，岛之间仍能并行。浮漂刻中的回调运行在浮漂所属岛，使用实体事件的访问权限。`hook` 是浮漂句柄，`caught` 为零，`hand` 取主人当前拿竿的手，双手都拿竿时取主手。
 
 | 100 的浮漂状态 | 时点 | 取消效果 |
 | --- | --- | --- |
@@ -229,7 +230,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
 | 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
 | 91–104 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave`、`ExplosionPrime`、`EntityPortal` |
-| 105–113 | `PlayerToggle`、`PlayerSwapHands`、`PlayerItemDamage`、`PlayerItemBreak`、`EntityPickupItem`、`EntityTeleport`、`EntityCombust`、`ItemDespawn`、`ItemMerge` |
+| 105–114 | `PlayerToggle`、`PlayerSwapHands`、`PlayerItemDamage`、`PlayerItemBreak`、`EntityPickupItem`、`EntityTeleport`、`EntityCombust`、`ItemDespawn`、`ItemMerge`、`EntityResurrect` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`；其余方块事件都可取消。
 
@@ -366,7 +367,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `EntityPickupItemEvent`（生物） | 109 `EntityPickupItem`，登记它的岛实体阶段退回精确驱动；玩家拾取是 26 |
 | `EntityTeleportEvent` | 110 `EntityTeleport`，实体自己的传送；命令传送实体没接 |
 | `EntityCombustEvent`、`EntityCombustByBlockEvent`、`EntityCombustByEntityEvent` | 111 `EntityCombust`，覆盖来源见实体事件表 |
-| `EntityResurrectEvent`、`EntityPotionEffectEvent`、`EntityToggleGlideEvent`、`EntityToggleSwimEvent`、`EntityKnockbackEvent`、`EntityDropItemEvent` | 还没有：这些都发生在并行实体刻里，接法和 29、30 一样，有人监听时退回精确驱动；按常用程度往后排 |
+| `EntityResurrectEvent` | 114 `EntityResurrect`，含无物品时解除取消 |
+| `EntityPotionEffectEvent`、`EntityToggleGlideEvent`、`EntityToggleSwimEvent`、`EntityKnockbackEvent`、`EntityDropItemEvent` | 还没有：这些都发生在并行实体刻里，接法和 29、30 一样，有人监听时退回精确驱动；按常用程度往后排 |
 | `EntityRegainHealthEvent`、`EntityAirChangeEvent`、`EntityExhaustionEvent`、`EntityPortalEnterEvent`、`EntityInsideBlockEvent` | 不接：每刻每个实体都要过，是热路径 |
 | `EntityInteractEvent`（踩压力板、绊线） | 还没有；踩坏耕地是 61 |
 | `SheepDyeWoolEvent`、`SheepRegrowWoolEvent`、`SlimeSplitEvent`、`CreeperPowerEvent`、`PigZapEvent`、`PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`StriderTemperatureChangeEvent`、`BatToggleSleepEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent`、`ArrowBodyCountChangeEvent` | 还没有。羊吃草长毛是 61；史莱姆分裂、闪电转化的新实体可以用 27 拦 |
@@ -438,7 +440,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–113 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
