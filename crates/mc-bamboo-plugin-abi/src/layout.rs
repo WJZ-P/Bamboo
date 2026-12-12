@@ -200,3 +200,5 @@ record_layout!(ExplosionPrime; header: EventHeader, source: Handle, source_type:
 record_layout!(EntityPortal; header: EventHeader, entity: Handle, entity_type: i32, location: Location, to: Handle, portal: u8);
 record_layout!(PlayerToggle; header: EventHeader, player: Handle, toggle: u8, state: u8);
 record_layout!(PlayerSwapHands; header: EventHeader, player: Handle, main_hand: i32, main_count: i32, off_hand: i32, off_count: i32);
+record_layout!(PlayerItemDamage; header: EventHeader, player: Handle, item: i32, hand: u8, original: i32);
+record_layout!(PlayerItemBreak; header: EventHeader, player: Handle, item: i32, hand: u8);

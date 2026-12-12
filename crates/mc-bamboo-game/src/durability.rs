@@ -144,6 +144,7 @@ fn prepare(region: &Region, id: PlayerId, hand: Hand) -> Option<Prepared> {
             off: inventory.held(Hand::Off).clone(),
             infinite_materials: player.game_mode == GameMode::Creative,
             broken: Vec::new(),
+            holder: Some((id.0, player.position())),
         },
     })
 }

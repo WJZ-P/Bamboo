@@ -2721,6 +2721,34 @@ macro_rules! records {
                 /// 副手数量 / Off hand count.
                 off_count: i32,
             });
+        number!(/// 玩家手上的物品掉耐久前 / Player's held item about to lose durability.
+            PLAYER_ITEM_DAMAGE: u16 = 107);
+        record!(/// 玩家手上的工具或武器按耐久附魔算完这次要扣的耐久之后、写进物品之前（Paper 的 PlayerItemDamageEvent）；扣多少用 event_amount 读写 / After a player's held tool or weapon has its durability loss computed with enchantments and before it is written; the loss via event_amount.
+            PlayerItemDamage {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 哪只手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+                /// 附魔前的扣减量 / Loss before enchantments.
+                original: i32,
+            });
+        number!(/// 玩家手上的物品用坏了 / Player's held item broke.
+            PLAYER_ITEM_BREAK: u16 = 108);
+        record!(/// 玩家手上的工具或武器耐久用尽、数量减一之后（Paper 的 PlayerItemBreakEvent），只通知 / After a player's held tool or weapon runs out of durability and shrinks; notice only.
+            PlayerItemBreak {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 哪只手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

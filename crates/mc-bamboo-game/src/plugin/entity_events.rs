@@ -257,6 +257,8 @@ pub(crate) fn bind_borrowed_entities(
         (abi::PLAYER_BED_LEAVE, block_hooks::BED_LEAVE),
         (abi::EXPLOSION_PRIME, block_hooks::EXPLOSION_PRIME),
         (abi::ENTITY_PORTAL, block_hooks::ENTITY_PORTAL),
+        (abi::PLAYER_ITEM_DAMAGE, block_hooks::ITEM_DAMAGE),
+        (abi::PLAYER_ITEM_BREAK, block_hooks::ITEM_BREAK),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

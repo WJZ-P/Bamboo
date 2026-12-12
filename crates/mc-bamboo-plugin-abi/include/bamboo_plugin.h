@@ -1441,6 +1441,21 @@ typedef struct BambooPlayerSwapHands {
     int32_t off_hand;
     int32_t off_count;
 } BambooPlayerSwapHands;
+#define BAMBOO_PLAYER_ITEM_DAMAGE ((uint16_t)107)
+typedef struct BambooPlayerItemDamage {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t item;
+    uint8_t hand;
+    int32_t original;
+} BambooPlayerItemDamage;
+#define BAMBOO_PLAYER_ITEM_BREAK ((uint16_t)108)
+typedef struct BambooPlayerItemBreak {
+    BambooEventHeader header;
+    BambooHandle player;
+    int32_t item;
+    uint8_t hand;
+} BambooPlayerItemBreak;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

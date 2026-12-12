@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLAYER_SWAP_HANDS as usize + 1;
+pub const EVENT_COUNT: usize = PLAYER_ITEM_BREAK as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -153,6 +153,7 @@ pub const fn cancellable(kind: u16) -> bool {
                 | BLOCK_DAMAGE_ABORT
                 | BLOCK_CAN_BUILD
                 | PLAYER_BED_LEAVE
+                | PLAYER_ITEM_BREAK
                 | COOK_START
                 | FURNACE_EXTRACT
         )

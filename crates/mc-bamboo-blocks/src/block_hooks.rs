@@ -118,8 +118,16 @@ pub const FISH: u64 = 1 << 49;
 /// Bits dispatched only from player actions or the game layer's serial dimension change.
 /// Scheduled ticks, block events and block entity ticks never reach their event points, so
 /// the redstone cache stays usable when only these are registered.
-pub const PLAYER_ONLY: u64 =
-    DAMAGE | DAMAGE_ABORT | HARVEST | PLAYER_SHEAR | FISH | BED_ENTER | BED_LEAVE | ENTITY_PORTAL;
+pub const PLAYER_ONLY: u64 = DAMAGE
+    | DAMAGE_ABORT
+    | HARVEST
+    | PLAYER_SHEAR
+    | FISH
+    | BED_ENTER
+    | BED_LEAVE
+    | ENTITY_PORTAL
+    | ITEM_DAMAGE
+    | ITEM_BREAK;
 /// 玩家上床。 / Players getting into bed.
 pub const BED_ENTER: u64 = 1 << 50;
 /// 玩家下床。 / Players leaving bed.
@@ -128,6 +136,10 @@ pub const BED_LEAVE: u64 = 1 << 51;
 pub const EXPLOSION_PRIME: u64 = 1 << 52;
 /// 非玩家实体穿传送门。 / Non-player entities using portals.
 pub const ENTITY_PORTAL: u64 = 1 << 53;
+/// 玩家手上的物品掉耐久。 / Players' held items losing durability.
+pub const ITEM_DAMAGE: u64 = 1 << 54;
+/// 玩家手上的物品用坏。 / Players' held items breaking.
+pub const ITEM_BREAK: u64 = 1 << 55;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -728,6 +740,35 @@ pub enum BlockChange<'a> {
         /// 传送门种类，ABI 的 `PORTAL_*` / Portal kind, ABI `PORTAL_*`.
         portal: u8,
     },
+    /// 玩家手上的物品掉耐久之前（Paper 的 `PlayerItemDamageEvent`），`damage` 是附魔算过的
+    /// 扣减量，监听方可以改。
+    /// Before a player's held item loses durability; listeners may edit `damage`.
+    ItemDamage {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 玩家脚下 / Player position.
+        at: Vec3,
+        /// 物品 / Item.
+        item: i32,
+        /// 哪只手 / Hand.
+        hand: mc_bamboo_core::Hand,
+        /// 附魔前的扣减量 / Loss before enchantments.
+        original: i32,
+        /// 附魔后的扣减量 / Loss after enchantments.
+        damage: &'a mut i32,
+    },
+    /// 玩家手上的物品用坏了（Paper 的 `PlayerItemBreakEvent`），只通知。
+    /// A player's held item broke; notice only.
+    ItemBreak {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 玩家脚下 / Player position.
+        at: Vec3,
+        /// 物品 / Item.
+        item: i32,
+        /// 哪只手 / Hand.
+        hand: mc_bamboo_core::Hand,
+    },
     /// 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`）。
     /// Before an entity's explosion starts.
     ExplosionPrime {
@@ -1004,6 +1045,8 @@ impl BlockChange<'_> {
             Self::BedEnter { .. } => BED_ENTER,
             Self::ExplosionPrime { .. } => EXPLOSION_PRIME,
             Self::EntityPortal { .. } => ENTITY_PORTAL,
+            Self::ItemDamage { .. } => ITEM_DAMAGE,
+            Self::ItemBreak { .. } => ITEM_BREAK,
             Self::BedLeave { .. } => BED_LEAVE,
             Self::Portal { .. } => PORTAL,
         }
@@ -1064,7 +1107,9 @@ impl BlockChange<'_> {
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
             Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
-            Self::EntityPortal { at, .. } => BlockPos::containing(*at),
+            Self::EntityPortal { at, .. }
+            | Self::ItemDamage { at, .. }
+            | Self::ItemBreak { at, .. } => BlockPos::containing(*at),
         }
     }
 }
@@ -1342,6 +1387,50 @@ impl crate::world::World<'_> {
             to,
             portal,
         })
+    }
+
+    /// 玩家手上的物品掉耐久前问监听方：返回真表示拒绝（这次不扣），监听方可以改 `damage`。
+    /// 没人听时只测一位。
+    ///
+    /// Ask before a player's held item loses durability: true refuses (nothing is spent);
+    /// listeners may edit `damage`. Unheard it costs one bit test.
+    pub(crate) fn vetoes_item_damage(
+        &self,
+        player: EntityUid,
+        at: Vec3,
+        item: i32,
+        hand: mc_bamboo_core::Hand,
+        original: i32,
+        damage: &mut i32,
+    ) -> bool {
+        self.watches(ITEM_DAMAGE)
+            && self.vetoes(BlockChange::ItemDamage {
+                player,
+                at,
+                item,
+                hand,
+                original,
+                damage,
+            })
+    }
+
+    /// 玩家手上的物品用坏之后通知监听方。没人听时只测一位。
+    /// Tell listeners a player's held item broke. Unheard it costs one bit test.
+    pub(crate) fn tell_item_break(
+        &self,
+        player: EntityUid,
+        at: Vec3,
+        item: i32,
+        hand: mc_bamboo_core::Hand,
+    ) {
+        if self.watches(ITEM_BREAK) {
+            let _ = self.vetoes(BlockChange::ItemBreak {
+                player,
+                at,
+                item,
+                hand,
+            });
+        }
     }
 
     /// 玩家下床前通知监听方。游戏层先测 [`BED_LEAVE`] 位再调。
@@ -2072,6 +2161,7 @@ pub(crate) mod tests {
                 | (BlockChange::BrewFuel { uses: value, .. }, _)
                 | (BlockChange::Compost { layers: value, .. }, _)
                 | (BlockChange::BedEnter { sleeps: value, .. }, _)
+                | (BlockChange::ItemDamage { damage: value, .. }, _)
                 | (
                     BlockChange::CanBuild {
                         buildable: value, ..
@@ -2653,6 +2743,7 @@ pub(crate) mod tests {
                 off: ItemStack::empty(),
                 infinite_materials: false,
                 broken: Vec::new(),
+                holder: None,
             };
             let mut ticks = BlockTicks::new();
             let (outcome, hands) = with_player_hands(hands, || {

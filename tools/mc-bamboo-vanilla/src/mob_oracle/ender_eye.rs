@@ -499,6 +499,7 @@ impl Report {
                 off: ItemStack::empty(),
                 infinite_materials: false,
                 broken: Vec::new(),
+                holder: None,
             };
             let (outcome, hands) = mc_bamboo_blocks::durability::with_player_hands(hands, || {
                 use_item_on_with_stack(&mut level, &mut ticks, &actor, Hand::Main, &hit, &hand)
