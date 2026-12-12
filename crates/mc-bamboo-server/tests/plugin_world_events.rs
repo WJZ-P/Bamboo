@@ -4,10 +4,11 @@ mod common;
 
 use common::{
     TestServer, frame,
-    player::offline_uuid,
+    player::{Player, offline_uuid},
     wire::{
-        AddEntity, ContainerSetSlot, PlayerPosition, Pos, RemoveEntities, SwingAnimation, UP,
-        chat_command, move_position, plain_stack_bytes, punch,
+        AddEntity, ContainerSetSlot, MAIN_HAND, PlayerPosition, Pos, RemoveEntities,
+        SwingAnimation, UP, chat_command, move_position, plain_stack_bytes, punch,
+        set_carried_item, use_item,
     },
 };
 use mc_bamboo_data::{
@@ -92,11 +93,145 @@ bamboo-plugin={{path={:?}}}
     println!("loaded fixture path {}", lib.join(file).display());
 }
 
+async fn player_events(player: &mut Player, guarded: bool) {
+    let root = b"minecraft:story/root";
+    for attempt in 0..=usize::from(guarded) {
+        let mark = player.mark();
+        player
+            .send(&chat_command(
+                "advancement grant @s only minecraft:story/root crafting_table",
+            ))
+            .await;
+        player.settle().await;
+        player.settle().await;
+        assert_eq!(
+            player.frames()[mark..]
+                .iter()
+                .any(|f| f.id == clientbound::UPDATE_ADVANCEMENTS
+                    && f.body.windows(root.len()).any(|b| b == root)),
+            !guarded || attempt != 0
+        );
+    }
+    let mark = player.mark();
+    player
+        .send(&chat_command("effect give @s minecraft:speed 8"))
+        .await;
+    player.settle().await;
+    assert_eq!(
+        player.frames()[mark..].iter().any(|f| {
+            if f.id != clientbound::UPDATE_MOB_EFFECT {
+                return false;
+            }
+            let mut r = Reader::new(&f.body);
+            r.varint().unwrap() == player.entity_id
+                && r.varint().unwrap() == mc_bamboo_data::registries::mob_effect::SPEED
+        }),
+        !guarded
+    );
+    player.put_in_hotbar(1, items::OAK_SIGN, 1).await;
+    player.send(&set_carried_item(1)).await;
+    let mark = player.mark();
+    let sequence = player.click(Pos::new(6, -61, 8), UP).await;
+    player.expect_ack(sequence).await;
+    assert!(
+        player
+            .block_at(Pos::new(6, -60, 8))
+            .is_some_and(|state| state != blocks::AIR)
+    );
+    assert_eq!(
+        player.frames()[mark..]
+            .iter()
+            .any(|f| f.id == clientbound::OPEN_SIGN_EDITOR),
+        !guarded
+    );
+
+    player.put_in_hotbar(2, items::GOAT_HORN, 1).await;
+    player.send(&set_carried_item(2)).await;
+    let mark = player.mark();
+    let sequence = player.next_sequence();
+    player.send(&use_item(MAIN_HAND, sequence, 0., 0.)).await;
+    player.expect_ack(sequence).await;
+    let frames = player.frames();
+    let mut timer = frames[mark..]
+        .iter()
+        .filter(|f| f.id == clientbound::COOLDOWN)
+        .map(|f| {
+            let mut r = Reader::new(&f.body);
+            (r.string(256).unwrap(), r.varint().unwrap())
+        });
+    assert_eq!(
+        timer.next(),
+        Some(("minecraft:goat_horn", if guarded { 0 } else { 140 }))
+    );
+    player.send(&set_carried_item(0)).await;
+    player.settle().await;
+}
+
+async fn leash_events(player: &mut Player, guarded: bool) {
+    player.skip_received();
+    player
+        .send(&chat_command("summon minecraft:cow 9.5 -60 7.5 {NoAI:1b}"))
+        .await;
+    let cow = player
+        .expect::<AddEntity>(|e| e.kind == entity_type::COW)
+        .await;
+    player.put_in_hotbar(3, items::LEAD, 1).await;
+    player.send(&set_carried_item(3)).await;
+    let mut interact = Vec::new();
+    write_varint(&mut interact, serverbound::INTERACT);
+    write_varint(&mut interact, cow.id);
+    interact.extend_from_slice(&[0, 0, 0]);
+    let links = |player: &Player, mark: usize| {
+        player.frames()[mark..]
+            .iter()
+            .filter_map(|f| {
+                if f.id != clientbound::SET_ENTITY_LINK {
+                    return None;
+                }
+                let mut r = Reader::new(&f.body);
+                (r.i32().unwrap() == cow.id).then(|| r.i32().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    for attempt in 0..=usize::from(guarded) {
+        let mark = player.mark();
+        player.send(&frame(&interact)).await;
+        player.settle().await;
+        player.settle().await;
+        let holders = links(player, mark);
+        assert_eq!(
+            holders.contains(&player.entity_id),
+            !guarded || attempt != 0,
+            "{holders:?}"
+        );
+    }
+    player.send(&set_carried_item(0)).await;
+    let mark = player.mark();
+    player.send(&frame(&interact)).await;
+    player.settle().await;
+    player.settle().await;
+    assert_eq!(links(player, mark).contains(&0), !guarded);
+    if guarded {
+        let mark = player.mark();
+        player
+            .send(&chat_command(
+                "tp @e[type=minecraft:cow,limit=1] -6.5 -60 7.5",
+            ))
+            .await;
+        for _ in 0..4 {
+            player.settle().await;
+        }
+        assert!(links(player, mark).contains(&0));
+    }
+}
+
 async fn exercise(server: &TestServer, guarded: bool) {
     let mut player = server.enter("Pine").await;
     let observer = server.enter("Elm").await;
     player.settle().await;
     observer.settle().await;
+    player_events(&mut player, guarded).await;
+    leash_events(&mut player, guarded).await;
     let mark = observer.mark();
     player.send(&punch()).await;
     player.settle().await;
@@ -246,10 +381,28 @@ async fn native_world_callbacks_and_cancellations() {
                 abi::LECTERN_TAKE,
                 abi::PLAYER_MOVE,
                 abi::RESOURCE_PACK_STATUS,
+                abi::ADVANCEMENT_CRITERION,
+                abi::ADVANCEMENT_DONE,
+                abi::PLAYER_OPEN_SIGN,
+                abi::PLAYER_ITEM_COOLDOWN,
+                abi::PLAYER_LEASH_ENTITY,
+                abi::PLAYER_UNLEASH_ENTITY,
+                abi::ENTITY_UNLEASH,
+                abi::ENTITY_POTION_EFFECT,
             ] {
                 assert!(dir.join(format!("received-{kind}")).exists(), "{kind}");
                 let bit = fs::read(dir.join(format!("observed-{kind}"))).unwrap();
-                assert_eq!(bit, [u8::from(kind != abi::RESOURCE_PACK_STATUS)], "{kind}");
+                let read_only = matches!(
+                    kind,
+                    abi::RESOURCE_PACK_STATUS | abi::ADVANCEMENT_DONE | abi::ENTITY_UNLEASH
+                );
+                let retried = matches!(kind, abi::ADVANCEMENT_CRITERION | abi::PLAYER_LEASH_ENTITY);
+                assert_eq!(
+                    dir.join(format!("denied-{kind}")).exists(),
+                    !read_only,
+                    "{kind}"
+                );
+                assert_eq!(bit, [u8::from(!read_only && !retried)], "{kind}");
                 println!("event {kind} cancelled={}", bit[0]);
             }
             assert!(dir.join("stopped").exists());

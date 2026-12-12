@@ -15,6 +15,14 @@ impl Plugin for Guard {
             abi::LECTERN_TAKE,
             abi::PLAYER_MOVE,
             abi::RESOURCE_PACK_STATUS,
+            abi::ADVANCEMENT_CRITERION,
+            abi::ADVANCEMENT_DONE,
+            abi::PLAYER_OPEN_SIGN,
+            abi::PLAYER_ITEM_COOLDOWN,
+            abi::PLAYER_LEASH_ENTITY,
+            abi::PLAYER_UNLEASH_ENTITY,
+            abi::ENTITY_UNLEASH,
+            abi::ENTITY_POTION_EFFECT,
         ] {
             reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
             reg.monitor(kind, false, u64::from(kind))?;
@@ -42,6 +50,38 @@ impl Plugin for Guard {
             EventData::PlayerAnimation(e) => e.hand == 0,
             EventData::LecternTake(e) => (e.pos.x, e.pos.y, e.pos.z) == (8, -60, 10),
             EventData::PlayerMove(e) => e.from.x == 8.5 && e.to.x == 8.625,
+            EventData::AdvancementCriterion("minecraft:story/root", "crafting_table") => {
+                !self.0.join(format!("denied-{kind}")).exists()
+            }
+            EventData::AdvancementDone("minecraft:story/root") => {
+                if event.set_cancelled(true) != Status::INVALID {
+                    return Err(Status::INVALID);
+                }
+                false
+            }
+            EventData::AdvancementCriterion(..) | EventData::AdvancementDone(_) => return Ok(()),
+            EventData::PlayerOpenSign(e) => (e.pos.x, e.pos.y, e.pos.z, e.side) == (6, -60, 8, 1),
+            EventData::PlayerItemCooldown(_, ticks, key) => {
+                key == "minecraft:goat_horn" && ticks == 140
+            }
+            EventData::PlayerLeashEntity(e) => {
+                e.entity != 0
+                    && e.holder == e.player
+                    && !self.0.join(format!("denied-{kind}")).exists()
+            }
+            EventData::PlayerUnleashEntity(e) => e.entity != 0 && e.holder == e.player,
+            EventData::EntityUnleash(e) => {
+                if e.holder == 0
+                    || e.reason != abi::UNLEASH_DISTANCE
+                    || event.set_cancelled(true) != Status::INVALID
+                {
+                    return Err(Status::INVALID);
+                }
+                false
+            }
+            EventData::EntityPotionEffect(e) => {
+                e.action == abi::POTION_ADD && e.previous.id == -1 && e.proposed.duration == 160
+            }
             EventData::ResourcePackStatus(e) => {
                 if (e.pack.high, e.pack.low, e.action) != (7, 11, 3)
                     || event.set_cancelled(true) != Status::INVALID
@@ -59,6 +99,9 @@ impl Plugin for Guard {
     }
 
     fn on_monitor(&self, event: &Event<'_>, kind: u64) -> Result<(), Status> {
+        if event.cancelled() {
+            fs::write(self.0.join(format!("denied-{kind}")), []).map_err(|_| Status::INVALID)?;
+        }
         fs::write(
             self.0.join(format!("observed-{kind}")),
             [u8::from(event.cancelled())],
