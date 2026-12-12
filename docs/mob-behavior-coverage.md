@@ -29,8 +29,8 @@
 | `pig` | `pig_rod_tempt` | `pig_breed` | — | `pig_ride` | — | `activity_farm_pig_panic` | — | `activity_farm_pig_parent` | — | `pig_saddle` |
 | `chicken` | `chicken_flap` | `chicken_breed` | — | `zombie_ride_chicken` | — | `activity_farm_chicken_panic` | — | `activity_farm_chicken_parent` | — | `chicken_lay` |
 | `horse` | `zombie_equine_graze_6_` | `activity_breed_horse` | `zombie_equine_tame_6` | `zombie_equine_buck_6` | — | `zombie_equine_hurt_6` | — | `activity_farm_horse_parent` | — | `zombie_equine_graze_6_` |
-| `donkey` | `zombie_equine_graze_7_` | `activity_breed_donkey` | `zombie_equine_tame_7` | `zombie_equine_buck_7` | — | `activity_farm_donkey_panic` | — | `activity_farm_donkey_parent` | — | 单 `equine` |
-| `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | `activity_farm_mule_parent` | — | 单 `equine` |
+| `donkey` | `zombie_equine_graze_7_` | `activity_breed_donkey` | `zombie_equine_tame_7` | `zombie_equine_buck_7` | — | `activity_farm_donkey_panic` | — | `activity_farm_donkey_parent` | — | `activity_mount_donkey_chest` |
+| `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | `activity_farm_mule_parent` | — | `activity_mount_mule_chest` |
 | `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `activity_farm_wolf_fire` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
 | `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `activity_farm_cat_owner` | `cat_hunt_rabbit` | `cat_sit_furnace` |
 | `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | `activity_farm_parrot_fire` | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
@@ -54,7 +54,7 @@
 | `rabbit` | `rabbit_hop_` | `activity_breed_rabbit` | — | — | — | `rabbit_flee_player` | — | `activity_farm_rabbit_tempt` | `rabbit_killer_hunts` | `rabbit_raid` |
 | `sniffer` | `sniffer_wander_11` | `sniffer_breed` | — | — | `sniffer_dig_` | `sniffer_interrupted` | — | 缺 | — | `sniffer_leashed` |
 | `strider` | `strider_lava_stroll_` | `lava_strider_breed` | — | `strider_jockey_` | — | `strider_hurt` | — | `strider_tempt` | — | `strider_shiver_` |
-| `trader_llama` | `zombie_caravan_leashed` | `activity_breed_trader_llama` | 缺 | — | — | `activity_farm_trader_llama_panic` | — | `zombie_caravan_leashed` | `wt_defend` | `wt_releash` |
+| `trader_llama` | `zombie_caravan_leashed` | `activity_breed_trader_llama` | `activity_mount_trader_llama_tame` | `activity_mount_trader_llama_tame` | — | `activity_farm_trader_llama_panic` | — | `zombie_caravan_leashed` | `wt_defend` | `wt_releash` |
 | `turtle` | `zombie_turtle_ai_beach_` | `zombie_turtle_egg_lay_` | — | — | — | `activity_farm_turtle_panic` | — | `activity_farm_turtle_tempt` | — | `zombie_turtle_egg_go_home` |
 
 ## 水生、两栖和飞行生物

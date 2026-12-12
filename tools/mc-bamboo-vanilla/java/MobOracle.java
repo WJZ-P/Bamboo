@@ -8627,6 +8627,21 @@ public final class MobOracle {
             Scene ocelot = activity(scenes, "farm_ocelot_tempt", 21, 0, 11L, 100,
                     m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class));
             ocelot.player(6.5, 64.0, 0.5, Items.COD);
+            for (Species mount : List.of(new Species("donkey", 10), new Species("mule", 11),
+                    new Species("llama", 12), new Species("trader_llama", 95))) {
+                Scene chest = activity(scenes, "mount_" + mount.name + "_chest", mount.kind, 0, 91L, 100,
+                        m -> m instanceof net.minecraft.world.entity.animal.equine.AbstractChestedHorse horse
+                                && horse.hasChest() && horse.getInventorySize() > 0);
+                chest.player(2.5, 64.0, 0.5, Items.AIR);
+                chest.tamedWolves.put(0, 0);
+                chest.interact(10, 0, 0, BuiltInRegistries.ITEM.getId(Items.CHEST), 0);
+            }
+            Scene tame = activity(scenes, "mount_trader_llama_tame", 95, 0, 92L, 400,
+                    m -> ((net.minecraft.world.entity.animal.equine.Llama) m).isTamed());
+            tame.temper(30);
+            tame.player(0.5, 64.0, 0.5, Items.AIR);
+            tame.rider(0);
+
             Scene tempt = activity(scenes, "bee_tempt", 29, 0, 11L, 120,
                     m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class));
             tempt.player(6.5, 64.0, 0.5, Items.DANDELION);
@@ -41929,6 +41944,10 @@ public final class MobOracle {
             out.append(",\"baby\":").append((mob instanceof Zombie || mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse) && mob.isBaby());
             if (mob instanceof net.minecraft.world.entity.animal.equine.AbstractHorse horse) {
                 out.append(",\"eq\":").append(equineFlags(horse));
+                if (horse instanceof net.minecraft.world.entity.animal.equine.AbstractChestedHorse chested
+                        && chested.hasChest()) {
+                    out.append(",\"chest_slots\":").append(chested.getInventorySize());
+                }
                 out.append(",\"inheritance\":").append(equineState(horse));
                 out.append(",\"tmp\":").append(horse.getTemper());
                 out.append(",\"rider_count\":").append(horse.getPassengers().size());

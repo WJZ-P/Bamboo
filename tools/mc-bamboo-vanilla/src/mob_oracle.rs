@@ -1133,6 +1133,8 @@ struct CowStep {
     #[serde(default)]
     species: i32,
     inheritance: Option<[i64; 6]>,
+    #[serde(default)]
+    chest_slots: usize,
     x: i64,
     y: i64,
     z: i64,
@@ -5664,6 +5666,7 @@ impl Report {
             if name.starts_with("activity_") {
                 plain!(species);
                 plain!(inheritance);
+                plain!(chest_slots);
             }
             if name.starts_with("activity_")
                 || name.starts_with("zombie_")
@@ -8208,6 +8211,11 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
     CowStep {
         species: mob.mob_type.entity_type(),
         inheritance: mob.mob_type.is_equine().then(|| equine::state(entity)),
+        chest_slots: mob
+            .equine
+            .as_ref()
+            .filter(|state| state.chested)
+            .map_or(0, |state| state.chest_items.len()),
         x: entity.position.x.to_bits() as i64,
         y: entity.position.y.to_bits() as i64,
         z: entity.position.z.to_bits() as i64,
