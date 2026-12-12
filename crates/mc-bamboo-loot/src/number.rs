@@ -840,6 +840,14 @@ pub fn parse_int_provider(value: &Value, what: &str) -> Result<IntProvider> {
     parse_int_provider_at(value, what, 0)
 }
 
+fn provider_type(name: &str) -> std::borrow::Cow<'_, str> {
+    match name.split_once(':') {
+        Some(("", path)) => format!("minecraft:{path}").into(),
+        Some(_) => name.into(),
+        None => format!("minecraft:{name}").into(),
+    }
+}
+
 fn parse_int_provider_at(value: &Value, what: &str, depth: usize) -> Result<IntProvider> {
     if depth > 32 {
         return Err(invalid(format!("{what} nests too deeply")));
@@ -869,8 +877,7 @@ fn parse_int_provider_at(value: &Value, what: &str, depth: usize) -> Result<IntP
         return parse_int_provider_at(&parsed, what, depth + 1);
     }
     let object = object(value, what)?;
-    let kind = type_name(object, what)?;
-    match kind {
+    match provider_type(type_name(object, what)?).as_ref() {
         "minecraft:constant" => Ok(IntProvider::Constant(required_i32(object, "value", what)?)),
         "minecraft:uniform" => Ok(IntProvider::Uniform(
             Box::new(parse_int_provider_at(
@@ -1112,8 +1119,7 @@ fn parse_float_provider_at(value: &Value, what: &str, depth: usize) -> Result<Fl
         return parse_float_provider_at(&parsed, what, depth + 1);
     }
     let object = object(value, what)?;
-    let kind = type_name(object, what)?;
-    match kind {
+    match provider_type(type_name(object, what)?).as_ref() {
         "minecraft:constant" => Ok(FloatProvider::Constant(required_f32(
             object, "value", what,
         )?)),
@@ -1406,6 +1412,24 @@ fn required_f32(object: &serde_json::Map<String, Value>, name: &str, what: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_provider_types_use_the_default_namespace() {
+        for name in ["uniform", ":uniform", "minecraft:uniform", "test:uniform"] {
+            let provider = serde_json::json!({"type":name, "min":1, "max":2});
+            let valid = name != "test:uniform";
+            assert_eq!(
+                parse_int_provider(&provider, "layers").is_ok(),
+                valid,
+                "{name}"
+            );
+            assert_eq!(
+                parse_float_provider(&provider, "speed").is_ok(),
+                valid,
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn pow_exact_matches_java() {
