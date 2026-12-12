@@ -1572,13 +1572,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 if incoming {
                     use mc_bamboo_data::registries::mob_effect;
                     let mut effects = [0; 6];
-                    for (entry, effect) in effects.chunks_exact_mut(2).zip([
+                    for (entry, effect) in effects.as_chunks_mut::<2>().0.iter_mut().zip([
                         mob_effect::HUNGER,
                         mob_effect::SLOWNESS,
                         mob_effect::WITHER,
                     ]) {
                         if let Some(active) = player.effects.get(effect) {
-                            entry.copy_from_slice(&[active.duration, active.amplifier]);
+                            *entry = [active.duration, active.amplifier];
                         }
                     }
                     hit_effects.push(effects);
