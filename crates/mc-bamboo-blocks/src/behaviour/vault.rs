@@ -11,7 +11,7 @@
 //! and a config. Per-tick logic, key insertion, reward ejection and persistence
 //! live here; world side effects go through [`VaultContext`].
 
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{components::archive::slots, item::ItemStack};
 
@@ -701,11 +701,23 @@ pub trait VaultContext {
 pub struct VaultWorld<'a, 'w> {
     world: &'a mut crate::World<'w>,
     pos: BlockPos,
+    hand: Option<Hand>,
 }
 
 impl<'a, 'w> VaultWorld<'a, 'w> {
     pub fn new(world: &'a mut crate::World<'w>, pos: BlockPos) -> Self {
-        Self { world, pos }
+        Self {
+            world,
+            pos,
+            hand: None,
+        }
+    }
+
+    /// 右键结束时动作的双手会写回背包，钥匙也要扣在这份物品堆上。
+    /// The interaction writes both hands back to inventory, so consume the key there.
+    pub(crate) fn using_hand(mut self, hand: Hand) -> Self {
+        self.hand = Some(hand);
+        self
     }
 }
 
@@ -782,7 +794,11 @@ impl VaultContext for VaultWorld<'_, '_> {
     }
 
     fn consume_key(&mut self, player: [u8; 16], count: i32) {
-        self.world.vault_consume_key(player, count);
+        if let Some(hand) = self.hand {
+            crate::durability::consume_hand(hand, count);
+        } else {
+            self.world.vault_consume_key(player, count);
+        }
     }
 }
 

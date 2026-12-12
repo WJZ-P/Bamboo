@@ -272,6 +272,57 @@ fn stone_goes_on_top_of(state: u32) -> bool {
 }
 
 #[test]
+fn vault_consumes_only_the_used_hand_after_the_action_finishes() {
+    use mc_bamboo_blocks::{
+        World,
+        behaviour::vault::{Vault, VaultBlockEntity},
+        state::{VAULT_STATE, VaultState},
+    };
+
+    for (mode, hand, remaining) in [
+        (GameMode::Survival, Hand::Main, 1),
+        (GameMode::Survival, Hand::Off, 1),
+        (GameMode::Creative, Hand::Off, 3),
+    ] {
+        let (mut server, client) = settled();
+        let player = player_mut(&mut server, &client);
+        player.game_mode = mode;
+        let used = player.inventory.hand_slot(hand);
+        let other = player.inventory.hand_slot(if hand == Hand::Main {
+            Hand::Off
+        } else {
+            Hand::Main
+        });
+        player.inventory.slots[used] = ItemStack::new(items::TRIAL_KEY, 3);
+        player.inventory.slots[other] = ItemStack::new(items::STONE, 4);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = World::new(&mut level, ticks);
+            let active = BlockState(blocks::VAULT).with(VAULT_STATE, VaultState::Active);
+            world.set_block_and_update(ABOVE, active);
+            let mut vault = Vault::read(
+                &mc_bamboo_nbt::Tag::Compound(Vec::new()),
+                VaultState::Active,
+            );
+            vault.config.key_item.count = 2;
+            world.set_block_entity(Box::new(VaultBlockEntity::new(ABOVE, vault)));
+        }
+        server.request(&client, use_item_on(hand, ABOVE, Direction::Up, 1));
+        server.tick();
+        assert_eq!(
+            BlockState(server.region().chunks.block(ABOVE).unwrap()).get(VAULT_STATE),
+            VaultState::Unlocking
+        );
+        let inventory = &player_mut(&mut server, &client).inventory;
+        assert_eq!(
+            inventory.slots[used],
+            ItemStack::new(items::TRIAL_KEY, remaining)
+        );
+        assert_eq!(inventory.slots[other], ItemStack::new(items::STONE, 4));
+    }
+}
+
+#[test]
 fn breaking_tells_everyone_and_the_ack_comes_last() {
     let (mut server, breaker, watcher) = two_players();
     let pos = BlockPos::new(8, -61, 8);

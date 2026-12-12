@@ -67,16 +67,22 @@ impl Behaviour for Vault {
         // `ServerLevel` 的区分，但 `World` 只在服务端跑方块行为，这里直接驱动。
         let pos = ctx.clicked_pos();
         let ominous = state.try_get(OMINOUS).unwrap_or(false);
-        let key = ctx
-            .stack
-            .cloned()
-            .unwrap_or_else(|| ItemStack::new(ctx.item, 1));
-        world.with_block_entity::<VaultBlockEntity, _>(pos, |vault, world| {
-            let mut vctx = VaultWorld::new(world, pos);
-            vault
-                .vault_mut()
-                .try_insert_key(pos, ominous, ctx.actor.uuid, &key, &mut vctx);
-        });
-        InteractionResult::SuccessServer
+        let fallback;
+        let key = match ctx.stack {
+            Some(stack) => stack,
+            None => {
+                fallback = ItemStack::new(ctx.item, 1);
+                &fallback
+            }
+        };
+        world
+            .with_block_entity::<VaultBlockEntity, _>(pos, |vault, world| {
+                let mut vctx = VaultWorld::new(world, pos).using_hand(ctx.hand);
+                vault
+                    .vault_mut()
+                    .try_insert_key(pos, ominous, ctx.actor.uuid, key, &mut vctx);
+                InteractionResult::SuccessServer
+            })
+            .unwrap_or(InteractionResult::TryEmptyHandInteraction)
     }
 }

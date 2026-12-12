@@ -10,15 +10,14 @@
 use std::collections::HashMap;
 
 use mc_bamboo_blocks::{
-    BlockEntities, BlockEvents, BlockState, BlockTicks, Effect, EntityStore, KindPublic,
-    LevelRandom, World,
-    behaviour::vault::{
-        ServerData, SharedData, Vault, VaultBlockEntity, VaultWorld, default_config,
-    },
+    Actor, BlockEntities, BlockEvents, BlockHit, BlockState, BlockTicks, Effect, EntityStore,
+    KindPublic, LevelRandom, UseContext, World,
+    behaviour::vault::{ServerData, SharedData, Vault, VaultBlockEntity, default_config},
+    durability::{ActiveHands, with_player_hands},
     entity::ctx::PlayerView,
     state::VaultState,
 };
-use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 use serde::Deserialize;
 
@@ -34,6 +33,8 @@ pub(super) struct VaultCase {
     blocks: Vec<[i32; 4]>,
     player: [f64; 3],
     insert_tick: i32,
+    offhand: bool,
+    creative: bool,
     frames: Vec<VaultFrame>,
 }
 
@@ -41,6 +42,8 @@ pub(super) struct VaultCase {
 #[serde(rename_all = "camelCase")]
 struct VaultFrame {
     state: i32,
+    main: [i32; 2],
+    off: [i32; 2],
     /// 领过奖的玩家 UUID（`[i32;4]`），两侧都排序。
     rewarded: Vec<[i32; 4]>,
     resumes_at: i64,
@@ -53,8 +56,8 @@ struct VaultFrame {
     connected: Vec<[i32; 4]>,
     particles_bits: i64,
     events: Vec<[i32; 5]>,
-    /// `[soundId, volumeBits, pitchBits]`。
-    sounds: Vec<[i64; 3]>,
+    /// `[soundId, source, xBits, yBits, zBits, volumeBits, pitchBits]`。
+    sounds: Vec<[i64; 7]>,
     ejected: Vec<[i32; 2]>,
     seed: i64,
 }
@@ -112,9 +115,9 @@ impl VaultCase {
             piglin_safe_armor: false,
             alive: true,
             spectator: false,
-            game_mode: 0,
+            game_mode: i32::from(self.creative),
             mining_fatigue: None,
-            creative: false,
+            creative: self.creative,
             sneaking: false,
             sprinting: false,
             swimming: false,
@@ -177,6 +180,7 @@ impl VaultCase {
 impl Report {
     pub(super) fn replay_vault(&mut self, case: &VaultCase) {
         self.cases += 1;
+        let before = self.mismatches.len();
         let broken = self.break_test.clone().unwrap_or_default();
         let pos = BlockPos::new(case.pos[0], case.pos[1], case.pos[2]);
         let mut level = case.level(&broken);
@@ -184,9 +188,18 @@ impl Report {
         ticks.set_time(START_TIME);
         {
             let mut world = World::new(&mut level, &mut ticks);
+            let mut config = default_config();
+            if case.offhand {
+                config.key_item.count = 2;
+                config.override_loot_table_to_display =
+                    Some("minecraft:chests/trial_chambers/reward_common".to_owned());
+            }
+            if broken == "vault_display" {
+                config.override_loot_table_to_display = None;
+            }
             let vault = Vault {
                 state: VaultState::Inactive,
-                config: default_config(),
+                config,
                 server: ServerData::default(),
                 shared: SharedData::default(),
             };
@@ -195,12 +208,43 @@ impl Report {
         let _ = level.entities.take_spawn_snapshots();
 
         let player_uuid = ((1_u128 << 64) | 2).to_be_bytes();
-        let key = default_config().key_item;
-        let wrong_key = ItemStack::new(1, 1);
+        let hand = if case.offhand { Hand::Off } else { Hand::Main };
+        let mut key = default_config().key_item;
+        if case.offhand {
+            key.count = 3;
+        }
+        let (main, off) = if case.offhand {
+            (ItemStack::new(mc_bamboo_data::items::STONE, 4), key)
+        } else {
+            (key, ItemStack::empty())
+        };
+        let actor = Actor {
+            uid: level.players[0].uid,
+            uuid: player_uuid,
+            position: level.players[0].position,
+            yaw: 0.0,
+            head_yaw: 0.0,
+            pitch: 0.0,
+            secondary_use: false,
+            main_hand: main.item,
+            off_hand: off.item,
+            eye_height: 1.62,
+            block_interaction_range: 4.5,
+            may_build: true,
+            prevents_block_drops: case.creative,
+            can_use_game_master_blocks: false,
+            respawn: None,
+        };
+        let mut hands = ActiveHands {
+            main,
+            off,
+            infinite_materials: case.creative && broken != "vault_consume_creative",
+            broken: Vec::new(),
+        };
 
         for (index, expected) in case.frames.iter().enumerate() {
             let mut ours_events: Vec<[i32; 5]> = Vec::new();
-            let mut ours_sounds: Vec<[i64; 3]> = Vec::new();
+            let mut ours_sounds: Vec<[i64; 7]> = Vec::new();
             if index > 0 {
                 // 改坏确认 `vault_clock_skew`：把整条时间轴挪一刻，状态和展示轮换都会偏。
                 let skew = i64::from(broken == "vault_clock_skew");
@@ -211,20 +255,23 @@ impl Report {
                     // 改坏确认 `vault_no_unlock`：故意不插钥匙，宝库永远停在 ACTIVE。
                     // `vault_wrong_key`：插一把错误钥匙，只发失败音、不解锁。
                     if index == case.insert_tick as usize && broken != "vault_no_unlock" {
-                        let insert_key = if broken == "vault_wrong_key" {
-                            wrong_key.clone()
-                        } else {
-                            key.clone()
+                        let hit = BlockHit {
+                            pos,
+                            face: Direction::Up,
+                            location: Vec3::new(0.5, 65.0, 0.5),
+                            inside: false,
                         };
-                        world.with_block_entity::<VaultBlockEntity, _>(pos, |be, world| {
-                            let mut ctx = VaultWorld::new(world, pos);
-                            be.vault_mut().try_insert_key(
-                                pos,
-                                false,
-                                player_uuid,
-                                &insert_key,
-                                &mut ctx,
-                            );
+                        let mut ctx = UseContext::new(&actor, hand, hit);
+                        let key = if broken == "vault_wrong_key" {
+                            ItemStack::new(1, 1)
+                        } else if case.offhand {
+                            hands.off.clone()
+                        } else {
+                            hands.main.clone()
+                        };
+                        ctx.stack = Some(&key);
+                        (_, hands) = with_player_hands(hands, || {
+                            world.block_state(pos).use_item_on(&mut world, &ctx)
                         });
                     }
                     for effect in world.drain_effects() {
@@ -234,11 +281,19 @@ impl Report {
                             } => ours_events.push([event, pos.x, pos.y, pos.z, data]),
                             Effect::Sound {
                                 sound,
+                                source,
+                                x,
+                                y,
+                                z,
                                 volume,
                                 pitch,
                                 ..
                             } => ours_sounds.push([
                                 i64::from(sound),
+                                i64::from(source.id()),
+                                x.to_bits() as i64,
+                                y.to_bits() as i64,
+                                z.to_bits() as i64,
                                 i64::from(volume.to_bits()),
                                 i64::from(pitch.to_bits()),
                             ]),
@@ -266,6 +321,8 @@ impl Report {
                 });
             let ours = VaultFrame {
                 state: state_ordinal(vault.state),
+                main: stack_pair(&hands.main),
+                off: stack_pair(&hands.off),
                 rewarded: sorted_uuids(&vault.server.rewarded_players),
                 resumes_at: vault.server.state_updating_resumes_at,
                 items_to_eject: vault.server.items_to_eject.iter().map(stack_pair).collect(),
@@ -286,6 +343,19 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[
+                ("vault_far_player", "vault_"),
+                ("vault_clock_skew", "vault_"),
+                ("vault_no_unlock", "vault_"),
+                ("vault_wrong_key", "vault_"),
+                ("vault_display", "vault_offhand"),
+                ("vault_display", "vault_creative"),
+                ("vault_consume_creative", "vault_creative"),
+            ],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

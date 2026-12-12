@@ -20410,7 +20410,7 @@ public final class MobOracle {
      */
     private static int playVault(Official official, Writer out, String only) throws Exception {
         int cases = 0;
-        for (String name : List.of("vault_full")) {
+        for (String name : List.of("vault_full", "vault_offhand", "vault_creative")) {
             if (only != null && !name.startsWith(only)) continue;
             playVaultCase(official, out, name);
             cases++;
@@ -20420,7 +20420,10 @@ public final class MobOracle {
 
     @SuppressWarnings("unchecked")
     private static void playVaultCase(Official official, Writer out, String name) throws Exception {
-        int insertTick = 5;
+        boolean offhand = !name.equals("vault_full");
+        boolean creative = name.equals("vault_creative");
+        InteractionHand hand = offhand ? InteractionHand.OFF_HAND : InteractionHand.MAIN_HAND;
+        int insertTick = offhand ? 45 : 5;
         int ticks = 240;
 
         FakeLevel level = FakeLevel.create(official);
@@ -20439,13 +20442,20 @@ public final class MobOracle {
         level.blocks.put(pos.asLong(), inactive);
 
         VaultConfig config = VaultConfig.DEFAULT;
+        if (offhand) {
+            config = new VaultConfig(config.lootTable(), config.activationRange(), config.deactivationRange(),
+                    config.keyItem().copyWithCount(2), java.util.Optional.of(
+                            net.minecraft.world.level.storage.loot.BuiltInLootTables.TRIAL_CHAMBERS_REWARD_COMMON));
+        }
         VaultServerData serverData = new VaultServerData();
         VaultSharedData sharedData = new VaultSharedData();
-        net.minecraft.world.item.ItemStack key = config.keyItem().copy();
 
         ServerPlayer player = new ServerPlayer(official.server, level,
                 new GameProfile(new UUID(1L, 2L), "VaultOracle"), ClientInformation.createDefault());
         player.setPos(0.5, 64.0, 0.5);
+        player.getAbilities().instabuild = creative;
+        if (offhand) player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.STONE, 4));
+        player.setItemInHand(hand, config.keyItem().copyWithCount(offhand ? 3 : 1));
         level.playersList().add(player);
 
         // 循环前存初始方块状态（setVaultState 之后会改），世界随机源对齐 Bamboo 的
@@ -20490,7 +20500,7 @@ public final class MobOracle {
                 if (tick == insertTick) {
                     blockState = level.getBlockState(pos);
                     VaultBlockEntity.Server.tryInsertKey(level, pos, blockState,
-                            config, serverData, sharedData, player, key);
+                            config, serverData, sharedData, player, player.getItemInHand(hand));
                 }
                 events = new ArrayList<>(level.levelEvents);
                 sounds = new ArrayList<>(level.soundLog);
@@ -20530,9 +20540,7 @@ public final class MobOracle {
             StringBuilder soundsArr = new StringBuilder("[");
             for (int i = 0; i < sounds.size(); i++) {
                 if (i > 0) soundsArr.append(',');
-                long[] s = sounds.get(i);
-                // [soundId, volumeBits, pitchBits]；位置 / source 不参与比较。
-                soundsArr.append('[').append(s[0]).append(',').append(s[5]).append(',').append(s[6]).append(']');
+                soundsArr.append(java.util.Arrays.toString(sounds.get(i)));
             }
             soundsArr.append(']');
             StringBuilder ejectedArr = new StringBuilder("[");
@@ -20544,6 +20552,8 @@ public final class MobOracle {
 
             if (tick > 0) frames.append(',');
             frames.append("{\"state\":").append(state)
+                    .append(",\"main\":").append(vaultStack(player.getMainHandItem()))
+                    .append(",\"off\":").append(vaultStack(player.getOffhandItem()))
                     .append(",\"rewarded\":").append(vaultUuidSet(rewarded))
                     .append(",\"resumesAt\":").append(fResumes.getLong(serverData))
                     .append(",\"itemsToEject\":").append(vaultItemList(items))
@@ -20559,9 +20569,12 @@ public final class MobOracle {
         }
         frames.append(']');
         // 确认真的走完了整条状态链、弹过奖励、发过激活/失效/弹出事件，防空对拍。
+        if (player.getItemInHand(hand).getCount() != (creative ? 3 : offhand ? 1 : 0)) {
+            throw new IllegalStateException(name + " missed key consumption");
+        }
         if (maxState < 3 || maxRewarded < 1 || totalEjected < 1
                 || activateEvents < 1 || deactivateEvents < 1 || ejectEvents < 1) {
-            throw new IllegalStateException("vault_full missed the flow: maxState=" + maxState
+            throw new IllegalStateException(name + " missed the flow: maxState=" + maxState
                     + " maxRewarded=" + maxRewarded + " totalEjected=" + totalEjected
                     + " activateEvents=" + activateEvents + " deactivateEvents=" + deactivateEvents
                     + " ejectEvents=" + ejectEvents);
@@ -20570,6 +20583,7 @@ public final class MobOracle {
                 + ",\"pos\":[0,64,0]"
                 + ",\"blocks\":" + initialBlocks
                 + ",\"player\":[0.5,64.0,0.5]"
+                + ",\"offhand\":" + offhand + ",\"creative\":" + creative
                 + ",\"insertTick\":" + insertTick
                 + ",\"frames\":" + frames + "}\n");
         out.flush();
