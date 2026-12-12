@@ -7,7 +7,7 @@
 | 袭击 | 不祥之兆转袭击之兆、到期发起 | 逐刻 | `raid_flow_easy`、`raid_flow_hard_bonus` | 效果、位置、等级 |
 | 袭击 | 规则关闭 | 逐事件 | `raid_gamerule_off` | 不建表 |
 | 袭击 | 固定点首波和骑手 | 逐刻 | `raid_trigger_easy`、`raid_trigger_normal`、`raid_wave7_hard` | 名册、位置、坐骑 |
-| 袭击 | 简单、普通、困难各波与选址 | 逐刻 | `raid_flow_easy`、`raid_flow_normal_reload`、`raid_flow_hard_bonus` | 波数、额外波、坐标与旗手 |
+| 袭击 | 简单、普通、困难各波与选址 | 逐刻 | `raid_flow_easy`、`raid_flow_easy_refind`、`raid_flow_normal_reload`、`raid_flow_hard_bonus` | 波数、额外波、坐标与旗手 |
 | 袭击 | 号角听众与投影 | 逐刻 | `raid_horn_range` | 六个位置各自的音效包原始字节，含水平重合、64 格边界与远端首领栏观众 |
 | 袭击 | 首领栏观众进出、死亡与重新加入 | 逐刻 | `raid_bar_range`、`raid_bar_return` | 三维 96 格边界、负坐标取整、存活条件、两次检查之间的观众名单和首领栏包原始字节 |
 | 袭击 | 递补旗手 | 逐刻 | `raid_mob_banner` | 拾旗 |

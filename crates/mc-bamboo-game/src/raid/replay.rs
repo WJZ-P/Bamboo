@@ -37,6 +37,9 @@ pub struct ReplayRaidScene {
     pub viewer: Vec<[f64; 4]>,
     /// 由玩家身上的不祥之兆触发，并在真实平地上选择波次位置。
     pub flow: bool,
+    /// 第一波冷却时使暂存位置失去实体模拟资格。
+    /// Invalidate the cached position during the first countdown.
+    pub refind: bool,
     /// 首波后失去最后一个村庄兴趣点。
     pub loss: bool,
     /// 第二波前读回维度袭击存档。
@@ -63,6 +66,9 @@ pub struct ReplayRaidSpawn {
     pub vehicle_type: i32,
     /// 是否登记为本波队长。
     pub leader: bool,
+    /// 队长标志、头槽物品、是否完整匹配灾厄旗帜、掉落概率位型。
+    /// Patrol flag, head item, full ominous banner match and drop chance bits.
+    pub head: [i32; 4],
 }
 
 /// 官方 `Raid` / `Raids` 的逐刻快照，字段名和 Java 侧 `raidStateJson` 对齐。
@@ -98,6 +104,9 @@ pub struct ReplayRaidState {
 pub struct ReplayRaidStep {
     pub state: ReplayRaidState,
     pub spawned: Vec<ReplayRaidSpawn>,
+    /// 本刻结束时缓存的波次生成位置。
+    /// Cached wave position at the end of the tick.
+    pub spot: Option<i64>,
     /// 村庄英雄效果的持续时间和等级。
     pub hero: (i32, i32),
     /// 逐个听众收到的声音包，含包 ID。
@@ -456,6 +465,17 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
                 }
             }
         }
+        if scene.refind && tick == 1 {
+            use mc_bamboo_world::director::Desired;
+            region.tick_levels = crate::tick_levels::TickLevels::new(true);
+            region.tick_levels.deliver(
+                (-9..=9).flat_map(|x| {
+                    (-9..=9).map(move |z| (ChunkPos::new(x, z), Desired::new(31, 31)))
+                }),
+            );
+            region.raids.raids.get_mut(&raid_id).unwrap().wave_spawn_pos =
+                Some(BlockPos::new(256, -62, 4));
+        }
         if !scene.flow {
             if let Some(raid) = region.raids.raids.get_mut(&raid_id) {
                 raid.wave_spawn_pos = Some(spawn_at);
@@ -498,7 +518,19 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
                     })
                     .unwrap_or(-1);
                 last_wave.push(public.uid);
+                let entity = region.entities.get(public.uid).unwrap();
+                let member = entity.kind.mob().unwrap();
+                let head = mc_bamboo_protocol::packet::play::EquipmentSlot::Head;
+                let item = member.equipment.get(head);
                 spawned.push(ReplayRaidSpawn {
+                    head: [
+                        i32::from(member.raider.patrol_leader),
+                        item.item,
+                        i32::from(
+                            item.matches(&mc_bamboo_blocks::entity::mob::raider::ominous_banner()),
+                        ),
+                        member.equipment.drop_chance(head).to_bits() as i32,
+                    ],
                     leader: region.raids.raids.get(&raid_id).is_some_and(|raid| {
                         raid.leaders.get(&raid.groups_spawned) == Some(&public.uid)
                     }),
@@ -549,6 +581,12 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
                 .map(|_| roster_snapshot(&region, raid_id, id, &unloaded)),
             sounds,
             hero: hero.map_or((0, -1), |e| (e.duration, e.amplifier)),
+            spot: region
+                .raids
+                .raids
+                .get(&raid_id)
+                .and_then(|r| r.wave_spawn_pos)
+                .map(BlockPos::pack),
             state: snapshot(&region.raids, raid_id, scene.omen_level),
             spawned,
         });

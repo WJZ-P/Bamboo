@@ -11389,7 +11389,7 @@ public final class MobOracle {
         List<String> names = List.of(
                 "raid_trigger_normal", "raid_trigger_easy",
                 "raid_bonus_wave", "raid_victory", "raid_gamerule_off",
-                "raid_wave7_hard", "raid_flow_easy", "raid_flow_normal_reload",
+                "raid_wave7_hard", "raid_flow_easy", "raid_flow_easy_refind", "raid_flow_normal_reload",
                 "raid_flow_hard_bonus", "raid_flow_loss", "raid_horn_range",
                 "raid_bar_range", "raid_bar_return",
                 "raid_reload_easy_quick", "raid_reload_easy_late",
@@ -11660,6 +11660,8 @@ public final class MobOracle {
         JsonArray steps = new JsonArray();
         int ticks = bar ? 105 : loaded ? (loss ? 55 : 400) : horn ? 22 : flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
                 + (omenLevel > 1 ? 1 : 0)) + 50) : wave7 ? 10 : name.startsWith("raid_victory") ? 60 : 340;
+        ItemStack banner = Raid.getOminousBannerInstance(official.registries.lookupOrThrow(Registries.BANNER_PATTERN));
+        var head = net.minecraft.world.entity.EquipmentSlot.HEAD;
         int wave7Ravagers = 0;
         int wave7EvokerRiders = 0;
         int wave7VindicatorRiders = 0;
@@ -11702,6 +11704,11 @@ public final class MobOracle {
                     for (var member : List.copyOf(raid.getAllRaiders())) raid.removeFromRaid(level, member, false);
                 }
             }
+            if (tick == 1 && name.endsWith("_refind")) {
+                var stale = new BlockPos(256, -62, 4);
+                level.nonTickingChunk = new ChunkPos(stale.getX() >> 4, stale.getZ() >> 4);
+                put(Raid.class, raid, "waveSpawnPos", java.util.Optional.of(stale));
+            }
             if (!flow) {
                 put(Raid.class, raid, "waveSpawnPos", java.util.Optional.of(spawnAt));
             } else if (loss && tick == 300) {
@@ -11729,6 +11736,8 @@ public final class MobOracle {
             var row = new JsonObject();
             row.addProperty("tick", tick);
             row.add("raids", raidStateJson(raids, raid));
+            var spot = (java.util.Optional<?>) readField(Raid.class, raid, "waveSpawnPos");
+            if (spot.isPresent()) row.addProperty("spot", ((BlockPos) spot.get()).asLong());
             if (loaded) recordRoster(row, raid, player, barPackets);
             if (bar) {
                 var packets = new JsonArray();
@@ -11763,6 +11772,11 @@ public final class MobOracle {
                 one.add((int) (entity.getZ() * 2));
                 one.add(vehicleId);
                 one.add(raid.getLeader(raid.getGroupsSpawned()) == entity ? 1 : 0);
+                var member = (net.minecraft.world.entity.raid.Raider) entity;
+                one.add(member.isPatrolLeader() ? 1 : 0);
+                one.add(BuiltInRegistries.ITEM.getId(member.getItemBySlot(head).getItem()));
+                one.add(ItemStack.matches(member.getItemBySlot(head), banner) ? 1 : 0);
+                one.add(Float.floatToRawIntBits(member.getDropChances().byEquipment(head)));
                 spawned.add(one);
                 if (wave7) {
                     if (entity.getType() == EntityTypes.RAVAGER) wave7Ravagers++;

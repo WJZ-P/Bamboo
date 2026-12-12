@@ -47,7 +47,8 @@ struct Step {
     hero_ticks: i32,
     #[serde(rename = "heroAmplifier")]
     hero_amplifier: i32,
-    spawned: Vec<[i32; 6]>,
+    spawned: Vec<[i32; 10]>,
+    spot: Option<i64>,
     #[serde(default)]
     sounds: Vec<Vec<String>>,
     bar_packets: Option<Vec<String>>,
@@ -123,6 +124,7 @@ impl Report {
             spawn_z: case.spawn_z,
             victory: case.name.starts_with("raid_victory"),
             flow: case.name.starts_with("raid_flow_"),
+            refind: case.name.ends_with("_refind"),
             loss: case.name.ends_with("_loss"),
             reload: case.name.ends_with("_reload"),
             return_tick: case
@@ -189,6 +191,14 @@ impl Report {
                     }
                 }
             }
+            Some("raid_no_banner") => {
+                for member in ours.iter_mut().flat_map(|s| &mut s.spawned) {
+                    member.head[2] = 0;
+                }
+            }
+            Some("raid_stale_spot") if scene.refind => {
+                ours[1].spot = Some(mc_bamboo_core::BlockPos::new(256, -62, 4).pack());
+            }
             Some("raid_no_spawn") => {
                 for step in &mut ours {
                     step.spawned.clear();
@@ -211,7 +221,8 @@ impl Report {
         let label = match break_test {
             Some(
                 test @ ("raid_no_bar" | "raid_no_rejoin" | "raid_no_horn" | "raid_no_cooldown"
-                | "raid_no_spawn" | "raid_no_victory" | "raid_fake_hero"),
+                | "raid_stale_spot" | "raid_no_banner" | "raid_no_spawn"
+                | "raid_no_victory" | "raid_fake_hero"),
             ) => format!("{test}: {}", case.name),
             _ => case.name.clone(),
         };
@@ -225,6 +236,12 @@ impl Report {
         }
         self.steps += ours.len();
         for (index, (expected, actual)) in case.steps.iter().zip(ours.iter()).enumerate() {
+            if expected.spot != actual.spot {
+                self.mismatch(format!(
+                    "{label} tick {index} spot: official {:?}, Bamboo {:?}",
+                    expected.spot, actual.spot
+                ));
+            }
             if expected.tick != index as i32 {
                 self.mismatch(format!(
                     "{} tick {index}: official tick {}, out of order",
@@ -306,7 +323,7 @@ impl Report {
                     label, actual.hero
                 ));
             }
-            let spawned: Vec<[i32; 6]> = actual
+            let spawned: Vec<[i32; 10]> = actual
                 .spawned
                 .iter()
                 .map(|member| {
@@ -317,6 +334,10 @@ impl Report {
                         member.z2,
                         member.vehicle_type,
                         i32::from(member.leader),
+                        member.head[0],
+                        member.head[1],
+                        member.head[2],
+                        member.head[3],
                     ]
                 })
                 .collect();
