@@ -15,7 +15,7 @@ use mc_bamboo_data::BlockAncestor;
 use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
-    block_hooks::{ItemMove, MOVE},
+    block_hooks::{ItemMove, MOVE, SEARCH},
     container::{copy_with_count, stack_limit},
     hopper::{
         Added, add_item, add_item_to_entity_container, apply_hopper_cooldown, query, set_changed,
@@ -154,8 +154,20 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // 世界方块事件：往方块容器里塞之前问一次（Paper 的 `InventoryMoveItemEvent`），
     // 拒绝时当成一件都塞不进去，物品留在投掷器里，不出声。
     // A vetoed insert counts as nothing fitting: the item stays, silently.
-    let vetoed = world.watches(MOVE)
-        && world.peek_container(destination, |_| ()).is_some()
+    let block = world.watches(MOVE | SEARCH) && world.peek_container(destination, |_| ()).is_some();
+    if block
+        && world.watches(SEARCH)
+        && crate::hopper::deny_search(
+            world,
+            pos,
+            destination,
+            crate::hopper::Search::Dropper,
+            crate::hopper::Found::Block,
+        )
+    {
+        return;
+    }
+    let vetoed = block
         && world.vetoes_move(|| ItemMove {
             from: pos,
             to: destination,
@@ -182,14 +194,20 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // 没有方块容器时找那一格里的容器实体（运输矿车、漏斗矿车、运输船）。
     // No block container: look for a container entity (chest or hopper minecart, chest boat).
     let into_block = inserted.is_some();
-    let inserted = inserted.or_else(|| {
-        add_item_to_entity_container(
-            world,
-            (pos, destination),
-            copy_with_count(&item, 1),
-            direction.opposite(),
-        )
-    });
+    if !into_block {
+        let Ok(selected) = crate::hopper::dropper_target(world, pos, destination) else {
+            return;
+        };
+        inserted = selected.map(|uid| {
+            add_item_to_entity_container(
+                world,
+                (pos, destination),
+                uid,
+                copy_with_count(&item, 1),
+                direction.opposite(),
+            )
+        });
+    }
 
     let remaining = if let Some(inserted) = inserted {
         if inserted.remaining.is_empty() {

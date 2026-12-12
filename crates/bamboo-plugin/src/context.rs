@@ -852,6 +852,8 @@ pub enum EventData<'a> {
     },
     /// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
     PlayerMove(abi::PlayerMove),
+    /// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
+    InventorySearch(abi::InventorySearch),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1390,6 +1392,7 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::PlayerMove);
             (e.player, EventData::PlayerMove(e))
         }
+        abi::INVENTORY_SEARCH => (0, EventData::InventorySearch(record!(abi::InventorySearch))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

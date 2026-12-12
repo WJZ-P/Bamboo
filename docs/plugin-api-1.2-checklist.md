@@ -104,6 +104,7 @@
 | 127 | `LECTERN_TAKE` | `LecternTake` | 48 / 8 | `player@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `item@36 i32` `page@40 i32` | 可取消 |
 | 128 | `BOOK_EDIT` | `BookEdit` | 56 / 8 | `player@8 Handle` `slot@16 i32` `signing@20 u8` `title@24 Str` `pages@40 *const Str` `count@48 usize` | 可取消 |
 | 129 | `PLAYER_MOVE` | `PlayerMove` | 104 / 8 | `player@8 Handle` `from@16 Location` `to@48 Location` `from_yaw@80 f32` `from_pitch@84 f32` `yaw@88 f32` `pitch@92 f32` `on_ground@96 u8` | 可取消 |
+| 130 | `INVENTORY_SEARCH` | `InventorySearch` | 64 / 8 | `dimension@8 Handle` `origin@16 BlockPos` `target@28 BlockPos` `cart@40 Handle` `container@48 Handle` `found@56 u8` `pull@57 u8` `dropper@58 u8` | 可取消 |
 
 ## 监听位
 

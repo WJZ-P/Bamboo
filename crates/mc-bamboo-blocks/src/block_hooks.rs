@@ -141,6 +141,8 @@ pub const ENTITY_PORTAL: u64 = 1 << 53;
 pub const ITEM_DAMAGE: u64 = 1 << 54;
 /// 玩家手上的物品用坏。 / Players' held items breaking.
 pub const ITEM_BREAK: u64 = 1 << 55;
+/// 漏斗或投掷器查找容器 / Hopper or dropper container search.
+pub const SEARCH: u64 = 1 << 56;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -566,6 +568,23 @@ pub enum BlockChange<'a> {
     },
     /// 漏斗或投掷器在容器间搬一件物品之前。 / Before an item moves between containers.
     Move(ItemMove),
+    /// 查找容器后，开始搬运前。 / After lookup, before transfer.
+    Search {
+        /// 发起格 / Initiator cell.
+        origin: BlockPos,
+        /// 查找格 / Searched cell.
+        target: BlockPos,
+        /// 漏斗矿车 / Hopper minecart.
+        cart: Option<EntityUid>,
+        /// 命中的容器实体 / Selected entity container.
+        container: Option<EntityUid>,
+        /// 命中容器 / A container was found.
+        found: bool,
+        /// 吸取 / Pull.
+        pull: bool,
+        /// 投掷器 / Dropper.
+        dropper: bool,
+    },
     /// 龙蛋传送之前。 / Before a dragon egg teleports.
     Teleport {
         /// 原位置 / Origin.
@@ -1025,6 +1044,7 @@ impl BlockChange<'_> {
             Self::Cook { .. } => COOK,
             Self::Brew { .. } => BREW,
             Self::Move(_) => MOVE,
+            Self::Search { .. } => SEARCH,
             Self::NotePlay { .. } => NOTE,
             Self::BellRing { .. } => BELL,
             Self::GameEvent { .. } => RECEIVE,
@@ -1111,6 +1131,7 @@ impl BlockChange<'_> {
             | Self::BedLeave { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
+            Self::Search { origin, .. } => *origin,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
             Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
@@ -3468,15 +3489,19 @@ pub(crate) mod tests {
         assert_eq!(dispenser(0), (0, vec![]));
         assert_eq!(dispenser(DISPENSE), (1, vec![DISPENSE]));
 
-        let dropper = |bits| {
+        let dropper = |bits, chest| {
             let (mut level, sink) = machine_level(bits, None);
             let state = BlockState(blocks::DROPPER).with(FACING, Direction::East);
             level.set(POS, state);
-            level.set(POS.east(), BlockState(blocks::CHEST));
+            if chest {
+                level.set(POS.east(), BlockState(blocks::CHEST));
+            }
             let mut slots = vec![ItemStack::empty(); 9];
             slots[0] = dirt();
             level.set_container(POS, slots);
-            level.set_container(POS.east(), vec![ItemStack::empty(); 27]);
+            if chest {
+                level.set_container(POS.east(), vec![ItemStack::empty(); 27]);
+            }
             let mut ticks = BlockTicks::new();
             let mut world = World::new(&mut level, &mut ticks);
             crate::dispenser::dispense_from(&mut world, POS, state);
@@ -3486,9 +3511,11 @@ pub(crate) mod tests {
                 seen(&sink),
             )
         };
-        assert_eq!(dropper(0), (0, 1, vec![]));
-        assert_eq!(dropper(MOVE), (1, 0, vec![MOVE]));
+        assert_eq!(dropper(0, true), (0, 1, vec![]));
+        assert_eq!(dropper(MOVE, true), (1, 0, vec![MOVE]));
 
+        assert_eq!(dropper(SEARCH | MOVE, true), (1, 0, vec![SEARCH]));
+        assert_eq!(dropper(SEARCH | DISPENSE, false), (1, 0, vec![SEARCH]));
         let hopper = |bits| {
             let (mut level, sink) = machine_level(bits, None);
             level.set_container(POS, vec![ItemStack::empty(); 5]);
@@ -3515,6 +3542,36 @@ pub(crate) mod tests {
         };
         assert_eq!(hopper(0), (1, 8, vec![]));
         assert_eq!(hopper(MOVE), (0, 8, vec![MOVE]));
+        assert_eq!(hopper(SEARCH | MOVE), (0, 8, vec![SEARCH, SEARCH]));
+    }
+
+    #[test]
+    fn hopper_cart_search_precedes_transfer() {
+        use crate::entity::{Entity, EntityKind, minecart::MinecartKind};
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_protocol::item::ItemStack;
+        let run = |bits| {
+            let (mut level, sink) = machine_level(bits, None);
+            level.set(POS.above(), BlockState(blocks::CHEST));
+            level.set_container(
+                POS.above(),
+                vec![ItemStack::new(mc_bamboo_data::items::DIRT, 3)],
+            );
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut cart = Entity::minecart(
+                MinecartKind::Hopper,
+                Vec3::new(0.5, f64::from(POS.y) + 0.0625, 0.5),
+            );
+            crate::hopper::suck_minecart(&mut world, &mut cart);
+            let EntityKind::Minecart(cart) = cart.kind else {
+                unreachable!()
+            };
+            (cart.items[0].count, seen(&sink))
+        };
+        assert_eq!(run(0), (1, vec![]));
+        assert_eq!(run(MOVE), (0, vec![MOVE]));
+        assert_eq!(run(SEARCH | MOVE), (0, vec![SEARCH]));
     }
 
     /// 漏斗上面一堆三个泥土：没人听时整堆吸进去；拒绝时泥土留在地上、漏斗是空的，

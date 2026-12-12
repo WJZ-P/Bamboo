@@ -17,10 +17,13 @@ struct Stoker(Api);
 /// (事件, 物品, 官方数值或数量) / (event, item, vanilla amount or count).
 static SEEN: Mutex<Vec<(u16, i32, i32)>> = Mutex::new(Vec::new());
 
+static SEARCHES: Mutex<Vec<(u8, u8)>> = Mutex::new(Vec::new());
+
 impl Plugin for Stoker {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.event(abi::FURNACE_BURN, abi::NORMAL, false, 0)?;
         reg.event(abi::COOK_START, abi::NORMAL, false, 0)?;
+        reg.event(abi::INVENTORY_SEARCH, abi::NORMAL, false, 0)?;
         reg.event(abi::INVENTORY_MOVE_ITEM, abi::NORMAL, false, 0)?;
         Ok(Self(reg.api()))
     }
@@ -50,6 +53,11 @@ impl Plugin for Stoker {
                 SEEN.lock()
                     .unwrap()
                     .push((abi::COOK_START, start.item, start.total));
+            }
+            EventData::InventorySearch(v) => {
+                assert_eq!(v.target.y, v.origin.y + if v.pull != 0 { 1 } else { -1 });
+                assert_eq!((v.cart, v.container, v.dropper), (0, 0, 0));
+                SEARCHES.lock().unwrap().push((v.pull, v.found));
             }
             EventData::InventoryMoveItem(moved) => {
                 assert_eq!(self.0.event_amount(), Err(Status::UNAVAILABLE));
@@ -135,6 +143,8 @@ fn a_stoker_rewrites_burn_time_and_refuses_hoppers() {
         .get(&hopper)
         .map_or(0, |entry| entry.slots.iter().map(|s| s.count).sum());
     assert_eq!(kept, 1);
+    let searches = std::mem::take(&mut *SEARCHES.lock().unwrap());
+    assert_eq!(searches, [(0, 1), (1, 0)]);
     let seen = std::mem::take(&mut *SEEN.lock().unwrap());
     assert_eq!(total, 100, "{seen:?}");
     assert_eq!(stored, 0);

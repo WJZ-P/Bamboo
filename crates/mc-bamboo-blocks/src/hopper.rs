@@ -16,7 +16,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
     block_entity::{BlockEntity, Watch, block_entity_clock},
-    block_hooks::ItemMove,
+    block_hooks::{BlockChange, ItemMove, SEARCH},
     container::{
         CONTAINER_STACK_LIMIT, Container, Slots, item_max, remove_item, same_item_same_components,
     },
@@ -409,6 +409,45 @@ fn inventory_full(world: &mut World, pos: BlockPos) -> bool {
     .unwrap_or(false)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Search {
+    Pull(Option<i32>),
+    Push,
+    Dropper,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Found {
+    Block,
+    Entity(Option<i32>),
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn deny_search(
+    world: &World,
+    origin: BlockPos,
+    target: BlockPos,
+    kind: Search,
+    found: Found,
+) -> bool {
+    world.vetoes(BlockChange::Search {
+        origin,
+        target,
+        cart: match kind {
+            Search::Pull(cart) => cart,
+            _ => None,
+        },
+        container: match found {
+            Found::Entity(uid) => uid,
+            _ => None,
+        },
+        found: !matches!(found, Found::Entity(None)),
+        pull: matches!(kind, Search::Pull(_)),
+        dropper: matches!(kind, Search::Dropper),
+    })
+}
+
 /// `ejectItems`：把朝向那一格的容器塞满一个物品。
 fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> bool {
     let facing = world.block_state(pos).get(FACING_HOPPER);
@@ -418,12 +457,35 @@ fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> b
     let destination_entity = match query(world, destination, &mut |container| {
         is_full_container(container, Some(direction))
     }) {
-        Some(true) => return false,
-        Some(false) => None,
+        Some(full) => {
+            if world.watches(SEARCH)
+                && deny_search(world, pos, destination, Search::Push, Found::Block)
+            {
+                entity.set_cooldown(MOVE_ITEM_SPEED);
+                return false;
+            }
+            if full {
+                return false;
+            }
+            None
+        }
         None => {
             // `getContainerAt` 先选方块容器，只有缺失时才抽一次实体容器。
             // `getContainerAt` chooses the block container first and only draws an entity if absent.
-            let Some(uid) = pick_entity_container(world, block_cell(destination), None) else {
+            let selected = pick_entity_container(world, block_cell(destination), None);
+            if world.watches(SEARCH)
+                && deny_search(
+                    world,
+                    pos,
+                    destination,
+                    Search::Push,
+                    Found::Entity(selected),
+                )
+            {
+                entity.set_cooldown(MOVE_ITEM_SPEED);
+                return false;
+            }
+            let Some(uid) = selected else {
                 return false;
             };
             world.unpack_entity_container_loot_table(uid);
@@ -632,6 +694,10 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
         return suck_from_entity_container(world, pos, entity)
             .unwrap_or_else(|| suck_ground_items(world, pos, entity));
     };
+    if world.watches(SEARCH) && deny_search(world, pos, above, Search::Pull(None), Found::Block) {
+        entity.set_cooldown(MOVE_ITEM_SPEED);
+        return false;
+    }
     // 上面的容器也是漏斗时，`from instanceof HopperBlockEntity` 成立。
     let mut from_ticked_game_time = None;
     let above_is_hopper = world.block_state(above).is_a(BlockAncestor::HopperBlock);
@@ -775,19 +841,31 @@ pub(crate) fn with_entity_container(
     ran
 }
 
-/// 投掷器的 `getContainerAt` 后半段加 `addItem`：前方那一格没有方块容器时，在那一格里随机挑
-/// 一个容器实体，把 `stack` 塞进去。那一格没有容器实体时是 `None`，调用方照常把物品抛出去。
-///
-/// The second half of the dropper's `getContainerAt` plus `addItem`: with no block container in
-/// front, insert `stack` into a random container entity in that cell. `None` when the cell has
-/// no container entity, so the caller throws the item as before.
+/// 投掷器搜索被取消时返回错误，避免把物品抛出或更新比较器。
+/// A cancelled lookup skips both ejection and comparator updates.
+pub(crate) fn dropper_target(
+    world: &mut World,
+    source: BlockPos,
+    pos: BlockPos,
+) -> Result<Option<i32>, ()> {
+    let selected = pick_entity_container(world, block_cell(pos), None);
+    if world.watches(SEARCH)
+        && deny_search(world, source, pos, Search::Dropper, Found::Entity(selected))
+    {
+        return Err(());
+    }
+    Ok(selected)
+}
+
+/// 往已选中的实体容器放入一件。 / Insert one item into the chosen entity container.
 pub(crate) fn add_item_to_entity_container(
     world: &mut World,
     (source, pos): (BlockPos, BlockPos),
+    uid: i32,
     stack: ItemStack,
     direction: Direction,
-) -> Option<Added> {
-    let uid = entity_container_at(world, pos)?;
+) -> Added {
+    world.unpack_entity_container_loot_table(uid);
     // 世界方块事件拒绝时当成一件都塞不进去。 / A veto counts as nothing fitting.
     if world.vetoes_move(|| ItemMove {
         from: source,
@@ -798,10 +876,10 @@ pub(crate) fn add_item_to_entity_container(
         count: stack.count,
         source_initiated: true,
     }) {
-        return Some(Added {
+        return Added {
             remaining: stack,
             was_empty: false,
-        });
+        };
     }
     let mut stack = Some(stack);
     let mut added = None;
@@ -810,10 +888,10 @@ pub(crate) fn add_item_to_entity_container(
             added = Some(add_item(container, stack, Some(direction)));
         }
     });
-    Some(added.unwrap_or_else(|| Added {
+    added.unwrap_or_else(|| Added {
         remaining: stack.take().unwrap_or_default(),
         was_empty: false,
-    }))
+    })
 }
 
 fn entity_container_slots(entity: &mut Entity) -> Option<Slots<'_>> {
@@ -874,7 +952,20 @@ fn suck_from_entity_container(
     pos: BlockPos,
     entity: &mut HopperEntity,
 ) -> Option<bool> {
-    let container_entity = pick_entity_container(world, block_cell(pos.above()), None)?;
+    let selected = pick_entity_container(world, block_cell(pos.above()), None);
+    if world.watches(SEARCH)
+        && deny_search(
+            world,
+            pos,
+            pos.above(),
+            Search::Pull(None),
+            Found::Entity(selected),
+        )
+    {
+        entity.set_cooldown(MOVE_ITEM_SPEED);
+        return Some(false);
+    }
+    let container_entity = selected?;
     // `unpackChestVehicleLootTable(null)`：漏斗读的是容器接口，没有玩家 / 幸运值。
     world.unpack_entity_container_loot_table(container_entity);
     let mut items = match world.entity(container_entity).map(|found| found.kind) {
@@ -1003,6 +1094,17 @@ fn suck_minecart_from_above(
             <[usize]>::to_vec,
         )
     }) {
+        if world.watches(SEARCH)
+            && deny_search(
+                world,
+                BlockPos::containing(pos),
+                above,
+                Search::Pull(Some(me_uid)),
+                Found::Block,
+            )
+        {
+            return false;
+        }
         let into_slots = cart_items.to_vec();
         for slot in slots {
             let Some(item) = query(world, above, &mut |container| container.get(slot)) else {
@@ -1070,7 +1172,19 @@ fn suck_minecart_from_above(
         above_y + 0.5,
         pos.z + 0.5,
     );
-    if let Some(container_entity) = pick_entity_container(world, entity_cell, Some(me_uid)) {
+    let selected = pick_entity_container(world, entity_cell, Some(me_uid));
+    if world.watches(SEARCH)
+        && deny_search(
+            world,
+            BlockPos::containing(pos),
+            above,
+            Search::Pull(Some(me_uid)),
+            Found::Entity(selected),
+        )
+    {
+        return false;
+    }
+    if let Some(container_entity) = selected {
         world.unpack_entity_container_loot_table(container_entity);
         let mut items = match world.entity(container_entity).map(|found| found.kind) {
             Some(EntityKind::Boat(data)) => match data.chest {

@@ -3176,6 +3176,29 @@ macro_rules! records {
                 /// 客户端报告落地 / Reported ground flag.
                 on_ground: u8,
             });
+        number!(/// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
+            INVENTORY_SEARCH: u16 = 130);
+        record!(/// 查询容器后、尝试搬运前可取消 / Cancellable after a container lookup before transfer.
+            InventorySearch {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 发起格 / Initiator cell.
+                origin: BlockPos,
+                /// 查找格 / Searched cell.
+                target: BlockPos,
+                /// 漏斗矿车或零 / Hopper minecart or zero.
+                cart: Handle,
+                /// 命中的容器实体或零 / Selected entity container or zero.
+                container: Handle,
+                /// 命中方块或实体容器 / A block or entity container was found.
+                found: u8,
+                /// 吸取为一，送出为零 / One for pull, zero for push.
+                pull: u8,
+                /// 投掷器为一 / One for a dropper.
+                dropper: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

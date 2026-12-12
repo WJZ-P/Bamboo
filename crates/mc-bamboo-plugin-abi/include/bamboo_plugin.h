@@ -1680,6 +1680,18 @@ typedef struct BambooPlayerMove {
     float pitch;
     uint8_t on_ground;
 } BambooPlayerMove;
+#define BAMBOO_INVENTORY_SEARCH ((uint16_t)130)
+typedef struct BambooInventorySearch {
+    BambooEventHeader header;
+    BambooHandle dimension;
+    BambooBlockPos origin;
+    BambooBlockPos target;
+    BambooHandle cart;
+    BambooHandle container;
+    uint8_t found;
+    uint8_t pull;
+    uint8_t dropper;
+} BambooInventorySearch;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
