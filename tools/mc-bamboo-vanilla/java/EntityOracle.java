@@ -212,6 +212,8 @@ public final class EntityOracle {
             cases += fallingBlockTracking(official, out);
             cases += passengerRange(official, out, true);
             cases += passengerRange(official, out, false);
+            cases += riddenTransfer(official, out, true);
+            cases += riddenTransfer(official, out, false);
             for (String name : List.of("attributes_stand", "attributes_leash", "attributes_ridden", "attributes_effect")) {
                 cases += attributeStream(official, out, name);
             }
@@ -1887,6 +1889,40 @@ public final class EntityOracle {
             }
             if (entity instanceof ItemEntity && !entity.isRemoved()) player.aiStep();
             out.write("{\"y\":" + y + ",\"reach\":" + reach + ",\"packets\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 两种原编号次序都看旧观察者。乘客先编号时，两维度从同一起点分配，还能逐字节核对新观察者。
+     * Check both source id orders. With rider-first ids both levels allocate in the same
+     * order, so a new viewer's destination pairing can also be compared byte for byte. */
+    private static int riddenTransfer(Official official, Writer out, boolean riderFirst) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var end = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        set(Level.class, end, "dimension", Level.END);
+        var boat = new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+        var rider = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL));
+        Entity[] rows = riderFirst ? new Entity[]{rider, boat} : new Entity[]{boat, rider};
+        var packets = new DecorPackets(official.registries);
+        for (int i = 0; i < rows.length; ++i) {
+            rows[i].setId(FIRST_ITEM_ID + i);
+            rows[i].setUUID(new UUID(0, FIRST_ITEM_ID + i));
+            rows[i].snapTo(2.5, -60, 0.5, 0, 0);
+            rows[i].setDeltaMovement(Vec3.ZERO);
+            watch(level, rows[i], packets);
+        }
+        if (!rider.startRiding(boat, true, false)) throw new AssertionError("unmounted");
+        packets.take();
+        var copy = boat.teleport(new net.minecraft.world.level.portal.TeleportTransition(end,
+                new Vec3(4.5, 50, 0.5), Vec3.ZERO, 0, 0, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+        if (copy == null || end.fresh.size() != 2 || copy != end.fresh.get(1)
+                || end.fresh.getFirst().getVehicle() != copy) throw new AssertionError("failed to remount");
+        String name = riderFirst ? "transfer_rider_first" : "transfer_vehicle_first";
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[" + jsonStrings(packets.take()));
+        if (riderFirst) {
+            for (var entity : end.fresh) watch(end, entity, packets);
+            out.write("," + jsonStrings(packets.take()));
         }
         out.write("]}\n");
         return 1;

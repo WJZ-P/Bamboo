@@ -5,6 +5,68 @@ use mc_bamboo_blocks::entity::mob::{MobType, effects::EffectInstance, leash, liv
 use mc_bamboo_data::{packets::play::clientbound, registries::mob_effect};
 use mc_bamboo_protocol::codec::Reader;
 
+pub(super) fn ridden_transfer(rider_first: bool) -> Vec<Vec<Vec<u8>>> {
+    use crate::dimension_change::{self, DimensionTransition, TransitTarget};
+    use mc_bamboo_core::DimId;
+    use mc_bamboo_data::registries::entity_type;
+
+    let (mut source, capture) = scene();
+    let from = Vec3::new(2.5, -60.0, 0.5);
+    let boat = Entity::boat(entity_type::OAK_BOAT, from);
+    let rider = Entity::ground_item(from, ItemStack::new(items::GRAVEL, 1));
+    let rows = if rider_first {
+        [rider, boat]
+    } else {
+        [boat, rider]
+    };
+    for (i, mut row) in rows.into_iter().enumerate() {
+        row.set_uuid(((FIRST_ENTITY_ID + i as i32) as u128).to_be_bytes());
+        row.delta = Vec3::default();
+        source.entities.spawn_row(row.split());
+    }
+    let boat = FIRST_ENTITY_ID + i32::from(rider_first);
+    let rider = FIRST_ENTITY_ID + i32::from(!rider_first);
+    {
+        let (mut level, ticks) = source.block_level();
+        assert!(mc_bamboo_blocks::World::new(&mut level, ticks).start_riding(rider, boat));
+    }
+    sync(&mut source);
+    capture.take(&mut source);
+    let at = Vec3::new(4.5, 50.0, 0.5);
+    assert!(dimension_change::send_entity(
+        &mut source,
+        boat,
+        DimId::End,
+        TransitTarget::Exact(DimensionTransition::absolute(at, 0.0, 0.0)),
+    ));
+    let mut steps = vec![capture.take(&mut source)];
+    let trip = source.dimension_departures.pop().unwrap();
+    let (mut end, _) = scene();
+    end.dim = trip.to;
+    end.facts = mc_bamboo_data::dimension::DimensionFacts::of(trip.to);
+    dimension_change::arrive_entities(
+        &mut end,
+        trip.rows,
+        trip.persistent_data,
+        at,
+        0.0,
+        0.0,
+        true,
+    );
+    assert_eq!(end.entities.public_at(rider).unwrap().vehicle, Some(boat));
+    if rider_first {
+        let snapshots: Vec<_> = end.entities.iter_public().map(Snapshot::of).collect();
+        let index = PassengerIndex::of(&snapshots);
+        steps.push(
+            snapshots
+                .iter()
+                .flat_map(|s| TrackedEntity::new(s).pairing_packets_in(s, &index))
+                .collect(),
+        );
+    }
+    steps
+}
+
 pub(super) fn passenger_range(vehicle_visible: bool) -> Vec<Vec<Vec<u8>>> {
     use mc_bamboo_blocks::{World, entity::hooks::RideReason};
     use mc_bamboo_data::registries::entity_type;
@@ -129,6 +191,58 @@ pub(super) fn attributes(name: &str) -> Vec<Vec<Vec<u8>>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ridden_transfer_removes_each_subtree_in_boarding_order_before_the_vehicle() {
+        use mc_bamboo_data::registries::entity_type;
+
+        let (mut source, capture) = scene();
+        let from = Vec3::new(2.5, -60.0, 0.5);
+        let [root, second, first, child] = std::array::from_fn(|_| {
+            source
+                .entities
+                .spawn_row(Entity::boat(entity_type::OAK_BOAT, from).split())
+        });
+        {
+            let (mut level, ticks) = source.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            assert!(world.start_riding_with_limit(first, root, 2));
+            assert!(world.start_riding_with_limit(second, root, 2));
+            assert!(world.start_riding(child, first));
+        }
+        sync(&mut source);
+        capture.take(&mut source);
+        crate::end_portal::send_entity_through(&mut source, root);
+        assert_eq!(
+            capture.take(&mut source),
+            [child, first, second, root]
+                .map(|id| packet_body(&RemoveEntities { entity_ids: &[id] }))
+        );
+        sync(&mut source);
+        assert!(capture.take(&mut source).is_empty());
+    }
+
+    #[test]
+    fn ridden_transfer_removes_the_rider_before_the_boat_then_pairs_both() {
+        for rider_first in [false, true] {
+            let steps = ridden_transfer(rider_first);
+            let vehicle = FIRST_ENTITY_ID + i32::from(rider_first);
+            let rider = FIRST_ENTITY_ID + i32::from(!rider_first);
+            assert_eq!(
+                steps[0],
+                [rider, vehicle].map(|id| packet_body(&RemoveEntities { entity_ids: &[id] }))
+            );
+            if rider_first {
+                let list = packet_body(&SetPassengers {
+                    vehicle,
+                    passengers: &[rider],
+                });
+                assert_eq!(steps[1].len(), 5);
+                assert_eq!(steps[1][2], list);
+                assert_eq!(steps[1][4], list);
+            }
+        }
+    }
 
     #[test]
     fn pairing_keeps_unseen_ids_and_only_vehicle_viewers_receive_changes() {

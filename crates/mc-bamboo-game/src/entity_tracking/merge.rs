@@ -143,6 +143,9 @@ pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
 /// 同步点之间只改变位置或乘客。船的第 3 步是新观察者收到的三个配对包组。
 /// Change only positions or riders between syncs. Boat step three pairs all three entities to a new viewer.
 pub fn replay_tracking_stream(name: &str) -> Vec<Vec<Vec<u8>>> {
+    if matches!(name, "transfer_rider_first" | "transfer_vehicle_first") {
+        return samples::ridden_transfer(name == "transfer_rider_first");
+    }
     if matches!(name, "vehicle_only" | "passenger_only") {
         return samples::passenger_range(name == "vehicle_only");
     }
