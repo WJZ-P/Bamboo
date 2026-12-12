@@ -442,6 +442,9 @@ mod connection_tests;
 #[path = "plugin/motion_tests.rs"]
 mod motion_tests;
 #[cfg(test)]
+#[path = "plugin/path_tests.rs"]
+mod path_tests;
+#[cfg(test)]
 #[path = "plugin/preview_tests.rs"]
 mod preview_tests;
 #[cfg(test)]

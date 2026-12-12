@@ -1600,6 +1600,12 @@ pub trait Level: LevelSideState + LevelEntities {
         true
     }
 
+    /// 不打开物品栏就能确认的普通容器。返回假时仍需按原规则查找。
+    /// A regular container known without opening it. False still needs normal lookup.
+    fn known_container(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// 这一格的物品栏，对应官方的 `getBlockContainer`（摆在方块里的那个）。
     ///
     /// 双箱已经按官方 `CompoundContainer` 的顺序合并成一张表。这一格不是容器方块时

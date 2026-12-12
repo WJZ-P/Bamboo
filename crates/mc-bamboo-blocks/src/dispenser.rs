@@ -154,7 +154,9 @@ pub fn dispense_from(world: &mut World, pos: BlockPos, state: BlockState) {
     // 世界方块事件：往方块容器里塞之前问一次（Paper 的 `InventoryMoveItemEvent`），
     // 拒绝时当成一件都塞不进去，物品留在投掷器里，不出声。
     // A vetoed insert counts as nothing fitting: the item stays, silently.
-    let block = world.watches(MOVE | SEARCH) && world.peek_container(destination, |_| ()).is_some();
+    let block = world.watches(MOVE | SEARCH)
+        && (world.level().known_container(destination)
+            || world.peek_container(destination, |_| ()).is_some());
     if block
         && world.watches(SEARCH)
         && crate::hopper::deny_search(

@@ -1922,6 +1922,20 @@ impl Level for RegionLevel<'_> {
         self.biomes().noise_biome_at(pos) as i32
     }
 
+    fn known_container(&self, pos: BlockPos) -> bool {
+        matches!(
+            crate::container::kind_in(&self.chunks, pos),
+            Some(
+                ContainerKind::Chest
+                    | ContainerKind::ShulkerBox
+                    | ContainerKind::Barrel
+                    | ContainerKind::Hopper
+                    | ContainerKind::Dropper
+                    | ContainerKind::Dispenser
+            )
+        )
+    }
+
     /// `getBlockContainer`：方块是容器时给它建一张槽位表。双箱按 `CompoundContainer`
     /// 的顺序合并，并且和漏斗一样忽略压住箱子的方块。
     fn with_container(&mut self, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Container)) -> bool {
