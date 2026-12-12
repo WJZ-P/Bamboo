@@ -374,22 +374,59 @@ fn check_inline_json(kind: Kind, json: &Value) -> Result<()> {
     }
 }
 
+// `NbtOps.getNumberValue` 也接受组成布尔值的两个字节。数值提供器和上下界
+// 需要在交给条件解析器前保留它们的数值。
+// `NbtOps.getNumberValue` accepts the two bytes used for booleans too. Preserve
+// their numeric value for number providers and bounds before decoding conditions.
+fn numeric_field(key: &str) -> bool {
+    matches!(
+        key,
+        "min"
+            | "max"
+            | "value"
+            | "test"
+            | "level"
+            | "levels"
+            | "saturation"
+            | "count"
+            | "amplifier"
+            | "duration"
+            | "period"
+            | "chance"
+            | "scale"
+            | "weight"
+            | "size"
+            | "layers"
+            | "light"
+            | "blocks_set_on_fire"
+            | "x"
+            | "y"
+            | "z"
+            | "absolute"
+            | "horizontal"
+            | "speed"
+            | "horizontal_speed"
+            | "vertical_speed"
+            | "fall_distance"
+    )
+}
+
 /// 把 SNBT 值转成条件解析器吃的 JSON。
 ///
-/// 官方直接用 `NbtOps` 解码，这里借 JSON 这一层，所以有三处约定：字节 0 / 1 当布尔
+/// 官方直接用 `NbtOps` 解码，这里借 JSON 这一层，所以有三处约定：数值字段保留字节，其他字节 0 / 1 当布尔
 /// （SNBT 的 `true` / `false` 就是它们）；键叫 `nbt` 或 `minecraft:nbt` 的复合标签转回
 /// SNBT 字符串，保住数值类型（官方 `TagParser.LENIENT_CODEC` 两种写法等价）；`type`
 /// 的值没写命名空间时补 `minecraft:`。
 ///
 /// Convert an SNBT value into the JSON the condition parser reads. Vanilla decodes with
-/// `NbtOps` directly; going through JSON needs three conventions: bytes 0 and 1 become
+/// `NbtOps` directly; going through JSON needs three conventions: outside numeric fields bytes 0 and 1 become
 /// booleans (that is what SNBT `true` and `false` are); a compound under the key `nbt`
 /// or `minecraft:nbt` goes back to an SNBT string so number types survive (both spellings
 /// are equivalent under `TagParser.LENIENT_CODEC`); and a `type` value without a
 /// namespace gets `minecraft:`.
 pub fn inline_to_json(tag: &Tag, key: Option<&str>) -> Value {
     match tag {
-        Tag::Byte(value @ (0 | 1)) => Value::Bool(*value == 1),
+        Tag::Byte(value @ (0 | 1)) if !key.is_some_and(numeric_field) => Value::Bool(*value == 1),
         Tag::Byte(value) => Value::from(*value),
         Tag::Short(value) => Value::from(*value),
         Tag::Int(value) => Value::from(*value),
@@ -413,7 +450,16 @@ pub fn inline_to_json(tag: &Tag, key: Option<&str>) -> Value {
         Tag::Compound(entries) => Value::Object(
             entries
                 .iter()
-                .map(|(name, value)| (name.clone(), inline_to_json(value, Some(name))))
+                .map(|(name, value)| {
+                    // 分数的键是目标名，配方和进度的键是注册名。
+                    // Scores use objective names, recipes and advancements use registry names.
+                    let value = match (key, value) {
+                        (Some("scores"), Tag::Byte(n)) => Value::from(*n),
+                        (Some("recipes" | "advancements"), Tag::Byte(n)) => Value::Bool(*n != 0),
+                        _ => inline_to_json(value, Some(name)),
+                    };
+                    (name.clone(), value)
+                })
                 .collect(),
         ),
     }
@@ -872,4 +918,28 @@ fn root_slot_source(value: &Value) -> Result<Value> {
     }
     crate::slot_source::check(value)?;
     Ok(value.clone())
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+
+    #[test]
+    fn inline_byte_bounds_and_boolean_flags_can_coexist() {
+        let tag = mc_bamboo_nbt::parse_snbt(
+            r#"{type:entity_properties,entity:this,predicate:{flags:{is_sneaking:0b,is_on_ground:1b},"type_specific/player":{level:{min:0b,max:1b},recipes:{level:1b}}}}"#,
+        ).unwrap();
+        let value = inline_to_json(&tag, None);
+        let player = &value["predicate"]["type_specific/player"];
+        assert_eq!(player["level"]["min"], 0);
+        assert_eq!(player["level"]["max"], 1);
+        assert_eq!(player["recipes"]["level"], true);
+        assert_eq!(value["predicate"]["flags"]["is_sneaking"], false);
+        assert_eq!(value["predicate"]["flags"]["is_on_ground"], true);
+        LootCondition::parse(&value).unwrap();
+        let scores = mc_bamboo_nbt::parse_snbt("{scores:{flag:0b,test:1b}}").unwrap();
+        let value = inline_to_json(&scores, None);
+        assert_eq!(value["scores"]["flag"], 0);
+        assert_eq!(value["scores"]["test"], 1);
+    }
 }

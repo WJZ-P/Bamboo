@@ -249,6 +249,9 @@ public final class ExecuteOracle {
         "execute if predicate {type:\"location_check\",predicate:{fluid:{fluids:\"#minecraft:water\"}}}",
         "execute if predicate {type:\"location_check\",predicate:{biomes:\"#minecraft:is_nether\"}}",
         "execute unless predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"type_specific/player\":{gamemode:[\"survival\"]}}}",
+        "execute if predicate {type:entity_properties,entity:this,predicate:{'type_specific/player':{level:{min:0b,max:1b}},flags:{is_sneaking:0b}}} run setblock 4 -60 6 stone",
+        "execute if predicate {type:int_value_check,value:1b,test:{min:1b}} run setblock 4 -60 6 stone",
+        "execute unless predicate {type:float_value_check,value:0b,test:1b} run setblock 4 -60 6 stone",
         "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{\"minecraft:entity_type\":\"minecraft:player\"}} run setblock 4 -60 6 stone",
         "execute if predicate {type:\"entity_properties\",entity:\"this\",predicate:{entity_type:\"cow\"}} run setblock 4 -60 6 stone",
         "execute as @e[type=cow] at @s if predicate {type:\"entity_properties\",entity:\"this\",predicate:{entity_type:\"cow\"}} run setblock ~ ~ ~ stone",
@@ -1337,7 +1340,7 @@ public final class ExecuteOracle {
                 || line.contains("loot ") && line.contains(" kill @");
         Scene scene = new Scene(official, false, allocate(SlotLevel.class), allocate(FakeChunkCache.class),
                 inventory || teleportsSelf(line) || line.startsWith("ride @s ") || line.startsWith("damage @s ")
-                        || line.contains("[tag=") || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
+                        || line.contains("is_sneaking") || line.contains("[tag=") || line.contains("nbt=") || line.contains("advancements=") || line.endsWith(" add cmd_selected") || line.contains("item replace") || line.contains("item modify") || line.equals("fetchprofile entity @s"));
         if (packs) official.server.installPacks();
         if (line.contains("advancements=")) installAdvancements(official,scene);
         if (inventory || line.contains("item replace") || line.contains("item modify")) {
