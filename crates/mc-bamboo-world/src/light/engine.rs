@@ -119,7 +119,7 @@ pub(crate) struct LightEngine {
     nodes_to_check: VecDeque<BlockPos>,
     checking: HashSet<BlockPos>,
     decrease: VecDeque<(BlockPos, u64)>,
-    increase: VecDeque<(BlockPos, u64)>,
+    pub(super) increase: VecDeque<(BlockPos, u64)>,
 }
 
 impl LightEngine {

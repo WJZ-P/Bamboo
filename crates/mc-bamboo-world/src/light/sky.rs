@@ -267,13 +267,10 @@ impl LightEngine {
     }
 
     /// 一段里的光源。返回这一段下面还有没有光源。
-    ///
-    /// 写数据时借着这一段，所以要往外照的格子先记下来，写完再按原来的顺序入队。
     fn light_section_sources(&mut self, sources: &Neighborhood<'_>, section: SectionPos) -> bool {
         let section_min = section_bottom(section.y);
         let section_max = section_min + 15;
         let mut sources_below = false;
-        let mut increases = Vec::new();
         let layer = self
             .storage
             .layer_to_write(section)
@@ -299,14 +296,11 @@ impl LightEngine {
                             y < west,
                             y < east,
                         );
-                        increases.push((node, data));
+                        self.increase.push_back((node, data));
                     }
                 }
                 sources_below |= lowest < section_min;
             }
-        }
-        for (node, data) in increases {
-            self.enqueue_increase(node, data);
         }
         sources_below
     }

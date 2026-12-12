@@ -21,9 +21,12 @@
 //! block 0), matching the generation boundary; light travels at most 15 blocks,
 //! so only the center and its radius-1 neighbors can affect its result.
 
-use std::collections::BTreeMap;
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, VecDeque},
+};
 
-use mc_bamboo_core::{ChunkPos, LightLayer};
+use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
 
 use crate::{LevelHeight, chunk::Chunk, store::ChunkMap};
 
@@ -220,6 +223,24 @@ pub fn generate_light_from_light_chunks(
     Ok(light_of(center, chunks, height, has_skylight))
 }
 
+type LightQueue = VecDeque<(BlockPos, u64)>;
+
+thread_local! {
+    static BLOCK_QUEUE: Cell<LightQueue> = const { Cell::new(VecDeque::new()) };
+    static SKY_QUEUE: Cell<LightQueue> = const { Cell::new(VecDeque::new()) };
+}
+
+// 每层最多留 32768 项，避免偶发大批光源抬高工作线程常驻内存。
+// Keep at most 32768 entries per layer so an unusually large batch does not pin memory.
+fn recycle_queue(queue: LightQueue) -> LightQueue {
+    debug_assert!(queue.is_empty());
+    if queue.capacity() <= 32768 {
+        queue
+    } else {
+        VecDeque::new()
+    }
+}
+
 /// 几个入口共用的计算；`chunks` 按位置顺序装进 `ChunkMap`，遍历顺序因此和入口无关。
 ///
 /// Shared core of the entry points; `chunks` enters the `ChunkMap` in position
@@ -259,6 +280,10 @@ fn light_of(
 
     // `ChunkStatusTasks.light`：逐个点亮光源（先方块光后天空光），再跑到底。
     // `light`: propagate sources (block then sky), then drain the queue.
+    engines.block.increase = BLOCK_QUEUE.take();
+    if let Some(sky) = &mut engines.sky {
+        sky.increase = SKY_QUEUE.take();
+    }
     let sources_scope = mc_bamboo_core::scope_profile::scope("light.sources");
     for &pos in edited.keys() {
         engines.propagate_light_sources(&view, pos);
@@ -268,7 +293,9 @@ fn light_of(
     engines.block.run_generation_block_light(&view, center);
     if let Some(sky) = &mut engines.sky {
         sky.run_light_updates(&view, &mut 0, usize::MAX);
+        SKY_QUEUE.set(recycle_queue(std::mem::take(&mut sky.increase)));
     }
+    BLOCK_QUEUE.set(recycle_queue(engines.block.increase));
     drop(run_scope);
     let _scope = mc_bamboo_core::scope_profile::scope("light.extract");
 
@@ -287,8 +314,6 @@ fn light_of(
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_core::BlockPos;
-
     use super::*;
     use crate::{MIN_Y, flat, store::ChunkStore};
 
@@ -538,6 +563,26 @@ mod tests {
         let expected = run(false);
         assert_eq!(expected[8].as_ref().unwrap().get(0, 4, 7), 1);
         assert_eq!(expected, run(true));
+    }
+
+    #[test]
+    fn generation_reuses_only_drained_bounded_light_queues() {
+        let pos = ChunkPos::new(0, 0);
+        let mut chunk = flat::generate_chunk();
+        chunk.set_block(5, 2, 5, mc_bamboo_data::blocks::GLOWSTONE);
+        chunk.initialize_light_sources();
+        let chunks = BTreeMap::from([(pos, chunk)]);
+        let expected = generate_light(pos, &chunks);
+        for queue in [&BLOCK_QUEUE, &SKY_QUEUE] {
+            let drained = queue.take();
+            assert!(drained.is_empty());
+            assert!(drained.capacity() > 0);
+            queue.set(drained);
+        }
+        let again = generate_light(pos, &chunks);
+        assert_eq!(again.sky, expected.sky);
+        assert_eq!(again.block, expected.block);
+        assert_eq!(recycle_queue(VecDeque::with_capacity(65536)).capacity(), 0);
     }
 
     /// 结果是纯函数：同一输入连跑两遍逐段相同。
