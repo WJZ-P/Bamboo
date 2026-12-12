@@ -457,6 +457,15 @@ pub fn with_transformer<R>(
     Some(read(entries.get(usize::try_from(id).ok()?)?))
 }
 
+/// 包改了原型表时读整张表。 / Read the entire archetype table when packs changed it.
+pub fn with_sulfur_cubes<R>(read: impl FnOnce(&[crate::sulfur::Archetype]) -> R) -> Option<R> {
+    let world = world()?;
+    let KeyedData::SulfurCubes(entries) = &world.keyed(SULFUR_CUBE)?.data else {
+        return None;
+    };
+    Some(read(entries))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -493,13 +502,4 @@ mod tests {
         let table = KeyedTable::new(DIALOG, keys, KeyedData::Keys);
         assert_eq!(table.from_core, [1, -1, 2]);
     }
-}
-
-/// 包改了原型表时读整张表。 / Read the entire archetype table when packs changed it.
-pub fn with_sulfur_cubes<R>(read: impl FnOnce(&[crate::sulfur::Archetype]) -> R) -> Option<R> {
-    let world = world()?;
-    let KeyedData::SulfurCubes(entries) = &world.keyed(SULFUR_CUBE)?.data else {
-        return None;
-    };
-    Some(read(entries))
 }
