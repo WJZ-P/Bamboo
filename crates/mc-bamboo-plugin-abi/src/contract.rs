@@ -3471,6 +3471,55 @@ macro_rules! records {
                 /// 新状态，1 开启，0 关闭 / Proposed state, 1 on or 0 off.
                 enabled: u8,
             });
+        number!(/// 触发压力板或绊线前，可取消 / Before triggering a plate or wire, cancellable.
+            ENTITY_INTERACT: u16 = 149);
+        record!(/// 触发压力板或绊线前，可取消 / Before triggering a plate or wire, cancellable.
+            EntityInteract {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 触发实体或玩家 / Triggering entity or player.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 方块状态 / Block state.
+                state: Handle,
+            });
+        number!(/// 更改展示框内容前，可取消 / Before editing a frame, cancellable.
+            PLAYER_ITEM_FRAME_CHANGE: u16 = 150);
+        record!(/// 更改展示框内容前，可取消 / Before editing a frame, cancellable.
+            PlayerItemFrameChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 展示框 / Frame.
+                frame: Handle,
+                /// 放入或框内的物品 / Inserted or displayed item.
+                item_id: i32,
+                /// 动作 / Frame action.
+                action: u8,
+            });
+        number!(/// 放入 / Insert.
+            FRAME_INSERT: u8 = 0);
+        number!(/// 旋转 / Rotate.
+            FRAME_ROTATE: u8 = 1);
+        number!(/// 取下 / Pop.
+            FRAME_REMOVE: u8 = 2);
+        number!(/// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
+            PLAYER_NAME_ENTITY: u16 = 151);
+        record!(/// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
+            PlayerNameEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 目标 / Target.
+                entity: Handle,
+                /// 新名字的 SNBT 文本组件 / Proposed text component as SNBT.
+                name: Str,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

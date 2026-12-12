@@ -149,6 +149,23 @@ pub const OPEN_SIGN: u64 = 1 << 57;
 pub const LEASH: u64 = 1 << 58;
 /// 玩家解绳 / Player removes a lead.
 pub const UNLEASH: u64 = 1 << 59;
+/// 压力板与绊线 / Plates and wires.
+pub const TRIGGER: u64 = 1 << 60;
+/// 玩家更改展示框 / Player edits a frame.
+pub const FRAME: u64 = 1 << 61;
+/// 命名牌 / Name tag.
+pub const NAME: u64 = 1 << 62;
+
+/// 展示框动作 / Item frame action.
+#[derive(Clone, Copy)]
+pub enum FrameAction {
+    /// 放入 / Insert.
+    Insert,
+    /// 旋转 / Rotate.
+    Rotate,
+    /// 打落 / Remove.
+    Remove,
+}
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -574,6 +591,39 @@ pub enum BlockChange<'a> {
     },
     /// 漏斗或投掷器在容器间搬一件物品之前。 / Before an item moves between containers.
     Move(ItemMove),
+    /// 压力板或绊线候选 / Plate or wire candidate.
+    Trigger {
+        /// 触发者 / Actor.
+        entity: EntityUid,
+        /// 位置 / Position.
+        pos: BlockPos,
+        /// 当前状态 / Current state.
+        state: BlockState,
+    },
+    /// 展示框操作 / Frame edit.
+    Frame {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 展示框 / Frame.
+        frame: EntityUid,
+        /// 位置 / Position.
+        pos: BlockPos,
+        /// 物品 / Item.
+        item_id: i32,
+        /// 操作 / Action.
+        action: FrameAction,
+    },
+    /// 命名牌 / Name tag.
+    Name {
+        /// 玩家 / Player.
+        player: EntityUid,
+        /// 目标 / Target.
+        entity: EntityUid,
+        /// 位置 / Position.
+        at: Vec3,
+        /// 名字 / Name.
+        name: &'a mc_bamboo_nbt::Tag,
+    },
     /// 牵引关系变更 / Leash change.
     Leash {
         /// 玩家 / Player.
@@ -1074,6 +1124,9 @@ impl BlockChange<'_> {
             Self::Leash { attach: true, .. } => LEASH,
             Self::Leash { attach: false, .. } => UNLEASH,
             Self::Move(_) => MOVE,
+            Self::Trigger { .. } => TRIGGER,
+            Self::Frame { .. } => FRAME,
+            Self::Name { .. } => NAME,
             Self::OpenSign { .. } => OPEN_SIGN,
             Self::Search { .. } => SEARCH,
             Self::NotePlay { .. } => NOTE,
@@ -1162,12 +1215,15 @@ impl BlockChange<'_> {
             | Self::BedLeave { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
-            Self::OpenSign { pos, .. } => *pos,
+            Self::Trigger { pos, .. } | Self::Frame { pos, .. } | Self::OpenSign { pos, .. } => {
+                *pos
+            }
             Self::Search { origin, .. } => *origin,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
             Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
-            Self::Leash { at, .. }
+            Self::Name { at, .. }
+            | Self::Leash { at, .. }
             | Self::EntityPortal { at, .. }
             | Self::ItemDamage { at, .. }
             | Self::ItemBreak { at, .. } => BlockPos::containing(*at),

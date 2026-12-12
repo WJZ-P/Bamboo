@@ -166,7 +166,7 @@ pub(crate) fn count_entities(
     world: &World,
     area: Aabb,
     ticking: Option<&InsideEntity>,
-    keep: impl Fn(Candidate) -> bool,
+    keep: impl Fn(Candidate, EntityUid) -> bool,
 ) -> usize {
     let skip = ticking.map(|entity| entity.uid);
     let mut count = 0;
@@ -174,7 +174,7 @@ pub(crate) fn count_entities(
         if Some(public.uid) != skip
             && !public.removed
             && public.bounding_box().intersects(area)
-            && keep(public_candidate(&public.kind))
+            && keep(public_candidate(&public.kind), public.uid)
         {
             count += 1;
         }
@@ -196,7 +196,7 @@ pub(crate) fn count_entities(
             living: true,
             ignores_triggers: false,
         };
-        if bounds.intersects(area) && keep(candidate) {
+        if bounds.intersects(area) && keep(candidate, player.uid) {
             count += 1;
         }
     });
@@ -205,7 +205,7 @@ pub(crate) fn count_entities(
             living: entity.living,
             ignores_triggers: entity.ignores_triggers,
         };
-        if entity.bounds.intersects(area) && keep(candidate) {
+        if entity.bounds.intersects(area) && keep(candidate, entity.uid) {
             count += 1;
         }
     }

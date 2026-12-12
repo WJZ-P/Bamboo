@@ -242,3 +242,6 @@ record_layout!(EntityKnockback; header: EventHeader, subject: EntitySubject, str
 record_layout!(EntityDropItem; header: EventHeader, subject: EntitySubject, item_id: i32, count: i32);
 record_layout!(EntityToggleGlide; header: EventHeader, subject: EntitySubject, enabled: u8);
 record_layout!(EntityToggleSwim; header: EventHeader, subject: EntitySubject, enabled: u8);
+record_layout!(EntityInteract; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, state: Handle);
+record_layout!(PlayerItemFrameChange; header: EventHeader, player: Handle, frame: Handle, item_id: i32, action: u8);
+record_layout!(PlayerNameEntity; header: EventHeader, player: Handle, entity: Handle, name: Str);

@@ -6204,14 +6204,30 @@ impl<'a> World<'a> {
                     }
                     player_drops = Some(drops);
                 }
-                let outcome = crate::entity::mob::interact::interact(
-                    me,
-                    mob,
-                    request,
-                    now,
-                    thundering,
-                    &mut || self.random().next_float(),
-                );
+                let outcome = if request.held.item == mc_bamboo_data::items::NAME_TAG
+                    && !request.spectator
+                    && crate::entity::mob::living::is_alive(me, mob)
+                {
+                    use crate::block_hooks::{BlockChange, NAME};
+                    crate::entity::mob::armor_stand::name_tag_interact(mob, request, |name| {
+                        self.watches(NAME)
+                            && self.vetoes(BlockChange::Name {
+                                player: request.player_uid,
+                                entity: me.id,
+                                at: me.position,
+                                name,
+                            })
+                    })
+                } else {
+                    crate::entity::mob::interact::interact(
+                        me,
+                        mob,
+                        request,
+                        now,
+                        thundering,
+                        &mut || self.random().next_float(),
+                    )
+                };
                 for &(event, source_is_player) in &outcome.game_events {
                     let context = if source_is_player {
                         crate::game_event::dispatch::EventContext {

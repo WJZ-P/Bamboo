@@ -890,6 +890,12 @@ pub enum EventData<'a> {
     EntityToggleGlide(abi::EntityToggleGlide),
     /// 切换游泳前，可取消 / Before swimming changes, cancellable.
     EntityToggleSwim(abi::EntityToggleSwim),
+    /// 触发压力板或绊线前，可取消 / Before triggering a plate or wire, cancellable.
+    EntityInteract(abi::EntityInteract),
+    /// 更改展示框内容前，可取消 / Before editing a frame, cancellable.
+    PlayerItemFrameChange(abi::PlayerItemFrameChange),
+    /// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
+    PlayerNameEntity(abi::Handle, &'a str),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1522,6 +1528,21 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             0,
             EventData::EntityToggleSwim(record!(abi::EntityToggleSwim)),
         ),
+        abi::ENTITY_INTERACT => (0, EventData::EntityInteract(record!(abi::EntityInteract))),
+        abi::PLAYER_ITEM_FRAME_CHANGE => {
+            let e = record!(abi::PlayerItemFrameChange);
+            (e.player, EventData::PlayerItemFrameChange(e))
+        }
+        abi::PLAYER_NAME_ENTITY => {
+            let e = record!(abi::PlayerNameEntity);
+            (
+                e.player,
+                EventData::PlayerNameEntity(
+                    e.entity,
+                    unsafe { e.name.as_str() }.ok_or(Status::INVALID)?,
+                ),
+            )
+        }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

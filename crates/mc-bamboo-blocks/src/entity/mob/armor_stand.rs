@@ -332,7 +332,7 @@ pub fn interact(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> Mob
         if req.spectator {
             return MobInteraction::pass();
         }
-        return name_tag_interact(mob, req);
+        return name_tag_interact(mob, req, |_| false);
     }
     // `isMarker()` → `LivingEntity.interact`：`PASS`，不做装备交互。
     // `isMarker()` → `LivingEntity.interact`: `PASS`, no equipment change.
@@ -397,14 +397,27 @@ pub fn interact(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> Mob
 /// `LivingEntity`, not a `Mob`, so vanilla's `setPersistenceRequired` branch does not
 /// fire; `EntityType.canSerialize()` is always true for it and Bamboo does not re-check.
 /// Without the component the result is `PASS`, as in vanilla.
-fn name_tag_interact(mob: &mut Mob, req: &MobInteractRequest) -> MobInteraction {
+pub(crate) fn name_tag_interact(
+    mob: &mut Mob,
+    req: &MobInteractRequest,
+    veto: impl FnOnce(&Tag) -> bool,
+) -> MobInteraction {
     let patch = req.held.patch();
     let Some(ComponentValue::CustomName(name)) =
         patch.get(mc_bamboo_data::registries::data_component_type::CUSTOM_NAME)
     else {
         return MobInteraction::pass();
     };
+    if veto(name.tag()) {
+        return MobInteraction::pass();
+    }
     mob.custom_name = Some(name.tag().clone());
+    if !matches!(
+        mob.mob_type,
+        super::MobType::ArmorStand | super::MobType::Mannequin
+    ) {
+        mob.persistence_required = true;
+    }
     mob.needs_sync = true;
     MobInteraction {
         result: InteractionResult::Success,
@@ -1194,6 +1207,38 @@ mod tests {
         assert_eq!(outcome.result, InteractionResult::Pass);
         assert!(!outcome.shrink_held);
         assert!(entity.kind.mob().expect("a mob").custom_name.is_none());
+    }
+
+    #[test]
+    fn trigger_veto_skips_name_persistence_and_spending() {
+        use crate::{
+            block_hooks::{
+                NAME,
+                tests::{listen, seen},
+            },
+            testing::TestLevel,
+        };
+        for veto in [true, false] {
+            let mut level = TestLevel::new();
+            let sink = veto.then(|| listen(&mut level, NAME, None));
+            let mut ticks = Default::default();
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            let id = world.spawn_entity(Entity::cow(Vec3::default()));
+            let req = interact_request(named_name_tag("Maple"), false, None);
+            let outcome = world.interact_mob(id, &req);
+            assert_eq!(outcome.shrink_held, !veto);
+            assert!(world.with_entity_mut(id, &mut |entity| {
+                let mob = entity.kind.mob().unwrap();
+                assert_eq!(
+                    mob.custom_name,
+                    (!veto).then(|| Tag::String("Maple".into()))
+                );
+                assert_eq!(mob.persistence_required, !veto);
+            }));
+            if let Some(sink) = sink {
+                assert_eq!(seen(&sink), [NAME]);
+            }
+        }
     }
 
     #[test]

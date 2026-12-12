@@ -123,6 +123,9 @@
 | 146 | `ENTITY_DROP_ITEM` | `EntityDropItem` | 80 / 8 | `subject@8 EntitySubject` `item_id@72 i32` `count@76 i32` | 可取消 |
 | 147 | `ENTITY_TOGGLE_GLIDE` | `EntityToggleGlide` | 80 / 8 | `subject@8 EntitySubject` `enabled@72 u8` | 可取消 |
 | 148 | `ENTITY_TOGGLE_SWIM` | `EntityToggleSwim` | 80 / 8 | `subject@8 EntitySubject` `enabled@72 u8` | 可取消 |
+| 149 | `ENTITY_INTERACT` | `EntityInteract` | 48 / 8 | `entity@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `state@40 Handle` | 可取消 |
+| 150 | `PLAYER_ITEM_FRAME_CHANGE` | `PlayerItemFrameChange` | 32 / 8 | `player@8 Handle` `frame@16 Handle` `item_id@24 i32` `action@28 u8` | 可取消 |
+| 151 | `PLAYER_NAME_ENTITY` | `PlayerNameEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `name@24 Str` | 可取消 |
 
 ## 监听位
 

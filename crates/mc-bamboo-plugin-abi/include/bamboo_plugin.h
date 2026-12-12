@@ -1837,6 +1837,32 @@ typedef struct BambooEntityToggleSwim {
     BambooEntitySubject subject;
     uint8_t enabled;
 } BambooEntityToggleSwim;
+#define BAMBOO_ENTITY_INTERACT ((uint16_t)149)
+typedef struct BambooEntityInteract {
+    BambooEventHeader header;
+    BambooHandle entity;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+} BambooEntityInteract;
+#define BAMBOO_PLAYER_ITEM_FRAME_CHANGE ((uint16_t)150)
+typedef struct BambooPlayerItemFrameChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle frame;
+    int32_t item_id;
+    uint8_t action;
+} BambooPlayerItemFrameChange;
+#define BAMBOO_FRAME_INSERT ((uint8_t)0)
+#define BAMBOO_FRAME_ROTATE ((uint8_t)1)
+#define BAMBOO_FRAME_REMOVE ((uint8_t)2)
+#define BAMBOO_PLAYER_NAME_ENTITY ((uint16_t)151)
+typedef struct BambooPlayerNameEntity {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle entity;
+    BambooStr name;
+} BambooPlayerNameEntity;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

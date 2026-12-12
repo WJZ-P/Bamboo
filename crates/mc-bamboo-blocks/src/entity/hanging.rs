@@ -1350,6 +1350,21 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     }
     // 第一下：非爆炸且框里有物品时只打掉框内物品，框留在墙上。
     if !source.is_explosion && has_item {
+        use crate::block_hooks::{BlockChange, FRAME, FrameAction};
+        if world.watches(FRAME)
+            && let Some(player) = source.source_entity
+            && world.level().player_view(player).is_some()
+            && let EntityKind::ItemFrame(f) = &entity.kind
+            && world.vetoes(BlockChange::Frame {
+                player,
+                frame: entity.id,
+                pos,
+                item_id: f.item.item,
+                action: FrameAction::Remove,
+            })
+        {
+            return false;
+        }
         let dropped = if let EntityKind::ItemFrame(f) = &mut entity.kind {
             std::mem::replace(&mut f.item, ItemStack::empty())
         } else {
@@ -1467,6 +1482,28 @@ pub fn interact_item_frame_by(
     }
     let has_item = !frame.item.is_empty();
     let has_held = !held.is_empty();
+    use crate::block_hooks::{BlockChange, FRAME, FrameAction};
+    if world.watches(FRAME)
+        && (has_item || has_held)
+        && let Some(player) = player
+        && world.vetoes(BlockChange::Frame {
+            player,
+            frame: uid,
+            pos: frame.pos,
+            item_id: if has_item { frame.item.item } else { held.item },
+            action: if has_item {
+                FrameAction::Rotate
+            } else {
+                FrameAction::Insert
+            },
+        })
+    {
+        world.put_entity_for_hanging(entity);
+        return ItemFrameInteractOutcome {
+            result: InteractionResult::Pass,
+            consume_held: false,
+        };
+    }
     if !has_item {
         if !has_held {
             world.put_entity_for_hanging(entity);
@@ -1622,6 +1659,36 @@ mod tests {
                 .collect();
             assert_eq!(dropped.len(), 1);
         }
+    }
+
+    #[test]
+    fn trigger_veto_preserves_frame_stack_and_comparator() {
+        use crate::block_hooks::{
+            FRAME,
+            tests::{listen, seen},
+        };
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(0, 64, 1);
+        level.set(BlockPos::new(0, 64, 0), BlockState(blocks::STONE));
+        let sink = listen(&mut level, FRAME, None);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let frame = world.spawn_entity(Entity::item_frame(pos, Direction::South, false));
+        let stone = ItemStack::new(items::STONE, 5);
+        let out = interact_item_frame_by(&mut world, frame, &stone, false, Some(75));
+        assert!(!out.consume_held);
+        assert_eq!(
+            comparator_item_frame_signal(&world, Direction::South, pos),
+            Some(0)
+        );
+        assert!(world.interact_item_frame(frame, &stone, false).consume_held);
+        let out = interact_item_frame_by(&mut world, frame, &ItemStack::empty(), false, Some(75));
+        assert_eq!(out.result, InteractionResult::Pass);
+        assert_eq!(
+            comparator_item_frame_signal(&world, Direction::South, pos),
+            Some(1)
+        );
+        assert_eq!(seen(&sink), [FRAME, FRAME]);
     }
 
     #[test]

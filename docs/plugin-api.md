@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–148 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–151 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -276,6 +276,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 143 | `EntityUnleash` |
 | 144 | `EntityPotionEffect` |
 | 145–148 | `EntityKnockback`、`EntityDropItem`、`EntityToggleGlide`、`EntityToggleSwim` |
+| 149–151 | `EntityInteract`、`PlayerItemFrameChange`、`PlayerNameEntity` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -338,7 +339,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `VaultDisplayItemEvent` | 不做：宝库里转动的展示物品只是外观，不影响奖励 |
 | `BlockFailedDispenseEvent` | 不做：发射器空了只发失败音效，没有可拦的变化 |
 | `BlockLockCheckEvent`、`HopperInventorySearchEvent`、`AnvilDamagedEvent` | 不做：分别是容器上锁判定、漏斗找容器和铁砧耗损，属于容器和物品栏事件 |
-| `EntityInteractEvent`（踩压力板、绊线、海龟蛋） | 不做：实体碰到方块的触发，不是方块变化；踩碎海龟蛋走 61 |
+| `EntityInteractEvent` | 149 `EntityInteract`，压力板和绊线。海龟蛋走 61 |
 | 狐狸摘浆果（Paper 走 `EntityChangeBlockEvent`） | 不做，见 61 那一行 |
 
 #### Paper 玩家、实体和物品栏事件对照
@@ -392,7 +393,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerTakeLecternBookEvent` | 127 `LecternTake` |
 | `PlayerEditBookEvent` | 128 `BookEdit` |
 | `PlayerOpenSignEvent` | 139 `PlayerOpenSign` |
-| `PlayerItemFrameChangeEvent`、`PlayerFlowerPotManipulateEvent`、`PlayerNameEntityEvent` | 还没有。改物品展示框和花盆可以先用 8 `UseBlock` / 10 `UseEntity` 拦 |
+| `PlayerItemFrameChangeEvent`、`PlayerNameEntityEvent` | 150、151 |
+| `PlayerFlowerPotManipulateEvent` | 还没有，可以先用 8 拦 |
 | `PlayerLeashEntityEvent`、`PlayerUnleashEntityEvent` | 141 `PlayerLeashEntity`、142 `PlayerUnleashEntity` |
 | `EntityUnleashEvent` | 143 `EntityUnleash` |
 | `PlayerItemCooldownEvent` | 140 `PlayerItemCooldown` |
@@ -427,7 +429,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `EntityPotionEffectEvent` | 144 `EntityPotionEffect` |
 | `EntityKnockbackEvent`、`EntityDropItemEvent`、`EntityToggleGlideEvent`、`EntityToggleSwimEvent` | 145–148 |
 | `EntityRegainHealthEvent`、`EntityAirChangeEvent`、`EntityExhaustionEvent`、`EntityPortalEnterEvent`、`EntityInsideBlockEvent` | 不接：每刻每个实体都要过，是热路径 |
-| `EntityInteractEvent`（踩压力板、绊线） | 还没有；踩坏耕地是 61 |
+| `EntityInteractEvent` | 149 `EntityInteract`，压力板和绊线。海龟蛋走 61 |
 | `SheepDyeWoolEvent`、`SheepRegrowWoolEvent`、`SlimeSplitEvent`、`CreeperPowerEvent`、`PigZapEvent`、`PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`StriderTemperatureChangeEvent`、`BatToggleSleepEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent`、`ArrowBodyCountChangeEvent` | 还没有。羊吃草长毛是 61；史莱姆分裂、闪电转化的新实体可以用 27 拦 |
 | `PotionSplashEvent`、`LingeringPotionSplashEvent`、`AreaEffectCloudApplyEvent`、`ExpBottleEvent`、`FireworkExplodeEvent` | 还没有；命中本身可以用 44 `ProjectileHit` 拦 |
 | `EntityPlaceEvent` | 还没有；放下的船、矿车、盔甲架、末影水晶会走 27 |
@@ -514,6 +516,14 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 147 在玩家开始或结束滑翔前、148 在玩家和溺尸切换游泳状态前各问一次。取消保留原状态，条件持续时下次更新重新判定。浸水和溅水独立更新。
 
+### 触发方块与实体交互
+
+149–151 均可取消，只读本岛已加载方块。触发和交互由持岛线程执行，不额外改变实体驱动。
+
+149 在压力板统计时逐个询问符合触发条件的实体或玩家，取消只从本次计数排除它。普通板仅在初次按下时询问，测重板复查时重新统计。绊线仅在未通电且没有计划刻时询问接触者，取消不通电、不排复查。
+
+150 的 `FRAME_INSERT`、`FRAME_ROTATE`、`FRAME_REMOVE` 对应玩家放入、旋转、击落展示品。取消保留框、物品和比较器输出。拆框、爆炸不算取物。151 在使用带自定义名的命名牌前提供目标和新名字（SNBT 文本组件，回调期借用），取消不设名、不标持久、不扣物品。
+
 ### 137–144 的固定工作量核对
 
 `status_path_allocations` 在同一线程上给每条路径执行 512 轮。先用相同的实体标识预热掉落物索引，再重放实体随机种子，最后确认 512 份断绳掉落物都已登记。无监听时，增量按基线与改后版本交替两次比较。以下为一次 64 位优化构建实测，计数包含游戏路径自身的分配。
@@ -556,7 +566,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–148 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–99、130、139、141–142 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–99、130、139、141–142、149–151 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。

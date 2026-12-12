@@ -65,10 +65,19 @@ fn signal_strength(
 ) -> i32 {
     let block = state.block();
     let area = touch_aabb(pos);
+    use crate::block_hooks::{BlockChange, TRIGGER};
+    let watched = world.watches(TRIGGER);
+    let accepts = |entity| !world.vetoes(BlockChange::Trigger { entity, pos, state });
     if state.class() == BlockClass::WeightedPressurePlateBlock {
         // `WeightedPressurePlateBlock`：数全部实体，按 `maxWeight` 折成 1..=15。
         let max_weight = field_int(block, "maxWeight");
-        let found = count_entities(world, area, ticking, |entity| !entity.ignores_triggers);
+        let found = if watched {
+            count_entities(world, area, ticking, |entity, id| {
+                !entity.ignores_triggers && accepts(id)
+            })
+        } else {
+            count_entities(world, area, ticking, |entity, _| !entity.ignores_triggers)
+        };
         let count = i32::try_from(found).unwrap_or(i32::MAX).min(max_weight);
         if count <= 0 {
             return 0;
@@ -78,9 +87,16 @@ fn signal_strength(
     }
     // `PressurePlateBlock`：`EVERYTHING` 数 `Entity`，`MOBS` 只数 `LivingEntity`。
     let living_only = field_name(block, "type.pressurePlateSensitivity") == "mobs";
-    let found = count_entities(world, area, ticking, |entity| {
+    let eligible = |entity: entity_inside::Candidate| {
         !entity.ignores_triggers && (entity.living || !living_only)
-    });
+    };
+    let found = if watched && ticking.is_some() {
+        count_entities(world, area, ticking, |entity, id| {
+            eligible(entity) && accepts(id)
+        })
+    } else {
+        count_entities(world, area, ticking, |entity, _| eligible(entity))
+    };
     if found > 0 { 15 } else { 0 }
 }
 
@@ -286,6 +302,28 @@ mod tests {
         world.tick_entities();
         let effects = world.into_effects();
         sounds(&effects)
+    }
+
+    #[test]
+    fn trigger_veto_excludes_each_eligible_plate_candidate() {
+        use crate::block_hooks::{
+            TRIGGER,
+            tests::{listen, seen},
+        };
+        for plate in [
+            blocks::STONE_PRESSURE_PLATE,
+            blocks::LIGHT_WEIGHTED_PRESSURE_PLATE,
+        ] {
+            let mut level = level_with(plate);
+            let sink = listen(&mut level, TRIGGER, None);
+            let mut ticks = BlockTicks::new();
+            let pig = no_ai(Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64., 0.5)));
+            let played = tick_with(&mut level, &mut ticks, vec![pig]);
+            assert_eq!(seen(&sink), [TRIGGER]);
+            assert_eq!(super::signal_for_state(level.get(PLATE)), 0);
+            assert!(played.is_empty());
+            assert!(!ticks.has_scheduled_tick(PLATE, level.get(PLATE).block_id()));
+        }
     }
 
     #[test]

@@ -725,6 +725,9 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "EntityDropItem",
     "EntityToggleGlide",
     "EntityToggleSwim",
+    "EntityInteract",
+    "PlayerItemFrameChange",
+    "PlayerNameEntity",
     "command",
     "suggestion",
     "task",
@@ -1270,7 +1273,10 @@ EntityPotionEffect:ENTITY_POTION_EFFECT,
 EntityKnockback:ENTITY_KNOCKBACK,
 EntityDropItem:ENTITY_DROP_ITEM,
 EntityToggleGlide:ENTITY_TOGGLE_GLIDE,
-EntityToggleSwim:ENTITY_TOGGLE_SWIM);
+EntityToggleSwim:ENTITY_TOGGLE_SWIM,
+EntityInteract:ENTITY_INTERACT,
+PlayerItemFrameChange:PLAYER_ITEM_FRAME_CHANGE,
+PlayerNameEntity:PLAYER_NAME_ENTITY);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

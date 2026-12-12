@@ -485,6 +485,63 @@ impl EntityBridge {
                     dimension: d,
                 },
             ),
+            BlockChange::Trigger {
+                entity,
+                pos,
+                state: block,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::EntityInteract {
+                    header: header::<abi::EntityInteract>(),
+                    entity: entity_handle(entity),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                },
+            ),
+            BlockChange::Frame {
+                player,
+                frame,
+                item_id,
+                action,
+                ..
+            } => {
+                use mc_bamboo_blocks::block_hooks::FrameAction;
+                self.event(
+                    owner,
+                    world,
+                    dim,
+                    abi::PlayerItemFrameChange {
+                        header: header::<abi::PlayerItemFrameChange>(),
+                        player: entity_handle(player),
+                        frame: entity_handle(frame),
+                        item_id,
+                        action: match action {
+                            FrameAction::Insert => abi::FRAME_INSERT,
+                            FrameAction::Rotate => abi::FRAME_ROTATE,
+                            FrameAction::Remove => abi::FRAME_REMOVE,
+                        },
+                    },
+                )
+            }
+            BlockChange::Name {
+                player,
+                entity,
+                name,
+                ..
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::PlayerNameEntity {
+                    header: header::<abi::PlayerNameEntity>(),
+                    player: entity_handle(player),
+                    entity: entity_handle(entity),
+                    name: abi::Str::borrowed(&name.to_snbt()),
+                },
+            ),
             BlockChange::OpenSign { player, pos, front } => self.event(
                 owner,
                 world,
