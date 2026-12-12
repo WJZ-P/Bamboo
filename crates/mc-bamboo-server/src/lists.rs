@@ -319,10 +319,15 @@ fn parse_whitelist(entries: &[Value]) -> Vec<NameAndId> {
 /// 官方 `BanListEntry(JsonObject)`。日期格式 `yyyy-MM-dd HH:mm:ss Z`。
 fn ban_entry(object: &Map<String, Value>) -> BanEntry {
     let text = |key: &str| object.get(key).and_then(Value::as_str).map(str::to_owned);
-    let created = text("created").unwrap_or_default();
+    let created = ban_date(
+        text("created")
+            .as_deref()
+            .and_then(parse_ban_date)
+            .unwrap_or_else(mc_bamboo_game::admin::now_millis),
+    );
     let source = text("source").unwrap_or_else(|| "(Unknown)".to_owned());
-    let expires = text("expires").filter(|value| value != "forever");
-    let expires_millis = expires.as_deref().and_then(parse_ban_date);
+    let expires_millis = text("expires").as_deref().and_then(parse_ban_date);
+    let expires = expires_millis.map(ban_date);
     BanEntry {
         created,
         source,
@@ -359,15 +364,17 @@ fn ops_json(snapshot: &AdminSnapshot) -> Value {
 fn ban_fields(ban: &BanListEntry, object: &mut Map<String, Value>) {
     object.insert(
         "created".to_owned(),
-        Value::String(ban.entry.created.clone()),
+        Value::String(ban_date(
+            parse_ban_date(&ban.entry.created).unwrap_or_else(mc_bamboo_game::admin::now_millis),
+        )),
     );
     object.insert("source".to_owned(), Value::String(ban.entry.source.clone()));
     object.insert(
         "expires".to_owned(),
         Value::String(
             ban.entry
-                .expires
-                .clone()
+                .expires_millis
+                .map(ban_date)
                 .unwrap_or_else(|| "forever".to_owned()),
         ),
     );

@@ -126,7 +126,7 @@ fn banned_players_round_trip_with_forever_and_reason() {
         BanListEntry {
             name: "Alex".to_owned(),
             entry: BanEntry {
-                created: "2026-09-15 11:20:48 +0000".to_owned(),
+                created: ban_date(parse_ban_date("2026-09-15 11:20:48 +0000").unwrap()),
                 source: "Steve".to_owned(),
                 expires: None,
                 expires_millis: None,
@@ -152,7 +152,15 @@ fn banned_players_round_trip_with_forever_and_reason() {
 fn ban_dates_parse_and_format_like_the_official_pattern() {
     let text = "2026-09-15 11:20:48 +0000";
     let millis = parse_ban_date(text).expect("官方日期格式应该能解析");
-    assert_eq!(ban_date(millis), text);
+    assert_eq!(parse_ban_date(&ban_date(millis)), Some(millis));
+    assert_eq!(
+        ban_date(millis),
+        chrono::DateTime::from_timestamp_millis(millis)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M:%S %z")
+            .to_string()
+    );
     assert_eq!(parse_ban_date("forever"), None);
     assert_eq!(
         parse_ban_date("2026-09-15 11:20:48 -0500"),
@@ -257,7 +265,7 @@ fn ip_bans_skip_a_missing_reason_and_escape_like_gson() {
             BanListEntry {
                 name: ip.to_owned(),
                 entry: BanEntry {
-                    created: "2026-09-15 11:20:48 +0000".to_owned(),
+                    created: ban_date(parse_ban_date("2026-09-15 11:20:48 +0000").unwrap()),
                     source: "Server".to_owned(),
                     expires: None,
                     expires_millis: None,
@@ -279,4 +287,42 @@ fn ip_bans_skip_a_missing_reason_and_escape_like_gson() {
     assert_eq!(text.matches("\"reason\"").count(), 1);
     assert!(text.contains(r#""reason": "\u003ca \u0026 \u0027b\u0027\u003e\u003d\u2028\u0001""#));
     assert_eq!(lists.load().ip_bans, state.ip_bans);
+}
+
+#[cfg(unix)]
+#[test]
+fn ban_dates_follow_local_winter_and_summer_offsets() {
+    if std::env::var_os("BAMBOO_TEST_BAN_ZONE").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .env("TZ", "America/New_York")
+            .env("BAMBOO_TEST_BAN_ZONE", "1")
+            .arg("--exact")
+            .arg("lists::tests::ban_dates_follow_local_winter_and_summer_offsets")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let dir = temp_dir();
+    let _cleanup = Cleanup(dir.clone());
+    let lists = ListDirectory::at(&dir);
+    fs::write(dir.join(IP_BANS_FILE), r#"[{"ip":"127.0.0.1","created":"2026-01-01 01:02:03 +0000","expires":"2026-09-15 11:20:48 +0000"}]"#).unwrap();
+    let snapshot = lists.load();
+    let entry = &snapshot.ip_bans["127.0.0.1"].entry;
+    assert_eq!(entry.created, "2025-12-31 20:02:03 -0500");
+    assert_eq!(entry.expires.as_deref(), Some("2026-09-15 07:20:48 -0400"));
+    assert_eq!(
+        entry.expires_millis,
+        parse_ban_date("2026-09-15 11:20:48 +0000")
+    );
+    lists.save(
+        &snapshot,
+        AdminChanges {
+            ip_bans: true,
+            ..Default::default()
+        },
+    );
+    let data: Value = serde_json::from_slice(&fs::read(dir.join(IP_BANS_FILE)).unwrap()).unwrap();
+    assert_eq!(data[0]["created"], "2025-12-31 20:02:03 -0500");
+    assert_eq!(data[0]["expires"], "2026-09-15 07:20:48 -0400");
 }

@@ -465,11 +465,21 @@ pub fn now_millis() -> i64 {
 }
 
 /// 官方 `BanListEntry.DATE_FORMAT` 是 `yyyy-MM-dd HH:mm:ss Z`。
-/// 服务端用本地时区写，读入时按同样的格式解析；这里的实现用 UTC 的 `+0000`。
+/// 写入使用该时刻的本地时区偏移，读取使用文本携带的偏移。
+/// Write the local offset at the instant and parse the offset supplied in the file.
 pub const BAN_DATE_FORMAT: &str = "%Y-%m-%d %H:%M:%S %z";
 
-/// 把毫秒时间戳写成官方的日期文本。天数换算用 civil_from_days，不需要额外依赖。
+/// 把毫秒时间戳按服务端本地时区写成官方的日期文本。
+/// Format a millisecond timestamp in the server time zone.
 pub fn ban_date(millis: i64) -> String {
+    if let Some(time) = chrono::DateTime::from_timestamp_millis(millis) {
+        return time
+            .with_timezone(&chrono::Local)
+            .format(BAN_DATE_FORMAT)
+            .to_string();
+    }
+    // 毫秒值超出本地日历能表示的范围时，仍保留原时刻。
+    // Preserve the instant even outside the range of the local calendar.
     let seconds = millis.div_euclid(1000);
     let days = seconds.div_euclid(86_400);
     let within = seconds.rem_euclid(86_400);
@@ -482,8 +492,7 @@ pub fn ban_date(millis: i64) -> String {
     )
 }
 
-/// 官方日期文本到毫秒。解析不了时返回 `None`，和官方 `SimpleDateFormat.parse`
-/// 失败后回到 `new Date()` / `null` 的宽松处理不同，见 README。
+/// 官方日期文本到毫秒。解析失败时由名单读取方补创建时间或清空到期时间。
 pub fn parse_ban_date(text: &str) -> Option<i64> {
     if !text.is_char_boundary(20) || text.len() < 20 {
         return None;
