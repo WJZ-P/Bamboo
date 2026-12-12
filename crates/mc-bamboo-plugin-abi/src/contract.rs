@@ -1221,9 +1221,8 @@ macro_rules! records {
             /// Read the current event's items, including this listener's pending edit; too small a
             /// buffer gets the total and TOO_OLD.
             EventItemsFn(out: *mut Item, capacity: u32, count: *mut u32) -> Status);
-        callback!(/// 替换当前事件的物品列表：不能比原列表长，物品编号必须有效、数量 1–99。
-            /// Replace the current event's items: no longer than the original list, valid item
-            /// ids and counts from 1 to 99.
+        callback!(/// 替换当前物品列表，长度不得增加，只允许有效的非空气物品，数量 1–99。
+            /// Replace the current list without growing it. Use valid non-air ids and counts of 1–99.
             SetEventItemsFn(items: *const Item, count: u32) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
@@ -1423,11 +1422,11 @@ macro_rules! records {
                 event_blocks: Option<EventBlocksFn>,
                 /// 把当前事件的格列表换成其中一部分 / Narrow the current event's cell list.
                 set_event_blocks: Option<SetEventBlocksFn>,
-                /// 读取当前事件的可改数值（方块经验、燃烧时间） / Read the current event's editable amount.
+                /// 读取当前事件的可改数值 / Read the current event's editable amount.
                 event_amount: Option<EventAmountFn>,
                 /// 改当前事件的可改数值 / Replace the current event's editable amount.
                 set_event_amount: Option<SetEventAmountFn>,
-                /// 读取当前事件的物品列表（方块掉落物） / Read the current event's item list.
+                /// 读取当前事件的物品列表 / Read the current event's item list.
                 event_items: Option<EventItemsFn>,
                 /// 替换当前事件的物品列表 / Replace the current event's item list.
                 set_event_items: Option<SetEventItemsFn>,
@@ -2576,7 +2575,8 @@ macro_rules! records {
             });
         number!(/// 玩家钓鱼 / Player fishing.
             PLAYER_FISH: u16 = 100);
-        record!(/// 抛竿、浮漂刻和收竿。登记后本岛实体阶段使用精确驱动，钓到东西时用 event_items 读写收获物 / Cast, bobber tick and reel-in. Listeners require precise entity ticks. Catches use event_items.
+        record!(/// 抛竿、浮漂刻和收竿。登记后本岛实体阶段使用精确驱动，仅 FISH_CAUGHT_FISH 可读写收获物，FISH_FAILED_ATTEMPT 只读。
+            /// Cast, bobber tick and reel-in. Listeners require precise entity ticks. Only FISH_CAUGHT_FISH exposes items. FISH_FAILED_ATTEMPT is read only.
             PlayerFish {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,

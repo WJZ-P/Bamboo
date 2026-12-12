@@ -1,5 +1,5 @@
-//! 世界发起的方块事件：位置列表视图和爆炸列表的读写。
-//! World-driven block events: position list views and explosion list edits.
+//! 事件的坐标视图、可改数值、格列表和物品列表。
+//! Position views, editable amounts, cells and items in events.
 use crate::{Api, Status, abi, context::result};
 
 /// 宿主借出的 `BlockPos` 数组，只在回调期间有效。 / A borrowed `BlockPos` array.
@@ -63,11 +63,13 @@ impl Api {
         result(unsafe { set(value) })
     }
 
-    /// 读取当前事件的物品列表（编号和数量），含本监听器尚未提交的修改。只在
-    /// `BlockDropItem`（方块的掉落物）回调里可用。
+    /// 读取当前物品编号和数量，含本监听器尚未提交的修改。适用于
+    /// `BlockDropItem`、`BlockShearEntity`、`CrafterCraft`、`BlockDispenseLoot`、
+    /// `PlayerHarvestBlock`、`PlayerShearEntity` 和 `PlayerFish` 的 `FISH_CAUGHT_FISH`。
+    /// 其他事件和状态返回 `UNAVAILABLE`。
     ///
-    /// Read the current event's items (id and count), including this listener's pending
-    /// edit. Available in `BlockDropItem` (a broken block's drops).
+    /// Read item ids and counts including pending edits for drops, shearing, crafting,
+    /// dispensed loot, harvesting and caught fish. Other events and states return `UNAVAILABLE`.
     pub fn event_items(self) -> Result<Vec<abi::Item>, Status> {
         let read = self.0.event_items.ok_or(Status::TOO_OLD)?;
         let mut count = 0;
@@ -82,14 +84,13 @@ impl Api {
         Ok(items)
     }
 
-    /// 替换当前事件的物品列表：不能比原列表长，编号必须是有效物品，数量 1–99；空列表清空。
-    /// 第 `i` 项和原来第 `i` 项编号相同时保留原来的组件，否则是不带组件的新物品。
-    /// 修改在本监听器正常返回后生效，观察监听器的修改被丢弃。
+    /// 替换物品列表，长度最多为当前长度，空列表清空。只允许有效的非空气物品，数量 1–99。
+    /// 与本监听器开始时同一位置的物品编号相同就保留其组件，否则用新物品的默认组件。
+    /// 只有成功返回的普通监听器能提交修改。
     ///
-    /// Replace the item list: no longer than the original, valid ids, counts 1–99; empty
-    /// clears it. Entry `i` keeps the original components when its id matches the original
-    /// entry `i`, otherwise it is a plain new stack. Commits when a non-monitor listener
-    /// returns OK.
+    /// Replace up to the current item count or clear with an empty list. Use valid non-air
+    /// ids and counts of 1–99. Matching the id at the same index on listener entry preserves
+    /// components. Other entries use defaults. Only successful non-monitor listeners commit.
     pub fn set_event_items(self, items: &[abi::Item]) -> Result<(), Status> {
         let set = self.0.set_event_items.ok_or(Status::TOO_OLD)?;
         let count = u32::try_from(items.len()).map_err(|_| Status::INVALID)?;

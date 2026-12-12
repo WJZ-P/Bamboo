@@ -14,8 +14,8 @@ pub(super) struct BlockAccess<'a, 'w> {
     pub(super) items: Option<Items<'a>>,
 }
 
-/// 事件的物品列表（方块掉落物）、原长度和本监听器尚未提交的修改。
-/// The event's item list (block drops), its original length and this listener's pending edit.
+/// 事件的物品列表、原长度和本监听器尚未提交的修改。
+/// The event's item list, its original length and this listener's pending edit.
 pub(super) struct Items<'a> {
     stacks: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     limit: usize,
@@ -1157,7 +1157,11 @@ impl EntityBridge {
                     state: fish as u8,
                     hand: hand as u8,
                 };
-                self.items(owner, world, dim, items, e)
+                if fish == mc_bamboo_blocks::block_hooks::FishState::CaughtFish {
+                    self.items(owner, world, dim, items, e)
+                } else {
+                    self.event(owner, world, dim, e)
+                }
             }
             BlockChange::Damage {
                 player,

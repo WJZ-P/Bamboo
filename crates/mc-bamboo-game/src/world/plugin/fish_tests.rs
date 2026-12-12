@@ -35,6 +35,12 @@ impl Plugin for Angler {
         let EventData::PlayerFish(fish) = event.data else {
             return Ok(());
         };
+        assert_eq!(self.0.set_event_amount(0), Err(Status::UNAVAILABLE));
+        assert_eq!(self.0.set_event_blocks(&[]), Err(Status::UNAVAILABLE));
+        if fish.state != abi::FISH_CAUGHT_FISH {
+            assert_eq!(self.0.set_event_items(&[]), Err(Status::UNAVAILABLE));
+            assert!(matches!(self.0.event_items(), Err(Status::UNAVAILABLE)));
+        }
         let mut seen = SEEN.lock().unwrap();
         let first = !seen.contains(&fish.state);
         seen.push(fish.state);
