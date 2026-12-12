@@ -257,19 +257,26 @@ fn ban_ip_info_joins_display_names() {
 /// The `commands.version.build_time` argument follows `Date.toString()` (UTC).
 #[test]
 fn build_time_reads_like_java_date() {
+    use jiff::tz::TimeZone;
+    let utc = |iso| super::java_date_text(iso, TimeZone::UTC);
     assert_eq!(
-        super::java_date_text(crate::admin::BUILD_TIME).as_deref(),
+        utc(crate::admin::BUILD_TIME).as_deref(),
         Some("Tue Sep 15 11:20:48 UTC 2026")
     );
     assert_eq!(
-        super::java_date_text("2000-02-29T00:00:01+00:00").as_deref(),
+        utc("2000-02-29T00:00:01+00:00").as_deref(),
         Some("Tue Feb 29 00:00:01 UTC 2000")
     );
     assert_eq!(
-        super::java_date_text("1970-01-01T00:00:00+00:00").as_deref(),
+        utc("1970-01-01T00:00:00+00:00").as_deref(),
         Some("Thu Jan 01 00:00:00 UTC 1970")
     );
-    assert_eq!(super::java_date_text("2026-13-01T00:00:00+00:00"), None);
+    assert_eq!(utc("2026-13-01T00:00:00+00:00"), None);
+    let eastern = TimeZone::posix("EST5EDT,M3.2.0,M11.1.0").unwrap();
+    assert_eq!(
+        super::java_date_text(crate::admin::BUILD_TIME, eastern).as_deref(),
+        Some("Tue Sep 15 07:20:48 EDT 2026")
+    );
 }
 
 #[test]

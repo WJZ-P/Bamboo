@@ -2222,7 +2222,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `/transfer` 发 `ClientboundTransferPacket`（主机名、端口，默认 25565），`/version` 按官方 `VersionCommand.dumpVersion` 的行序打印；版本信息用 `mc-bamboo-data` 的常量，`series`、`build_time`、两个 `pack_version` 按 26.3 官方 `version.json` 固定，测试会读官方 jar 逐个对照。
   名字参数用官方 `GameProfileArgument`：`@` 开头按玩家选择器解析，在线玩家按名字解析；离线模式不在线的名字用官方 `UUIDUtil.createOfflinePlayerUUID`（`OfflinePlayer:<name>` 的 MD5）。正版模式按官方 `CachedUserNameToIdResolver` 维护一份「进过服的玩家 名字→UUID」缓存：`Join` 时记下、一个月后过期，照官方格式（紧凑 JSON，`uuid` / `name` / `expiresOn`，最近用过的 1000 条在前）存进服务器目录的 `usercache.json`，开服读回，写盘同样在连接层的名单线程上；在线玩家查不到时先查这份缓存（过期的删掉当查不到），再查不到就按官方「查不到」报 `argument.player.unknown`（Bamboo 没有 Mojang 档案查询，也不从白名单猜 UUID）。`ban-ip` / `pardon-ip` 的 target 是 IP 或在线玩家名（用连接层报来的对端 IP）。
   `/save-all [flush]`、`/save-on`、`/save-off` 按官方消息和权限等级 4 实现，见「存档」一节
-  （成功消息在本次保存的 IO 栅栏回执后才发，差异记在已知限制里）。`/ban-ip` 的 `commands.banip.info` 照官方 `EntitySelector.joinNames` 用灰色 `", "` 连接各人的显示名；`/version` 的 `build_time` 照 `Date.toString()` 写成 `Tue Sep 15 11:20:48 UTC 2026`（已知差异：官方按 JVM 默认时区写，Bamboo 一律按 UTC）。
+  （成功消息在本次保存的 IO 栅栏回执后才发，差异记在已知限制里）。`/ban-ip` 的 `commands.banip.info` 照官方 `EntitySelector.joinNames` 用灰色 `", "` 连接各人的显示名；`/version` 的 `build_time` 照 `Date.toString()` 按服务器本地时区显示，使用构建日期当天的时区缩写。
   控制台命令（照官方 `DedicatedServer` 的 "Server console handler" 线程）：命令行版起一条
   单独的线程读 stdin，每行当作服务器控制台的命令，经 `Inbound::ConsoleCommand` 交给世界线程
   执行，世界线程从不读 stdin。来源是官方 `CommandSourceStack` 的服务器来源：名字 `Server`、

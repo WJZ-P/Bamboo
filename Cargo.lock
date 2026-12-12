@@ -2152,6 +2152,7 @@ dependencies = [
  "bamboo-plugin",
  "chrono",
  "flate2",
+ "jiff",
  "libc",
  "mc-bamboo-advancements",
  "mc-bamboo-blocks",

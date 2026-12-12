@@ -22,6 +22,7 @@ pipeline-bench = ["mc-bamboo-world/pipeline-bench", "mc-bamboo-core/scope-profil
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2.workspace = true
+jiff = { version = "0.2", default-features = false, features = ["tz-system", "tzdb-zoneinfo"] }
 mc-bamboo-advancements.workspace = true
 mc-bamboo-blocks.workspace = true
 mc-bamboo-loot.workspace = true

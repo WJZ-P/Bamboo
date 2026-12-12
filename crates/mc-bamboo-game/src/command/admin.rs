@@ -1091,10 +1091,11 @@ fn version_lines() -> Vec<Component> {
     ));
     lines.push(Component::translate(
         "commands.version.build_time",
-        [
-            Component::text(java_date_text(BUILD_TIME).unwrap_or_else(|| BUILD_TIME.to_owned()))
-                .into(),
-        ],
+        [Component::text(
+            java_date_text(BUILD_TIME, jiff::tz::TimeZone::system())
+                .unwrap_or_else(|| BUILD_TIME.to_owned()),
+        )
+        .into()],
     ));
     lines.push(Component::translate(
         "commands.version.pack.resource",
@@ -1108,36 +1109,16 @@ fn version_lines() -> Vec<Component> {
     lines
 }
 
-/// 官方 `Component.translationArg(Date)` 是 `Date.toString()` 的纯文本：
-/// `EEE MMM dd HH:mm:ss zzz yyyy`。官方按 JVM 默认时区写，这里一律按 UTC 写。
-/// `iso` 是 `version.json` 的 `yyyy-MM-ddTHH:mm:ss+00:00`，读不懂时是 `None`。
-///
-/// Vanilla `Component.translationArg(Date)` is the plain text of `Date.toString()`:
-/// `EEE MMM dd HH:mm:ss zzz yyyy`. Vanilla uses the JVM default time zone; this always
-/// writes UTC. `iso` is `version.json`'s `yyyy-MM-ddTHH:mm:ss+00:00`; `None` if unreadable.
-fn java_date_text(iso: &str) -> Option<String> {
-    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    let (date, time) = iso.strip_suffix("+00:00")?.split_once('T')?;
-    let mut date = date.splitn(3, '-').map(str::parse::<i64>);
-    let (year, month, day) = (date.next()?.ok()?, date.next()?.ok()?, date.next()?.ok()?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || time.len() != 8 {
-        return None;
-    }
-    // 公历日期到 1970-01-01 起的天数（Howard Hinnant 的 days_from_civil）。
-    // Civil date to days since 1970-01-01 (Howard Hinnant's days_from_civil).
-    let shifted = if month <= 2 { year - 1 } else { year };
-    let era = shifted.div_euclid(400);
-    let year_of_era = shifted - era * 400;
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    let days = era * 146_097 + day_of_era - 719_468;
-    let weekday = DAYS[days.rem_euclid(7) as usize];
-    let month = MONTHS[(month - 1) as usize];
-    Some(format!("{weekday} {month} {day:02} {time} UTC {year}"))
+/// `Date.toString()` 用构建时刻所在时区的缩写，包括当时生效的夏令时。
+/// `Date.toString()` uses the zone abbreviation in effect at the build instant, including DST.
+fn java_date_text(iso: &str, zone: jiff::tz::TimeZone) -> Option<String> {
+    let instant = iso.parse::<jiff::Timestamp>().ok()?;
+    Some(
+        instant
+            .to_zoned(zone)
+            .strftime("%a %b %d %H:%M:%S %Z %Y")
+            .to_string(),
+    )
 }
 
 #[cfg(test)]
