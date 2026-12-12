@@ -1171,17 +1171,22 @@ pub(super) fn bright_spawn_rules(
 /// has block-light limit 0 and test `uniform(0, 7)`, the Nether limit 15 (block light is
 /// not read) and constant 7, the End limit 0 and constant 15. Constants draw nothing.
 pub(crate) fn is_dark_enough_to_spawn(world: &World, pos: BlockPos) -> bool {
+    // 一次规则检查里光照不会变。方块光仍然按需读，天空光就能拦下的候选不读它。
+    // Light is stable during this check. Keep block light lazy for sky rejections.
+    let sky = world.brightness(LightLayer::Sky, pos);
+    let block = std::cell::LazyCell::new(|| world.brightness(LightLayer::Block, pos));
     dark_enough_to_spawn(
         world.dimension(),
         world.random(),
-        || world.brightness(LightLayer::Sky, pos),
-        || world.brightness(LightLayer::Block, pos),
+        || sky,
+        || *block,
         || {
-            if world.is_thundering() {
-                world.max_local_raw_brightness_with(pos, 10)
+            let darken = if world.is_thundering() {
+                10
             } else {
-                world.max_local_raw_brightness(pos)
-            }
+                world.sky_darken()
+            };
+            (*block).max(sky - darken)
         },
     )
 }
@@ -1509,6 +1514,46 @@ mod tests {
         assert!(!check(&NETHER, 8));
         assert!(check(&END, 0));
         assert!(!check(&END, 1));
+    }
+
+    #[test]
+    fn monster_light_reuse_matches_raw_brightness_and_random_draws() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let pos = BlockPos::new(0, 64, 0);
+        for dimension in [&OVERWORLD, &NETHER, &END] {
+            for (darken, thunder) in [(0, 0.0), (4, 0.0), (11, 0.0), (2, 1.0)] {
+                let mut level = TestLevel::new();
+                level.dimension = dimension;
+                level.sky_darken = darken;
+                level.weather.rain_level = 1.0;
+                level.weather.thunder_level = thunder;
+                for sky in 0..=15 {
+                    for block in [0, 1, 7, 8, 15] {
+                        level.light = Some((sky, block));
+                        let mut ticks = BlockTicks::new();
+                        let world = World::new(&mut level, &mut ticks);
+                        let expected_rng = world.random().clone();
+                        for _ in 0..8 {
+                            let expected = dark_enough_to_spawn(
+                                dimension,
+                                &expected_rng,
+                                || world.brightness(LightLayer::Sky, pos),
+                                || world.brightness(LightLayer::Block, pos),
+                                || {
+                                    if world.is_thundering() {
+                                        world.max_local_raw_brightness_with(pos, 10)
+                                    } else {
+                                        world.max_local_raw_brightness(pos)
+                                    }
+                                },
+                            );
+                            assert_eq!(is_dark_enough_to_spawn(&world, pos), expected);
+                            assert_eq!(world.random().seed(), expected_rng.seed());
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn player(uid: i32, position: Vec3) -> PlayerView {
