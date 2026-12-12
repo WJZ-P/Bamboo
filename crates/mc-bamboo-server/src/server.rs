@@ -1429,13 +1429,31 @@ mod tests {
 
     #[tokio::test]
     async fn management_socket_authenticates_before_dispatch_and_streams_notifications() {
-        let listener = TcpListener::bind("127.0.0.1:39250").await.unwrap();
-        let cfg = crate::ManagementConfig {
-            host: "127.0.0.1".into(),
-            port: 39251,
+        check_management_socket(crate::ManagementConfig {
             tls_enabled: false,
+            port: 39251,
             ..Default::default()
-        };
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn management_tls_authenticates_and_serves_requests() {
+        check_management_socket(crate::ManagementConfig {
+            tls_enabled: true,
+            port: 39253,
+            keystore: concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/localhost.p12").into(),
+            keystore_password: "test-only".into(),
+            ..Default::default()
+        })
+        .await;
+    }
+
+    async fn check_management_socket(mut cfg: crate::ManagementConfig) {
+        cfg.host = "127.0.0.1".into();
+        let listener = TcpListener::bind((cfg.host.as_str(), cfg.port as u16 - 1))
+            .await
+            .unwrap();
         let config = ServerConfig {
             management: Some(Box::new(cfg.clone())),
             ..Default::default()
@@ -1447,37 +1465,105 @@ mod tests {
             .await
             .unwrap();
         let hub = server.shared.management.as_ref().unwrap();
-        let service = hub.service();
-        timeout(DEADLINE,async{
-            let mut socket=TcpStream::connect("127.0.0.1:39251").await.unwrap();
-            socket.write_all(format!("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {}\r\n\r\n",cfg.secret).as_bytes()).await.unwrap();
-            let mut data=Vec::new();
-            while !data.ends_with(b"\r\n\r\n"){data.push(socket.read_u8().await.unwrap());}
-            assert!(data.starts_with(b"HTTP/1.1 101"));
-            let request=br#"{"jsonrpc":"2.0","id":5,"method":"players"}"#;
-            socket.write_all(&[129,128|request.len() as u8,0,0,0,0]).await.unwrap();
-            socket.write_all(request).await.unwrap();
-            let request=loop{
-                if let Some(message)=server.inbox.try_recv(){break message.message;}
-                tokio::task::yield_now().await;
-            };
-            let Inbound::Management(request)=request else{panic!("管理请求")};
-            assert_eq!(request.method,"players");
-            (request.reply)(Ok(json!([])));
-            async fn read_text(socket:&mut TcpStream)->Value {
-                assert_eq!(socket.read_u8().await.unwrap(),129);
-                let mut frame=vec![0;socket.read_u8().await.unwrap() as usize];
-                socket.read_exact(&mut frame).await.unwrap();
-                serde_json::from_slice(&frame).unwrap()
+        let _service = hub.service();
+        timeout(DEADLINE, async {
+            let socket = TcpStream::connect((cfg.host.as_str(), cfg.port as u16))
+                .await
+                .unwrap();
+            if cfg.tls_enabled {
+                let cert = native_tls::Certificate::from_der(include_bytes!(
+                    "../tests/fixtures/localhost.der"
+                ))
+                .unwrap();
+                let connector = native_tls::TlsConnector::builder()
+                    .disable_built_in_roots(true)
+                    .add_root_certificate(cert)
+                    .build()
+                    .unwrap();
+                let socket = tokio_native_tls::TlsConnector::from(connector)
+                    .connect("localhost", socket)
+                    .await
+                    .unwrap();
+                management_exchange(socket, &server, &cfg.secret).await;
+            } else {
+                management_exchange(socket, &server, &cfg.secret).await;
             }
-            assert_eq!(read_text(&mut socket).await,json!({"id":5,"jsonrpc":"2.0","result":[]}));
-            hub.activity();
-            assert_eq!(read_text(&mut socket).await,json!({"jsonrpc":"2.0","method":"minecraft:notification/server/activity"}));
-            drop(service);
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         stop.cancel();
         tasks.close();
         tasks.wait().await;
+    }
+
+    async fn management_exchange(
+        mut socket: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+        server: &Server,
+        secret: &str,
+    ) {
+        async fn read_text(socket: &mut (impl tokio::io::AsyncRead + Unpin)) -> Value {
+            assert_eq!(socket.read_u8().await.unwrap(), 129);
+            let len = match socket.read_u8().await.unwrap() {
+                126 => socket.read_u16().await.unwrap() as usize,
+                n @ 0..=125 => n as usize,
+                n => panic!("unexpected frame length {n}"),
+            };
+            let mut frame = vec![0; len];
+            socket.read_exact(&mut frame).await.unwrap();
+            serde_json::from_slice(&frame).unwrap()
+        }
+        async fn send(socket: &mut (impl tokio::io::AsyncWrite + Unpin), request: &[u8]) {
+            socket
+                .write_all(&[129, 128 | request.len() as u8, 0, 0, 0, 0])
+                .await
+                .unwrap();
+            socket.write_all(request).await.unwrap();
+        }
+        let upgrade = format!(
+            "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+            Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\
+            Authorization: Bearer {secret}\r\n\r\n"
+        );
+        socket.write_all(upgrade.as_bytes()).await.unwrap();
+        let mut data = Vec::new();
+        while !data.ends_with(b"\r\n\r\n") {
+            data.push(socket.read_u8().await.unwrap());
+        }
+        assert!(data.starts_with(b"HTTP/1.1 101"));
+        send(
+            &mut socket,
+            br#"{"jsonrpc":"2.0","id":4,"method":"rpc.discover"}"#,
+        )
+        .await;
+        let discovery = read_text(&mut socket).await;
+        assert_eq!(discovery["id"], 4);
+        assert_eq!(discovery["jsonrpc"], "2.0");
+        assert_eq!(discovery["result"]["methods"].as_array().unwrap().len(), 89);
+        send(
+            &mut socket,
+            br#"{"jsonrpc":"2.0","id":5,"method":"players"}"#,
+        )
+        .await;
+        let request = loop {
+            if let Some(message) = server.inbox.try_recv() {
+                break message.message;
+            }
+            tokio::task::yield_now().await;
+        };
+        let Inbound::Management(request) = request else {
+            panic!("管理请求")
+        };
+        assert_eq!(request.method, "players");
+        (request.reply)(Ok(json!([])));
+        assert_eq!(
+            read_text(&mut socket).await,
+            json!({"id":5,"jsonrpc":"2.0","result":[]})
+        );
+        server.shared.management.as_ref().unwrap().activity();
+        assert_eq!(
+            read_text(&mut socket).await,
+            json!({"jsonrpc":"2.0","method":"minecraft:notification/server/activity"})
+        );
     }
 
     fn frame(payload: &[u8]) -> Vec<u8> {
