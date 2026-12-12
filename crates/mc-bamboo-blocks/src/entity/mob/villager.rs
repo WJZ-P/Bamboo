@@ -2249,7 +2249,7 @@ pub(crate) fn finalize_spawn(
     group: &mut Option<spawn::SpawnGroup>,
 ) {
     let biome = world.biome_id(entity.block_position());
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         if reason == SpawnReason::Breeding {
             mob.villager.profession = facts::profession_id(facts::NONE_PROFESSION).unwrap_or(0);

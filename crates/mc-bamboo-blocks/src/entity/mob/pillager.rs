@@ -194,7 +194,7 @@ pub(super) fn targets() -> GoalSelector {
 pub(super) fn finalize_spawn(world: &mut World<'_>, entity: &mut Entity, reason: SpawnReason) {
     let special = ((BlockView::effective_difficulty(world, entity.block_position()) - 2.0) / 2.0)
         .clamp(0.0, 1.0);
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         mob.equipment
             .set(EquipmentSlot::MainHand, ItemStack::new(items::CROSSBOW, 1));
@@ -216,7 +216,7 @@ pub(super) fn finalize_spawn(world: &mut World<'_>, entity: &mut Entity, reason:
 fn enchant_spawned_weapon(
     world: &World<'_>,
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     special: f32,
 ) {
     if random.next_float() < 0.25 * special {

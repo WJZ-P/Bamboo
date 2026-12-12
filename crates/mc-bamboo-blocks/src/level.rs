@@ -1221,6 +1221,12 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Level.random` 和 `randValue`，方块逻辑的随机数都从这里取。
     fn random(&self) -> &LevelRandom;
 
+    /// 生物初始化用的随机源。主世界生成区域使用独立的区域随机源。
+    /// Mob initialization draws from the region source during overworld generation.
+    fn mob_spawn_random(&self) -> &dyn crate::random::RandomSource {
+        self.random().source()
+    }
+
     /// 通过游戏层的附魔表执行生成装备附魔。
     ///
     /// Apply the mob-spawn equipment enchantment provider from the game registry.

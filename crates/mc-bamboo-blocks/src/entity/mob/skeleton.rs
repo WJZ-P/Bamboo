@@ -416,7 +416,7 @@ pub(in crate::entity::mob) fn finalize_spawn(world: &mut World<'_>, entity: &mut
     let difficulty = BlockView::difficulty(world);
     let special = ((BlockView::effective_difficulty(world, entity.block_position()) - 2.0) / 2.0)
         .clamp(0.0, 1.0);
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         if let Some(range) = mob.attributes.instance(attribute::FOLLOW_RANGE)
             && range.modifier(super::spawn::RANDOM_SPAWN_BONUS).is_none()
@@ -467,7 +467,7 @@ pub(in crate::entity::mob) fn finalize_spawn(world: &mut World<'_>, entity: &mut
 pub(super) fn enchant_spawn_equipment(
     world: &World<'_>,
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     special: f32,
 ) {
     for (slot, chance) in [
@@ -488,7 +488,7 @@ pub(super) fn enchant_spawn_equipment(
     }
 }
 
-pub(super) fn equip_halloween_head(mob: &mut Mob, random: &crate::random::LegacyRandom) {
+pub(super) fn equip_halloween_head(mob: &mut Mob, random: &dyn crate::random::RandomSource) {
     if random.next_float() < 0.25 {
         let item = if random.next_float() < 0.1 {
             items::JACK_O_LANTERN
@@ -503,7 +503,7 @@ pub(super) fn equip_halloween_head(mob: &mut Mob, random: &crate::random::Legacy
 
 pub(super) fn populate_armor(
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     difficulty: i32,
     special: f32,
 ) {

@@ -77,6 +77,8 @@ struct RegionLevel<'a> {
     height: LevelHeight,
     generator: &'a Generator<'static>,
     random: LevelRandom,
+    region_random: Option<Random>,
+    hut_cat: bool,
     time: GenerationTime,
     rules: BlockGameRules,
     block_entities: BlockEntities,
@@ -110,11 +112,17 @@ impl<'a> RegionLevel<'a> {
                 ^ i64::from(chunk.x).wrapping_mul(0x2F0F_1F25_37C5_4E1B)
                 ^ i64::from(chunk.z).wrapping_mul(0x5851_F42D_4C95_7F2D),
         ));
+        let (random, region_random) = match generator.region_random_at(chunk.x, chunk.z) {
+            Random::Legacy(source) => (LevelRandom::from_source(source), None),
+            source @ Random::Xoroshiro(_) => (LevelRandom::new(0), Some(source)),
+        };
         Self {
             facts,
             height: LevelHeight::of(facts),
             generator,
-            random: region_random(generator, chunk),
+            random,
+            region_random,
+            hut_cat: false,
             time,
             rules: BlockGameRules::vanilla(),
             block_entities: BlockEntities::default(),
@@ -153,20 +161,6 @@ fn strip_uuids(fields: &mut Vec<(String, Tag)>) {
                 }
             }
         }
-    }
-}
-
-/// `WorldGenRegion.random`：下界、末地是 `LegacyRandomSource`，原样当世界随机源；主世界是
-/// Xoroshiro，世界随机源只能是 `LegacyRandom`，就用它的第一个 `long` 当种子（取数和官方不同，
-/// 分布相同）。
-///
-/// `WorldGenRegion.random`: a `LegacyRandomSource` in the nether and end, used
-/// as is; the overworld's is Xoroshiro, which the level random cannot hold, so
-/// its first `long` seeds one (different draws, same distribution).
-fn region_random(generator: &Generator<'static>, chunk: ChunkPos) -> LevelRandom {
-    match generator.region_random_at(chunk.x, chunk.z) {
-        Random::Legacy(source) => LevelRandom::from_source(source),
-        Random::Xoroshiro(source) => LevelRandom::new(source.next_long()),
     }
 }
 
@@ -237,6 +231,30 @@ impl Level for RegionLevel<'_> {
 
     fn random(&self) -> &LevelRandom {
         &self.random
+    }
+
+    fn mob_spawn_random(&self) -> &dyn mc_bamboo_blocks::RandomSource {
+        match &self.region_random {
+            Some(source) => source,
+            None => self.random.source(),
+        }
+    }
+
+    fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        self.hut_cat
+    }
+
+    fn enchant_mob_spawn_equipment(
+        &self,
+        stack: &mut mc_bamboo_protocol::item::ItemStack,
+        special: f32,
+    ) {
+        crate::interaction::level::enchant_spawn_gear(
+            mc_bamboo_loot::LootData::built_in(),
+            stack,
+            special,
+            self.mob_spawn_random(),
+        );
     }
 
     fn difficulty_id(&self) -> i32 {
@@ -324,8 +342,7 @@ pub fn template_entity_entries(
 /// 一起原样还给调用方（第一项）。
 ///
 /// 两类在官方是按各结构件 `addFreshEntityWithPassengers` 的先后交错的；这里先结构件生物、后
-/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别（主世界的区域
-/// 随机源本来就对不上，见 [`region_random`]；下界、末地没有前一类生物）。
+/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别。
 ///
 /// The mobs structures place while chunk `(cx, cz)` runs FEATURES. Those
 /// built by piece code (elder guardians, the swamp hut's witch and cat, the
@@ -411,6 +428,9 @@ fn finalize_structure_mob(
     let kind = MobType::by_entity_type(mob.entity_type)?;
     let (x, y, z) = mob.pos;
     let at = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+    // 只有女巫小屋直接生成猫，变种池仍须取一次 nextInt(1)。
+    // Only huts create a cat in piece code. Its singleton variant pool still draws nextInt(1).
+    level.hut_cat = kind == MobType::Cat;
     let uid = {
         let mut world = World::new(level, ticks);
         let mut entity = world.prepare_entity(Entity::by_mob_type(kind, at));
@@ -427,23 +447,11 @@ fn finalize_structure_mob(
             }
         });
         spawn::finalize_spawn(&mut world, kind, &mut entity, SpawnReason::Structure);
-        if kind == MobType::Cat {
-            // 结构件直接建的猫只有女巫小屋那一只。`cat_variant/all_black` 的生成条件里
-            // `#cats_spawn_as_black`（女巫小屋）的优先级是 1，高过其余所有花色，所以官方小屋里
-            // 的猫必定是黑猫；猫的 `finalize_spawn` 不查结构，这里照数据补上。
-            // The only cat piece code builds is the swamp hut's. `all_black` has
-            // the structure condition `#cats_spawn_as_black` at priority 1, above
-            // every other variant, so vanilla's hut cat is always black; the cat's
-            // `finalize_spawn` does not look at structures, so set it here.
-            let names = mc_bamboo_blocks::entity::mob::cat::variant_names();
-            if let Some(black) = names.iter().position(|name| *name == "minecraft:all_black") {
-                entity.with_mob(|_, mob| mob.cat.variant = black as i32);
-            }
-        }
         let uid = world.add_prepared_entity(entity);
         world.finish_jockeys(uid);
         uid
     };
+    level.hut_cat = false;
     let top = topmost_vehicle(&level.entities, uid);
     let tag = level.entry(top);
     for uid in level.entities.ids() {
@@ -623,6 +631,80 @@ mod tests {
     use crate::world_options::LevelType;
 
     #[test]
+    fn structure_mobs_draw_from_the_region_source_without_reseeding() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(42);
+        with_generator(&config, |generator| {
+            let mut ticks = BlockTicks::new();
+            let mut level = RegionLevel::new(
+                &config,
+                generator,
+                ChunkPos::new(-71, -16),
+                FIRST_ENTITY_ID,
+                TEMPLATE_SALT,
+                GenerationTime::default(),
+            );
+            let expected = generator.region_random_at(-71, -16);
+            assert!(matches!(expected, Random::Xoroshiro(_)));
+            for i in 0..3 {
+                let mob = GeneratedEntity {
+                    entity_type: entity_type::ELDER_GUARDIAN,
+                    pos: (-1136 + i, 50, -256),
+                    persistence_required: true,
+                    full_health: true,
+                };
+                let entry = finalize_structure_mob(&mut level, &mut ticks, &mob).unwrap();
+                let bonus =
+                    (expected.next_double() - expected.next_double()) * 0.114_850_000_000_000_01;
+                let left = expected.next_float() < 0.05;
+                assert_eq!(
+                    field(&entry, "LeftHanded"),
+                    Some(&Tag::Byte(i8::from(left)))
+                );
+                assert_eq!(follow_bonus(&entry), Some(&Tag::Double(bonus)));
+            }
+            assert_eq!(level.mob_spawn_random().next_long(), expected.next_long());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn hard_nether_spawn_equipment_uses_the_enchantment_provider() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = nether(42);
+        let mobs = (0..64)
+            .map(|i| GeneratedEntity {
+                entity_type: entity_type::ZOMBIFIED_PIGLIN,
+                pos: (i % 16, 65, i / 16),
+                persistence_required: true,
+                full_health: false,
+            })
+            .collect::<Vec<_>>();
+        let enchanted = |time| {
+            let (_, entries) = structure_entries_at(&config, 0, 0, &mobs, &[], time);
+            assert_eq!(entries.len(), mobs.len());
+            entries
+                .iter()
+                .filter(|entry| {
+                    field(entry, "equipment")
+                        .and_then(|gear| field(gear, "mainhand"))
+                        .and_then(|stack| field(stack, "components"))
+                        .and_then(|components| field(components, "minecraft:enchantments"))
+                        .is_some()
+                })
+                .count()
+        };
+        assert_eq!(enchanted(GenerationTime::default()), 0);
+        assert!(
+            enchanted(GenerationTime {
+                difficulty: 3,
+                clock: 1_920_000
+            }) > 0
+        );
+    }
+
+    #[test]
     fn generation_difficulty_uses_overworld_time_and_zero_inhabited_ticks() {
         use mc_bamboo_blocks::entity::ctx::BlockView;
         for (config, clock, difficulty, expected) in [
@@ -671,6 +753,22 @@ mod tests {
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
+    }
+
+    fn follow_bonus(tag: &Tag) -> Option<&Tag> {
+        let Tag::List(attributes) = field(tag, "attributes")? else {
+            return None;
+        };
+        let range = attributes
+            .iter()
+            .find(|attr| string(attr, "id") == "minecraft:follow_range")?;
+        let Tag::List(modifiers) = field(range, "modifiers")? else {
+            return None;
+        };
+        let bonus = modifiers
+            .iter()
+            .find(|modifier| string(modifier, "id") == "minecraft:random_spawn_bonus")?;
+        field(bonus, "amount")
     }
 
     fn string(tag: &Tag, key: &str) -> String {

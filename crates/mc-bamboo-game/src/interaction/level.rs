@@ -1246,21 +1246,7 @@ impl Level for RegionLevel<'_> {
         special: f32,
         random: &dyn mc_bamboo_blocks::random::RandomSource,
     ) {
-        use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
-        let levels = mc_bamboo_loot::mob_spawn_enchantments(
-            &self.loot_global.data.loot,
-            &game_stack_to_loot(stack),
-            special,
-            random,
-        );
-        if !levels.is_empty() {
-            let mut patch = stack.patch();
-            patch.put(
-                kinds::ENCHANTMENTS,
-                PatchEntry::Set(ComponentValue::Enchantments(levels)),
-            );
-            (stack.added, stack.removed) = patch.to_opaque();
-        }
+        enchant_spawn_gear(&self.loot_global.data.loot, stack, special, random);
     }
 
     fn random(&self) -> &LevelRandom {
@@ -2781,6 +2767,27 @@ pub(crate) fn player_loot_view(
     let mut view = crate::command::predicate_view::player_entity_view(player);
     crate::command::predicate_view::player_world_fields(chunks, block_entities, player, &mut view);
     view
+}
+
+/// 运行时和生成区域共用同一附魔提供器，取数跟随调用方的随机源。
+/// Both live and generation regions use the provider with the caller's random source.
+pub(crate) fn enchant_spawn_gear(
+    data: &mc_bamboo_loot::LootData,
+    stack: &mut ItemStack,
+    special: f32,
+    random: &dyn mc_bamboo_blocks::RandomSource,
+) {
+    use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
+    let levels =
+        mc_bamboo_loot::mob_spawn_enchantments(data, &game_stack_to_loot(stack), special, random);
+    if !levels.is_empty() {
+        let mut patch = stack.patch();
+        patch.put(
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(levels)),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
 }
 
 /// 游戏里的物品堆变成战利品视角。组件不在这里编码：原样带着网络字节走，谓词真的要读

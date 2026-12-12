@@ -305,7 +305,7 @@ pub(super) fn finalize_spawn(
     entity: &mut Entity,
     reason: SpawnReason,
 ) {
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     if kind == MobType::PiglinBrute {
         let home = GlobalPos {
             dimension: world.dimension().key.to_owned(),
