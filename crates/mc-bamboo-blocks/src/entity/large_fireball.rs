@@ -171,7 +171,11 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
     let griefing = world.block_game_rules().mob_griefing;
     let damage = explosion_source(me, world, owner);
     let source = me.clone().split().public;
-    world.explode_fireball(&source, me.position, power as f32, griefing, damage);
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时不炸，火球照样消失。
+    // The plugin event: refused, nothing explodes and the fireball is still gone.
+    if !world.vetoes_explosion_prime(&source, me.position, power as f32, griefing) {
+        world.explode_fireball(&source, me.position, power as f32, griefing, damage);
+    }
     me.removed = true;
 }
 

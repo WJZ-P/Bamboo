@@ -5723,12 +5723,31 @@ impl<'a> World<'a> {
             }) = projectile
             && let EntityKind::Minecart(cart) = &entity.kind
         {
-            if tnt_explodes {
-                let radius = (f64::from(cart.explosion_power)
+            let radius = tnt_explodes.then(|| {
+                (f64::from(cart.explosion_power)
                     + f64::from(cart.explosion_speed_factor)
                         * entity.random.next_double()
                         * 1.5
-                        * speed_sqr.sqrt().min(5.0)) as f32;
+                        * speed_sqr.sqrt().min(5.0)) as f32
+            });
+            // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时照 Paper 熄掉引信（-1），接着按
+            // 普通伤害走 `super.hurtServer`。
+            // The plugin event: refused, the fuse goes out (-1) as in Paper and the ordinary
+            // `super.hurtServer` damage follows.
+            let refused = radius.is_some_and(|radius| {
+                self.watches(crate::block_hooks::EXPLOSION_PRIME)
+                    && self.vetoes_explosion_prime(
+                        &entity.clone().split().public,
+                        pos,
+                        radius,
+                        false,
+                    )
+            });
+            if refused {
+                if let EntityKind::Minecart(cart) = &mut entity.kind {
+                    cart.fuse = -1;
+                }
+            } else if let Some(radius) = radius {
                 entity.discard();
                 self.depart_taken_entity(&entity);
                 // 爆炸引用移除前的来源状态；此时整行已离表，可直接消耗。
@@ -5737,8 +5756,7 @@ impl<'a> World<'a> {
                 exploding.removed = false;
                 self.explode_minecart(pos, radius, Box::new(exploding), source.attacker);
                 return true;
-            }
-            if cart.fuse >= 0 {
+            } else if cart.fuse >= 0 {
                 entity.discard();
                 self.depart_taken_entity(&entity);
                 return true;

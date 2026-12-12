@@ -667,6 +667,11 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
 /// The `explode(this, getX(), getEyeY(), getZ(), 7.0F, false, MOB)` at the end of
 /// the invulnerability phase.
 fn spawn_explosion(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时不炸，凋灵照常出生。
+    // The plugin event: refused, nothing explodes and the wither carries on.
+    if crate::entity::hooks::rejects_explosion(me, SPAWN_EXPLOSION_RADIUS, false) {
+        return;
+    }
     let source = {
         let mut whole = me.clone();
         whole.kind = EntityKind::Mob(Box::new(mob.clone()));

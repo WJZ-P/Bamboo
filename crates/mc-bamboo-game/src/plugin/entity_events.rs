@@ -196,6 +196,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_REMOVE, hooks::REMOVE),
         (abi::ENTITY_HURT, hooks::HURT),
         (abi::ENTITY_DEATH, hooks::DEATH),
+        (abi::EXPLOSION_PRIME, hooks::PRIME),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             mask |= bit;
@@ -443,6 +444,18 @@ impl BlockHooks for Bound {
                     },
                 )
             }
+            EntityEvent::ExplosionPrime(power, fire) => hooks.dispatch(
+                owner,
+                subject,
+                abi::ExplosionPrime {
+                    header: header::<abi::ExplosionPrime>(),
+                    source: subject.entity,
+                    source_type: subject.entity_type,
+                    location: subject.location,
+                    power,
+                    fire: u8::from(fire),
+                },
+            ),
             EntityEvent::Death(s) => {
                 let attacker = s.attacker.map_or(0, |uid| handle(PlayerId(uid)));
                 hooks.dispatch(

@@ -106,11 +106,6 @@ impl World<'_> {
         owner: Option<EntityUid>,
         preserve_rails: bool,
     ) {
-        // 世界方块事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时整个爆炸不发生。
-        // The world block event: a refusal cancels the whole blast.
-        if self.vetoes_explosion_prime(&source, center, radius, false) {
-            return;
-        }
         // 对拍的改坏确认钩子，正式构建里恒为 0（`Level::explosion_break`）。
         let brk = explosion_break(self);
         // 位 1：丢掉 `PrimedTnt.getY(0.0625)` 的抬升（TNT 高 0.98）。
@@ -596,9 +591,6 @@ impl World<'_> {
         fire: bool,
         tnt_decay: bool,
     ) {
-        if self.vetoes_explosion_prime(source, center, radius, fire) {
-            return;
-        }
         let rules = self.block_game_rules();
         self.game_event_with_entity(
             crate::game_event::GameEvent::Explode,
@@ -769,9 +761,6 @@ impl World<'_> {
         mut damage: DamageSource,
     ) {
         let radius = crate::entity::end_crystal::EXPLOSION_POWER;
-        if self.vetoes_explosion_prime(source, center, radius, false) {
-            return;
-        }
         let rules = self.block_game_rules();
         self.game_event_with_entity(
             crate::game_event::GameEvent::Explode,
@@ -2372,48 +2361,99 @@ mod tnt_tests {
         assert!(owned.attacker_is_player);
     }
 
-    /// 爆炸开始事件：拒绝时 TNT 什么都不做（牛不掉血、泥土还在、没有爆炸包），只听别的
-    /// 事件时照常炸。
+    /// 爆炸开始事件在 TNT 自己的刻里问：精确驱动绑了监听位、监听方拒绝时 TNT 消失但不炸
+    /// （牛不掉血、泥土还在、没有爆炸包）；放行或者没绑监听位时照常炸。
     ///
-    /// The explosion prime event: refused, the TNT does nothing (the cow keeps its health, the
-    /// dirt stays, no blast packet); other subscriptions leave it alone.
+    /// The explosion prime event is asked in the TNT's own tick: with the precise drive
+    /// binding the bits and a refusing listener the TNT vanishes without a blast (the cow
+    /// keeps its health, the dirt stays, no packet); allowed or unbound it explodes.
     #[test]
-    fn a_refused_prime_cancels_the_whole_blast() {
-        use crate::block_hooks::{EXPLOSION_PRIME, FLOW, tests::listen};
-        let blast = |bits| {
+    fn a_refused_tnt_prime_vanishes_without_a_blast() {
+        use crate::entity::hooks::{PRIME, testing};
+        let blast = |mask, refuse| {
             let mut level = TestLevel::new();
             level.set(BlockPos::new(1, 64, 0), BlockState(blocks::DIRT));
-            let sink = listen(&mut level, bits, None);
+            let sink = testing::listen(&mut level, mask, refuse);
             let mut ticks = BlockTicks::new();
             let mut world = World::new(&mut level, &mut ticks);
-            let id =
+            let cow =
                 world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.0)));
             let before = world
-                .entity(id)
+                .entity(cow)
                 .and_then(|e| e.kind.mob().map(|m| m.health));
-            world.explode_tnt(Vec3::new(0.0, 64.0, 0.0), 4.0, Box::new(tnt_source()), None);
+            let mut tnt = Entity::primed_tnt(Vec3::new(0.0, 64.0, 0.0), 0.0);
+            if let crate::entity::EntityKind::Tnt(data) = &mut tnt.kind {
+                data.fuse = 1;
+            }
+            let tnt = world.spawn_entity(tnt);
+            let hooks = world.level().entity_hooks().clone();
+            hooks.scope(|| world.tick_entities());
             let after = world
-                .entity(id)
+                .entity(cow)
                 .and_then(|e| e.kind.mob().map(|m| m.health));
             let packets = world
                 .drain_effects()
                 .iter()
                 .filter(|effect| matches!(effect, Effect::Explode { .. }))
                 .count();
+            let gone = world.entity(tnt).is_none();
             drop(world);
             (
                 before == after,
                 level.get(BlockPos::new(1, 64, 0)).is_air(),
                 packets,
-                crate::block_hooks::tests::seen(&sink),
+                gone,
+                testing::seen(&sink),
             )
         };
-        assert_eq!(blast(0), (false, true, 1, vec![]));
+        assert_eq!(blast(0, true), (false, true, 1, true, vec![]));
         assert_eq!(
-            blast(EXPLOSION_PRIME),
-            (true, false, 0, vec![EXPLOSION_PRIME])
+            blast(PRIME, true),
+            (true, false, 0, true, vec!["explosion_prime"])
         );
-        assert_eq!(blast(FLOW), (false, true, 1, vec![]));
+        assert_eq!(
+            blast(PRIME, false),
+            (false, true, 1, true, vec!["explosion_prime"])
+        );
+    }
+
+    /// TNT 矿车引信烧完时问：拒绝时照 Paper 熄掉引信（-1），矿车留着。
+    ///
+    /// A TNT minecart asks when its fuse runs out: refused, the fuse goes out (-1) and the
+    /// cart stays, as in Paper.
+    #[test]
+    fn a_refused_tnt_minecart_keeps_its_cart() {
+        use crate::entity::hooks::{PRIME, testing};
+        use crate::entity::minecart::MinecartKind;
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        let sink = testing::listen(&mut level, PRIME, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cart = Entity::minecart(MinecartKind::Tnt, Vec3::new(0.5, 64.0, 0.5));
+        if let crate::entity::EntityKind::Minecart(data) = &mut cart.kind {
+            data.fuse = 0;
+        }
+        let cart = world.spawn_entity(cart);
+        let hooks = world.level().entity_hooks().clone();
+        hooks.scope(|| world.tick_entities());
+        let fuse = world.entity(cart).and_then(|e| match &e.kind {
+            crate::entity::EntityKind::Minecart(data) => Some(data.fuse),
+            _ => None,
+        });
+        assert_eq!(fuse, Some(-1));
+        assert!(
+            !world
+                .drain_effects()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Explode { .. }))
+        );
+        drop(world);
+        assert_eq!(testing::seen(&sink), vec!["explosion_prime"]);
     }
 
     /// TNT 也伤生物：爆炸范围内的牛掉血，并被推开（速度变了）。

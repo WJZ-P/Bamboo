@@ -165,7 +165,7 @@ pub const fn supports_minor(host: u16, required: u16) -> bool {
 }
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
-pub const PRECISE_ENTITY_EVENTS: u64 = (1 << ENTITY_HURT)
+pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_HURT)
     | (1 << ENTITY_DEATH)
     | (1 << ENTITY_REMOVE)
     | (1 << ENTITY_SPAWN)
@@ -173,4 +173,5 @@ pub const PRECISE_ENTITY_EVENTS: u64 = (1 << ENTITY_HURT)
     | (1 << ENTITY_BREED)
     | (1 << PROJECTILE_HIT)
     | (1 << TARGET_CHANGE)
-    | (1 << ENTITY_RIDE);
+    | (1 << ENTITY_RIDE)
+    | (1 << EXPLOSION_PRIME);

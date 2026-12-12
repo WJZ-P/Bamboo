@@ -216,6 +216,15 @@ pub fn hurt(world: &mut World<'_>, uid: EntityUid, source: &DamageSource) -> boo
     let position = entity.position;
     let uuid = entity.uuid;
     let public = Box::new(entity.split().public);
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：不是爆炸伤害时才会炸，拒绝时照 Paper
+    // 水晶留着，这次伤害返回假。
+    // The plugin event: only non-explosion damage blows it up; refused, the crystal stays and
+    // the hit returns false, as in Paper.
+    if !source.kind.is_explosion()
+        && world.vetoes_explosion_prime(&public, position, EXPLOSION_POWER, false)
+    {
+        return false;
+    }
     // `remove(KILLED)`。
     world.remove_entity(uid);
     if !source.kind.is_explosion() {

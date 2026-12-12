@@ -127,6 +127,8 @@ pub enum EntityEvent<'a> {
     Target(Option<EntityUid>, Option<EntityUid>),
     /// 确认死亡 / Confirmed death.
     Death(&'a DamageSource),
+    /// 爆炸开始之前：威力、是否放火 / Before an explosion starts: power and fire.
+    ExplosionPrime(f32, bool),
 }
 /// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
 pub trait BlockHooks: Send + Sync {
@@ -146,7 +148,7 @@ pub trait BlockHooks: Send + Sync {
 #[derive(Clone, Default)]
 pub struct EntityHooks {
     /// 所属岛已登记的实体事件位。 / Entity events subscribed on the owning island.
-    pub mask: u16,
+    pub mask: u32,
     /// 所属岛已登记的世界方块事件位，见 [`crate::block_hooks`]。
     /// World block change bits subscribed on the owning island.
     pub blocks: u64,
@@ -161,19 +163,19 @@ impl std::fmt::Debug for EntityHooks {
     }
 }
 /// 生成检查。 / Admission check.
-pub const SPAWN: u16 = 1;
+pub const SPAWN: u32 = 1;
 /// 离场通知。 / Removal notification.
-pub const REMOVE: u16 = 2;
+pub const REMOVE: u32 = 2;
 /// 伤害检查。 / Damage check.
-pub const HURT: u16 = 4;
+pub const HURT: u32 = 4;
 /// 死亡通知。 / Death notification.
-pub const DEATH: u16 = 8;
+pub const DEATH: u32 = 8;
 /// 驯服检查 / Taming decision.
-pub const TAME: u16 = 16;
+pub const TAME: u32 = 16;
 /// 出生检查 / Offspring admission.
-pub const BREED: u16 = 32;
+pub const BREED: u32 = 32;
 /// 弹射物命中检查 / Projectile contact.
-pub const HIT: u16 = 64;
+pub const HIT: u32 = 64;
 
 #[inline]
 pub(super) fn rejects_hit(
@@ -205,13 +207,29 @@ pub(super) fn projectile_hit(
 }
 
 /// 攻击目标改变 / Attack target change.
-pub const TARGET: u16 = 128;
+pub const TARGET: u32 = 128;
 /// 骑乘关系检查 / Riding transition.
-pub const RIDE: u16 = 256;
+pub const RIDE: u32 = 256;
+/// 实体引发的爆炸开始检查 / Entity explosion start.
+pub const PRIME: u32 = 512;
+
+/// 实体自己的刻里决定爆炸时问一次（Paper 的 `ExplosionPrimeEvent`），返回真表示拒绝。
+/// 只有精确驱动在岛线程上绑定了监听位才会问，没人听时只测一位。
+///
+/// Ask once when an entity decides to explode in its own tick; true refuses. Only the precise
+/// drive binds the bits on the island thread, so unheard it costs one bit test.
+#[inline]
+pub(crate) fn rejects_explosion(e: &Entity, power: f32, fire: bool) -> bool {
+    active(PRIME)
+        && detached(
+            Subject::of(e, e.kind.entity_type()),
+            EntityEvent::ExplosionPrime(power, fire),
+        )
+}
 
 thread_local! {
     static ACTOR: Cell<Option<Subject>> = const {Cell::new(None)};
-    static ACTIVE_MASK:Cell<u16>=const { Cell::new(0) };
+    static ACTIVE_MASK:Cell<u32>=const { Cell::new(0) };
     static ACTIVE:RefCell<Option<Arc<dyn BlockHooks>>>=const { RefCell::new(None) };
 }
 pub(crate) struct ActorGuard(Option<Subject>);
@@ -267,7 +285,7 @@ impl EntityHooks {
             && reason == RideReason::Voluntary
     }
     /// 在所属岛安装回调。 / Bind the callbacks of the owner.
-    pub fn new(mask: u16, sink: Arc<dyn BlockHooks>) -> Self {
+    pub fn new(mask: u32, sink: Arc<dyn BlockHooks>) -> Self {
         Self {
             mask,
             blocks: 0,
@@ -299,7 +317,7 @@ impl EntityHooks {
     }
     /// 持岛线程临时借出实体行，嵌套返回时恢复原岛。 / Bind detached rows to the island for this call.
     pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
-        struct Reset(u16, Option<Arc<dyn BlockHooks>>);
+        struct Reset(u32, Option<Arc<dyn BlockHooks>>);
         impl Drop for Reset {
             fn drop(&mut self) {
                 ACTIVE.set(self.1.take());
@@ -314,7 +332,7 @@ impl EntityHooks {
     }
 }
 #[inline]
-pub(crate) fn active(bit: u16) -> bool {
+pub(crate) fn active(bit: u32) -> bool {
     ACTIVE_MASK.get() & bit != 0
 }
 #[cold]
@@ -369,5 +387,59 @@ pub(crate) fn removal_reason(entity: &Entity) -> RemoveReason {
         RemoveReason::Death
     } else {
         entity.removal_reason
+    }
+}
+
+/// 测试用的实体事件监听方。 / A test listener for entity events.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use crate::level::LevelEntities;
+    use std::sync::Mutex;
+
+    /// 记下每个实体事件的名字，`refuse` 为真时全部拒绝。
+    /// Records each entity event's name and refuses them all when `refuse` is set.
+    #[derive(Default)]
+    pub(crate) struct EntityVeto {
+        pub(crate) refuse: bool,
+        pub(crate) seen: Mutex<Vec<&'static str>>,
+    }
+
+    impl BlockHooks for EntityVeto {
+        fn entity_event(&self, _: Subject, event: EntityEvent<'_>) -> bool {
+            let name = match event {
+                EntityEvent::Spawn(_) => "spawn",
+                EntityEvent::Remove(_) => "remove",
+                EntityEvent::Hurt(..) => "hurt",
+                EntityEvent::Tame(..) => "tame",
+                EntityEvent::Breed(_) => "breed",
+                EntityEvent::ProjectileHit(..) => "projectile_hit",
+                EntityEvent::Ride(..) => "ride",
+                EntityEvent::Target(..) => "target",
+                EntityEvent::Death(_) => "death",
+                EntityEvent::ExplosionPrime(..) => "explosion_prime",
+            };
+            self.seen.lock().unwrap().push(name);
+            self.refuse
+        }
+    }
+
+    /// 给测试世界装上实体事件位和监听方。 / Install entity bits and a listener.
+    pub(crate) fn listen(
+        level: &mut crate::testing::TestLevel,
+        mask: u32,
+        refuse: bool,
+    ) -> Arc<EntityVeto> {
+        let sink = Arc::new(EntityVeto {
+            refuse,
+            ..EntityVeto::default()
+        });
+        level.entities_table_mut().hooks = EntityHooks::new(mask, sink.clone());
+        sink
+    }
+
+    /// 已收到的事件名。 / Event names seen so far.
+    pub(crate) fn seen(sink: &EntityVeto) -> Vec<&'static str> {
+        sink.seen.lock().unwrap().clone()
     }
 }

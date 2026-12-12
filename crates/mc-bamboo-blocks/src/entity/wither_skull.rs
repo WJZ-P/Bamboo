@@ -547,6 +547,11 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WitherSkullHit) {
     // `WitherSkull.onHit`：`level.explode(this, getX(), getY(), getZ(), 1.0F, false, MOB)`。
     // `WitherSkull.onHit`: `level.explode(this, getX(), getY(), getZ(), 1.0F, false, MOB)`.
     let source = Box::new(me.clone().split().public);
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时不炸，凋灵之首照样消失。
+    // The plugin event: refused, nothing explodes and the skull is still gone.
+    if world.vetoes_explosion_prime(&source, me.position, EXPLOSION_RADIUS, false) {
+        return;
+    }
     world.explode_mob(
         &source,
         me.position,

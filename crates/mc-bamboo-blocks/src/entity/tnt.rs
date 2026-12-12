@@ -52,6 +52,12 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
             .then_some(uid)
         });
         me.discard();
+        // 插件事件（Paper 的 `ExplosionPrimeEvent`）：TNT 先 `discard` 再问，拒绝时只是消失，
+        // 不炸。只有精确驱动绑了监听位才会问。
+        // The plugin event: the TNT is discarded first, so a refusal only makes it vanish.
+        if super::hooks::rejects_explosion(me, 4.0, false) {
+            return;
+        }
         // 爆炸点是 `getY(0.0625)`，不是实体原点。
         let center = Vec3::new(me.position.x, me.y_at(0.0625), me.position.z);
         ctx.emit(

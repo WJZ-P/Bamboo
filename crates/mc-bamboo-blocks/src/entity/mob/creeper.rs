@@ -201,6 +201,16 @@ pub(super) fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 /// triggers are not modelled.
 fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let multiplier = if mob.creeper.powered { 2.0_f32 } else { 1.0 };
+    let radius = mob.creeper.explosion_radius as f32 * multiplier;
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时照 Paper 留下来，膨胀清零、
+    // 熄掉点燃，重新计时。
+    // The plugin event: refused, it stays as in Paper with the swell reset and the ignition
+    // cleared, so the fuse starts over.
+    if crate::entity::hooks::rejects_explosion(me, radius, false) {
+        mob.creeper.swell = 0;
+        mob.creeper.ignited = false;
+        return;
+    }
     mob.dead = true;
     let source = {
         let mut whole = me.clone();
@@ -210,7 +220,7 @@ fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     ctx.emit(
         Command::ExplodeMob {
             center: me.position,
-            radius: mob.creeper.explosion_radius as f32 * multiplier,
+            radius,
             source,
         },
         me,
@@ -487,6 +497,55 @@ mod tests {
         let (stone, health, creeper) = ignited_blast(false);
         assert!(stone && !creeper);
         assert!((f64::from(health) - expected).abs() < 1.0e-4, "{health}");
+    }
+
+    /// 爆炸开始事件在苦力怕自己的刻里问：拒绝时照 Paper 留下来，膨胀清零、熄掉点燃，石头和
+    /// 牛都没事；它的 `swell_dir` 还是 1，接着重新膨胀。
+    ///
+    /// The explosion prime event is asked in the creeper's own tick: refused, it stays as in
+    /// Paper with the swell reset and the ignition cleared, the stone and cow untouched; its
+    /// `swell_dir` is still 1, so it starts swelling again.
+    #[test]
+    fn a_refused_creeper_blast_starts_the_fuse_over() {
+        use crate::entity::hooks::{PRIME, testing};
+        use crate::{BlockTicks, World, state::BlockState, world::UPDATE_ALL};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, PRIME, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for x in -3..=3 {
+            for z in -3..=3 {
+                world.set_block(
+                    BlockPos::new(x, 63, z),
+                    BlockState(blocks::OBSIDIAN),
+                    UPDATE_ALL,
+                );
+            }
+        }
+        let stone = BlockPos::new(1, 64, 0);
+        world.set_block(stone, BlockState(blocks::STONE), UPDATE_ALL);
+        let mut creeper = Entity::by_mob_type(MobType::Creeper, Vec3::new(0.5, 64.0, 0.5));
+        creeper.with_mob(|_, mob| {
+            mob.no_ai = true;
+            mob.creeper.ignited = true;
+        });
+        let creeper = world.spawn_entity(creeper);
+        let hooks = world.level().entity_hooks().clone();
+        for _ in 0..31 {
+            hooks.scope(|| world.tick_entities());
+        }
+        let state = world
+            .entity(creeper)
+            .and_then(|e| e.kind.mob().map(|mob| mob.creeper))
+            .expect("the creeper stays");
+        assert!(!state.ignited);
+        assert_eq!((state.swell, state.swell_dir), (1, 1));
+        assert!(world.block_state(stone).is(blocks::STONE));
+        drop(world);
+        assert_eq!(testing::seen(&sink), vec!["explosion_prime"]);
     }
 
     /// 打火石点燃并扣耐久，火焰弹被消耗，别的物品不理。

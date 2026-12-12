@@ -1078,6 +1078,15 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn crate::entity::ctx::En
     };
     if state.fuse == 0 {
         state.fuse = -1;
+        // 插件事件（Paper 的 `ExplosionPrimeEvent`，官方别的会炸的生物拒绝时都留下）：拒绝时
+        // 不炸、不死、不松拴绳，引信已经熄了，等下次再点燃。
+        // The plugin event: refused, it neither explodes nor dies nor drops its leash; the
+        // fuse is already out until it is primed again.
+        if ctx.blocks().block_game_rules().tnt_explodes
+            && crate::entity::hooks::rejects_explosion(me, data.power, data.causes_fire)
+        {
+            return;
+        }
         super::leash::drop_leash(me, mob, ctx);
         mob.dead = true;
         if ctx.blocks().block_game_rules().tnt_explodes {
@@ -1287,11 +1296,32 @@ mod tests {
     /// 一只点燃、下一刻引信归零的 TNT 立方体（不动脑子），带盘旋效果；跑两刻后返回
     /// （石头还在不在、立方体还在不在、这期间的爆炸包样式）。
     fn fuse_out(tnt_explodes: bool) -> (bool, bool, Vec<crate::ExplosionStyle>) {
+        fuse_out_heard(tnt_explodes, false).0
+    }
+
+    /// 同上，`refuse` 时装一个拒绝爆炸开始事件的监听方，并在精确驱动的绑定下跑；
+    /// 另外交回立方体的 `fuse` 和收到的事件。
+    ///
+    /// As above; with `refuse` a listener refusing the explosion prime event is installed and
+    /// the ticks run under the precise drive's binding. Also returns the cube's fuse and the
+    /// events seen.
+    #[allow(clippy::type_complexity)]
+    fn fuse_out_heard(
+        tnt_explodes: bool,
+        refuse: bool,
+    ) -> (
+        (bool, bool, Vec<crate::ExplosionStyle>),
+        Option<i32>,
+        Vec<&'static str>,
+    ) {
         use crate::{BlockTicks, World, entity::mob::effects::EffectInstance, state::BlockState};
         use mc_bamboo_core::BlockPos;
         use mc_bamboo_data::{blocks, registries::mob_effect};
         let mut level = crate::testing::TestLevel::new();
         level.rules.tnt_explodes = tnt_explodes;
+        let sink = refuse.then(|| {
+            crate::entity::hooks::testing::listen(&mut level, crate::entity::hooks::PRIME, true)
+        });
         let mut ticks = BlockTicks::new();
         let mut world = World::new(&mut level, &mut ticks);
         for x in -4..=4 {
@@ -1316,19 +1346,44 @@ mod tests {
         let cube = world.spawn_entity(cube);
         world.drain_effects();
         let mut styles = Vec::new();
+        let hooks = world.level().entity_hooks().clone();
         for _ in 0..2 {
-            world.tick_entities();
+            hooks.scope(|| world.tick_entities());
             for effect in world.drain_effects() {
                 if let crate::Effect::Explode { style, .. } = effect {
                     styles.push(style);
                 }
             }
         }
+        let fuse = world
+            .entity(cube)
+            .and_then(|e| e.kind.mob().map(|mob| mob.sulfur_cube.fuse));
         (
-            world.block_state(stone).is(blocks::STONE),
-            world.entity(cube).is_some(),
-            styles,
+            (
+                world.block_state(stone).is(blocks::STONE),
+                world.entity(cube).is_some(),
+                styles,
+            ),
+            fuse,
+            sink.map_or_else(Vec::new, |sink| crate::entity::hooks::testing::seen(&sink)),
         )
+    }
+
+    /// 爆炸开始事件被拒绝：立方体不炸、不死（不放盘旋的风爆），引信熄成 -1；`tntExplodes`
+    /// 关着时本来就不炸，不问。
+    ///
+    /// A refused explosion prime: the cube neither explodes nor dies (no wind burst) and its
+    /// fuse goes out to -1; with `tntExplodes` off it never explodes and is not asked.
+    #[test]
+    fn a_refused_fuse_explosion_keeps_the_cube() {
+        let ((stone, cube, styles), fuse, seen) = fuse_out_heard(true, true);
+        assert!(stone && cube);
+        assert!(styles.is_empty());
+        assert_eq!(fuse, Some(-1));
+        assert_eq!(seen, vec!["explosion_prime"]);
+        let ((_, cube, _), _, seen) = fuse_out_heard(false, true);
+        assert!(!cube);
+        assert!(seen.is_empty());
     }
 
     /// `tickFuse`：`tntExplodes` 开着才炸（石头没了），关着只消失；两种情况都跑

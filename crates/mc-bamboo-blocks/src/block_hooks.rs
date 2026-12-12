@@ -127,7 +127,8 @@ pub const PLAYER_ONLY: u64 = DAMAGE
     | BED_LEAVE
     | ENTITY_PORTAL
     | ITEM_DAMAGE
-    | ITEM_BREAK;
+    | ITEM_BREAK
+    | EXPLOSION_PRIME;
 /// 玩家上床。 / Players getting into bed.
 pub const BED_ENTER: u64 = 1 << 50;
 /// 玩家下床。 / Players leaving bed.
@@ -1352,8 +1353,15 @@ impl crate::world::World<'_> {
         }
     }
 
-    /// 实体爆炸开始前问监听方，返回真表示拒绝：这次爆炸整个不发生。没人听时只测一位。
-    /// Ask before an entity's explosion starts; true refuses the whole blast.
+    /// 实体爆炸开始前问监听方，返回真表示拒绝：这次爆炸整个不发生，爆炸源的结局由调用方
+    /// 照 Paper 处理。只用于在串行世界里决定爆炸的来源（火球、凋灵之首命中，末影水晶和
+    /// TNT 矿车受伤）；在自己的实体刻里决定的走 [`crate::entity::hooks::rejects_explosion`]。
+    /// 没人听时只测一位。
+    ///
+    /// Ask before an entity's explosion starts; true refuses the whole blast and the caller
+    /// settles the source as Paper does. Only for sources decided in the serial world
+    /// (fireball and wither skull hits, end crystal and TNT minecart damage); decisions in the
+    /// entity's own tick use [`crate::entity::hooks::rejects_explosion`].
     pub(crate) fn vetoes_explosion_prime(
         &self,
         source: &crate::entity::EntityPublic,
