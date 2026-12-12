@@ -124,8 +124,23 @@ pub(crate) fn ignite_player(player: &mut Player, ticks: i32) {
 /// 闪电先增加一刻，结果恰为零时才按 8 秒点燃并清除冻结。
 ///
 /// Lightning adds one tick, igniting for eight seconds and clearing freeze when the result is zero.
-pub(crate) fn lightning_fire(player: &mut Player) {
+pub(crate) fn lightning_fire(player: &mut Player, hooks: &EntityHooks, bolt: i32) {
     let ticks = player.environment.remaining_fire_ticks.wrapping_add(1);
+    if ticks >= 0
+        && rejects_combust(
+            hooks,
+            player,
+            CombustCause::Lightning,
+            Some(bolt),
+            if ticks == 0 {
+                8 * FIRE_TICKS_PER_SECOND
+            } else {
+                1
+            },
+        )
+    {
+        return;
+    }
     set_player_fire_ticks(player, ticks);
     if player.environment.remaining_fire_ticks == 0 {
         ignite_player(player, 8 * FIRE_TICKS_PER_SECOND);

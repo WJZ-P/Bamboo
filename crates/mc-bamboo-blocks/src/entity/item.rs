@@ -562,11 +562,8 @@ impl Entity {
     ///
     /// Returns whether the lightning damage hit; the caller then posts `ENTITY_DAMAGE`
     /// (lightning damage has no source entity).
-    pub(crate) fn thunder_hit_item(&mut self) -> bool {
-        self.remaining_fire_ticks = self.remaining_fire_ticks.wrapping_add(1);
-        if self.remaining_fire_ticks == 0 {
-            self.ignite_for_seconds(8.0);
-        }
+    pub(crate) fn thunder_hit_item(&mut self, bolt: EntityUid) -> bool {
+        super::lightning::apply_thunder_fire(self, bolt);
         self.hurt_item(DamageKind::LightningBolt, 5.0, false)
     }
 
@@ -585,13 +582,6 @@ impl Entity {
         if hurt && (self.ground().is_some_and(|item| item.health <= 0) || self.tick_count % 10 == 0)
         {
             super::ctx::lava_hurt_sound(self, ctx);
-        }
-    }
-
-    fn ignite_for_seconds(&mut self, seconds: f32) {
-        let ticks = mth::floor(f64::from(seconds * 20.0));
-        if self.remaining_fire_ticks < ticks {
-            self.remaining_fire_ticks = ticks;
         }
     }
 

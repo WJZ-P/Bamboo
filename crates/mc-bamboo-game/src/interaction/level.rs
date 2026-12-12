@@ -1809,12 +1809,16 @@ impl Level for RegionLevel<'_> {
         true
     }
 
-    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+    fn lightning_fire_player_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        bolt: mc_bamboo_blocks::entity::EntityUid,
+    ) -> bool {
         if self.player_side.is_none() {
             return false;
         }
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
-            crate::player_environment::lightning_fire(player);
+            crate::player_environment::lightning_fire(player, &self.entities.hooks, bolt);
         }
         true
     }

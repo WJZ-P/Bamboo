@@ -2801,7 +2801,7 @@ macro_rules! records {
                 header: EventHeader,
                 /// 着火的实体 / Entity catching fire.
                 subject: EntitySubject,
-                /// 点火的实体（箭、攻击者、火球），零表示方块或阳光 / Igniting entity; zero for blocks and sunlight.
+                /// 点火来源实体，零表示没有外部实体 / Source entity, zero without an external entity.
                 combuster: Handle,
                 /// 要着火的刻数 / Fire ticks to set.
                 ticks: i32,
@@ -2822,6 +2822,8 @@ macro_rules! records {
             COMBUST_FIREBALL: u8 = 5);
         number!(/// 着火的僵尸空手攻击 / An unarmed burning zombie.
             COMBUST_ZOMBIE: u8 = 6);
+        number!(/// 雷击 / Lightning strike.
+            COMBUST_LIGHTNING: u8 = 7);
         number!(/// 掉落物到期 / Item expiry.
             ITEM_DESPAWN: u16 = 112);
         record!(/// 掉落物因年龄将被移除，拒绝时年龄归零 / Refusing age-based removal resets the age to zero.

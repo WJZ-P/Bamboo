@@ -86,6 +86,20 @@ fn refused_player_combust_preserves_the_hit_and_skips_ignition() {
         finish_block_effects(region, id, start, collector);
         assert!(region.players[&id].environment.remaining_fire_ticks <= 0);
     }
+    let bolt = uid + 1;
+    for before in [-1, 0] {
+        let player = region.players.get_mut(&id).unwrap();
+        player.environment.remaining_fire_ticks = before;
+        player.environment.ticks_frozen = 5;
+        let (mut level, _) = region.entity_level();
+        assert!(mc_bamboo_blocks::Level::lightning_fire_player_now(
+            &mut level, id.0, bolt
+        ));
+        let player = &region.players[&id];
+        assert_eq!(player.environment.remaining_fire_ticks, before);
+        assert_eq!(player.environment.ticks_frozen, 5);
+    }
+    let bolt = crate::plugin::handle(crate::inbound::PlayerId(bolt));
     assert_eq!(
         *SEEN.lock().unwrap(),
         [
@@ -95,7 +109,9 @@ fn refused_player_combust_preserves_the_hit_and_skips_ignition() {
                 crate::plugin::handle(crate::inbound::PlayerId(uid))
             ),
             (abi::COMBUST_FIRE, 160, 0),
-            (abi::COMBUST_LAVA, 300, 0)
+            (abi::COMBUST_LAVA, 300, 0),
+            (abi::COMBUST_LIGHTNING, 160, bolt),
+            (abi::COMBUST_LIGHTNING, 1, bolt)
         ]
     );
     h.world.plugins.as_ref().unwrap().hooks.disable();

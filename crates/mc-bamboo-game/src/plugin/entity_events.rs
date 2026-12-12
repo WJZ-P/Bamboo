@@ -504,6 +504,7 @@ impl BlockHooks for Bound {
                         hooks::CombustCause::Enchantment => abi::COMBUST_ENCHANTMENT,
                         hooks::CombustCause::Fireball => abi::COMBUST_FIREBALL,
                         hooks::CombustCause::Zombie => abi::COMBUST_ZOMBIE,
+                        hooks::CombustCause::Lightning => abi::COMBUST_LIGHTNING,
                     },
                 },
             ),

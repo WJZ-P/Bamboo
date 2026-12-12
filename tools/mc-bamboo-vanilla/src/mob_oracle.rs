@@ -2073,10 +2073,14 @@ impl Level for MobLevel {
         true
     }
 
-    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+    fn lightning_fire_player_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        bolt: mc_bamboo_blocks::entity::EntityUid,
+    ) -> bool {
         self.game.as_mut().is_some_and(|game| {
             game.damage_level(&self.random)
-                .lightning_fire_player_now(target)
+                .lightning_fire_player_now(target, bolt)
         })
     }
 

@@ -166,6 +166,8 @@ pub enum CombustCause {
     Fireball,
     /// 空手且着火的僵尸 / An unarmed burning zombie.
     Zombie,
+    /// 雷击 / Lightning strike.
+    Lightning,
 }
 /// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
 pub trait BlockHooks: Send + Sync {
@@ -272,11 +274,17 @@ pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT;
 /// entity type. Only the precise drive binds the bits, so unheard it costs one bit test.
 #[inline]
 pub(crate) fn rejects_combust(e: &Entity, kind: i32, cause: CombustCause, ticks: i32) -> bool {
-    active(COMBUST)
-        && detached(
-            Subject::of(e, kind),
-            EntityEvent::Combust(cause, None, ticks),
-        )
+    rejects_ignition(|| Subject::of(e, kind), cause, None, ticks)
+}
+
+#[inline]
+pub(crate) fn rejects_ignition(
+    subject: impl FnOnce() -> Subject,
+    cause: CombustCause,
+    source: Option<EntityUid>,
+    ticks: i32,
+) -> bool {
+    active(COMBUST) && detached(subject(), EntityEvent::Combust(cause, source, ticks))
 }
 
 /// 非玩家实体在自己的刻里要传送到 `to` 之前问（Paper 的 `EntityTeleportEvent`），返回真
@@ -520,6 +528,8 @@ pub(crate) mod testing {
     use crate::level::LevelEntities;
     use std::sync::Mutex;
 
+    type Ignition = (EntityUid, CombustCause, Option<EntityUid>, i32);
+
     /// 记下每个实体事件的名字，`refuse` 为真时全部拒绝。
     /// Records each entity event's name and refuses them all when `refuse` is set.
     #[derive(Default)]
@@ -527,6 +537,7 @@ pub(crate) mod testing {
         pub(crate) refuse: bool,
         pub(crate) seen: Mutex<Vec<&'static str>>,
         pub(crate) kinds: Mutex<Vec<i32>>,
+        pub(crate) ignitions: Mutex<Vec<Ignition>>,
     }
 
     impl BlockHooks for EntityVeto {
@@ -545,7 +556,13 @@ pub(crate) mod testing {
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
                 EntityEvent::Pickup(..) => "pickup",
                 EntityEvent::Teleport(_) => "teleport",
-                EntityEvent::Combust(..) => "combust",
+                EntityEvent::Combust(cause, source, ticks) => {
+                    self.ignitions
+                        .lock()
+                        .unwrap()
+                        .push((subject.uid, cause, source, ticks));
+                    "combust"
+                }
                 EntityEvent::Fish(..) => "fish",
                 EntityEvent::ItemDespawn(_) => "item_despawn",
                 EntityEvent::ItemMerge(..) => "item_merge",

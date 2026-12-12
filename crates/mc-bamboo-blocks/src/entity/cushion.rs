@@ -670,7 +670,7 @@ mod tests {
             world.tick_entities();
             assert!(world.with_listed_entity_mut(item.id, &mut |entity| {
                 assert_eq!(entity.ground().unwrap().invulnerable_time, left);
-                entity.thunder_hit_item();
+                entity.thunder_hit_item(17);
                 assert_eq!(entity.removed, left == 0);
             }));
         }

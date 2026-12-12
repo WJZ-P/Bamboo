@@ -50,7 +50,7 @@ const ROD_ACTIVATION_TICKS: i32 = 8;
 /// `LightningRodBlock.onLightningStrike` 发的 3002 世界事件。
 const COPPER_CLEAN_EVENT: i32 = 3002;
 /// `Entity.igniteForSeconds(8)` 的刻数。
-const IGNITE_SECONDS: i32 = 160;
+const IGNITE_TICKS: i32 = 160;
 /// `Entity.thunderHit` 的伤害。
 const THUNDER_DAMAGE: f32 = 5.0;
 
@@ -325,11 +325,17 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
     for (uid, public) in hits {
         facts.hit.insert(uid);
         let entity_type = if let Some(public) = public {
-            thunder_hit(world, &public, bolt_uuid);
+            thunder_hit(world, &public, bolt_uuid, facts.bolt_id);
             public.kind.entity_type()
         } else {
-            if !world.level_mut().lightning_fire_player_now(uid) {
-                world.push_effect(crate::Effect::LightningFirePlayer { target: uid });
+            if !world
+                .level_mut()
+                .lightning_fire_player_now(uid, facts.bolt_id)
+            {
+                world.push_effect(crate::Effect::LightningFirePlayer {
+                    target: uid,
+                    bolt: facts.bolt_id,
+                });
             }
             world.hurt_player_from_mob(uid, damage, THUNDER_DAMAGE, None);
             mc_bamboo_data::registries::entity_type::PLAYER
@@ -344,8 +350,16 @@ pub fn apply(me: &mut Entity, world: &mut World, mut facts: LightningTick) {
         struck.push((uid, mc_bamboo_data::registries::entity_type::ENDER_DRAGON));
         world.with_entity_mut(dragon, &mut |entity| {
             if let Some(mob) = entity.kind.mob_mut() {
-                let ticks = &mut mob.dragon.parts[part].remaining_fire_ticks;
-                *ticks = after_thunder_fire(*ticks);
+                let part = &mut mob.dragon.parts[part];
+                part.remaining_fire_ticks =
+                    after_thunder_fire(part.remaining_fire_ticks, facts.bolt_id, || {
+                        super::hooks::Subject {
+                            uid,
+                            uuid: entity.uuid,
+                            kind: mc_bamboo_data::registries::entity_type::ENDER_DRAGON,
+                            position: part.position,
+                        }
+                    });
             }
         });
         world.hurt_mob(uid, damage, THUNDER_DAMAGE);
@@ -484,7 +498,7 @@ fn for_each_dragon_part_in(world: &World<'_>, area: Aabb, mut visit: impl FnMut(
 }
 
 /// `Entity.thunderHit` 的虚分派，按实体种类走覆盖层。
-fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
+fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16], bolt: i32) {
     let uid = public.uid;
     let source = DamageSource::environment(DamageKind::LightningBolt);
     let Some(mob_type) = public.kind.mob_type() else {
@@ -502,7 +516,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
                     // 在 `onDestroyed` 之前。
                     // A hit in `ItemEntity.hurtServer` posts `ENTITY_DAMAGE` (lightning damage
                     // has no source entity) before `onDestroyed`.
-                    let hurt = entity.thunder_hit_item();
+                    let hurt = entity.thunder_hit_item(bolt);
                     let position = entity.position;
                     if hurt {
                         world.game_event(
@@ -527,18 +541,18 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             // the falling block marks hurt, the crystal explodes, the bullet breaks).
             KindPublic::FallingBlock { .. }
             | KindPublic::EndCrystal(_)
-            | KindPublic::ShulkerBullet(_) => general_thunder_hit(world, uid, source),
+            | KindPublic::ShulkerBullet(_) => general_thunder_hit(world, uid, source, bolt),
             // 船和矿车：着火，再 `VehicleEntity.hurtServer`（5 点记 50 伤害，超过 40 就毁掉）。
             // Boats and minecarts: fire, then `VehicleEntity.hurtServer` (5 points count as 50
             // damage, more than 40 destroys it).
             KindPublic::Boat(_) | KindPublic::Minecart(_) => {
-                thunder_fire(world, uid);
+                thunder_fire(world, uid, bolt);
                 world.hurt_vehicle(uid, &source, THUNDER_DAMAGE, None);
             }
             // `ExperienceOrb.hurtServer`：`markHurt`，`(int)(health - 5)`，归零 `discard`。
             // `ExperienceOrb.hurtServer`: mark hurt, `(int)(health - 5)`, discard at zero.
             KindPublic::ExperienceOrb { .. } => {
-                thunder_fire(world, uid);
+                thunder_fire(world, uid, bolt);
                 world.with_entity_mut(uid, &mut |entity| {
                     super::orb::hurt(
                         entity,
@@ -561,7 +575,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             | KindPublic::SplashPotion(_)
             | KindPublic::FireworkRocket(_)
             | KindPublic::FishingHook(_) => {
-                thunder_fire(world, uid);
+                thunder_fire(world, uid, bolt);
                 world.with_entity_mut(uid, &mut |entity| {
                     if !entity.removed && !entity.kind.projectile_invulnerable() {
                         entity.mark_hurt_sync();
@@ -573,7 +587,7 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             // The rest have a `hurtServer` that does nothing (primed TNT, the fireball family,
             // wind charges, eyes of ender, evoker fangs, clouds, ominous item spawners, display
             // entities), which leaves the fire.
-            _ => thunder_fire(world, uid),
+            _ => thunder_fire(world, uid, bolt),
         }
         return;
     };
@@ -589,12 +603,12 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             world.hurt_mob(uid, source, f32::MAX);
         }
         MobType::Creeper => {
-            general_thunder_hit(world, uid, source);
+            general_thunder_hit(world, uid, source, bolt);
             mob::thunder::set_creeper_powered(world, uid);
         }
         MobType::CopperGolem => {
             // `CopperGolem.thunderHit` 先走父类伤害，再按闪电退一级氧化。
-            general_thunder_hit(world, uid, source);
+            general_thunder_hit(world, uid, source, bolt);
             mob::thunder::copper_golem_hit(world, uid, bolt_uuid);
         }
         MobType::Pig => {
@@ -604,15 +618,15 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
             if world.level().difficulty_id() == 0
                 || !mob::thunder::pig_to_zombified_piglin(world, uid)
             {
-                general_thunder_hit(world, uid, source);
+                general_thunder_hit(world, uid, source, bolt);
             }
         }
         MobType::Villager => {
             if world.level().difficulty_id() == 0 || !mob::thunder::villager_to_witch(world, uid) {
-                general_thunder_hit(world, uid, source);
+                general_thunder_hit(world, uid, source, bolt);
             }
         }
-        _ => general_thunder_hit(world, uid, source),
+        _ => general_thunder_hit(world, uid, source, bolt),
     }
 }
 
@@ -620,8 +634,8 @@ fn thunder_hit(world: &mut World, public: &EntityPublic, bolt_uuid: [u8; 16]) {
 /// **设置之后的** `remainingFireTicks`；只有它等于 0（原先为 -1）才
 /// `igniteForSeconds(8)`。所以正常命中只加 1 刻火，长时间燃烧来自脚下的火方块。
 /// 最后受 5 点雷击伤害。
-fn general_thunder_hit(world: &mut World, uid: i32, source: DamageSource) {
-    thunder_fire(world, uid);
+fn general_thunder_hit(world: &mut World, uid: i32, source: DamageSource, bolt: i32) {
+    thunder_fire(world, uid, bolt);
     world.hurt_mob(uid, source, THUNDER_DAMAGE);
 }
 
@@ -630,15 +644,45 @@ fn general_thunder_hit(world: &mut World, uid: i32, source: DamageSource) {
 ///
 /// The fire half of `Entity.thunderHit`: `setRemainingFireTicks(old + 1)`, then
 /// `igniteForSeconds(8)` when that lands exactly on 0 (`igniteForTicks` only lengthens).
-fn thunder_fire(world: &mut World, uid: i32) {
-    world.with_entity_mut(uid, &mut |entity| {
-        entity.remaining_fire_ticks = after_thunder_fire(entity.remaining_fire_ticks);
-    });
+fn thunder_fire(world: &mut World, uid: i32, bolt: i32) {
+    world.with_entity_mut(uid, &mut |entity| apply_thunder_fire(entity, bolt));
 }
 
-fn after_thunder_fire(remaining_fire_ticks: i32) -> i32 {
-    let after = remaining_fire_ticks.wrapping_add(1);
-    if after == 0 { IGNITE_SECONDS } else { after }
+pub(super) fn apply_thunder_fire(entity: &mut Entity, bolt: i32) {
+    let before = entity.remaining_fire_ticks;
+    entity.remaining_fire_ticks = after_thunder_fire(before, bolt, || {
+        super::hooks::Subject::of(entity, entity.kind.entity_type())
+    });
+    if before == -1
+        && entity.remaining_fire_ticks == IGNITE_TICKS
+        && let Some(mob) = entity.kind.mob_mut()
+    {
+        mob.ticks_frozen = 0;
+    }
+}
+
+fn after_thunder_fire(
+    before: i32,
+    bolt: i32,
+    subject: impl FnOnce() -> super::hooks::Subject,
+) -> i32 {
+    let after = before.wrapping_add(1);
+    if after < 0 {
+        return after;
+    }
+    let ticks = if after == 0 { IGNITE_TICKS } else { 1 };
+    if super::hooks::rejects_ignition(
+        subject,
+        super::hooks::CombustCause::Lightning,
+        Some(bolt),
+        ticks,
+    ) {
+        before
+    } else if after == 0 {
+        IGNITE_TICKS
+    } else {
+        after
+    }
 }
 
 /// `LightningRodBlock.onLightningStrike`：置 `POWERED`，通知背面、排 8 刻、发 3002。
@@ -765,6 +809,66 @@ mod tests {
             let _ = expected.next_int_bounded(3);
         }
         assert_eq!(random.state(), expected.state());
+    }
+
+    #[test]
+    fn lightning_combust_distinguishes_the_zero_crossing_and_preserves_damage() {
+        use crate::entity::hooks::{COMBUST, CombustCause::Lightning, testing};
+        for refuse in [false, true] {
+            let mut level = TestLevel::new();
+            let sink = testing::listen(&mut level, COMBUST, refuse);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let hooks = world.level().entity_hooks().clone();
+            hooks.scope(|| {
+                let at = Vec3::new(0.5, 64.0, 0.5);
+                for (before, after) in [(-2, -1), (-1, 160), (0, 1), (21, 22)] {
+                    let mut cow = Entity::cow(at);
+                    cow.remaining_fire_ticks = before;
+                    cow.with_mob(|_, m| m.ticks_frozen = 12);
+                    let uid = world.spawn_entity(cow);
+                    let public = world.level().entity_public(uid).unwrap();
+                    thunder_hit(&mut world, &public, [0; 16], 17);
+                    let cow = world.entity(uid).unwrap();
+                    let mob = cow.kind.mob().unwrap();
+                    assert_eq!(mob.health, 5.0);
+                    assert_eq!(
+                        mob.ticks_frozen,
+                        if before == -1 && !refuse { 0 } else { 12 }
+                    );
+                    assert_eq!(
+                        cow.remaining_fire_ticks,
+                        if refuse && before >= -1 {
+                            before
+                        } else {
+                            after
+                        }
+                    );
+                    let mut log = sink.ignitions.lock().unwrap();
+                    if before == -2 {
+                        assert!(log.is_empty());
+                    } else {
+                        assert_eq!(
+                            *log,
+                            [(uid, Lightning, Some(17), if before == -1 { 160 } else { 1 })]
+                        );
+                    }
+                    log.clear();
+                }
+                let mut item = Entity::ground_item(
+                    at,
+                    mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::STONE, 1),
+                );
+                item.remaining_fire_ticks = -1;
+                item.ground_mut().unwrap().invulnerable_time = 20;
+                item.thunder_hit_item(17);
+                assert_eq!(item.remaining_fire_ticks, if refuse { -1 } else { 160 });
+                assert_eq!(
+                    *sink.ignitions.lock().unwrap(),
+                    [(item.id, Lightning, Some(17), 160)]
+                );
+            });
+        }
     }
 
     /// 视觉闪电不引火，但仍抽闪光概率、种子和第一刻的火格。
@@ -895,7 +999,7 @@ mod tests {
             });
             let before = world.entity(uid).expect("下落方块");
             let public = world.level().entity_public(uid).expect("下落方块");
-            thunder_hit(&mut world, &public, [0; 16]);
+            thunder_hit(&mut world, &public, [0; 16], 17);
             let after = world.entity(uid).expect("下落方块");
             assert_eq!(after.remaining_fire_ticks, before.remaining_fire_ticks + 1);
             assert_eq!(
@@ -925,7 +1029,7 @@ mod tests {
                 .into_entity();
             let uid = world.spawn_entity(entity);
             let public = world.level().entity_public(uid).unwrap();
-            thunder_hit(&mut world, &public, [0; 16]);
+            thunder_hit(&mut world, &public, [0; 16], 17);
             blast_entities_for_test(&mut world, Vec3::new(1.0, 64.0, 0.5), 2.0, false, true);
             let entity = world.entity(uid).expect("permanently invulnerable entity");
             assert!(!entity.removed, "{kind}");
