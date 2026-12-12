@@ -475,15 +475,72 @@ pub(crate) fn send_system_message(
     content: &Component,
     overlay: bool,
 ) {
-    let accepts = region
-        .players
-        .get(&id)
-        .is_some_and(|player| accepts_system_messages(player.client.chat_visibility, overlay));
-    if accepts {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let visibility = player.client.chat_visibility;
+    if accepts_system_messages(visibility, overlay) {
         #[cfg(feature = "oracle-samples")]
         oracle_feedback::push(content);
-        region.links.send(id, &SystemChat { content, overlay });
+        region.links.send_with(id, |out| {
+            append_system(
+                out,
+                content,
+                overlay,
+                accepts_system_messages(visibility, false),
+            );
+            Ok(())
+        });
     }
+}
+
+fn append_system(out: &mut Vec<u8>, content: &Component, overlay: bool, visible: bool) {
+    // 编码器失败时已撤回这一帧。回退包没有自己的失败回调。
+    // The encoder rolls back this frame. The fallback has no failure listener of its own.
+    if mc_bamboo_protocol::frame::append_frame(out, &SystemChat { content, overlay }).is_err()
+        && visible
+    {
+        append_undelivered(out, content);
+    }
+}
+
+fn append_undelivered(out: &mut Vec<u8>, content: &Component) {
+    let mut text = String::new();
+    crate::command::rcon_text::append_until::<{ 256 * 3 }>(content.tag(), &mut text);
+    let prefix: Vec<_> = text.encode_utf16().take(256).collect();
+    let quoted = Component::text(String::from_utf16_lossy(&prefix)).color(Color::Yellow);
+    let notice = Component::translate("multiplayer.message_not_delivered", [quoted.into()])
+        .color(Color::Red);
+    crate::links::append_frames(
+        out,
+        &SystemChat {
+            content: &notice,
+            overlay: false,
+        },
+    );
+}
+
+/// 广播接收者另按非快捷栏消息检查可见性。
+/// Broadcast recipients are filtered separately for non-overlay visibility.
+pub(crate) fn system_frames(content: &Component) -> Vec<u8> {
+    let mut out = Vec::new();
+    append_system(&mut out, content, false, true);
+    out
+}
+
+/// 连接层写失败时，从未压缩的系统消息包恢复一次回退通知。调用者检查当前可见性。
+/// Recover a single notice from a failed uncompressed system packet. The caller checks visibility.
+pub fn system_message_failure(payload: &[u8]) -> Option<Vec<u8>> {
+    let (id, len) = mc_bamboo_protocol::codec::decode_varint(payload).ok()?;
+    if id != mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT {
+        return None;
+    }
+    let mut reader =
+        mc_bamboo_nbt::Reader::new(&payload[len..], mc_bamboo_nbt::Accounter::new(64 << 20));
+    let tag = reader.any_tag().ok()??;
+    let mut out = Vec::new();
+    append_undelivered(&mut out, &Component::trusted(tag));
+    Some(out)
 }
 
 /// 官方 `PlayerList.broadcastSystemMessage` 的逐玩家可见性过滤：把编好的非 overlay

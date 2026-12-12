@@ -16,7 +16,7 @@ use mc_bamboo_plugin::{
     Context, Event, HookTable, Lease, Scheduled,
     abi::{self, Handle, Status},
 };
-use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
+use mc_bamboo_protocol::text::Component;
 use std::{
     collections::BTreeMap,
     sync::{Arc, RwLock},
@@ -250,10 +250,7 @@ pub(crate) fn deliver(r: &mut Region, target: Option<PlayerId>, content: &Compon
             Arc::new(move |r| chat::send_system_message(r, id, &content, false))
         });
     } else {
-        let frames = crate::links::encode_frames(&SystemChat {
-            content,
-            overlay: false,
-        });
+        let frames = crate::chat::system_frames(content);
         chat::broadcast_system_message(r, &frames, None);
     }
 }

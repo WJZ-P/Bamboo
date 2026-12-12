@@ -10,7 +10,7 @@ use mc_bamboo_protocol::{
     packet::{
         play::{
             ChangeDifficulty, GameMode, PlayerInfoEntry, PlayerInfoRemove, PlayerInfoUpdate,
-            SetDefaultSpawnPosition, SystemChat,
+            SetDefaultSpawnPosition,
         },
         profile::ProfileProperty,
     },
@@ -1337,10 +1337,7 @@ impl Global {
     fn player_message(&self, id: PlayerId, key: &str) -> Option<Vec<u8>> {
         let entry = self.roster.get(&id)?;
         let content = Component::translate(key, [entry.name.as_str().into()]).color(Color::Yellow);
-        Some(encode_frames(&SystemChat {
-            content: &content,
-            overlay: false,
-        }))
+        Some(crate::chat::system_frames(&content))
     }
 
     /// 记下心跳算出的新延迟。下一次周期广播时才发出去。
@@ -1715,7 +1712,7 @@ mod tests {
             (global.left_message(STEVE), "multiplayer.player.left"),
         ] {
             let content = Component::translate(key, ["Steve".into()]).color(Color::Yellow);
-            let expected = encode_frames(&SystemChat {
+            let expected = encode_frames(&mc_bamboo_protocol::packet::play::SystemChat {
                 content: &content,
                 overlay: false,
             });

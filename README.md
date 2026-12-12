@@ -2419,9 +2419,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   正版验证打开且公钥取到了之后，聊天按上面一节签名。取钥失败会按 authlib 的间隔在后台重试，钥匙到达后安全聊天立刻生效。
   RSA 解密用的 `rsa` crate 有 RUSTSEC-2023-0071（Marvin 计时侧信道），上游还没有修好的版本，
   Bamboo 用 `decrypt_blinded` 做盲化缓解，详见 `crates/mc-bamboo-auth/src/keypair.rs` 的注释。
-- 系统消息的可见性按官方做，但官方 `ServerPlayer.sendSystemMessage` 还用
-  `PacketSendListener.exceptionallySend` 在发包失败时补一条 `multiplayer.message_not_delivered`；
-  Bamboo 的链路写失败时直接关连接，没有这个回调，所以不发这条补发消息。
+- 系统消息编码或装帧失败时，仍能接收非快捷栏消息的玩家会收到红色的 `multiplayer.message_not_delivered`，
+  附带黄色的原文预览（最多 256 个 UTF-16 单元）。未加密的写操作在首字节前失败也会尝试补发一次。
+  已经写出部分内容、加密流已推进或连接已断开时，无法安全地插入补发包。
 - 方块漏斗的 `getEntityContainer` 在没有方块容器时搜索中心 1×1×1 盒里活着的运输船、运输矿车和漏斗矿车，
   同一范围有多个实体容器时用 `level.random` 选择。抽取与输出都走这条查找路径，投掷器朝前塞物品、合成器吐产物也走它。
 - 桌面端设置页保存这四个世界生成键时和官方的写法有两处差别（语义不变）：`level-type` 的旧名

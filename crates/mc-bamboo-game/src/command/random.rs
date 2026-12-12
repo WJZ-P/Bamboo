@@ -13,14 +13,13 @@
 
 use mc_bamboo_blocks::random::RandomSource;
 use mc_bamboo_command::{ParsedCommand, Value};
-use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
+use mc_bamboo_protocol::text::Component;
 
 use crate::command::{CommandWorld, console, source};
 use crate::{
     command::feedback::{self, CommandFail, fail},
     global::Global,
     inbound::PlayerId,
-    links::encode_frames,
     region::Region,
 };
 
@@ -77,10 +76,7 @@ pub(crate) fn sample(
         //
         // Official `RandomCommand` uses `PlayerList.broadcastSystemMessage`, which checks
         // visibility per player.
-        let frames = encode_frames(&SystemChat {
-            content: &content,
-            overlay: false,
-        });
+        let frames = crate::chat::system_frames(&content);
         crate::chat::broadcast_system_message(region, &frames, None);
     } else {
         feedback::success(

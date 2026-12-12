@@ -242,6 +242,7 @@ mod worldgen_spawn;
 pub mod worldgen_structures;
 
 pub use bench::{BenchContainer, BenchHooks, BenchWorld};
+pub use chat::system_message_failure;
 pub use command::test_commands;
 pub use datapack::network::NetworkTags;
 pub use datapack::world_registries::NetworkRegistries;

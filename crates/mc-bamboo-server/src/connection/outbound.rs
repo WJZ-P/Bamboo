@@ -8,7 +8,7 @@ use std::{
     future::poll_fn,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
 };
@@ -37,6 +37,7 @@ struct Queue {
     state: Mutex<State>,
     /// 放进来、还没写进 socket 的未压缩字节数。
     queued_bytes: AtomicUsize,
+    hidden_chat: AtomicBool,
 }
 
 struct State {
@@ -98,6 +99,7 @@ pub(super) fn channel(limit: usize) -> (Outbound, OutboundQueue) {
             reader_gone: false,
         }),
         queued_bytes: AtomicUsize::new(0),
+        hidden_chat: AtomicBool::new(false),
     });
     let outbound = Outbound {
         queue: Arc::clone(&queue),
@@ -138,6 +140,10 @@ impl Drop for Outbound {
 }
 
 impl Outbound {
+    pub(super) fn set_hidden_chat(&self, hidden: bool) {
+        self.queue.hidden_chat.store(hidden, Ordering::Relaxed);
+    }
+
     /// 放进一批完整的帧。积压太多或者连接任务已经结束时返回 `false`。
     pub(super) fn push(&self, frames: Vec<u8>) -> bool {
         self.push_outgoing(Outgoing::from_raw(frames))
@@ -265,6 +271,10 @@ impl Waking for RuntimeWaking {
 }
 
 impl OutboundQueue {
+    pub(super) fn hidden_chat(&self) -> bool {
+        self.queue.hidden_chat.load(Ordering::Relaxed)
+    }
+
     /// 下一批要写的帧。队列结束时返回 `None`。
     pub(super) async fn next(&mut self) -> Option<Outgoing> {
         match poll_fn(|cx| self.poll_item(cx)).await? {

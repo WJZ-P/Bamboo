@@ -390,6 +390,16 @@ impl Links {
 
     /// 发一个包。包太大编码不出来时踢掉这名玩家，别的玩家不受影响。
     pub(crate) fn send<P: ClientboundPacket>(&mut self, to: PlayerId, packet: &P) {
+        self.send_with(to, |frames| append_frame(frames, packet));
+    }
+
+    /// 让可跳过的包在原缓冲区内处理编码失败，普通包仍然走断开路径。
+    /// Let skippable packets handle encoding failure in place. Other errors still disconnect.
+    pub(crate) fn send_with(
+        &mut self,
+        to: PlayerId,
+        encode: impl FnOnce(&mut Vec<u8>) -> Result<(), mc_bamboo_protocol::frame::FrameError>,
+    ) {
         if self.posting() {
             // 不在场的玩家（混合驱动下他的岛不在主控手里）照样投：信箱应用时会记成给他
             // 那个岛的延后投递。
@@ -400,7 +410,7 @@ impl Links {
                 return;
             }
             let mut frames = Vec::new();
-            match append_frame(&mut frames, packet) {
+            match encode(&mut frames) {
                 Ok(()) => self.mail.push(FrameMail::To(to, frames)),
                 Err(error) => {
                     warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
@@ -411,7 +421,7 @@ impl Links {
         }
         if self.is_absent(to) {
             let mut frames = Vec::new();
-            let item = match append_frame(&mut frames, packet) {
+            let item = match encode(&mut frames) {
                 Ok(()) => FanOut::To(to, frames.into()),
                 Err(error) => {
                     warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
@@ -426,7 +436,7 @@ impl Links {
         let Some(link) = self.open_link(to) else {
             return;
         };
-        if let Err(error) = append_frame(link.buffer.raw_buffer(), packet) {
+        if let Err(error) = encode(link.buffer.raw_buffer()) {
             warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
             self.kick(to, &Component::translate(PACKET_ERROR, []));
         }

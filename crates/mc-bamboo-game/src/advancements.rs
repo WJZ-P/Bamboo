@@ -594,15 +594,7 @@ pub(crate) fn announce(region: &mut Region, player_id: PlayerId, index: usize) {
         display.frame.announcement_key(),
         [name.into(), name_component(tree, index).into()],
     );
-    let mut frames = Vec::new();
-    mc_bamboo_protocol::frame::append_frame(
-        &mut frames,
-        &mc_bamboo_protocol::packet::play::SystemChat {
-            content: &content,
-            overlay: false,
-        },
-    )
-    .ok();
+    let frames = chat::system_frames(&content);
     chat::broadcast_system_message(region, &frames, None);
     let _ = Frame::Task;
 }

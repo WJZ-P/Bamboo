@@ -16,7 +16,7 @@ use mc_bamboo_data::gamerules;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
     item::ItemStack,
-    packet::play::{EntityEvent, GameMode, PlayerCombatEnd, PlayerCombatKill, SystemChat},
+    packet::play::{EntityEvent, GameMode, PlayerCombatEnd, PlayerCombatKill},
     text::{Component, TranslateArg},
 };
 
@@ -645,10 +645,7 @@ pub(crate) fn die_in(
         },
     );
     if show_messages {
-        let frames = links::encode_frames(&SystemChat {
-            content: &death_message,
-            overlay: false,
-        });
+        let frames = crate::chat::system_frames(&death_message);
         // 死者所在队伍的 `deathMessageVisibility` 决定发给谁。
         //
         // The `deathMessageVisibility` of the victim's team decides who receives it.
