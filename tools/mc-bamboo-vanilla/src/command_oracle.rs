@@ -14,6 +14,7 @@ use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, per
 use serde_json::Value as Json;
 
 const ARGUMENT_CASES: &[&str] = &[
+    "give @s stick[food={nutrition:\"bad\",saturation:\"bad\"}]",
     "give @s diamond_sword[enchantments={sharpness:5}]",
     "give @s diamond_sword[damage=5,!max_damage]",
     "give @s stick[nope=1]",
