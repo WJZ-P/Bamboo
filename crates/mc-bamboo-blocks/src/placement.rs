@@ -153,7 +153,7 @@ fn place(
     let Some(ctx) = update_placement_context(world, item, ctx) else {
         return Some(InteractionResult::Fail);
     };
-    let Some(state) = placement_state(world, item, &ctx) else {
+    let Some(state) = placement_state(world, item, &ctx, by_player) else {
         return Some(InteractionResult::Fail);
     };
     if !may_place(world, ctx.clicked_pos(), state) {
@@ -282,12 +282,27 @@ fn scaffolding_growth_direction(ctx: &PlaceContext) -> Direction {
 }
 
 /// `BlockItem.getPlacementState`。
-fn placement_state(world: &mut World, item: &Item, ctx: &PlaceContext) -> Option<BlockState> {
+fn placement_state(
+    world: &mut World,
+    item: &Item,
+    ctx: &PlaceContext,
+    by_player: bool,
+) -> Option<BlockState> {
+    // 世界方块事件（Paper 的 `BlockCanBuildEvent`）可以改官方的能否放置；没人听时只测一位。
+    // The world block event may override placeability; unheard it costs one bit test.
+    let player = by_player.then_some(ctx.actor.uid);
     match item.kind {
         ItemKind::StandingAndWall
         | ItemKind::Banner
         | ItemKind::HangingSign
-        | ItemKind::PlayerHead => standing_or_wall_state(world, item, ctx),
+        | ItemKind::PlayerHead => {
+            let state = standing_or_wall_state(world, item, ctx)?;
+            let pos = ctx.clicked_pos();
+            let buildable = world.is_unobstructed(state, pos, CollisionContext::Empty);
+            world
+                .can_build(player, pos, state, buildable)
+                .then_some(state)
+        }
         // `GameMasterBlockItem.getPlacementState`：没有 `canUseGameMasterBlocks` 时返回 null。
         //
         // `GameMasterBlockItem.getPlacementState` returns null without `canUseGameMasterBlocks`.
@@ -296,7 +311,10 @@ fn placement_state(world: &mut World, item: &Item, ctx: &PlaceContext) -> Option
             let block = block_of(item);
             behaviour_of(block.class).before_placement(block, ctx, world);
             let state = state_for_placement(block, ctx, world)?;
-            can_place(world, item, ctx, state).then_some(state)
+            let buildable = can_place(world, item, ctx, state);
+            world
+                .can_build(player, ctx.clicked_pos(), state, buildable)
+                .then_some(state)
         }
     }
 }
@@ -310,15 +328,18 @@ fn can_place(world: &World, item: &Item, ctx: &PlaceContext, state: BlockState) 
         && world.is_unobstructed(state, pos, CollisionContext::Placement)
 }
 
-/// `StandingAndWallBlockItem.getPlacementState`：按视线找第一个放得住的朝向。
+/// `StandingAndWallBlockItem.getPlacementState` 的前半：按视线找第一个放得住的朝向。
+/// 后半的 `isUnobstructed` 由调用方连同能否放置事件一起做。
+///
+/// The first half of `StandingAndWallBlockItem.getPlacementState`: the first survivable
+/// facing along the view. The caller does the `isUnobstructed` half with the build event.
 fn standing_or_wall_state(world: &World, item: &Item, ctx: &PlaceContext) -> Option<BlockState> {
     let wall_block = block_by_id(item.wall_block.expect("这种物品一定有挂墙变体"));
     let attachment = Direction::from_id(item.attachment.expect("这种物品一定有贴附方向"));
     let wall_state = state_for_placement(wall_block, ctx, world);
     let pos = ctx.clicked_pos();
 
-    let state = ctx
-        .nearest_looking_directions()
+    ctx.nearest_looking_directions()
         .into_iter()
         .filter(|&direction| direction != attachment.opposite())
         .filter_map(|direction| {
@@ -328,10 +349,7 @@ fn standing_or_wall_state(world: &World, item: &Item, ctx: &PlaceContext) -> Opt
                 wall_state
             }
         })
-        .find(|&candidate| can_place_on_wall_item(world, item, candidate, pos))?;
-    world
-        .is_unobstructed(state, pos, CollisionContext::Empty)
-        .then_some(state)
+        .find(|&candidate| can_place_on_wall_item(world, item, candidate, pos))
 }
 
 /// `StandingAndWallBlockItem.canPlace`。

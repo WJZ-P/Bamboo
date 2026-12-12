@@ -249,6 +249,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_RECEIVE_GAME_EVENT, block_hooks::ENTITY_RECEIVE),
         (abi::BLOCK_DAMAGE, block_hooks::DAMAGE),
         (abi::BLOCK_DAMAGE_ABORT, block_hooks::DAMAGE_ABORT),
+        (abi::BLOCK_CAN_BUILD, block_hooks::CAN_BUILD),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

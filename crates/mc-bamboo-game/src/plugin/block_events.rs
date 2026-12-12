@@ -875,6 +875,22 @@ impl EntityBridge {
                 };
                 self.amount(owner, world, dim, (insta_break, 0..=1), e)
             }
+            BlockChange::CanBuild {
+                player,
+                pos,
+                state: block,
+                buildable,
+            } => {
+                let e = abi::BlockCanBuild {
+                    header: header::<abi::BlockCanBuild>(),
+                    player: player.map_or(0, entity_handle),
+                    dimension: d,
+                    pos: position(pos),
+                    state: state(block),
+                    buildable: u8::from(*buildable != 0),
+                };
+                self.amount(owner, world, dim, (buildable, 0..=1), e)
+            }
             BlockChange::DamageAbort {
                 player,
                 pos,

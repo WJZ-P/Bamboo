@@ -104,6 +104,8 @@ pub const ENTITY_RECEIVE: u64 = 1 << 43;
 pub const DAMAGE: u64 = 1 << 44;
 /// 玩家放弃挖方块。 / Players aborting a dig.
 pub const DAMAGE_ABORT: u64 = 1 << 45;
+/// 放方块前的能否放置判断。 / Placeability checks.
+pub const CAN_BUILD: u64 = 1 << 46;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -689,6 +691,21 @@ pub enum BlockChange<'a> {
         /// 是否当场挖掉，0 或 1 / Whether it breaks at once, 0 or 1.
         insta_break: &'a mut i32,
     },
+    /// 方块物品放方块、算出要放的状态和官方的能否放置之后（Paper 的 `BlockCanBuildEvent`）。
+    /// 监听方可以改 `buildable`（0 或 1），不能拒绝。
+    ///
+    /// After a block item computes the state and vanilla's placeability; listeners may set
+    /// `buildable` (0 or 1) but not veto.
+    CanBuild {
+        /// 放方块的玩家，发射器为 `None` / Placing player; `None` for a dispenser.
+        player: Option<EntityUid>,
+        /// 要放的格 / Target cell.
+        pos: BlockPos,
+        /// 要放的状态 / State to place.
+        state: BlockState,
+        /// 能否放置，0 或 1 / Placeability, 0 or 1.
+        buildable: &'a mut i32,
+    },
     /// 玩家挖到一半放弃（Paper 的 `BlockDamageAbortEvent`），不能拒绝。
     /// A player aborted digging; not vetoable.
     DamageAbort {
@@ -827,6 +844,7 @@ impl BlockChange<'_> {
             Self::SpawnerSpawn { .. } => SPAWNER,
             Self::EntityGameEvent { .. } => ENTITY_RECEIVE,
             Self::Damage { .. } => DAMAGE,
+            Self::CanBuild { .. } => CAN_BUILD,
             Self::DamageAbort { .. } => DAMAGE_ABORT,
             Self::BeaconEffect { .. } => BEACON,
             Self::Loot { .. } => LOOT,
@@ -880,6 +898,7 @@ impl BlockChange<'_> {
             | Self::Loot { pos, .. }
             | Self::Vault { pos, .. }
             | Self::Damage { pos, .. }
+            | Self::CanBuild { pos, .. }
             | Self::DamageAbort { pos, .. }
             | Self::Shear { pos, .. } => *pos,
             Self::Teleport { from, .. } => *from,
@@ -1114,6 +1133,29 @@ impl crate::world::World<'_> {
             item,
             insta_break,
         })
+    }
+
+    /// 方块物品放方块前让监听方改能否放置；没人听时原样返回，只测一位。
+    /// Let listeners override placeability; unheard it returns as is after one bit test.
+    #[inline]
+    pub(crate) fn can_build(
+        &self,
+        player: Option<EntityUid>,
+        pos: BlockPos,
+        state: BlockState,
+        buildable: bool,
+    ) -> bool {
+        if !self.watches(CAN_BUILD) {
+            return buildable;
+        }
+        let mut value = i32::from(buildable);
+        let _ = self.vetoes(BlockChange::CanBuild {
+            player,
+            pos,
+            state,
+            buildable: &mut value,
+        });
+        value != 0
     }
 
     /// 玩家放弃挖一格之后告诉监听方。游戏层先测 [`DAMAGE_ABORT`] 位。
@@ -1695,8 +1737,12 @@ pub(crate) mod tests {
                 )
                 | (BlockChange::BrewFuel { uses: value, .. }, _)
                 | (BlockChange::Compost { layers: value, .. }, _)
-                    if self.burn.is_some() =>
-                {
+                | (
+                    BlockChange::CanBuild {
+                        buildable: value, ..
+                    },
+                    _,
+                ) if self.burn.is_some() => {
                     *value = self.burn.unwrap_or(0);
                     false
                 }
@@ -3431,6 +3477,48 @@ pub(crate) mod tests {
         };
         assert_eq!(receive(0), (true, true, vec![]));
         assert_eq!(receive(RECEIVE), (false, false, vec![RECEIVE]));
+    }
+
+    /// 方块物品放置：监听方可以让空着的格放不下去，也可以让被实体挡着的格照样放。
+    /// Block placement: a listener can forbid a free cell or allow an obstructed one.
+    #[test]
+    fn block_placeability_can_be_overridden() {
+        use crate::InteractionResult;
+        use crate::testing::{actor_holding, top_hit, use_item};
+        use mc_bamboo_data::items;
+        // 地面是石头，玩家对着它的顶面放泥土。 / Stone floor; the player places dirt on top.
+        let place = |bits, value: Option<i32>, obstructed: bool| {
+            let mut level = TestLevel::new();
+            level.set(POS, BlockState(blocks::STONE));
+            level.obstructed = obstructed;
+            let sink = Arc::new(Veto {
+                burn: value,
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(bits);
+            let outcome = use_item(&mut level, &actor_holding(items::DIRT), top_hit(POS));
+            (outcome.result, level.get(POS.above()), seen(&sink))
+        };
+        let dirt = BlockState(blocks::DIRT);
+        // 没人听：没挡着就放，有实体挡着失败。 / Unheard: free places, obstructed fails.
+        assert_eq!(
+            place(0, None, false),
+            (InteractionResult::Success, dirt, vec![])
+        );
+        assert_eq!(
+            place(0, None, true),
+            (InteractionResult::Fail, BlockState::AIR, vec![])
+        );
+        // 监听方说不能放：空着也失败。 / Listener says no: even a free cell fails.
+        assert_eq!(
+            place(CAN_BUILD, Some(0), false),
+            (InteractionResult::Fail, BlockState::AIR, vec![CAN_BUILD])
+        );
+        // 监听方说能放：实体挡着也放下去。 / Listener says yes: placed despite the entity.
+        assert_eq!(
+            place(CAN_BUILD, Some(1), true),
+            (InteractionResult::Success, dirt, vec![CAN_BUILD])
+        );
     }
 
     /// 刷怪笼被破坏掉 15 点以上经验：监听方改成 7 时正好掉 7 点，改成 0 时一点不掉。

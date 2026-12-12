@@ -2523,6 +2523,23 @@ macro_rules! records {
                 /// 主手物品编号 / Main-hand item id.
                 item: i32,
             });
+        number!(/// 放方块前的能否放置判断 / Whether a block may be placed.
+            BLOCK_CAN_BUILD: u16 = 97);
+        record!(/// 玩家或发射器用方块物品放方块，算出要放的状态和官方的能否放置判断（站得住、不被实体挡住）之后（Paper 的 BlockCanBuildEvent）；能否放置用 event_amount 读写，0 或 1，不可取消 / After a player or dispenser placing a block item computes the state and vanilla's placeability (survival and no entity in the way); placeability via event_amount, 0 or 1, not cancellable.
+            BlockCanBuild {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 放方块的玩家，发射器为零 / Placing player; zero for a dispenser.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 要放的格 / Target cell.
+                pos: BlockPos,
+                /// 要放的方块状态 / State to place.
+                state: Handle,
+                /// 官方判定能否放置 / Vanilla's placeability.
+                buildable: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

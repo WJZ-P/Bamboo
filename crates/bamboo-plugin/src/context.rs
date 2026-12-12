@@ -756,6 +756,8 @@ pub enum EventData<'a> {
     BlockDamage(abi::BlockDamage),
     /// 玩家中途放弃挖一格 / BlockDamageAbort.
     BlockDamageAbort(abi::BlockDamageAbort),
+    /// 放方块前的能否放置判断 / BlockCanBuild.
+    BlockCanBuild(abi::BlockCanBuild),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1160,6 +1162,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::BLOCK_DAMAGE_ABORT => {
             let e = record!(abi::BlockDamageAbort);
             (e.player, EventData::BlockDamageAbort(e))
+        }
+        abi::BLOCK_CAN_BUILD => {
+            let e = record!(abi::BlockCanBuild);
+            (e.player, EventData::BlockCanBuild(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

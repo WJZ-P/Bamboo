@@ -1337,6 +1337,15 @@ typedef struct BambooBlockDamageAbort {
     BambooHandle state;
     int32_t item;
 } BambooBlockDamageAbort;
+#define BAMBOO_BLOCK_CAN_BUILD ((uint16_t)97)
+typedef struct BambooBlockCanBuild {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    BambooHandle state;
+    uint8_t buildable;
+} BambooBlockCanBuild;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
