@@ -254,7 +254,11 @@ fn start_destroy_block(
     //
     // The world block event: a veto starts nothing and resends the cell; listeners may force
     // or suppress the instant break. Unheard it costs one bit test.
-    if !state.is_air() && region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::DAMAGE != 0
+    if !state.is_air()
+        && region
+            .entities
+            .hooks
+            .watches_block(mc_bamboo_blocks::block_hooks::DAMAGE)
     {
         let mut insta_break = i32::from(progress >= 1.0);
         let item = region
@@ -383,7 +387,11 @@ fn abort_destroy_block(region: &mut Region, snapshot: &mut Snapshot, pos: BlockP
     send_destroy_progress(region, snapshot.entity_id, pos, -1);
     // 世界方块事件（Paper 的 `BlockDamageAbortEvent`），只通知。没人听时只测一位。
     // The world block event, a notice only. Unheard it costs one bit test.
-    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::DAMAGE_ABORT != 0 {
+    if region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::DAMAGE_ABORT)
+    {
         let item = region
             .players
             .get(&snapshot.id)

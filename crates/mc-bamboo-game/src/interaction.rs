@@ -151,8 +151,7 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
 /// inside block logic; a cache hit replays its writes without reaching the event points.
 /// Bits raised only by player actions leave the cache alone.
 fn cache_usable(region: &Region) -> bool {
-    region.redstone_cache.config().enabled
-        && region.entities.hooks.blocks & !mc_bamboo_blocks::block_hooks::PLAYER_ONLY == 0
+    region.redstone_cache.config().enabled && region.entities.hooks.allows_redstone_cache()
 }
 
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。

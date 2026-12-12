@@ -428,3 +428,41 @@ fn action_path_allocations() {
         "rounds={N} hand={hand} armor={armor} posture={posture} velocity={velocity} contacts={contacts} knockback={knockback}"
     );
 }
+
+#[test]
+#[ignore = "固定次数的方块监听位检查 / Fixed block subscription workload"]
+fn block_subscription_cost() {
+    use super::super::entity_phase_bench::process_counters;
+    use mc_bamboo_blocks::block_hooks;
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    assert!(h.world.plugins.is_none());
+    let _client = h.join_and_settle("Maple");
+    let (mut level, ticks) = h.region().block_level();
+    let world = World::new(&mut level, ticks);
+    const ROUNDS: usize = 1_000_000;
+    // 每次从不透明引用读位，防止循环外提。 / Hide each reference to keep the reads in the loop.
+    let before = process_counters();
+    let (hits, count) = allocations(|| {
+        let mut hits = 0;
+        for _ in 0..ROUNDS {
+            for watched in [
+                black_box(&world).watches(block_hooks::EXPLODE),
+                black_box(&world).watches(block_hooks::ENTITY_CHANGE),
+                black_box(&world).watches(block_hooks::MOVE | block_hooks::SEARCH),
+                black_box(&world).watches(block_hooks::TRIGGER),
+                black_box(&world).watches(block_hooks::PLACE_ENTITY),
+            ] {
+                if watched {
+                    hits += black_box(1);
+                }
+            }
+        }
+        hits
+    });
+    let instructions = before.zip(process_counters()).map(|((a, _), (b, _))| b - a);
+    assert_eq!((hits, count), (0, 0));
+    println!(
+        "rounds={ROUNDS} checks={} hits={hits} allocations={count} instructions={instructions:?}",
+        ROUNDS * 5
+    );
+}

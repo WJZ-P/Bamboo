@@ -546,7 +546,11 @@ pub(crate) fn arrive(
 /// The world block event: ask before a non-player entity leaves through a portal; true
 /// refuses and the entity stays. Unheard it costs one bit test.
 pub(crate) fn vetoes_portal(region: &mut Region, uid: EntityUid, to: DimId, portal: u8) -> bool {
-    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::ENTITY_PORTAL == 0 {
+    if !region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::ENTITY_PORTAL)
+    {
         return false;
     }
     let Some(public) = region.entities.public_at(uid).cloned() else {

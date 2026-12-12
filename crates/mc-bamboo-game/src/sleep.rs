@@ -490,7 +490,11 @@ pub(crate) fn finish_wake_as(region: &mut Region, id: PlayerId, bed: BlockPos, f
     };
     // 世界方块事件（Paper 的 `PlayerBedLeaveEvent`），只通知；没人听时只测一位。
     // The world block event, a notice only; unheard it costs one bit test.
-    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::BED_LEAVE != 0 {
+    if region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::BED_LEAVE)
+    {
         let (mut level, ticks) = region.block_level();
         let world = mc_bamboo_blocks::World::new(&mut level, ticks);
         world.bed_leave(id.0, bed, forced);

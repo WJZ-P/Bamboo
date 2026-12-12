@@ -41,10 +41,9 @@ fn vetoed(
     next: BlockState,
     planting: bool,
 ) -> bool {
-    use crate::entity::hooks::{self, EntityEvent, Subject};
-    let hooks = world.level().entity_hooks();
-    hooks.mask & hooks::FLOWER_POT != 0
-        && hooks.notify(
+    use crate::entity::hooks::{EntityEvent, Subject};
+    world.watches(crate::block_hooks::FLOWER_POT)
+        && world.level().entity_hooks().notify(
             Subject {
                 uid: ctx.actor.uid,
                 uuid: ctx.actor.uuid,

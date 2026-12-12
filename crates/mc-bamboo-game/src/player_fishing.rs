@@ -303,7 +303,11 @@ fn fish_refused(
     hand: Hand,
     items: &mut Vec<ItemStack>,
 ) -> bool {
-    if region.entities.hooks.blocks & mc_bamboo_blocks::block_hooks::FISH == 0 {
+    if !region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::FISH)
+    {
         return false;
     }
     let Some(at) = region.players.get(&id).map(|player| player.position()) else {

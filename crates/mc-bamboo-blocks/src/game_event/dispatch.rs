@@ -755,7 +755,7 @@ mod tests {
             let recorded = listener.vibration.current.is_some()
                 || listener.vibration.selector.codec_event().is_some();
             assert_eq!(recorded, bits == 0);
-            let expected: Vec<u64> = if bits == 0 {
+            let expected = if bits == 0 {
                 vec![]
             } else {
                 vec![ENTITY_RECEIVE]

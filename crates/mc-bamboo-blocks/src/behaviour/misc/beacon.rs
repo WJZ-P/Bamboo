@@ -783,7 +783,7 @@ pub(crate) mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::PlayerEffect { target: 1, .. }));
             assert_eq!(given, bits == 0);
-            let expected: Vec<u64> = if bits == 0 { vec![] } else { vec![BEACON] };
+            let expected = if bits == 0 { vec![] } else { vec![BEACON] };
             assert_eq!(tests::seen(&sink), expected);
         }
     }

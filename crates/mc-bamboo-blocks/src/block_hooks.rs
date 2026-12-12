@@ -1,7 +1,7 @@
 //! 世界自己发起的方块变化：爆炸、活塞、流体、火、生长、蔓延、树叶消失、形成和消退。
 //!
 //! 持岛的游戏层经 [`crate::entity::hooks::BlockHooks::block_change`] 裁定，拒绝时变化不落地。
-//! 监听位在 `World::new` 时从 [`crate::entity::hooks::EntityHooks::blocks`] 抄进 `World`，
+//! 监听位在 `World::new` 时从 [`crate::entity::hooks::EntityHooks`] 抄进 `World`，
 //! 事件点只测这一位；没人听时不构造事件、不改取数顺序。
 //!
 //! World-driven block changes, vetoed by the island owner through
@@ -12,113 +12,117 @@ use mc_bamboo_core::{BlockPos, Direction, Vec3};
 
 use crate::{entity::EntityUid, state::BlockState};
 
+/// 岛内方块监听位，与插件事件编号无关。常量掩码只读所选的 64 位字。
+/// Island-local bits independent of plugin event IDs. A constant bit selects one 64-bit word.
+pub type Mask = u128;
+
 /// 爆炸毁方块。 / Explosion destroying blocks.
-pub const EXPLODE: u64 = 1;
+pub const EXPLODE: Mask = 1;
 /// 活塞推拉。 / Piston moving blocks.
-pub const PISTON: u64 = 2;
+pub const PISTON: Mask = 2;
 /// 流体流动。 / Fluid flowing into a cell.
-pub const FLOW: u64 = 4;
+pub const FLOW: Mask = 4;
 /// 火烧毁方块。 / Fire burning a block.
-pub const BURN: u64 = 8;
+pub const BURN: Mask = 8;
 /// 火蔓延。 / Fire spreading.
-pub const IGNITE: u64 = 16;
+pub const IGNITE: Mask = 16;
 /// 原地生长。 / Growth in place or onto the plant's own column.
-pub const GROW: u64 = 32;
+pub const GROW: Mask = 32;
 /// 蔓延到别的格。 / Spread to another cell.
-pub const SPREAD: u64 = 64;
+pub const SPREAD: Mask = 64;
 /// 树叶消失。 / Leaves decaying.
-pub const DECAY: u64 = 128;
+pub const DECAY: Mask = 128;
 /// 形成。 / A block forming.
-pub const FORM: u64 = 256;
+pub const FORM: Mask = 256;
 /// 消退。 / A block fading.
-pub const FADE: u64 = 512;
+pub const FADE: Mask = 512;
 /// 生物或玩家改方块。 / A mob or player changing a block.
-pub const ENTITY_CHANGE: u64 = 1 << 10;
+pub const ENTITY_CHANGE: Mask = 1 << 10;
 /// 骨粉催熟。 / Bone meal growth.
-pub const FERTILIZE: u64 = 1 << 11;
+pub const FERTILIZE: Mask = 1 << 11;
 /// 耕地湿度。 / Farmland moisture.
-pub const MOISTURE: u64 = 1 << 12;
+pub const MOISTURE: Mask = 1 << 12;
 /// 海绵吸水。 / Sponge absorbing water.
-pub const SPONGE: u64 = 1 << 13;
+pub const SPONGE: Mask = 1 << 13;
 /// 炼药锅变化。 / Cauldron changes.
-pub const CAULDRON: u64 = 1 << 14;
+pub const CAULDRON: Mask = 1 << 14;
 /// 方块传送（龙蛋）。 / A block teleporting (dragon egg).
-pub const TELEPORT: u64 = 1 << 15;
+pub const TELEPORT: Mask = 1 << 15;
 /// 蔓延以外的点火。 / Ignition from sources other than spreading fire.
-pub const IGNITE_SOURCE: u64 = 1 << 16;
+pub const IGNITE_SOURCE: Mask = 1 << 16;
 /// TNT 被点燃。 / TNT priming.
-pub const PRIME: u64 = 1 << 17;
+pub const PRIME: Mask = 1 << 17;
 /// 树和大型蘑菇长成。 / Trees and huge mushrooms growing.
-pub const STRUCTURE: u64 = 1 << 18;
+pub const STRUCTURE: Mask = 1 << 18;
 /// 流体原地变高变低或干涸。 / Fluid changing level in place or drying up.
-pub const LEVEL: u64 = 1 << 19;
+pub const LEVEL: Mask = 1 << 19;
 /// 发射器和投掷器发出物品。 / Dispensers and droppers dispensing.
-pub const DISPENSE: u64 = 1 << 20;
+pub const DISPENSE: Mask = 1 << 20;
 /// 熔炉消耗燃料。 / Furnaces consuming fuel.
-pub const FUEL: u64 = 1 << 21;
+pub const FUEL: Mask = 1 << 21;
 /// 熔炉和营火烧好一件。 / Furnaces and campfires finishing a cook.
-pub const COOK: u64 = 1 << 22;
+pub const COOK: Mask = 1 << 22;
 /// 酿造台酿好。 / Brewing stands finishing.
-pub const BREW: u64 = 1 << 23;
+pub const BREW: Mask = 1 << 23;
 /// 漏斗和投掷器在容器间搬物品。 / Hoppers and droppers moving items between containers.
-pub const MOVE: u64 = 1 << 24;
+pub const MOVE: Mask = 1 << 24;
 /// 音符盒奏响。 / Note blocks playing.
-pub const NOTE: u64 = 1 << 25;
+pub const NOTE: Mask = 1 << 25;
 /// 钟被敲响。 / Bells ringing.
-pub const BELL: u64 = 1 << 26;
+pub const BELL: Mask = 1 << 26;
 /// 幽匿方块收到游戏事件。 / Sculk blocks accepting game events.
-pub const RECEIVE: u64 = 1 << 27;
+pub const RECEIVE: Mask = 1 << 27;
 /// 方块掉经验。 / Blocks dropping experience.
-pub const EXP: u64 = 1 << 28;
+pub const EXP: Mask = 1 << 28;
 /// 传送门和末地平台生成。 / Portals and end platforms being built.
-pub const PORTAL: u64 = 1 << 29;
+pub const PORTAL: Mask = 1 << 29;
 /// 破坏方块的掉落物。 / Drops of broken blocks.
-pub const DROP: u64 = 1 << 30;
+pub const DROP: Mask = 1 << 30;
 /// 熔炉、营火、酿造台开始烧一件。 / Cooking stations starting an item.
-pub const COOK_START: u64 = 1 << 31;
+pub const COOK_START: Mask = 1 << 31;
 /// 玩家从熔炉拿经验。 / Players taking furnace experience.
-pub const EXTRACT: u64 = 1 << 32;
+pub const EXTRACT: Mask = 1 << 32;
 /// 酿造台吃燃料。 / Brewing stands eating fuel.
-pub const BREW_FUEL: u64 = 1 << 33;
+pub const BREW_FUEL: Mask = 1 << 33;
 /// 漏斗和漏斗矿车吸地上的物品。 / Hoppers picking up item entities.
-pub const PICKUP: u64 = 1 << 34;
+pub const PICKUP: Mask = 1 << 34;
 /// 发射器给实体穿装备。 / Dispensers equipping entities.
-pub const EQUIP: u64 = 1 << 35;
+pub const EQUIP: Mask = 1 << 35;
 /// 发射器剪实体。 / Dispensers shearing entities.
-pub const SHEAR: u64 = 1 << 36;
+pub const SHEAR: Mask = 1 << 36;
 /// 合成器合成。 / Crafters crafting.
-pub const CRAFT: u64 = 1 << 37;
+pub const CRAFT: Mask = 1 << 37;
 /// 堆肥桶收物品。 / Composters taking items.
-pub const COMPOST: u64 = 1 << 38;
+pub const COMPOST: Mask = 1 << 38;
 /// 刷怪笼刷怪。 / Spawners spawning.
-pub const SPAWNER: u64 = 1 << 39;
+pub const SPAWNER: Mask = 1 << 39;
 /// 信标加效果。 / Beacon effects.
-pub const BEACON: u64 = 1 << 40;
+pub const BEACON: Mask = 1 << 40;
 /// 宝库和试炼刷怪笼弹奖励。 / Vault and trial spawner loot.
-pub const LOOT: u64 = 1 << 41;
+pub const LOOT: Mask = 1 << 41;
 /// 宝库换状态。 / Vault state changes.
-pub const VAULT: u64 = 1 << 42;
+pub const VAULT: Mask = 1 << 42;
 /// 实体监听者收振动。 / Entity listeners accepting vibrations.
-pub const ENTITY_RECEIVE: u64 = 1 << 43;
+pub const ENTITY_RECEIVE: Mask = 1 << 43;
 /// 玩家开始挖方块。 / Players starting to dig.
-pub const DAMAGE: u64 = 1 << 44;
+pub const DAMAGE: Mask = 1 << 44;
 /// 玩家放弃挖方块。 / Players aborting a dig.
-pub const DAMAGE_ABORT: u64 = 1 << 45;
+pub const DAMAGE_ABORT: Mask = 1 << 45;
 /// 放方块前的能否放置判断。 / Placeability checks.
-pub const CAN_BUILD: u64 = 1 << 46;
+pub const CAN_BUILD: Mask = 1 << 46;
 /// 玩家右键收获方块。 / Players harvesting blocks.
-pub const HARVEST: u64 = 1 << 47;
+pub const HARVEST: Mask = 1 << 47;
 /// 玩家剪实体。 / Players shearing entities.
-pub const PLAYER_SHEAR: u64 = 1 << 48;
+pub const PLAYER_SHEAR: Mask = 1 << 48;
 /// 玩家钓鱼。 / Players fishing.
-pub const FISH: u64 = 1 << 49;
+pub const FISH: Mask = 1 << 49;
 /// 只由玩家动作或游戏层串行换维度分发的位：计划刻、方块事件和方块实体刻里不会碰到它们的事件点，
 /// 只登记这些时红石缓存照常可用。
 ///
 /// Bits dispatched only from player actions or the game layer's serial dimension change.
 /// Scheduled ticks, block events and block entity ticks never reach their event points, so
 /// the redstone cache stays usable when only these are registered.
-pub const PLAYER_ONLY: u64 = DAMAGE
+pub const PLAYER_ONLY: Mask = DAMAGE
     | DAMAGE_ABORT
     | HARVEST
     | PLAYER_SHEAR
@@ -128,35 +132,38 @@ pub const PLAYER_ONLY: u64 = DAMAGE
     | ENTITY_PORTAL
     | ITEM_DAMAGE
     | ITEM_BREAK
-    | EXPLOSION_PRIME;
+    | EXPLOSION_PRIME
+    | FLOWER_POT;
 /// 玩家上床。 / Players getting into bed.
-pub const BED_ENTER: u64 = 1 << 50;
+pub const BED_ENTER: Mask = 1 << 50;
 /// 玩家下床。 / Players leaving bed.
-pub const BED_LEAVE: u64 = 1 << 51;
+pub const BED_LEAVE: Mask = 1 << 51;
 /// 实体爆炸开始。 / Entity explosions starting.
-pub const EXPLOSION_PRIME: u64 = 1 << 52;
+pub const EXPLOSION_PRIME: Mask = 1 << 52;
 /// 非玩家实体穿传送门。 / Non-player entities using portals.
-pub const ENTITY_PORTAL: u64 = 1 << 53;
+pub const ENTITY_PORTAL: Mask = 1 << 53;
 /// 玩家手上的物品掉耐久。 / Players' held items losing durability.
-pub const ITEM_DAMAGE: u64 = 1 << 54;
+pub const ITEM_DAMAGE: Mask = 1 << 54;
 /// 玩家手上的物品用坏。 / Players' held items breaking.
-pub const ITEM_BREAK: u64 = 1 << 55;
+pub const ITEM_BREAK: Mask = 1 << 55;
 /// 漏斗或投掷器查找容器 / Hopper or dropper container search.
-pub const SEARCH: u64 = 1 << 56;
+pub const SEARCH: Mask = 1 << 56;
 /// 打开告示牌编辑器 / Open a sign editor.
-pub const OPEN_SIGN: u64 = 1 << 57;
+pub const OPEN_SIGN: Mask = 1 << 57;
 /// 玩家系绳 / Player attaches a lead.
-pub const LEASH: u64 = 1 << 58;
+pub const LEASH: Mask = 1 << 58;
 /// 玩家解绳 / Player removes a lead.
-pub const UNLEASH: u64 = 1 << 59;
+pub const UNLEASH: Mask = 1 << 59;
 /// 压力板与绊线 / Plates and wires.
-pub const TRIGGER: u64 = 1 << 60;
+pub const TRIGGER: Mask = 1 << 60;
 /// 玩家更改展示框 / Player edits a frame.
-pub const FRAME: u64 = 1 << 61;
+pub const FRAME: Mask = 1 << 61;
 /// 命名牌 / Name tag.
-pub const NAME: u64 = 1 << 62;
+pub const NAME: Mask = 1 << 62;
 /// 玩家放下实体 / Entity placement.
-pub const PLACE_ENTITY: u64 = 1 << 63;
+pub const PLACE_ENTITY: Mask = 1 << 63;
+/// 玩家取出或种入盆栽 / Player emptying or planting a pot.
+pub const FLOWER_POT: Mask = 1 << 64;
 
 /// 展示框动作 / Item frame action.
 #[derive(Clone, Copy)]
@@ -1106,7 +1113,7 @@ pub enum BlockChange<'a> {
 
 impl BlockChange<'_> {
     /// 这次变化对应的监听位。 / The subscription bit for this change.
-    pub const fn bit(&self) -> u64 {
+    pub const fn bit(&self) -> Mask {
         match self {
             Self::Explode { .. } => EXPLODE,
             Self::Piston { .. } => PISTON,
@@ -2263,7 +2270,7 @@ pub(crate) mod tests {
     /// List events (explosion, bone meal, sponge) are trimmed alike; `actors` records entities.
     #[derive(Default)]
     pub(crate) struct Veto {
-        seen: Mutex<Vec<u64>>,
+        seen: Mutex<Vec<Mask>>,
         actors: Mutex<Vec<EntityUid>>,
         keep: Option<usize>,
         /// 有值时熔炉燃料事件不拒绝，只把燃烧刻数改成它；方块经验事件也改成它。
@@ -2390,9 +2397,9 @@ pub(crate) mod tests {
 
     const POS: BlockPos = BlockPos::new(0, 64, 0);
     /// 湿度事件位；`MOISTURE` 在这里是方块属性。 / The moisture bit; `MOISTURE` is the property here.
-    const MOISTURE_BIT: u64 = super::MOISTURE;
+    const MOISTURE_BIT: Mask = super::MOISTURE;
 
-    pub(crate) fn listen(level: &mut TestLevel, bits: u64, keep: Option<usize>) -> Arc<Veto> {
+    pub(crate) fn listen(level: &mut TestLevel, bits: Mask, keep: Option<usize>) -> Arc<Veto> {
         let sink = Arc::new(Veto {
             keep,
             ..Veto::default()
@@ -2401,8 +2408,49 @@ pub(crate) mod tests {
         sink
     }
 
-    pub(crate) fn seen(sink: &Veto) -> Vec<u64> {
+    pub(crate) fn seen(sink: &Veto) -> Vec<Mask> {
         sink.seen.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn block_subscriptions_select_both_words_and_recompute_cache_eligibility() {
+        const LAST: Mask = 1 << 127;
+        assert_eq!(PLACE_ENTITY, 1 << 63);
+        assert_eq!(FLOWER_POT, 1 << 64);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        for (bits, cacheable) in [
+            (0, true),
+            (EXPLODE, false),
+            (FLOWER_POT, true),
+            (PLACE_ENTITY, false),
+            (BED_LEAVE | FLOWER_POT, true),
+            (PLACE_ENTITY | FLOWER_POT, false),
+            (LAST, false),
+            (Mask::MAX, false),
+        ] {
+            listen(&mut level, bits, None);
+            let hooks = &level.entities_table().hooks;
+            assert_eq!(hooks.allows_redstone_cache(), cacheable);
+            assert_eq!(hooks.watches_block(FLOWER_POT), bits & FLOWER_POT != 0);
+            assert!(
+                hooks
+                    .clone()
+                    .with_blocks(FLOWER_POT)
+                    .allows_redstone_cache()
+            );
+            let world = World::new(&mut level, &mut ticks);
+            for bit in [
+                EXPLODE,
+                BED_LEAVE,
+                PLACE_ENTITY,
+                FLOWER_POT,
+                LAST,
+                EXPLODE | FLOWER_POT,
+            ] {
+                assert_eq!(world.watches(bit), bits & bit != 0, "{bits:x} & {bit:x}");
+            }
+        }
     }
 
     fn random_tick(level: &mut TestLevel, pos: BlockPos) {
@@ -2414,7 +2462,7 @@ pub(crate) mod tests {
     ///
     /// A dirt cube blown up in the middle: a veto keeps every block, trimming to one
     /// position breaks exactly one.
-    fn blast(listener: Option<(u64, Option<usize>)>) -> (usize, Vec<u64>) {
+    fn blast(listener: Option<(Mask, Option<usize>)>) -> (usize, Vec<Mask>) {
         let mut level = TestLevel::new();
         for x in -2..=2 {
             for y in -2..=2 {
@@ -2853,7 +2901,7 @@ pub(crate) mod tests {
     }
 
     /// 骨粉的三条路径共用的场景：耕地上的小麦。 / Wheat on farmland for the bone meal paths.
-    fn wheat_level(bits: u64, keep: Option<usize>) -> (TestLevel, Arc<Veto>) {
+    fn wheat_level(bits: Mask, keep: Option<usize>) -> (TestLevel, Arc<Veto>) {
         let mut level = TestLevel::new();
         level.set(POS.below(), BlockState(blocks::FARMLAND));
         level.set(POS, BlockState(blocks::WHEAT));
@@ -3322,7 +3370,7 @@ pub(crate) mod tests {
 
     /// 机器测试的世界：监听 `bits`，`burn` 有值时改燃烧刻数。时钟从 1 开始。
     /// A world for machine tests listening for `bits`; `burn` rewrites burn ticks.
-    fn machine_level(bits: u64, burn: Option<i32>) -> (TestLevel, Arc<Veto>) {
+    fn machine_level(bits: Mask, burn: Option<i32>) -> (TestLevel, Arc<Veto>) {
         let mut level = TestLevel::new();
         let sink = Arc::new(Veto {
             burn,

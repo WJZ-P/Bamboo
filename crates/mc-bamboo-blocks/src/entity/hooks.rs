@@ -253,7 +253,8 @@ pub struct EntityHooks {
     pub mask: u64,
     /// 所属岛已登记的世界方块事件位，见 [`crate::block_hooks`]。
     /// World block change bits subscribed on the owning island.
-    pub blocks: u64,
+    pub(crate) blocks: crate::block_hooks::Mask,
+    blocks_in_ticks: bool,
     sink: Option<Arc<dyn BlockHooks>>,
 }
 impl std::fmt::Debug for EntityHooks {
@@ -395,8 +396,6 @@ pub const SPELL: u64 = 1 << 41;
 pub const READY_ARROW: u64 = 1 << 42;
 /// 玩家速度变化 / Player velocity.
 pub const VELOCITY: u64 = 1 << 43;
-/// 花盆交互 / Flower pot interaction.
-pub const FLOWER_POT: u64 = 1 << 44;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
@@ -599,13 +598,28 @@ impl EntityHooks {
         Self {
             mask,
             blocks: 0,
+            blocks_in_ticks: false,
             sink: Some(sink),
         }
     }
     /// 同时登记世界方块事件位。 / Also subscribe world block change bits.
-    pub fn with_blocks(mut self, blocks: u64) -> Self {
+    pub fn with_blocks(mut self, blocks: crate::block_hooks::Mask) -> Self {
         self.blocks = blocks;
+        self.blocks_in_ticks = blocks & !crate::block_hooks::PLAYER_ONLY != 0;
         self
+    }
+
+    /// 建立方块世界前按位检查登记。 / Test a subscription before building a block world.
+    #[inline]
+    pub const fn watches_block(&self, bits: crate::block_hooks::Mask) -> bool {
+        self.blocks & bits != 0
+    }
+
+    /// 在登记时算好，避免每次缓存查询检查两个字。
+    /// Computed at binding time to avoid scanning two words on every cache lookup.
+    #[inline]
+    pub const fn allows_redstone_cache(&self) -> bool {
+        !self.blocks_in_ticks
     }
     /// 交给所属岛裁定一次方块变化。 / Let the owner decide a block change.
     #[cold]
