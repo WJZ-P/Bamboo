@@ -1979,3 +1979,37 @@ fn opaque_components_resolve_on_demand() {
         json!({"minecraft:fortune": 3})
     );
 }
+
+#[test]
+fn bundle_loot_inserts_in_order_and_rebuilds_with_capacity() {
+    let bag = apply(
+        json!({"type":"minecraft:set_contents", "component":"minecraft:bundle_contents", "entries":[
+            {"type":"minecraft:item","name":"minecraft:stone"},
+            {"type":"minecraft:item","name":"minecraft:dirt"},
+            {"type":"minecraft:item","name":"minecraft:stone"},
+            {"type":"minecraft:item","name":"minecraft:shulker_box"}
+        ]}),
+        LootStack::new(items::BUNDLE, 1),
+        &level_params(),
+    )
+    .unwrap();
+    assert_eq!(
+        bag.component("minecraft:bundle_contents"),
+        Some(&json!([
+            {"id":"minecraft:stone","count":2},{"id":"minecraft:dirt"}
+        ]))
+    );
+    let modified = apply(
+        json!({"type":"minecraft:modify_contents","component":"bundle_contents",
+            "modifier":{"type":"minecraft:set_count","count":40}}),
+        bag,
+        &level_params(),
+    )
+    .unwrap();
+    assert_eq!(
+        modified.component("minecraft:bundle_contents"),
+        Some(&json!([
+            {"id":"minecraft:dirt","count":24},{"id":"minecraft:stone","count":40}
+        ]))
+    );
+}

@@ -14,8 +14,9 @@
 //! follow vanilla's no-op when the data is absent; data we cannot obtain at all raises
 //! [`LootError::Unsupported`], see the README known limitations.
 
-use mc_bamboo_data::items;
+use mc_bamboo_data::{items, registries::data_component_type};
 use mc_bamboo_nbt::{NbtPath, Tag};
+use mc_bamboo_protocol::components::{ComponentValue, bundle};
 use serde_json::{Map, Value, json};
 
 use crate::context::{EntityTarget, LootContext};
@@ -42,6 +43,7 @@ const TOOLTIP_DISPLAY: &str = "minecraft:tooltip_display";
 const CUSTOM_MODEL_DATA: &str = "minecraft:custom_model_data";
 const CONTAINER_LOOT: &str = "minecraft:container_loot";
 const PROFILE: &str = "minecraft:profile";
+const BUNDLE_CONTENTS: &str = "minecraft:bundle_contents";
 const CONTAINER: &str = "minecraft:container";
 
 /// 一个新做的函数体。`function.rs` 遇到这些 `type` 就交给这里解析和求值。
@@ -254,7 +256,7 @@ pub fn parse(kind: &str, map: &Map<String, Value>) -> Result<Option<Extended>> {
             entries: parse_entries(required(map, "entries", kind)?)?,
         },
         "minecraft:modify_contents" => Extended::ModifyContents {
-            component: string(required(map, "component", kind)?, "component")?.to_owned(),
+            component: parse_container_component(required(map, "component", kind)?)?,
             modifier: Box::new(
                 parse_modifier(Some(required(map, "modifier", kind)?))?
                     .ok_or_else(|| invalid("modify_contents has no modifier"))?,
@@ -392,7 +394,7 @@ pub fn run(
             let split = crate::table::create_stack_splitter(contents);
             stack.set_component(
                 component,
-                encode_contents(component, split.into_iter().enumerate()),
+                encode_contents(component, split.into_iter().enumerate())?,
             );
         }
         Extended::ModifyContents {
@@ -424,7 +426,7 @@ pub fn run(
                 *item = modifier.apply(std::mem::replace(item, LootStack::empty()), context)?;
                 item.set_count(item.count.min(item.max_stack_size()));
             }
-            stack.set_component(component, encode_contents(component, changed));
+            stack.set_component(component, encode_contents(component, changed)?);
         }
         Extended::SetLootTable { table, seed } => {
             let mut value = json!({"loot_table": table});
@@ -869,16 +871,16 @@ fn parse_container_component(value: &Value) -> Result<String> {
         format!("minecraft:{name}")
     };
     match name.as_str() {
-        CONTAINER | "minecraft:charged_projectiles" => Ok(name),
-        "minecraft:bundle_contents" => Err(LootError::Unsupported(
-            "bundle loot contents need bundle insertion rules".to_owned(),
-        )),
+        CONTAINER | BUNDLE_CONTENTS | "minecraft:charged_projectiles" => Ok(name),
         _ => Err(invalid(format!("unknown loot container component {name}"))),
     }
 }
 
-fn encode_contents(component: &str, items: impl IntoIterator<Item = (usize, LootStack)>) -> Value {
-    Value::Array(
+fn encode_contents(
+    component: &str,
+    items: impl IntoIterator<Item = (usize, LootStack)>,
+) -> Result<Value> {
+    let encoded = Value::Array(
         items
             .into_iter()
             .filter_map(|(slot, stack)| {
@@ -893,7 +895,20 @@ fn encode_contents(component: &str, items: impl IntoIterator<Item = (usize, Loot
                 })
             })
             .collect(),
-    )
+    );
+    if component != BUNDLE_CONTENTS {
+        return Ok(encoded);
+    }
+    let Some(ComponentValue::BundleContents(inputs)) =
+        crate::item_parts::decode(data_component_type::BUNDLE_CONTENTS, &encoded)
+    else {
+        return Err(invalid("invalid bundle items"));
+    };
+    bundle::copy_with_contents(&inputs)
+        .iter()
+        .map(|template| LootStack::from_template(template).map(|stack| stack_to_json(&stack)))
+        .collect::<Result<Vec<_>>>()
+        .map(Value::Array)
 }
 
 fn stack_to_json(stack: &LootStack) -> Value {
