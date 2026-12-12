@@ -2269,8 +2269,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   死亡生物和钓鱼浮漂按实体自身的 UUID 查队伍和分数，支持通用 NBT、脚下方块、移动和入水条件。
   尚缺部分统计、视线目标的嵌套关系，以及实体已离开查询范围时的攻击者详细数据。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
-  同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，
-  官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。
+  同档内按解码顺序求值。数据包使用 JSON 键序，内联 SNBT 使用 `CompoundTag` 的哈希桶顺序。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
   流体、群系、结构、`slots`）和官方逐条一致，另加了一道乘客谓词整命令。
   随机序列不存档，也没有 `salt`、`includeWorldSeed`、`includeSequenceId` 开关（默认 salt 0，后两项都开）。默认特性集下，官方拆堆前的 `isItemEnabled` 对全表都为真，掉落对拍会检查这一前提。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。

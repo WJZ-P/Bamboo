@@ -546,6 +546,22 @@ pub fn inline_to_json(tag: &Tag, key: Option<&str>) -> Value {
         Tag::Compound(_) if matches!(key, Some("nbt" | "minecraft:nbt")) => {
             Value::String(tag.to_snbt())
         }
+        // 同档谓词保留解码顺序，内联复合标签按桶遍历。
+        // Equal-rank predicates retain the compound's bucket order.
+        Tag::Compound(entries) if entries.len() > 1 => {
+            let mut keys: Vec<_> = entries.iter().map(|(name, _)| name.clone()).collect();
+            let order = mc_bamboo_protocol::components::java_hash::iteration_order(&keys);
+            Value::Object(
+                order
+                    .into_iter()
+                    .map(|i| {
+                        let name = std::mem::take(&mut keys[i]);
+                        let value = inline_to_json(&entries[i].1, Some(&name));
+                        (name, value)
+                    })
+                    .collect(),
+            )
+        }
         Tag::Compound(entries) => Value::Object(
             entries
                 .iter()

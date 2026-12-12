@@ -1372,6 +1372,30 @@ fn entity_sub_predicates_follow_the_official_order() {
     assert!(movement_first.test(&context(&params, &random)).is_err());
 }
 
+#[test]
+fn inline_entity_predicates_use_compound_bucket_order() {
+    let random = LegacyRandom::new(1);
+    let mut params = level_params();
+    params.this_entity = Some(EntityView::new(entity_type_id("minecraft:cow").unwrap()));
+    let run = |snbt| {
+        let tag = mc_bamboo_nbt::parse_snbt(snbt).unwrap();
+        LootCondition::parse(&json!({
+            "type": "minecraft:entity_properties",
+            "entity": "this",
+            "predicate": crate::inline_to_json(&tag, None)
+        }))
+        .unwrap()
+        .test(&context(&params, &random))
+    };
+    // 写全名时 movement 和 flags 分别在桶 2、4，省略命名空间后在桶 13、8。
+    // The buckets for movement and flags change from 2 and 4 to 13 and 8.
+    assert!(
+        run(r#"{"minecraft:flags":{is_on_fire:true},"minecraft:movement":{speed:{min:1.0}}}"#)
+            .is_err()
+    );
+    assert!(!run("{movement:{speed:{min:1.0}},flags:{is_on_fire:true}}").unwrap());
+}
+
 /// 世界侧返回结构落点时，`exploration_map` 写出的组件和官方一致；返回 `None`
 /// （假世界）时原样退回，后面的 `filtered` 会把没有 `map_id` 的地图丢掉。
 ///
