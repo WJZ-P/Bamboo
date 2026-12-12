@@ -646,6 +646,7 @@ pub(crate) fn apply_player_knockback(
     } else {
         delta.y
     };
+    player.sync.needs_sync = true;
     player.motion.delta = Vec3::new(
         delta.x / 2.0 - dx / length * strength,
         dy,
@@ -1374,6 +1375,7 @@ fn knockback(
     } else {
         delta.y
     };
+    player.sync.needs_sync = true;
     player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
 }
 

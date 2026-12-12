@@ -77,6 +77,9 @@ const METRES_PER_TICK: f32 = 100.0;
 pub(crate) struct Motion {
     steps: emission::Steps,
     was_touching_water: bool,
+    /// 只在起跳或受力后积分速度，落稳后回到静止快路径。
+    /// Integrate a jump or impulse until it settles, then resume the idle path.
+    pub(crate) travel_active: bool,
     /// 是否已经跑过至少一次流体状态更新（对应官方 `!this.firstTick`，防止进服直接在水里溅水）。
     ///
     /// Whether the fluid check has run at least once (vanilla `!this.firstTick`, so spawning in
@@ -142,6 +145,7 @@ impl Motion {
         Self {
             steps: emission::Steps::default(),
             was_touching_water: false,
+            travel_active: false,
             water_checked: false,
             supporting_block: None,
             on_ground_no_blocks: false,
@@ -529,7 +533,19 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     // leaves, which the vehicle reads if it splashes next tick.
     if player.riding.is_passenger() {
         player.motion.delta = riding_travel_delta(player);
+        player.motion.travel_active = false;
+    } else if player.motion.travel_active
+        && let Some((step, end)) = travel_velocity(
+            player,
+            &PlayerBlocks::new(&region.chunks, &region.block_entities),
+            &region.global.world_border,
+        )
+    {
+        step.send(region, id, end);
     }
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -561,6 +577,76 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
     }
+}
+
+// 连接在 doTick 之后复原坐标，保留 travel 碰撞、重力和阻力更新过的速度。
+// The connection restores position after doTick but retains travel velocity after collisions, gravity and drag.
+fn travel_velocity(
+    player: &mut Player,
+    blocks: &PlayerBlocks<'_>,
+    border: &mc_bamboo_blocks::WorldBorder,
+) -> Option<(emission::Emission, Vec3)> {
+    if player.sync.flying
+        || player.sync.is_fall_flying()
+        || player.motion.no_physics
+        || player.motion.was_touching_water
+    {
+        player.motion.travel_active = false;
+        return None;
+    }
+    let mut v = player.motion.delta;
+    if v.x * v.x + v.z * v.z < 9.0e-6 {
+        v.x = 0.0;
+        v.z = 0.0;
+    }
+    if v.y.abs() < 0.003 {
+        v.y = 0.0;
+    }
+    let modified = |factor: f32, modifier: f32| (1.0 - (1.0 - factor) * modifier).clamp(0.0, 1.0);
+    let friction = if player.on_ground {
+        let pos = player.position();
+        let below = BlockPos::containing(Vec3::new(pos.x, pos.y - 0.5, pos.z));
+        modified(
+            entity::item::friction(blocks.state(below)),
+            player.attributes.value(attribute::FRICTION_MODIFIER) as f32,
+        )
+    } else {
+        1.0
+    };
+    player.motion.delta = v;
+    let step = simulate_move(player, v, blocks, border);
+    let end = player.position().add(step.movement);
+    apply_simulated_state(player, &step);
+    if step.sets_on_ground {
+        emission::check_support(player, blocks, end, step.movement);
+    }
+    let emission = emission::step(player, blocks, end, step.movement, step.emission_velocity);
+    v = step.velocity;
+    if (step.attempted.x - step.movement.x).abs() >= 1.0e-5 {
+        v.x = 0.0;
+    }
+    if (step.attempted.z - step.movement.z).abs() >= 1.0e-5 {
+        v.z = 0.0;
+    }
+    if step.attempted.y != step.movement.y {
+        v.y = 0.0;
+    }
+    let mut gravity = player.attributes.value(attribute::GRAVITY);
+    if v.y <= 0.0 && player.effects.has(mob_effect::SLOW_FALLING) {
+        gravity = gravity.min(0.01);
+    }
+    if let Some(level) = player.effects.amplifier(mob_effect::LEVITATION) {
+        v.y += (0.05 * (f64::from(level) + 1.0) - v.y) * 0.2;
+    } else {
+        v.y -= gravity;
+    }
+    let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
+    let drag = f64::from(friction * modified(0.91, modifier));
+    player.motion.delta = v.multiply(drag, f64::from(modified(0.98, modifier)), drag);
+    if step.vertical_collision_below == Some(true) && v.x == 0.0 && v.z == 0.0 {
+        player.motion.travel_active = false;
+    }
+    emission.map(|event| (event, end))
 }
 
 /// 静止玩家站在整块上时，`travelInAir` 每次碰地后从零减去重力，再乘空气阻力。
@@ -1823,6 +1909,8 @@ pub(crate) fn jump_from_ground(player: &mut Player) {
         delta.x += f64::from(-mth::sin(angle)) * 0.2;
         delta.z += f64::from(mth::cos(angle)) * 0.2;
     }
+    player.sync.needs_sync = true;
+    player.motion.travel_active = true;
     player.motion.delta = delta;
 }
 

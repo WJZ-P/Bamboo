@@ -157,8 +157,9 @@ pub(crate) struct EntitySync {
     pub(crate) sleeping: bool,
     /// 元数据 index 0 的标志字节。`entities.md` 第 10 节。
     pub(crate) shared_flags: u8,
-    /// 观察者上次收到的滑翔速度。
-    /// The last glide velocity sent to observers.
+    /// 跳跃、击退等要求在本刻检查速度变化。 / A jump or impulse requests a velocity check this tick.
+    pub(crate) needs_sync: bool,
+    /// 观察者上次收到的速度。 / The last velocity sent to observers.
     last_sent_movement: Vec3,
     /// 元数据变了：这一 tick 进入周期，把变化发给观察者和玩家自己。
     pub(crate) metadata_dirty: bool,
@@ -231,6 +232,7 @@ impl EntitySync {
         Self {
             sleeping: false,
             shared_flags: 0,
+            needs_sync: false,
             last_sent_movement: Vec3::default(),
             metadata_dirty: false,
             frozen_ticks_dirty: false,
@@ -387,7 +389,7 @@ pub(crate) fn sync_entities(region: &mut Region) {
     region.profiler.end_sub();
     region.profiler.start_sub(SubPhase::PlayerSync);
     for player in region.players.values_mut() {
-        send_changes(player, &mut region.links);
+        send_changes(player, &mut region.links, &region.chunks);
     }
     region.profiler.end_sub();
 }
@@ -449,11 +451,7 @@ fn pairing_frames(player: &Player) -> Vec<u8> {
         uuid: player.uuid,
         entity_type: entity_type::PLAYER,
         position: sync.base,
-        movement: if sync.sent_metadata.shared_flags & ENTITY_FLAG_FALL_FLYING != 0 {
-            sync.last_sent_movement
-        } else {
-            Vec3::default()
-        },
+        movement: sync.last_sent_movement,
         pitch: sync.last_pitch,
         yaw: sync.last_yaw,
         head_yaw: sync.last_head,
@@ -490,19 +488,25 @@ fn worn_equipment(player: &Player) -> Vec<(EquipmentSlot, &ItemStack)> {
 }
 
 /// 每名玩家每 tick 调用一次。`entities.md` 7.2。
-fn send_changes(player: &mut Player, links: &mut Links) {
+fn send_changes(
+    player: &mut Player,
+    links: &mut Links,
+    chunks: &mc_bamboo_world::store::ChunkStore,
+) {
     player.sync.ticks_since_cycle += 1;
     if player.sync.tick_count.is_multiple_of(UPDATE_INTERVAL)
+        || player.sync.needs_sync
         || player.sync.metadata_dirty
         || player.sync.force_shared_flags
     {
-        run_cycle(player, links);
+        run_cycle(player, links, chunks);
+        player.sync.needs_sync = false;
     }
     player.sync.tick_count += 1;
 }
 
 /// 一个周期里包的顺序是固定的：移动包、`set_entity_data`、`rotate_head`。
-fn run_cycle(player: &mut Player, links: &mut Links) {
+fn run_cycle(player: &mut Player, links: &mut Links, chunks: &mc_bamboo_world::store::ChunkStore) {
     let yaw = pack_degrees(player.yaw);
     let pitch = pack_degrees(player.pitch);
     let ticks = mem::take(&mut player.sync.ticks_since_cycle);
@@ -510,8 +514,8 @@ fn run_cycle(player: &mut Player, links: &mut Links) {
 
     let movement = choose_movement(player, yaw, pitch);
     let mut frames = Vec::new();
-    if player.sync.is_fall_flying() {
-        let velocity = player.motion.delta;
+    if !player.riding.is_passenger() && (player.sync.needs_sync || player.sync.is_fall_flying()) {
+        let (velocity, _) = crate::player_move::melee_motion(chunks, player);
         let difference = velocity.distance_to_sqr(player.sync.last_sent_movement);
         if difference > 1.0e-7 || difference > 0.0 && velocity.length_sqr() == 0.0 {
             player.sync.last_sent_movement = velocity;

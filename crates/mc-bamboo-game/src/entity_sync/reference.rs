@@ -19,7 +19,7 @@ use mc_bamboo_protocol::packet::play::GameMode;
 pub(crate) fn sync_entities(region: &mut Region) {
     update_pairings(region);
     for player in region.players.values_mut() {
-        send_changes(player, &mut region.links);
+        send_changes(player, &mut region.links, &region.chunks);
     }
 }
 

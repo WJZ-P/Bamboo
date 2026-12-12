@@ -35945,7 +35945,7 @@ public final class MobOracle {
             boolean menus;
             /** 逐刻比血量、伤害类型和冻结元数据。 / Compare health, damage types and frozen entity data per tick. */
             boolean freezeTrace;
-            /** 逐刻比近战双方状态和各自的速度包。 / Compare both players and their own velocity packets. */
+            /** 逐刻比玩家状态和所有收件人的速度包。 / Compare player states and all recipients' velocity packets. */
             boolean meleeTrace;
             /**
              * 下雨：官方 `Level.isRainingAt` 照方块表算高度图，有顶棚的格子不下雨。
@@ -38092,7 +38092,29 @@ public final class MobOracle {
             all.add(cartEarly);
         }
 
+        private static void movingTargets(List<Sc> all) {
+            for (boolean sprint : new boolean[] {false, true}) {
+                for (boolean jump : new boolean[] {false, true}) {
+                    Sc sc = new Sc("hurt_pvp_move_" + (sprint ? "sprint" : "run") + (jump ? "_jump" : ""), 32);
+                    sc.trace = true;
+                    sc.meleeTrace = true;
+                    sc.player();
+                    sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+                    sc.player(1.5, 64.0, 3.5, 0.0F, 0.0F);
+                    if (sprint) sc.act(16, "startSprint", 1);
+                    double[] heights = {0, 0, 0.42, 0.75, 1.0, 1.16, 1.24, 1.24, 1.15, 0.98, 0.73, 0.41, 0.02, 0};
+                    for (int i = 0; i < heights.length; i++) {
+                        double h = jump ? heights[i] : 0.0;
+                        sc.move(16 + i, 1, 4.5 + (sprint ? 0.24 : 0.18) * i, 64.0 + h, 0.5, h == 0);
+                    }
+                    sc.attackPlayer(20, 0, 1);
+                    all.add(sc);
+                }
+            }
+        }
+
         private static void damage(List<Sc> all) {
+            movingTargets(all);
             Sc generic = new Sc("hurt_generic", 6);
             generic.player();
             generic.hurt(2, 0, 3.0F, 0);
@@ -38715,7 +38737,7 @@ public final class MobOracle {
             entities.forEach(tickList::add);
             put(ServerLevel.class, world, "entityTickList", tickList);
 
-            FreezeTrace freezeTrace = scene.freezeTrace ? new FreezeTrace(world, players, connections) : null;
+            PlayerTrackers trackers = scene.freezeTrace || scene.meleeTrace ? new PlayerTrackers(world, players, connections) : null;
             JsonArray meleeStates = new JsonArray();
             JsonArray motionPackets = new JsonArray();
             if (scene.meleeTrace) {
@@ -38723,7 +38745,7 @@ public final class MobOracle {
                     connection.bytes.takeRaw();
                     connection.bytes.filter = packet -> packet instanceof
                             net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket motion
-                            && motion.id() == connection.player.getId();
+                            && trackers.playerIndex(motion.id()) >= 0;
                 }
             }
             JsonArray healths = new JsonArray();
@@ -38952,7 +38974,7 @@ public final class MobOracle {
                 // 第一批区块发出后的第 2 刻开始互相追踪。
                 // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
                 // players share a chunk and start tracking one another on tick 2, after the first batch.
-                if (freezeTrace != null) freezeTrace.sync(tick);
+                if (trackers != null) trackers.sync(tick);
                 // `ServerLevel.tick` 的实体段：没被移除的非乘客实体按进入世界的先后 tick，乘客跟着载具。
                 // The entity part of `ServerLevel.tick`: non-passenger entities tick in join order
                 // and passengers follow their vehicle.
@@ -39116,13 +39138,12 @@ public final class MobOracle {
                         state.add(Double.doubleToRawLongBits(delta.z));
                         states.add(state);
                         for (byte[] raw : connections.get(i).bytes.takeRaw()) {
-                            // 两侧实体编号不同，按收件人下标比较自己的速度包原始字节。
-                            // Compare each self motion by recipient index and encoded velocity.
+                            // 两侧实体编号不同，按收件人和目标下标比较速度包原始字节。
+                            // Compare each motion by recipient, target and encoded velocity.
                             var buf = new net.minecraft.network.FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
                             try {
                                 buf.readVarInt();
-                                buf.readVarInt();
-                                JsonArray bytes = spawnInts(i);
+                                JsonArray bytes = spawnInts(i, trackers.playerIndex(buf.readVarInt()));
                                 while (buf.isReadable()) bytes.add(buf.readUnsignedByte());
                                 motions.add(bytes);
                             } finally {
@@ -39133,11 +39154,11 @@ public final class MobOracle {
                     meleeStates.add(states);
                     motionPackets.add(motions);
                 }
-                if (freezeTrace != null) {
+                if (scene.freezeTrace) {
                     JsonArray health = new JsonArray();
                     for (ServerPlayer player : players) health.add(player.getHealth());
                     healths.add(health);
-                    freezePackets.add(freezeTrace.takePackets());
+                    freezePackets.add(trackers.takePackets());
                 }
                 if (scene.menus) {
                     JsonArray open = new JsonArray();
@@ -39222,7 +39243,7 @@ public final class MobOracle {
                 row.add("meleeStates", meleeStates);
                 row.add("motionPackets", motionPackets);
             }
-            if (freezeTrace != null) {
+            if (scene.freezeTrace) {
                 row.addProperty("freezeTrace", true);
                 row.add("healths", healths);
                 row.add("freezePackets", freezePackets);
@@ -39350,12 +39371,11 @@ public final class MobOracle {
         }
 
         /**
-         * 比每个连接收到的玩家伤害事件和冻结槽，不比较同包的其它槽。
+         * 真实追踪器向旁观者同步玩家速度、伤害事件和冻结槽。
          *
-         * Compare every connection's player damage events and frozen data slot, leaving other
-         * slots in the same packet out of the comparison.
+         * Track player motion, damage events and frozen metadata with real trackers.
          */
-        private static final class FreezeTrace {
+        private static final class PlayerTrackers {
             private final List<ServerPlayer> players;
             private final List<ServerEntity.Synchronizer> synchronizers = new ArrayList<>();
             private final List<ServerEntity> trackers = new ArrayList<>();
@@ -39364,7 +39384,7 @@ public final class MobOracle {
             private final List<List<int[]>> packets = new ArrayList<>();
 
             @SuppressWarnings("unchecked")
-            FreezeTrace(FakeLevel world, List<ServerPlayer> players, List<RecordingListener> connections)
+            PlayerTrackers(FakeLevel world, List<ServerPlayer> players, List<RecordingListener> connections)
                     throws Exception {
                 this.players = players;
                 ChunkMap map = world.chunkSource.chunkMap;

@@ -165,7 +165,7 @@ impl Stage {
         for _ in 0..ticks {
             let Region { players, links, .. } = &mut self.region;
             let player = players.get_mut(&STEVE).expect("玩家在世界里");
-            send_changes(player, links);
+            send_changes(player, links, &self.region.chunks);
             self.collect();
         }
     }

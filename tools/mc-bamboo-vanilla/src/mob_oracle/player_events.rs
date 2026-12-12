@@ -235,6 +235,23 @@ impl Report {
             ));
             return;
         }
+        if name.contains("hurt_pvp_move_") {
+            let has_motion = |tick: usize, recipient: u8| {
+                case.motion_packets.get(tick - 1).is_some_and(|packets| {
+                    packets
+                        .iter()
+                        .any(|packet| packet.starts_with(&[recipient, 1]))
+                })
+            };
+            if !has_motion(20, 1)
+                || !has_motion(20, 2)
+                || has_motion(18, 2) != name.ends_with("_jump")
+            {
+                self.mismatch(format!(
+                    "{name}: missing hit or incorrect jump in official motion trace"
+                ));
+            }
+        }
         if name.contains("hurt_pvp_reach_") {
             let hit = case
                 .melee_states
@@ -244,7 +261,7 @@ impl Report {
                 .motion_packets
                 .iter()
                 .flatten()
-                .any(|packet| packet.first() == Some(&1));
+                .any(|packet| packet.starts_with(&[1, 1]));
             let expected = name.ends_with("_edge");
             if hit != expected || motion != expected {
                 self.mismatch(format!(

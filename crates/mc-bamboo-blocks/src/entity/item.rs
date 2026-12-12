@@ -839,7 +839,8 @@ pub fn container_destroyed_contents(
     dropped
 }
 
-pub(crate) fn friction(state: BlockState) -> f32 {
+/// 方块表面的移动摩擦系数。 / Ground friction for travel over this block.
+pub fn friction(state: BlockState) -> f32 {
     if state.is(blocks::ICE) || state.is(blocks::PACKED_ICE) || state.is(blocks::FROSTED_ICE) {
         0.98
     } else if state.is(blocks::BLUE_ICE) {

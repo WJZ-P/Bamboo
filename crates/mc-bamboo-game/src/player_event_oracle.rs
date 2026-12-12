@@ -83,8 +83,8 @@ pub struct PlayerEventTick {
     /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位。
     /// Each player's health bits, hurt time, damage cooldown and raw velocity bits.
     pub melee_states: Vec<[i64; 6]>,
-    /// 玩家自己的速度包，每包为收件人下标和速度编码。
-    /// Each self motion packet as recipient index and encoded velocity.
+    /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
+    /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
     /// `freezeTrace` 中每位收件人收到的 [玩家下标, 包类型（0 伤害，1 冻结数据）, 值]。
     /// For each recipient in `freezeTrace`: [player index, packet kind (0 damage, 1 freeze data), value].
@@ -175,10 +175,10 @@ impl crate::inbound::PlayerSink for Capture {
     fn close(&mut self) {}
 }
 
-fn collect_self_motion(
+fn collect_player_motion(
     out: &mut Vec<Vec<u8>>,
     frames: &[u8],
-    id: PlayerId,
+    players: &[(PlayerId, PlayerSender)],
     recipient: usize,
 ) -> Result<(), String> {
     let mut cursor = Cursor::new(frames);
@@ -186,10 +186,15 @@ fn collect_self_motion(
         let length = cursor.varint().map_err(|e| e.to_string())?;
         let body = cursor.bytes(length as usize).map_err(|e| e.to_string())?;
         let mut packet = Cursor::new(body);
-        if packet.varint().map_err(|e| e.to_string())? == clientbound::SET_ENTITY_MOTION
-            && packet.varint().map_err(|e| e.to_string())? == id.0
-        {
-            let mut bytes = vec![u8::try_from(recipient).map_err(|e| e.to_string())?];
+        if packet.varint().map_err(|e| e.to_string())? == clientbound::SET_ENTITY_MOTION {
+            let id = packet.varint().map_err(|e| e.to_string())?;
+            let Some(target) = players.iter().position(|(player, _)| player.0 == id) else {
+                continue;
+            };
+            let mut bytes = vec![
+                u8::try_from(recipient).map_err(|e| e.to_string())?,
+                u8::try_from(target).map_err(|e| e.to_string())?,
+            ];
             bytes.extend_from_slice(packet.remaining());
             out.push(bytes);
         }
@@ -1401,7 +1406,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     delta.y.to_bits() as i64,
                     delta.z.to_bits() as i64,
                 ]);
-                collect_self_motion(&mut motion_packets, &frames[index], *id, index)?;
+                collect_player_motion(&mut motion_packets, &frames[index], &senders, index)?;
             }
         }
         let (healths, freeze_packets) = if freeze_trace {
