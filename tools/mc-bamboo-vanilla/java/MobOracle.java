@@ -12876,7 +12876,7 @@ public final class MobOracle {
         int cases = 0;
         for (String name : List.of("spawner_zombie", "spawner_skeleton", "spawner_spider",
                 "spawner_cave_spider", "spawner_silverfish", "spawner_near", "spawner_cap",
-                "spawner_lit", "spawner_egg", "spawner_tnt")) {
+                "spawner_lit", "spawner_egg", "spawner_tnt", "spawner_armor_stand")) {
             if (only != null && !name.startsWith(only)) continue;
             playSpawnerCase(official, out, name);
             cases++;
@@ -12893,6 +12893,7 @@ public final class MobOracle {
             // 不是生物的类型：没有 `checkSpawnRules` / `finalizeSpawn` / `spawnAnim`。
             // A non-mob type: no `checkSpawnRules` / `finalizeSpawn` / `spawnAnim`.
             case "spawner_tnt" -> EntityTypes.TNT;
+            case "spawner_armor_stand" -> EntityTypes.ARMOR_STAND;
             default -> EntityTypes.ZOMBIE;
         };
         boolean near = !name.equals("spawner_near");
@@ -12984,6 +12985,7 @@ public final class MobOracle {
                         : type == EntityTypes.CAVE_SPIDER ? "minecraft:cave_spider"
                         : type == EntityTypes.SILVERFISH ? "minecraft:silverfish"
                         : type == EntityTypes.TNT ? "minecraft:tnt"
+                        : type == EntityTypes.ARMOR_STAND ? "minecraft:armor_stand"
                         : "minecraft:zombie")
                 + ",\"delay\":1"
                 + ",\"spawnCount\":4,\"maxNearbyEntities\":6,\"spawnRange\":4"

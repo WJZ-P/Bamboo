@@ -505,7 +505,11 @@ impl BaseSpawner {
                 return;
             }
             spawn::snap_to(&mut entity, at, world.random().next_float() * 360.0, 0.0);
-            let is_mob = entity.kind.mob().is_some();
+            // `entity instanceof Mob`：盔甲架和假人只是 `LivingEntity`，不跑生物那几步、
+            // 不 `finalizeSpawn`、不放生成动画。
+            // `entity instanceof Mob`: armour stands and mannequins are only `LivingEntity`, so
+            // no mob checks, no `finalizeSpawn` and no spawn animation.
+            let is_mob = kind.is_mob_class();
             if is_mob {
                 if !custom && !natural::pathfinder_spawn_rules(world, &entity, block_pos) {
                     continue;
@@ -520,7 +524,7 @@ impl BaseSpawner {
             let (_, uid) = world.commit_spawn_data_entity(
                 entity,
                 kind,
-                data.is_id_only(),
+                is_mob && data.is_id_only(),
                 spawn::SpawnReason::Spawner,
                 false,
                 None,
