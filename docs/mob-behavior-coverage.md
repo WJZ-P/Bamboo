@@ -181,3 +181,18 @@
 | 亡灵坐骑 | `activity_other_zombie_horse_sun`、`activity_other_zombie_horse_armor`、`activity_other_zombie_nautilus_` | 晒太阳时检查身体栏装备能否遮阳，同时比较僵尸鹦鹉螺在陆地上的氧气值 |
 | 末影龙 | `activity_dragon_crystal`、`activity_dragon_flame` | 在末地逐刻比较身体各部位、阶段、生命值与事件。分别触发飞行受击和水晶治疗，以及坐姿扫视、吼叫和喷吐龙息 |
 | 人偶 | `mannequin_hurt`、`mannequin_immovable` | 比较自由落体与固定状态下的人偶受击后的血量、受伤计时和位置速度 |
+
+## 已知平台差异
+
+### ARM64 上远古守卫者受击后的水中摆动
+
+`activity_enemy_elder_guardian_hurt` 第 4 至 17 刻出现 14 行差异，涉及 `z`、`dy` 和 `dz` 共 20 个字段值，最大绝对差为 `8.326672684688674e-17`。第 18 至 80 刻逐位一致。锁定玩家后受击的 `activity_enemy_elder_guardian_laser` 没有这组差异。
+
+第 4 刻，`GuardianMoveControl.tick` 分别对摆动相位和朝向弧度取正弦。相同输入在 ARM64 上的末位舍入结果如下。
+
+| 输入 | 官方 Math.sin | 本机 f64::sin |
+| ---: | ---: | ---: |
+| 8388610.0 | -0.9998419264492278 | -0.9998419264492276 |
+| 4.71238899230957 | -1.0 | -0.9999999999999999 |
+
+把两项依次代入 `sin(相位) × 0.05 × sin(朝向) × 0.9`，得到该刻官方 `dz = 0.044992886690215256`，本机 `dz = 0.04499288669021524`。这 14 行计入场景差异，另有 12 行 `Mth.COS_TAB` 表头差异。两者都保留逐位比较。
