@@ -518,7 +518,7 @@ mod tests {
                     Entity::by_mob_type(kind, mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5));
                 entity.with_mob(|_, mob| mob.can_pick_up_loot = true);
                 let mut group = None;
-                finalize_spawn(&mut world, kind, &mut entity, reason, &mut group);
+                finalize_spawn(&mut world, kind, &mut entity, reason, &mut group, None);
                 assert_eq!(
                     entity.kind.mob().map(|mob| mob.can_pick_up_loot),
                     Some(kept),
