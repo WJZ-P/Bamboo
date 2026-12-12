@@ -3042,6 +3042,9 @@ fn describe_player(
     use crate::command::{predicate_view, select::Target, slots};
     let inputs = global.data.loot.entity_inputs;
     let mut view = predicate_view::player_entity_view(player);
+    if inputs.profile {
+        predicate_view::add_profile(&mut view, player);
+    }
     predicate_view::player_world_fields(scene.chunks, scene.block_entities, player, &mut view);
     if inputs.scoreboard {
         view.team = global.scoreboard.team_of(&player.name).map(str::to_owned);

@@ -3083,3 +3083,39 @@ fn packed_mining_table_copies_block_entity_metadata() {
         Some(&serde_json::json!({"box":"minecraft:chest","origin":2}))
     );
 }
+
+#[test]
+fn packed_head_table_uses_the_resolved_player_profile() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::ComponentValue;
+    let packs = Packs::new("copy_profile");
+    packs.pack("heads");
+    packs.write(
+        "heads/data/test/loot_table/heads.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:player_head",
+            "modifier":{"type":"minecraft:fill_player_head","entity":"this"}
+        }]}]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    world.run("clear @s");
+    world.run("loot give @s loot test:heads");
+    let player = &world.region.players[&world.id];
+    let head = player
+        .inventory
+        .slots
+        .iter()
+        .find(|s| s.item == mc_bamboo_data::items::PLAYER_HEAD)
+        .unwrap();
+    let patch = head.patch();
+    let Some(ComponentValue::Profile(profile)) = patch.get(kinds::PROFILE) else {
+        panic!("missing player profile")
+    };
+    let full = profile.profile.as_ref().unwrap();
+    assert_eq!(full.id, player.uuid);
+    assert_eq!(full.name, player.name);
+    assert_eq!(full.properties, player.profile_properties);
+}

@@ -291,6 +291,8 @@ pub struct EntityInputs {
     pub nbt: bool,
     /// 方块实体的完整元数据。 / Full block entity metadata.
     pub block_nbt: bool,
+    /// 玩家头需要的档案。 / Profile needed for player heads.
+    pub profile: bool,
     /// 实体移动、支撑方块和水中状态。 / Movement, supporting blocks and water contact.
     pub movement: bool,
 }
@@ -314,6 +316,7 @@ impl EntityInputs {
                             }
                         }
                         "copy_name" => self.nbt = true,
+                        "fill_player_head" => self.profile = true,
                         _ => {}
                     }
                 }

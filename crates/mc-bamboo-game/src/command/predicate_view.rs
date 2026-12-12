@@ -285,6 +285,9 @@ fn effect_views<'a>(
 
 fn player_view(region: &Region, player: &Player) -> EntityView {
     let mut view = player_entity_view(player);
+    if region.global.data.loot.entity_inputs.profile {
+        add_profile(&mut view, player);
+    }
     player_world_fields(&region.chunks, &region.block_entities, player, &mut view);
     view.team = region
         .global
@@ -292,6 +295,20 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
         .team_of(&player.name)
         .map(str::to_owned);
     view
+}
+
+/// 玩家头携带已解析的档案，包括连接带来的皮肤属性。
+/// A player head takes the resolved profile including the signed skin properties.
+pub(crate) fn add_profile(view: &mut EntityView, player: &Player) {
+    let fields = crate::block_items::resolved_profile_fields(
+        player.uuid,
+        &player.name,
+        &player.profile_properties,
+    );
+    view.components.insert(
+        "minecraft:profile".to_owned(),
+        mc_bamboo_loot::tag_to_json(&Tag::Compound(fields)),
+    );
 }
 
 /// 玩家自己身上的那部分实体视角（标志、移动、装备、效果、按键、NBT），不读计分板。
