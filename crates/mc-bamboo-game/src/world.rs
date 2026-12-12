@@ -6209,7 +6209,12 @@ impl Master {
             .global
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MONSTERS);
+        let generation_time = crate::worldgen_finalize::GenerationTime {
+            difficulty: self.global.state().difficulty as i32,
+            clock: self.global.clocks()[0].1.total_ticks,
+        };
         self.host.set_spawn_monsters(spawn_monsters);
+        self.host.generation_time = generation_time;
         self.host.tick(
             island,
             self.director_tick,
@@ -6223,6 +6228,7 @@ impl Master {
                 host.set_saves_enabled(saves_enabled);
                 host.set_spawn_mobs(spawn_mobs);
                 host.set_spawn_monsters(spawn_monsters);
+                host.generation_time = generation_time;
                 host.tick(
                     island,
                     self.director_tick,

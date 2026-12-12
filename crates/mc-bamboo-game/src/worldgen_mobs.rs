@@ -46,7 +46,7 @@ pub(crate) fn spawn_original_mobs(
     column: &mut RegionColumn,
     spawn_mobs: bool,
 ) {
-    spawn_original_mobs_with_rules(config, pos, column, spawn_mobs, true);
+    spawn_original_mobs_with_rules(config, pos, column, spawn_mobs, true, Default::default());
 }
 
 /// 同 [`spawn_original_mobs`]，另带 `SPAWN_MONSTERS` 规则（下界炽足兽的
@@ -61,6 +61,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
     column: &mut RegionColumn,
     spawn_mobs: bool,
     spawn_monsters: bool,
+    generation_time: crate::worldgen_finalize::GenerationTime,
 ) {
     if !spawn_mobs || config.noise_settings_id().is_none() {
         return;
@@ -72,7 +73,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
     // striders), then run `finalizeSpawn` on the region random
     // (`worldgen_finalize`).
     if config.dimension != mc_bamboo_core::DimId::Overworld {
-        spawn_in_dimension(config, pos, column, spawn_monsters);
+        spawn_in_dimension(config, pos, column, spawn_monsters, generation_time);
         return;
     }
     // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
@@ -86,6 +87,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
             pos,
             column,
             sea_level,
+            generation_time,
         ))
     });
     match rows {
@@ -107,6 +109,7 @@ fn spawn_in_dimension(
     pos: ChunkPos,
     column: &mut RegionColumn,
     spawn_monsters: bool,
+    generation_time: crate::worldgen_finalize::GenerationTime,
 ) {
     let first_uid = column
         .entities()
@@ -146,6 +149,7 @@ fn spawn_in_dimension(
             &spawned,
             spawn_monsters,
             first_uid,
+            generation_time,
         ))
     });
     match rows {
@@ -163,6 +167,7 @@ fn spawn_in_column(
     pos: ChunkPos,
     column: &RegionColumn,
     sea_level: i32,
+    time: crate::worldgen_finalize::GenerationTime,
 ) -> Vec<mc_bamboo_blocks::entity::EntityRow> {
     let min_x = pos.x * 16;
     let min_z = pos.z * 16;
@@ -181,7 +186,7 @@ fn spawn_in_column(
         .set_decoration_seed(seed, min_x, min_z);
     let random = mc_bamboo_blocks::LegacyRandom::new(decoration);
     let region_random = generator.region_random_at(pos.x, pos.z);
-    let mut level = GenSpawnLevel::new(generator, seed, pos, column);
+    let mut level = GenSpawnLevel::new(generator, seed, pos, column, time);
     let mut ticks = BlockTicks::new();
     let mut world = World::new(&mut level, &mut ticks);
     spawn_mobs_for_chunk_generation(
@@ -209,6 +214,7 @@ fn spawn_in_column(
 /// biomes; no entities, players or block entities. Cells outside the center read as
 /// air (`spawn` only needs neighbors at `biomes`, which are mostly empty in vanilla too).
 struct GenSpawnLevel<'a> {
+    time: crate::worldgen_finalize::GenerationTime,
     generator: &'a chunk::Generator<'static>,
     pos: ChunkPos,
     column: &'a RegionColumn,
@@ -231,6 +237,7 @@ impl<'a> GenSpawnLevel<'a> {
         seed: i64,
         pos: ChunkPos,
         column: &'a RegionColumn,
+        time: crate::worldgen_finalize::GenerationTime,
     ) -> Self {
         let mut entities = EntityStore::new();
         let chunk_seed = seed
@@ -238,6 +245,7 @@ impl<'a> GenSpawnLevel<'a> {
             ^ i64::from(pos.z).wrapping_mul(0x5851_F42D_4C95_7F2D);
         entities.set_entity_seed_source(JavaRandom::new(chunk_seed));
         Self {
+            time,
             generator,
             pos,
             column,
@@ -320,6 +328,14 @@ impl Level for GenSpawnLevel<'_> {
         LevelHeight::OVERWORLD.max_y()
     }
 
+    fn difficulty_id(&self) -> i32 {
+        self.time.difficulty
+    }
+
+    fn clock_ticks(&self) -> i64 {
+        self.time.clock
+    }
+
     fn random(&self) -> &LevelRandom {
         &self.random
     }
@@ -400,11 +416,25 @@ mod tests {
                 let pos = ChunkPos::new(x * 9, z * 9);
                 let column = RegionColumn::from_template();
                 let rows = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
+                    Ok(spawn_in_column(
+                        generator,
+                        config.seed,
+                        pos,
+                        &column,
+                        63,
+                        Default::default(),
+                    ))
                 })
                 .unwrap();
                 let again = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
+                    Ok(spawn_in_column(
+                        generator,
+                        config.seed,
+                        pos,
+                        &column,
+                        63,
+                        Default::default(),
+                    ))
                 })
                 .unwrap();
                 assert_eq!(rows.len(), again.len());

@@ -10,9 +10,7 @@
 //! 生物自己的随机源（构造时的 `UUID`、朝向，猪灵的 `createSpawnWeapon`）官方不带种子，
 //! 这里按世界种子和区块派生，可重放。
 //!
-//! 生成期不读世界的难度和时钟：区域难度固定按普通难度、第 0 刻算（特殊倍率 0）。官方用
-//! 生成那一刻的难度和时钟；差别只在困难难度或开服很久以后，堡垒猪灵、炽足兽的僵尸猪灵骑手
-//! 少了一点点带附魔装备、捡东西的概率，玩家感觉不到。
+//! 难度和主世界时钟取生成任务派发时的快照，居住时间为零。
 //!
 //! The `finalizeSpawn` of generation-time mobs: structure template mobs
 //! (`StructureTemplate.placeEntities`, `finalizeSpawn(level, difficulty,
@@ -24,10 +22,8 @@
 //! `LegacyRandom` and serves directly as the [`World`]'s level random: the mobs'
 //! existing `finalize_spawn` code draws exactly what vanilla draws. Entity
 //! randoms (constructor UUID / yaw, the piglin's `createSpawnWeapon`) are
-//! unseeded in vanilla and derived here from the world seed and chunk. The
-//! regional difficulty is fixed at normal and tick 0 (special multiplier 0)
-//! instead of the live difficulty and clock; this only removes a sliver of
-//! enchanted-gear odds on hard difficulty or long-running worlds.
+//! unseeded in vanilla and derived here from the world seed and chunk. Difficulty and the
+//! overworld clock travel with the dispatched task. Inhabited time is zero.
 
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockState, BlockTicks, EntityStore, EntityTables, Level,
@@ -53,6 +49,23 @@ use mc_bamboo_worldgen::{
 
 use crate::{world_options::WorldGenConfig, worldgen::with_generator};
 
+/// 派发生成任务时的世界难度和主世界时钟，不参与地形缓存。
+/// Difficulty and overworld clock at dispatch, outside the terrain cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GenerationTime {
+    pub(crate) difficulty: i32,
+    pub(crate) clock: i64,
+}
+
+impl Default for GenerationTime {
+    fn default() -> Self {
+        Self {
+            difficulty: 2,
+            clock: 0,
+        }
+    }
+}
+
 /// 生成期区域：只有区域随机源、维度事实和一张临时实体表（骑手要先进表才能骑上去）。
 /// 方块按空气读（这几种生物的 `finalizeSpawn` 不读方块），群系按生成器重算。
 ///
@@ -64,6 +77,7 @@ struct RegionLevel<'a> {
     height: LevelHeight,
     generator: &'a Generator<'static>,
     random: LevelRandom,
+    time: GenerationTime,
     rules: BlockGameRules,
     block_entities: BlockEntities,
     block_events: BlockEvents,
@@ -83,6 +97,7 @@ impl<'a> RegionLevel<'a> {
         chunk: ChunkPos,
         first_uid: EntityUid,
         salt: i64,
+        time: GenerationTime,
     ) -> Self {
         let facts = DimensionFacts::of(config.dimension);
         // 编号不能落进玩家那一段（`FIRST_ENTITY_ID` 以下），写条目时乘客会被当成玩家跳过。
@@ -100,6 +115,7 @@ impl<'a> RegionLevel<'a> {
             height: LevelHeight::of(facts),
             generator,
             random: region_random(generator, chunk),
+            time,
             rules: BlockGameRules::vanilla(),
             block_entities: BlockEntities::default(),
             block_events: BlockEvents::default(),
@@ -223,6 +239,14 @@ impl Level for RegionLevel<'_> {
         &self.random
     }
 
+    fn difficulty_id(&self) -> i32 {
+        self.time.difficulty
+    }
+
+    fn clock_ticks(&self) -> i64 {
+        self.time.clock
+    }
+
     fn block_game_rules(&self) -> BlockGameRules {
         self.rules
     }
@@ -318,6 +342,17 @@ pub fn structure_entity_entries(
     mobs: &[GeneratedEntity],
     templates: &[PlacedEntity],
 ) -> (Vec<GeneratedEntity>, Vec<Tag>) {
+    structure_entries_at(config, cx, cz, mobs, templates, GenerationTime::default())
+}
+
+pub(crate) fn structure_entries_at(
+    config: &WorldGenConfig,
+    cx: i32,
+    cz: i32,
+    mobs: &[GeneratedEntity],
+    templates: &[PlacedEntity],
+    time: GenerationTime,
+) -> (Vec<GeneratedEntity>, Vec<Tag>) {
     let (finalized, kept): (Vec<_>, Vec<_>) = mobs.iter().partition(|mob| {
         MobType::by_entity_type(mob.entity_type).is_some_and(|kind| kind != MobType::Shulker)
     });
@@ -331,7 +366,14 @@ pub fn structure_entity_entries(
         .collect();
     let built = with_generator(config, |generator| {
         let chunk = ChunkPos::new(cx, cz);
-        let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, TEMPLATE_SALT);
+        let mut level = RegionLevel::new(
+            config,
+            generator,
+            chunk,
+            FIRST_ENTITY_ID,
+            TEMPLATE_SALT,
+            time,
+        );
         let mut ticks = BlockTicks::new();
         let mut out = Vec::with_capacity(finalized.len() + entries.len());
         out.extend(
@@ -491,8 +533,9 @@ pub(crate) fn generation_spawn_rows(
     spawned: &[GenerationSpawn],
     spawn_monsters: bool,
     first_uid: EntityUid,
+    time: GenerationTime,
 ) -> Vec<EntityRow> {
-    let mut level = RegionLevel::new(config, generator, chunk, first_uid, SPAWN_SALT);
+    let mut level = RegionLevel::new(config, generator, chunk, first_uid, SPAWN_SALT, time);
     spawn_generation_mobs(&mut level, spawned, spawn_monsters);
     level
         .entities
@@ -512,7 +555,14 @@ pub fn generation_spawn_entries(
     spawn_monsters: bool,
 ) -> Result<Vec<Tag>, String> {
     with_generator(config, |generator| {
-        let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, SPAWN_SALT);
+        let mut level = RegionLevel::new(
+            config,
+            generator,
+            chunk,
+            FIRST_ENTITY_ID,
+            SPAWN_SALT,
+            GenerationTime::default(),
+        );
         let roots = spawn_generation_mobs(&mut level, spawned, spawn_monsters);
         Ok(roots
             .into_iter()
@@ -571,6 +621,37 @@ mod tests {
 
     use super::*;
     use crate::world_options::LevelType;
+
+    #[test]
+    fn generation_difficulty_uses_overworld_time_and_zero_inhabited_ticks() {
+        use mc_bamboo_blocks::entity::ctx::BlockView;
+        for (config, clock, difficulty, expected) in [
+            (overworld(3), 0, 2, 1.5),
+            (overworld(3), 0, 3, 2.25),
+            (overworld(3), 68 * 24_000, 3, 3.0),
+            (nether(3), 68 * 24_000, 3, 3.75),
+            (nether(3), 68 * 24_000, 0, 0.0),
+        ] {
+            with_generator(&config, |generator| {
+                let mut level = RegionLevel::new(
+                    &config,
+                    generator,
+                    ChunkPos::new(0, 0),
+                    FIRST_ENTITY_ID,
+                    SPAWN_SALT,
+                    GenerationTime { difficulty, clock },
+                );
+                let mut ticks = BlockTicks::new();
+                let world = World::new(&mut level, &mut ticks);
+                assert_eq!(
+                    BlockView::effective_difficulty(&world, BlockPos::new(1, 64, 1)),
+                    expected
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
 
     /// 下界的生成配置（带结构）。 A nether generation config with structures.
     fn nether(seed: i64) -> WorldGenConfig {
@@ -737,6 +818,7 @@ mod tests {
                         &spawned,
                         spawn_monsters,
                         FIRST_ENTITY_ID,
+                        GenerationTime::default(),
                     );
                     let mobs: Vec<(EntityUid, Option<EntityUid>, Mob)> = rows
                         .into_iter()

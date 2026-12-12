@@ -46,6 +46,7 @@ use crate::{
         GeneratedBlockEntity, GeneratedChunk, build_region_column, cached_beardified_chunk,
         cached_generate_chunk, with_generator,
     },
+    worldgen_finalize::GenerationTime,
     worldgen_profile::{
         BUILD_VIEW_CALLS, BUILD_VIEW_CELLS, BUILD_VIEW_NS, BUILD_VIEW_TERRAIN_MISSES,
         FEATURE_RUN_CALLS, FEATURE_RUN_HITS, FEATURE_RUN_MISSES, FEATURES_CALLS, FEATURES_NS,
@@ -784,11 +785,10 @@ struct FeatureRun {
     /// `PostProcessing` marks newly recorded by this run, split by target cell
     /// (3×3 index) in call order; input terrain marks are excluded.
     marks: [Vec<MarkPos>; 9],
-    /// 结构件放进世界的实体，按目标格（3×3 下标）分开，组内保持调用顺序。
-    ///
-    /// Entities structure pieces added, split by target cell (3×3 index) with
-    /// call order preserved.
-    entities: [Vec<mc_bamboo_worldgen::feature::GeneratedEntity>; 9],
+    /// 地物缓存跨世界共用，只保留未按难度和月相初始化的生物。
+    /// The cache is shared across worlds. Apply difficulty and moon phase after lookup.
+    entities: Vec<mc_bamboo_worldgen::feature::GeneratedEntity>,
+    templates: Vec<mc_bamboo_worldgen::structure::jigsaw::place::PlacedEntity>,
     /// 下界、末地的其余实体条目，按目标格（3×3 下标）分开，组内保持调用顺序。
     ///
     /// The nether's / end's other entity entries, split by target cell with
@@ -883,7 +883,12 @@ fn feature_run_heap_bytes(run: &FeatureRun) -> usize {
         .iter()
         .map(|list| list.capacity() * (size_of::<GeneratedBlockEntity>() + 256))
         .sum();
-    deltas + marks + block_entities
+    deltas
+        + marks
+        + block_entities
+        + run.entities.capacity() * size_of::<mc_bamboo_worldgen::feature::GeneratedEntity>()
+        + run.templates.capacity()
+            * (size_of::<mc_bamboo_worldgen::structure::jigsaw::place::PlacedEntity>() + 256)
 }
 
 pub(crate) fn feature_cache_key(config: &WorldGenConfig, cx: i32, cz: i32) -> FeatureCacheKey {
@@ -1260,8 +1265,6 @@ fn compute_feature_run(
     deltas[CENTER] = own;
     let marks = split_new_marks(cx, cz, &result.post_processing, input_marks);
     let mut block_entities: [Vec<GeneratedBlockEntity>; 9] = std::array::from_fn(|_| Vec::new());
-    let mut entities: [Vec<mc_bamboo_worldgen::feature::GeneratedEntity>; 9] =
-        std::array::from_fn(|_| Vec::new());
     for ((x, y, z), tag) in result.block_entities {
         let dx = (x >> 4) - cx;
         let dz = (z >> 4) - cz;
@@ -1269,40 +1272,11 @@ fn compute_feature_run(
             block_entities[((dz + 1) * 3 + dx + 1) as usize].push(((x, y, z), tag));
         }
     }
-    // 结构放下的生物先在这一区块的区域随机源上跑完 `finalizeSpawn(STRUCTURE)`
-    // （`worldgen_finalize`）：结构件代码建的（远古守卫者、女巫、府邸的灾厄村民……）和模板实体
-    // （村民、堡垒遗迹的猪灵……）都写成实体条目；末地城的潜影贝官方不跑 `finalizeSpawn`，
-    // 照旧按 `GeneratedEntity` 交出去。
-    // Structure mobs first run `finalizeSpawn(STRUCTURE)` on this chunk's
-    // region random (`worldgen_finalize`): those built by piece code (elder
-    // guardians, witches, mansion illagers, ...) and template entities
-    // (villagers, bastion piglins, ...) become entries; end city shulkers skip
-    // `finalizeSpawn` in vanilla and still leave as `GeneratedEntity`.
-    let (kept_mobs, structure_entries) = crate::worldgen_finalize::structure_entity_entries(
-        config,
-        cx,
-        cz,
-        &result.entities,
-        &result.template_entities,
-    );
-    for entity in kept_mobs {
-        let (x, _, z) = entity.pos;
-        let dx = (x >> 4) - cx;
-        let dz = (z >> 4) - cz;
-        if (-1..=1).contains(&dx) && (-1..=1).contains(&dz) {
-            entities[((dz + 1) * 3 + dx + 1) as usize].push(entity);
-        }
-    }
-    // 不是生物的实体（末影水晶、物品展示框）和上面的生物条目照 `addFreshEntity` 的调用顺序
-    // 写成实体条目，归属看方块坐标。
-    // Non-mob entities (end crystals, item frames) and the mob entries above
-    // become entries in `addFreshEntity` order, filed by block position.
     let mut entity_tags: [Vec<Tag>; 9] = std::array::from_fn(|_| Vec::new());
     let tags = result
         .object_entities
         .iter()
-        .map(crate::worldgen_entities::object_entity_tag)
-        .chain(structure_entries);
+        .map(crate::worldgen_entities::object_entity_tag);
     for tag in tags {
         let Some(owner) = crate::worldgen_entities::tag_chunk(&tag) else {
             continue;
@@ -1317,7 +1291,8 @@ fn compute_feature_run(
         deltas,
         block_entities,
         marks,
-        entities,
+        entities: result.entities,
+        templates: result.template_entities,
         entity_tags,
     }))
 }
@@ -1379,37 +1354,71 @@ pub fn feature_writes_into(
     cx: i32,
     cz: i32,
 ) -> Result<Vec<FeatureWrites>, String> {
+    feature_writes_at(config, cx, cz, GenerationTime::default())
+}
+
+fn feature_writes_at(
+    config: &WorldGenConfig,
+    cx: i32,
+    cz: i32,
+    time: GenerationTime,
+) -> Result<Vec<FeatureWrites>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("features.collect_writes");
-    let own = cached_feature_run(config, cx, cz)?;
-    let mut out = vec![FeatureWrites {
-        slot: CENTER as u8,
-        deltas: own.deltas[CENTER].clone(),
-        marks: own.marks[CENTER].clone(),
-        block_entities: own.block_entities[CENTER].clone(),
-        entities: own.entities[CENTER].clone(),
-        entity_tags: own.entity_tags[CENTER].clone(),
-    }];
-    for dz in -1..=1 {
-        for dx in -1..=1 {
-            let slot = ((dz + 1) * 3 + dx + 1) as usize;
-            if slot == CENTER {
-                continue;
-            }
-            let run = cached_feature_run(config, cx + dx, cz + dz)?;
-            // 本区块在「以邻居为中心」的 3×3 里的格子下标。
-            // This chunk's grid index in the neighbor-centered 3×3 view.
-            let index = ((-dz + 1) * 3 + (-dx + 1)) as usize;
-            out.push(FeatureWrites {
-                slot: slot as u8,
-                deltas: run.deltas[index].clone(),
-                marks: run.marks[index].clone(),
-                block_entities: run.block_entities[index].clone(),
-                entities: run.entities[index].clone(),
-                entity_tags: run.entity_tags[index].clone(),
-            });
-        }
+    let target = ChunkPos::new(cx, cz);
+    let mut out = Vec::with_capacity(9);
+    for slot in std::iter::once(CENTER).chain((0..9).filter(|&i| i != CENTER)) {
+        let x = cx + (slot % 3) as i32 - 1;
+        let z = cz + (slot / 3) as i32 - 1;
+        let run = cached_feature_run(config, x, z)?;
+        out.push(run.writes(config, target, slot, time));
     }
     Ok(out)
+}
+
+impl FeatureRun {
+    fn writes(
+        &self,
+        config: &WorldGenConfig,
+        target: ChunkPos,
+        slot: usize,
+        time: GenerationTime,
+    ) -> FeatureWrites {
+        // 目标在来源中心的反方向。一个来源的生物共用一条随机序列，先按来源顺序初始化再按位置筛选。
+        // The target lies opposite the source. Draw for the entire source in order before filtering by owner.
+        let index = 8 - slot;
+        let mut writes = FeatureWrites {
+            slot: slot as u8,
+            deltas: self.deltas[index].clone(),
+            marks: self.marks[index].clone(),
+            block_entities: self.block_entities[index].clone(),
+            entities: Vec::new(),
+            entity_tags: self.entity_tags[index].clone(),
+        };
+        let owns = |(x, _, z): (i32, i32, i32)| x >> 4 == target.x && z >> 4 == target.z;
+        if self.entities.iter().any(|mob| owns(mob.pos))
+            || self
+                .templates
+                .iter()
+                .any(|mob| owns((mob.x.floor() as i32, 0, mob.z.floor() as i32)))
+        {
+            let (mut kept, entries) = crate::worldgen_finalize::structure_entries_at(
+                config,
+                target.x + (slot % 3) as i32 - 1,
+                target.z + (slot / 3) as i32 - 1,
+                &self.entities,
+                &self.templates,
+                time,
+            );
+            kept.retain(|mob| owns(mob.pos));
+            writes.entities = kept;
+            writes.entity_tags.extend(
+                entries
+                    .into_iter()
+                    .filter(|tag| crate::worldgen_entities::tag_chunk(tag) == Some(target)),
+            );
+        }
+        writes
+    }
 }
 
 /// 中心「自己的地物」写增量：`blocks[CENTER]` 相对 CARVERS 地形变了的格子。
@@ -1473,6 +1482,7 @@ pub(crate) fn generate_features_stage(
     // table), but the features task no longer reads them: features always run on
     // the clean 3×3 view from the process-wide cache.
     _neighbors: SnapshotView<'_>,
+    time: GenerationTime,
 ) -> Result<GenerateOutput, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("features.stage");
     let _profile_timer = crate::worldgen_profile::timer(&FEATURES_NS);
@@ -1508,7 +1518,7 @@ pub(crate) fn generate_features_stage(
     };
 
     #[allow(unused_mut)]
-    let mut groups = feature_writes_into(config, cx, cz)?;
+    let mut groups = feature_writes_at(config, cx, cz, time)?;
     #[cfg(feature = "oracle-samples")]
     oracle_merge::apply_break(config, cx, cz, &mut groups)?;
 
@@ -1779,6 +1789,51 @@ mod tests {
             level_type: LevelType::Normal,
             ..WorldGenConfig::default()
         }
+    }
+
+    #[test]
+    fn cached_template_cats_read_the_dispatched_moon_phase() {
+        let cat = mc_bamboo_worldgen::structure::jigsaw::place::PlacedEntity {
+            block_pos: (1, 64, 1),
+            x: 1.5,
+            y: 64.0,
+            z: 1.5,
+            y_rot: 0.0,
+            x_rot: 0.0,
+            raw_y_rot: 0.0,
+            tag: Tag::Compound(vec![("id".into(), Tag::String("minecraft:cat".into()))]),
+        };
+        let run = FeatureRun {
+            deltas: Default::default(),
+            marks: Default::default(),
+            block_entities: Default::default(),
+            entities: Vec::new(),
+            templates: vec![cat; 64],
+            entity_tags: Default::default(),
+        };
+        let config = normal(4);
+        let from_cache = |clock| {
+            run.writes(
+                &config,
+                ChunkPos::new(0, 0),
+                CENTER,
+                GenerationTime {
+                    difficulty: 2,
+                    clock,
+                },
+            )
+            .entity_tags
+        };
+        let black = |tags: &[Tag]| {
+            tags.iter().filter(|tag| matches!(tag, Tag::Compound(fields)
+            if fields.iter().any(|(k, v)| k == "variant" && matches!(v, Tag::String(name) if name == "minecraft:all_black")))).count()
+        };
+        let full = from_cache(0);
+        let new_moon = from_cache(96_000);
+        assert_eq!((full.len(), new_moon.len()), (64, 64));
+        assert!(black(&full) > 0);
+        assert_eq!(black(&new_moon), 0);
+        assert_eq!(black(&from_cache(192_000)), black(&full));
     }
 
     /// 缓存的 processor_list 与每次重新解析逐项相同，且解析只发生一次。
@@ -2055,6 +2110,7 @@ mod tests {
             marks: Default::default(),
             block_entities: Default::default(),
             entities: Default::default(),
+            templates: Default::default(),
             entity_tags: Default::default(),
         });
         let shard = std::sync::Mutex::new(FeatureShard::default());

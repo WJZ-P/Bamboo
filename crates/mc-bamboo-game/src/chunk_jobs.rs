@@ -45,6 +45,7 @@ pub(crate) enum ChunkWork {
     /// Advance the center to `stage`; `center_snapshot` and `neighbors` are
     /// read-only `Arc<GeneratedChunk>` snapshots the compute thread only reads.
     Generate {
+        generation_time: crate::worldgen_finalize::GenerationTime,
         stage: ChunkStatus,
         center: Option<Box<RegionColumn>>,
         center_snapshot: CenterSnapshot,
@@ -157,6 +158,7 @@ impl PoolJob for ChunkJob {
                 }))
             }
             ChunkWork::Generate {
+                generation_time,
                 stage,
                 center,
                 center_snapshot,
@@ -182,6 +184,7 @@ impl PoolJob for ChunkJob {
                     center.take(),
                     center_snapshot.clone(),
                     &view,
+                    *generation_time,
                 ))
             }
             ChunkWork::Save { column, .. } => {

@@ -77,10 +77,17 @@ impl ChunkGenerator for HookedGenerator {
         center: Option<Box<RegionColumn>>,
         center_snapshot: CenterSnapshot,
         neighbors: NeighborView<'_>,
+        generation_time: crate::worldgen_finalize::GenerationTime,
     ) -> GenerateOutput {
         (self.hook)(stage, pos);
-        self.inner
-            .generate(stage, pos, center, center_snapshot, neighbors)
+        self.inner.generate(
+            stage,
+            pos,
+            center,
+            center_snapshot,
+            neighbors,
+            generation_time,
+        )
     }
 }
 

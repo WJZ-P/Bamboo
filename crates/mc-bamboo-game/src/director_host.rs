@@ -509,6 +509,7 @@ pub(crate) struct DirectorHost {
     /// Snapshot of the `SPAWN_MONSTERS` rule, refreshed each tick; read by the
     /// `isSpawningMonsters` of world-generation spawning (strider jockeys).
     spawn_monsters: bool,
+    pub(crate) generation_time: crate::worldgen_finalize::GenerationTime,
     /// 外发簿：Director 线程窗口里产生的 `ToRegion` 效果，等世界线程按序重放。
     /// 开关关着时始终为空，不分配、不参与任何判断。
     ///
@@ -655,6 +656,7 @@ impl DirectorHost {
             saves_enabled: true,
             spawn_mobs: true,
             spawn_monsters: true,
+            generation_time: Default::default(),
             outbound: Vec::new(),
             is_placeholder: false,
             world_data: Arc::default(),
@@ -3276,6 +3278,7 @@ impl DirectorHost {
             world_gen_config: self.world_gen_config.clone(),
             spawn_mobs: self.spawn_mobs,
             spawn_monsters: self.spawn_monsters,
+            generation_time: self.generation_time,
         }
     }
 
@@ -3403,6 +3406,7 @@ impl DirectorHost {
                         pos,
                         generation,
                         ChunkWork::Generate {
+                            generation_time: self.generation_time,
                             stage,
                             center: column,
                             center_snapshot,
@@ -3414,9 +3418,14 @@ impl DirectorHost {
                 }
                 // 内联执行器：当场跑，增量由 `merge_generated` 合并（同一世界线程）。
                 // Inline: run now; `merge_generated` merges deltas on this thread.
-                let output =
-                    self.generator
-                        .generate(stage, pos, column, center_snapshot, &snapshots);
+                let output = self.generator.generate(
+                    stage,
+                    pos,
+                    column,
+                    center_snapshot,
+                    &snapshots,
+                    self.generation_time,
+                );
                 self.merge_generated(pos, &output);
                 TaskResult::Generated {
                     stage,
