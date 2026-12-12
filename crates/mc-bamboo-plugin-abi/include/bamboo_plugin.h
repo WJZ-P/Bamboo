@@ -1519,6 +1519,16 @@ typedef struct BambooEntityResurrect {
     uint8_t hand;
 } BambooEntityResurrect;
 #define BAMBOO_RESURRECT_NO_HAND ((uint8_t)255)
+#define BAMBOO_PLAYER_ITEM_MEND ((uint16_t)115)
+typedef struct BambooPlayerItemMend {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle orb;
+    int32_t item;
+    int32_t experience;
+    int32_t original;
+    uint8_t slot;
+} BambooPlayerItemMend;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

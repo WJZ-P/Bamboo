@@ -2869,6 +2869,25 @@ macro_rules! records {
             });
         number!(/// 没有死亡保护物品 / No death protection item.
             RESURRECT_NO_HAND: u8 = 255);
+        number!(/// 玩家经验修补 / Player mending.
+            PLAYER_ITEM_MEND: u16 = 115);
+        record!(/// 抽到损坏的装备后、修补前，修补量可在零与原量之间修改 / Before repairing the selected equipment. Repair can be reduced to any amount down to zero.
+            PlayerItemMend {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 拾取者 / Recipient.
+                player: Handle,
+                /// 经验球 / Experience orb.
+                orb: Handle,
+                /// 物品编号 / Item id.
+                item: i32,
+                /// 本次可用经验 / Remaining experience.
+                experience: i32,
+                /// 原修补量 / Original repair amount.
+                original: i32,
+                /// 装备槽，沿用 PlayerItemDamage.hand / Equipment slot as in PlayerItemDamage.hand.
+                slot: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -42,10 +42,10 @@ impl<'a> Positions<'a> {
 
 impl Api {
     /// 读取当前事件的可改数值，含本监听器尚未提交的修改。`PlayerItemDamage` 返回耐久附魔
-    /// 结算后的扣减量。没有可改数值时返回 `UNAVAILABLE`。
+    /// 结算后的扣减量，`PlayerItemMend` 返回修补量。没有可改数值时返回 `UNAVAILABLE`。
     ///
     /// Read the editable amount including this listener's pending edit. For `PlayerItemDamage`
-    /// it is the durability loss after enchantments. Events without an amount return `UNAVAILABLE`.
+    /// it is the durability loss after enchantments, for `PlayerItemMend` the repair. Events without an amount return `UNAVAILABLE`.
     pub fn event_amount(self) -> Result<i32, Status> {
         let read = self.0.event_amount.ok_or(Status::TOO_OLD)?;
         let mut out = 0;

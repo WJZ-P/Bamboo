@@ -792,6 +792,8 @@ pub enum EventData<'a> {
     ItemMerge(abi::ItemMerge),
     /// 玩家或生物复生前 / Before a player or mob is saved from death.
     EntityResurrect(abi::EntityResurrect),
+    /// 经验修补前，修补量用 [`crate::Api::event_amount`] 读写 / Before mending, with editable repair amount.
+    PlayerItemMend(abi::PlayerItemMend),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1250,6 +1252,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ENTITY_RESURRECT => {
             let e = record!(abi::EntityResurrect);
             (e.player, EventData::EntityResurrect(e))
+        }
+        abi::PLAYER_ITEM_MEND => {
+            let e = record!(abi::PlayerItemMend);
+            (e.player, EventData::PlayerItemMend(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

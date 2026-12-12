@@ -396,6 +396,10 @@ mod ground_item_tests;
 mod wear_tests;
 
 #[cfg(test)]
+#[path = "plugin/mend_tests.rs"]
+mod mend_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

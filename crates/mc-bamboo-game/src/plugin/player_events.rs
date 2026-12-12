@@ -120,6 +120,35 @@ fn dispatch_subject<E: Event>(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn mend(
+    local: &IslandPlugins,
+    player: &Player,
+    orb: i32,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    item: i32,
+    experience: i32,
+    repair: &mut i32,
+) -> bool {
+    let original = *repair;
+    dispatch_subject(
+        local,
+        local.bridge.now(),
+        player,
+        abi::PlayerItemMend {
+            header: header::<abi::PlayerItemMend>(),
+            player: handle(player.id),
+            orb: handle(PlayerId(orb)),
+            item,
+            slot: slot as u8,
+            experience,
+            original,
+        },
+        Some(block_events::Amount::new(repair, 0..=original)),
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn equipment_damage(
     local: &IslandPlugins,
     player: &Player,
