@@ -56,12 +56,28 @@ impl Behaviour for Jukebox {
         world: &mut World,
         ctx: &UseContext,
     ) -> InteractionResult {
-        if state.get(HAS_RECORD) || !block_container::item_has_jukebox_song(ctx.item) {
+        if state.get(HAS_RECORD) {
             return InteractionResult::TryEmptyHandInteraction;
         }
+        let default = ItemStack::new(ctx.item, 1);
+        let held = ctx.stack.unwrap_or(&default);
+        if !block_container::has_jukebox_playable(held) {
+            return InteractionResult::TryEmptyHandInteraction;
+        }
+        let mut disc = held.clone();
+        disc.count = 1;
+        crate::durability::consume_hand(ctx.hand, 1);
         // `setTheItem` 里的 `play` 会报 1010。这里再报一次就会重复。
         // `play` inside `setTheItem` sends 1010. Sending it again here would duplicate it.
-        block_container::set_jukebox_item(world, ctx.clicked_pos(), ItemStack::new(ctx.item, 1));
+        let pos = ctx.clicked_pos();
+        block_container::set_jukebox_item(world, pos, disc);
+        // 玩家触发的第二次事件使用放入前的方块状态。
+        // The second event is attributed to the player with the pre-insertion state.
+        world.game_event(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(state)),
+        );
         InteractionResult::Success
     }
 

@@ -180,10 +180,10 @@
 | `bucket` | `player_event_use_on_fill`、`player_event_use_on_pour` | 舀水和倒水 |
 | `water_bottle` | `player_event_use_on_bottle` | 玻璃瓶装水 |
 | `name_tag` | 缺 | 命名生物 |
-| `sign_dye` | 缺 | 告示牌染色 |
-| `sign_glow` | 缺 | 告示牌发光 |
-| `sign_wax` | 缺 | 告示牌打蜡 |
-| `spawner` | 缺 | 刷怪蛋修改刷怪笼 |
-| `trial_spawner` | 缺 | 刷怪蛋修改试炼刷怪笼 |
-| `jukebox` | 缺 | 唱片入机 |
+| `sign_dye` | `player_event_use_on_sign_dye` | 告示牌染色 |
+| `sign_glow` | `player_event_use_on_sign_glow`、`player_event_use_on_sign_ink` | 告示牌发光 |
+| `sign_wax` | `player_event_use_on_sign_wax` | 告示牌打蜡 |
+| `spawner` | `player_event_use_on_spawner` | 刷怪蛋修改刷怪笼 |
+| `trial_spawner` | `player_event_use_on_trial` | 旋风人刷怪蛋重写普通和不祥刷怪表，检查权重及状态 |
+| `jukebox` | `player_event_use_on_jukebox` | 放入保留自定义名称、播放、弹出唱片和两次方块变化事件 |
 | `frame_map` | 缺 | 地图挂展示框 |

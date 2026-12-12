@@ -37616,6 +37616,12 @@ public final class MobOracle {
             return row;
         }
 
+        private static int spawnType(net.minecraft.nbt.CompoundTag data) {
+            var id = data.getCompoundOrEmpty("entity").getStringOr("id", "");
+            return id.isEmpty() ? -1 : BuiltInRegistries.ENTITY_TYPE.getId(
+                    BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.parse(id)));
+        }
+
         private static Sc click(String name, Item item, BlockState target, Direction face) {
             Sc sc = new Sc(name, 3);
             sc.liveBlocks = true;
@@ -37632,6 +37638,19 @@ public final class MobOracle {
         }
 
         private static void blockItems(List<Sc> all) {
+            Item red = BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace("red_dye"));
+            for (Item item : List.of(red, Items.GLOW_INK_SAC, Items.INK_SAC, Items.HONEYCOMB)) {
+                String name = item == red ? "use_on_sign_dye" : item == Items.GLOW_INK_SAC
+                        ? "use_on_sign_glow" : item == Items.INK_SAC ? "use_on_sign_ink" : "use_on_sign_wax";
+                Sc sign = click(name, item, facingWest(Blocks.OAK_WALL_SIGN), Direction.WEST);
+                sign.block(6, 64, 0, Blocks.STONE.defaultBlockState());
+                all.add(sign);
+            }
+            Sc disc = click("use_on_jukebox", Items.MUSIC_DISC_CAT, Blocks.JUKEBOX.defaultBlockState(), Direction.WEST);
+            disc.players.getFirst().getAsJsonArray("items").get(0).getAsJsonObject().addProperty("label", "Song");
+            all.add(disc.useItemOn(3, 0, MAIN, 5, 64, 0, Direction.WEST));
+            all.add(click("use_on_spawner", Items.SKELETON_SPAWN_EGG, Blocks.SPAWNER.defaultBlockState(), Direction.WEST));
+            all.add(click("use_on_trial", Items.BREEZE_SPAWN_EGG, Blocks.TRIAL_SPAWNER.defaultBlockState(), Direction.WEST));
             all.add(click("use_on_stand", Items.ARMOR_STAND, Blocks.STONE.defaultBlockState(), Direction.UP));
             all.add(click("use_on_cushion", BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace("blue_cushion")),
                     Blocks.STONE.defaultBlockState(), Direction.UP));
@@ -39207,6 +39226,7 @@ public final class MobOracle {
                 stack.set(DataComponents.POTION_CONTENTS, new net.minecraft.world.item.alchemy.PotionContents(
                         BuiltInRegistries.POTION.get(potion).orElseThrow()));
             }
+            if (item.has("label")) stack.set(DataComponents.CUSTOM_NAME, Component.literal(item.get("label").getAsString()));
             if (item.has("blindnessTicks")) {
                 var entry = new net.minecraft.world.item.component.SuspiciousStewEffects.Entry(
                         MobEffects.BLINDNESS, item.get("blindnessTicks").getAsInt());
@@ -39526,6 +39546,12 @@ public final class MobOracle {
                     var be = ((net.minecraft.world.level.block.EntityBlock) state.getBlock())
                             .newBlockEntity(pos, state);
                     world.putBlockEntity(be);
+                    if (be instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign
+                            && scene.name.startsWith("player_event_use_on_sign_")) {
+                        List<Component> lines = List.of(Component.literal("A"), Component.empty(), Component.empty(), Component.empty());
+                        sign.setText(new net.minecraft.world.level.block.entity.SignText(lines, lines, DyeColor.BLACK,
+                                        scene.name.endsWith("_ink")), net.minecraft.world.level.block.entity.SignTextSlot.FRONT);
+                    }
                     // 区块载入时 `registerAllBlockEntitiesAfterLevelLoad` 给每个方块实体绑 ticker。
                     // On chunk load `registerAllBlockEntitiesAfterLevelLoad` binds every ticker.
                     if (scene.liveBlocks && be != null) world.bindTicker(be);
@@ -39545,7 +39571,7 @@ public final class MobOracle {
                 ServerPlayer player = new LifePlayer(official.server, world,
                         new GameProfile(new UUID(7L, i + 1L), "PlayerEvent" + i), ClientInformation.createDefault(),
                         world);
-                if (scene.meleeTrace) {
+                if (scene.meleeTrace || scene.name.startsWith("player_event_use_on_sign_")) {
                     // 假世界默认共用统计表，互打时给每个玩家独立计数。
                     // Keep separate counters instead of the fake world's shared statistics.
                     put(ServerPlayer.class, player, "stats",
@@ -40146,6 +40172,34 @@ public final class MobOracle {
                                     step.add(drop.getItem().getCount());
                                 }
                             });
+                    var be = world.getBlockEntity(new BlockPos(5, 64, 0));
+                    if (be instanceof net.minecraft.world.level.block.entity.SignBlockEntity sign) {
+                        for (var slot : net.minecraft.world.level.block.entity.SignTextSlot.values()) {
+                            var text = sign.getText(slot);
+                            step.add(text.getColor().getId());
+                            step.add(text.hasGlowingText() ? 1 : 0);
+                        }
+                        step.add(sign.isWaxed() ? 1 : 0);
+                        var heldId = scene.players.getFirst().getAsJsonArray("items").get(0).getAsJsonObject().get("item");
+                        step.add(players.getFirst().getStats().getValue(Stats.ITEM_USED.get(BuiltInRegistries.ITEM.byId(heldId.getAsInt()))));
+                    } else if (be instanceof net.minecraft.world.level.block.entity.JukeboxBlockEntity box) {
+                        step.add(BuiltInRegistries.ITEM.getId(box.getTheItem().getItem()));
+                        step.add(Component.literal("Song").equals(box.getTheItem().get(DataComponents.CUSTOM_NAME)) ? 1 : 0);
+                    } else if (be instanceof net.minecraft.world.level.block.entity.SpawnerBlockEntity) {
+                        var tag = be.saveCustomOnly(official.registries);
+                        step.add(spawnType(tag.getCompoundOrEmpty("SpawnData")));
+                    } else if (be instanceof net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity) {
+                        var tag = be.saveCustomOnly(official.registries);
+                        for (var config : List.of("normal_config", "ominous_config")) {
+                            var choices = tag.getCompoundOrEmpty(config).getListOrEmpty("spawn_potentials");
+                            step.add(choices.size());
+                            for (int k = 0; k < choices.size(); ++k) {
+                                var entry = choices.getCompoundOrEmpty(k);
+                                step.add(entry.getIntOr("weight", 1));
+                                step.add(spawnType(entry.getCompoundOrEmpty("data")));
+                            }
+                        }
+                    }
                     blockUses.add(step);
                 }
                 if (scene.name.startsWith("player_event_raid_omen_")) {
@@ -40428,6 +40482,9 @@ public final class MobOracle {
             }
             if (!blockUses.isEmpty()) {
                 row.addProperty("traceBlockUse", true);
+                if (scene.name.startsWith("player_event_use_on_sign_")) {
+                    row.addProperty("glowingSign", scene.name.endsWith("_ink"));
+                }
                 row.add("blockUses", blockUses);
             }
             if (!raidSteps.isEmpty()) {
@@ -46332,6 +46389,8 @@ public final class MobOracle {
     }
 
     private static final class StubList extends DedicatedPlayerList {
+        @Override
+        public boolean isOp(net.minecraft.server.players.NameAndId player) { return false; }
         private StubList() {
             super(null, null, null);
         }

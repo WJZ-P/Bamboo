@@ -460,6 +460,16 @@ fn stack(item: &Value) -> Result<ItemStack, String> {
         stack.added = added;
         stack.removed = removed;
     }
+    if let Some(label) = item.get("label").and_then(Value::as_str) {
+        let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
+            PatchEntry::Set(ComponentValue::CustomName(
+                mc_bamboo_protocol::text::Component::text(label),
+            )),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
     if item.get("blindnessTicks").is_some() || item.get("omenLevel").is_some() {
         use mc_bamboo_data::registries::{data_component_type as kind, mob_effect};
         let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
@@ -982,6 +992,30 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             &mut world.islands.region
         };
         region.chunks.set_block(pos, state);
+        if scene.get("traceBlockUse").is_some() {
+            use mc_bamboo_blocks::behaviour::{
+                machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
+            };
+            use mc_bamboo_data::blocks;
+            let block = mc_bamboo_blocks::BlockState(state);
+            if block.is(blocks::SPAWNER) {
+                region
+                    .block_entities
+                    .insert(Box::new(SpawnerBlockEntity::new(pos)));
+            } else if block.is(blocks::TRIAL_SPAWNER) {
+                region
+                    .block_entities
+                    .insert(Box::new(TrialSpawnerBlockEntity::new(
+                        pos,
+                        Default::default(),
+                    )));
+            } else if block.is_a(mc_bamboo_data::BlockAncestor::SignBlock) {
+                let mut sign = mc_bamboo_core::sign::SignContent::default();
+                sign.front.messages[0] = "A".to_owned();
+                sign.front.glowing = flag(scene, "glowingSign")?;
+                region.chunks.set_sign(pos, sign);
+            }
+        }
     }
     {
         let region = &mut world.islands.region;
@@ -1939,6 +1973,55 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 block_use.push(entity.kind.entity_type());
                 if let mc_bamboo_blocks::entity::EntityKind::Item(drop) = &entity.kind {
                     block_use.extend([drop.stack.item, drop.stack.count]);
+                }
+            }
+            let pos = BlockPos::new(5, 64, 0);
+            use mc_bamboo_blocks::behaviour::{
+                machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
+            };
+            if let Some(sign) = region.chunks.sign(pos) {
+                for text in [&sign.back, &sign.front] {
+                    block_use.extend([text.color.id(), i32::from(text.glowing)]);
+                }
+                let spec = list(scene, "players")?.first().ok_or("missing player")?;
+                let first = list(spec, "items")?.first().ok_or("missing applicator")?;
+                block_use.extend([
+                    i32::from(sign.waxed),
+                    player.item_use_stats.item_used(int(first, "item")?),
+                ]);
+            } else if region.chunks.block(pos).is_some_and(|state| {
+                mc_bamboo_blocks::BlockState(state).is(mc_bamboo_data::blocks::JUKEBOX)
+            }) {
+                let record = region
+                    .containers
+                    .get(&pos)
+                    .and_then(|entry| entry.slots.first());
+                block_use.push(record.map_or(0, |s| s.item));
+                let label =
+                    ComponentValue::CustomName(mc_bamboo_protocol::text::Component::text("Song"));
+                block_use.push(i32::from(record.is_some_and(|s| {
+                    s.patch()
+                        .get(mc_bamboo_data::registries::data_component_type::CUSTOM_NAME)
+                        == Some(&label)
+                })));
+            } else if let Some(spawner) = region.block_entities.get::<SpawnerBlockEntity>(pos) {
+                block_use.push(
+                    MobType::by_name(&spawner.entity_for_test()).map_or(-1, MobType::entity_type),
+                );
+            } else if let Some(trial) = region.block_entities.get::<TrialSpawnerBlockEntity>(pos) {
+                use mc_bamboo_blocks::archive::field;
+                let config = &trial.trial_spawner().config;
+                for table in [&config.normal, &config.ominous] {
+                    block_use.push(table.spawn_potentials.len() as i32);
+                    for entry in &table.spawn_potentials {
+                        let id =
+                            field(&entry.data, "entity").and_then(|entity| field(entity, "id"));
+                        let kind = match id {
+                            Some(mc_bamboo_nbt::Tag::String(name)) => MobType::by_name(name),
+                            _ => None,
+                        };
+                        block_use.extend([entry.weight, kind.map_or(-1, MobType::entity_type)]);
+                    }
                 }
             }
         }

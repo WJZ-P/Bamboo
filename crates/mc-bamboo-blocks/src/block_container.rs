@@ -491,14 +491,6 @@ pub(crate) fn has_jukebox_playable(stack: &ItemStack) -> bool {
     )
 }
 
-/// 玩家手上只有物品 ID。官方假玩家用的是默认组件，和 `Item.jukebox_playable` 一致。
-///
-/// A player's hand only carries an item id. The oracle's fake player uses default components,
-/// which matches `Item.jukebox_playable`.
-pub(crate) fn item_has_jukebox_song(item: i32) -> bool {
-    has_jukebox_playable(&ItemStack::new(item, 1))
-}
-
 /// `Registry.getId`：1010 的 data。内联的歌不在注册表里，官方返回 -1。
 ///
 /// `Registry.getId`, the data of level event 1010. An inline song is not in the registry,

@@ -74,6 +74,9 @@ fn without_item(before: BlockState) -> Option<Award> {
 /// awards the candle's `ITEM_USED`, and `CampfireBlock.useItemOn` placing food
 /// (`SUCCESS_SERVER`) awards `INTERACT_WITH_CAMPFIRE`.
 fn with_item(before: BlockState, after: BlockState, result: InteractionResult) -> Option<Award> {
+    if before.is_a(BlockAncestor::SignBlock) && result == InteractionResult::Success {
+        return Some(Award::HeldItemUsed);
+    }
     if before.is_a(BlockAncestor::JukeboxBlock) {
         let inserted = before.try_get(state::HAS_RECORD) == Some(false)
             && after.try_get(state::HAS_RECORD) == Some(true);
