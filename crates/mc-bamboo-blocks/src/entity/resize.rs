@@ -130,6 +130,13 @@ fn union(a: Aabb, b: Aabb) -> Aabb {
 /// `Shapes.join(allowed, solids, ONLY_FIRST).closestPointTo(point)`: cut the allowed
 /// box along every box edge and take the nearest clamped point among uncovered cells.
 fn closest_free_point(allowed: Aabb, solids: &[Aabb], point: Vec3) -> Option<Vec3> {
+    if solids.is_empty() {
+        return Some(Vec3::new(
+            mth::clamp(point.x, allowed.min_x, allowed.max_x),
+            mth::clamp(point.y, allowed.min_y, allowed.max_y),
+            mth::clamp(point.z, allowed.min_z, allowed.max_z),
+        ));
+    }
     let cuts = |axis: Axis| {
         let (low, high) = (allowed.min(axis), allowed.max(axis));
         let mut values = vec![low, high];
@@ -141,20 +148,30 @@ fn closest_free_point(allowed: Aabb, solids: &[Aabb], point: Vec3) -> Option<Vec
             }
         }
         values.sort_by(f64::total_cmp);
-        values.dedup();
+        values.dedup_by(|next, last| *last >= *next - 1.0e-7);
         values
     };
     let (xs, ys, zs) = (cuts(Axis::X), cuts(Axis::Y), cuts(Axis::Z));
-    let mut best: Option<(f64, Vec3)> = None;
-    for x in xs.windows(2) {
-        for y in ys.windows(2) {
-            for z in zs.windows(2) {
+    let (nx, ny, nz) = (xs.len() - 1, ys.len() - 1, zs.len() - 1);
+    let count = nx.checked_mul(ny)?.checked_mul(nz)?;
+    let mut local = [false; 256];
+    let mut large;
+    let free = if count <= local.len() {
+        &mut local[..count]
+    } else {
+        large = vec![false; count];
+        &mut large[..]
+    };
+    let index = |x, y, z| (y * nx + x) * nz + z;
+    for (y, yr) in ys.windows(2).enumerate() {
+        for (x, xr) in xs.windows(2).enumerate() {
+            for (z, zr) in zs.windows(2).enumerate() {
                 let mid = Vec3::new(
-                    (x[0] + x[1]) / 2.0,
-                    (y[0] + y[1]) / 2.0,
-                    (z[0] + z[1]) / 2.0,
+                    (xr[0] + xr[1]) / 2.0,
+                    (yr[0] + yr[1]) / 2.0,
+                    (zr[0] + zr[1]) / 2.0,
                 );
-                let covered = solids.iter().any(|solid| {
+                free[index(x, y, z)] = !solids.iter().any(|solid| {
                     solid.min_x < mid.x
                         && mid.x < solid.max_x
                         && solid.min_y < mid.y
@@ -162,13 +179,42 @@ fn closest_free_point(allowed: Aabb, solids: &[Aabb], point: Vec3) -> Option<Vec
                         && solid.min_z < mid.z
                         && mid.z < solid.max_z
                 });
-                if covered {
+            }
+        }
+    }
+
+    // 同距时只保留第一个盒子。按 Y、X、Z 找起点，先取整条 Z，再把它沿 X、Y 扩展。
+    // Equal distances keep the first box. Scan Y, X, Z and extend each Z strip along X then Y.
+    let mut best: Option<(f64, Vec3)> = None;
+    for y in 0..ny {
+        for x in 0..nx {
+            for z in 0..nz {
+                if !free[index(x, y, z)] {
                     continue;
                 }
+                let mut end_z = z + 1;
+                while end_z < nz && free[index(x, y, end_z)] {
+                    end_z += 1;
+                }
+                let strip = |x, y| index(x, y, z)..index(x, y, end_z);
+                let full = |x, y| free[strip(x, y)].iter().all(|cell| *cell);
+                let mut end_x = x + 1;
+                while end_x < nx && full(end_x, y) {
+                    end_x += 1;
+                }
+                let mut end_y = y + 1;
+                while end_y < ny && (x..end_x).all(|x| full(x, end_y)) {
+                    end_y += 1;
+                }
+                for row in y..end_y {
+                    for column in x..end_x {
+                        free[strip(column, row)].fill(false);
+                    }
+                }
                 let clamped = Vec3::new(
-                    mth::clamp(point.x, x[0], x[1]),
-                    mth::clamp(point.y, y[0], y[1]),
-                    mth::clamp(point.z, z[0], z[1]),
+                    mth::clamp(point.x, xs[x], xs[end_x]),
+                    mth::clamp(point.y, ys[y], ys[end_y]),
+                    mth::clamp(point.z, zs[z], zs[end_z]),
                 );
                 let distance = point.distance_to_sqr(clamped);
                 if best.is_none_or(|(nearest, _)| distance < nearest) {
@@ -183,6 +229,31 @@ fn closest_free_point(allowed: Aabb, solids: &[Aabb], point: Vec3) -> Option<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hatch_tie_prefers_the_first_merged_box_below_the_obstacle() {
+        let allowed = Aabb::new(0., 0., 0., 3., 3., 1.);
+        let middle = Aabb::new(1., 1., 0., 2., 2., 1.);
+        // 最低一排先沿 X 拼成一个盒子，四条边同距时保留这一排的点。
+        // The bottom row merges along X first, winning the four-way tie.
+        assert_eq!(
+            closest_free_point(allowed, &[middle], Vec3::new(1.5, 1.5, 0.5)),
+            Some(Vec3::new(1.5, 1., 0.5))
+        );
+    }
+
+    #[test]
+    fn hatch_search_discards_a_slit_within_the_shape_merge_tolerance() {
+        let allowed = Aabb::new(0., 0., 0., 1., 1., 1.);
+        let left = Aabb::new(0., 0., 0., 0.5, 1., 1.);
+        let point = Vec3::new(0.5, 0.5, 0.5);
+        let search = |gap| {
+            let right = Aabb::new(0.5 + gap, 0., 0., 1., 1., 1.);
+            closest_free_point(allowed, &[left, right], point)
+        };
+        assert_eq!(search(0.5e-7), None);
+        assert_eq!(search(2.0e-7), Some(point));
+    }
 
     #[test]
     fn the_free_spot_search_lifts_the_centre_out_of_the_floor() {
