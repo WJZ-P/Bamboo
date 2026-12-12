@@ -2733,7 +2733,10 @@ pub(crate) fn on_use_item_with_maps(
         _ => None,
     };
     if let Some((steered, damage)) = steering {
-        let vehicle = crate::riding::player_vehicles(region).get(&id).copied();
+        let vehicle = region
+            .players
+            .get(&id)
+            .and_then(|player| player.riding.vehicle);
         let boosted = vehicle.is_some_and(|vehicle| {
             region
                 .entities
