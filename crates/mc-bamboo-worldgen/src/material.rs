@@ -324,7 +324,8 @@ impl MaterialRules {
             .system
             .as_ref()
             .ok_or("material system was not prepared")?;
-        let highest = highest_filled_section(layers);
+        let mut heights = SurfaceHeights::new(layers, settings.min_y);
+        let highest = heights.highest_section(settings.min_y);
         let top_y = (highest + settings.min_y / 16) * 16 + 15;
         let min_x = chunk_x.wrapping_mul(16);
         let min_z = chunk_z.wrapping_mul(16);
@@ -362,7 +363,7 @@ impl MaterialRules {
             for z in 0..16 {
                 let block_x = min_x + x;
                 let block_z = min_z + z;
-                let start = world_surface_height(layers, settings.min_y, x, z) + 1;
+                let start = heights.at(x, z) + 1;
                 let biome = scan.biome_manager.biome_cached(
                     router,
                     &mut Context::uncached(),
@@ -375,16 +376,12 @@ impl MaterialRules {
                     eroded_badlands_extension(
                         layers, system, settings, x, z, block_x, block_z, start,
                     );
+                    heights.refresh(layers, settings.min_y, x, z);
                 }
-                let start = world_surface_height(layers, settings.min_y, x, z) + 1;
-                scan.update_xz(
-                    block_x,
-                    block_z,
-                    world_surface_height(layers, settings.min_y, (x + 1).min(15), z)
-                        - world_surface_height(layers, settings.min_y, (x - 1).max(0), z),
-                    world_surface_height(layers, settings.min_y, x, (z + 1).min(15))
-                        - world_surface_height(layers, settings.min_y, x, (z - 1).max(0)),
-                );
+                let start = heights.at(x, z) + 1;
+                let (gradient_x, gradient_z) = heights.gradients(x, z);
+                scan.update_xz(block_x, block_z, gradient_x, gradient_z);
+                let mut refresh = false;
                 let mut stone_depth_above: i32 = 0;
                 let mut min_y_stone = I32_MAX;
                 let mut water_height = I32_MIN;
@@ -426,6 +423,11 @@ impl MaterialRules {
                         let state = self.apply(&self.root, &mut scan, context, block_x, y, block_z);
                         if state != NO_STATE {
                             layer_set(layers, settings.min_y, x, y, z, state);
+                            // 扫描只替换非空方块，仅移除原列顶时可能改变高度。
+                            // Rules only replace non-air blocks, so only removing the top changes height.
+                            if y == start - 1 && biome_manager::is_air(state) {
+                                refresh = true;
+                            }
                             // `MaterialSystem$1.BlockColumn.setBlock`：地表规则写出的
                             // 每个有流体的状态都记进 PostProcessing（不看含水层标志）。
                             // `MaterialSystem$1.BlockColumn.setBlock`: every fluid
@@ -456,6 +458,10 @@ impl MaterialRules {
                         min_surface,
                         biome,
                     );
+                    refresh = true;
+                }
+                if refresh {
+                    heights.refresh(layers, settings.min_y, x, z);
                 }
             }
         }
@@ -1449,15 +1455,35 @@ fn world_surface_height(layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) -> i32 
     min_y - 1
 }
 
-/// `getHighestFilledSectionIndex`：最上面那个非全空的 16 格段（相对 minY 的段号）。
-fn highest_filled_section(layers: &[Vec<u32>]) -> i32 {
-    let mut top = -1;
-    for (index, layer) in layers.iter().enumerate() {
-        if layer.iter().any(|state| !biome_manager::is_air(*state)) {
-            top = index as i32 / 16;
-        }
+/// 梯度读的是当前的世界表面，后面的列必须看到前面列的写入。
+/// Gradients use the current surface, including changes made to earlier columns.
+struct SurfaceHeights([i32; 256]);
+
+impl SurfaceHeights {
+    fn new(layers: &[Vec<u32>], min_y: i32) -> Self {
+        Self(std::array::from_fn(|i| {
+            world_surface_height(layers, min_y, (i / 16) as i32, (i % 16) as i32)
+        }))
     }
-    top
+
+    fn highest_section(&self, min_y: i32) -> i32 {
+        (self.0.iter().copied().max().unwrap_or(min_y - 1) - min_y).div_euclid(16)
+    }
+
+    fn at(&self, x: i32, z: i32) -> i32 {
+        self.0[x as usize * 16 + z as usize]
+    }
+
+    fn refresh(&mut self, layers: &[Vec<u32>], min_y: i32, x: i32, z: i32) {
+        self.0[x as usize * 16 + z as usize] = world_surface_height(layers, min_y, x, z);
+    }
+
+    fn gradients(&self, x: i32, z: i32) -> (i32, i32) {
+        (
+            self.at((x + 1).min(15), z) - self.at((x - 1).max(0), z),
+            self.at(x, (z + 1).min(15)) - self.at(x, (z - 1).max(0)),
+        )
+    }
 }
 
 fn is_stone(state: u32) -> bool {
@@ -1543,4 +1569,41 @@ fn array_field<'a>(
         .get(name)
         .and_then(Value::as_array)
         .ok_or_else(|| format!("missing field {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_heights_follow_column_edits_and_clamp_edges() {
+        let min = -64;
+        let mut layers = vec![vec![blocks::AIR; 256]; 48];
+        let mut heights = SurfaceHeights::new(&layers, min);
+        assert_eq!(heights.highest_section(min), -1);
+        for (x, z, y, state) in [
+            (0, 0, 16, blocks::STONE),
+            (1, 0, 47, blocks::STONE),
+            (0, 1, 12, blocks::STONE),
+            (15, 15, 20, blocks::STONE),
+            (1, 0, 47, blocks::AIR),
+        ] {
+            layer_set(&mut layers, min, x, min + y, z, state);
+            heights.refresh(&layers, min, x, z);
+            for (cx, cz) in [(0, 0), (0, 1), (1, 0), (15, 14), (15, 15)] {
+                assert_eq!(
+                    heights.at(cx, cz),
+                    world_surface_height(&layers, min, cx, cz)
+                );
+                assert_eq!(
+                    heights.gradients(cx, cz),
+                    (
+                        surface_gradient_x(&layers, min, cx, cz),
+                        surface_gradient_z(&layers, min, cx, cz),
+                    )
+                );
+            }
+        }
+        assert_eq!(heights.highest_section(min), 1);
+    }
 }
