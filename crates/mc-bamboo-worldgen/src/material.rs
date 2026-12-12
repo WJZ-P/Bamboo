@@ -41,7 +41,7 @@ const BAND_COUNT: usize = 192;
 /// 规则树的编译产物，按种子建一次。
 #[derive(Debug)]
 pub struct MaterialRules {
-    root: RuleNode,
+    steps: Vec<RuleStep>,
     /// `MaterialSystem` 的九条内置噪声只跟种子有关，按 `Generator` 缓存一次。
     system: Option<System>,
     /// 条件噪声实例，按 `noise_ids` 的顺序。
@@ -112,11 +112,12 @@ enum CondNode {
 }
 
 #[derive(Debug)]
-enum RuleNode {
+enum RuleStep {
     Block(u32),
     Bandlands,
-    Sequence(Vec<RuleNode>),
-    Condition(Box<CondNode>, Box<RuleNode>),
+    // 条件不满足时跳到整个 then_run 之后。成功写方块即结束余下全部序列。
+    // A false condition skips its entire then_run. The first block ends all enclosing sequences.
+    Condition(CondNode, usize),
     Vein(usize),
 }
 
@@ -233,7 +234,9 @@ impl MaterialRules {
         let mut noise_ids = Vec::new();
         let mut noise_map = HashMap::new();
         let mut visited = HashSet::new();
-        let tree = parse_rule(
+        let mut steps = Vec::new();
+        parse_rule(
+            &mut steps,
             &Value::String(material_rule.to_owned()),
             rules,
             conditions,
@@ -250,7 +253,7 @@ impl MaterialRules {
             &mut visited,
         )?;
         Ok(Self {
-            root: tree,
+            steps,
             system: None,
             condition_noises: Vec::new(),
             clay_bands: Vec::new(),
@@ -420,7 +423,7 @@ impl MaterialRules {
                     let stone_depth_below = y.wrapping_sub(min_y_stone).wrapping_add(1);
                     scan.update_y(stone_depth_above, stone_depth_below, water_height, y);
                     if y >= settings.min_y && y < settings.min_y + settings.height {
-                        let state = self.apply(&self.root, &mut scan, context, block_x, y, block_z);
+                        let state = self.apply(&mut scan, context, block_x, y, block_z);
                         if state != NO_STATE {
                             layer_set(layers, settings.min_y, x, y, z, state);
                             // 扫描只替换非空方块，仅移除原列顶时可能改变高度。
@@ -530,7 +533,7 @@ impl MaterialRules {
         )?;
         scan.update_xz(x, z, surface_gradient_x, surface_gradient_z);
         scan.update_y(1, 1, water_height, y);
-        let state = self.apply(&self.root, &mut scan, context, x, y, z);
+        let state = self.apply(&mut scan, context, x, y, z);
         for buffer in scan.veins {
             context.release(buffer.density);
             context.release(buffer.richness);
@@ -540,73 +543,59 @@ impl MaterialRules {
     }
 
     /// `RuleEvaluator.tryApply`。
-    fn apply(
-        &self,
-        node: &RuleNode,
-        scan: &mut Scan<'_>,
-        context: &mut Context,
-        x: i32,
-        y: i32,
-        z: i32,
-    ) -> u32 {
-        match node {
-            RuleNode::Block(state) => *state,
-            RuleNode::Bandlands => scan.get_band(x, y, z),
-            RuleNode::Sequence(sequence) => {
-                for child in sequence {
-                    let state = self.apply(child, scan, context, x, y, z);
-                    if state != NO_STATE {
-                        return state;
+    fn apply(&self, scan: &mut Scan<'_>, context: &mut Context, x: i32, y: i32, z: i32) -> u32 {
+        let mut pc = 0;
+        while let Some(step) = self.steps.get(pc) {
+            pc += 1;
+            match step {
+                RuleStep::Block(state) => return *state,
+                RuleStep::Bandlands => return scan.get_band(x, y, z),
+                RuleStep::Condition(condition, skip_to) => {
+                    if !self.test(condition, scan, context) {
+                        pc = *skip_to;
                     }
                 }
-                NO_STATE
-            }
-            RuleNode::Condition(condition, then) => {
-                if self.test(condition, scan, context) {
-                    self.apply(then, scan, context, x, y, z)
-                } else {
-                    NO_STATE
-                }
-            }
-            RuleNode::Vein(index) => {
-                let vein = &self.veins[*index];
-                let buffers = &scan.veins[*index];
-                let density = density_get(
-                    context,
-                    &vein.density,
-                    &buffers.density,
-                    scan.expected,
-                    x,
-                    y,
-                    z,
-                );
-                if density <= 0.0 {
-                    return NO_STATE;
-                }
-                let random = self.ore_random.at(x, y, z);
-                if random.next_float() > density {
-                    return NO_STATE;
-                }
-                let richness = density_get(
-                    context,
-                    &vein.richness,
-                    &buffers.richness,
-                    scan.expected,
-                    x,
-                    y,
-                    z,
-                );
-                if random.next_float() < richness
-                    && vein.filler_gap.sample_value(context, x, y, z) < 0.0
-                {
-                    if random.next_float() < vein.raw_ore_chance {
-                        return vein.raw_ore;
+                RuleStep::Vein(index) => {
+                    let vein = &self.veins[*index];
+                    let buffers = &scan.veins[*index];
+                    let density = density_get(
+                        context,
+                        &vein.density,
+                        &buffers.density,
+                        scan.expected,
+                        x,
+                        y,
+                        z,
+                    );
+                    if density <= 0.0 {
+                        continue;
                     }
-                    return vein.ore;
+                    let random = self.ore_random.at(x, y, z);
+                    if random.next_float() > density {
+                        continue;
+                    }
+                    let richness = density_get(
+                        context,
+                        &vein.richness,
+                        &buffers.richness,
+                        scan.expected,
+                        x,
+                        y,
+                        z,
+                    );
+                    if random.next_float() < richness
+                        && vein.filler_gap.sample_value(context, x, y, z) < 0.0
+                    {
+                        if random.next_float() < vein.raw_ore_chance {
+                            return vein.raw_ore;
+                        }
+                        return vein.ore;
+                    }
+                    return vein.filler;
                 }
-                vein.filler
             }
         }
+        NO_STATE
     }
 
     fn test(&self, condition: &CondNode, scan: &mut Scan<'_>, context: &mut Context) -> bool {
@@ -995,6 +984,7 @@ impl NoiseIds<'_> {
 
 #[allow(clippy::too_many_arguments)]
 fn parse_rule(
+    steps: &mut Vec<RuleStep>,
     value: &Value,
     rules: &serde_json::Map<String, Value>,
     conditions: &serde_json::Map<String, Value>,
@@ -1006,7 +996,7 @@ fn parse_rule(
     veins: &mut Vec<Vein>,
     noise_ids: &mut NoiseIds<'_>,
     visited: &mut HashSet<String>,
-) -> Result<RuleNode, String> {
+) -> Result<(), String> {
     if let Value::String(id) = value {
         if !visited.insert(id.clone()) {
             return Err(format!("recursive material rule {id}"));
@@ -1014,7 +1004,8 @@ fn parse_rule(
         let found = rules
             .get(id)
             .ok_or_else(|| format!("unknown material rule {id}"))?;
-        let parsed = parse_rule(
+        parse_rule(
+            steps,
             found,
             rules,
             conditions,
@@ -1028,19 +1019,19 @@ fn parse_rule(
             visited,
         )?;
         visited.remove(id);
-        return Ok(parsed);
+        return Ok(());
     }
     let object = value.as_object().ok_or("material rule must be an object")?;
     match string_field(object, "type")? {
-        "minecraft:block" => Ok(RuleNode::Block(block_state(string_field(
+        "minecraft:block" => steps.push(RuleStep::Block(block_state(string_field(
             object,
             "result_state",
         )?)?)),
-        "minecraft:bandlands" => Ok(RuleNode::Bandlands),
+        "minecraft:bandlands" => steps.push(RuleStep::Bandlands),
         "minecraft:sequence" => {
-            let mut sequence = Vec::new();
             for child in array_field(object, "sequence")? {
-                sequence.push(parse_rule(
+                parse_rule(
+                    steps,
                     child,
                     rules,
                     conditions,
@@ -1052,9 +1043,8 @@ fn parse_rule(
                     veins,
                     noise_ids,
                     visited,
-                )?);
+                )?;
             }
-            Ok(RuleNode::Sequence(sequence))
         }
         "minecraft:condition" => {
             let condition = parse_condition(
@@ -1063,7 +1053,10 @@ fn parse_rule(
                 compiler,
                 noise_ids,
             )?;
-            let then = parse_rule(
+            let index = steps.len();
+            steps.push(RuleStep::Condition(condition, 0));
+            parse_rule(
+                steps,
                 object.get("then_run").ok_or("missing then_run")?,
                 rules,
                 conditions,
@@ -1076,7 +1069,10 @@ fn parse_rule(
                 noise_ids,
                 visited,
             )?;
-            Ok(RuleNode::Condition(Box::new(condition), Box::new(then)))
+            let end = steps.len();
+            if let RuleStep::Condition(_, skip_to) = &mut steps[index] {
+                *skip_to = end;
+            }
         }
         "minecraft:ore_vein" => {
             let density = compile_density(
@@ -1113,10 +1109,11 @@ fn parse_rule(
                 richness,
                 filler_gap,
             });
-            Ok(RuleNode::Vein(index))
+            steps.push(RuleStep::Vein(index));
         }
-        other => Err(format!("unknown material rule type {other}")),
+        other => return Err(format!("unknown material rule type {other}")),
     }
+    Ok(())
 }
 
 fn parse_condition(
@@ -1574,6 +1571,43 @@ fn array_field<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_conditions_skip_their_whole_nested_sequence() {
+        let worldgen = crate::Worldgen::shared().unwrap();
+        let root = serde_json::json!({
+            "material_condition": {"empty": {"type":"minecraft:hole"}},
+            "material_rule": {
+                "root": {"type":"minecraft:sequence", "sequence":[
+                    {"type":"minecraft:condition","if_true":"empty","then_run":"nested"},
+                    {"type":"minecraft:block","result_state":"minecraft:stone"}
+                ]},
+                "nested": {"type":"minecraft:sequence", "sequence":[
+                    {"type":"minecraft:condition","if_true":"empty","then_run":{"type":"minecraft:bandlands"}},
+                    {"type":"minecraft:block","result_state":"minecraft:air"}
+                ]}
+            }
+        });
+        let rules = MaterialRules::compile(
+            root.as_object().unwrap(),
+            &Default::default(),
+            worldgen.noises(),
+            worldgen.functions(),
+            &mut Compiler::new(1, false),
+            "root",
+        )
+        .unwrap();
+        assert!(matches!(
+            rules.steps.as_slice(),
+            [
+                RuleStep::Condition(CondNode::Hole, 4),
+                RuleStep::Condition(CondNode::Hole, 3),
+                RuleStep::Bandlands,
+                RuleStep::Block(blocks::AIR),
+                RuleStep::Block(blocks::STONE),
+            ]
+        ));
+    }
 
     #[test]
     fn surface_heights_follow_column_edits_and_clamp_edges() {
