@@ -213,11 +213,9 @@ pub(super) fn goals(kind: MobType) -> GoalSelector {
             priority: 5,
             running: false,
             goal: Goal::FollowFlock {
-                // 官方在构造函数里从实体随机源抽 `200 + nextInt(200) % 20` 再折半；
-                // 那一刻实体还没有自己的种子，这里用折半后的中位数 100。
-                // Vanilla rolls `200 + nextInt(200) % 20` and halves it in the goal
-                // constructor, before the entity has its seed; use the halved median.
-                next_start: 100,
+                // 实体取得独立种子后由 finish_mob_random 补构造取数。
+                // finish_mob_random draws the initial delay once the entity has a seed.
+                next_start: 0,
                 time_to_recalc: 0,
             },
         });
@@ -272,6 +270,21 @@ pub(crate) fn can_be_followed(mob: &crate::entity::mob::MobPublic) -> bool {
     mob.school_size > 1 && mob.school_size < max_school_size(mob.mob_type)
 }
 
+fn flock_delay(random: &mut crate::entity::JavaRandom) -> i32 {
+    reduced_tick_delay(200 + random.next_int_bounded(200) % 20)
+}
+
+/// 构造和重新搜索共用同一个倒计时分布。
+/// Construction and subsequent searches use the same countdown distribution.
+pub(crate) fn init_flock(mob: &mut Mob, random: &mut crate::entity::JavaRandom) {
+    for wrapped in &mut mob.goals.goals {
+        if let Goal::FollowFlock { next_start, .. } = &mut wrapped.goal {
+            *next_start = flock_delay(random);
+            break;
+        }
+    }
+}
+
 /// `FollowFlockLeaderGoal.canUse`：有跟随者就退出；自己是跟随者就直接跑；否则倒计时，
 /// 到点时抽 `nextInt(200)` 重设定时器并在同种鱼里找一群。
 ///
@@ -293,7 +306,7 @@ pub(super) fn flock_can_use(
         *next_start -= 1;
         return false;
     }
-    *next_start = reduced_tick_delay(200 + me.random.next_int_bounded(200) % 20);
+    *next_start = flock_delay(&mut me.random);
     let area = me.bounding_box().inflate(8.0, 8.0, 8.0);
     let mut leader = None;
     // addFollowers 先限制数量再剔除领头鱼，候选序列中要保留本刻正在执行的鱼。

@@ -16548,8 +16548,8 @@ public final class MobOracle {
             default -> EntityTypes.PUFFERFISH;
         };
         Mob fish = (Mob) type.create(world, EntitySpawnReason.COMMAND);
-        // 按 Bamboo 的种子源重放构造时的取数：UUID、yRot。鱼的构造函数不取别的。
-        // Replay the constructor draws from Bamboo's seed source: UUID and yRot only.
+        // 按实体种子重放 UUID、朝向和跟群目标的构造取数。
+        // Replay the UUID, facing and flock goal draws from the entity seed.
         setRandom(fish, world.entitySeeds.nextLong());
         RandomSource random = fish.getRandom();
         fish.setUUID(Mth.createInsecureUUID(random));
@@ -16557,11 +16557,7 @@ public final class MobOracle {
         fish.setYRot(yaw);
         fish.setYHeadRot(yaw);
         fish.setPos(start[0], start[1], start[2]);
-        // `FollowFlockLeaderGoal` 的构造函数在实体还没有种子时抽了一次 `nextInt(200)`，
-        // 对拍两侧从同一个固定值出发，否则每次跑都不一样。
-        // The flock goal rolls `nextInt(200)` before the entity has its seed; pin it so
-        // both sides start from the same value.
-        pinFlockCountdown(fish, 100);
+        redrawFlock(fish);
         world.tracked.add(fish);
         Cow cow = null;
         if (puffer) {
@@ -16640,7 +16636,7 @@ public final class MobOracle {
                         .append(",\"state\":").append(Arrays.toString(new int[] {
                                 Float.floatToRawIntBits(fish.getHealth()), fish.getAirSupply(), fish.hurtTime,
                                 fish.deathTime, fish.getNoActionTime(), fish.onGround() ? 1 : 0,
-                                fish.isInWater() ? 1 : 0, variant, puffState}))
+                                fish.isInWater() ? 1 : 0, variant, puffState, flockCountdown(fish)}))
                         .append(",\"dimensions\":").append(Arrays.toString(new int[] {
                                 Float.floatToRawIntBits(size.width()), Float.floatToRawIntBits(size.height()),
                                 Float.floatToRawIntBits(fish.getEyeHeight())}))
@@ -17540,16 +17536,28 @@ public final class MobOracle {
         return out.append(']').toString();
     }
 
-    /** 把 `FollowFlockLeaderGoal.nextStartTick` 设成一个固定值。 */
-    private static void pinFlockCountdown(Mob fish, int value) throws Exception {
-        for (var wrapped : fish.getGoalSelector().getAvailableGoals()) {
-            if (wrapped.getGoal().getClass().getName().endsWith("FollowFlockLeaderGoal")) {
-                Field field = wrapped.getGoal().getClass().getDeclaredField("nextStartTick");
-                field.setAccessible(true);
-                field.setInt(wrapped.getGoal(), value);
-                return;
+    // 用已设好种子的鱼重新构造目标，让官方构造器决定初值和取数。
+    // Rebuild the goal on the seeded fish so its constructor decides the draw and delay.
+    private static void redrawFlock(Mob mob) throws Exception {
+        if (mob instanceof net.minecraft.world.entity.animal.fish.AbstractSchoolingFish fish) {
+            var fresh = new net.minecraft.world.entity.ai.goal.FollowFlockLeaderGoal(fish);
+            for (var wrapped : fish.getGoalSelector().getAvailableGoals()) {
+                if (wrapped.getGoal() instanceof net.minecraft.world.entity.ai.goal.FollowFlockLeaderGoal goal) {
+                    putInt(goal.getClass(), goal, "nextStartTick", getInt(fresh.getClass(), fresh, "nextStartTick"));
+                    return;
+                }
+            }
+            throw new AssertionError("missing flock goal");
+        }
+    }
+
+    private static int flockCountdown(Mob mob) throws Exception {
+        for (var wrapped : mob.getGoalSelector().getAvailableGoals()) {
+            if (wrapped.getGoal() instanceof net.minecraft.world.entity.ai.goal.FollowFlockLeaderGoal goal) {
+                return getInt(goal.getClass(), goal, "nextStartTick");
             }
         }
+        return -1;
     }
 
     /** `TropicalFish.DATA_ID_TYPE_VARIANT` 的打包值。 */
@@ -41558,6 +41566,12 @@ public final class MobOracle {
             if (mob instanceof net.minecraft.world.entity.animal.bee.Bee bee) {
                 reseedBee(bee, entitySeed);
             }
+            if (mob instanceof net.minecraft.world.entity.animal.fish.AbstractSchoolingFish) {
+                setRandom(mob, entitySeed);
+                Mth.createInsecureUUID(mob.getRandom());
+                mob.getRandom().nextFloat();
+                redrawFlock(mob);
+            }
             BrainOracle.redrawConstructionTimers(mob, scene.seeds.get(i));
             setRandom(mob, scene.seeds.get(i));
             // Bamboo 的实体表从 `firstId` 发号；官方这边显式对齐 ID，
@@ -41602,7 +41616,6 @@ public final class MobOracle {
             // Vanilla shuffle randoms are unseeded; both sides reseed them from the scene seed.
             BrainOracle.reseedShuffles(mob, randomSeed(mob));
             if (mob instanceof net.minecraft.world.entity.animal.fish.AbstractSchoolingFish) {
-                pinFlockCountdown(mob, 100);
                 if (mob instanceof net.minecraft.world.entity.animal.fish.Salmon salmon) {
                     var variants = net.minecraft.world.entity.animal.fish.Salmon.Variant.values();
                     var set = salmon.getClass().getDeclaredMethod("setVariant", variants[0].getClass());

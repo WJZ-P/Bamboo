@@ -1201,6 +1201,9 @@ impl Entity {
             let countdown = mob::fox::sleep_countdown(&mut self.random);
             mob::fox::set_sleep_countdown(mob, countdown);
         }
+        if mob::fish::is_schooling(mob.mob_type) {
+            mob::fish::init_flock(mob, &mut self.random);
+        }
         if mob.mob_type == mob::MobType::Chicken {
             // `Chicken` 构造函数最后的 `eggTime = nextInt(6000) + 6000`。
             // The `Chicken` constructor's trailing `eggTime = nextInt(6000) + 6000`.

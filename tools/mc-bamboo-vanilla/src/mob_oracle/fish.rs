@@ -5,7 +5,10 @@
 //! variant / puff state and size, drops, the level random and the outgoing packets
 //! (pairing, sync, entity events, sounds, the pufferfish sting).
 
-use mc_bamboo_blocks::entity::{KindPublic, mob::MobType};
+use mc_bamboo_blocks::entity::{
+    KindPublic,
+    mob::{MobType, goals::Goal},
+};
 use mc_bamboo_protocol::{frame::packet_body, packet::play::RemoveEntities};
 
 use super::*;
@@ -43,8 +46,8 @@ struct FishFrame {
 struct FishState {
     motion: [i64; 8],
     seed: i64,
-    /// 血量位、氧气、`hurtTime`、`deathTime`、`noActionTime`、着地、在水里、花纹、膨胀。
-    state: [i32; 9],
+    /// 血量位、氧气、`hurtTime`、`deathTime`、`noActionTime`、着地、在水里、花纹、膨胀、跟群倒计时。
+    state: [i32; 10],
     /// 宽、高、眼高的原始位。
     dimensions: [i32; 3],
     /// 牛的血量位和中毒剩余刻数（没有牛时为 0）。
@@ -168,6 +171,14 @@ fn fish_state(entity: &Entity, cow: Option<&Entity>) -> FishState {
             i32::from(entity.in_water),
             mob.fish.variant,
             mob.fish.puff_state,
+            mob.goals
+                .goals
+                .iter()
+                .find_map(|wrapped| match wrapped.goal {
+                    Goal::FollowFlock { next_start, .. } => Some(next_start),
+                    _ => None,
+                })
+                .unwrap_or(-1),
         ],
         dimensions: [
             entity.dimensions.0.to_bits() as i32,
@@ -185,6 +196,18 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let (fish_id, cow_id) = case.spawn(&mut World::new(&mut level, &mut ticks));
+        let broken = self.break_test.as_deref() == Some("flock_timer");
+        if broken {
+            level.entities.with_mut(fish_id, |entity| {
+                entity.with_mob(|_, mob| {
+                    for wrapped in &mut mob.goals.goals {
+                        if let Goal::FollowFlock { next_start, .. } = &mut wrapped.goal {
+                            *next_start = 100;
+                        }
+                    }
+                });
+            });
+        }
         let mut tracking = EntityTracking::default();
         let sound_source = mc_bamboo_blocks::LegacyRandom::new(12345);
         let mut was_gone = false;
@@ -225,7 +248,11 @@ impl Report {
                 _ => {}
             }
             was_gone = public.is_none();
-            let label = format!("{} tick {tick}", case.name);
+            let label = format!(
+                "{}{} tick {tick}",
+                if broken { "flock_timer: " } else { "" },
+                case.name
+            );
             if was_gone != expected.gone {
                 self.mismatch(format!(
                     "{label} gone: official {}, bamboo {was_gone}",
