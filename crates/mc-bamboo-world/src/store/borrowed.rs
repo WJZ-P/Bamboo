@@ -22,9 +22,9 @@ use std::{
 use mc_bamboo_core::{BlockPos, ChunkPos};
 
 use super::{ChunkStore, local};
-use crate::chunk::Chunk;
+use crate::chunk::{Chunk, HeightmapKind};
 
-/// 独占借用的 [`ChunkStore`]。[`block`](Self::block) 记住上一次读到的区块；别的读写经
+/// 独占借用的 [`ChunkStore`]。方块和地表高度共享最近一次读到的区块；其余读写经
 /// [`Deref`] / [`DerefMut`] 原样交给区块表。
 ///
 /// 记住的是区块的地址，它只在两次可变借用之间用：
@@ -63,7 +63,21 @@ impl<'a> ChunkStoreMut<'a> {
     #[inline(always)]
     pub fn block(&self, pos: BlockPos) -> Option<u32> {
         let offset = self.store.world_offset(pos.y)?;
-        let at = pos.chunk();
+        let chunk = self.cached_chunk(pos.chunk())?;
+        Some(chunk.block_at_offset(local(pos.x), offset, local(pos.z)))
+    }
+
+    /// 同 [`ChunkStore::world_surface_y`]，和随后的方块读取共用一次区块查找。
+    ///
+    /// Like [`ChunkStore::world_surface_y`], sharing the lookup with subsequent block reads.
+    #[inline]
+    pub fn world_surface_y(&self, pos: BlockPos) -> Option<i32> {
+        let chunk = self.cached_chunk(pos.chunk())?;
+        Some(chunk.heightmap_y(HeightmapKind::WorldSurface, local(pos.x), local(pos.z)))
+    }
+
+    #[inline]
+    fn cached_chunk(&self, at: ChunkPos) -> Option<&Chunk> {
         let chunk = match self.last.get() {
             // SAFETY: 地址是上一次读时从 `&*self.store` 借出来的区块，之后没有可变借用
             // （`DerefMut` 会把它清掉），区块还在原地；借出的引用活不过 `&self`。
@@ -77,7 +91,7 @@ impl<'a> ChunkStoreMut<'a> {
                 chunk
             }
         };
-        Some(chunk.block_at_offset(local(pos.x), offset, local(pos.z)))
+        Some(chunk)
     }
 }
 
@@ -259,6 +273,29 @@ mod tests {
     }
 
     /// 世界外、没加载的位置和直接读一样，也不会把「上一次」换成别的区块。
+    #[test]
+    fn surface_and_block_reads_share_a_live_column_across_writes_and_unloads() {
+        let mut store = loaded_square(1);
+        let mut view = ChunkStoreMut::new(&mut store);
+        let pos = BlockPos::new(-1, 91, 3);
+        let other = BlockPos::new(15, 91, 3);
+        assert_eq!(view.world_surface_y(pos), view.store.world_surface_y(pos));
+        assert!(view.set_block(pos, blocks::STONE));
+        for query in [pos, other, pos, BlockPos::new(-1, i32::MIN, 3)] {
+            assert_eq!(
+                view.world_surface_y(query),
+                view.store.world_surface_y(query)
+            );
+            assert_eq!(view.block(query), view.store.block(query));
+        }
+        assert_eq!(view.world_surface_y(pos), Some(92));
+        view.finish_light_updates();
+        let column = view.unload(pos.chunk()).unwrap();
+        assert_eq!(view.world_surface_y(pos), None);
+        view.load(pos.chunk(), column);
+        assert_eq!(view.world_surface_y(pos), Some(92));
+    }
+
     #[test]
     fn out_of_world_and_unloaded_reads_match_the_store() {
         let mut store = loaded_square(0);
