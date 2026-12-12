@@ -1,21 +1,25 @@
 //! 测试用的计数分配器：数一段代码在**当前线程**上向分配器要了几次内存。
 //!
 //! 只在这个 crate 的单元测试程序里是全局分配器；计数按线程记，别的测试线程同时在分配
-//! 也不影响结果。没有在数的时候只多一次线程局部读。
+//! 也不影响结果。没有在数的时候只读计数开关。
 //!
 //! A counting allocator for tests: how often a piece of code asks the allocator for
 //! memory **on the current thread**.
 //!
 //! It is the global allocator of this crate's unit-test binary only; counts are per
 //! thread, so other test threads allocating at the same time do not disturb a result.
-//! While nothing is being counted it costs one thread-local read.
+//! While nothing is being counted it only reads the flags.
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 struct Counting;
+
+static PROCESS_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PROCESS_COUNT: AtomicU64 = AtomicU64::new(0);
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
@@ -26,6 +30,9 @@ thread_local! {
 ///
 /// Count one. Does nothing while the thread is exiting and its thread locals are gone.
 fn note() {
+    if PROCESS_ACTIVE.load(Ordering::Relaxed) {
+        PROCESS_COUNT.fetch_add(1, Ordering::Relaxed);
+    }
     if ACTIVE.try_with(Cell::get).unwrap_or(false) {
         let _ = COUNT.try_with(|count| count.set(count.get() + 1));
     }
@@ -78,4 +85,21 @@ pub(crate) fn allocations<T>(f: impl FnOnce() -> T) -> (T, u64) {
     let count = COUNT.with(Cell::get) - before;
     ACTIVE.with(|active| active.set(outer));
     (result, count)
+}
+
+/// 单独跑跨线程基准时，连后台工作线程一起计数。闭包返回前须等所有任务完成。
+/// Count background workers too in an isolated benchmark. Join all jobs before returning.
+pub(crate) fn all_threads(f: impl FnOnce()) -> u64 {
+    struct Stop;
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            PROCESS_ACTIVE.store(false, Ordering::Relaxed);
+        }
+    }
+
+    assert!(!PROCESS_ACTIVE.swap(true, Ordering::Relaxed));
+    let _stop = Stop;
+    let before = PROCESS_COUNT.load(Ordering::Relaxed);
+    f();
+    PROCESS_COUNT.load(Ordering::Relaxed) - before
 }

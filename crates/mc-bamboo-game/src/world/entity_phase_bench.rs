@@ -463,6 +463,96 @@ fn pasture_500_alloc_count() {
     );
 }
 
+/// 三座实际拆开的岛，各自用两条实体线程。每刻都等所有实体阶段结束，
+/// 只把这段时间内所有线程的分配计入，单独运行以免混入其他测试的分配。
+///
+/// Three split islands with two entity threads apiece. Count allocations on all
+/// threads across the joined entity phases. Run alone to exclude unrelated tests.
+#[test]
+#[ignore = "进程级分配计数，单独用 release 跑"]
+fn island_pasture_alloc_count() {
+    use super::island_split_tests::{Y, at, region_at, set_up, with_stack};
+    use mc_bamboo_blocks::entity::{
+        mob::MobType,
+        parallel::{Executor, WorkerPool},
+    };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    with_stack(|| {
+        let warmup = number_from_env("BENCH_WARMUP", 200);
+        let ticks = number_from_env("BENCH_TICKS", 300).max(1);
+        let mut scene = set_up(21, Harness::new_islands(2, 3));
+        let world = &mut scene.server.world;
+        let kinds = [MobType::Cow, MobType::Sheep, MobType::Pig, MobType::Chicken];
+        for (index, &center) in scene.centers.iter().enumerate() {
+            let region = region_at(world, center);
+            for player in region.players.values_mut() {
+                player.game_mode = GameMode::Creative;
+            }
+            let (mut level, scheduled) = region.block_level();
+            let mut island = mc_bamboo_blocks::World::new(&mut level, scheduled);
+            for i in 0..[167, 167, 166][index] {
+                let pos = at(center, 2 + i % 13, Y, 2 + i / 13);
+                let feet = Vec3::new(f64::from(pos.x) + 0.5, f64::from(Y), f64::from(pos.z) + 0.5);
+                island.spawn_entity(Entity::by_mob_type(kinds[i as usize % kinds.len()], feet));
+            }
+        }
+        let drivers = WorkerPool::new("islands", 3).unwrap();
+        let mut regions: Vec<_> = world
+            .islands
+            .iter_mut()
+            .filter(|island| !island.region.players.is_empty())
+            .map(|island| (&mut island.region, WorkerPool::new("entities", 2).unwrap()))
+            .collect();
+        assert_eq!(regions.len(), 3);
+        let mut counts = Vec::with_capacity(ticks);
+        let mut times = Vec::with_capacity(ticks);
+        let callers = AtomicU64::new(0);
+        for tick in 0..warmup + ticks {
+            let jobs = regions
+                .iter_mut()
+                .map(|(region, pool)| {
+                    let callers = &callers;
+                    let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
+                        region.advance_tick();
+                        region.block_ticks.set_time(region.tick.game_time());
+                        let ((_, precise), local) = crate::alloc_count::allocations(|| {
+                            crate::interaction::run_entity_ticks_with_mode(2, region, Some(pool))
+                        });
+                        assert!(!precise);
+                        callers.fetch_add(local, Ordering::Relaxed);
+                    });
+                    job
+                })
+                .collect();
+            if tick < warmup {
+                drivers.run(jobs);
+                callers.store(0, Ordering::Relaxed);
+                continue;
+            }
+            let start = Instant::now();
+            let total = crate::alloc_count::all_threads(|| drivers.run(jobs));
+            times.push(start.elapsed().as_nanos() as u64);
+            counts.push(total);
+        }
+        let alive: usize = regions.iter().map(|(r, _)| r.entities.len()).sum();
+        assert_eq!(alive, 500);
+        let total: u64 = counts.iter().sum();
+        let local = callers.into_inner();
+        assert!(total > local);
+        counts.sort_unstable();
+        let (p50, mean) = summary(times);
+        println!(
+            "ISLAND-ALLOC islands=3 entity_threads=2 alive={alive} warm={warmup} ticks={ticks} \
+             total={total} callers={local} other={} allocs/tick p50={} mean={:.3} \
+             time p50={p50:.3}ms mean={mean:.3}ms",
+            total - local,
+            counts[ticks / 2],
+            total as f64 / ticks as f64,
+        );
+    });
+}
+
 /// 一直回确认，直到连着几刻既没有新的区块批次、也没有等着交付的区块。
 ///
 /// Acknowledge batches until a few ticks in a row bring no new chunk batch and
