@@ -507,6 +507,30 @@ pub fn replay_health_save(
     ]
 }
 
+/// 读回玩家档，取入场能力与行走速度基础值。
+/// Load a player save and return the login abilities and movement speed base.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_saved_abilities(
+    data: &mc_bamboo_storage::player_data::PlayerData,
+) -> (mc_bamboo_protocol::packet::play::PlayerAbilities, f64) {
+    let mut player = player::Player::new(
+        inbound::PlayerId(1),
+        uuid::Uuid::nil(),
+        String::new(),
+        player_save::game_mode_from_id(data.game_type),
+        Default::default(),
+        Default::default(),
+    );
+    player.sync.flying = data.abilities.flying;
+    player_save::restore_inventory(&mut player, data);
+    (
+        player.abilities(),
+        player
+            .attributes
+            .base(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED),
+    )
+}
+
 /// 载入玩家档，在一次尖啸前后各推进一刻，再从在线玩家取回存档。
 /// Load a saved player and tick once on each side of a shrieker warning before saving.
 pub fn replay_warden_warning_save(

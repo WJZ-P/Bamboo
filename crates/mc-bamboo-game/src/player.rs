@@ -53,6 +53,8 @@ pub(crate) struct Player {
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
     pub(crate) game_mode: GameMode,
+    pub(crate) fly_speed: f32,
+    pub(crate) walk_speed: f32,
     /// 最近一次切换游戏模式前的模式。
     /// The game mode before the most recent change.
     pub(crate) previous_game_mode: Option<GameMode>,
@@ -411,6 +413,16 @@ pub(crate) struct Player {
 }
 
 impl Player {
+    /// 切换模式只改能力标志，速度沿用存档值。
+    /// Mode switches update the flags but retain both saved speeds.
+    pub(crate) fn abilities(&self) -> mc_bamboo_protocol::packet::play::PlayerAbilities {
+        mc_bamboo_protocol::packet::play::PlayerAbilities {
+            flying_speed: self.fly_speed,
+            walking_speed: self.walk_speed,
+            ..crate::region::abilities_for_player(self.game_mode, self.sync.flying)
+        }
+    }
+
     pub(crate) fn new(
         id: PlayerId,
         uuid: Uuid,
@@ -437,6 +449,8 @@ impl Player {
             profile_properties: Vec::new(),
             game_mode,
             previous_game_mode: None,
+            fly_speed: crate::region::ABILITIES.flying_speed,
+            walk_speed: crate::region::ABILITIES.walking_speed,
             permission_level: 0,
             is_op: false,
             position,

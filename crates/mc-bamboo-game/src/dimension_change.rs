@@ -415,7 +415,6 @@ pub(crate) fn arrive(
     // the teleport in the new dimension.
     player.teleport.changing_dimension = true;
     let permission_level = player.permission_level;
-    let game_mode = player.game_mode;
     let Some(info) = spawn_info(region, id) else {
         return;
     };
@@ -524,10 +523,9 @@ pub(crate) fn arrive(
     crate::player_consume::stop_using_item(region, id);
     // 官方 `ServerPlayer.teleport` 发 `this.getAbilities()`，跨维度保留创造模式飞行状态。
     // Vanilla `ServerPlayer.teleport` sends `this.getAbilities()`, keeping creative flight across dimensions.
-    let flying = region.players.get(&id).is_some_and(|p| p.sync.flying);
-    region
-        .links
-        .send(id, &crate::region::abilities_for_player(game_mode, flying));
+    if let Some(player) = region.players.get(&id) {
+        region.links.send(id, &player.abilities());
+    }
     region.send_level_info(id);
     crate::player_respawn::send_all_player_info(region, id);
     crate::player_effects::send_active(region, id);

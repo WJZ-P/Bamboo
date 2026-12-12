@@ -1237,7 +1237,11 @@ impl Region {
                 .rules
                 .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
-        let abilities = abilities_for_player(game_mode, flying);
+        let mut abilities = abilities_for_player(game_mode, flying);
+        if let Some(data) = restored {
+            abilities.flying_speed = data.abilities.fly_speed;
+            abilities.walking_speed = data.abilities.walk_speed;
+        }
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);

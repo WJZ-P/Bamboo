@@ -135,8 +135,10 @@ pub fn runtime_player_data(player: &Player) -> PlayerData {
         xp_seed: player.enchantment_seed,
         score: player.score,
     });
-    data.abilities.flying =
-        crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying;
+    let abilities = player.abilities();
+    data.abilities.flying = abilities.flying;
+    data.abilities.fly_speed = abilities.flying_speed;
+    data.abilities.walk_speed = abilities.walking_speed;
     data.equipment.body.clone_from(&player.inventory.body);
     data.equipment.saddle.clone_from(&player.inventory.saddle);
     player.carried_save.write(&mut data);
@@ -290,6 +292,14 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     if let Some(tag) = &data.attributes {
         mc_bamboo_blocks::entity::mob::nbt::read_attributes_tag(&mut player.attributes, tag);
     }
+    // `Player.readAdditionalSaveData` 在加载属性之后才用行走速度覆盖基础值。
+    // The walk speed overrides the base after attributes and their modifiers have loaded.
+    player.fly_speed = data.abilities.fly_speed;
+    player.walk_speed = data.abilities.walk_speed;
+    player.attributes.set_base(
+        mc_bamboo_data::registries::attribute::MOVEMENT_SPEED,
+        f64::from(player.walk_speed),
+    );
     // `LivingEntity.readAdditionalSaveData`：读盘不触发 `onEffectAdded` 的包。
     player.post_effects.clone_from(&data.post_effects);
     player.effects = data

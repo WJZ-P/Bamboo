@@ -294,7 +294,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 玩家数据按官方 `PlayerData` 的键恢复：首次定位使用存档中的双精度坐标、
   朝向、游戏模式、物品栏、末影箱、选中槽，以及血量、受伤 / 死亡计时、经验三项、
   饥饿与食物、属性、状态效果、能力、肩上鹦鹉、`RootVehicle` 和末影珍珠。
-  能力仍按官方默认值恢复（`restore_inventory` 不读 `abilities`），其余字段由
+  能力标志随游戏模式调整，创造模式保留飞行状态，飞行和行走速度按存档恢复。其余字段由
   `runtime_player_data` / `restore_inventory` 写读往返，`player-data` 子命令与官方 codec 对拍。
   预加载区块时才按所在方块向下取整。盔甲和副手照官方写在 `equipment`
   复合标签里（`Inventory` 只有 0..35；旧版 Bamboo 写在 `Inventory` 36..40 的装备读档时接回）。

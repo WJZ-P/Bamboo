@@ -6302,3 +6302,47 @@ fn elytra_ground_jump_start_in_survival_and_creative() {
         );
     }
 }
+
+#[test]
+fn join_abilities_restore_speeds_and_override_the_movement_base() {
+    use mc_bamboo_data::registries::attribute;
+    use mc_bamboo_protocol::packet::play::GameMode;
+    use mc_bamboo_storage::player_data::PlayerData;
+    let mut server = Harness::new(2);
+    let mut saved = PlayerData {
+        position: [0.25, -60.0, 0.125],
+        game_type: GameMode::Creative as i32,
+        ..Default::default()
+    };
+    saved.abilities.flying = true;
+    saved.abilities.fly_speed = 0.25;
+    saved.abilities.walk_speed = 0.375;
+    let mut attrs = mc_bamboo_blocks::entity::mob::attributes::Attributes::player();
+    attrs.set_base(attribute::MOVEMENT_SPEED, 0.625);
+    saved.attributes = Some(mc_bamboo_blocks::entity::mob::nbt::attributes_tag(&attrs));
+    let client = server.join_uuid_with_data(
+        "Aviator",
+        Uuid::from_u128(0x100),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let packets = frames_with_id(&frames, clientbound::PLAYER_ABILITIES);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].body, [15, 62, 128, 0, 0, 62, 192, 0, 0]);
+    let player = server.player(&client);
+    assert_eq!(player.attributes.base(attribute::MOVEMENT_SPEED), 0.375);
+    let data = crate::player_save::runtime_player_data(player);
+    assert!(data.abilities.flying);
+    assert_eq!(data.abilities.fly_speed, 0.25);
+    assert_eq!(data.abilities.walk_speed, 0.375);
+    assert!(crate::command::set_mode(
+        server.region(),
+        client.id,
+        GameMode::Survival
+    ));
+    let updated = crate::player_save::runtime_player_data(server.player(&client));
+    assert!(!updated.abilities.flying);
+    assert_eq!(updated.abilities.fly_speed, 0.25);
+    assert_eq!(updated.abilities.walk_speed, 0.375);
+}
