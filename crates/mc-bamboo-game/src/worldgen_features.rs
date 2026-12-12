@@ -20,6 +20,7 @@
 //! `Arc<GeneratedChunk>` and merges deltas copy-on-write via `Arc::make_mut`.
 
 use std::{
+    cell::Cell,
     collections::HashMap,
     sync::{Arc, OnceLock},
 };
@@ -30,7 +31,8 @@ use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
     Worldgen,
     feature::{
-        CENTER, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps,
+        CENTER, ChunkBlocks, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps,
+        world::prime_heightmaps,
     },
     structure::{
         pipeline::StartPieces,
@@ -389,6 +391,21 @@ fn primed_heights(
     PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || Ok(prime()))
 }
 
+thread_local! {
+    // 一个工作线程只保留上次的九份方块层。取出后逐层覆盖，跨维度也同步层数。
+    // Keep just the last nine columns per worker. Overwrite every layer and match
+    // the source height even when the next job is for another dimension.
+    static FEATURE_BLOCKS: Cell<[ChunkBlocks; 9]> = const { Cell::new([const { Vec::new() }; 9]) };
+}
+
+fn copy_feature_blocks(view: &[Arc<GeneratedChunk>; 9]) -> [ChunkBlocks; 9] {
+    let mut blocks = FEATURE_BLOCKS.take();
+    for (dst, src) in blocks.iter_mut().zip(view) {
+        dst.clone_from(&src.blocks);
+    }
+    blocks
+}
+
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
 ///
 /// [`run_features`] with a feature allow list; the game always passes `None`,
@@ -420,7 +437,7 @@ fn run_features_filtered(
     }
     let level = config.level_height();
     let clone_scope = mc_bamboo_core::scope_profile::scope("features.clone_view");
-    let blocks: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.blocks.clone());
+    let blocks = copy_feature_blocks(&view);
     let biomes: [Vec<Vec<u32>>; 9] = view.each_ref().map(|chunk| chunk.biomes.clone());
     let post_processing: [Vec<(i32, i32, i32)>; 9] =
         view.each_ref().map(|chunk| chunk.post_processing.clone());
@@ -1260,6 +1277,7 @@ fn compute_feature_run(
         let _scope = mc_bamboo_core::scope_profile::scope("features.center_writes");
         center_writes(cx, cz, &terrain, &result)
     };
+    FEATURE_BLOCKS.set(result.blocks);
     let mut deltas = result.deltas;
     deltas[CENTER] = own;
     let marks = split_new_marks(cx, cz, &result.post_processing, input_marks);
@@ -1812,6 +1830,38 @@ mod tests {
         // 两次调用拿到同一个进程级实例。
         // Two calls return the same process-wide instance.
         assert!(std::ptr::eq(cached, processor_lists().unwrap()));
+    }
+
+    #[test]
+    fn feature_layers_reuse_storage_and_replace_every_cell() {
+        let mut layers = std::array::from_fn(|_| vec![vec![u32::MAX; 256]; 384]);
+        let first = layers.each_ref().map(|chunk| chunk[0].as_ptr());
+        for height in [256, 384, 384] {
+            let view = std::array::from_fn(|slot| {
+                Arc::new(GeneratedChunk {
+                    dimension: if height == 256 {
+                        mc_bamboo_core::DimId::Nether
+                    } else {
+                        mc_bamboo_core::DimId::Overworld
+                    },
+                    blocks: vec![vec![slot as u32; 256]; height],
+                    biomes: Vec::new(),
+                    heightmaps: Default::default(),
+                    post_processing: Vec::new(),
+                    block_entities: Vec::new(),
+                    entities: Vec::new(),
+                    entity_tags: Vec::new(),
+                })
+            });
+            FEATURE_BLOCKS.set(layers);
+            layers = copy_feature_blocks(&view);
+            for (i, layer) in layers.iter_mut().enumerate() {
+                assert_eq!(*layer, view[i].blocks);
+                assert_eq!(layer[0].as_ptr(), first[i]);
+                layer[0][0] = u32::MAX;
+                assert_eq!(view[i].blocks[0][0], i as u32);
+            }
+        }
     }
 
     /// 同一输入跑两遍 features，输出逐字节一致（随机源只从种子和坐标派生）。
