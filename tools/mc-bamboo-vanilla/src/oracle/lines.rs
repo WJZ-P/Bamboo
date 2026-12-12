@@ -378,6 +378,8 @@ pub struct Hatchling {
     pub z: Double,
     pub yaw: Float,
     pub persistent: bool,
+    pub age: Option<i32>,
+    pub home: Option<i64>,
 }
 
 /// 官方的答案。

@@ -2261,19 +2261,19 @@ index 由生成器从 `SuspiciousEffectHolder` / `MushroomCow` 导出。
   海龟分支。喂食时 `canFallInLove` 为假（有蛋）就不进求爱。
 - 产卵和孵化：`TurtleLayEggGoal` 在离家 9 格内找上面是空气、下面是沙子的格子，
   `layEggCounter > 200` 时用 `Command::LayTurtleEgg` 放 1–4 只蛋（`EGGS`），
-  蛋的 `randomTick` 按 `TURTLE_EGG_HATCH_CHANCE`（白天 0.002、夜里 21062–21905 刻
+  蛋的 `randomTick` 按 `TURTLE_EGG_HATCH_CHANCE`（默认 0.002、主世界昼夜时钟 21062–21904 刻
   为 1.0）推进 `HATCH`，第三阶段清掉方块并生成 `EGGS` 只幼年海龟（家方块是蛋的位置）。
 - 存档和同步：`home_pos` / `has_egg` 存盘；`HAS_EGG`(18) / `LAYING_EGG`(19) 同步，
   非默认才发。长大的那一刻按 `entities/turtle_grow` 掉鳞甲（走 `EntityLootRequest`）。
 - 验证：`mob-oracle --only zombie_turtle_ai`（类型 60，借僵尸场景的多生物路径）四个场景：
   沙滩找水两个种子、幼年、水下远行，共 1500 刻 **0 不一致**（位置、速度、朝向、随机源、
-  氧气、运行中的目标、路径节点）。产卵和回家见下一段，孵化仍只有单元测试，没有自然生成夹具。
+  氧气、运行中的目标、路径节点）。产卵、回家和孵化见下一段。
 - 验证（2026-11-21 追加）：`mob-oracle --only zombie_turtle_egg` 四个新场景（带蛋产卵三个
   种子、离家 12 格回家）加既有的僵尸踩蛋场景共 8 例 3220 刻 **0 不一致**。`Scene.turtleEgg`
   开局把 `has_egg` 和家方块写进两侧；`zombieStepJson` 逐刻比带蛋 / 正在产卵 / 产卵计数 /
   回家标志 / 家方块，方块表散列 `bh` 覆盖蛋放下那一刻；Java 侧断言每个产卵场景确实产下蛋；
-  `--break-self-test turtle_egg` 把带蛋标志取反，抓到 12 处不一致。孵化的随机刻会生成实体，
-  `oracle` 明确按 `EntityRandomTick` 排除，只有 `behaviour/misc/turtle_egg.rs` 的单元测试。
+  `--break-self-test turtle_egg` 把带蛋标志取反，抓到 12 处不一致。`oracle --only turtle_egg` 在 21500 刻加测
+  沙地和石头上的随机刻，比较各阶段和蛋数、幼龟的年龄和家方块。
   同时修掉 `ctx.rs` 里 `Command::LayTurtleEgg` 把状态 ID 当方块注册表下标用的越界崩溃
   （之前从没被跑到，游戏里海龟一产卵就会 panic）。全量 `mob-oracle` 复核 1744 例 165621 刻
   0 不一致。

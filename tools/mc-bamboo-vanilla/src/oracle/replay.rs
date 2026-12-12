@@ -11,7 +11,7 @@ use mc_bamboo_blocks::{
     Combined, Container, Effect, EntityStore, EntityTables, HopperEntity, InteractionResult, Level,
     LevelRandom, LevelTables, Outcome, RedstoneMemory, ShulkerSlots, Slots, TickPriority,
     apply_text, destroy_block,
-    entity::{Entities, ctx::PlayerView},
+    entity::{Entities, KindPublic, KindState, ctx::PlayerView, mob::MobType},
     level::EquipTarget,
     random_tick, redstone_signal, run_action_block_ticks, run_scheduled_ticks,
     run_scheduled_ticks_with_cache,
@@ -1312,14 +1312,29 @@ pub fn replay(
     let (level_events, sounds) = events_of(&outcome);
     let game_events = game_events_of(&level, action.kind);
     let snapshots = level.world_entities.take_spawn_snapshots();
-    let hatching = action.kind == Kind::Tick && case.block == "minecraft:frogspawn";
+    let hatching = matches!(
+        (action.kind, case.block.as_str()),
+        (Kind::Tick, "minecraft:frogspawn") | (Kind::Random, "minecraft:turtle_egg")
+    );
     let hatchlings = hatching.then(|| {
         snapshots
             .iter()
             .filter_map(|entity| {
-                let mc_bamboo_blocks::entity::KindPublic::Mob(mob) = &entity.kind else {
+                let KindPublic::Mob(mob) = &entity.kind else {
                     return None;
                 };
+                // 方块题不跑生物 tick，家方块仍是孵化时的位置。
+                // Block cases never tick mobs, so the home is still the one set on hatching.
+                let home = level
+                    .world_entities
+                    .row_of(entity.uid)
+                    .and_then(|row| level.world_entities.row_at(row))
+                    .and_then(|row| match &row.state.kind {
+                        KindState::Mob(state) if state.mob_type == MobType::Turtle => {
+                            Some(state.turtle.home_pos.pack())
+                        }
+                        _ => None,
+                    });
                 Some(Hatchling {
                     kind: entity_type::name_of(entity.kind.entity_type())
                         .unwrap_or("minecraft:unknown")
@@ -1329,6 +1344,8 @@ pub fn replay(
                     z: Double(entity.position.z),
                     yaw: Float(entity.yaw),
                     persistent: mob.persistence_required,
+                    age: (mob.mob_type != MobType::Tadpole).then_some(mob.age),
+                    home,
                 })
             })
             .collect()
@@ -1536,6 +1553,14 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
                 state,
                 except_initiator,
             } => Some(Destroyed(pos.x, pos.y, pos.z, state.0, except_initiator)),
+            // 孵出的每只海龟各发一次 2001，官方把每次都记进 destroyed。
+            // Each hatching turtle emits 2001, and every such event enters destroyed.
+            Effect::LevelEvent {
+                event: 2001,
+                pos,
+                data,
+                except_initiator,
+            } => Some(Destroyed(pos.x, pos.y, pos.z, data as u32, except_initiator)),
             // 火把烧坏只放烟，题里不比较。
             Effect::TorchBurnout { .. } => None,
             Effect::BoneMealUsed { .. }

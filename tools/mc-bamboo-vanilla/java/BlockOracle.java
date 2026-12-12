@@ -116,6 +116,7 @@ import net.minecraft.world.clock.ClockInstance;
 import net.minecraft.world.clock.ClockManager;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageSources;
+import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.EntityType;
@@ -128,6 +129,7 @@ import net.minecraft.world.entity.PositionMoveRotation;
 import net.minecraft.world.entity.Relative;
 import net.minecraft.world.entity.ai.attributes.AttributeMap;
 import net.minecraft.world.entity.ai.attributes.DefaultAttributes;
+import net.minecraft.world.entity.animal.turtle.Turtle;
 import net.minecraft.world.entity.boss.enderdragon.EnderDragonPart;
 import net.minecraft.world.entity.player.Abilities;
 import net.minecraft.world.entity.player.Inventory;
@@ -179,6 +181,7 @@ import net.minecraft.world.level.block.AbstractCauldronBlock;
 import net.minecraft.world.level.block.BaseEntityBlock;
 import net.minecraft.world.level.block.BaseRailBlock;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.TurtleEggBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CakeBlock;
 import net.minecraft.world.level.block.CampfireBlock;
@@ -2416,6 +2419,8 @@ public final class BlockOracle {
                 baby.addProperty("z", Long.toHexString(Double.doubleToRawLongBits(mob.getZ())));
                 baby.addProperty("yaw", Integer.toHexString(Float.floatToRawIntBits(mob.getYRot())));
                 baby.addProperty("persistent", mob.isPersistenceRequired());
+                if (mob instanceof AgeableMob ageable) baby.addProperty("age", ageable.getAge());
+                if (mob instanceof Turtle turtle) baby.addProperty("home", turtle.getHomePos().asLong());
                 hatchlings.add(baby);
             }
             // 画的变体是官方 `Painting.create` 用实体自己的 `RandomSource.create()`（nanoTime 播种）
@@ -3667,6 +3672,20 @@ public final class BlockOracle {
                 c.put(cell, Blocks.FROGSPAWN.defaultBlockState());
                 randomTickAt(c, cell);
                 cases.add(c);
+            }
+            // 每个裂纹阶段、每种蛋数，另有石头上的对照。
+            // Every stage and clutch size, with a control on stone.
+            for (int stage = 0; stage <= 2; stage++) {
+                for (int eggs = 0; eggs <= 4; eggs++) {
+                    Case c = new Case(base + 100_000 + 10 * stage + eggs, Kind.RANDOM,
+                            new Subject(Blocks.TURTLE_EGG, null), height);
+                    c.put(cell.below(), (eggs == 0 ? Blocks.STONE : Blocks.SAND).defaultBlockState());
+                    c.put(cell, Blocks.TURTLE_EGG.defaultBlockState()
+                            .setValue(TurtleEggBlock.EGGS, Math.max(eggs, 1))
+                            .setValue(TurtleEggBlock.HATCH, stage));
+                    randomTickAt(c, cell);
+                    cases.add(c);
+                }
             }
         }
 
@@ -6461,7 +6480,8 @@ public final class BlockOracle {
         private Outcome execute(Case c, OracleRandom levelRandom, OracleRandom entityRandom) {
             FakeLevel level = FakeLevel.create(official, levelRandom);
             level.liveExplosions = c.liveExplosions;
-            if (c.kind == Kind.TICK && c.subject == Blocks.FROGSPAWN) {
+            if ((c.kind == Kind.TICK && c.subject == Blocks.FROGSPAWN)
+                    || (c.kind == Kind.RANDOM && c.subject == Blocks.TURTLE_EGG)) {
                 level.hatchlings = new JsonArray();
             }
             level.seedPositions(new LegacyRandomSource(~caseSeed(c)).nextInt());

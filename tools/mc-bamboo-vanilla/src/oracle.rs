@@ -158,9 +158,7 @@ impl Rule {
                 "tick: growth, hatching and time of day timers are out of scope (eggs, creaking hearts)"
             }
             Self::EntityTick => "tick: only entities trigger or read this tick, none are simulated",
-            Self::EntityRandomTick => {
-                "random tick: it spawns entities (turtles hatching, piglins from portals)"
-            }
+            Self::EntityRandomTick => "random tick: nether portals spawning piglins",
             Self::EntityTrigger => {
                 "scope: plates, detector rails, tripwires, targets, sculk sensors, lightning rods \
                  and primed TNT need entities, projectiles, vibrations or lightning"
@@ -206,10 +204,8 @@ fn rule_of_class(table: &[(BlockAncestor, Rule)], name: &str) -> Option<Rule> {
 }
 
 /// 不在范围里的随机刻：这些类的 random 题不比较，chunk 题要随机刻到它们时整题排除。
-const OUT_OF_SCOPE_RANDOM_TICKS: &[(BlockAncestor, Rule)] = &[
-    (BlockAncestor::TurtleEggBlock, Rule::EntityRandomTick),
-    (BlockAncestor::NetherPortalBlock, Rule::EntityRandomTick),
-];
+const OUT_OF_SCOPE_RANDOM_TICKS: &[(BlockAncestor, Rule)] =
+    &[(BlockAncestor::NetherPortalBlock, Rule::EntityRandomTick)];
 
 /// 第 1 章第 5 条以外的计划刻：这些方块排的刻不比较，它们的 `tick` 题也不比较，
 /// `settle` 或 flow 题往后跑时执行它们的话整题排除。以后做了其中某一种时，把它从表里删掉，比较就打开了。
@@ -487,10 +483,47 @@ pub fn run(command: Command, args: &[&str]) -> Result<(), String> {
     for batch in weather_batches {
         run_batch(&command, &options, batch)?;
     }
+    if let Some(batch) = turtle_egg_batch(&options, other_dimension) {
+        run_batch(&command, &options, batch)?;
+    }
     for batch in biome_batches(&options, other_dimension) {
         run_batch(&command, &options, batch)?;
     }
     Ok(())
+}
+
+fn extra_batch_for(options: &Options, other_dimension: bool, names: &[&str]) -> bool {
+    !other_dimension
+        && options
+            .forwarded
+            .chunks(2)
+            .all(|pair| match pair[0].as_str() {
+                "--weather" | "--clock-ticks" | "--biome" | "--case" => false,
+                "--only" => names.contains(&pair[1].as_str()),
+                _ => true,
+            })
+}
+
+/// 18000 刻的夜间批还没到海龟蛋必定开裂的时间。
+/// The regular night batch at 18000 precedes the guaranteed turtle egg hatch window.
+fn turtle_egg_batch(options: &Options, other_dimension: bool) -> Option<Vec<String>> {
+    extra_batch_for(
+        options,
+        other_dimension,
+        &["turtle_egg", "minecraft:turtle_egg", "TurtleEggBlock"],
+    )
+    .then(|| {
+        let mut batch = vec![
+            "--clock-ticks".to_owned(),
+            "21500".to_owned(),
+            "--only".to_owned(),
+            "turtle_egg".to_owned(),
+        ];
+        if !options.forwarded.chunks(2).any(|pair| pair[0] == "--cases") {
+            batch.extend(["--cases".to_owned(), "1000".to_owned()]);
+        }
+        batch
+    })
 }
 
 /// 骨粉在草方块上长的花按 `Level.getBiome` 挑，平原批只覆盖平原的花表。花表不同的另外九种
@@ -520,24 +553,14 @@ const BONE_MEAL_FLOWER_BIOMES: [&str; 9] = [
 /// case, and when `--only` is absent or names grass. Without `--cases` each batch draws 1000
 /// random cases; the fixed flower cases always run.
 fn biome_batches(options: &Options, other_dimension: bool) -> Vec<Vec<String>> {
-    let pairs = || options.forwarded.chunks(2);
-    let pinned = pairs().any(|pair| {
-        matches!(
-            pair[0].as_str(),
-            "--weather" | "--clock-ticks" | "--biome" | "--case"
-        )
-    });
-    let grass = pairs().all(|pair| {
-        pair[0] != "--only"
-            || matches!(
-                pair[1].as_str(),
-                "grass_block" | "minecraft:grass_block" | "GrassBlock"
-            )
-    });
-    if other_dimension || pinned || !grass {
+    if !extra_batch_for(
+        options,
+        other_dimension,
+        &["grass_block", "minecraft:grass_block", "GrassBlock"],
+    ) {
         return Vec::new();
     }
-    let cases = !pairs().any(|pair| pair[0] == "--cases");
+    let cases = !options.forwarded.chunks(2).any(|pair| pair[0] == "--cases");
     BONE_MEAL_FLOWER_BIOMES
         .iter()
         .map(|biome| {
@@ -1956,8 +1979,9 @@ mod tests {
         assert!(java_args[5].split(',').any(|class| class == "CommandBlock"));
         assert!(!java_args[5].split(',').any(|class| class == "FallingBlock"));
         assert_eq!(java_args[6], "--unrandom");
+        assert_eq!(java_args[7], "NetherPortalBlock");
         assert!(
-            java_args[7]
+            !java_args[7]
                 .split(',')
                 .any(|class| class == "TurtleEggBlock")
         );
@@ -1965,6 +1989,27 @@ mod tests {
         assert!(Options::parse(&["--seed"]).is_err());
         assert!(Options::parse(&["--show", "many"]).is_err());
         assert!(Options::parse(&["--nonsense"]).is_err());
+    }
+
+    #[test]
+    fn turtle_egg_batch_respects_explicit_clocks_and_filters() {
+        let batch = |args: &[&str]| turtle_egg_batch(&Options::parse(args).unwrap(), false);
+        assert_eq!(
+            batch(&[]).unwrap(),
+            [
+                "--clock-ticks",
+                "21500",
+                "--only",
+                "turtle_egg",
+                "--cases",
+                "1000"
+            ]
+        );
+        assert!(batch(&["--only", "TurtleEggBlock"]).is_some());
+        assert!(batch(&["--only", "grass_block"]).is_none());
+        assert!(batch(&["--clock-ticks", "6000"]).is_none());
+        assert!(batch(&["--case", "1"]).is_none());
+        assert!(turtle_egg_batch(&Options::parse(&[]).unwrap(), true).is_none());
     }
 
     /// 群系批只在默认全量和只出草方块时加，带上群系、草方块和缺省 1000 题。
@@ -2038,8 +2083,9 @@ mod tests {
             Some(Rule::CommandTick)
         );
         assert_eq!(Rule::of_skip("untick:StairBlock"), None);
+        assert_eq!(Rule::of_skip("unrandom:TurtleEggBlock"), None);
         assert_eq!(
-            Rule::of_skip("unrandom:TurtleEggBlock"),
+            Rule::of_skip("unrandom:NetherPortalBlock"),
             Some(Rule::EntityRandomTick)
         );
         assert_eq!(Rule::of_skip("exception:NullPointerException"), None);
