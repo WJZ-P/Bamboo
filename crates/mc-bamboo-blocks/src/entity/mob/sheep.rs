@@ -239,6 +239,7 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
         super::interact::shear_sound(
@@ -253,7 +254,9 @@ pub(crate) fn apply_shear(
         return;
     };
     let position = request.origin;
-    let drops = world.entity_loot_drops(request);
+    // 剪毛事件已经算过（也可能改过）掉落时用它，否则这里求表。
+    // Use the drops the shear event computed (and maybe edited); otherwise roll the table.
+    let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
     let at = position.add(mc_bamboo_core::Vec3::new(0.0, 1.0, 0.0));
     for drop in drops {
         for _ in 0..drop.count {

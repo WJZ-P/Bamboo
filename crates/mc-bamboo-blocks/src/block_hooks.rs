@@ -108,6 +108,8 @@ pub const DAMAGE_ABORT: u64 = 1 << 45;
 pub const CAN_BUILD: u64 = 1 << 46;
 /// 玩家右键收获方块。 / Players harvesting blocks.
 pub const HARVEST: u64 = 1 << 47;
+/// 玩家剪实体。 / Players shearing entities.
+pub const PLAYER_SHEAR: u64 = 1 << 48;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -644,8 +646,8 @@ pub enum BlockChange<'a> {
         /// 装备栏位 / Equipment slot.
         slot: u8,
     },
-    /// 发射器剪实体之前（Paper 的 `BlockShearEntityEvent`）。
-    /// Before a dispenser shears an entity.
+    /// 发射器剪实体之前（Paper 的 `BlockShearEntityEvent`）。监听方可以改或清空 `drops`。
+    /// Before a dispenser shears an entity; listeners may edit or clear `drops`.
     Shear {
         /// 发射器 / Dispenser.
         pos: BlockPos,
@@ -653,6 +655,24 @@ pub enum BlockChange<'a> {
         entity: EntityUid,
         /// 剪刀物品编号 / Shears item id.
         tool: i32,
+        /// 要掉的东西 / What the cut drops.
+        drops: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    },
+    /// 玩家剪实体之前（Paper 的 `PlayerShearEntityEvent`）。监听方可以改或清空 `drops`。
+    /// Before a player shears an entity; listeners may edit or clear `drops`.
+    PlayerShear {
+        /// 剪的玩家 / Shearing player.
+        player: EntityUid,
+        /// 目标实体 / Target entity.
+        entity: EntityUid,
+        /// 实体所在 / Entity position.
+        at: Vec3,
+        /// 剪刀物品编号 / Shears item id.
+        tool: i32,
+        /// 用的手 / Hand used.
+        hand: mc_bamboo_core::Hand,
+        /// 要掉的东西 / What the cut drops.
+        drops: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     },
     /// 合成器算出成品之后、吐出之前，监听方可以拒绝或改写成品（Paper 的 `CrafterCraftEvent`）。
     /// After a crafter assembles and before it ejects; listeners may veto or rewrite the result.
@@ -870,6 +890,7 @@ impl BlockChange<'_> {
             Self::Loot { .. } => LOOT,
             Self::Vault { .. } => VAULT,
             Self::Shear { .. } => SHEAR,
+            Self::PlayerShear { .. } => PLAYER_SHEAR,
             Self::Portal { .. } => PORTAL,
         }
     }
@@ -925,6 +946,7 @@ impl BlockChange<'_> {
             Self::Teleport { from, .. } => *from,
             Self::Move(moved) => moved.from,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
+            Self::PlayerShear { at, .. } => BlockPos::containing(*at),
         }
     }
 }
@@ -1084,11 +1106,46 @@ impl crate::world::World<'_> {
             })
     }
 
-    /// 发射器剪实体之前问监听方，返回真表示拒绝。
-    /// Ask before a dispenser shears an entity; true vetoes.
-    #[inline]
-    pub(crate) fn vetoes_shear(&self, pos: BlockPos, entity: EntityUid, tool: i32) -> bool {
-        self.watches(SHEAR) && self.vetoes(BlockChange::Shear { pos, entity, tool })
+    /// 发射器剪实体之前问监听方，返回真表示拒绝；监听方可以改 `drops`。调用方先测 [`SHEAR`] 位。
+    /// Ask before a dispenser shears an entity; true vetoes and `drops` may change. The caller
+    /// tests [`SHEAR`] first.
+    pub(crate) fn vetoes_shear(
+        &self,
+        pos: BlockPos,
+        entity: EntityUid,
+        tool: i32,
+        drops: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> bool {
+        self.vetoes(BlockChange::Shear {
+            pos,
+            entity,
+            tool,
+            drops,
+        })
+    }
+
+    /// 玩家剪实体之前问监听方，返回真表示拒绝；监听方可以改 `drops`。调用方先测
+    /// [`PLAYER_SHEAR`] 位。
+    ///
+    /// Ask before a player shears an entity; true vetoes and `drops` may change. The caller
+    /// tests [`PLAYER_SHEAR`] first.
+    pub(crate) fn vetoes_player_shear(
+        &self,
+        player: EntityUid,
+        entity: EntityUid,
+        at: Vec3,
+        tool: i32,
+        hand: mc_bamboo_core::Hand,
+        drops: &mut Vec<mc_bamboo_protocol::item::ItemStack>,
+    ) -> bool {
+        self.vetoes(BlockChange::PlayerShear {
+            player,
+            entity,
+            at,
+            tool,
+            hand,
+            drops,
+        })
     }
 
     /// 合成器吐出成品之前问监听方，监听方可以改写或清空 `result`。返回真表示拒绝。
@@ -1802,6 +1859,15 @@ pub(crate) mod tests {
                         *items = drops.clone();
                     }
                     true
+                }
+                (BlockChange::Shear { drops: items, .. }, _)
+                | (BlockChange::PlayerShear { drops: items, .. }, _)
+                    if self.drops.is_some() =>
+                {
+                    if let Some(drops) = &self.drops {
+                        *items = drops.clone();
+                    }
+                    false
                 }
                 (BlockChange::Harvest { items, .. }, _) if self.drops.is_some() => {
                     if let Some(drops) = &self.drops {
@@ -3230,6 +3296,116 @@ pub(crate) mod tests {
         };
         assert_eq!(shear(0), (true, 1, vec![]));
         assert_eq!(shear(SHEAR), (false, 0, vec![SHEAR]));
+    }
+
+    /// 剪羊的掉落可以改：发射器剪和玩家剪改成一颗钻石时羊照样剪了、只掉钻石；玩家剪被拒绝时
+    /// 羊不变、这次右键是 `PASS`。
+    ///
+    /// Shear drops can be rewritten: a dispenser or a player cutting a sheep with the drops
+    /// set to a diamond still shears it and drops only the diamond; a refused player cut
+    /// leaves the sheep and passes.
+    #[test]
+    fn shear_drops_can_be_rewritten_and_player_shears_refused() {
+        use crate::entity::mob::interact::MobInteractRequest;
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+        let diamond = || vec![ItemStack::new(items::DIAMOND, 1)];
+        let ground = |level: &TestLevel| -> Vec<(i32, i32)> {
+            level
+                .entities_table()
+                .iter()
+                .filter_map(|e| e.ground().map(|g| (g.stack.item, g.stack.count)))
+                .collect()
+        };
+        let sheared = |level: &TestLevel, sheep| {
+            level
+                .entities_table()
+                .get(sheep)
+                .and_then(|entity| entity.kind.mob().map(crate::entity::mob::sheep::is_sheared))
+                .unwrap_or(false)
+        };
+        // 发射器。 / The dispenser.
+        let state = BlockState(blocks::DISPENSER).with(FACING, Direction::East);
+        let (mut level, sink) = machine_level(SHEAR, None);
+        let sink = {
+            drop(sink);
+            let sink = Arc::new(Veto {
+                drops: Some(diamond()),
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks = EntityHooks::new(0, sink.clone()).with_blocks(SHEAR);
+            sink
+        };
+        level.set(POS, state);
+        let mut slots = vec![ItemStack::empty(); 9];
+        slots[0] = ItemStack::new(items::SHEARS, 1);
+        level.set_container(POS, slots);
+        let mut ticks = BlockTicks::new();
+        let sheep = {
+            let mut world = World::new(&mut level, &mut ticks);
+            let sheep = world.spawn_entity(Entity::by_mob_type(
+                MobType::Sheep,
+                Vec3::new(1.5, f64::from(POS.y), 0.5),
+            ));
+            crate::dispense::dispense_from(&mut world, POS, state);
+            sheep
+        };
+        assert!(sheared(&level, sheep));
+        assert_eq!(ground(&level), vec![(items::DIAMOND, 1)]);
+        assert_eq!(seen(&sink), vec![SHEAR]);
+
+        // 玩家。 / A player.
+        let cut = |drops: Option<Vec<ItemStack>>| {
+            let mut level = TestLevel::new();
+            let sink = Arc::new(Veto {
+                drops,
+                ..Veto::default()
+            });
+            level.entities_table_mut().hooks =
+                EntityHooks::new(0, sink.clone()).with_blocks(PLAYER_SHEAR);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let sheep = world.spawn_entity(Entity::by_mob_type(
+                MobType::Sheep,
+                Vec3::new(0.5, 64.0, 0.5),
+            ));
+            let request = MobInteractRequest {
+                player_uid: 7,
+                player_uuid: [7; 16],
+                hand: mc_bamboo_core::Hand::Main,
+                held: ItemStack::new(items::SHEARS, 1),
+                other_item: items::AIR,
+                creative: false,
+                player_height: 1.8,
+                sneaking: false,
+                difficulty: 2,
+                hit_pos: None,
+                spectator: false,
+                position: Vec3::new(1.5, 64.0, 0.5),
+            };
+            let result = world.interact_mob(sheep, &request).result;
+            drop(world);
+            (result, sheared(&level, sheep), ground(&level), seen(&sink))
+        };
+        assert_eq!(
+            cut(Some(diamond())),
+            (
+                crate::InteractionResult::SuccessServer,
+                true,
+                vec![(items::DIAMOND, 1)],
+                vec![PLAYER_SHEAR]
+            )
+        );
+        assert_eq!(
+            cut(None),
+            (
+                crate::InteractionResult::Pass,
+                false,
+                vec![],
+                vec![PLAYER_SHEAR]
+            )
+        );
     }
 
     /// 合成器里一块橡木原木：没人听时吐出四块木板、原木用掉；拒绝时原木留着、什么都不吐；

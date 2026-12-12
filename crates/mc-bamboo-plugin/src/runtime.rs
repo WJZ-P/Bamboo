@@ -675,6 +675,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "BlockDamageAbort",
     "BlockCanBuild",
     "PlayerHarvestBlock",
+    "PlayerShearEntity",
     "command",
     "suggestion",
     "task",
@@ -1161,7 +1162,8 @@ EntityReceiveGameEvent:ENTITY_RECEIVE_GAME_EVENT,
 BlockDamage:BLOCK_DAMAGE,
 BlockDamageAbort:BLOCK_DAMAGE_ABORT,
 BlockCanBuild:BLOCK_CAN_BUILD,
-PlayerHarvestBlock:PLAYER_HARVEST_BLOCK);
+PlayerHarvestBlock:PLAYER_HARVEST_BLOCK,
+PlayerShearEntity:PLAYER_SHEAR_ENTITY);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

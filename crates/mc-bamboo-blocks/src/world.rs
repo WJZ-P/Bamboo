@@ -3085,7 +3085,7 @@ impl<'a> World<'a> {
         pos: BlockPos,
         tool: &ItemStack,
     ) -> bool {
-        use crate::entity::mob::{self, MobType};
+        use crate::entity::mob;
         let area = crate::shape::Aabb::new(0., 0., 0., 1., 1., 1.).at(pos);
         let mut ids = Vec::new();
         self.level
@@ -3101,25 +3101,29 @@ impl<'a> World<'a> {
             let snipped = entity
                 .with_leashable(|me, leash| mob::interact::shear_off_all(self, me, leash, None))
                 .unwrap_or(false);
-            let shear = !snipped
-                && entity.kind.mob().is_some_and(|mob| {
-                    !mob.is_dead_or_dying()
-                        && match mob.mob_type {
-                            MobType::Sheep => !mob.is_baby() && !mob::sheep::is_sheared(mob),
-                            MobType::Mooshroom => !mob.is_baby(),
-                            MobType::Bogged => !mob.bogged_sheared,
-                            MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
-                            // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
-                            // `SulfurCube.readyForShearing` only checks BODY.
-                            MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
-                            _ => false,
-                        }
-                })
-                // 世界方块事件（Paper 的 `BlockShearEntityEvent`）拒绝时当成剪不了，接着看下一只。
-                // A vetoed shear counts as unshearable; the next entity is tried.
-                && !self.vetoes_shear(dispenser, id, tool.item);
+            let mut shear = !snipped
+                && entity
+                    .kind
+                    .mob()
+                    .is_some_and(mob::interact::ready_for_shearing);
+            // 世界方块事件（Paper 的 `BlockShearEntityEvent`）：先算出要掉的东西给监听方改；
+            // 拒绝时当成剪不了，接着看下一只。没人听时只测一位。
+            //
+            // The world block event gets the drops to edit first; a vetoed shear counts as
+            // unshearable and the next entity is tried. Unheard it costs one bit test.
+            let mut drops = None;
+            if shear && self.watches(crate::block_hooks::SHEAR) {
+                let mut offered = entity
+                    .with_mob(|me, mob| mob::interact::shear_drops(self, me, mob, tool))
+                    .unwrap_or_default();
+                if self.vetoes_shear(dispenser, id, tool.item, &mut offered) {
+                    shear = false;
+                } else {
+                    drops = Some(offered);
+                }
+            }
             if shear {
-                mob::interact::apply_shear(self, &mut entity, true, tool);
+                mob::interact::apply_shear(self, &mut entity, true, tool, drops);
                 crate::entity::leash_knot::shear_game_event(
                     self,
                     block_center_public(pos),
@@ -6061,6 +6065,8 @@ impl<'a> World<'a> {
         };
         let thundering = self.is_thundering();
         let now = self.game_time();
+        // 玩家剪毛事件给的掉落，剪的时候用。 / The player shear event's drops, used by the cut.
+        let mut player_drops: Option<Vec<ItemStack>> = None;
         let outcome = entity
             .with_leashable(|me, mob| {
                 // 尸壳骆驼、僵尸马和鹦鹉螺类的 `interact` 先标持久，再交给父类。
@@ -6119,6 +6125,30 @@ impl<'a> World<'a> {
                     crate::entity::mob::MobType::ArmorStand
                         | crate::entity::mob::MobType::Mannequin
                 );
+                // 世界方块事件（Paper 的 `PlayerShearEntityEvent`）：拿剪刀对着能剪的生物时，
+                // 先算出要掉的东西给监听方改；拒绝时什么都不发生，返回 `PASS`。没人听时只测一位。
+                //
+                // The world block event: shears on a shearable mob first offer the drops for
+                // editing; a refusal does nothing and passes. Unheard it costs one bit test.
+                if request.held.item == mc_bamboo_data::items::SHEARS
+                    && self.watches(crate::block_hooks::PLAYER_SHEAR)
+                    && mob.mob_type != crate::entity::mob::MobType::Armadillo
+                    && crate::entity::mob::interact::ready_for_shearing(mob)
+                {
+                    let mut drops =
+                        crate::entity::mob::interact::shear_drops(self, me, mob, &request.held);
+                    if self.vetoes_player_shear(
+                        request.player_uid,
+                        me.id,
+                        me.position,
+                        request.held.item,
+                        request.hand,
+                        &mut drops,
+                    ) {
+                        return crate::entity::mob::interact::MobInteraction::pass();
+                    }
+                    player_drops = Some(drops);
+                }
                 let outcome = crate::entity::mob::interact::interact(
                     me,
                     mob,
@@ -6181,12 +6211,24 @@ impl<'a> World<'a> {
                 &request.held,
             );
         } else if outcome.shear {
-            crate::entity::mob::interact::apply_shear(self, &mut entity, false, &request.held);
+            crate::entity::mob::interact::apply_shear(
+                self,
+                &mut entity,
+                false,
+                &request.held,
+                player_drops.take(),
+            );
             if !outcome.damage_held {
                 crate::durability::hurt_hand(self, request.hand, 1);
             }
         }
-        if let Some(stack) = outcome.drop_stack.clone() {
+        if let Some(drops) = player_drops.take() {
+            // 硫磺方块怪：玩家剪毛事件给的掉落代替原来吐出的身体装备。
+            // A sulfur cube: the player shear event's drops replace the spat-out body item.
+            for stack in drops {
+                self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);
+            }
+        } else if let Some(stack) = outcome.drop_stack.clone() {
             // `Entity.spawnAtLocation(stack, offset)`：按偏移生成一件掉落物。
             // `Entity.spawnAtLocation(stack, offset)`: drop at the mob plus offset.
             self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);

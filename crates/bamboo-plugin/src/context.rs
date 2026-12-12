@@ -760,6 +760,8 @@ pub enum EventData<'a> {
     BlockCanBuild(abi::BlockCanBuild),
     /// 玩家右键收获方块前 / PlayerHarvestBlock.
     PlayerHarvestBlock(abi::PlayerHarvestBlock),
+    /// 玩家剪实体前 / PlayerShearEntity.
+    PlayerShearEntity(abi::PlayerShearEntity),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1172,6 +1174,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_HARVEST_BLOCK => {
             let e = record!(abi::PlayerHarvestBlock);
             (e.player, EventData::PlayerHarvestBlock(e))
+        }
+        abi::PLAYER_SHEAR_ENTITY => {
+            let e = record!(abi::PlayerShearEntity);
+            (e.player, EventData::PlayerShearEntity(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

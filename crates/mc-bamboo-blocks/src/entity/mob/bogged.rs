@@ -66,6 +66,7 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
         super::interact::shear_sound(
@@ -81,7 +82,9 @@ pub(crate) fn apply_shear(
     };
     let height = f64::from(entity.dimensions.1);
     let at = request.origin.add(Vec3::new(0.0, height, 0.0));
-    for drop in world.entity_loot_drops(request) {
+    // 剪毛事件已经算过（也可能改过）掉落时用它。 / Use the shear event's drops when given.
+    let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
+    for drop in drops {
         world.spawn_at_location(at, drop);
     }
     entity.with_mob(|_, mob| mob.bogged_sheared = true);

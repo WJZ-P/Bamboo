@@ -251,6 +251,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::BLOCK_DAMAGE_ABORT, block_hooks::DAMAGE_ABORT),
         (abi::BLOCK_CAN_BUILD, block_hooks::CAN_BUILD),
         (abi::PLAYER_HARVEST_BLOCK, block_hooks::HARVEST),
+        (abi::PLAYER_SHEAR_ENTITY, block_hooks::PLAYER_SHEAR),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

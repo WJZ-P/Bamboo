@@ -192,3 +192,4 @@ record_layout!(BlockDamage; header: EventHeader, player: Handle, dimension: Hand
 record_layout!(BlockDamageAbort; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, item: i32);
 record_layout!(BlockCanBuild; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, buildable: u8);
 record_layout!(PlayerHarvestBlock; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, state: Handle, hand: u8);
+record_layout!(PlayerShearEntity; header: EventHeader, player: Handle, entity: Handle, dimension: Handle, tool: i32, hand: u8);

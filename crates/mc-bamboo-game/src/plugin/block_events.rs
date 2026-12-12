@@ -783,18 +783,39 @@ impl EntityBridge {
                     slot,
                 },
             ),
-            BlockChange::Shear { pos, entity, tool } => self.event(
-                owner,
-                world,
-                dim,
-                abi::BlockShearEntity {
+            BlockChange::Shear {
+                pos,
+                entity,
+                tool,
+                drops,
+            } => {
+                let e = abi::BlockShearEntity {
                     header: header::<abi::BlockShearEntity>(),
                     dimension: d,
                     pos: position(pos),
                     entity: entity_handle(entity),
                     tool,
-                },
-            ),
+                };
+                self.items(owner, world, dim, drops, e)
+            }
+            BlockChange::PlayerShear {
+                player,
+                entity,
+                tool,
+                hand,
+                drops,
+                ..
+            } => {
+                let e = abi::PlayerShearEntity {
+                    header: header::<abi::PlayerShearEntity>(),
+                    player: entity_handle(player),
+                    entity: entity_handle(entity),
+                    dimension: d,
+                    tool,
+                    hand: hand as u8,
+                };
+                self.items(owner, world, dim, drops, e)
+            }
             BlockChange::Craft { pos, result } => {
                 let (item, count) = result
                     .first()

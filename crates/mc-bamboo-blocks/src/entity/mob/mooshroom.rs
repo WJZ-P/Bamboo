@@ -225,6 +225,7 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
         super::EntityLootRequest::new("minecraft:shearing/mooshroom", me, mob, Some(tool.clone()))
@@ -266,7 +267,9 @@ pub(crate) fn apply_shear(
         entity.position.y + f64::from(entity.dimensions.1),
         entity.position.z,
     );
-    for drop in world.entity_loot_drops(request) {
+    // 剪毛事件已经算过（也可能改过）掉落时用它。 / Use the shear event's drops when given.
+    let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
+    for drop in drops {
         for _ in 0..drop.count {
             let mut single = drop.clone();
             single.count = 1;

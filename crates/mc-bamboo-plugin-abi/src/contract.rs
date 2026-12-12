@@ -2557,6 +2557,23 @@ macro_rules! records {
                 /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
                 hand: u8,
             });
+        number!(/// 玩家剪实体前 / Player about to shear an entity.
+            PLAYER_SHEAR_ENTITY: u16 = 99);
+        record!(/// 玩家拿剪刀右键可以剪的羊、哞菇、沼骸、雪傀儡或硫磺方块怪，算出要掉的东西之后、剪之前（Paper 的 PlayerShearEntityEvent）；掉落用 event_items 读写 / After a player's shears compute what a shearable sheep, mooshroom, bogged, snow golem or sulfur cube drops and before the cut; the drops via event_items.
+            PlayerShearEntity {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 剪的玩家 / Shearing player.
+                player: Handle,
+                /// 被剪的实体 / Sheared entity.
+                entity: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 剪刀物品编号 / Shears item id.
+                tool: i32,
+                /// 用的手，0 主手 1 副手 / Hand, 0 main and 1 off.
+                hand: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖和能否放置事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励和收获事件用），新增方块事件 51–98，见[世界发起的方块事件](#世界发起的方块事件)。
+1.2 在 1.1 函数表 `player_channel` 之后追加事件格列表的 2 个入口（`event_blocks`、`set_event_blocks`，爆炸、骨粉、海绵和树的事件用）和事件数值的 2 个入口（`event_amount`、`set_event_amount`，燃料、开始烧、取出经验、酿造燃料、方块经验、开始挖和能否放置事件用）以及事件物品列表的 2 个入口（`event_items`、`set_event_items`，方块掉落物、合成器、宝库奖励、收获和剪毛事件用），新增方块事件 51–99，见[世界发起的方块事件](#世界发起的方块事件)。
 
 每个经过 SDK 导出的回调都捕获 Rust panic，插件使用 `panic = "unwind"`。宿主保留原生库直到进程退出，不卸载、不热重载，更新插件后重启；开发时可以用开发重启少走几步，见下一节。C 回调需要自行处理其语言的异常。
 
@@ -169,7 +169,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 84 | `BrewingFuel` | 酿造台燃料用完、从燃料格吃一个烈焰粉之前（Paper 的 `BrewingStandFuelEvent`）。`uses` 是补上的次数（官方 20） | 烈焰粉不吃，燃料仍是零，下一刻再问；`set_event_amount` 可改补上的次数，范围 1 到 32767 |
 | 85 | `InventoryPickupItem` | 漏斗方块（自己的吸取刻和物品落进漏斗两条路径）或漏斗矿车把一个地上的物品实体吸进自己之前（Paper 的 `InventoryPickupItemEvent`）。`cart` 是漏斗矿车，方块漏斗为零；`count` 是地上那一堆的数量，能吸进多少由容器决定。热路径：没人监听时每次只多一次位测试 | 这一件不吸、留在地上，接着看下一件；不设冷却，下次吸取时再问 |
 | 86 | `BlockDispenseArmor` | 发射器把可装备物品（盔甲、头颅、鞍、狼铠、挽具等，按 `minecraft:equippable` 组件）穿到前面格子里的实体身上之前（Paper 的 `BlockDispenseArmorEvent`）。先过 71 `BlockDispense`；`slot` 是装备栏位编号 | 照 Paper 当成穿不上：不再试别的实体，走官方穿不上的路（盔甲类把物品扔出去，鞍和地毯失败） |
-| 87 | `BlockShearEntity` | 发射器里的剪刀剪羊、哞菇、沼骸、雪傀儡或硫磺立方之前（Paper 的 `BlockShearEntityEvent`）。剪蜂巢走方块逻辑，剪拴绳不经过这里；剪下的掉落目前不能改 | 这只当成剪不了，接着看下一只；都剪不了时发射器失败，剪刀不掉耐久 |
+| 87 | `BlockShearEntity` | 发射器里的剪刀剪羊、哞菇、沼骸、雪傀儡或硫磺立方之前（Paper 的 `BlockShearEntityEvent`）。剪蜂巢走方块逻辑，剪拴绳不经过这里。要掉的东西先算好（剪毛战利品表各走自己的随机序列，提前算不改变世界随机源；硫磺立方是身上那块方块），普通监听器用 `Api::event_items` 读、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样 | 这只当成剪不了，接着看下一只；都剪不了时发射器失败，剪刀不掉耐久 |
 | 88 | `CrafterCraft` | 合成器收到红石信号、找到配方算出成品之后，发合成判据、亮起、吐出成品和消耗材料之前（Paper 的 `CrafterCraftEvent`）。成品用 `event_items` 读写，列表最多一堆 | 照 Paper 什么都不做：不亮、不吐、不扣材料，也不发失败音效。成品改成空列表时照常扣材料、吐剩余物，只是没有成品 |
 | 89 | `CompostItem` | 玩家右键或漏斗往堆肥桶里放一件可堆肥物品，抽完要加几层之后、写入之前（Paper 的 `CompostItemEvent` / `EntityCompostItemEvent`）。`layers` 是官方抽出的层数（0 表示这次不加层），`set_event_amount` 改成 0 到 7。村民农夫在工作站堆肥不经过这个事件（村民的整批堆肥在实体阶段算好、落地时一次写入） | 玩家：物品不扣、不加层、不发 1500，右键返回失败（手上的东西不会被接着放下）。漏斗：物品已经进了堆肥桶，拒绝只是不加层；要挡住漏斗请拒绝 75 `InventoryMoveItem` |
 | 90 | `SpawnerSpawn` | 刷怪笼（含刷怪笼矿车）或试炼刷怪笼构造好一只生物、通过全部生成检查之后，放进世界之前（Paper 的 `SpawnerSpawnEvent`、`TrialSpawnerSpawnEvent`）。`entity` 是还没进世界的生物，回调里查不到它；`trial` 区分两种刷怪笼 | 这一只不刷。普通刷怪笼接着试这一轮的下一只，这一轮一只都没刷成时倒计时不重置，和官方没刷成时一样；试炼刷怪笼这次不刷，不发火焰粒子，下一次照常再试 |
@@ -181,6 +181,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 96 | `BlockDamageAbort` | 玩家挖到一半放弃（`ABORT_DESTROY_BLOCK`），清掉裂纹之后（Paper 的 `BlockDamageAbortEvent`）。太远时官方只在正在挖的情况下处理放弃，这时也发本事件；`item` 是主手物品 | 不可取消，只通知 |
 | 97 | `BlockCanBuild` | 玩家或发射器用方块物品放方块，算出要放的状态和官方的能否放置判断之后（Paper 的 `BlockCanBuildEvent`）。普通方块是 `BlockItem.canPlace`（站得住、不被实体挡住；脚手架不要求站得住）；火把、告示牌、旗帜、头颅这类分立式和挂墙式的物品找到放得住的朝向之后再看是否被挡住，找不到朝向时不发本事件。`player` 在发射器放时为零，`state` 是要放的状态，`buildable` 是官方的判定。普通监听器用 `Api::set_event_amount` 写 0 或 1 改判定：写 1 时实体挡着、放不住也照样放 | 不可取消，只能改判定；判为不能放时这次放置失败，物品不扣 |
 | 98 | `PlayerHarvestBlock` | 玩家右键收获，算出收获物之后、掉出来之前（Paper 的 `PlayerHarvestBlockEvent`）：空手摘熟透或半熟的甜浆果（`harvest/sweet_berry_bush`）、摘洞穴藤蔓的发光浆果（`harvest/cave_vine`）、用剪刀从满蜜的蜂巢或蜂箱剪下蜜脾。`hand` 是用的手，`state` 是收获前的状态。普通监听器用 `Api::event_items` 读收获物、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样。玻璃瓶装蜂蜜换的是手里的物品，不经过本事件 | 什么都不发生：不掉东西、不出声、方块不变、剪刀不掉耐久，这次右键仍算成功，和 Paper 一样 |
+| 99 | `PlayerShearEntity` | 玩家拿剪刀右键能剪的羊、哞菇、沼骸、雪傀儡或硫磺立方（拴着的先剪拴绳，不经过本事件），算好要掉的东西之后、剪之前（Paper 的 `PlayerShearEntityEvent`）。`hand` 是用的手，`tool` 是剪刀物品编号。掉落的读写和 87 一样。犰狳用刷子刷鳞甲不经过本事件 | 什么都不发生：不出声、不掉东西、剪刀不掉耐久，这次右键算 `PASS`，和 Paper 一样 |
 
 除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）由游戏层的挖掘逻辑在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段。
 
@@ -204,7 +205,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 61–70 | `EntityChangeBlock`、`BlockFertilize`、`MoistureChange`、`SpongeAbsorb`、`CauldronLevelChange`、`BlockTeleport`、`BlockIgnite`、`TntPrime`、`StructureGrow`、`FluidLevelChange` |
 | 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
 | 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
-| 91–98 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock` |
+| 91–99 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`；其余方块事件都可取消。
 
@@ -249,7 +250,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `BrewingStandFuelEvent` | 84 `BrewingFuel` |
 | `InventoryPickupItemEvent` | 85 `InventoryPickupItem` |
 | `BlockDispenseArmorEvent` | 86 `BlockDispenseArmor` |
-| `BlockShearEntityEvent` | 87 `BlockShearEntity`（掉落不可改） |
+| `BlockShearEntityEvent` | 87 `BlockShearEntity`（掉落可改） |
 | `CrafterCraftEvent` | 88 `CrafterCraft` |
 | `CompostItemEvent`、`EntityCompostItemEvent` | 89 `CompostItem`（玩家和漏斗放料）；村民把料倒进堆肥桶走 61 `EntityChangeBlock` |
 | `SpawnerSpawnEvent`、`TrialSpawnerSpawnEvent` | 90 `SpawnerSpawn`（`trial` 区分） |
@@ -318,7 +319,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`ItemConsume`、`InventoryDrag`、`CraftResult` | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
-| 世界方块事件 51–98 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| 世界方块事件 51–99 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 
 玩家资料指 `player` 和 `player_name`。需要完整玩家的函数包括背包、生命、饥饿、经验、游戏模式、状态效果的读写，以及标题、动作栏、声音、粒子和传送请求。各类有效回调都能发消息、提交踢出、安排任务、查注册名和游戏刻。
@@ -513,7 +514,7 @@ fn on_command(&self, player: u64, _: &str, _: u64) -> Result<(), Status> {
 
 ## 行为对照
 
-`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–98），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
+`BAMBOO_TEST_PLUGIN=noop` 登记保留实体并行度的空监听器（含方块事件 51–99），按相同配置与无插件比较。`noop-precise` 登记全部事件，与精确驱动无插件比较。两组分别用 `noop-cancel-attack` 和 `noop-cancel-spawn` 验证门槛会捕获拒绝。两种空监听都通过静态描述符装载，并在每次全局任务中安排下一刻的空任务。测试插件不发布命令根。`BAMBOO_TEST_PLUGIN=noop-cancel-chat` 是同一门槛的负对照，它会取消聊天。用后者运行 `chat_reaches_everyone_in_the_world_including_the_sender` 时，应当观察到缺少聊天帧，测试失败。`noop-cancel-air` 取消对空气使用，`a_lily_pad_lands_on_the_water_in_view` 应报告睡莲未放置。
 
 ## 与初稿的偏离
 

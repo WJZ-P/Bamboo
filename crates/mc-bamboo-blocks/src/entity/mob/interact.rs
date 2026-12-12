@@ -956,12 +956,15 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     match entity.kind.mob().map(|mob| mob.mob_type) {
-        Some(MobType::Sheep) => sheep::apply_shear(world, entity, dispenser, tool),
-        Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool),
-        Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool),
-        Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, dispenser, tool),
+        Some(MobType::Sheep) => sheep::apply_shear(world, entity, dispenser, tool, drops),
+        Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool, drops),
+        Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool, drops),
+        Some(MobType::SnowGolem) => {
+            super::snow_golem::apply_shear(world, entity, dispenser, tool, drops);
+        }
         // 玩家剪的那一支已经在 `sulfur_cube::interact` 里做完，这里只有发射器。
         // The player's branch already ran in `sulfur_cube::interact`; only dispensers land here.
         Some(MobType::SulfurCube) if dispenser => {
@@ -974,10 +977,60 @@ pub(crate) fn apply_shear(
             if let Some(event) = event {
                 world.game_event_with_entity(event, entity.position, Some(entity.id), None);
             }
-            world.spawn_at_location(entity.position.add(offset), old);
+            // 剪毛事件给了掉落时按它掉（可能清空或换掉），否则掉原来的身体装备。
+            // The shear event's drops, possibly cleared or replaced, else the old body item.
+            for stack in drops.unwrap_or_else(|| vec![old]) {
+                world.spawn_at_location(entity.position.add(offset), stack);
+            }
         }
         _ => {}
     }
+}
+
+/// `Shearable.readyForShearing` 加活着：发射器和玩家剪之前都看它。
+/// `Shearable.readyForShearing` plus alive, checked before dispensers and players shear.
+pub(crate) fn ready_for_shearing(mob: &super::Mob) -> bool {
+    !mob.is_dead_or_dying()
+        && match mob.mob_type {
+            MobType::Sheep => !mob.is_baby() && !sheep::is_sheared(mob),
+            MobType::Mooshroom => !mob.is_baby(),
+            MobType::Bogged => !mob.bogged_sheared,
+            MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+            // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
+            // `SulfurCube.readyForShearing` only checks BODY.
+            MobType::SulfurCube => super::sulfur_cube::has_body_item(mob),
+            _ => false,
+        }
+}
+
+/// 剪毛事件要用的掉落：按种类求剪毛战利品表（各表走自己的随机序列，提前求不影响世界随机源），
+/// 硫磺方块怪是身上的装备。只在有人监听时调用。
+///
+/// The drops a shear event offers: the shearing loot table by kind (each has its own random
+/// sequence, so rolling early leaves the level random alone), or a sulfur cube's body item.
+/// Called only when someone listens.
+pub(crate) fn shear_drops(
+    world: &mut crate::world::World,
+    me: &Entity,
+    mob: &super::Mob,
+    tool: &ItemStack,
+) -> Vec<ItemStack> {
+    let table = match mob.mob_type {
+        MobType::Sheep => "minecraft:shearing/sheep",
+        MobType::Mooshroom => "minecraft:shearing/mooshroom",
+        MobType::Bogged => "minecraft:shearing/bogged",
+        MobType::SnowGolem => "minecraft:shearing/snow_golem",
+        MobType::SulfurCube => {
+            return vec![
+                mob.equipment
+                    .get(mc_bamboo_protocol::packet::play::EquipmentSlot::Body)
+                    .clone(),
+            ];
+        }
+        _ => return Vec::new(),
+    };
+    let request = super::EntityLootRequest::new(table, me, mob, Some(tool.clone()));
+    world.entity_loot_drops(request)
 }
 
 /// `AgeableMob.ageUp(int, boolean)`：跨过 0 时换尺寸，forcedAge 和粒子计时一起推进。

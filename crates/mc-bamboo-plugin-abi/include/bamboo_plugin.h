@@ -1355,6 +1355,15 @@ typedef struct BambooPlayerHarvestBlock {
     BambooHandle state;
     uint8_t hand;
 } BambooPlayerHarvestBlock;
+#define BAMBOO_PLAYER_SHEAR_ENTITY ((uint16_t)99)
+typedef struct BambooPlayerShearEntity {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle entity;
+    BambooHandle dimension;
+    int32_t tool;
+    uint8_t hand;
+} BambooPlayerShearEntity;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
