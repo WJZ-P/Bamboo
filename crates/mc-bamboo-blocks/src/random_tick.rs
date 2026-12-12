@@ -77,14 +77,17 @@ fn tick_chunk_in(world: &mut World, chunk: ChunkPos, speed: i32) {
         // 官方逐段问 `isRandomlyTicking`。这里一次问出整个区块的答案：绝大多数区块段
         // 没有会随机刻的方块，逐段问就是每个区块每刻白查二十来次。
         let mut ticking = world.randomly_ticking_sections(chunk);
-        for (index, section_y) in (first..=last).enumerate() {
-            if ticking & (1 << index) != 0 {
-                let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
-                tick_section(world, section_origin, speed);
-                // 刚跑的随机刻可能改了后面区块段里的方块（往上长、往上烧），
-                // 官方轮到那一段时看到的是改过之后的样子，所以重新问一次。
-                ticking = world.randomly_ticking_sections(chunk);
+        while ticking != 0 {
+            let index = ticking.trailing_zeros();
+            let section_y = first + index as i32;
+            if section_y > last {
+                break;
             }
+            let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
+            tick_section(world, section_origin, speed);
+            // 方块往上长或烧时要读新掩码，只保留还没走到的段。
+            // Growth or fire can reach higher sections. Keep only the unvisited bits.
+            ticking = world.randomly_ticking_sections(chunk) & ((u32::MAX << index) << 1);
         }
     }
 }
@@ -380,6 +383,40 @@ pub fn random_tick(level: &mut dyn Level, ticks: &mut BlockTicks, pos: BlockPos)
     let mut world = World::new(level, ticks);
     tick_one(&mut world, pos);
     finish(world, InteractionResult::Pass)
+}
+
+#[cfg(test)]
+#[test]
+fn sparse_sections_consume_the_same_draws_as_an_upward_scan() {
+    use crate::testing::TestLevel;
+
+    let chunk = ChunkPos::new(0, 0);
+    let origin = BlockPos::new(0, 0, 0);
+    let run = |scan: bool| {
+        let mut level = TestLevel::new();
+        for y in [-64, 16, 304] {
+            level.set(BlockPos::new(3, y, 6), BlockState(blocks::GRASS_BLOCK));
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for speed in [0, 1, 3, 32, 128] {
+            if scan {
+                roll_precipitation(&mut world, origin, speed);
+                for sy in (world.min_y() >> 4)..=(world.max_y() >> 4) {
+                    if world.level().is_randomly_ticking_section(chunk, sy) {
+                        tick_section(&mut world, BlockPos::new(0, sy << 4, 0), speed);
+                    }
+                }
+            } else {
+                tick_chunk_in(&mut world, chunk, speed);
+            }
+        }
+        (
+            world.random().seed(),
+            std::array::from_fn::<_, 8, _>(|_| world.block_random_pos(origin, SECTION_Y_MASK)),
+        )
+    };
+    assert_eq!(run(false), run(true));
 }
 
 #[cfg(test)]
