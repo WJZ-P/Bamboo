@@ -6802,13 +6802,6 @@ impl<'a> World<'a> {
         self.level.put_pathfinding(phase);
     }
 
-    ///
-    /// 实体 tick 期间新生成的实体进 `pending`，下一 tick 才动。
-    ///
-    /// `EntityTickList.forEach` + `ServerLevel.tickNonPassenger`: every root
-    /// entity ticks once in id order, then its passenger tree runs
-    /// `commonTick + rideTick + positionRider` recursively in boarding order.
-    /// Player passengers stay outside the entity table.
     /// 没进 tick 名单的静止装饰实体：所在区块照样记成「实体变了」，和 tick 过的实体一样。
     ///
     /// Idle decor entities left off the tick list still mark their chunks as
@@ -8180,17 +8173,15 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let at = Vec3::new(0.5, 64.0, 0.5);
         let cart = world.spawn_entity(Entity::minecart(MinecartKind::Rideable, at));
-        world.level.begin_entity_tick();
-        world.level.begin_path_tick();
-        let uids = world.level.entities_table().tick_rows().0;
-        assert_eq!(uids, [cart]);
+        let mut phase = world.begin_entity_ticks();
+        assert!(phase.rows.clone().eq([(0, cart)]));
         // 名单拍好之后生成，相当于前面某个实体 tick 时生成的，当场挂上去。
         // Spawned after the list was taken, as if by an earlier entity's tick.
         let rider = world.spawn_entity(Entity::cow(at));
         assert!(world.entity(rider).is_some(), "生成当场入表");
         world.with_entity_mut(rider, &mut |entity| entity.vehicle = Some(cart));
         world.with_entity_mut(cart, &mut |entity| entity.passengers.push(rider));
-        world.tick_entity_rows(uids, &[]);
+        assert!(world.tick_until_cart_command(&mut phase).is_none());
         assert_eq!(world.entity(cart).unwrap().tick_count, 1);
         assert_eq!(
             world.entity(rider).unwrap().tick_count,
