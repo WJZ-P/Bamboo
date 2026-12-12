@@ -1598,10 +1598,7 @@ impl Level for RegionLevel<'_> {
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
         let id = PlayerId(target);
-        let incoming_motion = if self.player_side.is_some()
-            && (source.attacker_is_player || source.kind.is_projectile())
-            && !source.kind.no_knockback()
-        {
+        let incoming_motion = if self.player_side.is_some() && !source.kind.no_knockback() {
             self.players
                 .get(&id)
                 .map(|player| crate::player_move::melee_motion(&self.chunks, player))

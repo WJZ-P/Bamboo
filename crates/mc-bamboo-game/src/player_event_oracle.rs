@@ -3,14 +3,14 @@
 //! [`World::tick_unpaced`](crate::World::tick_unpaced)，再读这一刻世界里发出的游戏事件。
 //!
 //! 场景（方块、玩家、实体、动作）由官方一侧的 `MobOracle.PlayerEvents` 写出来，这里照着摆。
-//! 只有「世界给玩家的直接伤害」和「直接挪玩家」不是客户端包，各自调游戏层的正式入口。
+//! 直接伤害、生物攻击和移动等世界动作走各自的正式入口。
 //!
 //! The Bamboo side of the player game event oracle: a whole [`World`](crate::World) where
 //! player actions arrive as client packets ([`PlayRequest`]) on the player's own inbound
 //! queue, like the connection layer sends them; every tick runs the full
 //! [`World::tick_unpaced`](crate::World::tick_unpaced), then the game events of that tick are
 //! read. The scene (blocks, players, entities, actions) is written by `MobOracle.PlayerEvents`
-//! on the official side. Only direct damage from the world and directly moving a player are
+//! on the official side. World actions such as hits, mob attacks and teleports are
 //! not client packets; those call the game layer's production entries.
 
 use std::{
@@ -92,6 +92,10 @@ pub struct PlayerEventTick {
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
+    /// 玩家收到的伤害、受击动画、效果和进入战斗包。 / Damage, hurt animation, effect and combat entry packets to players.
+    pub hit_packets: Vec<Vec<i32>>,
+    /// 饥饿、缓慢、凋零的剩余时间和等级。 / Remaining duration and amplifier of hunger, slowness and wither.
+    pub hit_effects: Vec<[i32; 6]>,
     /// `freezeTrace` 中每位收件人收到的 [玩家下标, 包类型（0 伤害，1 冻结数据）, 值]。
     /// For each recipient in `freezeTrace`: [player index, packet kind (0 damage, 1 freeze data), value].
     pub freeze_packets: Vec<Vec<[i32; 3]>>,
@@ -183,6 +187,8 @@ impl crate::inbound::PlayerSink for Capture {
 
 fn collect_player_motion(
     out: &mut Vec<Vec<u8>>,
+    hits: &mut Vec<Vec<i32>>,
+    attacker: Option<i32>,
     frames: &[u8],
     players: &[(PlayerId, PlayerSender)],
     recipient: usize,
@@ -192,7 +198,8 @@ fn collect_player_motion(
         let length = cursor.varint().map_err(|e| e.to_string())?;
         let body = cursor.bytes(length as usize).map_err(|e| e.to_string())?;
         let mut packet = Cursor::new(body);
-        if packet.varint().map_err(|e| e.to_string())? == clientbound::SET_ENTITY_MOTION {
+        let packet_id = packet.varint().map_err(|e| e.to_string())?;
+        if packet_id == clientbound::SET_ENTITY_MOTION {
             let id = packet.varint().map_err(|e| e.to_string())?;
             let Some(target) = players.iter().position(|(player, _)| player.0 == id) else {
                 continue;
@@ -203,6 +210,38 @@ fn collect_player_motion(
             ];
             bytes.extend_from_slice(packet.remaining());
             out.push(bytes);
+        } else if let Some(attacker) = attacker {
+            let kind = match packet_id {
+                clientbound::DAMAGE_EVENT => 1,
+                clientbound::HURT_ANIMATION => 2,
+                clientbound::UPDATE_MOB_EFFECT => 3,
+                clientbound::REMOVE_MOB_EFFECT => 4,
+                clientbound::PLAYER_COMBAT_ENTER => 5,
+                _ => continue,
+            };
+            let mut hit = vec![recipient as i32, kind];
+            if packet_id != clientbound::PLAYER_COMBAT_ENTER {
+                let id = packet.varint().map_err(|e| e.to_string())?;
+                let Some(index) = players.iter().position(|(player, _)| player.0 == id) else {
+                    continue;
+                };
+                hit.push(index as i32);
+            }
+            if packet_id == clientbound::DAMAGE_EVENT {
+                hit.push(packet.varint().map_err(|e| e.to_string())?);
+                for _ in 0..2 {
+                    let source = packet.varint().map_err(|e| e.to_string())?;
+                    hit.push(if source == 0 {
+                        0
+                    } else if source == attacker.wrapping_add(1) {
+                        1
+                    } else {
+                        2
+                    });
+                }
+            }
+            hit.extend(packet.remaining().iter().map(|&value| i32::from(value)));
+            hits.push(hit);
         }
     }
     Ok(())
@@ -423,6 +462,10 @@ fn entity(spec: &Value) -> Result<Entity, String> {
         entity.with_mob(|_, mob| {
             if let Some(health) = spec.get("health").and_then(Value::as_f64) {
                 mob.health = health as f32;
+            }
+            if let Some(hand) = spec.get("hand").and_then(Value::as_i64) {
+                mob.equipment
+                    .set(EquipmentSlot::MainHand, ItemStack::new(hand as i32, 1));
             }
             if let Some(chest) = spec.get("chest").and_then(Value::as_i64) {
                 mob.equipment
@@ -855,6 +898,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         ),
         None => None,
     };
+    let incoming = scene.get("incoming").and_then(Value::as_bool) == Some(true);
     let melee_trace = scene.get("meleeTrace").and_then(Value::as_bool) == Some(true);
     let freeze_trace = scene.get("freezeTrace").and_then(Value::as_bool) == Some(true);
     let trace_positions = scene.get("tracePositions").and_then(Value::as_bool) == Some(true);
@@ -1060,7 +1104,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 continue;
             }
             let kind = text(action, "kind")?;
-            let direct = matches!(kind, "hurt" | "teleport" | "setBlock");
+            let direct = matches!(kind, "hurt" | "mobAttack" | "teleport" | "setBlock");
             if direct && sent {
                 return Err(format!(
                     "tick {tick}: a direct action ({kind}) must come before this tick's packets"
@@ -1196,11 +1240,29 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         .ok_or("no such entity")?;
                     send(player, PlayRequest::Attack { entity_id: target })?;
                 }
-                // 这两种不是客户端包：伤害来自世界，挪动是场景自己的。脚本里它们排在这一刻的
+                // 直接动作不经过客户端包。脚本里它们排在这一刻的
                 // 包之前（上面检查过）。
-                // These two are no client packets: the damage comes from the world and the
-                // move is the scene's own. The script lists them before this tick's packets
-                // (checked above).
+                // Direct actions precede this tick's packets, as checked above.
+                "mobAttack" => {
+                    let attacker = *uids.first().ok_or("no attacker")?;
+                    let region = &mut world.islands.region;
+                    let (mut level, ticks) = region.entity_level();
+                    let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    let mut entity = blocks
+                        .take_entity_for_oracle(attacker)
+                        .ok_or("missing attacker")?;
+                    entity.random = mc_bamboo_blocks::entity::JavaRandom::new(7351);
+                    let mut ctx =
+                        mc_bamboo_blocks::entity::ctx::PreciseCtx::new(&mut blocks, attacker);
+                    mc_bamboo_blocks::entity::mob::living::attack_for_oracle(
+                        &mut entity,
+                        &mut ctx,
+                        id.0,
+                    );
+                    blocks.put_entity_for_oracle(entity);
+                    let effects = blocks.into_effects();
+                    crate::interaction::send_effects(region, None, &effects);
+                }
                 "hurt" => {
                     let kind = match int(action, "source")? {
                         1 => DamageKind::Magic,
@@ -1459,6 +1521,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         let frames: Vec<_> = captures.iter().map(Capture::take).collect();
         let mut melee_states = Vec::new();
         let mut motion_packets = Vec::new();
+        let mut hit_packets = Vec::new();
+        let mut hit_effects = Vec::new();
         if melee_trace {
             use mc_bamboo_data::registries::custom_stat;
             for (index, (id, _)) in senders.iter().enumerate() {
@@ -1498,7 +1562,28 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                             .custom(custom_stat::DAMAGE_DEALT_RESISTED),
                     ),
                 ]);
-                collect_player_motion(&mut motion_packets, &frames[index], &senders, index)?;
+                if incoming {
+                    use mc_bamboo_data::registries::mob_effect;
+                    let mut effects = [0; 6];
+                    for (entry, effect) in effects.chunks_exact_mut(2).zip([
+                        mob_effect::HUNGER,
+                        mob_effect::SLOWNESS,
+                        mob_effect::WITHER,
+                    ]) {
+                        if let Some(active) = player.effects.get(effect) {
+                            entry.copy_from_slice(&[active.duration, active.amplifier]);
+                        }
+                    }
+                    hit_effects.push(effects);
+                }
+                collect_player_motion(
+                    &mut motion_packets,
+                    &mut hit_packets,
+                    uids.first().copied().filter(|_| incoming),
+                    &frames[index],
+                    &senders,
+                    index,
+                )?;
             }
         }
         let (healths, freeze_packets) = if freeze_trace {
@@ -1645,6 +1730,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             mob_hits,
             mob_drops,
             motion_packets,
+            hit_packets,
+            hit_effects,
             freeze_packets,
             watched,
             sounds,

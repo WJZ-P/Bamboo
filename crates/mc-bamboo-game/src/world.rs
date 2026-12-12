@@ -6032,12 +6032,10 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // 伤害冷却先递减。可能在本刻受冻伤的玩家在方块效果之后再推进 `FoodData`。
     // Tick hurt cooldowns first. Players who may take freeze damage finish `FoodData` after block effects.
     let deferred_food = crate::player_hurt::tick_before_freeze(region);
-    // `LivingEntity.baseTick` 的 `tickEffects`：在受伤冷却之后跑持续效果，
-    // 治疗和伤害走同一个 `hurt_player` 入口。
-    crate::player_effects::tick(region);
-    // `Entity.baseTick` / `LivingEntity.baseTick` 的环境伤害：着火、溺水、
-    // 卡墙、虚空、仙人掌 / 甜浆果 / 岩浆块。
+    // 两次 baseTick 先结算环境伤害、递减 hurtTime，再处理凋零等持续效果。
+    // The two base ticks apply environmental damage and reduce hurtTime before effects such as Wither.
     crate::player_environment::tick_environment(region);
+    crate::player_effects::tick(region);
     // `LivingEntity.updateUsingItem`：吃东西的剩余刻数和完成结算。
     crate::player_consume::tick(region);
     // `LivingEntity.updateUsingItem` 的弓 / 弩分支。

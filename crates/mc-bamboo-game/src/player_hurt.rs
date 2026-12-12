@@ -660,23 +660,14 @@ pub(crate) fn apply_player_knockback(
     Some(player.motion.delta)
 }
 
-/// `Entity.push(dx, dy, dz)` 给玩家：音波命中这类「直接加冲量」的击退。
-/// 不按 `knockback` 公式，直接把向量加到速度上，再广播运动包。返回加完的速度。
-///
-/// `Entity.push(dx, dy, dz)` for a player: an impulse knockback such as a landed
-/// sonic boom. It adds the vector to the velocity directly and broadcasts motion.
+/// `Entity.push` 叠加冲量，追踪器在下次同步时发送合成速度。
+/// Entity.push accumulates impulses for the next tracker update.
 pub(crate) fn push_player(parts: &mut HurtParts<'_>, id: PlayerId, push: Vec3) -> Option<Vec3> {
-    let movement = {
-        let player = parts.players.get_mut(&id)?;
-        player.motion.delta = player.motion.delta.add(push);
-        player.motion.delta
-    };
-    let packet = crate::links::encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
-    });
-    send_to_tracking_and_self(parts, id, &packet);
-    Some(movement)
+    let player = parts.players.get_mut(&id)?;
+    player.motion.delta = player.motion.delta.add(push);
+    player.motion.travel_active = true;
+    player.sync.needs_sync = true;
+    Some(player.motion.delta)
 }
 
 fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
@@ -1387,7 +1378,7 @@ fn knockback(
         delta.y
     };
     player.sync.needs_sync = true;
-    player.motion.travel_active |= source.attacker_is_player || source.kind.is_projectile();
+    player.motion.travel_active = true;
     player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
 }
 

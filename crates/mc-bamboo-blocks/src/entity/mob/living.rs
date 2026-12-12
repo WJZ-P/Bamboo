@@ -5377,6 +5377,26 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
     );
 }
 
+/// 对拍直接在命中点进入近战结算，跳过选敌和寻路。
+/// Enter melee resolution at the hit, without target selection or pathfinding.
+#[cfg(feature = "oracle-samples")]
+pub fn attack_for_oracle(me: &mut Entity, ctx: &mut dyn EntityCtx, target: i32) {
+    me.with_mob(|me, mob| {
+        if mob.mob_type == MobType::IronGolem {
+            if let Some(player) = super::goals::player_by_uid(ctx.blocks(), target) {
+                super::iron_golem::do_hurt_target(
+                    me,
+                    mob,
+                    ctx,
+                    super::goals::CombatTarget::player(player, false),
+                );
+            }
+        } else {
+            do_hurt_target(me, mob, ctx, target);
+        }
+    });
+}
+
 /// `Mob.doHurtTarget`：ATTACK_DAMAGE 加空手的伤害修正，再走玩家/生物的伤害入口。
 ///
 /// `Mob.doHurtTarget`: ATTACK_DAMAGE through the player / mob hurt path.

@@ -35949,6 +35949,7 @@ public final class MobOracle {
             /** 逐刻比玩家状态和所有收件人的速度包。 / Compare player states and all recipients' velocity packets. */
             boolean meleeTrace;
             boolean mobHits;
+            boolean incoming;
             boolean noPvp;
             /** 非空时前两名玩家同队。 / When set, the first two players share a team. */
             Boolean friendlyFire;
@@ -38477,7 +38478,74 @@ public final class MobOracle {
             item.addProperty("level", level);
         }
 
+        private static int hitPacketKind(net.minecraft.network.protocol.Packet<?> packet) {
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundDamageEventPacket) return 1;
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket) return 2;
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket) return 3;
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundRemoveMobEffectPacket) return 4;
+            if (packet instanceof net.minecraft.network.protocol.game.ClientboundPlayerCombatEnterPacket) return 5;
+            return -1;
+        }
+
+        private static void recordHitPacket(JsonArray hits, int kind, int recipient, PlayerTrackers trackers,
+                int attacker, net.minecraft.network.FriendlyByteBuf buf) {
+            JsonArray row = spawnInts(recipient, kind);
+            if (kind != 5) {
+                int index = trackers.playerIndex(buf.readVarInt());
+                if (index < 0) return;
+                row.add(index);
+            }
+            if (kind == 1) {
+                row.add(buf.readVarInt());
+                // 伤害来源编号按空、场景攻击者、后生成的投射物分开。
+                // Distinguish absent, original attacker and subsequently spawned projectile ids.
+                for (int i = 0; i < 2; i++) {
+                    int source = buf.readVarInt();
+                    row.add(source == 0 ? 0 : source - 1 == attacker ? 1 : 2);
+                }
+            }
+            while (buf.isReadable()) row.add(buf.readUnsignedByte());
+            hits.add(row);
+        }
+
+        private static Sc incomingHit(String name, String kind, int difficulty, int ticks) {
+            Sc sc = new Sc("pve_defend_" + name, ticks);
+            sc.incoming = sc.meleeTrace = true;
+            sc.difficulty = difficulty;
+            sc.player();
+            sc.move(10, 0, 2.5, 64.0, 0.5, !kind.equals("iron_golem"));
+            sc.entity("adult:" + kind, 4.0, 64.0, 0.5);
+            sc.entities.getFirst().addProperty("seed", 7351);
+            return sc;
+        }
+
+        private static void mobAttacks(List<Sc> all) {
+            for (String kind : new String[] {"wither_skeleton", "ravager", "vex", "phantom", "iron_golem"}) {
+                Sc sc = incomingHit(kind, kind, 2, kind.equals("wither_skeleton") ? 60 : 32);
+                Item weapon = switch (kind) {
+                    case "wither_skeleton" -> Items.STONE_SWORD;
+                    case "vex" -> Items.IRON_SWORD;
+                    default -> null;
+                };
+                if (weapon != null) sc.entities.getFirst().addProperty("hand", BuiltInRegistries.ITEM.getId(weapon));
+                sc.act(15, "mobAttack", 0);
+                all.add(sc);
+            }
+
+            for (String kind : new String[] {"zombie", "husk", "drowned"}) {
+                for (int difficulty = 1; difficulty <= 3; difficulty++) {
+                    for (boolean armored : new boolean[] {false, true}) {
+                        Sc sc = incomingHit(kind + "_" + difficulty + (armored ? "_armor" : ""), kind, difficulty, 30);
+                        if (armored) give(sc.players.getFirst(), "chest", Items.DIAMOND_CHESTPLATE, 1);
+                        sc.act(15, "mobAttack", 0);
+                        all.add(sc);
+                    }
+                }
+            }
+        }
+
         private static void damage(List<Sc> all) {
+            mobAttacks(all);
             attackMobs(all);
             combatModifiers(all);
             rangedAttacks(all);
@@ -38907,6 +38975,10 @@ public final class MobOracle {
             };
             if (entity instanceof Mob mob) {
                 if (spec.has("health")) mob.setHealth(spec.get("health").getAsFloat());
+                if (spec.has("hand")) {
+                    mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.MAINHAND,
+                            new ItemStack(BuiltInRegistries.ITEM.byId(spec.get("hand").getAsInt())));
+                }
                 if (spec.has("chest")) {
                     mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.CHEST,
                             new ItemStack(BuiltInRegistries.ITEM.byId(spec.get("chest").getAsInt())));
@@ -39149,12 +39221,20 @@ public final class MobOracle {
             JsonArray mobDrops = new JsonArray();
             JsonArray meleeStates = new JsonArray();
             JsonArray motionPackets = new JsonArray();
+            JsonArray hitPackets = new JsonArray();
+            JsonArray hitEffects = new JsonArray();
+            List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
             if (scene.meleeTrace) {
                 for (RecordingListener connection : connections) {
                     connection.bytes.takeRaw();
-                    connection.bytes.filter = packet -> packet instanceof
-                            net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket motion
-                            && trackers.playerIndex(motion.id()) >= 0;
+                    var kinds = new java.util.ArrayDeque<Integer>();
+                    packetKinds.add(kinds);
+                    connection.bytes.filter = packet -> {
+                        int kind = packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket motion
+                                && trackers.playerIndex(motion.id()) >= 0 ? 0 : scene.incoming ? hitPacketKind(packet) : -1;
+                        if (kind >= 0) kinds.add(kind);
+                        return kind >= 0;
+                    };
                 }
             }
             JsonArray healths = new JsonArray();
@@ -39212,7 +39292,7 @@ public final class MobOracle {
                 for (JsonObject action : scene.actions) {
                     if (action.get("tick").getAsInt() != tick) continue;
                     String kind = action.get("kind").getAsString();
-                    if (!confirmed && !kind.equals("hurt") && !kind.equals("teleport") && !kind.equals("setBlock")) {
+                    if (!confirmed && !kind.equals("hurt") && !kind.equals("mobAttack") && !kind.equals("teleport") && !kind.equals("setBlock")) {
                         confirmed = true;
                         confirmTeleports(tick, connections, seenTeleport, confirmAt);
                     }
@@ -39266,6 +39346,11 @@ public final class MobOracle {
                         case "attack" -> connection.handleAttack(
                                 new net.minecraft.network.protocol.game.ServerboundAttackPacket(
                                         entities.get(action.get("entity").getAsInt()).getId()));
+                        case "mobAttack" -> {
+                            Mob attacker = (Mob) entities.getFirst();
+                            setRandom(attacker, 7351L);
+                            if (!attacker.doHurtTarget(world, player)) throw new IllegalStateException(scene.name);
+                        }
                         case "hurt" -> {
                             var sources = world.damageSources();
                             var source = switch (action.get("source").getAsInt()) {
@@ -39575,6 +39660,8 @@ public final class MobOracle {
                 if (scene.meleeTrace) {
                     JsonArray states = new JsonArray();
                     JsonArray motions = new JsonArray();
+                    JsonArray hits = new JsonArray();
+                    JsonArray effects = new JsonArray();
                     for (int i = 0; i < players.size(); i++) {
                         ServerPlayer player = players.get(i);
                         JsonArray state = spawnInts(Float.floatToRawIntBits(player.getHealth()),
@@ -39594,12 +39681,26 @@ public final class MobOracle {
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_RESISTED)));
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_DEALT_RESISTED)));
                         states.add(state);
+                        if (scene.incoming) {
+                            JsonArray status = new JsonArray();
+                            for (var type : List.of(MobEffects.HUNGER, MobEffects.SLOWNESS, MobEffects.WITHER)) {
+                                var active = player.getEffect(type);
+                                status.add(active == null ? 0 : active.getDuration());
+                                status.add(active == null ? 0 : active.getAmplifier());
+                            }
+                            effects.add(status);
+                        }
                         for (byte[] raw : connections.get(i).bytes.takeRaw()) {
                             // 两侧实体编号不同，按收件人和目标下标比较速度包原始字节。
                             // Compare each motion by recipient, target and encoded velocity.
                             var buf = new net.minecraft.network.FriendlyByteBuf(Unpooled.wrappedBuffer(raw));
                             try {
                                 buf.readVarInt();
+                                int kind = packetKinds.get(i).removeFirst();
+                                if (kind != 0) {
+                                    recordHitPacket(hits, kind, i, trackers, entities.getFirst().getId(), buf);
+                                    continue;
+                                }
                                 JsonArray bytes = spawnInts(i, trackers.playerIndex(buf.readVarInt()));
                                 while (buf.isReadable()) bytes.add(buf.readUnsignedByte());
                                 motions.add(bytes);
@@ -39650,6 +39751,13 @@ public final class MobOracle {
                                     || players.get(3).getHealth() != 20.0F)) throw new IllegalStateException(scene.name);
                     meleeStates.add(states);
                     motionPackets.add(motions);
+                    if (scene.incoming) {
+                        hitPackets.add(hits);
+                        if (tick == scene.ticks && combatDamage(players.getFirst()) <= 0.0F) {
+                            throw new IllegalStateException(scene.name + " missing damage");
+                        }
+                        hitEffects.add(effects);
+                    }
                 }
                 if (scene.freezeTrace) {
                     JsonArray health = new JsonArray();
@@ -39744,6 +39852,11 @@ public final class MobOracle {
                 row.addProperty("meleeTrace", true);
                 row.add("meleeStates", meleeStates);
                 row.add("motionPackets", motionPackets);
+                if (scene.incoming) {
+                    row.addProperty("incoming", true);
+                    row.add("hitPackets", hitPackets);
+                    row.add("hitEffects", hitEffects);
+                }
             }
             if (scene.freezeTrace) {
                 row.addProperty("freezeTrace", true);

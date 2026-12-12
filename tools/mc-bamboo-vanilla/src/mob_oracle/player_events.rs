@@ -59,6 +59,10 @@ pub(super) struct PlayerEventsCase {
     mob_drops: Vec<Vec<[i32; 2]>>,
     #[serde(default, rename = "motionPackets")]
     motion_packets: Vec<Vec<Vec<u8>>>,
+    #[serde(default, rename = "hitPackets")]
+    hit_packets: Vec<Vec<Vec<i32>>>,
+    #[serde(default, rename = "hitEffects")]
+    hit_effects: Vec<Vec<[i32; 6]>>,
     #[serde(default, rename = "freezePackets")]
     freeze_packets: Vec<Vec<Vec<[i32; 3]>>>,
     /// 场景有 `watch` 时每刻被盯格子的方块状态。
@@ -372,6 +376,18 @@ impl Report {
                 .and_then(serde_json::Value::as_bool)
                 == Some(true)
             {
+                if case
+                    .scene
+                    .get("incoming")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    let packets = case.hit_packets.get(index);
+                    let effects = case.hit_effects.get(index);
+                    if packets != Some(&tick.hit_packets) || effects != Some(&tick.hit_effects) {
+                        self.mismatch(format!("{name} tick {}: official hits {packets:?} effects {effects:?}, bamboo {:?} effects {:?}", index+1, tick.hit_packets, tick.hit_effects));
+                    }
+                }
                 let states = case.melee_states.get(index);
                 let motions = case.motion_packets.get(index);
                 if states != Some(&tick.melee_states) || motions != Some(&tick.motion_packets) {

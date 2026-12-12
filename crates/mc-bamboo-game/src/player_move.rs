@@ -768,8 +768,10 @@ pub(crate) fn melee_motion(chunks: &ChunkStore, player: &Player) -> (Vec3, bool)
     if !supported(chunks, player) {
         return raw;
     }
-    let grounded =
-        player.on_ground || (motion.received_move_packets == 0 && motion.tick_count >= 2);
+    // 地面标志只受本刻的移动包约束。静止的后续刻会重新向下碰撞。
+    // Only a move in this tick overrides grounding. Later idle ticks collide with the floor again.
+    let grounded = player.on_ground
+        || (motion.received_move_packets == motion.known_move_packets && motion.tick_count >= 2);
     (riding_travel_delta(player), grounded)
 }
 
