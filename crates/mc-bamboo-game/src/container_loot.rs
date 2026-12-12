@@ -354,9 +354,7 @@ pub(crate) fn opener_context(
     player: Option<crate::inbound::PlayerId>,
 ) -> (Option<EntityView>, f32) {
     let player = player.and_then(|id| region.players.get(&id));
-    let entity = player.map(|player| {
-        crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
-    });
+    let entity = player.map(|player| crate::interaction::level::player_loot_view(region, player));
     let luck = player.map_or(0.0, |player| {
         player
             .attributes

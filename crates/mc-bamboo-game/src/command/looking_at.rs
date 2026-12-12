@@ -35,24 +35,48 @@ const SIGHT_RANGE: f64 = 128.0;
 /// The entity the player is looking at and can see, or `None`; also `None` when the
 /// player is gone.
 pub(crate) fn target(region: &Region, id: PlayerId) -> Option<Target> {
-    let player = region.players.get(&id)?;
-    let from = player
-        .position()
-        .add(Vec3::new(0.0, player.eye_height(), 0.0));
-    let look = Vec3::view_vector(player.head_yaw, player.pitch);
-    let to = from.add(Vec3::new(look.x * RANGE, look.y * RANGE, look.z * RANGE));
-    let context = collision_context(region, id)?;
-    let hit = nearest_hit(region, id, from, to)?;
-    let eye = eye_of(region, hit)?;
-    // `hasLineOfSight` 从 `(getX(), getEyeY(), getZ())` 出发，就是射线的起点。
-    // `hasLineOfSight` starts at `(getX(), getEyeY(), getZ())`, the ray's own start.
-    sees(region, from, eye, context).then_some(hit)
+    Scene::from(region).target(id)
 }
 
-/// 目标的 `(getX(), getEyeY(), getZ())`。
-///
-/// The target's `(getX(), getEyeY(), getZ())`.
-fn eye_of(region: &Region, target: Target) -> Option<Vec3> {
+/// 命令与掉落共用的射线输入。掉落时整个岛已经分借。
+/// Inputs to the same ray for commands and drops, when the region is borrowed in parts.
+pub(crate) struct Scene<'a> {
+    pub(crate) chunks: &'a mc_bamboo_world::store::ChunkStore,
+    pub(crate) block_entities: &'a mc_bamboo_blocks::BlockEntities,
+    pub(crate) entities: &'a mc_bamboo_blocks::entity::Entities,
+    pub(crate) players: &'a std::collections::BTreeMap<PlayerId, crate::player::Player>,
+}
+
+impl<'a> From<&'a Region> for Scene<'a> {
+    fn from(region: &'a Region) -> Self {
+        Self {
+            chunks: &region.chunks,
+            block_entities: &region.block_entities,
+            entities: &region.entities,
+            players: &region.players,
+        }
+    }
+}
+
+impl Scene<'_> {
+    pub(crate) fn target(&self, id: PlayerId) -> Option<Target> {
+        let player = self.players.get(&id)?;
+        let from = player
+            .position()
+            .add(Vec3::new(0.0, player.eye_height(), 0.0));
+        let look = Vec3::view_vector(player.head_yaw, player.pitch);
+        let to = from.add(Vec3::new(look.x * RANGE, look.y * RANGE, look.z * RANGE));
+        let context = collision_context(self, id)?;
+        let hit = nearest_hit(self, id, from, to)?;
+        let eye = eye_of(self, hit)?;
+        // `hasLineOfSight` 从 `(getX(), getEyeY(), getZ())` 出发，就是射线的起点。
+        // `hasLineOfSight` starts at `(getX(), getEyeY(), getZ())`, the ray's own start.
+        sees(self, from, eye, context).then_some(hit)
+    }
+}
+
+/// 目标的眼睛位置。 / Eye position of the target.
+fn eye_of(region: &Scene<'_>, target: Target) -> Option<Vec3> {
     let (position, eye_height) = match target {
         Target::Player(id) => {
             let player = region.players.get(&id)?;
@@ -84,7 +108,7 @@ fn eye_of(region: &Region, target: Target) -> Option<Vec3> {
 /// 玩家的 `CollisionContext.of(entity)`。
 ///
 /// The player's `CollisionContext.of(entity)`.
-fn collision_context(region: &Region, id: PlayerId) -> Option<CollisionContext> {
+fn collision_context(region: &Scene<'_>, id: PlayerId) -> Option<CollisionContext> {
     let player = region.players.get(&id)?;
     Some(CollisionContext::Entity(EntityContext {
         fall_distance: player.motion.fall_distance,
@@ -101,7 +125,7 @@ fn collision_context(region: &Region, id: PlayerId) -> Option<CollisionContext> 
 ///
 /// `getEntityHitResult`: among the non-spectator entities other than the player inside
 /// the search box, the nearest `AABB.clip`.
-fn nearest_hit(region: &Region, id: PlayerId, from: Vec3, to: Vec3) -> Option<Target> {
+fn nearest_hit(region: &Scene<'_>, id: PlayerId, from: Vec3, to: Vec3) -> Option<Target> {
     let area = Aabb::new(
         from.x.min(to.x),
         from.y.min(to.y),
@@ -142,7 +166,7 @@ fn nearest_hit(region: &Region, id: PlayerId, from: Vec3, to: Vec3) -> Option<Ta
 }
 
 /// `LivingEntity.hasLineOfSight(target, COLLIDER, NONE, target.getEyeY())`。
-fn sees(region: &Region, from: Vec3, to: Vec3, context: CollisionContext) -> bool {
+fn sees(region: &Scene<'_>, from: Vec3, to: Vec3, context: CollisionContext) -> bool {
     if to.distance_to_sqr(from).sqrt() > SIGHT_RANGE {
         return false;
     }

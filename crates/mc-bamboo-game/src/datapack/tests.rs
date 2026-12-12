@@ -1834,6 +1834,68 @@ fn structure_tags_reload_for_maps_variants_and_suggestions_without_network_ids()
 }
 
 #[test]
+fn pack_drop_view_resolves_player_team_inventory_and_sight() {
+    use mc_bamboo_loot::{LootContext, LootParams};
+    let packs = Packs::new("drop-player");
+    packs.pack("one");
+    packs.write(
+        "one/data/probe/predicate/check.json",
+        r#"{
+        "type":"minecraft:entity_properties","entity":"this","predicate":{
+            "minecraft:team":"blue",
+            "minecraft:slots":{"hotbar.0":{"items":"minecraft:diamond"}},
+            "minecraft:type_specific/player":{"looking_at":{"entity_type":"minecraft:cow"}}
+        }}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    world.run("team add blue");
+    world.run("team join blue Kitten");
+    world.run("item replace entity @s hotbar.0 with diamond");
+    let y = f64::from(flat::surface_y() + 1);
+    world
+        .region
+        .entities
+        .spawn(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+            8.5, y, 14.5,
+        )));
+    world.region.players.get_mut(&world.id).unwrap().pitch = 5.0;
+    let check = |region: &Region| {
+        let check = region
+            .global
+            .data
+            .loot
+            .predicate("probe:check")
+            .unwrap()
+            .unwrap();
+        let view =
+            crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        let mut params = LootParams::new(0.0);
+        params.level = Some(&view);
+        params.this_entity = Some(crate::interaction::level::player_loot_view(
+            region,
+            &region.players[&world.id],
+        ));
+        check
+            .test(&LootContext::new(&params, region.random.source()))
+            .unwrap()
+    };
+    assert!(check(&world.region));
+    world.region.players.get_mut(&world.id).unwrap().head_yaw = 180.0;
+    assert!(!check(&world.region));
+    world.region.players.get_mut(&world.id).unwrap().head_yaw = 0.0;
+    world
+        .region
+        .players
+        .get_mut(&world.id)
+        .unwrap()
+        .inventory
+        .slots[36] = mc_bamboo_protocol::item::ItemStack::empty();
+    assert!(!check(&world.region));
+}
+
+#[test]
 fn named_item_bindings_and_recipe_candidates_commit_together() {
     let packs = Packs::new("transaction-item-tags");
     let mut world = harness(&[], &[]);

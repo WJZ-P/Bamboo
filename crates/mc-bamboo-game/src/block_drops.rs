@@ -34,9 +34,10 @@ pub(crate) fn drop_broken_block(
     tool: &ItemStack,
     block_entity: Option<BlockEntityView>,
 ) {
-    let breaker = region.players.get(&player).map(|player| {
-        crate::interaction::level::player_loot_view(&region.chunks, &region.block_entities, player)
-    });
+    let breaker = region
+        .players
+        .get(&player)
+        .map(|player| crate::interaction::level::player_loot_view(region, player));
     let view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
     let params = BlockDropParams {
         state,

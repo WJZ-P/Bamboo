@@ -277,10 +277,63 @@ impl<T> Cache<T> {
     }
 }
 
+/// 按包内的引用预判哪些昂贵的实体查询可能用到。只在构造数据代时遍历覆盖层。
+/// Discover costly entity queries once when building the data generation from pack overrides.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EntityInputs {
+    /// 背包和装备槽。 / Inventory and equipment slots.
+    pub slots: bool,
+    /// 玩家的视线射线。 / Player sight ray.
+    pub looking_at: bool,
+    /// 按名字查询的队伍和分数。 / Named teams and scores.
+    pub scoreboard: bool,
+    /// 非玩家实体的存档标签。 / Serialized non-player entities.
+    pub nbt: bool,
+}
+
+impl EntityInputs {
+    fn include(&mut self, value: &Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    match key.strip_prefix("minecraft:").unwrap_or(key) {
+                        "slots" => self.slots = true,
+                        "looking_at" => self.looking_at = true,
+                        "team" | "scores" | "score" => self.scoreboard = true,
+                        "nbt" => self.nbt = true,
+                        _ => {}
+                    }
+                    self.include(child);
+                }
+            }
+            Value::Array(entries) => {
+                for entry in entries {
+                    self.include(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn from_layers(layers: &Layers) -> Self {
+        let mut inputs = Self::default();
+        for layer in &layers.layers {
+            for raw in layer.entries.values().flatten() {
+                if let Ok(value) = serde_json::from_str(raw) {
+                    inputs.include(&value);
+                }
+            }
+        }
+        inputs
+    }
+}
+
 /// 一代数据的战利品族。见模块文档。
 ///
 /// The loot family of one data generation. See the module documentation.
 pub struct LootData {
+    /// 本代覆盖层引用的实体字段。 / Entity fields referenced by this generation's overrides.
+    pub entity_inputs: EntityInputs,
     tags: Arc<TagSnapshot>,
     layers: Layers,
     tables: Cache<LootTable>,
@@ -539,6 +592,7 @@ impl LootData {
     pub fn new(tags: Arc<TagSnapshot>, layers: Layers) -> Self {
         Self {
             tags,
+            entity_inputs: EntityInputs::from_layers(&layers),
             layers,
             tables: Cache::default(),
             predicates: Cache::default(),

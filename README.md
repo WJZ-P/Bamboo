@@ -2255,8 +2255,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `getKnownMovement` / `fallDistance`、四格盔甲槽、最近一次 `Input` 按键位和玩家 NBT
   （官方 `NbtPredicate.getEntityTagToCompare`：玩家存档的根标签去掉 `DataVersion`、补上 `SelectedItem`，
   骑乘时的 `RootVehicle` 不写）；`/data get entity` 和文本组件 `nbt` 对玩家也读这一份。
-  生物死亡（攻击者、最近伤害的玩家）、开箱解包和宝库这些掉落路径的玩家视角和命令谓词共用同一份
-  （只缺队伍）。
+  生物死亡（攻击者、最近伤害的玩家）、开箱解包和宝库这些掉落路径的玩家视角和命令谓词共用同一份，
+  包内条件引用队伍、玩家背包或视线时，按当前计分板、槽位和 100 格视线查询。已拆借的方块操作读取玩家自己的光标，无法读取其他打开菜单的光标。
   `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
   `/execute if predicate` 的玩家 `looking_at` 照官方打 100 格实体射线（`AABB.clip` 取最近、排除旁观者）再查
   `hasLineOfSight`（128 格内 `COLLIDER` 方块射线），谓词里写了 `looking_at` 时给视角树里每名玩家（来源、载具、乘客、
@@ -2264,7 +2264,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `flags.is_in_water`：世界实体读自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`；玩家不存支撑方块，
   按 `checkSupportingBlock` 的规则现算（掉落路径的玩家视角同样有这三项）。
   掉落和钓鱼读取本维度的天空光、局部亮度、世界时钟和已交付的结构件。`location_check.structures` 可用直接键和结构标签。
-  **尚缺**部分统计、掉落路径上的 `looking_at`，以及非玩家实体（被杀的生物、钓鱼钩）的
+  **尚缺**部分统计、视线目标的嵌套关系，以及非玩家实体（被杀的生物、钓鱼钩）的
   NBT、积分板和这三项世界字段。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
   同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，

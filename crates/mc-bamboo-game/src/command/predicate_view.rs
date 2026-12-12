@@ -295,11 +295,10 @@ fn player_view(region: &Region, player: &Player) -> EntityView {
 }
 
 /// 玩家自己身上的那部分实体视角（标志、移动、装备、效果、按键、NBT），不读计分板。
-/// 命令谓词再补上队伍；生物死亡、开箱、宝库这些掉落路径直接用它。
+/// 调用方按所属世界补上队伍等上下文。
 ///
 /// The part of a player's entity view that lives on the player (flags, movement,
-/// equipment, effects, input, NBT), without the scoreboard. Command predicates add
-/// the team; the loot paths for mob deaths, container unpacking and vaults use it as is.
+/// equipment, effects, input, NBT), without the scoreboard. Callers add context from the world.
 pub(crate) fn player_entity_view(player: &Player) -> EntityView {
     let mut view = player_entity_view_without_nbt(player);
     view.nbt = Some(crate::player_save::entity_tag(player));
@@ -528,13 +527,8 @@ fn world_entity_view(region: &Region, uid: i32, depth: usize) -> Option<EntityVi
     Some(row_view(region, row, depth))
 }
 
-pub(super) fn row_view(
-    region: &Region,
-    row: &mc_bamboo_blocks::entity::EntityRow,
-    depth: usize,
-) -> EntityView {
+pub(crate) fn row_base(row: &mc_bamboo_blocks::entity::EntityRow) -> EntityView {
     let public = &row.public;
-    let uid = public.uid;
     let mut view = EntityView::new(public.kind.entity_type());
     view.position = Some(Position::new(
         public.position.x,
@@ -547,7 +541,6 @@ pub(super) fn row_view(
         public.delta.z,
     ));
     view.is_on_ground = public.on_ground;
-    entity_world_fields(region, uid, &mut view);
     if let KindPublic::Mob(mob) = &public.kind {
         view.is_living = true;
         view.is_baby = mob.baby;
@@ -557,6 +550,18 @@ pub(super) fn row_view(
             view.equipment[loot_slot(*slot).index()] = Some(game_stack_to_loot(stack));
         }
     }
+    view
+}
+
+pub(super) fn row_view(
+    region: &Region,
+    row: &mc_bamboo_blocks::entity::EntityRow,
+    depth: usize,
+) -> EntityView {
+    let public = &row.public;
+    let uid = public.uid;
+    let mut view = row_base(row);
+    entity_world_fields(region, uid, &mut view);
     // 官方 `Entity.getScoreboardName()`：非玩家实体用带连字符的 UUID 字符串。
     // 生物从 `KindPublic::Mob.uuid` 取，其余实体由实体 ID 确定性派生；这样
     // `entity_scores` 对非生物会去查计分板并判假，而不是报「不支持」。

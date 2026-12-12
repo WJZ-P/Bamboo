@@ -24,7 +24,7 @@ use mc_bamboo_protocol::{
 };
 use mc_bamboo_world::{
     poi::PoiStore,
-    store::{ChunkStore, ChunkStoreMut},
+    store::ChunkStoreMut,
 };
 
 use super::BlockChanges;
@@ -1007,7 +1007,7 @@ impl Level for RegionLevel<'_> {
             self.players
                 .values()
                 .find(|p| p.uuid.as_bytes() == &player)
-                .map(|p| player_loot_view(&self.chunks, self.block_entities, p))
+                .map(|p| self.player_loot_view(p))
                 .unwrap_or_else(|| mc_bamboo_loot::EntityView::new(entity_type::PLAYER)),
         );
         let Ok(stacks) = table.get_random_items_with_seed(
@@ -1046,7 +1046,7 @@ impl Level for RegionLevel<'_> {
                 f64::from(pos.y) + 0.5,
                 f64::from(pos.z) + 0.5,
             )),
-            this_entity: player.map(|p| player_loot_view(&self.chunks, self.block_entities, p)),
+            this_entity: player.map(|p| self.player_loot_view(p)),
             tool: Some(game_stack_to_loot(tool)),
             luck,
             ..Default::default()
@@ -2397,7 +2397,7 @@ impl Level for RegionLevel<'_> {
             interacting_entity: self
                 .players
                 .get(&PlayerId(player))
-                .map(|p| player_loot_view(&self.chunks, self.block_entities, p)),
+                .map(|p| self.player_loot_view(p)),
             tool: Some(game_stack_to_loot(tool)),
             ..Default::default()
         };
@@ -2452,7 +2452,7 @@ impl Level for RegionLevel<'_> {
         let source = loot.source;
         let actor = |uid| {
             if let Some(player) = self.players.get(&PlayerId(uid)) {
-                return Some(player_loot_view(&self.chunks, self.block_entities, player));
+                return Some(self.player_loot_view(player));
             }
             if let Some(entity) = self.entities.public_at(uid) {
                 let mut view = mc_bamboo_loot::EntityView::new(entity.kind.entity_type());
@@ -2535,7 +2535,7 @@ impl Level for RegionLevel<'_> {
                 .recent_player_id
                 .and_then(|uid| self.players.get(&PlayerId(uid))),
         }
-        .map(|player| player_loot_view(&self.chunks, self.block_entities, player));
+        .map(|player| self.player_loot_view(player));
         let mut victim = mc_bamboo_loot::EntityView::new(loot.victim.entity_type());
         victim.is_living = true;
         victim.is_on_fire = loot.on_fire;
@@ -2948,18 +2948,76 @@ fn loot_position(pos: Vec3) -> mc_bamboo_loot::Position {
     mc_bamboo_loot::Position::new(pos.x, pos.y, pos.z)
 }
 
-/// 战利品条件里的玩家 `THIS_ENTITY` 视角，生物死亡和运输船打开菜单共用。
-/// 掉落路径上的玩家实体视角，和命令谓词共用 `player_entity_view`（不含队伍）。
-///
-/// A player's entity view on the loot paths, shared with command predicates through
-/// `player_entity_view` (without the team).
+impl RegionLevel<'_> {
+    fn player_loot_view(&self, player: &Player) -> mc_bamboo_loot::EntityView {
+        let scene = crate::command::looking_at::Scene {
+            chunks: &self.chunks,
+            block_entities: self.block_entities,
+            players: &self.players,
+            entities: self.entities,
+        };
+        describe_player(
+            &scene,
+            self.loot_global,
+            player,
+            player.inventory_cursor.carried(),
+        )
+    }
+}
+
 pub(crate) fn player_loot_view(
-    chunks: &ChunkStore,
-    block_entities: &BlockEntities,
+    region: &crate::region::Region,
     player: &Player,
 ) -> mc_bamboo_loot::EntityView {
-    let mut view = crate::command::predicate_view::player_entity_view(player);
-    crate::command::predicate_view::player_world_fields(chunks, block_entities, player, &mut view);
+    let carried = region.menus.get(&player.id).map_or_else(
+        || player.inventory_cursor.carried(),
+        crate::menu::Menu::carried,
+    );
+    describe_player(&region.into(), &region.global, player, carried)
+}
+
+fn describe_player(
+    scene: &crate::command::looking_at::Scene<'_>,
+    global: &crate::global::GlobalView,
+    player: &Player,
+    carried: &ItemStack,
+) -> mc_bamboo_loot::EntityView {
+    use crate::command::{predicate_view, select::Target, slots};
+    let inputs = global.data.loot.entity_inputs;
+    let mut view = predicate_view::player_entity_view(player);
+    predicate_view::player_world_fields(scene.chunks, scene.block_entities, player, &mut view);
+    if inputs.scoreboard {
+        view.team = global.scoreboard.team_of(&player.name).map(str::to_owned);
+    }
+    if inputs.slots {
+        view.slots = slots::inventory_items(player, carried)
+            .iter()
+            .map(|(&slot, stack)| (slot, game_stack_to_loot(stack)))
+            .collect();
+    }
+    if inputs.looking_at
+        && let Some(info) = &mut view.player
+    {
+        let target = scene.target(player.id).and_then(|target| match target {
+            Target::Player(id) => {
+                let other = scene.players.get(&id)?;
+                let mut seen = predicate_view::player_entity_view(other);
+                predicate_view::player_world_fields(
+                    scene.chunks,
+                    scene.block_entities,
+                    other,
+                    &mut seen,
+                );
+                seen.team = global.scoreboard.team_of(&other.name).map(str::to_owned);
+                Some(seen)
+            }
+            Target::World(uid) => {
+                let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
+                Some(predicate_view::row_base(row))
+            }
+        });
+        info.looking_at = Some(target.map(Box::new));
+    }
     view
 }
 
