@@ -4473,7 +4473,6 @@ pub enum MobEvent {
     },
 }
 
-/// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
 impl Mob {
     pub(crate) fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {
         if !crate::entity::hooks::active(crate::entity::hooks::TARGET)
@@ -4844,12 +4843,7 @@ impl Mob {
             }
             MobType::ZombifiedPiglin => zombified_piglin::targets(),
             MobType::Slime | MobType::MagmaCube => slime::targets(),
-            MobType::SulfurCube => GoalSelector::default(),
-            MobType::Creaking => GoalSelector::from_goals(vec![goals::WrappedGoal {
-                priority: 1,
-                goal: goals::Goal::nearest_target(goals::TargetType::Player),
-                running: false,
-            }]),
+            MobType::SulfurCube | MobType::Creaking => GoalSelector::default(),
             MobType::Drowned => drowned::targets(),
             MobType::Witch => witch::targets(),
             MobType::Phantom => phantom::target_goals(),

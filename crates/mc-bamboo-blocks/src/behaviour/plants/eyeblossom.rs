@@ -122,6 +122,7 @@ impl Kind {
             center.z + offset_z * scale,
         );
         world.push_effect(Effect::TrailParticle {
+            forced: false,
             position: center,
             target,
             color: self.particle_color(),

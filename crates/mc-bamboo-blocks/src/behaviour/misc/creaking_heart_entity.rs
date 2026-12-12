@@ -20,7 +20,7 @@ use crate::{
     behaviour::common::pipe_property,
     entity::{
         Entity,
-        mob::{MobType, creaking as mob_creaking},
+        mob::{MobType, creaking as mob_creaking, spawn},
     },
     shape::{self, CollisionContext},
     state::{AXIS, CREAKING_HEART_STATE, CreakingHeartState, WATERLOGGED},
@@ -348,6 +348,13 @@ impl CreakingHeartEntity {
                 f64::from(at.z) + 0.5,
             );
             let mut entity = world.prepare_entity(Entity::by_mob_type(MobType::Creaking, position));
+            spawn::place_and_finalize(
+                world,
+                MobType::Creaking,
+                &mut entity,
+                position,
+                spawn::SpawnReason::Spawner,
+            );
             entity.with_mob(|_, mob| mob_creaking::bind(mob, self.pos));
             let uuid = entity.uuid;
             let id = world
@@ -428,11 +435,14 @@ impl CreakingHeartEntity {
     }
 
     /// `creakingHurt`：不扣血，改放树脂团与心的连线效果。
-    pub fn creaking_hurt(&mut self, world: &mut World) {
+    pub fn creaking_hurt(&mut self, world: &mut World, protector: &Entity) {
         if self.emitter > 0 {
             return;
         }
-        emit_particles_random(world, 20);
+        // 受伤处理期间保护者可能暂离实体表，直接用命中时的碰撞箱。
+        // The protector can be held out of the entity table during the hit.
+        let bounds = protector.bounding_box();
+        emit_particles(world, self.pos, bounds, 20, false);
         if world.block_state(self.pos).get(CREAKING_HEART_STATE) == CreakingHeartState::Awake {
             let count = world.random().next_int_between_inclusive(2, 3);
             for _ in 0..count {
@@ -458,31 +468,46 @@ impl CreakingHeartEntity {
             }
         }
         self.emitter = 100;
-        self.emitter_target = self.protector(world).map(|(_, position, _)| position);
+        self.emitter_target = Some(bounds.center());
     }
 
-    /// emitter>50 时每刻发两组连线粒子，每 10 刻沿心→嘎枝播一次心跳声。
+    /// 前 50 刻双向发粒子，每 10 刻把音源从嘎枝移向心。
+    /// Send trails both ways for 50 ticks and move the sound from protector to heart every ten.
     fn tick_emitter(&mut self, world: &mut World) {
-        if self.emitter > 50 {
-            emit_particles_random(world, 1);
-            emit_particles_random(world, 1);
+        if self.emitter > 50 || self.emitter % 10 == 0 {
+            let bounds = self
+                .protector(world)
+                .and_then(|(id, _, _)| world.level().entities_table().public_at(id))
+                .map(|entity| entity.bounding_box());
+            if let Some(bounds) = bounds {
+                if self.emitter > 50 {
+                    emit_particles(world, self.pos, bounds, 1, true);
+                    emit_particles(world, self.pos, bounds, 1, false);
+                }
+                if self.emitter % 10 == 0 && self.emitter_target.is_some() {
+                    self.emitter_target = Some(bounds.center());
+                }
+            }
         }
         if self.emitter % 10 == 0
             && let Some(target) = self.emitter_target
         {
-            let fraction = 0.2 + 0.8 * f64::from(100 - self.emitter) / 100.0;
+            let fraction = 0.2 + 0.8 * (100 - self.emitter) as f32 / 100.0;
             let center = Vec3::new(
                 f64::from(self.pos.x) + 0.5,
                 f64::from(self.pos.y) + 0.5,
                 f64::from(self.pos.z) + 0.5,
             );
-            let at = center.add(target.subtract(center).scale(fraction));
+            let at = center
+                .subtract(target)
+                .scale(f64::from(fraction))
+                .add(target);
             let pos = BlockPos::containing(at);
-            let volume = f64::from(self.emitter) / 200.0 + 0.5;
+            let volume = self.emitter as f32 / 200.0 + 0.5;
             world.play_block_sound(
                 pos,
                 sounds::sound_event("minecraft:block.creaking_heart.hurt"),
-                volume as f32,
+                volume,
                 1.0,
             );
         }
@@ -542,17 +567,40 @@ fn can_hold_protector(world: &World, at: BlockPos) -> bool {
     })
 }
 
-/// `emitParticles` 的 level random 取数：官方每颗粒子抽 6 次 `nextDouble`（起止点）
-/// 和 1 次 `nextInt(40)`（拖尾寿命），服务端不发粒子但取数要照耗。
-fn emit_particles_random(world: &World, count: i32) {
+/// 无论拖尾方向，先在嘎枝碰撞箱取一点，再在心里取一点。
+/// Sample the protector box first and the heart second in both directions.
+fn emit_particles(
+    world: &mut World,
+    pos: BlockPos,
+    bounds: crate::Aabb,
+    count: i32,
+    outward: bool,
+) {
     for _ in 0..count {
-        world.random().next_double();
-        world.random().next_double();
-        world.random().next_double();
-        world.random().next_double();
-        world.random().next_double();
-        world.random().next_double();
-        world.random().next_int(40);
+        let random = world.random();
+        let protector = Vec3::new(
+            bounds.min_x + random.next_double() * (bounds.max_x - bounds.min_x),
+            bounds.min_y + random.next_double() * (bounds.max_y - bounds.min_y),
+            bounds.min_z + random.next_double() * (bounds.max_z - bounds.min_z),
+        );
+        let heart = Vec3::new(
+            f64::from(pos.x) + random.next_double(),
+            f64::from(pos.y) + random.next_double(),
+            f64::from(pos.z) + random.next_double(),
+        );
+        let duration = random.next_int(40) + 10;
+        let (position, target, color) = if outward {
+            (heart, protector, 16_545_810)
+        } else {
+            (protector, heart, 6_250_335)
+        };
+        world.push_effect(crate::Effect::TrailParticle {
+            position,
+            target,
+            color,
+            duration,
+            forced: true,
+        });
     }
 }
 

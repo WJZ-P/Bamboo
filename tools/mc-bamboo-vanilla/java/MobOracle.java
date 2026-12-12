@@ -47368,8 +47368,10 @@ public final class MobOracle {
 
         boolean free = name.startsWith("creaking_free_");
         boolean other = name.equals("creaking_heart_other");
+        level.heartEffects = new ArrayList<>();
         int ticks = switch (name) {
             case "creaking_free_command", "creaking_free_egg" -> 26;
+            case "creaking_hurt" -> 108;
             case "creaking_heart_other" -> 22;
             case "creaking_night" -> 40;
             case "creaking_heart_broken" -> 55;
@@ -47612,6 +47614,12 @@ public final class MobOracle {
                     .append(",\"canMove\":").append(canMove)
                     .append(",\"active\":").append(active)
                     .append(",\"tearingDown\":").append(tearing)
+                    .append(",\"orientation\":").append(Arrays.toString(present ? new long[]{
+                            randomSeed(creaking), Float.floatToRawIntBits(creaking.getYRot()),
+                            Float.floatToRawIntBits(creaking.getYHeadRot()), Float.floatToRawIntBits(creaking.yBodyRot),
+                            creaking.getNavigation().getTargetPos() == null ? 0 : creaking.getNavigation().getTargetPos().asLong()
+                    } : new long[5]))
+                    .append(",\"heartEffects\":").append(Arrays.deepToString(level.heartEffects.toArray()))
                     .append(",\"resin\":").append(resin)
                     .append(",\"playerHealth\":")
                     .append(Float.floatToRawIntBits(player.getHealth()))
@@ -47619,6 +47627,7 @@ public final class MobOracle {
                     .append(",\"x\":").append(xBits)
                     .append(",\"z\":").append(zBits)
                     .append('}');
+            level.heartEffects.clear();
         }
         if ((free || other) && !creaking.isRemoved()) throw new IllegalStateException(name + " survived");
         if (name.equals("creaking_heart_reload") && !heartBe.isProtector(creaking)) {
@@ -49222,6 +49231,15 @@ public final class MobOracle {
                 boolean overrideLimiter, boolean alwaysShow, double x, double y, double z, int count,
                 double xDist, double yDist, double zDist, double xSpeed, double ySpeed, double zSpeed,
                 net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket.RandomizationType type) {
+            if (heartEffects != null && particle instanceof net.minecraft.core.particles.TrailParticleOption trail) {
+                if (count != 1 || xDist != 0 || yDist != 0 || zDist != 0 || xSpeed != 0 || ySpeed != 0 || zSpeed != 0) {
+                    throw new AssertionError("unexpected trail spread");
+                }
+                heartEffects.add(new long[] {Double.doubleToRawLongBits(x), Double.doubleToRawLongBits(y),
+                        Double.doubleToRawLongBits(z), Double.doubleToRawLongBits(trail.target().x),
+                        Double.doubleToRawLongBits(trail.target().y), Double.doubleToRawLongBits(trail.target().z),
+                        trail.color(), trail.duration(), overrideLimiter ? 1 : 0, alwaysShow ? 1 : 0});
+            }
             if (alternativeParticlePackets && packets != null) {
                 packets.accept(new net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket(particle,
                         overrideLimiter, alwaysShow, x, y, z, (float) xDist, (float) yDist, (float) zDist,
@@ -49630,6 +49648,7 @@ public final class MobOracle {
         boolean indexOrbsAtOnce;
         /** 潜影贝场景：潜影弹、复制的潜影贝、掉落物和经验球按 Bamboo 的 `prepare_entity` 换种。 */
         boolean shulkerScene;
+        List<long[]> heartEffects;
         List<Integer> bulletParticleCounts;
 
         @Override
@@ -49721,6 +49740,11 @@ public final class MobOracle {
                 float volume,
                 float pitch,
                 long seed) {
+            if (heartEffects != null && sound.value() == net.minecraft.sounds.SoundEvents.CREAKING_HEART_HURT) {
+                heartEffects.add(new long[] {Double.doubleToRawLongBits(x), Double.doubleToRawLongBits(y),
+                        Double.doubleToRawLongBits(z), Float.floatToRawIntBits(volume), Float.floatToRawIntBits(pitch),
+                        source.ordinal()});
+            }
             if (packets != null) {
                 var packet = new net.minecraft.network.protocol.game.ClientboundSoundPacket(
                         sound, source, x, y, z, volume, pitch, seed);

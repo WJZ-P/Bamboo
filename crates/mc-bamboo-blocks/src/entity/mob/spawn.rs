@@ -701,25 +701,14 @@ fn spawn_egg_with(
     } else {
         0.0
     };
-    let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
-    snap_to(
+    place_and_finalize(
+        world,
+        kind,
         &mut entity,
         Vec3::new(centre.x, f64::from(pos.y) + offset, centre.z),
-        yaw,
-        0.0,
+        reason,
     );
-    // `EntityType.create` 只对 `Mob` 设头和身体的朝向、跑 `finalizeSpawn`；盔甲架和
-    // 假人是 `LivingEntity`，都跳过。
-    // `EntityType.create` only sets the head / body yaw and runs `finalizeSpawn` for a
-    // `Mob`; armour stands and mannequins are plain `LivingEntity`s and skip both.
     let is_mob = kind.is_mob_class();
-    if is_mob {
-        entity.with_mob(|me, mob| {
-            mob.y_head_rot = me.y_rot;
-            mob.y_body_rot = me.y_rot;
-        });
-        finalize_spawn(world, kind, &mut entity, reason);
-    }
     // `appendComponentsConfig` → `applyComponentsFromItemStack`：刷怪蛋的名字、
     // `custom_data` 和这一类认的品种 / 颜色 / 大小组件，在 `finalizeSpawn` 之后套上。
     // `appendComponentsConfig` → `applyComponentsFromItemStack`: the egg's name,
@@ -830,6 +819,30 @@ pub(crate) fn spawn_y_offset(
         .collect();
     let distance = if offset_more { -2.0 } else { -1.0 };
     1.0 + physics::collide_along(Axis::Y, moving, &boxes, distance)
+}
+
+/// `EntityType.create` 在落点确定后用世界随机源给朝向，再初始化生物。
+/// After placement, `EntityType.create` draws the yaw from the level and initializes the mob.
+pub(crate) fn place_and_finalize(
+    world: &mut World,
+    kind: MobType,
+    entity: &mut Entity,
+    position: Vec3,
+    reason: SpawnReason,
+) {
+    let yaw = mth::wrap_degrees(world.random().next_float() * 360.0);
+    snap_to(entity, position, yaw, 0.0);
+    // `EntityType.create` 只对 `Mob` 设头和身体的朝向、跑 `finalizeSpawn`；盔甲架和
+    // 假人是 `LivingEntity`，都跳过。
+    // `EntityType.create` only sets the head / body yaw and runs `finalizeSpawn` for a
+    // `Mob`; armour stands and mannequins are plain `LivingEntity`s and skip both.
+    if kind.is_mob_class() {
+        entity.with_mob(|me, mob| {
+            mob.y_head_rot = me.y_rot;
+            mob.y_body_rot = me.y_rot;
+        });
+        finalize_spawn(world, kind, entity, reason);
+    }
 }
 
 /// `Entity.snapTo(x, y, z, yRot, xRot)`：位置、朝向、上一刻的位置和朝向一起设。

@@ -32,6 +32,8 @@ pub(super) struct CreakingCase {
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct CreakingFrame {
+    orientation: [i64; 5],
+    heart_effects: Vec<Vec<i64>>,
     heart_state: String,
     bound: bool,
     creaking_present: bool,
@@ -252,6 +254,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     // （`game: None` 时 `hurt_player_now` 把伤害记成延后效果），命中一次扣一次 3 点。
     let mut player_hurt = false;
     for (tick, expected) in case.frames.iter().enumerate() {
+        let mut heart_effects = Vec::new();
         if tick != 0 {
             ticks.set_time(1000 + tick as i64);
             // `creaking_watched` 全程看；`creaking_chase` 前几刻看（激活）再转头追，
@@ -319,6 +322,53 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 world.set_block_and_update(home, BlockState::AIR);
             }
             for effect in world.drain_effects() {
+                match effect {
+                    mc_bamboo_blocks::Effect::TrailParticle {
+                        position,
+                        target,
+                        color,
+                        duration,
+                        forced,
+                    } => {
+                        heart_effects.push(vec![
+                            position.x.to_bits() as i64,
+                            position.y.to_bits() as i64,
+                            position.z.to_bits() as i64,
+                            target.x.to_bits() as i64,
+                            target.y.to_bits() as i64,
+                            target.z.to_bits() as i64,
+                            i64::from(color),
+                            i64::from(duration),
+                            i64::from(forced),
+                            i64::from(forced),
+                        ]);
+                    }
+                    mc_bamboo_blocks::Effect::Sound {
+                        x,
+                        y,
+                        z,
+                        sound,
+                        source,
+                        volume,
+                        pitch,
+                        ..
+                    } if sound
+                        == i32::from(mc_bamboo_data::sounds::sound_event(
+                            "minecraft:block.creaking_heart.hurt",
+                        )) =>
+                    {
+                        heart_effects.push(vec![
+                            x.to_bits() as i64,
+                            y.to_bits() as i64,
+                            z.to_bits() as i64,
+                            i64::from(volume.to_bits() as i32),
+                            i64::from(pitch.to_bits() as i32),
+                            i64::from(source.id()),
+                        ]);
+                    }
+                    _ => {}
+                }
+
                 if let mc_bamboo_blocks::Effect::HurtPlayer { target, amount, .. } = effect
                     && target == 1025
                     && !player_hurt
@@ -352,6 +402,18 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 )
             };
             CreakingFrame {
+                orientation: if entity.removed {
+                    [0; 5]
+                } else {
+                    [
+                        entity.random.state(),
+                        i64::from(entity.y_rot.to_bits() as i32),
+                        i64::from(mob.y_head_rot.to_bits() as i32),
+                        i64::from(mob.y_body_rot.to_bits() as i32),
+                        mob.navigation.target_pos.map_or(0, BlockPos::pack),
+                    ]
+                },
+                heart_effects: Vec::new(),
                 heart_state: heart_state.clone(),
                 bound,
                 creaking_present: !entity.removed,
@@ -376,6 +438,8 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
             broken(break_test.as_deref(), frame);
         } else {
             ours = Some(CreakingFrame {
+                orientation: [0; 5],
+                heart_effects: Vec::new(),
                 heart_state,
                 bound,
                 creaking_present: false,
@@ -391,6 +455,12 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
                 x: 0,
                 z: 0,
             });
+        }
+        if let Some(frame) = &mut ours {
+            if break_test.as_deref() == Some("creaking_trail") {
+                heart_effects.retain(|effect| effect.len() != 10);
+            }
+            frame.heart_effects = heart_effects;
         }
         // 位置、生命、动画和所有离散字段一律逐刻严格相等，没有任何放宽窗口。
         // 优先级修好后两条链同一刻起步，落刀、挥击冷却、位移都在同一刻对齐。
@@ -466,6 +536,7 @@ pub(super) fn replay_creaking(report: &mut Report, case: &CreakingCase) {
     report.label_break(
         before,
         &[
+            ("creaking_trail", "creaking_hurt"),
             ("creaking_uuid", "creaking_heart_"),
             ("creaking_free", "creaking_free_"),
             ("creaking_credit", "creaking_hurt_unowned"),

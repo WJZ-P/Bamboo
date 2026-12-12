@@ -4225,6 +4225,17 @@ pub(crate) fn send_particle_frames(
     frames: &[u8],
     position: mc_bamboo_core::Vec3,
 ) {
+    send_particle_frames_in_range(region, frames, position, 32.0);
+}
+
+/// 距离以接收者所在方块的中心为准，边界本身不算。
+/// Compare against the center of the recipient's block, excluding the boundary.
+pub(crate) fn send_particle_frames_in_range(
+    region: &mut Region,
+    frames: &[u8],
+    position: mc_bamboo_core::Vec3,
+    radius: f64,
+) {
     for player in region.players.values() {
         let block = mc_bamboo_core::BlockPos::containing(player.position());
         let center = mc_bamboo_core::Vec3::new(
@@ -4232,7 +4243,7 @@ pub(crate) fn send_particle_frames(
             f64::from(block.y) + 0.5,
             f64::from(block.z) + 0.5,
         );
-        if center.distance_to_sqr(position) < 32.0 * 32.0 {
+        if center.distance_to_sqr(position) < radius * radius {
             region.links.send_frames(player.id, frames);
         }
     }

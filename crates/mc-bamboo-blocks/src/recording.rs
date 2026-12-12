@@ -1286,6 +1286,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
         Effect::TrailParticle {
             position,
+            forced,
             target,
             color,
             duration,
@@ -1297,6 +1298,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             color.hash(&mut hasher);
             duration.hash(&mut hasher);
+            if forced {
+                forced.hash(&mut hasher);
+            }
         }
         Effect::Explode {
             center,

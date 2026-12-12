@@ -3346,7 +3346,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.with_block_entity::<
                 crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity,
                 _,
-            >(home, |heart, world| heart.creaking_hurt(world));
+            >(home, |heart, world| heart.creaking_hurt(world, me));
         }
         Command::FreezeWater { cells } => {
             let ice = BlockState(mc_bamboo_data::blocks::FROSTED_ICE);

@@ -1202,6 +1202,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::TrailParticle {
                 position,
+                forced,
                 target,
                 color,
                 duration,
@@ -1220,8 +1221,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 mc_bamboo_protocol::codec::write_varint(&mut options, duration);
                 let packet = mc_bamboo_protocol::packet::play::LevelParticles {
                     options: &options,
-                    override_limiter: false,
-                    always_show: false,
+                    override_limiter: forced,
+                    always_show: forced,
                     x: position.x,
                     y: position.y,
                     z: position.z,
@@ -1232,10 +1233,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count: 1,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                crate::entity_tracking::send_particle_frames(
+                crate::entity_tracking::send_particle_frames_in_range(
                     region,
                     &encode_frames(&packet),
                     position,
+                    if forced { 512.0 } else { 32.0 },
                 );
             }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。

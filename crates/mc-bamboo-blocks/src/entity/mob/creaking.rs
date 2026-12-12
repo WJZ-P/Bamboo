@@ -206,7 +206,8 @@ pub(super) fn hurt_server(
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     let protector = is_protector(me, home, ctx);
     if protector {
-        living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
+        mob.ambient_sound_time = -mob.mob_type.ambient_sound_interval();
+        living::make_sound(me, mob, "minecraft:entity.creaking.sway");
     }
     CreakingHurt::Hurt {
         notify: (protector && player_credit).then_some(home),
@@ -225,18 +226,15 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let can_move = check_can_move(me, mob, ctx);
     if was != can_move {
         living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
-        mob.events.push(super::MobEvent::Sound {
-            sound: if can_move {
+        living::make_sound(
+            me,
+            mob,
+            if can_move {
                 "minecraft:entity.creaking.unfreeze"
             } else {
                 "minecraft:entity.creaking.freeze"
             },
-            volume: 1.0,
-            pitch: 1.0,
-            position: me.position,
-            hostile: true,
-            seed: None,
-        });
+        );
         if !can_move {
             mob.xxa = 0.0;
             mob.zza = 0.0;
@@ -329,14 +327,7 @@ fn activate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, player: Ent
     }
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.creaking.active = true;
-    mob.events.push(super::MobEvent::Sound {
-        sound: "minecraft:entity.creaking.activate",
-        volume: 1.0,
-        pitch: 1.0,
-        position: Vec3::default(),
-        hostile: true,
-        seed: None,
-    });
+    living::make_sound(me, mob, "minecraft:entity.creaking.activate");
 }
 
 fn deactivate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
@@ -345,14 +336,7 @@ fn deactivate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     }
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.creaking.active = false;
-    mob.events.push(super::MobEvent::Sound {
-        sound: "minecraft:entity.creaking.deactivate",
-        volume: 1.0,
-        pitch: 1.0,
-        position: Vec3::default(),
-        hostile: true,
-        seed: None,
-    });
+    living::make_sound(me, mob, "minecraft:entity.creaking.deactivate");
 }
 
 /// `Creaking.doHurtTarget`：非活体返回假；挥击动画 15 刻 + 事件 4，再走
@@ -428,7 +412,7 @@ pub(crate) fn player_is_stuck_in_you(me: &Entity, mob: &mut Mob, world: &crate::
 /// The effects of `Creaking.tearDown()` before `remove(DISCARDED)`: two `block_crumble`
 /// bursts at the bounding-box centre (100 of pale oak wood, 10 of an awake creaking heart,
 /// spread 0.3 times each box side, speed 0), then the death sound.
-pub(crate) fn tear_down_effects(me: &Entity, mob: &mut Mob) {
+pub(crate) fn tear_down_effects(me: &mut Entity, mob: &mut Mob) {
     use crate::state::{BlockState, CREAKING_HEART_STATE, CreakingHeartState};
     use mc_bamboo_core::Axis;
     use mc_bamboo_data::{blocks, registries::particle_type};
@@ -454,7 +438,7 @@ pub(crate) fn tear_down_effects(me: &Entity, mob: &mut Mob) {
             count,
         });
     }
-    living::play_sound(me, mob, "minecraft:entity.creaking.death", 1.0, 1.0);
+    living::make_sound(me, mob, "minecraft:entity.creaking.death");
 }
 
 /// `Creaking.creakingDeathEffects(damageSource)`：`blameSourceForDamage` 记下责任方，
@@ -473,7 +457,7 @@ pub(crate) fn death_effects(
 ) {
     living::blame_source_for_damage(me, mob, ctx, &source);
     living::die(me, mob, ctx, source);
-    living::play_sound(me, mob, "minecraft:entity.creaking.twitch", 1.0, 1.0);
+    living::make_sound(me, mob, "minecraft:entity.creaking.twitch");
 }
 
 /// 逐刻对拍用的状态行。

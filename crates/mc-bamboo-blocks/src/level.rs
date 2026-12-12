@@ -3855,10 +3855,12 @@ pub enum Effect {
         travel: i32,
     },
     /// `sendParticles(TrailParticleOption(target, color, duration), x, y, z, 1, 0, 0, 0, 0)`：
-    /// 眼眸花开合时飘出的那一缕。游戏层发给 32 格内的玩家。
+    /// 眼眸花只发 32 格，嘎枝之心同时打开两个显示标志，范围 512 格。
     ///
-    /// The eyeblossom's transform trail, sent to players within 32 blocks.
+    /// Eyeblossoms use 32 blocks. Creaking hearts set both visibility flags and use 512.
     TrailParticle {
+        /// 同时设置 overrideLimiter 与 alwaysShow。 / Set both visibility flags.
+        forced: bool,
         position: mc_bamboo_core::Vec3,
         target: mc_bamboo_core::Vec3,
         color: i32,
