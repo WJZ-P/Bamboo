@@ -1102,6 +1102,17 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
+    /// 下落方块经过末地门时的目标维度。直接乘客尚未看过片尾时可能无法返回。
+    /// Destination for a falling block in an end portal, unless a passenger prevents the return.
+    fn falling_portal_target(&self, _passengers: &[i32]) -> Option<mc_bamboo_core::DimId> {
+        use mc_bamboo_core::DimId;
+        Some(if self.dimension().dim == DimId::End {
+            DimId::Overworld
+        } else {
+            DimId::End
+        })
+    }
+
     /// 是否有玩家正跟踪这个实体。 / Is any player tracking this entity?
     fn has_tracking_players(&self, _uid: EntityUid) -> bool {
         false

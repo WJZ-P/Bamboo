@@ -3032,6 +3032,9 @@ pub enum Command {
     EndGatewayTransit {
         entry: BlockPos,
     },
+    /// 移动和触块之后处理下落方块的传送与原身落地。
+    /// Process a falling block's portal and source landing after movement and contacts.
+    FinishFallingPortal,
     /// 末地传送门的计时到了，交给游戏层换维度（[`crate::Effect::EndPortalTransit`]）。
     ///
     /// The end portal timer fired; the game layer changes the dimension.
@@ -4518,6 +4521,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 entry,
             });
         }
+        Command::FinishFallingPortal => super::falling::finish_portal(me, world),
         Command::EndPortalTransit => {
             world.push_effect(crate::Effect::EndPortalTransit { entity: me.id });
         }

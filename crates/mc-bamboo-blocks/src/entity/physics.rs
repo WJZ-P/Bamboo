@@ -1200,6 +1200,12 @@ enum ContactKind {
 }
 
 impl InsideTriggers {
+    pub(super) fn touches_gateway(&self) -> bool {
+        self.portals
+            .iter()
+            .any(|(_, kind)| *kind == PortalKind::EndGateway)
+    }
+
     /// 船需要先装回局部状态才能处理火焰伤害。
     /// A boat must restore its local state before applying fire damage.
     pub(super) fn has_fire_damage(&self) -> bool {

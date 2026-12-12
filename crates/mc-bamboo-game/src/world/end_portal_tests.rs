@@ -249,6 +249,36 @@ fn a_player_walks_into_the_end_onto_the_platform() {
     );
 }
 
+#[test]
+fn falling_sand_lands_at_source_and_arrives_on_the_end_platform() {
+    let (mut server, client) = precise_world();
+    let pos = BlockPos::new(4, -60, 4);
+    let region = region_of(&mut server, client.id);
+    put(region, pos.above(), blocks::END_PORTAL);
+    let mut sand = Entity::falling_block(pos.offset(0, 3, 0), BlockState(blocks::SAND));
+    sand.delta.y = -3.0;
+    let id = region.entities.spawn_row(sand.split());
+    server.tick();
+    let source = region_of(&mut server, client.id);
+    assert_eq!(source.chunks.block(pos), Some(blocks::SAND));
+    assert!(source.entities.public_at(id).is_none());
+    for _ in 0..40 {
+        for island in server.world.islands.iter() {
+            if dim_of(island.id) == DimId::End
+                && let Some(row) = island.region.entities.public_at(id)
+            {
+                assert_eq!(row.position, Vec3::new(100.5, 50.0, 0.5));
+                assert!(
+                    matches!(&row.kind, mc_bamboo_blocks::entity::KindPublic::FallingBlock { state, .. } if state.is(blocks::SAND))
+                );
+                return;
+            }
+        }
+        server.tick();
+    }
+    panic!("下落方块没有到达末地");
+}
+
 /// 物品和猪走进主世界的末地传送门：下一刻离开主世界，落在 `END_SPAWN_POINT` 的底部中心
 /// （不往下一格），猪朝西。改坏确认：按玩家的落点往下一格时落低了。
 ///

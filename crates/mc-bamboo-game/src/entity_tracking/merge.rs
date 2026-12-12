@@ -472,7 +472,66 @@ mod tests {
         let removal = packet_body(&RemoveEntities {
             entity_ids: &[FIRST_ENTITY_ID],
         });
-        assert_eq!(result.2.iter().filter(|p| **p == removal).count(), 1);
+        assert_eq!(result.1, 1);
+        assert_eq!(result.2, [removal]);
+    }
+
+    #[test]
+    fn falling_portal_keeps_the_pre_drag_copy_for_drops_and_return_trips() {
+        use mc_bamboo_core::DimId;
+        use mc_bamboo_data::blocks;
+        for threads in [0, 2] {
+            for (dim, air, cooldown) in [
+                (DimId::Overworld, false, false),
+                (DimId::Overworld, true, false),
+                (DimId::End, false, false),
+                (DimId::Overworld, false, true),
+            ] {
+                let (mut region, capture) = scene();
+                region.dim = dim;
+                region.facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+                let pos = BlockPos::new(2, -60, 0);
+                if air {
+                    region.chunks.set_block(pos.below(), blocks::AIR);
+                } else {
+                    region.chunks.set_block(pos, blocks::TORCH);
+                }
+                region.chunks.set_block(pos.above(), blocks::END_PORTAL);
+                let mut sand = Entity::falling_block(pos.offset(0, 3, 0), BlockState(blocks::SAND));
+                sand.delta.y = -3.0;
+                sand.portal_cooldown = i32::from(cooldown);
+                let id = region.entities.spawn_row(sand.split());
+                sync(&mut region);
+                capture.take(&mut region);
+                interaction::run_entity_ticks(threads, &mut region, None);
+                assert_eq!(
+                    capture.take(&mut region),
+                    [packet_body(&RemoveEntities { entity_ids: &[id] })]
+                );
+                assert_eq!(region.entities.iter().filter(|e| matches!(&e.kind, EntityKind::Item(i) if i.stack.item == items::SAND)).count(), usize::from(!air));
+                assert_eq!(region.dimension_departures.len(), usize::from(!cooldown));
+                if let Some(trip) = region.dimension_departures.pop() {
+                    assert_eq!(
+                        trip.to,
+                        if dim == DimId::End {
+                            DimId::Overworld
+                        } else {
+                            DimId::End
+                        }
+                    );
+                    let copy = trip.rows.into_iter().next().unwrap().into_entity();
+                    assert_eq!(copy.id, id);
+                    assert_eq!(copy.portal_cooldown, 300);
+                    assert!(
+                        matches!(copy.kind, EntityKind::FallingBlock(data) if data.time == 1 && data.state.is(blocks::SAND))
+                    );
+                    assert_eq!(copy.delta.y, if air { -3.04 } else { 0.0 });
+                }
+            }
+            if threads != 0 {
+                interaction::release_local_entity_pool();
+            }
+        }
     }
 
     #[test]

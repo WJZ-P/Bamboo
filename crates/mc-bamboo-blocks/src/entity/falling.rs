@@ -38,7 +38,6 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         me.discard();
         return;
     }
-    let entity_drops = ctx.blocks().block_game_rules().entity_drops;
     data.time += 1;
     me.apply_gravity();
     let movement = me.delta;
@@ -49,8 +48,66 @@ pub(crate) fn tick_falling_block(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         data.state = updated.state;
         data.cancel_drop = updated.cancel_drop;
     }
-    me.apply_effects_from_blocks(ctx.blocks()).emit(me, ctx);
-    // `handlePortal` 不在范围里。
+    let contacts = me.apply_effects_from_blocks(ctx.blocks());
+    // 并行驱动到落地阶段才确认折跃门是否接纳本次触碰。
+    // Parallel ticks resolve gateway admission when applying the contact commands.
+    let gateway = contacts.touches_gateway();
+    contacts.emit(me, ctx);
+    if gateway || !crate::portal_travel::PortalState::idle(me.portal_cooldown, me.portal_process) {
+        me.kind = EntityKind::FallingBlock(data);
+        ctx.emit(Command::FinishFallingPortal, me);
+    } else {
+        finish_tick(me, data, ctx);
+    }
+}
+
+pub(super) fn finish_portal(me: &mut Entity, world: &mut World) {
+    use crate::portal_travel::{DelayKind, PortalKind, PortalState};
+
+    let EntityKind::FallingBlock(data) = me.kind.clone() else {
+        return;
+    };
+    let can_use = me.vehicle.is_none() && !me.removed;
+    let entry = PortalState::run(&mut me.portal_cooldown, &mut me.portal_process, |state| {
+        state.tick(
+            can_use,
+            0,
+            DelayKind::Other {
+                first_passenger_is_player: me
+                    .passengers
+                    .first()
+                    .is_some_and(|&id| id < super::FIRST_ENTITY_ID),
+            },
+        )
+    });
+    if let Some(entry) = entry {
+        let kind = me.portal_process.map(|process| process.kind);
+        if kind != Some(PortalKind::End) {
+            super::ctx::apply(Command::portal_transit(kind, entry), me, world);
+            return;
+        }
+        if let Some(to) = world.level().falling_portal_target(&me.passengers) {
+            world.push_effect(crate::Effect::EndPortalTransit { entity: me.id });
+            if to != world.level().dimension().dim {
+                // 传送交接保留反弹和阻尼前的行。已离表的原身只执行这一刻剩下的落地或掉落。
+                // Hand off the pre-bounce, pre-drag row. Only the detached original finishes this tick.
+                world.end_tracking(me.id);
+                let mut original = me.clone();
+                original.removed = true;
+                finish_tick(
+                    &mut original,
+                    data,
+                    &mut super::ctx::PreciseCtx::new(world, me.id),
+                );
+            }
+            return;
+        }
+    }
+    finish_tick(me, data, &mut super::ctx::PreciseCtx::new(world, me.id));
+}
+
+fn finish_tick(me: &mut Entity, data: FallingBlock, ctx: &mut dyn EntityCtx) {
+    let entity_drops = ctx.blocks().block_game_rules().entity_drops;
     let mut pos = me.block_position();
     let is_concrete = data.state.is_a(BlockAncestor::ConcretePowderBlock);
     let mut stuck_in_water = is_concrete && ctx.blocks().fluid_state(pos).is_water();
@@ -149,7 +206,7 @@ pub(crate) fn land_falling_block(
         if world.set_block_and_update(pos, placed) {
             // 两个包都读放置后的世界，onLand 还可能把混凝土粉末变成混凝土。
             // Both packets read back the placement before onLand can harden concrete powder.
-            if world.level().has_tracking_players(me.id) {
+            if !me.removed && world.level().has_tracking_players(me.id) {
                 world.push_effect(crate::Effect::FallingBlockLanded {
                     entity: me.id,
                     pos,

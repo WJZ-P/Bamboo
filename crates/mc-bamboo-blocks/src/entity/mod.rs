@@ -448,9 +448,10 @@ impl EntityKind {
         };
         match self {
             Self::Item(_) => Some(generic),
-            Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_)
-                if kind == PortalKind::EndGateway =>
-            {
+            Self::FallingBlock(_) if matches!(kind, PortalKind::End | PortalKind::EndGateway) => {
+                Some(generic)
+            }
+            Self::Tnt(_) | Self::ExperienceOrb(_) if kind == PortalKind::EndGateway => {
                 Some(generic)
             }
             Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
@@ -1031,9 +1032,10 @@ impl Entity {
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
         // On transit vanilla copies the entity inside `baseTick`, so stop here
         // instead of advancing source-dimension physics first.
-        if let Some(delay) = self
-            .kind
-            .portal_delay(crate::portal_travel::PortalKind::EndGateway)
+        if !self.kind.is_falling_block()
+            && let Some(delay) = self
+                .kind
+                .portal_delay(crate::portal_travel::PortalKind::EndGateway)
             && self.handle_portal(ctx, delay)
         {
             return;

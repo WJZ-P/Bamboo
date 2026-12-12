@@ -365,6 +365,24 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn falling_portal_target(&self, passengers: &[i32]) -> Option<mc_bamboo_core::DimId> {
+        use mc_bamboo_core::DimId;
+        if self.dimension.dim != DimId::End {
+            return Some(DimId::End);
+        }
+        let to = self.loot_global.spawn.dim;
+        if to == DimId::Overworld
+            && passengers.iter().any(|&uid| {
+                self.players
+                    .get(&PlayerId(uid))
+                    .is_some_and(|p| !p.carried_save.seen_credits())
+            })
+        {
+            return None;
+        }
+        Some(to)
+    }
+
     fn has_tracking_players(&self, uid: i32) -> bool {
         self.player_side
             .as_ref()
