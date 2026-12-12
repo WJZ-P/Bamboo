@@ -8,18 +8,18 @@ use crate::world_options::FlatSettings;
 
 const Y_SIZE: i32 = (1 << 12) - 32;
 
-pub(super) fn preset(value: &Value) -> Result<String, String> {
+pub(super) fn preset(value: &Value, biomes: &[&str]) -> Result<String, String> {
     let display = value["display"]
         .as_str()
         .and_then(ident::parse)
         .ok_or("expected display item")?;
     mc_bamboo_data::item_id_by_name(&display)
         .ok_or_else(|| format!("unknown display item {display}"))?;
-    settings(&value["settings"])?;
+    settings(&value["settings"], biomes)?;
     Ok(value.to_string())
 }
 
-pub(super) fn settings(value: &Value) -> Result<FlatSettings, String> {
+pub(super) fn settings(value: &Value, biomes: &[&str]) -> Result<FlatSettings, String> {
     let mut settings = value.clone();
     for flag in ["features", "lakes"] {
         if settings.get(flag).is_some_and(|v| !v.is_boolean()) {
@@ -50,5 +50,7 @@ pub(super) fn settings(value: &Value) -> Result<FlatSettings, String> {
             .and_then(ident::parse)
             .map_or(Value::Null, Value::String);
     }
-    FlatSettings::parse(&settings.to_string())
+    FlatSettings::parse_with_biomes(&settings.to_string(), |name| {
+        biomes.iter().position(|k| *k == name).map(|i| i as u32)
+    })
 }

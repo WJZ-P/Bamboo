@@ -650,6 +650,8 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut state_holders = None;
     let mut generation = generation::Tables::default();
     let mut dimensions = generation::Dimensions::default();
+    let biome_files = effective(&resources, biomes::REGISTRY);
+    let biome_keys: Vec<_> = biome_files.iter().map(|(key, _)| key.as_str()).collect();
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -826,13 +828,14 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                     &resources,
                     table.name,
                     &files,
+                    &biome_keys,
                     &mut errors,
                     &mut unsupported,
                 );
             }
             "minecraft:worldgen/flat_level_generator_preset" => {
                 let decoded = decode_table(table.name, &files, &mut errors, |value| {
-                    flat::preset(value).map(|text| (text, Tag::Byte(0)))
+                    flat::preset(value, &biome_keys).map(|text| (text, Tag::Byte(0)))
                 });
                 let (keys, texts) = decoded.values.into_iter().unzip();
                 tables.keyed.push(KeyedTable::new(

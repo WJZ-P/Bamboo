@@ -972,6 +972,7 @@ impl World {
         // `server.properties` only applies to a fresh world.
         let saved = save.as_ref().and_then(|session| session.loaded_world_gen());
         let mut world_gen = saved.unwrap_or(&config.world_gen).clone();
+        world_gen.bind_generation(global.packs.data.generation.as_ref(), saved.is_none());
         let definitions = global
             .packs
             .data
@@ -990,9 +991,6 @@ impl World {
         }
         if let Some(d) = definitions {
             d.bake(&mut world_gen);
-        }
-        if let Some(generation) = &global.packs.data.generation {
-            world_gen.generation = Some(Arc::clone(generation));
         }
         let staged = !infinite_flat
             && (!world_gen.level_type.is_flat()

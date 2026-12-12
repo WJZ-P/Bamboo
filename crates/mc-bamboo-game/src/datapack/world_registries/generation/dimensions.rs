@@ -49,6 +49,7 @@ impl Dimensions {
         resources: &ResourceManager,
         registry: &'static str,
         files: &[(String, Resource)],
+        biomes: &[&str],
         errors: &mut Vec<String>,
         unsupported: &mut Vec<Change>,
     ) {
@@ -63,9 +64,9 @@ impl Dimensions {
             };
             let parsed = read(file).and_then(|value| {
                 if registry == WORLD_PRESET {
-                    preset(&value)
+                    preset(&value, biomes)
                 } else {
-                    stem(key, &value)
+                    stem(key, &value, biomes)
                 }
             });
             match parsed {
@@ -85,6 +86,15 @@ impl Dimensions {
 
     pub(crate) fn preset(&self, config: &mut WorldGenConfig, request: Option<&PresetSelection>) {
         let key = request.map_or_else(|| config.level_type.id(), |r| r.key.as_str());
+        if let Some(json) = request.and_then(|r| r.deferred_flat.as_deref())
+            && let Some(table) = config.biomes()
+            && let Ok(flat) =
+                FlatSettings::parse_with_biomes(json, |name| table.id(&ident::parse(name)?))
+        {
+            config.flat = flat;
+            config.level_type = LevelType::Flat;
+            return;
+        }
         let generator = self.presets.get(key).or_else(|| {
             if LevelType::from_level_id(key).is_none() {
                 self.presets.get(LevelType::Normal.id())
@@ -113,7 +123,7 @@ fn key(value: &Value) -> Option<String> {
     value.as_str().and_then(ident::parse)
 }
 
-fn preset(value: &Value) -> Result<Option<Generator>, String> {
+fn preset(value: &Value, biomes: &[&str]) -> Result<Option<Generator>, String> {
     let dimensions = value["dimensions"]
         .as_object()
         .ok_or("missing dimensions")?;
@@ -137,7 +147,7 @@ fn preset(value: &Value) -> Result<Option<Generator>, String> {
         if std::mem::replace(&mut seen[dim.index()], true) {
             return Err(format!("duplicate dimension {name}"));
         }
-        let Some(generator) = stem(name, value)? else {
+        let Some(generator) = stem(name, value, biomes)? else {
             return Ok(None);
         };
         if dim == DimId::Overworld {
@@ -147,7 +157,7 @@ fn preset(value: &Value) -> Result<Option<Generator>, String> {
     Ok(overworld)
 }
 
-fn stem(name: &str, value: &Value) -> Result<Option<Generator>, String> {
+fn stem(name: &str, value: &Value, biomes: &[&str]) -> Result<Option<Generator>, String> {
     let Some(dim) = DimId::from_key(name) else {
         return Ok(None);
     };
@@ -157,7 +167,7 @@ fn stem(name: &str, value: &Value) -> Result<Option<Generator>, String> {
     let generator = &value["generator"];
     match key(&generator["type"]).as_deref() {
         Some("minecraft:flat") if dim == DimId::Overworld => {
-            return flat::settings(&generator["settings"])
+            return flat::settings(&generator["settings"], biomes)
                 .map(Generator::Flat)
                 .map(Some);
         }

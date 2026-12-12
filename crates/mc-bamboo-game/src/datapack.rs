@@ -562,8 +562,11 @@ impl PackState {
             .filter(|data| crate::world_gen_settings::decode(data).is_some());
         let mut config = saved
             .as_ref()
-            .and_then(crate::world_gen_settings::decode)
+            .and_then(|data| {
+                crate::world_gen_settings::decode_in(data, self.data.generation.as_deref())
+            })
             .unwrap_or_else(|| new_world.clone());
+        config.bind_generation(self.data.generation.as_ref(), saved.is_none());
         let preset = saved
             .is_none()
             .then(|| selection.map_or_else(|| new_world.level_type.id(), |s| s.key.as_str()));

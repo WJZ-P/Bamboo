@@ -318,7 +318,7 @@ impl SaveSession {
         let stored_world_gen_tag = read_saved_data(&dir, "minecraft:world_gen_settings");
         let stored_world_gen = stored_world_gen_tag
             .as_ref()
-            .and_then(crate::world_gen_settings::decode);
+            .and_then(|tag| crate::world_gen_settings::decode_in(tag, generation(&validated)));
         // 老存档只写了主世界的 `LevelStem`：写回时补上下界和末地（三个维度一直存在）。
         // Older saves only wrote the overworld stem: add the nether and end on
         // write-back (all three dimensions always exist).
@@ -1648,6 +1648,115 @@ mod missing_enabled_pack {
                 .contains("minecraft:dimension minecraft:overworld")
         );
         assert_eq!(snapshot(dir.root()), before);
+    }
+
+    #[test]
+    fn flat_biome_keys_survive_world_reopen_and_missing_keys_stop_before_writes() {
+        use crate::world_options::{PresetSelection, WorldGenConfig};
+        use mc_bamboo_data::registries::biome;
+        use mc_bamboo_storage::world_dir::read_saved_data_at;
+        let tmp = D6TempDir::new("saved-biome");
+        let dir = WorldDir::new(&tmp.0);
+        let entry = "data/probe/worldgen/biome/aaa.json";
+        let plains = core_definition("minecraft/worldgen/biome/plains.json");
+        let settings = r#"{"layers":[{"block":"minecraft:stone","height":3}],"biome":"probe:aaa","structure_overrides":[]}"#;
+        let open = |selection: Option<PresetSelection>| {
+            let (_sender, receiver) = inbound::channel();
+            World::new(
+                WorldConfig {
+                    world_dir: Some(dir.root().to_owned()),
+                    world_gen: WorldGenConfig {
+                        seed: 1234,
+                        generate_structures: false,
+                        ..Default::default()
+                    },
+                    world_preset: selection,
+                    ..Default::default()
+                },
+                receiver,
+            )
+        };
+        let saved = || read_saved_data_at(&dir.saved_data("minecraft:world_gen_settings")).unwrap();
+        write_pack(&dir, "frost", &[(entry, plains)]);
+        let world = open(Some(PresetSelection::from_properties("flat", settings)));
+        let config = &world.master.global.world_gen;
+        assert_eq!(config.flat.biome, 0);
+        assert_eq!(config.flat.layers, [(mc_bamboo_data::blocks::STONE, 3)]);
+        assert_eq!(config.biome_name(0), Some("probe:aaa"));
+        world.run();
+        let original = saved();
+        let refs = crate::world_gen_settings::references(&original);
+        assert!(
+            refs.references
+                .iter()
+                .any(|r| r.registry == "minecraft:worldgen/biome" && r.key == "probe:aaa")
+        );
+        write_pack(
+            &dir,
+            "frost",
+            &[
+                (entry, plains),
+                ("data/probe/worldgen/biome/aa.json", plains),
+            ],
+        );
+        let world = open(None);
+        let config = &world.master.global.world_gen;
+        assert_eq!(config.flat.biome, 1);
+        let chunk = crate::worldgen::generate_biomes(config, 0, 0).unwrap();
+        assert!(chunk.biomes.iter().flatten().all(|&id| id == 1));
+        world.run();
+        assert_eq!(saved(), original);
+        write_pack(&dir, "frost", &[]);
+        let before = snapshot(dir.root());
+        let error = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(
+                dir,
+                level,
+                2,
+                &WorldGenConfig::default(),
+                None,
+                None,
+            )
+        })
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(
+            error.contains("minecraft:worldgen/biome probe:aaa"),
+            "{error}"
+        );
+        assert_eq!(before, snapshot(dir.root()));
+
+        let old = D6TempDir::new("old-plains");
+        let dir = WorldDir::new(&old.0);
+        fs::create_dir_all(dir.root()).unwrap();
+        save_level_data(
+            &dir,
+            &LevelData {
+                data_packs: Some(DataPacks {
+                    enabled: vec!["vanilla".into(), "file/frost".into()],
+                    disabled: vec![],
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let core = WorldGenConfig::default();
+        mc_bamboo_storage::world_dir::write_saved_data(
+            &dir,
+            "minecraft:world_gen_settings",
+            &crate::world_gen_settings::encode(&core),
+        )
+        .unwrap();
+        write_pack(&dir, "frost", &[(entry, plains)]);
+        let (session, _) = super::SaveSession::open_with(dir.root(), |dir, level| {
+            crate::datapack::PackState::open_world(dir, level, 2, &core, None, None)
+        })
+        .unwrap();
+        assert_eq!(
+            session.loaded_world_gen().unwrap().flat.biome,
+            biome::PLAINS as u32 + 1
+        );
     }
 
     #[test]
