@@ -711,30 +711,37 @@ pub fn matching_slot(name: &str, slot: EquipmentSlot) -> bool {
 ///
 /// The enchantments on one item, in `ItemEnchantments.entrySet` order.
 pub fn enchantments_of(stack: &ItemStack) -> Vec<(&'static str, i32)> {
+    let mut out = Vec::new();
+    visit_enchantments(stack, |name, level| out.push((name, level)));
+    out
+}
+
+fn visit_enchantments(stack: &ItemStack, mut visit: impl FnMut(&'static str, i32)) {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
-        return Vec::new();
+        return;
     };
     let Some(ComponentValue::Enchantments(levels)) =
         defaults::resolve(stack.item, &patch, kinds::ENCHANTMENTS)
     else {
-        return Vec::new();
+        return;
     };
+    if levels.is_empty() {
+        return;
+    }
     let Some(registry) = SYNCED_REGISTRIES
         .iter()
         .find(|registry| registry.name == "minecraft:enchantment")
     else {
-        return Vec::new();
+        return;
     };
-    levels
-        .iter()
-        .filter_map(|&(id, level)| {
-            let name = usize::try_from(id)
-                .ok()
-                .and_then(|index| registry.entries.get(index))
-                .copied()?;
-            Some((name, level))
-        })
-        .collect()
+    for &(id, level) in levels {
+        if let Some(&name) = usize::try_from(id)
+            .ok()
+            .and_then(|index| registry.entries.get(index))
+        {
+            visit(name, level);
+        }
+    }
 }
 
 /// 按官方 `EquipmentSlot.VALUES` 顺序整理装备上的附魔，供 [`run_location_changed`] /
@@ -745,16 +752,29 @@ pub fn enchantments_of(stack: &ItemStack) -> Vec<(&'static str, i32)> {
 pub fn equipped_enchantments(
     stacks: &[(EquipmentSlot, &ItemStack)],
 ) -> Vec<(EquipmentSlot, &'static str, i32)> {
+    equipped_in_slot_order(
+        SLOTS
+            .into_iter()
+            .filter_map(|slot| stacks.iter().find(|(s, _)| *s == slot).copied()),
+    )
+}
+
+/// 按槽号递增、每槽至多一次的装备可以直接遍历。
+///
+/// Visit equipment already ordered by slot, with at most one entry per slot.
+pub(super) fn equipped_in_slot_order<'a>(
+    stacks: impl Iterator<Item = (EquipmentSlot, &'a ItemStack)>,
+) -> Vec<(EquipmentSlot, &'static str, i32)> {
     let mut out = Vec::new();
-    for slot in SLOTS {
-        let Some((_, stack)) = stacks.iter().find(|(s, _)| *s == slot) else {
+    for (slot, stack) in stacks {
+        if *stack == ItemStack::empty() {
             continue;
-        };
-        for (name, level) in enchantments_of(stack) {
+        }
+        visit_enchantments(stack, |name, level| {
             if level > 0 && matching_slot(name, slot) {
                 out.push((slot, name, level));
             }
-        }
+        });
     }
     out
 }

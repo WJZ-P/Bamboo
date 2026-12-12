@@ -8,7 +8,7 @@
 
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{blocks, tags::block_tags};
-use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+use mc_bamboo_protocol::packet::play::EquipmentSlot;
 
 use crate::{
     entity::{
@@ -44,11 +44,7 @@ pub fn entity_state(me: &Entity, view: &dyn BlockView) -> fx::EntityState {
 ///
 /// Collect recognised enchantments on current equipment in vanilla slot order.
 pub fn equipped(mob: &Mob) -> Vec<(EquipmentSlot, &'static str, i32)> {
-    let stacks: Vec<(EquipmentSlot, &ItemStack)> = equipment::SLOTS
-        .iter()
-        .map(|&slot| (slot, mob.equipment.get(slot)))
-        .collect();
-    fx::equipped_enchantments(&stacks)
+    fx::equipped_in_slot_order(mob.equipment.iter())
 }
 
 /// `LivingEntity.onChangedBlock` → `EnchantmentHelper.runLocationChangedEffects`（全装备）。

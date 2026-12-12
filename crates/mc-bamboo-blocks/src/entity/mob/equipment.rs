@@ -1146,6 +1146,30 @@ mod tests {
         stack
     }
 
+    #[test]
+    fn ordered_enchantment_scan_tracks_slot_changes_and_skips_empty_stacks() {
+        use super::super::{Mob, MobType, enchantment_effects as fx, enchantment_wiring::equipped};
+        use EquipmentSlot::{Feet, Head};
+
+        let mut mob = Mob::new(MobType::Zombie);
+        assert!(equipped(&mob).is_empty());
+        let boots = enchanted_item(mc_bamboo_data::items::IRON_BOOTS, fx::SOUL_SPEED, 2);
+        let other = enchanted_item(mc_bamboo_data::items::IRON_BOOTS, fx::FROST_WALKER, 1);
+        mob.equipment.set(Head, other.clone());
+        assert!(equipped(&mob).is_empty());
+        mob.equipment.set(Feet, boots.clone());
+        let expected = [(Feet, fx::SOUL_SPEED, 2)];
+        assert_eq!(equipped(&mob), expected);
+        assert_eq!(
+            fx::equipped_enchantments(&[(Head, &other), (Feet, &boots), (Feet, &other)]),
+            expected
+        );
+        mob.equipment.set(Feet, other);
+        assert_eq!(equipped(&mob), [(Feet, fx::FROST_WALKER, 1)]);
+        mob.equipment.set(Feet, ItemStack::empty());
+        assert!(equipped(&mob).is_empty());
+    }
+
     /// `stack_modifiers` 里只看附魔那部分（物品自己的 `attribute_modifiers` 也会在结果里）。
     fn enchant_modifiers(stack: &ItemStack, slot: EquipmentSlot) -> Vec<(i32, Modifier)> {
         stack_modifiers(stack, slot)
