@@ -529,6 +529,9 @@ pub struct LootParams<'w> {
     pub origin: Option<Position>,
     pub block_state: Option<BlockState>,
     pub block_entity: Option<BlockEntityView>,
+    /// 槽位来源的容器参数，保留空槽。
+    /// The container parameter for slot sources, including empty slots.
+    pub container_slots: Option<&'w [LootStack]>,
     pub tool: Option<LootStack>,
     pub this_entity: Option<EntityView>,
     pub interacting_entity: Option<EntityView>,

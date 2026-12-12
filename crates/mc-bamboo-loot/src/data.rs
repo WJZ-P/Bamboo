@@ -774,6 +774,12 @@ impl LootData {
     /// 按名字取槽位来源的 JSON。
     ///
     /// The JSON of a slot source by name.
+    pub(crate) fn slot_source_tag(&self, name: &str) -> Option<&[String]> {
+        self.layers.tags[Kind::SlotSource.index()]
+            .get(name)
+            .map(Vec::as_slice)
+    }
+
     pub(crate) fn slot_source(&self, name: &str) -> Option<Arc<Value>> {
         self.element(Kind::SlotSource, &self.slot_sources, name, root_slot_source)
             .ok()

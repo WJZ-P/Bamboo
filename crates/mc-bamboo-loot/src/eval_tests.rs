@@ -2094,3 +2094,41 @@ fn copy_custom_data_visits_list_matches_and_creates_filtered_parents() {
         }))
     );
 }
+
+#[test]
+fn loot_slot_sources_filter_and_limit_before_copying_items() {
+    let mut params = params();
+    let mut player = EntityView::new(0);
+    player.slots.insert(0, LootStack::empty());
+    player.slots.insert(1, LootStack::new(items::STONE, 4));
+    player.slots.insert(2, LootStack::new(items::DIRT, 2));
+    let mut box_stack = LootStack::new(items::SHULKER_BOX, 1);
+    box_stack.set_component(
+        "minecraft:container",
+        json!([{"slot":1,"item":{"id":"minecraft:apple"}}]),
+    );
+    player.slots.insert(3, box_stack);
+    params.this_entity = Some(player);
+    let origin = json!({"type":"minecraft:slot_range","source":"this","slots":"hotbar.*"});
+    let limit =
+        |source: Value| json!({"type":"minecraft:limit_slots","limit":1,"slot_source":source});
+    let contents =
+        json!({"type":"minecraft:contents","component":"minecraft:container","slot_source":origin});
+    let filter = json!({"type":"minecraft:filtered","item_filter":{"items":"minecraft:dirt"},"slot_source":origin});
+    let table = LootTable::parse(&json!({
+        "pools":[{"rolls":1,"entries":[{"type":"minecraft:slots","slot_source":[
+            limit(origin), limit(filter), limit(contents.clone()), contents,
+            {"type":"minecraft:slot_range","slots":"container.1"}
+        ]}]}]
+    }))
+    .unwrap();
+    let container = [LootStack::empty(), LootStack::new(items::CARROT, 3)];
+    params.container_slots = Some(&container);
+    let stacks = table
+        .get_random_items(&params, &LegacyRandom::new(1))
+        .unwrap();
+    assert_eq!(
+        stacks.iter().map(|s| (s.item, s.count)).collect::<Vec<_>>(),
+        [(items::DIRT, 2), (items::APPLE, 1), (items::CARROT, 3)]
+    );
+}
