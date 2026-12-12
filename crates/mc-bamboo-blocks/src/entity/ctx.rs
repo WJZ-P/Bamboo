@@ -3602,7 +3602,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::hanging::apply_drop_command(world, me, drop);
         }
         Command::DropItem { stack } => {
-            world.spawn_at_location(me.position, stack);
+            world.drop_from_entity(me, me.position, stack);
         }
         Command::Snowflake(flake) => world.push_effect(crate::Effect::Snowflake(flake)),
         Command::HurtShulkerBullet { pos, silent } => {
@@ -3650,11 +3650,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             } else {
                 // `new ItemEntity(level, getX(), getY(), getZ(), stack)`：实体脚底坐标。
                 // `new ItemEntity(level, getX(), getY(), getZ(), stack)`: exact entity position.
-                world.spawn_at_location(me.position, ItemStack::new(items::WITHER_ROSE, 1));
+                world.drop_from_entity(me, me.position, ItemStack::new(items::WITHER_ROSE, 1));
             }
         }
         Command::DropTridentItem { stack } => {
-            world.spawn_at_location(
+            world.drop_from_entity(
+                me,
                 me.position.add(Vec3::new(0.0, f64::from(0.1_f32), 0.0)),
                 stack,
             );
@@ -3695,7 +3696,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::DropMobLoot(loot) => {
             for stack in world.mob_loot_drops(loot, me.position) {
-                world.spawn_at_location(me.position, stack);
+                world.drop_from_entity(me, me.position, stack);
             }
         }
         Command::AwardKillScore {
@@ -4097,7 +4098,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DropEntityLoot(request) => {
             let origin = request.origin;
             for stack in world.entity_loot_drops(request) {
-                world.spawn_at_location(origin, stack);
+                world.drop_from_entity(me, origin, stack);
             }
         }
         Command::DropGiftAt { request, at } => {
@@ -4547,7 +4548,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::DropAtLocation { pos, stack } => {
-            world.spawn_at_location(pos, stack);
+            world.drop_from_entity(me, pos, stack);
         }
         Command::SetBedOccupied { pos, occupied } => {
             if occupied {

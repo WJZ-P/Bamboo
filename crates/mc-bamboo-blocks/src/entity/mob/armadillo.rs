@@ -662,7 +662,7 @@ pub(crate) fn apply_brush(
     };
     let origin = request.origin;
     for stack in world.entity_loot_drops(request) {
-        world.spawn_at_location(origin, stack);
+        world.drop_from_entity(entity, origin, stack);
     }
     entity.with_mob(|me, mob| {
         living::play_sound(me, mob, "minecraft:entity.armadillo.brush", 1.0, 1.0);

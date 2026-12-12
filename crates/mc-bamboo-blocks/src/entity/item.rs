@@ -1278,6 +1278,23 @@ impl World<'_> {
         self.with_entity_mut(id, &mut |entity| entity.delta = velocity);
     }
 
+    pub(crate) fn drop_from_entity(
+        &mut self,
+        source: &super::Entity,
+        position: Vec3,
+        stack: ItemStack,
+    ) -> Option<i32> {
+        use super::hooks::{self, EntityEvent};
+        let hooks = self.level().entity_hooks();
+        if hooks.mask & hooks::DROP_ITEM != 0
+            && !stack.is_empty()
+            && hooks.notify(hooks::drop_subject(source), EntityEvent::DropItem(&stack))
+        {
+            return None;
+        }
+        self.spawn_at_location(position, stack)
+    }
+
     /// `Entity.spawnAtLocation`：用物品自己的随机速度，拾取延迟 10。
     ///
     /// `Entity.spawnAtLocation`: the new item's own random velocity, pickup delay 10.

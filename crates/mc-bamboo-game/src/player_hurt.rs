@@ -8,6 +8,7 @@
 //! Applies one player hurt: state, packets, knockback and the per-tick
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
 use mc_bamboo_blocks::level::{AcceptedHit, PendingGameEvent, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
@@ -604,12 +605,16 @@ pub(crate) fn knock_back_player(
         } else {
             delta.y
         };
-        player.motion.delta = Vec3::new(
+        let velocity = Vec3::new(
             delta.x / 2.0 - dx / length * strength,
             dy,
             delta.z / 2.0 - dz / length * strength,
         );
-        player.motion.delta
+        if rejects_knockback(&parts.entities.hooks, player, strength, velocity) {
+            return None;
+        }
+        player.motion.delta = velocity;
+        velocity
     };
     let packet = crate::links::encode_frames(&SetEntityMotion {
         entity_id: id.0,
@@ -989,7 +994,7 @@ fn hurt_player_damage(
         // 之后才播死亡 / 受伤音效；挡下的那一下击退照推，但不 `indicateDamage`。
         if outcome.knockback {
             let player = parts.players.get_mut(&id).expect("玩家刚才还在");
-            knockback(player, &source, position, random);
+            knockback(&parts.entities.hooks, player, &source, position, random);
             if !shield_blocked {
                 parts.links.send(
                     id,
@@ -1320,6 +1325,7 @@ pub(crate) fn hurt_yaw(player: &Player) -> f32 {
 /// `LivingEntity.knockback`：0.4 强度，方向是来源位置减玩家位置。
 /// 方向退化成 0 时从玩家随机源取两对数，和官方一致。
 fn knockback(
+    hooks: &hooks::EntityHooks,
     player: &mut Player,
     source: &DamageSource,
     position: Vec3,
@@ -1354,7 +1360,24 @@ fn knockback(
     } else {
         delta.y
     };
-    player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
+    let velocity = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
+    if !rejects_knockback(hooks, player, strength, velocity) {
+        player.motion.delta = velocity;
+    }
+}
+
+#[inline]
+fn rejects_knockback(
+    hooks: &hooks::EntityHooks,
+    player: &Player,
+    strength: f64,
+    velocity: Vec3,
+) -> bool {
+    hooks.mask & hooks::KNOCKBACK != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::Knockback(strength, velocity),
+        )
 }
 
 /// 官方 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` 的入口。
@@ -1435,7 +1458,13 @@ mod tests {
         player.motion.delta = Vec3::new(0.0, 0.0, 0.0);
         let source = DamageSource::environment(DamageKind::MobAttack)
             .with_position(Vec3::new(2.0, 0.0, 0.0));
-        knockback(&mut player, &source, Vec3::default(), &mut None);
+        knockback(
+            &Default::default(),
+            &mut player,
+            &source,
+            Vec3::default(),
+            &mut None,
+        );
         assert_eq!(player.motion.delta.x, -f64::from(0.4_f32));
         assert_eq!(player.motion.delta.z, 0.0);
     }

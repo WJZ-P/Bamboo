@@ -3419,6 +3419,58 @@ macro_rules! records {
             POTION_EXPIRE: u8 = 4);
         number!(/// 恢复隐藏层 / Restore a hidden effect.
             POTION_RESTORE: u8 = 5);
+        number!(/// 击退前，可取消 / Before knockback, cancellable.
+            ENTITY_KNOCKBACK: u16 = 145);
+        record!(/// 击退前，可取消 / Before knockback, cancellable.
+            EntityKnockback {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 抗性结算后的力度 / Strength after resistance.
+                strength: f64,
+                /// 新速度 x 分量 / Proposed velocity on x.
+                x: f64,
+                /// 新速度 y 分量 / Proposed velocity on y.
+                y: f64,
+                /// 新速度 z 分量 / Proposed velocity on z.
+                z: f64,
+            });
+        number!(/// 实体掉落一堆物品前，可取消 / Before an entity drops a stack, cancellable.
+            ENTITY_DROP_ITEM: u16 = 146);
+        record!(/// 实体掉落一堆物品前，可取消 / Before an entity drops a stack, cancellable.
+            EntityDropItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 数量 / Count.
+                count: i32,
+            });
+        number!(/// 切换滑翔前，可取消 / Before gliding changes, cancellable.
+            ENTITY_TOGGLE_GLIDE: u16 = 147);
+        record!(/// 切换滑翔前，可取消 / Before gliding changes, cancellable.
+            EntityToggleGlide {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 新状态，1 开启，0 关闭 / Proposed state, 1 on or 0 off.
+                enabled: u8,
+            });
+        number!(/// 切换游泳前，可取消 / Before swimming changes, cancellable.
+            ENTITY_TOGGLE_SWIM: u16 = 148);
+        record!(/// 切换游泳前，可取消 / Before swimming changes, cancellable.
+            EntityToggleSwim {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 新状态，1 开启，0 关闭 / Proposed state, 1 on or 0 off.
+                enabled: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

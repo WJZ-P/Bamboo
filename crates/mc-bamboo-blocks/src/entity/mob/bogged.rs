@@ -85,7 +85,7 @@ pub(crate) fn apply_shear(
     // 剪毛事件已经算过（也可能改过）掉落时用它。 / Use the shear event's drops when given.
     let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
     for drop in drops {
-        world.spawn_at_location(at, drop);
+        world.drop_from_entity(entity, at, drop);
     }
     entity.with_mob(|_, mob| mob.bogged_sheared = true);
 }

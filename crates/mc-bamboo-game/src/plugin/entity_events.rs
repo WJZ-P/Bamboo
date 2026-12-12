@@ -202,6 +202,10 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
         (abi::ENTITY_UNLEASH, hooks::UNLEASH),
         (abi::ENTITY_POTION_EFFECT, hooks::POTION),
+        (abi::ENTITY_KNOCKBACK, hooks::KNOCKBACK),
+        (abi::ENTITY_DROP_ITEM, hooks::DROP_ITEM),
+        (abi::ENTITY_TOGGLE_GLIDE, hooks::GLIDE),
+        (abi::ENTITY_TOGGLE_SWIM, hooks::SWIM),
         (abi::ENTITY_COMBUST, hooks::COMBUST),
         (abi::ITEM_DESPAWN, hooks::ITEM_DESPAWN),
         (abi::ITEM_MERGE, hooks::ITEM_MERGE),
@@ -530,6 +534,46 @@ impl BlockHooks for Bound {
                     },
                 )
             }
+            EntityEvent::Knockback(strength, v) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityKnockback {
+                    header: header::<abi::EntityKnockback>(),
+                    subject,
+                    strength,
+                    x: v.x,
+                    y: v.y,
+                    z: v.z,
+                },
+            ),
+            EntityEvent::DropItem(stack) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityDropItem {
+                    header: header::<abi::EntityDropItem>(),
+                    subject,
+                    item_id: stack.item,
+                    count: stack.count,
+                },
+            ),
+            EntityEvent::Glide(enabled) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityToggleGlide {
+                    header: header::<abi::EntityToggleGlide>(),
+                    subject,
+                    enabled: u8::from(enabled),
+                },
+            ),
+            EntityEvent::Swim(enabled) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityToggleSwim {
+                    header: header::<abi::EntityToggleSwim>(),
+                    subject,
+                    enabled: u8::from(enabled),
+                },
+            ),
             EntityEvent::Unleash(holder, reason) => hooks.dispatch(
                 owner,
                 subject,

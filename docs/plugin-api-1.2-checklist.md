@@ -119,6 +119,10 @@
 | 142 | `PLAYER_UNLEASH_ENTITY` | `PlayerUnleashEntity` | 40 / 8 | `player@8 Handle` `entity@16 Handle` `holder@24 Handle` `dimension@32 Handle` | 可取消 |
 | 143 | `ENTITY_UNLEASH` | `EntityUnleash` | 88 / 8 | `subject@8 EntitySubject` `holder@72 Handle` `reason@80 u8` | 只读 |
 | 144 | `ENTITY_POTION_EFFECT` | `EntityPotionEffect` | 104 / 8 | `subject@8 EntitySubject` `previous@72 MobEffect` `proposed@84 MobEffect` `action@96 u8` | 可取消 |
+| 145 | `ENTITY_KNOCKBACK` | `EntityKnockback` | 104 / 8 | `subject@8 EntitySubject` `strength@72 f64` `x@80 f64` `y@88 f64` `z@96 f64` | 可取消 |
+| 146 | `ENTITY_DROP_ITEM` | `EntityDropItem` | 80 / 8 | `subject@8 EntitySubject` `item_id@72 i32` `count@76 i32` | 可取消 |
+| 147 | `ENTITY_TOGGLE_GLIDE` | `EntityToggleGlide` | 80 / 8 | `subject@8 EntitySubject` `enabled@72 u8` | 可取消 |
+| 148 | `ENTITY_TOGGLE_SWIM` | `EntityToggleSwim` | 80 / 8 | `subject@8 EntitySubject` `enabled@72 u8` | 可取消 |
 
 ## 监听位
 

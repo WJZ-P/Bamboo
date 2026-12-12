@@ -136,6 +136,14 @@ pub enum EntityEvent<'a> {
     Teleport(Vec3),
     /// 状态效果变更 / Status effect transition.
     Potion(PotionChange<'a>),
+    /// 抗性生效后的力度和目标速度 / Effective strength and proposed velocity.
+    Knockback(f64, Vec3),
+    /// 实体掉落一堆物品 / An entity drops a stack.
+    DropItem(&'a mc_bamboo_protocol::item::ItemStack),
+    /// 滑翔切换 / Gliding transition.
+    Glide(bool),
+    /// 游泳切换 / Swimming transition.
+    Swim(bool),
     /// 牵引关系失效 / Leash invalidated.
     Unleash(Option<EntityUid>, UnleashReason),
     /// 实体着火之前的原因、来源和刻数 / Cause, source and duration before ignition.
@@ -291,7 +299,17 @@ pub enum UnleashReason {
 
 /// 玩家和生物的状态效果 / Player and mob status effects.
 pub const POTION: u32 = 1 << 18;
-pub(crate) const DAMAGE_EVENTS: u32 = HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION;
+/// 击退 / Knockback.
+pub const KNOCKBACK: u32 = 1 << 19;
+/// 实体掉落物品 / Entity drops.
+pub const DROP_ITEM: u32 = 1 << 20;
+/// 滑翔状态 / Gliding.
+pub const GLIDE: u32 = 1 << 21;
+/// 游泳状态 / Swimming.
+pub const SWIM: u32 = 1 << 22;
+
+pub(crate) const DAMAGE_EVENTS: u32 =
+    HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM;
 /// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.
 pub enum PotionChange<'a> {
     /// 施加或合并 / Apply or merge.
@@ -304,6 +322,16 @@ pub enum PotionChange<'a> {
     Expire(&'a EffectInstance),
     /// 提升隐藏层 / Promote a hidden layer.
     Restore(&'a EffectInstance, &'a EffectInstance),
+}
+
+// with_mob 可能临时移走 kind。 / with_mob can temporarily detach the kind.
+#[cold]
+pub(crate) fn drop_subject(e: &Entity) -> Subject {
+    let kind = ACTOR
+        .get()
+        .filter(|a| a.uid == e.id)
+        .map_or_else(|| e.kind.entity_type(), |a| a.kind);
+    Subject::of(e, kind)
 }
 
 #[cold]
@@ -494,8 +522,9 @@ impl EntityHooks {
             .as_ref()
             .is_some_and(|s| s.block_change(world, change))
     }
+    /// 测过监听位后由岛线程询问，返回真表示取消。 / Ask on the owning island after checking the bit. True vetoes.
     #[cold]
-    pub(crate) fn notify(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
+    pub fn notify(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
         self.sink
             .as_ref()
             .is_some_and(|s| s.entity_event(subject, event))
@@ -611,6 +640,10 @@ pub(crate) mod testing {
                 EntityEvent::Pickup(..) => "pickup",
                 EntityEvent::Potion(_) => "potion",
                 EntityEvent::Teleport(_) => "teleport",
+                EntityEvent::Knockback(..) => "knockback",
+                EntityEvent::DropItem(..) => "drop_item",
+                EntityEvent::Glide(..) => "glide",
+                EntityEvent::Swim(..) => "swim",
                 EntityEvent::Unleash(..) => "unleash",
                 EntityEvent::Combust(cause, source, ticks) => {
                     self.ignitions

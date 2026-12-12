@@ -11,6 +11,7 @@
 
 mod emission;
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::entity::{
     self, TravelSegment, enclosed_in_air,
     mob::{DamageKind, DamageSource},
@@ -494,7 +495,7 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
                 .is_some_and(|public| {
                     matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Boat(_))
                 });
-            update_swimming(player, &sample, in_boat)
+            update_swimming(player, &sample, in_boat, &entities.hooks)
         } else {
             false
         }
@@ -2013,7 +2014,12 @@ pub(crate) fn update_body(player: &mut Player, blocks: &PlayerBlocks<'_>) {
 /// water; entering requires the eye under water too. The flag is computed from the
 /// position at the end of this tick (the start of the next one), which is what the
 /// entity phase sees at vanilla's `baseTick` moment.
-fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool) -> bool {
+fn update_swimming(
+    player: &mut Player,
+    blocks: &PlayerBlocks<'_>,
+    in_boat: bool,
+    hooks: &hooks::EntityHooks,
+) -> bool {
     let prev = player.motion.was_touching_water;
     // `Entity.updateInWaterStateAndDoWaterCurrentPushing`：坐在船里不记浸水也不溅水；
     // 否则从非浸水进入浸水且非首刻时调 `doWaterSplashEffect()` → `SPLASH`。
@@ -2036,6 +2042,12 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool
             sprinting && !passenger && in_water && fluid_is_water(blocks, eye)
         }
     };
+    if hooks.mask & hooks::SWIM != 0
+        && swimming != player.motion.swimming
+        && hooks.notify(player.entity_subject(), EntityEvent::Swim(swimming))
+    {
+        return splashed;
+    }
     player.motion.swimming = swimming;
     splashed
 }

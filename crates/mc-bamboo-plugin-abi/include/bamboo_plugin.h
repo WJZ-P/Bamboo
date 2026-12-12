@@ -1809,6 +1809,34 @@ typedef struct BambooEntityPotionEffect {
 #define BAMBOO_POTION_CLEAR ((uint8_t)3)
 #define BAMBOO_POTION_EXPIRE ((uint8_t)4)
 #define BAMBOO_POTION_RESTORE ((uint8_t)5)
+#define BAMBOO_ENTITY_KNOCKBACK ((uint16_t)145)
+typedef struct BambooEntityKnockback {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    double strength;
+    double x;
+    double y;
+    double z;
+} BambooEntityKnockback;
+#define BAMBOO_ENTITY_DROP_ITEM ((uint16_t)146)
+typedef struct BambooEntityDropItem {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t item_id;
+    int32_t count;
+} BambooEntityDropItem;
+#define BAMBOO_ENTITY_TOGGLE_GLIDE ((uint16_t)147)
+typedef struct BambooEntityToggleGlide {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    uint8_t enabled;
+} BambooEntityToggleGlide;
+#define BAMBOO_ENTITY_TOGGLE_SWIM ((uint16_t)148)
+typedef struct BambooEntityToggleSwim {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    uint8_t enabled;
+} BambooEntityToggleSwim;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -882,6 +882,14 @@ pub enum EventData<'a> {
     EntityUnleash(abi::EntityUnleash),
     /// 玩家或生物状态效果变化前 / Before a player or mob effect changes.
     EntityPotionEffect(abi::EntityPotionEffect),
+    /// 击退前，可取消 / Before knockback, cancellable.
+    EntityKnockback(abi::EntityKnockback),
+    /// 实体掉落一堆物品前，可取消 / Before an entity drops a stack, cancellable.
+    EntityDropItem(abi::EntityDropItem),
+    /// 切换滑翔前，可取消 / Before gliding changes, cancellable.
+    EntityToggleGlide(abi::EntityToggleGlide),
+    /// 切换游泳前，可取消 / Before swimming changes, cancellable.
+    EntityToggleSwim(abi::EntityToggleSwim),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1503,6 +1511,16 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::ENTITY_POTION_EFFECT => (
             0,
             EventData::EntityPotionEffect(record!(abi::EntityPotionEffect)),
+        ),
+        abi::ENTITY_KNOCKBACK => (0, EventData::EntityKnockback(record!(abi::EntityKnockback))),
+        abi::ENTITY_DROP_ITEM => (0, EventData::EntityDropItem(record!(abi::EntityDropItem))),
+        abi::ENTITY_TOGGLE_GLIDE => (
+            0,
+            EventData::EntityToggleGlide(record!(abi::EntityToggleGlide)),
+        ),
+        abi::ENTITY_TOGGLE_SWIM => (
+            0,
+            EventData::EntityToggleSwim(record!(abi::EntityToggleSwim)),
         ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

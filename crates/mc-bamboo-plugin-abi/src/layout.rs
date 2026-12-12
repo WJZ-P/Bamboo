@@ -238,3 +238,7 @@ record_layout!(PlayerLeashEntity; header: EventHeader, player: Handle, entity: H
 record_layout!(PlayerUnleashEntity; header: EventHeader, player: Handle, entity: Handle, holder: Handle, dimension: Handle);
 record_layout!(EntityUnleash; header: EventHeader, subject: EntitySubject, holder: Handle, reason: u8);
 record_layout!(EntityPotionEffect; header: EventHeader, subject: EntitySubject, previous: MobEffect, proposed: MobEffect, action: u8);
+record_layout!(EntityKnockback; header: EventHeader, subject: EntitySubject, strength: f64, x: f64, y: f64, z: f64);
+record_layout!(EntityDropItem; header: EventHeader, subject: EntitySubject, item_id: i32, count: i32);
+record_layout!(EntityToggleGlide; header: EventHeader, subject: EntitySubject, enabled: u8);
+record_layout!(EntityToggleSwim; header: EventHeader, subject: EntitySubject, enabled: u8);

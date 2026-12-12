@@ -194,6 +194,16 @@ pub(super) fn wants_to_swim(mob: &Mob, target_in_water: bool) -> bool {
 pub(super) fn update_swimming(me: &Entity, mob: &mut Mob, target_in_water: bool) {
     let under_water = mob.was_eye_in_water && me.is_in_water();
     let swimming = !mob.no_ai && under_water && wants_to_swim(mob, target_in_water);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::SWIM)
+        && swimming != mob.swimming
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Swim(swimming),
+        )
+    {
+        return;
+    }
     mob.swimming = swimming;
 }
 

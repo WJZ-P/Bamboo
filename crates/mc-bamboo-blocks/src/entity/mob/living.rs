@@ -80,7 +80,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx, plan: ThrottlePlan)
             timing::begin_mob!(mob.mob_type.entity_type(), nearest);
         }
         use crate::entity::hooks;
-        let _actor = hooks::active(hooks::TARGET | hooks::POTION)
+        let _actor = hooks::active(hooks::TARGET | hooks::POTION | hooks::DROP_ITEM)
             .then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
         tick_mob(me, mob, ctx, plan);
         timing::end_mob!();
@@ -105,7 +105,7 @@ pub(crate) fn with_mob<R>(
         EntityKind::Mob(mob) => {
             me.experience_consumed |= mob.skip_drop_experience;
             use crate::entity::hooks;
-            let _actor = hooks::active(hooks::TARGET | hooks::POTION)
+            let _actor = hooks::active(hooks::TARGET | hooks::POTION | hooks::DROP_ITEM)
                 .then(|| hooks::bind_actor(me, mob.mob_type.entity_type()));
             let value = f(me, mob);
             if me.experience_consumed {
@@ -5165,7 +5165,6 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
     }
     // 官方在这里置 `needsSync`，留到下一次 `sendChanges`。
     // Vanilla sets `needsSync` here and keeps it until the next `sendChanges`.
-    mob.knockback_sync = true;
     let (mut dx, mut dz) = (dx, dz);
     let delta = me.delta;
     while dx * dx + dz * dz < f64::from(1.0e-5_f32) {
@@ -5176,9 +5175,10 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
     // `Shulker.setDeltaMovement` 是空方法：取过随机数、置过 `needsSync`，速度仍是 0。
     // `Shulker.setDeltaMovement` is empty: the draws and `needsSync` stay, the velocity is 0.
     if mob.mob_type == super::MobType::Shulker {
+        mob.knockback_sync = true;
         return;
     }
-    me.delta = Vec3::new(
+    let velocity = Vec3::new(
         delta.x / 2.0 - push.x,
         if me.on_ground {
             mth::java_min(0.4, delta.y / 2.0 + strength)
@@ -5187,6 +5187,17 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
         },
         delta.z / 2.0 - push.z,
     );
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::KNOCKBACK)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Knockback(strength, velocity),
+        )
+    {
+        return;
+    }
+    mob.knockback_sync = true;
+    me.delta = velocity;
 }
 
 /// `Mob.doHurtTarget`：ATTACK_DAMAGE 加空手的伤害修正，再走玩家/生物的伤害入口。

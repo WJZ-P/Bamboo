@@ -1017,7 +1017,7 @@ pub(crate) fn apply_shear(
             // 剪毛事件给了掉落时按它掉（可能清空或换掉），否则掉原来的身体装备。
             // The shear event's drops, possibly cleared or replaced, else the old body item.
             for stack in drops.unwrap_or_else(|| vec![old]) {
-                world.spawn_at_location(entity.position.add(offset), stack);
+                world.drop_from_entity(entity, entity.position.add(offset), stack);
             }
         }
         _ => {}

@@ -445,6 +445,9 @@ mod cooldown_tests;
 #[path = "plugin/effect_tests.rs"]
 mod effect_tests;
 #[cfg(test)]
+#[path = "plugin/entity_motion_tests.rs"]
+mod entity_motion_tests;
+#[cfg(test)]
 #[path = "plugin/grant_tests.rs"]
 mod grant_tests;
 #[cfg(test)]

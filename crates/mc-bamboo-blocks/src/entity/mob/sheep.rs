@@ -262,7 +262,7 @@ pub(crate) fn apply_shear(
         for _ in 0..drop.count {
             let mut single = drop.clone();
             single.count = 1;
-            let Some(id) = world.spawn_at_location(at, single) else {
+            let Some(id) = world.drop_from_entity(entity, at, single) else {
                 continue;
             };
             let random = &mut entity.random;

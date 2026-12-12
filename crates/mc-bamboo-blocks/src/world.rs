@@ -5341,7 +5341,7 @@ impl<'a> World<'a> {
             let dropped = self.level.equip_mob(&mut entity, equipment);
             // `equipItemIfPossible` 里被换掉的旧装备按掉落几率掉出来。
             for stack in dropped {
-                self.spawn_at_location(entity.position, stack);
+                self.drop_from_entity(&entity, entity.position, stack);
             }
         }
         let uuid = entity.uuid;
@@ -6281,16 +6281,16 @@ impl<'a> World<'a> {
             // 硫磺方块怪：玩家剪毛事件给的掉落代替原来吐出的身体装备。
             // A sulfur cube: the player shear event's drops replace the spat-out body item.
             for stack in drops {
-                self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);
+                self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
             }
         } else if let Some(stack) = outcome.drop_stack.clone() {
             // `Entity.spawnAtLocation(stack, offset)`：按偏移生成一件掉落物。
             // `Entity.spawnAtLocation(stack, offset)`: drop at the mob plus offset.
-            self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);
+            self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
         }
         // `Allay.mobInteract` 空手取回物品：背包里的东西按 `BehaviorUtils.throwItem` 扔出。
         for stack in &outcome.thrown_stacks {
-            self.spawn_at_location(entity.position, stack.clone());
+            self.drop_from_entity(&entity, entity.position, stack.clone());
         }
         if outcome.duplicate_allay {
             // `Allay.duplicateAllay()`：同一位置、持久、两只都是 6000 刻冷却。
@@ -6400,7 +6400,7 @@ impl<'a> World<'a> {
             })
             .unwrap_or_else(crate::entity::mob::interact::MobInteraction::pass);
         if let Some(stack) = outcome.drop_stack.clone() {
-            self.spawn_at_location(entity.position.add(outcome.drop_offset), stack);
+            self.drop_from_entity(&entity, entity.position.add(outcome.drop_offset), stack);
         }
         self.level.put_entity(entity);
         outcome
@@ -6648,7 +6648,13 @@ impl<'a> World<'a> {
         };
         let found = entity
             .with_mob(|me, mob| {
-                crate::entity::mob::living::knockback(me, mob, strength, dx, dz);
+                let hooks = self.level.entity_hooks();
+                let mut apply = || crate::entity::mob::living::knockback(me, mob, strength, dx, dz);
+                if hooks.mask & crate::entity::hooks::KNOCKBACK != 0 {
+                    hooks.scope(apply);
+                } else {
+                    apply();
+                }
             })
             .is_some();
         self.level.put_entity(entity);
