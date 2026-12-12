@@ -99,7 +99,9 @@ fn main() -> Result<(), String> {
         };
         println!("{stage},{name},{calls},{allocs},{bytes},{retired},{nanos}");
     };
-    let mut totals = std::collections::BTreeMap::new();
+    // 关闭结构时仍输出零行，便于按阶段直接对照。
+    // Keep a zero total when structures are disabled so the stages line up.
+    let mut totals = std::collections::BTreeMap::from([("structures", [0_u64; 5])]);
     for row in &rows {
         let name = stage(&row.name);
         let counts = [

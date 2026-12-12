@@ -239,6 +239,30 @@ impl QueueMeter {
     }
 }
 
+/// 在同一线程跑三个计算任务。邻居留空，缺的快照由正常的缓存路径补齐。
+/// Run three worker jobs on one thread, letting the normal cache fill missing neighbors.
+pub fn generate_column(
+    config: &crate::world_options::WorldGenConfig,
+    x: i32,
+    z: i32,
+) -> Result<(), String> {
+    use crate::worldgen_features::{generate_features_stage, generate_terrain_stage};
+    use std::hint::black_box;
+
+    let terrain = generate_terrain_stage(config, x, z)?;
+    let center = terrain.terrain;
+    black_box(terrain.column);
+    black_box(generate_features_stage(config, x, z, center.clone(), &[])?);
+    black_box(crate::worldgen_light::generate_light_stage(
+        config,
+        x,
+        z,
+        center,
+        &[],
+    )?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,28 +335,4 @@ mod tests {
         assert_eq!(queue.unprocessed_at(at(20)), Duration::from_millis(6));
         assert_eq!(queue.at(at(20)), Duration::from_millis(60));
     }
-}
-
-/// 在同一线程跑三个计算任务。邻居留空，缺的快照由正常的缓存路径补齐。
-/// Run three worker jobs on one thread, letting the normal cache fill missing neighbors.
-pub fn generate_column(
-    config: &crate::world_options::WorldGenConfig,
-    x: i32,
-    z: i32,
-) -> Result<(), String> {
-    use crate::worldgen_features::{generate_features_stage, generate_terrain_stage};
-    use std::hint::black_box;
-
-    let terrain = generate_terrain_stage(config, x, z)?;
-    let center = terrain.terrain;
-    black_box(terrain.column);
-    black_box(generate_features_stage(config, x, z, center.clone(), &[])?);
-    black_box(crate::worldgen_light::generate_light_stage(
-        config,
-        x,
-        z,
-        center,
-        &[],
-    )?);
-    Ok(())
 }
