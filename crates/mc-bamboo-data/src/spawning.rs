@@ -236,10 +236,19 @@ pub fn structure_spawn_override_row(
 ///
 /// Whether any structure overrides this category; if not, the caller can skip the
 /// whole structure lookup.
+#[inline]
 pub fn has_structure_spawn_override(category: MobCategory) -> bool {
-    STRUCTURE_SPAWN_OVERRIDES
-        .iter()
-        .any(|row| row.category == category)
+    const PRESENT: [bool; MobCategory::ALL.len()] = {
+        let rows = crate::generated::mob_spawns::STRUCTURE_SPAWN_OVERRIDES;
+        let mut present = [false; MobCategory::ALL.len()];
+        let mut i = 0;
+        while i < rows.len() {
+            present[rows[i].category as usize] = true;
+            i += 1;
+        }
+        present
+    };
+    PRESENT[category.index()]
 }
 
 #[cfg(test)]
@@ -310,6 +319,19 @@ mod tests {
                 let indexed = mobs_for_biome_id(id, category);
                 assert!(std::ptr::eq(indexed, expected), "{id} {category:?}");
             }
+        }
+    }
+
+    #[test]
+    fn override_categories_include_empty_replacement_lists() {
+        for category in MobCategory::ALL {
+            assert_eq!(
+                has_structure_spawn_override(category),
+                STRUCTURE_SPAWN_OVERRIDES
+                    .iter()
+                    .any(|row| row.category == category),
+                "{category:?}",
+            );
         }
     }
 
