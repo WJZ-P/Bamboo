@@ -282,10 +282,11 @@ impl Generator {
             worldgen.functions(),
             &mut compiler,
             material_rule,
+            worldgen.features.biomes.as_ref(),
         )
         .map_err(|error| format!("material rules: {error}"))?;
-        let carvers =
-            Carvers::compile(worldgen.raw()).map_err(|error| format!("carvers: {error}"))?;
+        let carvers = Carvers::compile_with_biomes(worldgen.raw(), worldgen.biome_registry())
+            .map_err(|error| format!("carvers: {error}"))?;
         let cache_count = compiler.cache_count();
         let positional = compiler.positional_factory();
         let mut material = material;
@@ -330,6 +331,19 @@ impl Generator {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// 本生成器使用的群系源和编号。
+    /// The source and registry ids used by this generator.
+    pub fn biome_manager(&self) -> BiomeManager<'_> {
+        BiomeManager::new(self.biome_source(), self.seed)
+            .with_registry(self.features.biomes.as_deref())
+    }
+
+    fn biome_id(&self, name: &str) -> Result<u32, String> {
+        self.features
+            .biome_id(name)
+            .ok_or_else(|| format!("unknown biome {name}"))
     }
 
     /// 供诊断和对拍用的群系来源：等价于 `BiomeManager::new(preset, seed)`。
@@ -493,7 +507,7 @@ impl Generator {
         let ids = self.biome_leaf_ids.get_or_init(|| {
             parameters
                 .entries()
-                .map(|(_, name)| biome_id(name).ok())
+                .map(|(_, name)| self.biome_id(name).ok())
                 .collect()
         });
         let mut first = None;
@@ -518,7 +532,7 @@ impl Generator {
                         first.get_or_insert((target, leaf));
                         cells.push(match ids[leaf] {
                             Some(id) => id,
-                            None => biome_id(parameters.value_of(leaf))?,
+                            None => self.biome_id(parameters.value_of(leaf))?,
                         });
                     }
                 }
@@ -563,7 +577,7 @@ impl Generator {
                 for y in 0..4 {
                     for z in 0..4 {
                         let quart = (quart_x + x, quart_y + section_y as i32 * 4 + y, quart_z + z);
-                        cells.push(biome_id(end.biome(
+                        cells.push(self.biome_id(end.biome(
                             &self.router.erosion,
                             &mut context,
                             quart,
@@ -768,7 +782,7 @@ impl Generator {
             }
         }
         context.release(density);
-        let biome_manager = BiomeManager::new(self.biome_source(), self.seed);
+        let biome_manager = self.biome_manager();
         let biome_getter = match region {
             Some(region) => BiomeGetter::Region {
                 manager: &biome_manager,
@@ -1195,13 +1209,8 @@ impl Generator {
         let max = ((self.level_min_y + self.level_height) >> 2) - 1;
         let quart_y = quart_y.clamp(min, max);
         let mut context = Context::new(self.cache_count);
-        crate::biome_manager::BiomeManager::new(self.biome_source(), self.seed).noise_biome(
-            &self.router,
-            &mut context,
-            quart_x,
-            quart_y,
-            quart_z,
-        )
+        self.biome_manager()
+            .noise_biome(&self.router, &mut context, quart_x, quart_y, quart_z)
     }
 
     /// `ServerLevel.getUncachedNoiseBiome(quartX, quartY, quartZ)`：区块没加载时
@@ -1212,13 +1221,8 @@ impl Generator {
     /// directly and does **not** clamp the quart y into the world height.
     pub fn uncached_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
         let mut context = Context::new(self.cache_count);
-        crate::biome_manager::BiomeManager::new(self.biome_source(), self.seed).noise_biome(
-            &self.router,
-            &mut context,
-            quart_x,
-            quart_y,
-            quart_z,
-        )
+        self.biome_manager()
+            .noise_biome(&self.router, &mut context, quart_x, quart_y, quart_z)
     }
 
     /// 同 [`Self::uncached_noise_biome`]，但查调用方给的群系源（通常是
@@ -1236,13 +1240,9 @@ impl Generator {
         quart_z: i32,
     ) -> u32 {
         let mut context = Context::new(self.cache_count);
-        crate::biome_manager::BiomeManager::new(source, self.seed).noise_biome(
-            &self.router,
-            &mut context,
-            quart_x,
-            quart_y,
-            quart_z,
-        )
+        BiomeManager::new(source, self.seed)
+            .with_registry(self.features.biomes.as_deref())
+            .noise_biome(&self.router, &mut context, quart_x, quart_y, quart_z)
     }
 
     /// `BiomeSource.findClosestBiome3d` 的噪声群系搜索，按水平螺旋和交错高度顺序。
@@ -1258,7 +1258,7 @@ impl Generator {
             .biome_source()
             .possible_biomes()
             .into_iter()
-            .any(|name| biome_id(name).is_ok_and(&matches))
+            .any(|name| self.biome_id(name).is_ok_and(&matches))
         {
             return None;
         }
@@ -1283,7 +1283,7 @@ impl Generator {
                 .chain((1 - r..=r).map(move |x| (x, -r)))
         }));
         let mut context = Context::new(self.cache_count);
-        let manager = BiomeManager::new(self.biome_source(), self.seed);
+        let manager = self.biome_manager();
         for (dx, dz) in offsets {
             let x = origin.0.wrapping_add(dx * HORIZONTAL_STEP);
             let z = origin.2.wrapping_add(dz * HORIZONTAL_STEP);
@@ -1385,7 +1385,7 @@ impl Generator {
         ),
         String,
     > {
-        let biomes = BiomeManager::new(self.biome_source(), self.seed);
+        let biomes = self.biome_manager();
         // `WorldGenRegion.random`：`getOrCreateRandomFactory("worldgen_region_random")`
         // 在中心区块的**世界原点**（`center.getWorldPosition()`）上取一个随机源。
         // 整个 `features` 调用共用这一个。
@@ -1472,26 +1472,6 @@ fn block_state(value: Option<&Value>) -> Result<u32, String> {
         .default_state)
 }
 
-fn biome_id(name: &str) -> Result<u32, String> {
-    // 每区块有 24×64 个 quart 格，逐格线性扫注册表会做上万次字符串比较。注册表是
-    // 静态数据，按名字建一次哈希索引即可；内容和原来「第一个同名项」的规则一致。
-    // Each chunk has 24x64 quart cells; a linear scan of the registry would do
-    // tens of thousands of string comparisons. The registry is static, so build
-    // the name index once; it keeps the original "first matching entry" rule.
-    use std::sync::OnceLock;
-    static IDS: OnceLock<HashMap<&'static str, u32>> = OnceLock::new();
-    let ids = IDS.get_or_init(|| {
-        mc_bamboo_data::registries::biome::NAMES
-            .iter()
-            .enumerate()
-            .map(|(index, &name)| (name, index as u32))
-            .collect()
-    });
-    ids.get(name)
-        .copied()
-        .ok_or_else(|| format!("unknown biome {name}"))
-}
-
 /// 按官方 `Aquifer.Config.CODEC` 的字段名解析，用同一个编译器编译六条函数。
 fn parse_aquifer(
     value: &Value,
@@ -1550,6 +1530,53 @@ mod tests {
                 .expect("settings in the document");
             assert_eq!(&fast, fresh, "{id} 的 noise_settings 不一致");
         }
+    }
+
+    #[test]
+    fn inserting_a_biome_reindexes_all_sources_but_preserves_terrain() {
+        use crate::{biome_registry::BiomeRegistry, biome_temperature::BiomeClimate};
+        use mc_bamboo_data::registries::biome;
+        let core = Worldgen::shared().unwrap();
+        let mut root: Value = serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+        root["biome_features"]["probe:aaa"] =
+            serde_json::json!([["minecraft:end_island_decorated"]]);
+        root["biome_carvers"]["probe:aaa"] = serde_json::json!([]);
+        let mut entries = vec![("probe:aaa".to_string(), BiomeClimate::default())];
+        entries.extend(
+            biome::NAMES
+                .iter()
+                .enumerate()
+                .map(|(id, &key)| (key.to_owned(), BiomeClimate::of(id as i32))),
+        );
+        let table = Arc::new(BiomeRegistry::new(entries, HashMap::new()).unwrap());
+        let weak = Arc::downgrade(&table);
+        let changed =
+            Worldgen::from_root_with_biomes(root.as_object().unwrap(), Some(table)).unwrap();
+        assert_eq!(changed.features().biome_id("probe:aaa"), Some(0));
+        assert_eq!(
+            changed.features().biome_features(0, 0),
+            ["minecraft:end_island_decorated"]
+        );
+        for dimension in Dimension::ALL {
+            let a = Generator::for_dimension(core, dimension, 1234).unwrap();
+            let b = Generator::for_dimension(&changed, dimension, 1234).unwrap();
+            let cells = a.biomes(0, 0).unwrap();
+            let other = b.biomes(0, 0).unwrap();
+            assert_eq!(cells.len(), other.len());
+            for (original, shifted) in cells.iter().flatten().zip(other.iter().flatten()) {
+                assert_eq!(*original + 1, *shifted);
+            }
+            assert_eq!(
+                b.uncached_noise_biome(0, 0, 0),
+                a.uncached_noise_biome(0, 0, 0) + 1
+            );
+            let expected = a.terrain(0, 0, Stage::Carvers).unwrap();
+            let actual = b.terrain(0, 0, Stage::Carvers).unwrap();
+            assert!(actual == expected, "{dimension:?}");
+            assert_eq!(a.biomes(0, 0).unwrap(), cells);
+        }
+        drop(changed);
+        assert!(weak.upgrade().is_none());
     }
 
     #[test]

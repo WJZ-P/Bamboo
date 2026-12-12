@@ -37,6 +37,7 @@ pub mod biome;
 mod biome_cache;
 pub mod biome_manager;
 pub mod biome_region;
+pub mod biome_registry;
 pub mod biome_temperature;
 pub mod carver;
 pub mod chunk;
@@ -157,6 +158,15 @@ impl Worldgen {
     /// 从已合并的完整生成表和派生数据编译本世界的只读定义。
     /// Compile one world's read-only definitions from merged tables and derived data.
     pub fn from_root(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::from_root_with_biomes(root, None)
+    }
+
+    /// 使用与存档和网络相同的群系编号编译包里的生成表。
+    /// Compile generation tables with the biome ids used on disk and on the wire.
+    pub fn from_root_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        biomes: Option<Arc<biome_registry::BiomeRegistry>>,
+    ) -> Result<Self, String> {
         material::validate_references(root)?;
         let raw_noises = object_field(root, "noise")?;
         let noises = NoiseRegistry::load(raw_noises)?;
@@ -229,7 +239,18 @@ impl Worldgen {
             barrens: end_biome("barrens")?,
         };
 
-        let features = Registry::parse(root)?;
+        if let Some(table) = &biomes {
+            for name in presets
+                .values()
+                .flat_map(|source| source.parameters().entries().map(|(_, name)| name.as_str()))
+                .chain(end_biomes.possible_biomes())
+            {
+                if table.id(name).is_none() {
+                    return Err(format!("unknown biome {name} in biome source"));
+                }
+            }
+        }
+        let features = Registry::parse_with_biomes(root, biomes)?;
 
         // 模板池同理：和种子无关，解析一次放进 `Worldgen`，`raw` 里就不再留这份 JSON。
         // Template pools likewise depend only on the data version; parse them once into
@@ -295,6 +316,12 @@ impl Worldgen {
     /// The raw registries still read after startup: only the [`RUNTIME_TABLES`] ones.
     pub fn raw(&self) -> &serde_json::Map<String, Value> {
         &self.raw
+    }
+
+    /// 本世界冻结的群系编号，未改群系时直接查核心表。
+    /// The frozen biome registry, absent when the core registry is unchanged.
+    pub fn biome_registry(&self) -> Option<&biome_registry::BiomeRegistry> {
+        self.features.biomes.as_deref()
     }
 
     /// 本世界的只读地物注册表。

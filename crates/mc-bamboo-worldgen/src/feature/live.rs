@@ -517,14 +517,14 @@ impl FeaturePlacer for LivePlacer {
             return &[];
         };
         let table = self.flowers.get_or_init(|| {
-            mc_bamboo_data::registries::biome::NAMES
-                .iter()
-                .map(|name| {
-                    registry
-                        .biome_id(name)
-                        .map(|id| bone_meal_features(registry, id))
-                        .unwrap_or_default()
-                })
+            let count = registry
+                .biomes
+                .as_ref()
+                .map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
+                    table.count()
+                });
+            (0..count)
+                .map(|id| bone_meal_features(registry, id))
                 .collect()
         });
         usize::try_from(biome)

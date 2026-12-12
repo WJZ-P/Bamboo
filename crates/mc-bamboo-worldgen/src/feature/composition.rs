@@ -222,7 +222,13 @@ fn place_feature<'a>(
     // `freeze_top_layer` needs per-point biome resolution, which only the main loop can
     // supply via a `BiomeManager` callback, so it bypasses [`place_leaf`] here.
     if kind == "minecraft:freeze_top_layer" {
-        let placed = freeze_top_layer::place(world, random, pos, &mut *env.biome_at);
+        let placed = freeze_top_layer::place_with_biomes(
+            world,
+            random,
+            pos,
+            &mut *env.biome_at,
+            registry.biomes.as_deref(),
+        );
         return PlaceOutcome {
             supported: true,
             placed,

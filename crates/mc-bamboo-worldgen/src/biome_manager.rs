@@ -35,6 +35,7 @@ pub fn obfuscate_seed(seed: i64) -> i64 {
 /// `BiomeManager` 的纯计算部分。
 pub struct BiomeManager<'a> {
     source: BiomeSource<'a>,
+    registry: Option<&'a crate::biome_registry::BiomeRegistry>,
     seed: i64,
 }
 
@@ -111,7 +112,26 @@ impl<'a> BiomeManager<'a> {
     pub fn new(source: impl Into<BiomeSource<'a>>, world_seed: i64) -> Self {
         Self {
             source: source.into(),
+            registry: None,
             seed: obfuscate_seed(world_seed),
+        }
+    }
+
+    pub(crate) fn with_registry(
+        mut self,
+        registry: Option<&'a crate::biome_registry::BiomeRegistry>,
+    ) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    #[inline]
+    fn id(&self, name: &str) -> u32 {
+        match self.registry {
+            Some(table) => table
+                .id(name)
+                .unwrap_or_else(|| table.id("minecraft:plains").unwrap_or_default()),
+            None => biome_id(name),
         }
     }
 
@@ -144,7 +164,7 @@ impl<'a> BiomeManager<'a> {
             Some(cache) => cache.climate(samplers, context, quart.0, quart.1, quart.2),
             None => climate_at(samplers, context, quart.0, quart.1, quart.2),
         };
-        biome_id(source.biome(target))
+        self.id(source.biome(target))
     }
 
     /// `getNoiseBiome(quartX, quartY, quartZ)` 的带缓存版本。
@@ -164,7 +184,7 @@ impl<'a> BiomeManager<'a> {
             }
         };
         let target = cache.climate(samplers, context, quart_x, quart_y, quart_z);
-        biome_id(source.biome(target))
+        self.id(source.biome(target))
     }
 
     /// `getBiome(x, y, z)`：返回群系注册表 ID。
@@ -200,14 +220,14 @@ impl<'a> BiomeManager<'a> {
         match self.source {
             BiomeSource::MultiNoise(source) => {
                 let target = climate_at(samplers, context, quart_x, quart_y, quart_z);
-                biome_id(source.biome(target))
+                self.id(source.biome(target))
             }
             // `TheEndBiomeSource.getNoiseBiome` 只问 `erosion`，而且问的是区块中心附近
             // 的固定点，不是这个 quart 格本身。
             // `TheEndBiomeSource.getNoiseBiome` only asks `erosion`, and at a fixed
             // point near the chunk centre rather than at this quart cell.
             BiomeSource::TheEnd(source) => {
-                biome_id(source.biome(&samplers.erosion, context, (quart_x, quart_y, quart_z)))
+                self.id(source.biome(&samplers.erosion, context, (quart_x, quart_y, quart_z)))
             }
         }
     }

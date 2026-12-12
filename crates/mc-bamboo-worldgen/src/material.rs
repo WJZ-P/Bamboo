@@ -42,6 +42,9 @@ const BAND_COUNT: usize = 192;
 #[derive(Debug)]
 pub struct MaterialRules {
     root: RuleNode,
+    biomes: Option<Arc<crate::biome_registry::BiomeRegistry>>,
+    badlands: u32,
+    frozen_oceans: [u32; 2],
     /// `MaterialSystem` 的九条内置噪声只跟种子有关，按 `Generator` 缓存一次。
     system: Option<System>,
     /// 条件噪声实例，按 `noise_ids` 的顺序。
@@ -308,7 +311,15 @@ impl MaterialRules {
             object(root, "material_condition")?,
             &mut Vec::new(),
         )?;
-        Self::compile_holder(root, raw_functions, noises, functions, compiler, &first)
+        Self::compile_holder(
+            root,
+            raw_functions,
+            noises,
+            functions,
+            compiler,
+            &first,
+            None,
+        )
     }
 
     pub(crate) fn compile_holder(
@@ -318,6 +329,7 @@ impl MaterialRules {
         functions: &FunctionRegistry,
         compiler: &mut Compiler,
         material_rule: &Value,
+        biomes: Option<&Arc<crate::biome_registry::BiomeRegistry>>,
     ) -> Result<Self, String> {
         let rules = object(root, "material_rule")?;
         let conditions = object(root, "material_condition")?;
@@ -345,14 +357,23 @@ impl MaterialRules {
             &mut resolving,
             compiler,
             &mut veins,
-            &mut NoiseIds {
+            &mut RuleIds {
+                biomes: biomes.map(Arc::as_ref),
                 names: &mut noise_ids,
                 map: &mut noise_map,
             },
             &mut visited,
         )?;
+        let bound =
+            |key| crate::biome_registry::resolve(biomes.map(Arc::as_ref), key).unwrap_or(u32::MAX);
         Ok(Self {
             root: tree,
+            biomes: biomes.cloned(),
+            badlands: bound("minecraft:eroded_badlands"),
+            frozen_oceans: [
+                bound("minecraft:frozen_ocean"),
+                bound("minecraft:deep_frozen_ocean"),
+            ],
             system: None,
             condition_noises: Vec::new(),
             clay_bands: Vec::new(),
@@ -473,7 +494,7 @@ impl MaterialRules {
                     block_z,
                     Some(scan.climate),
                 );
-                if biome_manager::biome_name(biome) == "minecraft:eroded_badlands" {
+                if biome == self.badlands {
                     eroded_badlands_extension(
                         layers, system, settings, x, z, block_x, block_z, start,
                     );
@@ -541,10 +562,7 @@ impl MaterialRules {
                         }
                     }
                 }
-                if matches!(
-                    biome_manager::biome_name(biome),
-                    "minecraft:frozen_ocean" | "minecraft:deep_frozen_ocean"
-                ) {
+                if self.frozen_oceans.contains(&biome) {
                     let min_surface = scan.min_surface_level(context);
                     frozen_ocean_extension(
                         layers,
@@ -556,7 +574,7 @@ impl MaterialRules {
                         block_z,
                         start,
                         min_surface,
-                        biome,
+                        crate::biome_registry::climate(self.biomes.as_deref(), biome),
                     );
                 }
             }
@@ -825,13 +843,10 @@ impl MaterialRules {
                 f64::from(source.next_float()) < probability
             }
             CondNode::AbovePreliminarySurface => scan.block_y >= scan.min_surface_level(context),
-            CondNode::Temperature => biome_manager::cold_enough_to_snow(
-                scan.get_biome(),
-                scan.block_x,
-                scan.block_y,
-                scan.block_z,
-                scan.sea_level,
-            ),
+            CondNode::Temperature => {
+                crate::biome_registry::climate(self.biomes.as_deref(), scan.get_biome())
+                    .cold_enough_to_snow(scan.block_x, scan.block_y, scan.block_z, scan.sea_level)
+            }
         }
     }
 }
@@ -1072,12 +1087,13 @@ impl System {
 }
 
 /// 编译期按首次出现顺序给条件噪声编号。
-struct NoiseIds<'a> {
+struct RuleIds<'a> {
+    biomes: Option<&'a crate::biome_registry::BiomeRegistry>,
     names: &'a mut Vec<String>,
     map: &'a mut HashMap<String, usize>,
 }
 
-impl NoiseIds<'_> {
+impl RuleIds<'_> {
     fn id(&mut self, name: &str) -> usize {
         if let Some(id) = self.map.get(name) {
             return *id;
@@ -1100,7 +1116,7 @@ fn parse_rule(
     resolving: &mut HashSet<String>,
     compiler: &mut Compiler,
     veins: &mut Vec<Vein>,
-    noise_ids: &mut NoiseIds<'_>,
+    noise_ids: &mut RuleIds<'_>,
     visited: &mut HashSet<String>,
 ) -> Result<RuleNode, String> {
     if let Value::String(id) = value {
@@ -1218,7 +1234,7 @@ fn parse_condition(
     value: &Value,
     conditions: &serde_json::Map<String, Value>,
     compiler: &mut Compiler,
-    noise_ids: &mut NoiseIds<'_>,
+    noise_ids: &mut RuleIds<'_>,
 ) -> Result<CondNode, String> {
     if let Value::String(id) = value {
         let found = conditions
@@ -1234,13 +1250,7 @@ fn parse_condition(
     }
     match string_field(object, "type")? {
         "minecraft:biome" => {
-            let biome_id = |name: &str| {
-                mc_bamboo_data::registries::biome::NAMES
-                    .iter()
-                    .position(|key| *key == name)
-                    .map(|id| id as u32)
-                    .ok_or_else(|| format!("unknown biome {name}"))
-            };
+            let biome_id = |name: &str| crate::biome_registry::resolve(noise_ids.biomes, name);
             let names: Vec<u32> = match object.get("biome_is") {
                 Some(Value::String(name)) => vec![biome_id(name)?],
                 Some(Value::Array(items)) => items
@@ -1427,7 +1437,7 @@ fn frozen_ocean_extension(
     block_z: i32,
     start: i32,
     min_surface_level: i32,
-    biome: u32,
+    climate: crate::biome_temperature::BiomeClimate,
 ) {
     let surface = f64::from(system.iceberg_surface.get(
         f64::from(block_x),
@@ -1450,14 +1460,7 @@ fn frozen_ocean_extension(
     )) * 1.5)
         .abs();
     let mut size = (height * height * 1.2).min((roof * 40.0).ceil() + 14.0);
-    if biome_manager::biome_temperature(
-        biome,
-        block_x,
-        settings.sea_level,
-        block_z,
-        settings.sea_level,
-    ) > 0.1
-    {
+    if climate.temperature_at(block_x, settings.sea_level, block_z, settings.sea_level) > 0.1 {
         size -= 2.0;
     }
     if size <= 2.0 {

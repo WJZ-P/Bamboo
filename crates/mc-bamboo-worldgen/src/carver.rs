@@ -458,6 +458,13 @@ impl TunnelRandom {
 impl Carvers {
     /// 从 `worldgen.json` 的 `carver` 和 `biome_carvers` 解析。
     pub fn compile(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::compile_with_biomes(root, None)
+    }
+
+    pub(crate) fn compile_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        registry: Option<&crate::biome_registry::BiomeRegistry>,
+    ) -> Result<Self, String> {
         let configs = root
             .get("carver")
             .and_then(Value::as_object)
@@ -473,13 +480,12 @@ impl Carvers {
                 Carver::parse(value).map_err(|e| format!("carver {id}: {e}"))?,
             );
         }
-        let names = mc_bamboo_data::registries::biome::NAMES;
-        let mut per_biome = vec![Vec::new(); names.len()];
+        let count = registry.map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
+            table.count()
+        });
+        let mut per_biome = vec![Vec::new(); count as usize];
         for (name, value) in biomes {
-            let id = names
-                .iter()
-                .position(|entry| *entry == name)
-                .ok_or_else(|| format!("unknown biome {name}"))?;
+            let id = crate::biome_registry::resolve(registry, name)? as usize;
             let list = value
                 .as_array()
                 .ok_or("biome carvers must be a list")?
