@@ -3046,4 +3046,5 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 
 - 玩家控制船时位置由客户端 `move_vehicle` 决定，只比了校验（照现有马的做法），
   没有 Java 逐刻对拍。
-- 漏斗实体容器路径没有接缓存录制 / 重放。
+- 漏斗从运输船或容器矿车抽取失败时，会记住这次读取。下一次仍按区段顺序选车船、抽随机数并解包战利品。
+  只有实体编号和两边的普通槽位全部相同才重放失败结果。带组件的物品、成功搬运和整个漏斗刻都不重放。

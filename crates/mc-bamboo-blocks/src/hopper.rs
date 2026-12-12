@@ -16,6 +16,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
     block_entity::{BlockEntity, Watch, block_entity_clock},
+    cache::hopper::RejectedPull,
     container::{
         CONTAINER_STACK_LIMIT, Container, Slots, item_max, remove_item, same_item_same_components,
     },
@@ -32,7 +33,8 @@ pub const HOPPER_CONTAINER_SIZE: usize = 5;
 /// `HopperBlockEntity.NO_COOLDOWN_TIME`。
 pub const NO_COOLDOWN_TIME: i32 = -1;
 
-/// `HopperBlockEntity`。槽位内容在 [`Container`] 里，这里只有冷却和时间。
+/// `HopperBlockEntity`。槽位内容在 [`Container`] 里，抽取缓存不入档。
+/// Slots live in the container. The pull cache is transient.
 pub struct HopperEntity {
     pos: BlockPos,
     /// `cooldownTime`。刚放下时是 -1。
@@ -54,6 +56,7 @@ pub struct HopperEntity {
     idle_sleeping: bool,
     /// 上次真跑时登记的关注范围，供 `watch()` 交给方块实体表。
     watch: Option<Watch>,
+    rejected_pull: Option<Box<RejectedPull>>,
 }
 
 /// 冷却期里 `cooldownTime` 每刻 -1、`tickedGameTime` 每刻跟世界时间走。
@@ -79,6 +82,7 @@ impl HopperEntity {
             idle: false,
             idle_sleeping: false,
             watch: None,
+            rejected_pull: None,
         }
     }
 
@@ -784,7 +788,8 @@ fn block_cell(pos: BlockPos) -> Aabb {
 /// collect every live container entity (chest boat, chest minecart, hopper minecart) overlapping
 /// `cell`, and when non-empty draw `level.getRandom().nextInt(size)` (even for size 1).
 fn pick_entity_container(world: &mut World, cell: Aabb, exclude: Option<i32>) -> Option<i32> {
-    let mut containers = Vec::new();
+    let mut first = None;
+    let mut more = Vec::new();
     world.level().for_each_entity_in_section_order(cell, &mut |found| {
         if exclude != Some(found.uid) && !found.removed
             && (matches!(&found.kind, KindPublic::Boat(boat) if crate::entity::boat::is_chest(boat.entity_type))
@@ -792,14 +797,31 @@ fn pick_entity_container(world: &mut World, cell: Aabb, exclude: Option<i32>) ->
                     if crate::entity::minecart::MinecartKind::from_entity_type(cart.entity_type)
                         .is_some_and(|kind| kind.container_size() > 0)))
         {
-            containers.push(found.uid);
+            if first.is_none() {
+                first = Some(found.uid);
+            } else {
+                more.push(found.uid);
+            }
         }
     });
-    if containers.is_empty() {
-        return None;
+    let first = first?;
+    let bound = i32::try_from(more.len() + 1).ok()?;
+    match world.random().next_int(bound) {
+        0 => Some(first),
+        n => more.get(n as usize - 1).copied(),
     }
-    let index = world.random().next_int(containers.len() as i32) as usize;
-    Some(containers[index])
+}
+
+/// 借读已解包的运输船或容器矿车。正在 tick 的实体和缺失的行不可见。
+/// Borrow an unpacked chest boat or container cart. A missing or ticking row is invisible.
+pub(crate) fn vehicle_items<'a>(world: &'a World, uid: i32) -> Option<&'a [ItemStack]> {
+    use crate::entity::KindState;
+    let table = world.level().entities_table();
+    match &table.row_at(table.row_of(uid)?)?.state.kind {
+        KindState::Boat(boat) => Some(&boat.chest.as_ref()?.items),
+        KindState::Minecart(cart) if cart.is_container() => Some(&cart.items),
+        _ => None,
+    }
 }
 
 /// `HopperBlockEntity.getSourceContainer` 的实体容器分支（官方
@@ -817,70 +839,61 @@ fn suck_from_entity_container(
     pos: BlockPos,
     entity: &mut HopperEntity,
 ) -> Option<bool> {
-    let container_entity = pick_entity_container(world, block_cell(pos.above()), None)?;
-    // `unpackChestVehicleLootTable(null)`：漏斗读的是容器接口，没有玩家 / 幸运值。
-    world.unpack_entity_container_loot_table(container_entity);
-    let mut items = match world.entity(container_entity).map(|found| found.kind) {
-        Some(EntityKind::Boat(data)) => data.chest.as_ref()?.items.clone(),
-        Some(EntityKind::Minecart(cart)) if cart.is_container() => cart.items.clone(),
-        _ => return Some(false),
+    let Some(uid) = pick_entity_container(world, block_cell(pos.above()), None) else {
+        entity.rejected_pull = None;
+        return None;
     };
-    let (into_max, into_slots) = query(world, pos, &mut |container| {
-        let slots = (0..container.size())
-            .map(|slot| container.get(slot))
-            .collect::<Vec<_>>();
-        (container.max_stack_size(), slots)
-    })
-    .unwrap_or((CONTAINER_STACK_LIMIT, Vec::new()));
-    for slot in 0..items.len() {
-        let item = items[slot].clone();
-        if item.is_empty() {
-            continue;
-        }
-        // 运输船不是 `WorldlyContainer`，`canTakeItem` 默认真、没有面限制。
-        if !can_take_item_from_container(
-            &Slots::new(&mut items),
-            &item,
-            slot,
-            Direction::Down,
-            &into_slots,
-            into_max,
-        ) {
-            continue;
-        }
-        let taken = remove_item(&mut Slots::new(&mut items), slot, 1);
-        let mut inserted = None;
-        let written = world.silent_container(pos, &mut |container| {
-            inserted = Some(add_item(container, taken.clone(), None));
-        });
-        let Some(inserted) = inserted.filter(|_| written.is_some()) else {
-            items[slot] = item.clone();
-            continue;
+    world.unpack_entity_container_loot_table(uid);
+    let target = RejectedPull::read_target(world, pos);
+    if entity
+        .rejected_pull
+        .as_ref()
+        .is_some_and(|record| record.replay(world, target, uid))
+    {
+        return Some(false);
+    }
+    entity.rejected_pull = None;
+    // 两种车船都是普通槽位。canTakeItem 恒真，失败时还原整堆，
+    // 所以只复制试放的一件，成功后才扣来源。保持从小到大的试放次序。
+    // Both vehicles use ordinary slots. canTakeItem always succeeds and a
+    // failed insertion restores the stack. Offer one copy in slot order
+    // and debit the source only after success.
+    let mut next = 0;
+    loop {
+        let items = vehicle_items(world, uid)?;
+        let Some((slot, item)) = items
+            .iter()
+            .enumerate()
+            .skip(next)
+            .find(|(_, s)| !s.is_empty())
+        else {
+            if next != 0 {
+                entity.rejected_pull = RejectedPull::record(world, target, uid);
+            }
+            return Some(false);
+        };
+        next = slot + 1;
+        let taken = crate::container::copy_with_count(item, 1);
+        let Some(inserted) = world.silent_container(pos, &mut |container| {
+            add_item(container, taken.clone(), None)
+        }) else {
+            return Some(false);
         };
         if !inserted.remaining.is_empty() {
-            items[slot] = item.clone();
             continue;
         }
-        // 成功：把改过的格子写回实体容器。
-        world.with_listed_entity_mut(container_entity, &mut |found| match &mut found.kind {
-            EntityKind::Boat(data) => {
-                if let Some(chest) = &mut data.chest {
-                    chest.items.clone_from_slice(&items);
-                }
-            }
-            EntityKind::Minecart(cart)
-                if cart.is_container() && cart.items.len() == items.len() =>
+        world.with_listed_entity_mut(uid, &mut |found| {
+            if let Some(mut slots) = entity_container_slots(found)
+                && slot < slots.size()
             {
-                cart.items.clone_from_slice(&items);
+                remove_item(&mut slots, slot, 1);
             }
-            _ => {}
         });
         if inserted.was_empty {
             entity.set_cooldown(MOVE_ITEM_SPEED);
         }
         return Some(true);
     }
-    Some(false)
 }
 
 /// `MinecartHopper.suckInItems`：先走 `HopperBlockEntity.suckInItems(level, this)`
@@ -1487,6 +1500,69 @@ mod tests {
             .block_entity::<HopperEntity>(pos)
             .expect("漏斗实体应该还在")
             .cooldown_time()
+    }
+
+    #[test]
+    fn rejected_pull_replays_only_after_drawing_and_checking_both_inventories() {
+        use crate::{entity::minecart::MinecartKind, random::LegacyRandom};
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::registries::entity_type as ids;
+
+        for boat in [true, false] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            level.set(POS, BlockState(blocks::HOPPER));
+            level.set_container(POS, vec![ItemStack::new(items::BREAD, 1); 5]);
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut hopper = HopperEntity::new(POS);
+            let center = Vec3::new(0.5, 65.0625, 0.5);
+            let mut source = if boat {
+                Entity::boat(ids::OAK_CHEST_BOAT, center)
+            } else {
+                Entity::minecart(MinecartKind::Chest, center)
+            };
+            entity_container_slots(&mut source)
+                .unwrap()
+                .set(26, ItemStack::new(items::APPLE, 3));
+            let uid = world.spawn_entity(source);
+            let rng = LegacyRandom::from_raw_seed(world.random().seed());
+            for _ in 0..2 {
+                assert_eq!(
+                    suck_from_entity_container(&mut world, POS, &mut hopper),
+                    Some(false)
+                );
+                rng.next_int(1);
+                assert_eq!(world.random().seed(), rng.seed());
+                assert!(hopper.rejected_pull.is_some());
+            }
+            let (result, count) = crate::alloc_count::allocations(|| {
+                suck_from_entity_container(&mut world, POS, &mut hopper)
+            });
+            assert_eq!(result, Some(false));
+            assert!(count <= 3, "{count} allocations during replay");
+            world.with_listed_entity_mut(uid, &mut |e| {
+                entity_container_slots(e)
+                    .unwrap()
+                    .set(0, ItemStack::new(items::BREAD, 1));
+            });
+            assert_eq!(
+                suck_from_entity_container(&mut world, POS, &mut hopper),
+                Some(true)
+            );
+            assert!(vehicle_items(&world, uid).unwrap()[0].is_empty());
+            assert_eq!(slot(&mut world, POS, 0).count, 2);
+            assert_eq!(
+                suck_from_entity_container(&mut world, POS, &mut hopper),
+                Some(false)
+            );
+            world.silent_container(POS, &mut |c| c.set(1, ItemStack::empty()));
+            assert_eq!(
+                suck_from_entity_container(&mut world, POS, &mut hopper),
+                Some(true)
+            );
+            assert_eq!(slot(&mut world, POS, 1), ItemStack::new(items::APPLE, 1));
+            assert_eq!(vehicle_items(&world, uid).unwrap()[26].count, 2);
+        }
     }
 
     #[test]
