@@ -309,7 +309,20 @@ impl BrewingStandEntity {
         if self.fuel > 0 {
             return false;
         }
-        let Some((uses, speed)) = brewing_fuel(&self.recipes, &self.items[SLOT_FUEL]) else {
+        let fuel = &self.items[SLOT_FUEL];
+        let Some((uses, speed)) = self
+            .recipes
+            .fuel_numbers()
+            .and_then(|_| {
+                world.level().workstation_fuel(
+                    self.pos,
+                    &self.items,
+                    fuel,
+                    mc_bamboo_recipes::FuelStation::BrewingStand,
+                )
+            })
+            .or_else(|| brewing_fuel(&self.recipes, fuel))
+        else {
             return false;
         };
         self.fuel = uses;

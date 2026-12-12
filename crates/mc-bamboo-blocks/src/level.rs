@@ -1771,6 +1771,20 @@ pub trait Level: LevelSideState + LevelEntities {
         self.explosion_block_drops(state, pos, source_type)
     }
 
+    /// 消耗燃料之前在工作站当前位置求值。缺少世界视图时回落到配方源。
+    ///
+    /// Evaluate before consuming fuel at this workstation. Without a world view use the
+    /// recipe source's fallback.
+    fn workstation_fuel(
+        &self,
+        _pos: BlockPos,
+        _items: &[ItemStack],
+        _fuel: &ItemStack,
+        _station: mc_bamboo_recipes::FuelStation,
+    ) -> Option<(i32, f32)> {
+        None
+    }
+
     /// `Block.getDrops`，`destroyBlock` 在移除方块之前按战利品表算出的每一组。
     /// `breaker_type` 是破坏方块的实体类型（`THIS_ENTITY`），没有实体时是 `None`。
     ///

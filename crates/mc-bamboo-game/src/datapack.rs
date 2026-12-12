@@ -96,6 +96,7 @@ pub(crate) struct DataGeneration {
     /// tags. The value the process shares when no pack touches them and the tags are the
     /// built-in ones.
     pub(crate) loot: Arc<mc_bamboo_loot::LootData>,
+    pub(crate) numbers: Option<Arc<fuel_numbers::LootFuelNumbers>>,
 }
 
 impl DataGeneration {
@@ -140,6 +141,7 @@ impl Default for DataGeneration {
             recipes: None,
             bound: mc_bamboo_data::WorldData::built_in(),
             loot: Arc::clone(mc_bamboo_loot::LootData::built_in()),
+            numbers: None,
         }
     }
 }
@@ -347,11 +349,15 @@ fn load(
     // 燃料数值跟着战利品族那一代走；战利品族没换时沿用上一代的求值，机器不用重新绑定。
     // Fuel numbers follow the generation of the loot family; when that did not change the
     // previous evaluation is kept, so machines need not rebind.
-    let fuel_numbers = match previous.filter(|last| Arc::ptr_eq(&last.loot, &loot)) {
-        Some(last) => last.recipe_source.fuel_numbers().cloned(),
+    let numbers = match previous.filter(|last| Arc::ptr_eq(&last.loot, &loot)) {
+        Some(last) => last.numbers.clone(),
         None => fuel_numbers::LootFuelNumbers::of(&loot),
     };
-    let recipe_source = recipe_source.with_fuel_numbers(fuel_numbers);
+    let recipe_source = recipe_source.with_fuel_numbers(
+        numbers
+            .clone()
+            .map(|n| n as Arc<dyn mc_bamboo_recipes::FuelNumbers>),
+    );
     // 进度判据里的 `player` 谓词在这里编译，按名字引用的谓词和 `#标签` 看这一代。
     // The `player` predicates of advancement criteria compile here; predicates referenced
     // by name and `#tags` resolve in this generation.
@@ -379,6 +385,7 @@ fn load(
             recipes,
             bound,
             loot,
+            numbers,
         },
         crate::structure_template::Index::scan(generated, &resources)?,
     ))

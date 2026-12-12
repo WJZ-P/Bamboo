@@ -1964,3 +1964,70 @@ fn the_game_loop_sender_is_a_silent_gamemaster() {
         mc_bamboo_command::permission::GAMEMASTERS
     );
 }
+
+#[test]
+fn workstation_fuel_uses_the_machine_position_and_consumes_each_random_number_once() {
+    use mc_bamboo_blocks::{
+        BlockEntity, LegacyRandom, World,
+        behaviour::machines::{BrewingStandEntity, FurnaceEntity},
+    };
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{CookingKind, blocks, items};
+    use mc_bamboo_protocol::item::ItemStack;
+    let packs = Packs::new("workstation");
+    packs.pack("one");
+    for (kind, name, text) in [
+        (
+            "int",
+            "cooking/time_coal",
+            r#"{"type":"minecraft:conditional","condition":{"type":"minecraft:location_check","predicate":{"position":{"x":12.5,"y":65.5,"z":-2.5},"dimension":"minecraft:overworld"}},"on_true":{"type":"minecraft:uniform","min":202,"max":305},"on_false":11}"#,
+        ),
+        (
+            "float",
+            "cooking/speed_default",
+            r#"{"type":"minecraft:uniform","min":1.0,"max":2.0}"#,
+        ),
+        (
+            "int",
+            "brewing/uses_default",
+            r#"{"type":"minecraft:conditional","condition":{"type":"minecraft:weather_check","raining":false},"on_true":9,"on_false":13}"#,
+        ),
+        ("float", "brewing/speed_default", "2.5"),
+    ] {
+        packs.write(
+            &format!("one/data/minecraft/context_{kind}_provider/{name}.json"),
+            text,
+        );
+    }
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let _bound = harness.global.packs.data.bind();
+    harness.global.publish(&mut harness.region);
+    let recipes = harness.region.global.data.recipe_source();
+    let pos = BlockPos::new(12, 65, -3);
+    let stand_pos = pos.above();
+    harness.region.chunks.set_block(pos, blocks::FURNACE);
+    harness
+        .region
+        .chunks
+        .set_block(stand_pos, blocks::BREWING_STAND);
+    let (mut level, ticks) = harness.region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    let mut furnace = FurnaceEntity::new(pos, CookingKind::Smelting);
+    furnace.bind_recipes(&recipes);
+    furnace.set_item(0, ItemStack::new(items::RAW_IRON, 1));
+    furnace.set_item(1, ItemStack::new(items::COAL, 1));
+    let expected = LegacyRandom::new(347);
+    world.random().set_seed(347);
+    furnace.tick(&mut world);
+    assert_eq!(furnace.data(1), 202 + expected.next_int(104));
+    assert_eq!(furnace.speed_multiplier(), 1.0 + expected.next_float());
+    assert_eq!(world.random().next_int(10000), expected.next_int(10000));
+    let mut stand = BrewingStandEntity::new(stand_pos);
+    stand.bind_recipes(&recipes);
+    stand.set_item(4, ItemStack::new(items::BLAZE_POWDER, 1));
+    stand.tick(&mut world);
+    assert_eq!(stand.data(3), 9);
+    assert_eq!(stand.observed_facts().speed_multiplier, 2.5_f32.to_bits());
+}

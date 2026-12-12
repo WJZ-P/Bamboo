@@ -294,16 +294,6 @@ impl FurnaceEntity {
         recipe
     }
 
-    /// 官方 `getBurnDuration`：燃料的燃烧时间，快速炉把引用除以 2。
-    fn burn_duration(&self, fuel: &ItemStack) -> i32 {
-        cooking_fuel(&self.recipes, fuel, self.station()).map_or(0, |(time, _)| time)
-    }
-
-    /// 官方 `getSpeedMultiplier`。
-    fn speed_of(&self, fuel: &ItemStack) -> f32 {
-        cooking_fuel(&self.recipes, fuel, self.station()).map_or(1.0, |(_, speed)| speed)
-    }
-
     /// 这台炉子是哪种方块；燃料数值按它的掉落上下文求（内置的 `FAST_FURNACE` 谓词对高炉
     /// 和烟熏炉为真）。
     ///
@@ -468,8 +458,20 @@ impl FurnaceEntity {
                         && self.can_burn(&burn_result)
                     {
                         if !is_lit {
-                            let new_lit_time = self.burn_duration(&fuel);
-                            let new_speed = self.speed_of(&fuel);
+                            let station = self.station();
+                            let (new_lit_time, new_speed) = self
+                                .recipes
+                                .fuel_numbers()
+                                .and_then(|_| {
+                                    world.level().workstation_fuel(
+                                        self.pos,
+                                        &self.items,
+                                        &fuel,
+                                        station,
+                                    )
+                                })
+                                .or_else(|| cooking_fuel(&self.recipes, &fuel, station))
+                                .unwrap_or((0, 1.0));
                             self.lit_time_remaining = new_lit_time;
                             self.lit_total_time = new_lit_time;
                             self.speed_multiplier = new_speed;

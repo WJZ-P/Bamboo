@@ -2229,6 +2229,46 @@ impl Level for RegionLevel<'_> {
     ///
     /// The `getDrops` of `destroyBlock`: no radius as in explosions, an empty tool, and the
     /// breaking entity as `THIS_ENTITY`.
+    fn workstation_fuel(
+        &self,
+        pos: BlockPos,
+        items: &[ItemStack],
+        fuel: &ItemStack,
+        station: mc_bamboo_recipes::FuelStation,
+    ) -> Option<(i32, f32)> {
+        use mc_bamboo_data::registries::data_component_type as kinds;
+        use mc_bamboo_loot::{BlockEntityView, LootContext, LootParams, Position};
+        use mc_bamboo_protocol::components::{PatchEntry, defaults};
+
+        let numbers = self.loot_global.data.numbers.as_ref()?;
+        let kind = match station {
+            mc_bamboo_recipes::FuelStation::BrewingStand => kinds::BREWING_FUEL,
+            _ => kinds::COOKING_FUEL,
+        };
+        let fuel_patch = fuel.patch();
+        let component = defaults::resolve(fuel.item, &fuel_patch, kind)?;
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let mut params = LootParams::new(0.0).with_origin(Position::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ));
+        params.level = Some(&view);
+        params.block_state = Some(self.block_state(pos));
+        // 刻执行时工作站已从方块实体表取出，用消耗燃料前的槽位补齐组件。
+        // The ticking machine is out of the block entity table. Read its slots before consumption.
+        let mut patch = self.block_items.get(&pos).cloned().unwrap_or_default();
+        patch.put(
+            kinds::CONTAINER,
+            PatchEntry::Set(crate::block_items::container_contents_value(items)),
+        );
+        params.block_entity = Some(BlockEntityView {
+            components: crate::loot_stacks::component_json(&patch),
+        });
+        numbers.fuel(component, &LootContext::new(&params, self.random.source()))
+    }
+
     fn block_loot_drops(
         &mut self,
         state: BlockState,
