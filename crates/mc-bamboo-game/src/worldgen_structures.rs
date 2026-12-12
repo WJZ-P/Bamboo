@@ -1367,77 +1367,87 @@ pub fn structure_starts(
     z: i32,
 ) -> Result<Arc<WorldStructureStarts>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
-    let key = (x, z);
     let disk = DISK_STRUCTURES.with(|map| map.borrow().get(&(thread_key(config), x, z)).cloned());
     if disk.is_none() && !config.generate_structures {
         return Ok(Arc::new(WorldStructureStarts::default()));
     }
     with_thread(config, |thread| {
-        // 每次调用都把本线程的 R 树 / 采样器状态清到同一起点：计算池里各区块的
-        // 到达顺序不确定，缓存命中与否不能改变之后的群系判定（1/4 线程逐字节一致）。
-        // Reset this thread's R-tree / sampler state on every call: chunk arrival
-        // order in the pool varies, and cache hits must not change later biome
-        // decisions (1-vs-4-thread results are byte-identical).
-        thread.preset.reset();
-        thread.router.reset_context();
-        thread.generator.reset_biome_state();
-        if let Some(tag) = &disk {
-            let starts = starts_from_tag(tag, config, &thread.state)?;
-            if !starts.by_structure.is_empty() || !config.generate_structures {
-                let arc = Arc::new(starts);
-                thread.starts.insert(key, Arc::clone(&arc));
-                return Ok(arc);
-            }
-        }
-        if let Some(cached) = thread.starts.get(&key) {
-            return Ok(Arc::clone(cached));
-        }
-        let arc = if config.generate_structures {
-            // 生成的起点只由 `(种子, 设置, x, z)` 决定（上面每次都把线程状态清到同一
-            // 起点），全进程只算一次：别的线程正在算同一个区块时在它的 `OnceLock` 上等，
-            // 拿到同一个 `Arc`。读盘覆盖是线程本地的，走上面那条路，不进这张表。
-            // Generated starts depend only on `(seed, settings, x, z)` (the thread
-            // state was just reset to a fixed start), so they are computed once per
-            // process: a thread asking for a chunk another thread is computing waits
-            // on its `OnceLock` and receives the same `Arc`. Disk overrides are
-            // thread-local, take the branch above and never enter this table.
-            let shared_key = (thread_key(config), x, z);
-            let slot = shared_starts_slot(&shared_key);
-            let result = slot.get_or_init(|| {
-                let dims = structure_dimensions(config, thread);
-                let empty = WorldStructureStarts::default();
-                #[cfg(test)]
-                STARTS_GENERATED.with(|count| count.set(count.get() + 1));
-                create_structures(
-                    &thread.state,
-                    &thread.generator,
-                    &mut thread.router,
-                    &thread.preset,
-                    dims,
-                    (x, z),
-                    &empty,
-                )
-                .map(Arc::new)
-            });
-            match result {
-                Ok(arc) => Arc::clone(arc),
-                Err(error) => {
-                    // 失败的占位要移除，否则这个键以后一直拿旧的 Err。
-                    // Remove a failed placeholder or the key returns the stale Err forever.
-                    forget_shared_starts(&shared_key, &slot);
-                    return Err(error.clone());
-                }
-            }
-        } else {
-            Arc::new(WorldStructureStarts::default())
-        };
-        if thread.starts.len() >= STARTS_CACHE_CAP {
-            thread.starts.clear();
-            thread.references.clear();
-        }
-        thread.starts.insert(key, Arc::clone(&arc));
-        Ok(arc)
+        starts_on_thread(thread, config, x, z, disk.as_ref())
     })
+}
+
+fn starts_on_thread(
+    thread: &mut StructureThread,
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    disk: Option<&Tag>,
+) -> Result<Arc<WorldStructureStarts>, String> {
+    let key = (x, z);
+    // 每次调用都把本线程的 R 树 / 采样器状态清到同一起点：计算池里各区块的
+    // 到达顺序不确定，缓存命中与否不能改变之后的群系判定（1/4 线程逐字节一致）。
+    // Reset this thread's R-tree / sampler state on every call: chunk arrival
+    // order in the pool varies, and cache hits must not change later biome
+    // decisions (1-vs-4-thread results are byte-identical).
+    thread.preset.reset();
+    thread.router.reset_context();
+    thread.generator.reset_biome_state();
+    if let Some(tag) = disk {
+        let starts = starts_from_tag(tag, config, &thread.state)?;
+        if !starts.by_structure.is_empty() || !config.generate_structures {
+            let arc = Arc::new(starts);
+            thread.starts.insert(key, Arc::clone(&arc));
+            return Ok(arc);
+        }
+    }
+    if let Some(cached) = thread.starts.get(&key) {
+        return Ok(Arc::clone(cached));
+    }
+    let arc = if config.generate_structures {
+        // 生成的起点只由 `(种子, 设置, x, z)` 决定（上面每次都把线程状态清到同一
+        // 起点），全进程只算一次：别的线程正在算同一个区块时在它的 `OnceLock` 上等，
+        // 拿到同一个 `Arc`。读盘覆盖是线程本地的，走上面那条路，不进这张表。
+        // Generated starts depend only on `(seed, settings, x, z)` (the thread
+        // state was just reset to a fixed start), so they are computed once per
+        // process: a thread asking for a chunk another thread is computing waits
+        // on its `OnceLock` and receives the same `Arc`. Disk overrides are
+        // thread-local, take the branch above and never enter this table.
+        let shared_key = (thread_key(config), x, z);
+        let slot = shared_starts_slot(&shared_key);
+        let result = slot.get_or_init(|| {
+            let dims = structure_dimensions(config, thread);
+            let empty = WorldStructureStarts::default();
+            #[cfg(test)]
+            STARTS_GENERATED.with(|count| count.set(count.get() + 1));
+            create_structures(
+                &thread.state,
+                &thread.generator,
+                &mut thread.router,
+                &thread.preset,
+                dims,
+                (x, z),
+                &empty,
+            )
+            .map(Arc::new)
+        });
+        match result {
+            Ok(arc) => Arc::clone(arc),
+            Err(error) => {
+                // 失败的占位要移除，否则这个键以后一直拿旧的 Err。
+                // Remove a failed placeholder or the key returns the stale Err forever.
+                forget_shared_starts(&shared_key, &slot);
+                return Err(error.clone());
+            }
+        }
+    } else {
+        Arc::new(WorldStructureStarts::default())
+    };
+    if thread.starts.len() >= STARTS_CACHE_CAP {
+        thread.starts.clear();
+        thread.references.clear();
+    }
+    thread.starts.insert(key, Arc::clone(&arc));
+    Ok(arc)
 }
 
 /// 同 [`structure_starts`]，但共享结构状态还没建好时返回 `None`，不等。给 tick 线程
@@ -1547,13 +1557,29 @@ pub fn structure_references_stage(
         return Ok(cached);
     }
     let mut neighbors = Vec::new();
-    for dx in -8..=8 {
-        for dz in -8..=8 {
-            let starts = structure_starts(config, x + dx, z + dz)?;
-            if !starts.by_structure.is_empty() {
-                neighbors.push((x + dx, z + dz, starts));
+    // 没有读盘覆盖时，整片邻域只需绑定一次内置数据和线程状态。
+    // Bind built-in data and thread state once per neighborhood without disk overrides.
+    let mut scan = |mut thread: Option<&mut StructureThread>| -> Result<(), String> {
+        for dx in -8..=8 {
+            for dz in -8..=8 {
+                let (sx, sz) = (x + dx, z + dz);
+                let starts = if let Some(thread) = thread.as_deref_mut() {
+                    let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
+                    starts_on_thread(thread, config, sx, sz, None)?
+                } else {
+                    structure_starts(config, sx, sz)?
+                };
+                if !starts.by_structure.is_empty() {
+                    neighbors.push((sx, sz, starts));
+                }
             }
         }
+        Ok(())
+    };
+    if config.generate_structures && DISK_STRUCTURES.with(|map| map.borrow().is_empty()) {
+        with_thread(config, |thread| scan(Some(thread)))?;
+    } else {
+        scan(None)?;
     }
     let boxes = neighbors.iter().flat_map(|(sx, sz, starts)| {
         starts
