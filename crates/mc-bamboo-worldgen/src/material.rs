@@ -78,7 +78,6 @@ struct VeinBuffers {
 #[derive(Debug)]
 enum CondNode {
     Biome(usize),
-    Not(Box<CondNode>),
     Hole,
     Steep,
     StoneDepth {
@@ -118,7 +117,11 @@ enum RuleStep {
     Bandlands,
     // 条件不满足时跳到整个 then_run 之后。成功写方块即结束余下全部序列。
     // A false condition skips its entire then_run. The first block ends all enclosing sequences.
-    Condition(CondNode, usize),
+    Condition {
+        node: CondNode,
+        inverted: bool,
+        skip_to: usize,
+    },
     Vein(usize),
 }
 
@@ -551,8 +554,12 @@ impl MaterialRules {
             match step {
                 RuleStep::Block(state) => return *state,
                 RuleStep::Bandlands => return scan.get_band(x, y, z),
-                RuleStep::Condition(condition, skip_to) => {
-                    if !self.test(condition, scan, context) {
+                RuleStep::Condition {
+                    node,
+                    inverted,
+                    skip_to,
+                } => {
+                    if self.test(node, scan, context) == *inverted {
                         pc = *skip_to;
                     }
                 }
@@ -599,6 +606,7 @@ impl MaterialRules {
         NO_STATE
     }
 
+    #[inline(always)]
     fn test(&self, condition: &CondNode, scan: &mut Scan<'_>, context: &mut Context) -> bool {
         match condition {
             CondNode::Biome(index) => scan
@@ -607,7 +615,6 @@ impl MaterialRules {
                 .copied()
                 .flatten()
                 .unwrap_or_else(|| self.biome_conditions[*index].contains(&scan.get_biome())),
-            CondNode::Not(child) => !self.test(child, scan, context),
             CondNode::Hole => scan.surface_depth <= 0,
             CondNode::Steep => scan.surface_gradient_x <= -4 || scan.surface_gradient_z >= 4,
             CondNode::StoneDepth {
@@ -1068,14 +1075,18 @@ fn parse_rule(
             }
         }
         "minecraft:condition" => {
-            let condition = parse_condition(
+            let (node, inverted) = parse_condition(
                 object.get("if_true").ok_or("missing if_true")?,
                 conditions,
                 compiler,
                 ids,
             )?;
             let index = steps.len();
-            steps.push(RuleStep::Condition(condition, 0));
+            steps.push(RuleStep::Condition {
+                node,
+                inverted,
+                skip_to: 0,
+            });
             parse_rule(
                 steps,
                 object.get("then_run").ok_or("missing then_run")?,
@@ -1091,7 +1102,7 @@ fn parse_rule(
                 visited,
             )?;
             let end = steps.len();
-            if let RuleStep::Condition(_, skip_to) = &mut steps[index] {
+            if let RuleStep::Condition { skip_to, .. } = &mut steps[index] {
                 *skip_to = end;
             }
         }
@@ -1142,7 +1153,7 @@ fn parse_condition(
     conditions: &serde_json::Map<String, Value>,
     compiler: &mut Compiler,
     ids: &mut ConditionIds<'_>,
-) -> Result<CondNode, String> {
+) -> Result<(CondNode, bool), String> {
     if let Value::String(id) = value {
         let found = conditions
             .get(id)
@@ -1150,7 +1161,7 @@ fn parse_condition(
         return parse_condition(found, conditions, compiler, ids);
     }
     let object = value.as_object().ok_or("condition must be an object")?;
-    match string_field(object, "type")? {
+    let node = match string_field(object, "type")? {
         "minecraft:biome" => {
             let names: Vec<u32> = match object.get("biome_is") {
                 Some(Value::String(name)) => vec![biome_manager::biome_id(name)],
@@ -1168,12 +1179,17 @@ fn parse_condition(
             ids.biomes.push(names);
             Ok(CondNode::Biome(index))
         }
-        "minecraft:not" => Ok(CondNode::Not(Box::new(parse_condition(
-            object.get("invert").ok_or("missing invert")?,
-            conditions,
-            compiler,
-            ids,
-        )?))),
+        // 取反不改变子条件的求值次数和顺序，只翻转跳转方向。
+        // Negation changes only the branch direction, never child evaluation.
+        "minecraft:not" => {
+            let (node, inverted) = parse_condition(
+                object.get("invert").ok_or("missing invert")?,
+                conditions,
+                compiler,
+                ids,
+            )?;
+            return Ok((node, !inverted));
+        }
         "minecraft:hole" => Ok(CondNode::Hole),
         "minecraft:steep" => Ok(CondNode::Steep),
         "minecraft:stone_depth" => Ok(CondNode::StoneDepth {
@@ -1218,7 +1234,8 @@ fn parse_condition(
         "minecraft:above_preliminary_surface" => Ok(CondNode::AbovePreliminarySurface),
         "minecraft:temperature" => Ok(CondNode::Temperature),
         other => Err(format!("unknown material condition type {other}")),
-    }
+    }?;
+    Ok((node, false))
 }
 
 fn compile_density(
@@ -1623,13 +1640,46 @@ mod tests {
         assert!(matches!(
             rules.steps.as_slice(),
             [
-                RuleStep::Condition(CondNode::Hole, 4),
-                RuleStep::Condition(CondNode::Hole, 3),
+                RuleStep::Condition {
+                    node: CondNode::Hole,
+                    inverted: false,
+                    skip_to: 4
+                },
+                RuleStep::Condition {
+                    node: CondNode::Hole,
+                    inverted: false,
+                    skip_to: 3
+                },
                 RuleStep::Bandlands,
                 RuleStep::Block(blocks::AIR),
                 RuleStep::Block(blocks::STONE),
             ]
         ));
+    }
+
+    #[test]
+    fn nested_negation_flips_only_the_condition_branch() {
+        let conditions = serde_json::json!({
+            "empty": {"type":"minecraft:hole"},
+            "full": {"type":"minecraft:not", "invert":"empty"},
+            "again": {"type":"minecraft:not", "invert":"full"}
+        });
+        let mut ids = ConditionIds {
+            biomes: &mut Vec::new(),
+            names: &mut Vec::new(),
+            map: &mut HashMap::new(),
+        };
+        for (name, expected) in [("empty", false), ("full", true), ("again", false)] {
+            let (node, inverted) = parse_condition(
+                &Value::from(name),
+                conditions.as_object().unwrap(),
+                &mut Compiler::new(1, false),
+                &mut ids,
+            )
+            .unwrap();
+            assert!(matches!(node, CondNode::Hole));
+            assert_eq!(inverted, expected);
+        }
     }
 
     #[test]
