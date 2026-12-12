@@ -340,6 +340,31 @@ pub fn inputs_for_oracle(
     })
 }
 
+/// 走乘客刻实际的借用和归还流程，读取骑手发起寻路时用的快照。
+/// Use the passenger tick's borrow and restore sequence to sample a rider request.
+#[cfg(feature = "oracle-samples")]
+pub fn mounted_inputs_for_oracle(
+    view: &dyn BlockView,
+    rider: &mut crate::entity::Entity,
+    vehicle: &mut crate::entity::Entity,
+) -> Option<(PathMob, EvaluatorFlags, bool)> {
+    use crate::entity::riding;
+    inputs_for_oracle(view, vehicle)?;
+    inputs_for_oracle(view, rider)?;
+    let borrowed = riding::begin_nav_borrow(rider, vehicle, view);
+    let inputs = rider.kind.mob().map(|mob| {
+        (
+            super::living::nav_mob(rider, mob, view).path,
+            mob.navigation.flags,
+            borrowed,
+        )
+    });
+    if borrowed {
+        let _ = riding::end_nav_borrow(rider);
+    }
+    inputs
+}
+
 /// 对拍时按实际生物的包围盒取路径类型和惩罚，包括未入堆的格子。
 /// Sample mob-sized path types and penalties even for cells never put on the heap.
 #[cfg(feature = "oracle-samples")]

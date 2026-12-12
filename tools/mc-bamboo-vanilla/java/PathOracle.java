@@ -70,6 +70,7 @@ public final class PathOracle {
                 oracle.doors();
                 oracle.nether();
                 oracle.sizes();
+                oracle.riders();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -86,7 +87,8 @@ public final class PathOracle {
     private record Case(String name, String mob, List<int[]> fills, int[] missing,
             int[] start, boolean grounded, int[] goal, float distance, int range,
             int limit, float multiplier, boolean breaker, boolean sample, List<int[]> samples,
-            List<Long> targets, boolean baby, int[] size, Result result) {}
+            List<Long> targets, boolean baby, int[] size, String mount, boolean passive,
+            boolean borrowed, Result result) {}
 
     private static int bits(float value) {
         return Float.floatToRawIntBits(value);
@@ -115,6 +117,8 @@ public final class PathOracle {
         int[] missing;
         boolean breaker;
         boolean baby;
+        EntityType<? extends Mob> mount;
+        boolean passive;
         boolean sample;
 
         Terrain() {
@@ -163,6 +167,22 @@ public final class PathOracle {
         var update = Entity.class.getDeclaredMethod("updateFluidInteraction");
         update.setAccessible(true);
         update.invoke(mob);
+        boolean borrowed = false;
+        if (terrain.mount != null) {
+            var vehicle = terrain.mount.create(level, EntitySpawnReason.LOAD);
+            vehicle.snapTo(mob.getX(), mob.getY(), mob.getZ(), 0, 0);
+            vehicle.setOnGround(grounded);
+            if (vehicle instanceof net.minecraft.world.entity.animal.chicken.Chicken chicken) {
+                chicken.setChickenJockey(true);
+            }
+            vehicle.setNoAi(terrain.passive);
+            update.invoke(vehicle);
+            if (!mob.startRiding(vehicle, true, false)) throw new IllegalStateException(name);
+            var owner = net.minecraft.world.entity.ai.navigation.PathNavigation.class.getDeclaredField("mob");
+            owner.setAccessible(true);
+            mob = (Mob) owner.get(mob.getNavigation());
+            borrowed = mob == vehicle;
+        }
         var region = new PathNavigationRegion(level, new BlockPos(-16, 38, -32), new BlockPos(47, 84, 31));
         List<Long> targets = name.startsWith("nether_") ? walkTargets(level, (PathfinderMob) mob) : List.of();
         var evaluator = mob.getNavigation().getNodeEvaluator();
@@ -188,7 +208,9 @@ public final class PathOracle {
         out.println(JSON.toJson(new Case(name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
                 terrain.fills, terrain.missing, start, grounded, goal, distance, range,
                 limit, multiplier, terrain.breaker, terrain.sample, samples, targets, terrain.baby,
-                new int[]{bits(mob.getBbWidth()), bits(mob.getBbHeight())}, snapshot(path))));
+                new int[]{bits(mob.getBbWidth()), bits(mob.getBbHeight())},
+                terrain.mount == null ? null : BuiltInRegistries.ENTITY_TYPE.getKey(terrain.mount).toString(),
+                terrain.passive, borrowed, snapshot(path))));
         cases++;
     }
 
@@ -404,6 +426,29 @@ public final class PathOracle {
                 Terrain leaves = new Terrain().fill(15, 60, 0, 15, 63, 5, Blocks.OAK_LEAVES.defaultBlockState());
                 leaves.baby = baby;
                 special(name + "leaves", type, leaves);
+            }
+        }
+    }
+
+    private void riders() throws Exception {
+        for (var mount : List.of(EntityTypes.SKELETON_HORSE, EntityTypes.SPIDER, EntityTypes.CHICKEN)) {
+            for (boolean passive : List.of(false, true)) {
+                var rider = mount == EntityTypes.CHICKEN ? EntityTypes.ZOMBIE : EntityTypes.SKELETON;
+                String name = "rider_" + BuiltInRegistries.ENTITY_TYPE.getKey(mount).getPath()
+                        + (passive ? "_passive_" : "_active_");
+                for (String obstacle : List.of("low", "narrow", "water", "fence", "door")) {
+                    var terrain = switch (obstacle) {
+                        case "low" -> passage(2, 1);
+                        case "narrow" -> passage(1, 3);
+                        case "water" -> new Terrain().barrier(Blocks.WATER.defaultBlockState());
+                        case "fence" -> new Terrain().barrier(Blocks.OAK_FENCE.defaultBlockState());
+                        default -> new Terrain().door(Blocks.OAK_DOOR, true);
+                    };
+                    terrain.baby = mount == EntityTypes.CHICKEN;
+                    terrain.mount = mount;
+                    terrain.passive = passive;
+                    special(name + obstacle, rider, terrain);
+                }
             }
         }
     }

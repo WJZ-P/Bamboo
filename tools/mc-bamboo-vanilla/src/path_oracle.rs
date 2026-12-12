@@ -14,7 +14,8 @@ use mc_bamboo_blocks::{
             MobType,
             path::{
                 PathRequest, enable_break_doors_for_oracle, find_path_with_nodes,
-                inputs_for_oracle, walk_samples_for_oracle, walk_targets_for_oracle,
+                inputs_for_oracle, mounted_inputs_for_oracle, walk_samples_for_oracle,
+                walk_targets_for_oracle,
             },
         },
         view::{BlockSource, SourceView, ViewFacts},
@@ -53,6 +54,8 @@ struct Case {
     multiplier: f32,
     breaker: bool,
     baby: bool,
+    mount: Option<String>,
+    passive: bool,
     sample: bool,
     #[serde(flatten)]
     facts: Facts,
@@ -64,6 +67,7 @@ struct Facts {
     samples: Vec<[i32; 5]>,
     targets: Vec<i64>,
     size: [i32; 2],
+    borrowed: bool,
 }
 
 #[derive(Deserialize)]
@@ -142,7 +146,24 @@ impl Case {
         if self.breaker {
             enable_break_doors_for_oracle(entity.kind.mob_mut().ok_or("missing zombie")?);
         }
-        let (mob, flags) = inputs_for_oracle(&view, &mut entity).ok_or("missing navigation")?;
+        let (mob, flags) = if let Some(name) = &self.mount {
+            let kind = MobType::by_name(name).ok_or("unknown mount")?;
+            let mut mount = Entity::by_mob_type(kind, entity.position);
+            mount.on_ground = self.grounded;
+            let vehicle = mount.kind.mob_mut().ok_or("missing mount")?;
+            vehicle.no_ai = self.passive;
+            vehicle.chicken_jockey = kind == MobType::Chicken;
+            mount.id = 2;
+            entity.id = 1;
+            entity.vehicle = Some(mount.id);
+            mount.passengers.push(entity.id);
+            let (mob, flags, borrowed) =
+                mounted_inputs_for_oracle(&view, &mut entity, &mut mount).ok_or("missing rider")?;
+            facts.borrowed = borrowed;
+            (mob, flags)
+        } else {
+            inputs_for_oracle(&view, &mut entity).ok_or("missing navigation")?
+        };
         facts.size = [mob.width.to_bits() as i32, mob.height.to_bits() as i32];
         let [x, y, z] = self.goal;
         let request = PathRequest {
