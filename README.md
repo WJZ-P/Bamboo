@@ -1260,7 +1260,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   只和官方「空种子 = 随机」的语义一致、不逐位比较。`normal` 世界有 6 名玩家分散飞行时仍会积压区块任务。
   14 个逻辑核、默认视距 10、自动配置 13 条区块线程，两轮积压峰值 573、578 项，
   最后一个窗口的区块发送延迟 p50 为 1.835、2.097 秒。整刻 p99 为 12.20、11.53 ms。
-  详见[六人飞行复测](docs/worldgen.md#六人飞行与默认计算池复测)。
+  另两轮[按阶段测量](docs/worldgen.md#六人飞行的每区块开销)中，地物和光照合计占
+  生成至预编码线程 CPU 的 95.51%、95.29%。详见[六人飞行复测](docs/worldgen.md#六人飞行与默认计算池复测)。
   非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
   `generate_terrain_stage` 把真实 Beardifier 注进 `finalDensity`（见上面「结构生成」一条）。
