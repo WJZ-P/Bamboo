@@ -5140,7 +5140,20 @@ impl<'a> World<'a> {
         pos: BlockPos,
         range: f64,
     ) -> Vec<crate::level::TrialSpawnerPlayer> {
-        self.level.trial_spawner_players(pos, range)
+        let mut players = self.level.trial_spawner_players(pos, range);
+        // 游戏层在这批方块实体跑完后才落地效果。后一个笼子要看到前一个笼子已转换的试炼之兆。
+        // Effects are applied after this batch. A later spawner must see an earlier conversion.
+        for player in &mut players {
+            if player.bad_omen_amplifier.is_some()
+                && self.effects.iter().rev().any(|effect| {
+                    matches!(effect, Effect::TrialSpawnerTransformBadOmen { player: uuid, .. } if *uuid == player.uuid)
+                })
+            {
+                player.bad_omen_amplifier = None;
+                player.trial_omen = true;
+            }
+        }
+        players
     }
 
     /// `SpawnData.entityToSpawn` 一步到位的路径（试炼刷怪笼用）：按 `entity_tag`

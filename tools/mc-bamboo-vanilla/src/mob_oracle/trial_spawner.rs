@@ -31,6 +31,7 @@ use super::*;
 pub(super) struct TrialSpawnerCase {
     name: String,
     pos: [i32; 3],
+    other_pos: Option<[i32; 3]>,
     blocks: Vec<[i32; 4]>,
     player: [f64; 3],
     difficulty: i32,
@@ -66,7 +67,19 @@ fn default_item_spawner_ticks() -> i64 {
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+struct SecondSpawner {
+    state: i32,
+    ominous: bool,
+    registered: i32,
+    cooldown_ends_at: i64,
+    next_mob_spawns_at: i64,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 struct TrialSpawnerFrame {
+    second: Option<SecondSpawner>,
+    conversions: Vec<i32>,
     state: i32,
     next_entity: Option<String>,
     ominous: bool,
@@ -279,6 +292,7 @@ impl Report {
         self.cases += 1;
         let broken = self.break_test.clone().unwrap_or_default();
         let pos = BlockPos::new(case.pos[0], case.pos[1], case.pos[2]);
+        let other = case.other_pos.map(|[x, y, z]| BlockPos::new(x, y, z));
         let mut level = case.level(&broken);
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
@@ -286,10 +300,17 @@ impl Report {
             let mut world = World::new(&mut level, &mut ticks);
             let spawner = case.spawner(&broken);
             world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(pos, spawner)));
+            if let Some(pos) = other {
+                world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(
+                    pos,
+                    case.spawner(&broken),
+                )));
+            }
         }
         let _ = level.entities.take_spawn_snapshots();
 
         for (index, expected) in case.frames.iter().enumerate() {
+            let mut conversions = Vec::new();
             let mut ours_events: Vec<[i32; 5]> = Vec::new();
             let mut ours_game_events: Vec<String> = Vec::new();
             if index > 0 {
@@ -336,7 +357,14 @@ impl Report {
                             } => {
                                 ours_events.push([event, pos.x, pos.y, pos.z, data]);
                             }
-                            mc_bamboo_blocks::Effect::TrialSpawnerTransformBadOmen { .. } => {
+                            mc_bamboo_blocks::Effect::TrialSpawnerTransformBadOmen {
+                                duration,
+                                ..
+                            } => {
+                                conversions.push(duration);
+                                if other.is_some() && broken == "trial_spawner_double_omen" {
+                                    conversions.push(duration);
+                                }
                                 level.facts.trial_spawner_omen = (true, None);
                             }
                             _ => {}
@@ -387,7 +415,22 @@ impl Report {
                 .get::<TrialSpawnerBlockEntity>(pos)
                 .map(|be| be.trial_spawner().clone())
                 .unwrap_or_default();
+            let second = other.and_then(|pos| {
+                let spawner = level
+                    .block_entities
+                    .get::<TrialSpawnerBlockEntity>(pos)?
+                    .trial_spawner();
+                Some(SecondSpawner {
+                    state: state_ordinal(spawner.state),
+                    ominous: spawner.ominous,
+                    registered: spawner.data.detected_players.len() as i32,
+                    cooldown_ends_at: spawner.data.cooldown_ends_at,
+                    next_mob_spawns_at: spawner.data.next_mob_spawns_at,
+                })
+            });
             let ours = TrialSpawnerFrame {
+                second,
+                conversions,
                 state: state_ordinal(spawner.state),
                 next_entity: spawner.data.next_spawn_data.as_ref().map(|data| {
                     use mc_bamboo_blocks::archive::field;
@@ -420,6 +463,7 @@ impl Report {
         self.label_break(
             before,
             &[
+                ("trial_spawner_double_omen", "trial_spawner_shared_omen"),
                 ("trial_spawner_missing_registry", "trial_spawner_registry_"),
                 ("trial_spawner_far_player", "trial_spawner_"),
                 ("trial_spawner_no_kill", "trial_spawner_"),

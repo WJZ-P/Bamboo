@@ -3020,6 +3020,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn trial_spawner_pending_conversion_only_changes_the_selected_player() {
+        use crate::{inbound::PlayerId, player::Player};
+        use mc_bamboo_blocks::{Effect, World, entity::mob::effects::EffectInstance};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::registries::mob_effect;
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+        let mut region = Region::new(2, 20, false);
+        for id in [1, 2] {
+            let mut player = Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(id as u128),
+                format!("P{id}"),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(2.5, 64.0, 0.5),
+            );
+            player
+                .effects
+                .add(EffectInstance::with_amplifier(mob_effect::BAD_OMEN, 600, 1));
+            region.insert_player(player);
+        }
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.push_effect(Effect::TrialSpawnerTransformBadOmen {
+            player: 2_u128.to_be_bytes(),
+            duration: 36000,
+        });
+        let players = world.trial_spawner_players(BlockPos::new(5, 64, 0), 14.0);
+        assert_eq!(players.len(), 2);
+        for player in players {
+            let converted = player.uuid == 2_u128.to_be_bytes();
+            assert_eq!(player.trial_omen, converted);
+            assert_eq!(player.bad_omen_amplifier, (!converted).then_some(1));
+        }
+    }
+
     /// 试炼刷怪笼的玩家筛选照官方 `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，
     /// 距离按整块坐标的平方距离 `< range²`。
     ///

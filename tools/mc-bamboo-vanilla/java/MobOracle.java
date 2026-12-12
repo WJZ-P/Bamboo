@@ -20101,6 +20101,7 @@ public final class MobOracle {
                 "trial_spawner_full",
                 "trial_spawner_registry_breeze",
                 "trial_spawner_registry_missing",
+                "trial_spawner_shared_omen",
                 "trial_spawner_inactive",
                 "trial_spawner_inactive_empty",
                 "trial_spawner_inactive_player",
@@ -20109,14 +20110,23 @@ public final class MobOracle {
                 "trial_spawner_ominous",
                 "trial_spawner_multiplayer")) {
             if (only != null && !name.startsWith(only)) continue;
-            playTrialSpawnerCase(official, out, name);
+            // 各场景是独立的世界，奖励表的命名随机序列也要隔离。
+            // Each world has its own named loot sequences, including the reward table.
+            var savedSequences = official.server.sequences;
+            official.server.sequences = new RandomSequences();
+            try {
+                playTrialSpawnerCase(official, out, name);
+            } finally {
+                official.server.sequences = savedSequences;
+            }
             cases++;
         }
         return cases;
     }
 
     private static void playTrialSpawnerCase(Official official, Writer out, String name) throws Exception {
-        boolean registry = name.startsWith("trial_spawner_registry_");
+        boolean shared = name.equals("trial_spawner_shared_omen");
+        boolean registry = shared || name.startsWith("trial_spawner_registry_");
         boolean missing = name.equals("trial_spawner_registry_missing");
         boolean inactive = registry || name.startsWith("trial_spawner_inactive");
         boolean empty = missing || name.endsWith("_empty");
@@ -20124,7 +20134,7 @@ public final class MobOracle {
         boolean ominousTest = name.equals("trial_spawner_ominous");
         boolean multiTest = name.equals("trial_spawner_multiplayer");
         EntityType<?> type = switch (name) {
-            case "trial_spawner_registry_breeze" -> EntityTypes.BREEZE;
+            case "trial_spawner_registry_breeze", "trial_spawner_shared_omen" -> EntityTypes.BREEZE;
             case "trial_spawner_inactive_player" -> EntityTypes.PLAYER;
             case "trial_spawner_inactive_bobber" -> EntityTypes.FISHING_BOBBER;
             default -> EntityTypes.ZOMBIE;
@@ -20137,10 +20147,10 @@ public final class MobOracle {
         int simultaneousMobs = 1;
         int addedPerPlayer = multiTest ? 1 : 0;
         int ticksBetweenItemSpawners = 160;
-        int badOmenTick = ominousTest ? 65 : -1;
+        int badOmenTick = shared ? 1 : ominousTest ? 65 : -1;
         int secondKill = registry && !missing ? 190 : -1;
         int killTick = registry ? (missing ? -1 : 90) : modeTest ? -1 : (ominousTest ? 260 : (multiTest ? 120 : 70));
-        int ticks = registry && !missing ? 320 : type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
+        int ticks = shared ? 40 : registry && !missing ? 320 : type != EntityTypes.ZOMBIE ? 4 : empty ? 40 : modeTest ? 160 : (ominousTest ? 500 : (multiTest ? 380 : 320));
 
         FakeLevel level = FakeLevel.create(official);
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
@@ -20206,6 +20216,17 @@ public final class MobOracle {
                     net.minecraft.world.level.block.entity.trialspawner.PlayerDetector.EntitySelector.SELECT_FROM_LEVEL));
         }
         level.putBlockEntity(be);
+        // 相距五格使两个位置的打包坐标模 20 相同。
+        // Five blocks along X keeps both packed positions congruent modulo 20.
+        BlockPos otherPos = spawnerPos.east(5);
+        var other = shared ? new net.minecraft.world.level.block.entity.TrialSpawnerBlockEntity(otherPos, spawnerState) : null;
+        if (shared) {
+            level.blocks.put(otherPos.asLong(), spawnerState);
+            other.setLevel(level);
+            other.loadCustomOnly(net.minecraft.world.level.storage.TagValueInput.create(
+                    net.minecraft.util.ProblemReporter.DISCARDING, official.registries, be.saveCustomOnly(official.registries)));
+            level.putBlockEntity(other);
+        }
 
         ServerPlayer player = new ServerPlayer(official.server, level,
                 new GameProfile(new UUID(1L, 2L), "TrialSpawnerOracle"), ClientInformation.createDefault());
@@ -20216,7 +20237,8 @@ public final class MobOracle {
                 new Connection(PacketFlow.CLIENTBOUND));
         connection.bytes = new Bytes(official.registries);
         put(ServerPlayer.class, player, "connection", connection);
-        player.setPos(0.5, 64.0, 0.5);
+        double playerX = shared ? 2.5 : 0.5;
+        player.setPos(playerX, 64.0, 0.5);
         if (modeTest) {
             put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
                     "gameModeForPlayer", GameType.CREATIVE);
@@ -20259,9 +20281,11 @@ public final class MobOracle {
         int detectEvents = 0;
         int spawnEvents = 0;
         boolean becameOminous = false;
+        boolean bothActivated = false;
         StringBuilder frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             List<int[]> events = new ArrayList<>();
+            JsonArray conversions = new JsonArray();
             List<String> gameEvents = new ArrayList<>();
             if (tick > 0) {
                 level.gameTime = START_TIME + tick;
@@ -20290,7 +20314,19 @@ public final class MobOracle {
                 }
                 boolean ominous = level.getBlockState(spawnerPos)
                         .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS);
+                boolean hadBadOmen = player.hasEffect(net.minecraft.world.effect.MobEffects.BAD_OMEN);
                 be.getTrialSpawner().tickServer(level, spawnerPos, ominous);
+                if (hadBadOmen && !player.hasEffect(net.minecraft.world.effect.MobEffects.BAD_OMEN)) {
+                    conversions.add(player.getEffect(net.minecraft.world.effect.MobEffects.TRIAL_OMEN).getDuration());
+                }
+                if (shared) {
+                    hadBadOmen = player.hasEffect(net.minecraft.world.effect.MobEffects.BAD_OMEN);
+                    other.getTrialSpawner().tickServer(level, otherPos, level.getBlockState(otherPos)
+                            .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS));
+                    if (hadBadOmen && !player.hasEffect(net.minecraft.world.effect.MobEffects.BAD_OMEN)) {
+                        conversions.add(player.getEffect(net.minecraft.world.effect.MobEffects.TRIAL_OMEN).getDuration());
+                    }
+                }
                 events = new ArrayList<>(level.levelEvents);
                 gameEvents = new ArrayList<>(level.gameEventLog);
             }
@@ -20370,15 +20406,34 @@ public final class MobOracle {
                     .append(",\"ejected\":").append(ejected)
                     .append(",\"events\":").append(eventsArr)
                     .append(",\"gameEvents\":").append(gameEventsArr)
-                    .append(",\"seed\":").append(levelSeed(level))
-                    .append('}');
+                    .append(",\"conversions\":").append(conversions)
+                    .append(",\"seed\":").append(levelSeed(level));
+            if (shared) {
+                var second = other.getTrialSpawner();
+                var data2 = second.getStateData();
+                boolean ominous2 = level.getBlockState(otherPos)
+                        .getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.OMINOUS);
+                frames.append(",\"second\":{\"state\":").append(second.getState().ordinal())
+                        .append(",\"ominous\":").append(ominous2)
+                        .append(",\"registered\":").append(((java.util.Set<?>) fDetected.get(data2)).size())
+                        .append(",\"cooldownEndsAt\":").append(fCooldown.getLong(data2))
+                        .append(",\"nextMobSpawnsAt\":").append(fNext.getLong(data2))
+                        .append('}');
+                if (nowOminous && ominous2 && conversions.size() == 1
+                        && conversions.get(0).getAsInt() == 36000 && events.size() == 4) {
+                    bothActivated = true;
+                }
+            }
+            frames.append('}');
         }
         frames.append(']');
         // 确认场景真的走了预期的完整流程，防止空对拍。
-        if (registry && !missing && (maxTotalSpawned != 2 || seen.size() != 2)) {
+        if (registry && !shared && !missing && (maxTotalSpawned != 2 || seen.size() != 2)) {
             throw new IllegalStateException(name + " expected two breezes, got " + seen.size());
         }
-        if (noDisplay) {
+        if (shared) {
+            if (!bothActivated) throw new IllegalStateException(name + " missed simultaneous omen detection");
+        } else if (noDisplay) {
             if (maxState != 0 || maxTotalSpawned != 0 || maxRegistered != 0) {
                 throw new IllegalStateException(name + " activated with no display entity");
             }
@@ -20412,7 +20467,8 @@ public final class MobOracle {
         out.write("{\"type\":\"trialSpawner\",\"name\":" + jsonString(name)
                 + ",\"pos\":[0,64,0]"
                 + ",\"blocks\":" + initialBlocks
-                + ",\"player\":[0.5,64.0,0.5]"
+                + ",\"player\":[" + playerX + ",64.0,0.5]"
+                + (shared ? ",\"otherPos\":[5,64,0]" : "")
                 + ",\"difficulty\":2"
                 + ",\"entity\":" + jsonString(entityId)
                 + ",\"totalMobs\":" + totalMobs
