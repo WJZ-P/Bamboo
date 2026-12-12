@@ -1,6 +1,6 @@
 # 26.3 战斗和物品逐刻对拍覆盖
 
-附魔和状态效果分别按注册表列出 43 项和 40 项，行名省略命名空间。物品用法列出 36 项，物品对方块使用另列 42 项。表中使用完整场景名，多场景以顿号分隔。移动和实体夹具在观察列另注。
+附魔和状态效果分别按注册表列出 43 项和 40 项，行名省略命名空间。物品用法列出 36 项，物品对方块使用另列 43 项。表中使用完整场景名，多场景以顿号分隔。移动和实体夹具在观察列另注。
 
 有场景名表示逐刻比较了观察列所写的分支。**单** 表示目前有单元测试或单次调用对照，**缺** 表示还要补逐刻样本，**—** 表示该行为不适用。覆盖一条分支不等于测过全部等级和条件。客户端画面和选敌、寻路不计入本表。
 
@@ -186,5 +186,6 @@
 | `sign_wax` | `player_event_use_on_sign_wax` | 告示牌打蜡 |
 | `spawner` | `player_event_use_on_spawner`、`player_event_use_on_spawner_op`、`player_event_use_on_spawner_guest` | 刷怪蛋改写类型，只有管理员能写入年龄 |
 | `trial_spawner` | `player_event_use_on_trial`、`player_event_use_on_trial_op`、`player_event_use_on_trial_guest` | 检查普通与不祥表的类型、年龄、权重和状态 |
+| `respawn_anchor` | `player_event_use_on_anchor_dry`、`player_event_use_on_anchor_water` | 主世界使用充能锚，逐刻核对破坏、放火、世界随机源、冲量和玩家接触火焰 |
 | `jukebox` | `player_event_use_on_jukebox` | 放入保留自定义名称、播放、弹出唱片和两次方块变化事件 |
 | `frame_map` | `player_event_use_on_map_frame` | 把地图挂进展示框再旋转，检查地图编号和旋转档位 |

@@ -83,6 +83,8 @@ pub(super) struct PlayerEventsCase {
     /// The watched cells' block states per tick, when the scene has `watch`.
     #[serde(default)]
     watched: Vec<Vec<u32>>,
+    #[serde(default, rename = "levelSeeds")]
+    level_seeds: Vec<i64>,
     /// 场景有 `watch` 时每刻的熄火声和岩浆烧伤声，`[ID, 声源, x, y, z, 音量, 音高]` 的原始位。
     /// The extinguish and lava burn sounds per tick when the scene has `watch`, as raw bits of
     /// `[id, source, x, y, z, volume, pitch]`.
@@ -485,6 +487,16 @@ impl Report {
                         tick.gear
                     ));
                 }
+            }
+            if name.starts_with("player_event_use_on_anchor_")
+                && case.level_seeds.get(index) != Some(&tick.level_seed)
+            {
+                self.mismatch(format!(
+                    "{name} tick {}: official level seed {:?}, bamboo {}",
+                    index + 1,
+                    case.level_seeds.get(index),
+                    tick.level_seed
+                ));
             }
             if !case.fires.is_empty() || !case.watched.is_empty() {
                 let fires = case.fires.get(index).map_or(&[][..], Vec::as_slice);

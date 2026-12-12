@@ -37652,6 +37652,23 @@ public final class MobOracle {
         }
 
         private static void blockItems(List<Sc> all) {
+            for (boolean wet : new boolean[]{false, true}) {
+                Sc anchor = new Sc("use_on_anchor_" + (wet ? "water" : "dry"), 4);
+                anchor.liveBlocks = true;
+                anchor.meleeTrace = true;
+                anchor.player().addProperty("mode", 1);
+                anchor.block(5, 64, 0, Blocks.RESPAWN_ANCHOR.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.RespawnAnchorBlock.CHARGE, 2));
+                if (wet) anchor.block(5, 64, 1, Blocks.WATER.defaultBlockState());
+                for (int x = -2; x <= 10; x++) {
+                    for (int z = -4; z <= 4; z++) {
+                        if (x == 7 || Math.abs(z) == 3) anchor.block(x, 64, z, Blocks.GLASS.defaultBlockState());
+                        for (int y = 63; y <= 65; y++) anchor.watch(x, y, z);
+                    }
+                }
+                anchor.useItemOn(2, 0, MAIN, 5, 64, 0, Direction.WEST);
+                all.add(anchor);
+            }
             all.add(click("use_on_compass", Items.COMPASS, Blocks.LODESTONE.defaultBlockState(), Direction.WEST));
             Sc lead = new Sc("use_on_lead", 4);
             lead.block(5, 64, 0, Blocks.OAK_FENCE.defaultBlockState()).watch(5, 64, 0);
@@ -39813,6 +39830,8 @@ public final class MobOracle {
             JsonArray fires = new JsonArray();
             JsonArray frozens = new JsonArray();
             JsonArray watched = new JsonArray();
+            boolean anchor = scene.name.startsWith("player_event_use_on_anchor_");
+            JsonArray levelSeeds = new JsonArray();
             JsonArray sounds = new JsonArray();
             JsonArray snowflakes = new JsonArray();
             if (world.snowflakeLog != null) world.snowflakeLog.clear();
@@ -40225,6 +40244,7 @@ public final class MobOracle {
                         cells.add(Block.getId(world.getBlockState(new BlockPos(at[0], at[1], at[2]))));
                     }
                     watched.add(cells);
+                    if (anchor) levelSeeds.add(levelSeed(world));
                     // 每条声音是 [ID, 声源序号, x, y, z, 音量, 音高]，数值都是原始位。
                     // Each sound is [id, source ordinal, x, y, z, volume, pitch], numbers as raw bits.
                     JsonArray heard = new JsonArray();
@@ -40609,6 +40629,7 @@ public final class MobOracle {
                 row.add("fires", fires);
                 row.add("frozens", frozens);
                 row.add("watched", watched);
+                if (anchor) row.add("levelSeeds", levelSeeds);
                 row.add("sounds", sounds);
                 row.add("snowflakes", snowflakes);
             }

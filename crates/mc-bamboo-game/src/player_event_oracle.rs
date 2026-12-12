@@ -125,6 +125,8 @@ pub struct PlayerEventTick {
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
+    /// 世界随机源此刻的内部状态。 / Internal level random state at the end of the tick.
+    pub level_seed: i64,
     /// 场景有 `watch` 时这一刻的 `entity.generic.extinguish_fire`、`entity.generic.burn`、
     /// `block.big_dripleaf.tilt_down` / `tilt_up` 和 `block.honey_block.slide`，每条是
     /// `[声音 ID, 声源序号, x, y, z, 音量, 音高]`，数值都是原始位。
@@ -1669,6 +1671,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .unwrap_or_default();
         seen.append(&mut elsewhere);
         let heard = std::mem::take(&mut region.sound_effects);
+        let level_seed = region.random.source().seed();
         let sounds = if watch.is_empty() {
             Vec::new()
         } else {
@@ -2274,6 +2277,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             hit_damage,
             freeze_packets,
             watched,
+            level_seed,
             sounds,
             snowflakes,
             menus,

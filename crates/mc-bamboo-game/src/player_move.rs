@@ -529,12 +529,6 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
             mc_bamboo_blocks::game_event::GameEvent::Splash,
         );
     }
-    let pending = {
-        let Some(player) = region.players.get_mut(&id) else {
-            return;
-        };
-        std::mem::take(&mut player.motion.pending_inside)
-    };
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -544,6 +538,7 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
     // splash above counts it as zero); this is what the `travel` in `ServerPlayer.doTick`
     // leaves, which the vehicle reads if it splashes next tick.
     let mut end = player.position();
+    let mut travel = None;
     let check_push = player.motion.travel_active
         || player.motion.tick_count == 0
         || player.motion.known_move_packets != player.motion.received_move_packets;
@@ -552,13 +547,14 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
         player.motion.travel_active = false;
     } else if FULL_TICK
         && player.motion.travel_active
-        && let Some((step, at, bounced)) = travel_velocity(
+        && let Some((step, segment, bounced)) = travel_velocity(
             player,
             &PlayerBlocks::new(&region.chunks, &region.block_entities),
             &region.global.world_border,
         )
     {
-        end = at;
+        end = segment.to;
+        travel = Some(segment);
         if bounced {
             emission::Emission::bounce().send(region, id, end);
         }
@@ -582,12 +578,30 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
             }
         }
     }
-    if inside && let Some(player) = region.players.get(&id) {
-        let visits = inside_visits(&region.chunks, player, &pending);
-        apply_inside_cells(region, id, visits);
-    }
-    if inside {
-        player_environment::settle_freeze(region, id);
+    if let Some(player) = region.players.get_mut(&id) {
+        // 连接恢复坐标前还要检查受力走过的那一段。只有这一段时直接借栈上的记录。
+        // Check the impulse segment before the connection restores position. Borrow a lone step in place.
+        if inside
+            && !player.motion.pending_inside.is_empty()
+            && let Some(TravelSegment {
+                from,
+                to,
+                original: Some(attempted),
+            }) = travel
+        {
+            remember_inside(player, from, to, attempted, to);
+        }
+        let pending = if player.motion.pending_inside.is_empty() {
+            travel.as_slice()
+        } else {
+            &player.motion.pending_inside
+        };
+        let visits = inside.then(|| inside_visits(&region.chunks, player, pending));
+        player.motion.pending_inside.clear();
+        if let Some(visits) = visits {
+            apply_inside_cells(region, id, visits);
+            player_environment::settle_freeze(region, id);
+        }
     }
     if FULL_TICK {
         push_nearby_mobs(region, id, end);
@@ -745,7 +759,7 @@ fn travel_velocity(
     player: &mut Player,
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
-) -> Option<(Option<emission::Emission>, Vec3, bool)> {
+) -> Option<(Option<emission::Emission>, TravelSegment, bool)> {
     if player.sync.flying || player.sync.is_fall_flying() || player.motion.no_physics {
         player.motion.travel_active = false;
         return None;
@@ -805,6 +819,11 @@ fn travel_velocity(
     }
     let emission = emission::step(player, blocks, end, step.movement, step.emission_velocity);
     v = step.velocity;
+    let segment = TravelSegment {
+        from: player.position(),
+        to: end,
+        original: Some(step.attempted),
+    };
     let bounced = step.bounced;
     if bounced {
         player.sync.sync_position();
@@ -842,7 +861,7 @@ fn travel_velocity(
             };
         }
         player.motion.delta = v;
-        return Some((emission, end, bounced));
+        return Some((emission, segment, bounced));
     }
     if let Some(level) = player.effects.amplifier(mob_effect::LEVITATION) {
         v.y += (0.05 * (f64::from(level) + 1.0) - v.y) * 0.2;
@@ -852,7 +871,7 @@ fn travel_velocity(
     let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
     let drag = f64::from(friction * modified(0.91, modifier));
     player.motion.delta = v.multiply(drag, f64::from(modified(0.98, modifier)), drag);
-    Some((emission, end, bounced))
+    Some((emission, segment, bounced))
 }
 
 /// 静止玩家碰地后从零应用重力和阻力，按需补算。第一刻还没向下碰撞。
@@ -1112,7 +1131,8 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
 ///
 /// Upper bound on freeze gained this tick, with at most one `FREEZE` per block visit step.
 pub(crate) fn max_freeze_gain(player: &Player) -> usize {
-    let segments = player.motion.pending_inside.len() + usize::from(player.sync.is_fall_flying());
+    let segments = player.motion.pending_inside.len()
+        + usize::from(player.sync.is_fall_flying() || player.motion.travel_active);
     if segments == 0 {
         1
     } else {
