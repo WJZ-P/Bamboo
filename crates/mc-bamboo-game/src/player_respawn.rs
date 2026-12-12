@@ -152,6 +152,7 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     player.skip_drop_experience = false;
     player.recorded_criteria = crate::scoreboard::UNRECORDED_CRITERIA;
     player.entity_ticks = 0;
+    player.swing = Default::default();
     player.combat_memory = Default::default();
     player.inventory_cursor = crate::menu::station::InventoryCursor::new();
     player.mining = crate::interaction::mining::Mining::default();
@@ -222,6 +223,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
     player.skip_drop_experience = false;
     player.recorded_criteria = crate::scoreboard::UNRECORDED_CRITERIA;
     player.entity_ticks = 0;
+    player.swing = Default::default();
     player.combat_memory = Default::default();
     player.inventory_cursor = crate::menu::station::InventoryCursor::new();
     player.mining = crate::interaction::mining::Mining::default();

@@ -60,7 +60,10 @@ import net.minecraft.world.attribute.EnvironmentAttributeSystem;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageSources;
 import net.minecraft.server.ServerScoreboard;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
@@ -85,6 +88,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.player.PlayerEquipment;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.SwingAnimationType;
+import net.minecraft.world.item.component.SwingAnimation;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.item.enchantment.ItemEnchantments;
 import net.minecraft.world.phys.AABB;
@@ -176,6 +181,7 @@ public final class EntityOracle {
             out.write(Integer.toString(SharedConstants.getCurrentVersion().protocolVersion()));
             out.write("}\n");
             int cases = 0;
+            cases += swingTiming(official, out);
             cases += passengerTicks(official, out);
             cases += itemTickOrder(official, out, false);
             if (options.contains("--include-tick-reentry")) {
@@ -254,6 +260,42 @@ public final class EntityOracle {
             out.write("{\"type\":\"end\",\"cases\":" + cases + "}\n");
             out.flush();
         }
+    }
+
+    /** 只推进挥手状态。首次挥手后撤掉效果，随后每刻换手尝试重启。
+     * Advance just the swing state. Remove effects after the first swing and retry on the other hand. */
+    private static int swingTiming(Official official, Writer out) throws Exception {
+        var field = LivingEntity.class.getDeclaredField("swingState");
+        field.setAccessible(true);
+        var kinds = List.of(MobEffects.HASTE, MobEffects.CONDUIT_POWER, MobEffects.MINING_FATIGUE);
+        int[][] inputs = {
+            {6, -1, -1, -1}, {5, -1, -1, -1}, {1, -1, -1, -1},
+            {6, 0, -1, -1}, {6, 0, 2, 3}, {6, -1, -1, 1},
+            {2, 4, -1, -1}, {Integer.MAX_VALUE, -1, -1, 0}
+        };
+        FakeLevel level = FakeLevel.create(official, 1L);
+        for (int[] input : inputs) {
+            var cow = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+            var state = (LivingEntity.SwingState) field.get(cow);
+            var effects = cow.getActiveEffectsMap();
+            for (int i = 0; i < kinds.size(); i++) {
+                if (input[i + 1] >= 0) {
+                    var effect = kinds.get(i);
+                    effects.put(effect, new MobEffectInstance(effect, 100, input[i + 1]));
+                }
+            }
+            boolean[] started = new boolean[11];
+            started[0] = cow.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+            started[1] = cow.swing(InteractionHand.OFF_HAND, new SwingAnimation(SwingAnimationType.STAB, input[0]), true);
+            effects.clear();
+            for (int i = 2; i < started.length; i++) {
+                state.tick();
+                started[i] = cow.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+            }
+            out.write("{\"type\":\"swingTiming\",\"input\":" + Arrays.toString(input)
+                    + ",\"started\":" + Arrays.toString(started) + "}\n");
+        }
+        return inputs.length;
     }
 
     /** 中间乘客在模拟距离之外，只有在名单里时才带着自己的乘客一起动。

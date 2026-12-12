@@ -750,23 +750,41 @@ pub(crate) fn broadcast_swing_with(
     animation: SwingAnimationType,
     duration: i32,
 ) {
-    let Some(player) = region.players.get(&id) else {
-        return;
-    };
-    let frames = encode_frames(&SwingAnimation {
-        entity_id: id.0,
-        hand,
-        animation,
-        duration,
-    });
-    player.sync.send_to_viewers(&mut region.links, &frames);
+    send_swing(
+        region,
+        SwingAnimation {
+            entity_id: id.0,
+            hand,
+            animation,
+            duration,
+        },
+        false,
+    );
 }
 
 /// 客户端没有预测的挥手，也就是 `SwingSource.SERVER_ONLY`：玩家自己也要收到。
 pub(crate) fn broadcast_swing_with_self(region: &mut Region, id: PlayerId, hand: Hand) {
-    broadcast_swing(region, id, hand);
-    let frames = encode_frames(&SwingAnimation::default_swing(id.0, hand));
-    region.links.send_frames(id, &frames);
+    send_swing(region, SwingAnimation::default_swing(id.0, hand), true);
+}
+
+/// 状态效果只改重启间隔，出站包始终带原始动画时长。
+/// Effects only affect restart timing. The packet carries the original animation duration.
+pub(crate) fn send_swing(region: &mut Region, packet: SwingAnimation, include_self: bool) {
+    let id = PlayerId(packet.entity_id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
+    if !player
+        .swing
+        .start_if_able(player.entity_ticks, packet.duration, &player.effects)
+    {
+        return;
+    }
+    let frames = encode_frames(&packet);
+    player.sync.send_to_viewers(&mut region.links, &frames);
+    if include_self {
+        region.links.send_frames(id, &frames);
+    }
 }
 
 /// `punch`：给观察者发 `swing_animation`，并按官方 `handlePunch` 重置攻击冷却。
@@ -775,7 +793,12 @@ pub(crate) fn broadcast_swing_with_self(region: &mut Region, id: PlayerId, hand:
 /// `punch`: broadcast `swing_animation` and reset the attack cooldown as
 /// `ServerGamePacketListenerImpl.handlePunch` does.
 pub(crate) fn on_punch(region: &mut Region, id: PlayerId) {
-    broadcast_swing(region, id, Hand::Main);
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    let (animation, duration) =
+        crate::player_attack::attack_swing(player.inventory.held(Hand::Main));
+    broadcast_swing_with(region, id, Hand::Main, animation, duration);
     crate::player_attack::on_punch(region, id);
 }
 

@@ -2737,19 +2737,35 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
 ///
 /// `ItemStack.getAttackAnimation()`: the `attack_animation` component, else
 /// `SwingAnimation.DEFAULT` (`whack`, duration 6).
-fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
-    if !held.is_empty()
-        && let Ok(patch) = ComponentPatch::from_opaque(held)
-        && let Some(ComponentValue::AttackAnimation(swing)) =
-            defaults::resolve(held.item, &patch, kinds::ATTACK_ANIMATION)
+pub(crate) fn attack_swing(held: &ItemStack) -> (SwingAnimationType, i32) {
+    use mc_bamboo_protocol::components::{cursor::Cursor, value::SwingAnimation};
+
+    let kind = kinds::ATTACK_ANIMATION;
+    let swing = if held.is_empty() {
+        None
+    } else if let Some((_, bytes)) = held.added.iter().find(|(id, _)| *id == kind) {
+        let mut cursor = Cursor::new(bytes);
+        SwingAnimation::read(&mut cursor)
+            .ok()
+            .filter(|_| cursor.finish().is_ok())
+    } else if held.removed.contains(&kind) {
+        None
+    } else if let Some(ComponentValue::AttackAnimation(swing)) =
+        defaults::of_item(held.item).get(kind)
     {
-        let animation = match swing.kind {
-            2 => SwingAnimationType::Stab,
-            _ => SwingAnimationType::Whack,
-        };
-        return (animation, swing.duration);
-    }
-    (SwingAnimationType::Whack, 6)
+        Some(*swing)
+    } else {
+        None
+    };
+    let Some(swing) = swing else {
+        return (SwingAnimationType::Whack, 6);
+    };
+    let animation = match swing.kind {
+        0 => SwingAnimationType::None,
+        2 => SwingAnimationType::Stab,
+        _ => SwingAnimationType::Whack,
+    };
+    (animation, swing.duration)
 }
 
 /// `handlePlayerAction` STAB 分支的读玩家部分，也把 `PiercingWeapon.attack`

@@ -67,20 +67,25 @@ fn broadcast(
         Target::Player(id) => id.0,
         Target::World(uid) => uid,
     };
-    let frames = encode_frames(&SwingAnimation {
+    let packet = SwingAnimation {
         entity_id,
         hand,
         animation,
         duration,
-    });
+    };
     match target {
-        Target::Player(id) => {
-            if let Some(player) = region.players.get(&id) {
-                player.sync.send_to_viewers(&mut region.links, &frames);
-            }
-            region.links.send_frames(id, &frames);
-        }
+        Target::Player(_) => crate::entity_sync::send_swing(region, packet, true),
         Target::World(uid) => {
+            let started = region.entities.with_mut(uid, |entity| {
+                entity.kind.mob_mut().is_some_and(|mob| {
+                    mob.swing
+                        .start_if_able(entity.tick_count, duration, &mob.effects)
+                })
+            });
+            if started != Some(true) {
+                return;
+            }
+            let frames = encode_frames(&packet);
             for viewer in region.entity_tracking.viewers(uid) {
                 region.links.send_frames(viewer, &frames);
             }
@@ -133,6 +138,8 @@ fn swing(
         let region = region.region_of(target);
         if is_living(region, target) {
             broadcast(region, target, hand, animation, duration);
+            // 官方丢弃 swing 的返回值，动画被抑制的目标仍计数。
+            // The command counts living targets even when the animation is suppressed.
             tracker.track(target, 1);
         }
     }

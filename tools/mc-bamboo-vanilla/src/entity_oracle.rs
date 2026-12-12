@@ -61,6 +61,10 @@ enum Line {
     Decor(Box<decor::DecorCase>),
     CushionScene(Box<decor::CushionScene>),
     BlockPush(Box<block_push::PushCase>),
+    SwingTiming {
+        input: [i32; 4],
+        started: [bool; 11],
+    },
     ItemTickOrder {
         reentered: bool,
         before: [i32; 2],
@@ -808,6 +812,7 @@ impl Report {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Contact(case) => self.replay_contact(&case)?,
                 Line::Case(case) => self.replay(&case),
+                Line::SwingTiming { input, started } => self.replay_swing_timing(input, started),
                 Line::ItemTickOrder {
                     reentered,
                     before,
@@ -887,6 +892,36 @@ impl Report {
             ));
         }
         Ok(())
+    }
+
+    fn replay_swing_timing(&mut self, input: [i32; 4], started: [bool; 11]) {
+        use mc_bamboo_blocks::entity::mob::effects::{EffectInstance, EffectMap};
+        use mc_bamboo_data::registries::mob_effect::{CONDUIT_POWER, HASTE, MINING_FATIGUE};
+
+        self.cases += 1;
+        let mut cow = Entity::cow(Vec3::default());
+        let mob = cow.kind.mob_mut().expect("牛是活体");
+        for (kind, &amplifier) in [HASTE, CONDUIT_POWER, MINING_FATIGUE]
+            .into_iter()
+            .zip(&input[1..])
+        {
+            if amplifier >= 0 {
+                mob.effects
+                    .add(EffectInstance::with_amplifier(kind, 100, amplifier));
+            }
+        }
+        let mut actual = [false; 11];
+        actual[0] = mob.swing.start_if_able(0, 6, &mob.effects);
+        actual[1] = mob.swing.start_if_able(0, input[0], &mob.effects);
+        mob.effects = EffectMap::new();
+        for (tick, result) in (1..).zip(&mut actual[2..]) {
+            *result = mob.swing.start_if_able(tick, 6, &mob.effects);
+            self.steps += 1;
+        }
+        if self.break_name.as_deref() == Some("swing-timing") {
+            actual[1] = false;
+        }
+        self.field(&format!("swing {input:?}"), "started", started, actual);
     }
 
     fn replay_item_tick_order(

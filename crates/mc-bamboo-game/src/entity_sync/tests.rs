@@ -2169,3 +2169,34 @@ fn world_borders_do_not_break_the_sync() {
 
     assert!(!alice.is_closed() && !bob.is_closed());
 }
+
+#[test]
+fn a_suppressed_punch_resets_attack_strength_but_does_not_resend_the_swing() {
+    let mut stage = Stage::at(POSITION);
+    let mut held = ItemStack::new(mc_bamboo_data::items::STONE, 1);
+    held.added.push((
+        mc_bamboo_data::registries::data_component_type::ATTACK_ANIMATION,
+        vec![2, 5],
+    ));
+    *stage
+        .player()
+        .inventory
+        .equipment_mut(EquipmentSlot::MainHand)
+        .unwrap() = held;
+    on_punch(&mut stage.region, STEVE);
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SWING_ANIMATION, "07 00 02 05")]
+    );
+    stage.player().entity_ticks = 2;
+    stage.player().attack_strength_ticker = 5;
+    on_punch(&mut stage.region, STEVE);
+    assert!(stage.flush_watcher().is_empty());
+    assert_eq!(stage.player().attack_strength_ticker, 0);
+    stage.player().entity_ticks = 3;
+    on_punch(&mut stage.region, STEVE);
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SWING_ANIMATION, "07 00 02 05")]
+    );
+}

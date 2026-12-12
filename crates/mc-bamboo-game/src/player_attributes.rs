@@ -68,16 +68,13 @@ pub(crate) struct MiningInputs {
 /// Reads `getDestroySpeed` inputs from the attribute/effect maps; each attribute
 /// `double` is narrowed with `d2f`, matching `(float) getAttributeValue(...)`.
 pub(crate) fn mining_inputs(player: &Player) -> MiningInputs {
-    let haste = player.effects.amplifier(mob_effect::HASTE);
-    let conduit = player.effects.amplifier(mob_effect::CONDUIT_POWER);
+    let speed = player.effects.dig_speed_amplifier();
     MiningInputs {
         mining_efficiency: player.attributes.value(attribute::MINING_EFFICIENCY) as f32,
         block_break_speed: player.attributes.value(attribute::BLOCK_BREAK_SPEED) as f32,
         submerged_mining_speed: player.attributes.value(attribute::SUBMERGED_MINING_SPEED) as f32,
-        // MobEffectUtil：hasDigSpeed = 有 haste 或 conduit_power；
-        // getDigSpeedAmplification = max(haste_amp, conduit_amp)，缺的按 0。
-        has_dig_speed: haste.is_some() || conduit.is_some(),
-        dig_speed_amplification: haste.unwrap_or(0).max(conduit.unwrap_or(0)),
+        has_dig_speed: speed.is_some(),
+        dig_speed_amplification: speed.unwrap_or(0),
         mining_fatigue: player.effects.amplifier(mob_effect::MINING_FATIGUE),
     }
 }

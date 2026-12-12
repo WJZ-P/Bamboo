@@ -121,6 +121,7 @@ pub mod squid;
 pub mod stray;
 pub mod strider;
 pub mod sulfur_cube;
+pub mod swing;
 pub mod tadpole;
 pub mod tame;
 pub mod throttle;
@@ -3834,6 +3835,8 @@ pub struct Mob {
     ///
     /// `activeEffects`. Relative countdowns only; moved with the entity row.
     pub effects: EffectMap,
+    /// 当前挥手的重启限制。 / Restart window of the current swing.
+    pub swing: swing::SwingState,
     pub attributes: Attributes,
     /// 活体蜂针及其移除计时。 / Embedded stingers and their removal timer.
     pub stingers: bee::Stingers,
@@ -4889,6 +4892,7 @@ impl Mob {
             tags: Vec::new(),
             passthrough: Vec::new(),
             effects: EffectMap::new(),
+            swing: swing::SwingState::default(),
             attributes,
             stingers: bee::Stingers::default(),
             health,

@@ -2191,8 +2191,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   已知限制：`/forceload` 按命令来源的维度加票。官方加票时同步加载区块，Bamboo 下一刻由世界线程应用票，
   `chunk_tickets.dat` 只存强制票（传送门票不存），官方票列表是哈希表顺序，Bamboo 按 `ChunkPos.pack` 排序写；
   `/spreadplayers` 读到没加载的区块当空气（官方会同步加载 / 生成），官方的随机种子来自 Netty 的
-  `ThreadLocalRandom`（每次 `current()` 都按 `System.nanoTime()` 新建），对拍时两边固定同一个种子；`/swing`
-  没有 `LivingEntity.swingState` 的节流（官方挥手动画播到一半前不重发包，玩家自己挥手的原有路径也没有）；
+  `ThreadLocalRandom`（每次 `current()` 都按 `System.nanoTime()` 新建），对拍时两边固定同一个种子。
+  `/swing` 和玩家主动挥手共用活体的动画间隔。同刻可以重启，之后到上一次动画时长的一半（含）不重发包，
+  仍计入命令成功的活体数。急迫、潮涌能量和挖掘疲劳影响间隔，包里保留原时长。
   `/rotate` 和 `/tp` 一样，对非生物实体只改偏航；实体标签删除或用 `/data` 重载时保留扩容后的桶数，
   重新读档时从空集合开始。极端哈希冲突下的树化顺序仍按链表处理。
 - `/item replace|fill|override` 可以把指定物品或来源槽的内容写入方块、玩家及生物的槽位，`/item modify` 对已有物品应用修饰器。支持盔甲架装备、玩家的 2×2 合成格和身体与鞍槽、掠夺者的五格背包、物品展示实体与大小火球的内容槽。`/item` 和 `/loot replace block` 写入雕纹书架、唱片机、饰纹陶罐和架子时走方块实体自己的写入逻辑。命令换装备会按穿戴者、槽位和物品组件播放装备声并发游戏事件。

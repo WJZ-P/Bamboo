@@ -703,15 +703,11 @@ Bamboo 的实体（`entity_tracking.rs`）配对时只发非默认的项；某�
 | 左键（打空气、挖方块、打实体，按住挖掘时持续发。`Minecraft.startAttack`、`continueAttack`） | `punch` | `swing_animation`，MAIN_HAND，物品的 attack 动画，**只发观察者** |
 | 右键放方块成功 | `use_item_on`，没有挥手包。客户端本地挥手（`Minecraft.startUseItem`） | `swing_animation`，`use_item_on` 里的 hand，**只发观察者** |
 
-放方块的来源：`BlockItem.useOn` 返回 `InteractionResult.SUCCESS`，它的 `swingSource` 是 `PREDICTED`，`handleUseItemOn` 传 `sendToSwingingEntity = false`。结果是 `SERVER_ONLY` 时才发给自己，M2 碰不到。
+放方块的来源：`BlockItem.useOn` 返回 `InteractionResult.SUCCESS`，它的 `swingSource` 是 `PREDICTED`，`handleUseItemOn` 传 `sendToSwingingEntity = false`。结果是 `SERVER_ONLY` 时自己也收到。`/swing` 命令同样发给观察者和目标玩家本人。
 
-官方的 `handleUseItemOn` 有两个 `swingAndResetAttackStrength` 调用点，字节码确认都在。`SwingState.startIfAble` 在 `ticks == 0` 时不拦截（`[跑]`：同一 tick 第二次调用返回 true），所以会发两次。Bamboo 发一次就够，客户端的 `swing` 重新开始同一段动画。
+`LivingEntity.SwingState.startIfAble` 允许同一刻重复开始。随后到上次动画时长的一半（向下取整，含边界）不能重启，换手也一样。默认 `WHACK` 时长 6，开始后第 1 到 3 刻会被抑制，第 4 刻可以重启。开始时若有急迫或潮涌能量，时长减去两者中较高的等级。两者都没有时，挖掘疲劳使时长增加等级的两倍。包里的时长始终取原值。`/swing` 被抑制的活体也计入命令结果。
 
-`SwingState` 还会丢弃动画前半段里的重复挥手（`[跑]`：duration 6 时，开始后第 1 到 3 tick 返回 false，第 4 tick 返回 true）。Bamboo 不用实现：客户端自己也跑 `startIfAble`，多发的包会被忽略。
-
-动画值：默认 `SwingAnimation.DEFAULT` = (WHACK, 6)。物品没有自定义 `attack_animation` / `interact_animation` 组件时都是它。官方里只有长矛这类设了 STAB（`Item.Properties.spear`）。M2 恒发 (WHACK, 6)。
-
-其他 `swing_animation` 来源 M2 都不做：`use_item`（`handleUseItem`）、`interact`（`handleInteract`）、丢物品（`LivingEntity.drop`，`player_action` 4、5）。手持带 `piercing_weapon` 组件的物品（长矛）时客户端不发 `punch`，改发 `player_action` 8 `STAB`（`MultiPlayerGameMode.piercingAttack`），官方在 `PiercingWeapon.attack` 里挥手。所以 M2 里别人看不到长矛的挥手。
+玩家的 `punch` 和长矛刺击读取主手 `attack_animation`，缺省为 `WHACK`、6 刻。`punch` 即使被抑制也重置攻击冷却。玩家和生物都用自己的实体刻数判断重启间隔，重生后从空状态开始。
 
 ### punch
 

@@ -704,6 +704,14 @@ impl EffectMap {
         self.entries.get(&effect).map(|entry| entry.amplifier)
     }
 
+    /// 急迫和潮涌能量共用较大的放大器。都没有时保留缺省与零级的区别。
+    /// Haste and conduit power use the higher amplifier. Absence differs from level zero.
+    pub fn dig_speed_amplifier(&self) -> Option<i32> {
+        let haste = self.amplifier(mob_effect::HASTE);
+        let conduit = self.amplifier(mob_effect::CONDUIT_POWER);
+        haste.max(conduit)
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &EffectInstance> {
         self.entries.values()
     }

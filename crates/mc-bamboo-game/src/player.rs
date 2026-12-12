@@ -186,6 +186,7 @@ pub(crate) struct Player {
     /// `LivingEntity.activeEffects`: the same shared map as mobs, with
     /// relative countdowns only.
     pub(crate) effects: EffectMap,
+    pub(crate) swing: mc_bamboo_blocks::entity::mob::swing::SwingState,
     pub(crate) post_effects: Vec<String>,
     pub(crate) post_effects_dirty: bool,
     /// `ServerPlayer.raidOmenPosition`：不祥之兆转成袭击之兆时记下的村庄坐标，
@@ -516,6 +517,7 @@ impl Player {
             dim: mc_bamboo_core::DimId::Overworld,
             respawn_forced: false,
             entity_ticks: 0,
+            swing: Default::default(),
 
             combat_memory: Default::default(),
             recent_kinetic_enemies: std::collections::BTreeMap::new(),
