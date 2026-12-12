@@ -567,7 +567,8 @@ public final class MobOracle {
             }
             for (String name : List.of("spawn_egg_use_stand", "spawn_egg_use_pig", "spawn_egg_use_named",
                     "spawn_egg_use_removed", "spawn_egg_dispense_stand", "spawn_egg_water_dolphin",
-                    "spawn_egg_water_stone")) {
+                    "spawn_egg_water_stone", "spawn_egg_use_boat", "spawn_egg_water_boat",
+                    "spawn_egg_dispense_cart", "spawn_egg_use_frame", "spawn_egg_use_tnt")) {
                 if (only != null && !name.startsWith(only)) continue;
                 playSpawnEggData(official, out, name);
                 cases++;
@@ -13679,10 +13680,15 @@ public final class MobOracle {
         ItemStack stack = new ItemStack(item, 3);
         String data = switch (name) {
             case "spawn_egg_use_stand", "spawn_egg_dispense_stand" -> "{id:\"minecraft:armor_stand\",Small:1b,ShowArms:1b}";
+            case "spawn_egg_use_boat", "spawn_egg_water_boat" -> "{id:\"minecraft:oak_boat\",Invulnerable:1b}";
+            case "spawn_egg_dispense_cart" -> "{id:\"minecraft:minecart\"}";
+            case "spawn_egg_use_frame" -> "{id:\"minecraft:item_frame\",Invisible:1b}";
+            case "spawn_egg_use_tnt" -> "{id:\"minecraft:tnt\",fuse:35s}";
             case "spawn_egg_use_pig" -> "{id:\"minecraft:pig\",Health:4.0f,NoAI:1b}";
             default -> "";
         };
         String custom = switch (name) {
+            case "spawn_egg_use_boat" -> "River";
             case "spawn_egg_use_stand" -> "Statue";
             case "spawn_egg_use_named" -> "Bessie";
             default -> "";

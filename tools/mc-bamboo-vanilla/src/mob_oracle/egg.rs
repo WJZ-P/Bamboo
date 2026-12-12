@@ -338,6 +338,22 @@ impl SpawnEggDataCase {
                     ("ShowArms".to_owned(), Tag::Byte(1)),
                 ],
             }),
+            "spawn_egg_use_boat" | "spawn_egg_water_boat" => Some(TypedEntityData {
+                kind: entity_type::OAK_BOAT,
+                tag: vec![("Invulnerable".to_owned(), Tag::Byte(1))],
+            }),
+            "spawn_egg_dispense_cart" => Some(TypedEntityData {
+                kind: entity_type::MINECART,
+                tag: Vec::new(),
+            }),
+            "spawn_egg_use_frame" => Some(TypedEntityData {
+                kind: entity_type::ITEM_FRAME,
+                tag: vec![("Invisible".to_owned(), Tag::Byte(1))],
+            }),
+            "spawn_egg_use_tnt" => Some(TypedEntityData {
+                kind: entity_type::TNT,
+                tag: vec![("fuse".to_owned(), Tag::Short(35))],
+            }),
             "spawn_egg_use_pig" => Some(TypedEntityData {
                 kind: entity_type::PIG,
                 tag: vec![
@@ -356,6 +372,7 @@ impl SpawnEggDataCase {
             patch.put(kinds::ENTITY_DATA, PatchEntry::Removed);
         }
         let custom = match self.name.as_str() {
+            "spawn_egg_use_boat" => Some("River"),
             "spawn_egg_use_stand" => Some("Statue"),
             "spawn_egg_use_named" => Some("Bessie"),
             _ => None,
@@ -538,7 +555,7 @@ impl SpawnEggDataCase {
             let ours_type = if break_test == Some("spawn_egg_data_type") {
                 MobType::Pig.entity_type()
             } else {
-                mob.map_or(-1, |mob| mob.mob_type.entity_type())
+                entity.kind.entity_type()
             };
             let bits = |value: Option<u64>| value.map_or(String::new(), |v| v.to_string());
             let ints = |value: Option<i64>| value.map_or(String::new(), |v| v.to_string());

@@ -2,13 +2,13 @@
 //!
 //! 生成什么由物品堆上的 `entity_data` 组件决定（官方 `SpawnEggItem.getType`），没有补丁时
 //! 取物品自己的缺省值。组件里除 `id` 以外的条目照 `TypedEntityData.loadInto` 合进新实体，
-//! 物品名字照 `applyComponentsFromItemStack` 套上。类型不是已建模的生物时按 `PASS` 放过。
+//! 物品名字照 `applyComponentsFromItemStack` 套上。非生物沿用实体存档的构造和定位。
 //!
 //! Spawn eggs' `useOn` and `use`; `EntityType.spawn` runs through
 //! [`crate::entity::mob::spawn`]. The stack's `entity_data` component decides what spawns
 //! (vanilla `SpawnEggItem.getType`), falling back to the item default. Its entries other
 //! than `id` are merged in as `TypedEntityData.loadInto` does, and the item name is applied
-//! as `applyComponentsFromItemStack` does. Types that are not modelled mobs `PASS`.
+//! as `applyComponentsFromItemStack` does. Non-mobs use the entity archive for construction and placement.
 
 use mc_bamboo_core::{BlockPos, Hand, Vec3};
 use mc_bamboo_data::{BlockAncestor, registries::data_component_type as kinds};
@@ -66,11 +66,15 @@ impl Egg {
     fn spawn(
         &self,
         world: &mut World,
-        kind: MobType,
+        actor: i32,
         pos: BlockPos,
         should_offset_y: bool,
         offset_more: bool,
-    ) {
+    ) -> bool {
+        let Some(kind) = self.mob() else {
+            let op = world.level().player_is_op(actor);
+            return self.spawn_nonmob(world, pos, should_offset_y, offset_more, op);
+        };
         spawn::spawn_item_use_egg(
             world,
             kind,
@@ -79,7 +83,77 @@ impl Egg {
             offset_more,
             self.custom_name.clone(),
             (!self.data.is_empty()).then_some(self.data.as_slice()),
+        ) >= 0
+    }
+
+    /// 非生物先用构造时的碰撞箱找落点，再应用物品里的数据。不能用补丁指定新实体的 UUID。
+    /// Use the initial non-mob box for placement before applying item data, keeping a fresh UUID.
+    pub(crate) fn spawn_nonmob(
+        &self,
+        world: &mut World,
+        pos: BlockPos,
+        should_offset_y: bool,
+        offset_more: bool,
+        op: bool,
+    ) -> bool {
+        use crate::archive::entity::{prepare_nonmob, read_entity, saved_position};
+        use mc_bamboo_data::registries::entity_type as types;
+
+        let Some(name) = types::name_of(self.entity_type) else {
+            return false;
+        };
+        let mut fields = vec![("id".into(), Tag::String(name.into()))];
+        if matches!(self.entity_type, types::ITEM_FRAME | types::GLOW_ITEM_FRAME) {
+            fields.push(("Facing".into(), Tag::Byte(3)));
+        }
+        if crate::entity::minecart::MinecartKind::from_entity_type(self.entity_type).is_some() {
+            fields.push(("HasTicked".into(), Tag::Byte(1)));
+        }
+        let mut tag = Tag::Compound(fields);
+        let Ok(Some(row)) = read_entity(&tag, 0) else {
+            return false;
+        };
+        let mut at = Vec3::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y),
+            f64::from(pos.z) + 0.5,
         );
+        if should_offset_y {
+            let mut initial = row.into_entity();
+            initial.position = Vec3::new(at.x, at.y + 1.0, at.z);
+            if let crate::entity::EntityKind::ItemFrame(frame) = &mut initial.kind {
+                frame.pos = BlockPos::containing(initial.position);
+            }
+            at.y += spawn::spawn_y_offset(world, pos, offset_more, initial.bounding_box());
+        }
+        let yaw = mc_bamboo_core::mth::wrap_degrees(world.random().next_float() * 360.0);
+        tag.merge_from(&Tag::Compound(vec![(
+            "Rotation".into(),
+            Tag::List(vec![Tag::Float(yaw), Tag::Float(0.0)]),
+        )]));
+        if let Some(name) = &self.custom_name {
+            tag.merge_from(&Tag::Compound(vec![("CustomName".into(), name.clone())]));
+        }
+        if op
+            || !matches!(
+                self.entity_type,
+                types::COMMAND_BLOCK_MINECART | types::SPAWNER_MINECART | types::FALLING_BLOCK
+            )
+        {
+            tag.merge_from(&Tag::Compound(
+                self.data
+                    .iter()
+                    .filter(|(key, _)| !matches!(key.as_str(), "UUID" | "id" | "Passengers"))
+                    .cloned()
+                    .collect(),
+            ));
+        }
+        let at = saved_position(&tag).unwrap_or(at);
+        let Ok(Some(entity)) = prepare_nonmob(world, &tag, at) else {
+            return false;
+        };
+        world.add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::SpawnEgg)
+            >= 0
     }
 }
 
@@ -184,12 +258,7 @@ pub(crate) fn use_in_air(
     let Some(egg) = egg else {
         return Some(InteractionResult::Fail);
     };
-    // 没建模的实体类型：当作这次没有生成，交给别的路径。
-    // An unmodelled entity type: treat it as not spawning and let other paths run.
-    let Some(kind) = egg.mob() else {
-        return Some(InteractionResult::Pass);
-    };
-    if !Egg::can_spawn(kind, world) {
+    if egg.mob().is_some_and(|kind| !Egg::can_spawn(kind, world)) {
         return Some(InteractionResult::Fail);
     }
     let pos = hit.pos;
@@ -199,7 +268,9 @@ pub(crate) fn use_in_air(
     if !world.player_may_interact(actor.uid, pos) {
         return Some(InteractionResult::Fail);
     }
-    egg.spawn(world, kind, pos, false, false);
+    if !egg.spawn(world, actor.uid, pos, false, false) {
+        return Some(InteractionResult::Fail);
+    }
     Some(spawned(world, actor, pos))
 }
 
@@ -247,9 +318,6 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, egg: Option<Egg>) -> 
         }
         return spawner_changed(world, ctx.actor, clicked);
     }
-    let Some(kind) = kind else {
-        return InteractionResult::Pass;
-    };
     // 官方 `SpawnEggItem.useOn` 不检查流体：`spawnEggItem.useOn` 只看被点格的
     // 碰撞形状（水方块为空），所以水方块上照样生成。
     // Vanilla `SpawnEggItem.useOn` does not check fluids: it only looks at the
@@ -275,7 +343,9 @@ pub(super) fn use_egg(world: &mut World, ctx: &UseContext, egg: Option<Egg>) -> 
         clicked.relative(face)
     };
     let offset_more = spawn_pos != clicked && face == mc_bamboo_core::Direction::Up;
-    egg.spawn(world, kind, spawn_pos, true, offset_more);
+    if !egg.spawn(world, ctx.actor.uid, spawn_pos, true, offset_more) {
+        return InteractionResult::Fail;
+    }
     spawned(world, ctx.actor, spawn_pos)
 }
 
