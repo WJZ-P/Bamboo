@@ -398,7 +398,8 @@ pub const READY_ARROW: u64 = 1 << 42;
 pub const VELOCITY: u64 = 1 << 43;
 
 /// 在实体私有行内可能同步询问的并行事件。 / Parallel decisions possible inside private rows.
-pub const ORDERED_COMPUTE: u64 = HURT | DEATH | RESURRECT | POTION | KNOCKBACK;
+pub const ORDERED_COMPUTE: u64 =
+    HURT | DEATH | RESURRECT | POTION | KNOCKBACK | HIT | PRIME | COMBUST;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
@@ -440,11 +441,8 @@ pub(crate) fn rejects_potion(change: PotionChange<'_>) -> bool {
         .is_some_and(|actor| actor.uid != 0 && detached(actor, EntityEvent::Potion(change)))
 }
 
-/// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
-/// 拒绝、这次不着火。`kind` 是实体类型。只有精确驱动绑定了监听位才会问，没人听时只测一位。
-///
-/// Ask before a non-player entity catches fire in its own tick; true refuses. `kind` is the
-/// entity type. Only the precise drive binds the bits, so unheard it costs one bit test.
+/// 在实体自身刻的点火检查点同步询问，返回真表示拒绝。
+/// Ask at the ignition point in the entity tick. True rejects ignition.
 #[inline]
 pub(crate) fn rejects_combust(e: &Entity, kind: i32, cause: CombustCause, ticks: i32) -> bool {
     rejects_ignition(|| Subject::of(e, kind), cause, None, ticks)
@@ -489,13 +487,8 @@ pub(crate) fn rejects_pickup(
     active(PICKUP) && detached(Subject::of(e, kind), EntityEvent::Pickup(item, stack))
 }
 
-/// 实体自己的刻里决定爆炸时问一次（Paper 的 `ExplosionPrimeEvent`），返回真表示拒绝。
-/// `kind` 是实体类型：生物在 `with_mob` 里时 `e.kind` 是占位，要由调用方给。
-/// 只有精确驱动在岛线程上绑定了监听位才会问，没人听时只测一位。
-///
-/// Ask once when an entity decides to explode in its own tick; true refuses. `kind` is the
-/// entity type, since `e.kind` is a placeholder inside `with_mob`. Only the precise drive
-/// binds the bits on the island thread, so unheard it costs one bit test.
+/// 在爆炸源决定起爆时询问。生物在 `with_mob` 内须传入真实类型。
+/// Decide at the source. Supply the actual mob type inside `with_mob`.
 #[inline]
 pub(crate) fn rejects_explosion(e: &Entity, kind: i32, power: f32, fire: bool) -> bool {
     active(PRIME)

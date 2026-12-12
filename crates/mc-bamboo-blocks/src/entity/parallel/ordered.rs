@@ -1,10 +1,12 @@
 //! 按原批次顺序在持岛线程裁决实体事件。 / Decide entity events in batch order on the island thread.
 use super::{Executor, WorkerPool};
 use crate::entity::{
-    hooks::{BlockHooks, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject},
+    hooks::{
+        BlockHooks, CombustCause, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject,
+    },
     mob::{DamageSource, effects::EffectInstance},
 };
-use mc_bamboo_core::{Hand, Vec3};
+use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
 use parking_lot::{Condvar, Mutex};
 use std::{
     cell::RefCell,
@@ -21,6 +23,9 @@ enum Decision {
     Death(DamageSource),
     Resurrect(Option<(Hand, i32)>),
     Knockback(f64, Vec3),
+    Hit(Option<EntityUid>, BlockPos, Option<Direction>),
+    Prime(f32, bool),
+    Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
     Remove(EffectInstance),
     Clear(EffectInstance),
@@ -40,6 +45,9 @@ impl Decision {
             EntityEvent::Death(source) => Self::Death(*source),
             EntityEvent::Resurrect(item) => Self::Resurrect(item),
             EntityEvent::Knockback(n, v) => Self::Knockback(n, v),
+            EntityEvent::ProjectileHit(target, pos, face) => Self::Hit(target, pos, face),
+            EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
+            EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
                 PotionChange::Apply(old, new) => Self::Apply(old.map(layer), layer(new)),
                 PotionChange::Remove(old) => Self::Remove(layer(old)),
@@ -57,6 +65,9 @@ impl Decision {
             Self::Death(source) => EntityEvent::Death(source),
             Self::Resurrect(item) => EntityEvent::Resurrect(*item),
             Self::Knockback(n, v) => EntityEvent::Knockback(*n, *v),
+            Self::Hit(target, pos, face) => EntityEvent::ProjectileHit(*target, *pos, *face),
+            Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
+            Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),
             Self::Remove(old) => EntityEvent::Potion(PotionChange::Remove(old)),
             Self::Clear(old) => EntityEvent::Potion(PotionChange::Clear(old)),

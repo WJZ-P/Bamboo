@@ -328,11 +328,14 @@ fn ordered_damage_fallback_mask() {
     r.extended_hooks = Default::default();
     assert_eq!(
         abi::ORDERED_ENTITY_EVENTS,
-        (1 << 29) | (1 << 30) | (1 << 114)
+        (1 << 29) | (1 << 30) | (1 << 44) | (1 << 103) | (1 << 111) | (1 << 114)
     );
     assert_eq!(abi::ORDERED_EXTENDED_EVENTS, 7 << 16);
     for kind in 1..128 {
-        let precise = matches!(kind,27|28|42..=46|100|103|109..=113);
+        let precise = matches!(
+            kind,
+            27 | 28 | 42 | 43 | 45 | 46 | 100 | 109 | 110 | 112 | 113
+        );
         r.hook_mask = abi::ORDERED_DAMAGE_EVENTS | (1 << kind);
         assert_eq!(
             run_entity_ticks_with_mode(4, r, None).1,

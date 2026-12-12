@@ -301,6 +301,22 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                     EntityEvent::Knockback(0.4, Vec3::default())
                 ));
                 assert!(hooks::detached(subject, EntityEvent::Resurrect(None)));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::ProjectileHit(
+                        Some(id),
+                        mc_bamboo_core::BlockPos::new(3, 4, 5),
+                        None
+                    )
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::ExplosionPrime(4., false)
+                ));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Combust(hooks::CombustCause::Arrow, Some(id), 100)
+                ));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -312,5 +328,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 4);
+    assert_eq!(count.0.load(Relaxed), 514 * 7);
 }

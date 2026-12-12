@@ -178,7 +178,11 @@ pub const fn supports_minor(host: u16, required: u16) -> bool {
 pub const ORDERED_DAMAGE_EVENTS: u128 = (1 << ENTITY_HURT) | (1 << ENTITY_DEATH);
 
 /// 并行驱动中需绑定的低区监听。 / Low listeners bound during parallel ticks.
-pub const ORDERED_ENTITY_EVENTS: u128 = ORDERED_DAMAGE_EVENTS | (1 << ENTITY_RESURRECT);
+pub const ORDERED_ENTITY_EVENTS: u128 = ORDERED_DAMAGE_EVENTS
+    | (1 << PROJECTILE_HIT)
+    | (1 << EXPLOSION_PRIME)
+    | (1 << ENTITY_COMBUST)
+    | (1 << ENTITY_RESURRECT);
 
 /// 并行驱动中需绑定的高区监听。 / High listeners bound during parallel ticks.
 pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_POTION_EFFECT - 128))
@@ -190,13 +194,10 @@ pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_REMOVE)
     | (1 << ENTITY_SPAWN)
     | (1 << ENTITY_TAME)
     | (1 << ENTITY_BREED)
-    | (1 << PROJECTILE_HIT)
     | (1 << TARGET_CHANGE)
     | (1 << ENTITY_RIDE)
-    | (1 << EXPLOSION_PRIME)
     | (1 << ENTITY_PICKUP_ITEM)
     | (1 << ENTITY_TELEPORT)
-    | (1 << ENTITY_COMBUST)
     | (1 << ITEM_DESPAWN)
     | (1 << ITEM_MERGE)
     | (1 << PLAYER_FISH);

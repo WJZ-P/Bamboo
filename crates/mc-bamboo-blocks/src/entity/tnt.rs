@@ -53,7 +53,7 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
         });
         me.discard();
         // 插件事件（Paper 的 `ExplosionPrimeEvent`）：TNT 先 `discard` 再问，拒绝时只是消失，
-        // 不炸。只有精确驱动绑了监听位才会问。
+        // 不炸。
         // The plugin event: the TNT is discarded first, so a refusal only makes it vanish.
         if super::hooks::rejects_explosion(me, me.kind.entity_type(), 4.0, false) {
             return;
