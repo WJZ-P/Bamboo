@@ -81,9 +81,9 @@ fn broadcast(
             region.links.send_frames(id, &frames);
         }
         Target::World(uid) => {
-            for viewer in region.entity_tracking.viewers(uid) {
-                region.links.send_frames(viewer, &frames);
-            }
+            region
+                .links
+                .send_frames_to_each(region.entity_tracking.viewers(uid), &frames);
         }
     }
 }

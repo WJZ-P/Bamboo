@@ -253,11 +253,6 @@ impl EntityTracking {
         }
     }
 
-    /// `Level.broadcastEntityEvent` 的接收者：只有看得见这个实体的玩家。
-    /// 还没有跟踪条目时返回空（例如实体刚生成、还没配对）。
-    ///
-    /// Recipients of `Level.broadcastEntityEvent`: only the players tracking
-    /// this entity. Empty when the entity has no tracking entry yet.
     /// `/data` 改写了展示实体：下一次同步强制带上读档必定置脏的项（插值开始，物品展示实体
     /// 还有物品）。
     ///
@@ -269,11 +264,14 @@ impl EntityTracking {
         }
     }
 
-    pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
-        self.tracked
-            .get(&id)
-            .map(|entry| entry.seen_by.iter().copied().collect())
-            .unwrap_or_default()
+    /// `Level.broadcastEntityEvent` 的接收者：只有看得见这个实体的玩家。
+    /// 还没有跟踪条目时返回空（例如实体刚生成、还没配对）。
+    ///
+    /// Recipients of `Level.broadcastEntityEvent`: only the players tracking
+    /// this entity. Empty when the entity has no tracking entry yet.
+    pub(crate) fn viewers(&self, id: i32) -> &BTreeSet<PlayerId> {
+        static EMPTY: BTreeSet<PlayerId> = BTreeSet::new();
+        self.tracked.get(&id).map_or(&EMPTY, |entry| &entry.seen_by)
     }
 
     /// 这名玩家还看着哪个实体（跨岛搬玩家之前要等它为假）。

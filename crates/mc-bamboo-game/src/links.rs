@@ -173,6 +173,9 @@ pub(crate) struct Links {
     /// players who are away) is recorded in order.
     absent: Option<Absent>,
     links: BTreeMap<PlayerId, Link>,
+    /// 多人共用的定长实体事件帧，第一次广播才分配。
+    /// Allocate the fixed-size event frame on the first multicast.
+    event_frame: Vec<u8>,
     /// 岛的出站信箱：主控执行时打开，写给玩家的包先按顺序投进这里，主控做完这件事
     /// 岛再按原顺序写进各名玩家的缓冲。`depth` 是嵌套层数，回到 0 才应用。
     ///
@@ -430,6 +433,36 @@ impl Links {
             warn!(%error, player = to.0, "kicking a player whose packet cannot be encoded");
             self.kick(to, &Component::translate(PACKET_ERROR, []));
         }
+    }
+
+    /// `broadcastEntityEvent`：先按编号顺序投给观察者，再投给玩家本人。
+    /// Deliver to observers in order, then to the player itself.
+    pub(crate) fn send_entity_event(
+        &mut self,
+        viewers: &std::collections::BTreeSet<PlayerId>,
+        player: Option<PlayerId>,
+        packet: &mc_bamboo_protocol::packet::play::EntityEvent,
+    ) {
+        if viewers.len() + usize::from(player.is_some()) <= 1 {
+            if let Some(to) = player.or_else(|| viewers.first().copied()) {
+                self.send(to, packet);
+            }
+            return;
+        }
+        let mut frame = mem::take(&mut self.event_frame);
+        frame.clear();
+        append_frames(&mut frame, packet);
+        if self.posting() || self.absent.is_some() {
+            for &id in viewers {
+                self.send_encoded(id, &frame);
+            }
+        } else {
+            self.send_frames_to_each(viewers, &frame);
+        }
+        if let Some(id) = player {
+            self.send_encoded(id, &frame);
+        }
+        self.event_frame = frame;
     }
 
     /// 发一个已经编码好的完整帧，投递规则和 [`Links::send`] 逐条相同（主控执行时既没开着也
@@ -736,6 +769,46 @@ mod tests {
 
     fn frame<P: ClientboundPacket>(packet: &P) -> Vec<u8> {
         encode_frames(packet)
+    }
+
+    #[test]
+    fn entity_event_multicast_matches_individual_writes() {
+        let ids = [ALICE, BOB, PlayerId(3), PlayerId(4)];
+        for posting in [false, true] {
+            let (mut direct, expected) = links_with(&ids);
+            let (mut grouped, actual) = links_with(&ids);
+            for links in [&mut direct, &mut grouped] {
+                links.kick(ids[3], &Component::text("bye"));
+                if posting {
+                    links.open_mailbox();
+                }
+            }
+            for count in 0..=ids.len() {
+                let viewers = ids[..count].iter().copied().collect();
+                for player in [None, Some(ids[2])] {
+                    let packet = mc_bamboo_protocol::packet::play::EntityEvent {
+                        entity_id: 5000,
+                        event: count as u8,
+                    };
+                    for &id in &ids[..count] {
+                        direct.send(id, &packet);
+                    }
+                    if let Some(id) = player {
+                        direct.send(id, &packet);
+                    }
+                    grouped.send_entity_event(&viewers, player, &packet);
+                }
+            }
+            for links in [&mut direct, &mut grouped] {
+                if posting {
+                    links.deliver_mailbox();
+                }
+                links.flush();
+            }
+            for (left, right) in expected.iter().zip(&actual) {
+                assert_eq!(left.bytes(), right.bytes());
+            }
+        }
     }
 
     #[test]
