@@ -328,7 +328,7 @@ impl Behavior {
                             .add(Vec3::new(0.0, f64::from(view.eye_height), 0.0))
                     })
                 {
-                    sonic_boom_damage(cx, target, eye);
+                    sonic_boom_damage(cx.me, cx.mob, cx.ctx, target, eye);
                 }
             }
             _ => {}
@@ -778,11 +778,15 @@ fn entity_event(cx: &mut Cx, event: u8) {
 }
 
 fn sound(cx: &mut Cx, name: &'static str, volume: f32, pitch: f32) {
-    cx.mob.events.push(MobEvent::Sound {
+    warden_sound(cx.me, cx.mob, name, volume, pitch);
+}
+
+fn warden_sound(me: &Entity, mob: &mut Mob, name: &'static str, volume: f32, pitch: f32) {
+    mob.events.push(MobEvent::Sound {
         sound: name,
         volume,
         pitch,
-        position: cx.me.position,
+        position: me.position,
         hostile: true,
         seed: None,
     });
@@ -841,14 +845,20 @@ pub(crate) fn announce_attack(
 
 /// `SonicBoom.lambda$tick$2`：从胸口附着点到目标眼睛发一串 `sonic_boom` 粒子，
 /// 播放音爆声，再打 10 点 `sonic_boom` 伤害；打中才补一次 `push`。
-fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
+pub(super) fn sonic_boom_damage(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    target: EntityUid,
+    eye: Vec3,
+) {
     // `EntityAttachments.get(WARDEN_CHEST, 0, yRot)`：官方胸口附着点是相对脚底
     // 的 (0, 1.6, 0)，X/Z 都是 0，绕 Y 旋转后不变。官方把 1.6 按 f32 存，
     // 转成 f64 是 1.600000023841858，这里照用这个值。
     let chest = Vec3::new(
-        cx.me.position.x,
-        cx.me.position.y + f64::from(1.6_f32),
-        cx.me.position.z,
+        me.position.x,
+        me.position.y + f64::from(1.6_f32),
+        me.position.z,
     );
     let to_eye = eye.subtract(chest);
     let length = to_eye.length();
@@ -856,7 +866,7 @@ fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
     let count = mth::floor(length) + 7;
     for step in 1..count {
         let at = chest.add(direction.scale(f64::from(step)));
-        cx.mob.events.push(MobEvent::Particles {
+        mob.events.push(MobEvent::Particles {
             particle: particle_type::SONIC_BOOM,
             item: None,
             position: at,
@@ -865,65 +875,59 @@ fn sonic_boom_damage(cx: &mut Cx, target: crate::entity::EntityUid, eye: Vec3) {
             count: 1,
         });
     }
-    sound(cx, "minecraft:entity.warden.sonic_boom", 3.0, 1.0);
+    warden_sound(me, mob, "minecraft:entity.warden.sonic_boom", 3.0, 1.0);
     let mut source = DamageSource::environment(DamageKind::SonicBoom).with_non_player_cause(true);
-    source.attacker = Some(cx.me.id);
-    source.direct = Some(cx.me.id);
-    source.attacker_uuid = Some(cx.me.uuid);
-    source.attacker_type = Some(cx.mob.mob_type.entity_type());
-    source.position = Some(cx.me.position);
-    let is_player = cx.ctx.player(target).is_some();
-    if is_player {
-        cx.ctx.emit(
-            Command::HurtPlayer {
+    source.attacker = Some(me.id);
+    source.direct = Some(me.id);
+    source.attacker_uuid = Some(me.uuid);
+    source.attacker_type = Some(mob.mob_type.entity_type());
+    source.position = Some(me.position);
+    if ctx.player(target).is_some() {
+        ctx.emit(
+            Command::SonicBoomPlayer {
                 target,
                 source,
-                amount: 10.0,
+                direction,
             },
-            cx.me,
+            me,
         );
-    } else {
-        cx.ctx.emit(
-            Command::HurtMob {
-                target,
-                source,
-                amount: 10.0,
-                on_hit: None,
-            },
-            cx.me,
-        );
+        return;
     }
-    // 官方 `push` 用受害者的 KNOCKBACK_RESISTANCE 分别缩放水平 / 竖直量。
-    // 玩家视图没有击退抗性字段，正式入口在同步层按官方值算；这里照对拍夹具
-    // （无抗性修饰）按 0 处理。生物直接从公开属性表读。
-    // The official `push` scales the horizontal / vertical amounts by the victim's
-    // KNOCKBACK_RESISTANCE. Player views don't carry that attribute (the sync
-    // layer computes it), so fixtures use 0; mobs read it from their public
-    // attribute table.
-    let mut resistance = 0.0_f64;
-    if !is_player {
-        cx.ctx.with_other(target, &mut |public| {
-            if let crate::entity::KindPublic::Mob(mob) = &public.kind {
-                resistance = mob
-                    .attributes
-                    .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE);
-            }
-        });
-    }
-    let horizontal = 2.5 * (1.0 - resistance);
-    let vertical = 0.5 * (1.0 - resistance);
-    cx.ctx.emit(
+    ctx.emit(
+        Command::HurtMob {
+            target,
+            source,
+            amount: 10.0,
+            on_hit: None,
+        },
+        me,
+    );
+    let mut resistance = 0.0;
+    ctx.with_other(target, &mut |public| {
+        if let crate::entity::KindPublic::Mob(mob) = &public.kind {
+            resistance = mob
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::KNOCKBACK_RESISTANCE);
+        }
+    });
+    ctx.emit(
         Command::SonicBoomPush {
             target,
-            player: is_player,
-            push: Vec3::new(
-                direction.x * horizontal,
-                direction.y * vertical,
-                direction.z * horizontal,
-            ),
+            player: false,
+            push: sonic_boom_push(direction, resistance),
         },
-        cx.me,
+        me,
     );
+}
+
+pub(crate) fn sonic_boom_push(direction: Vec3, resistance: f64) -> Vec3 {
+    let horizontal = 2.5 * (1.0 - resistance);
+    let vertical = 0.5 * (1.0 - resistance);
+    Vec3::new(
+        direction.x * horizontal,
+        direction.y * vertical,
+        direction.z * horizontal,
+    )
 }
 
 /// `Warden.increaseAngerAt(entity, amount, playSound)`：加愤怒、刷钻地冷却，

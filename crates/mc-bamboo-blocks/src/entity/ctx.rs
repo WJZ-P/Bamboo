@@ -2284,6 +2284,13 @@ pub enum Command {
         source: super::mob::DamageSource,
         amount: f32,
     },
+    /// 玩家挨音波时，等伤害受理后读取击退抗性，合并处理并行驱动延后的两步。
+    /// Resolve a player's sonic hit and resistance together, even when deferred.
+    SonicBoomPlayer {
+        target: EntityUid,
+        source: super::mob::DamageSource,
+        direction: mc_bamboo_core::Vec3,
+    },
     /// `SonicBoom` 打中后 `target.push(dx, dy, dz)`：不走 `knockback`，只加速度。
     /// 玩家由游戏层把同样的向量加到速度上。
     ///
@@ -3825,6 +3832,19 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                     world,
                     super::post_attack::Victim::Player(target),
                     &source,
+                );
+            }
+        }
+        Command::SonicBoomPlayer {
+            target,
+            source,
+            direction,
+        } => {
+            if super::mob::living::apply_hurt_player(world, me, target, source, 10.0) {
+                let resistance = world.player_knockback_resistance(target);
+                world.push_player(
+                    target,
+                    super::mob::warden_ai::sonic_boom_push(direction, resistance),
                 );
             }
         }

@@ -5388,6 +5388,24 @@ pub fn attack_for_oracle(me: &mut Entity, ctx: &mut dyn EntityCtx, target: i32) 
         let victim = super::goals::CombatTarget::player(player, true);
         match mob.mob_type {
             MobType::Creeper => mob.creeper.ignited = true,
+            MobType::Evoker => ctx.emit(
+                Command::SpawnFangs {
+                    position: victim.position,
+                    y_rot: 0.0,
+                    delay: 0,
+                    owner: me.id,
+                    owner_uuid: me.uuid,
+                },
+                me,
+            ),
+            MobType::Guardian | MobType::ElderGuardian => {
+                mob.set_attack_target(Some(target));
+                mob.guardian.attack_time = super::guardian::attack_duration(mob.mob_type) - 1;
+                super::goals::tick_goal(&mut super::goals::Goal::GuardianAttack, me, mob, ctx);
+            }
+            MobType::Warden => {
+                super::warden_ai::sonic_boom_damage(me, mob, ctx, target, victim.eye_position())
+            }
             MobType::IronGolem => super::iron_golem::do_hurt_target(me, mob, ctx, victim),
             MobType::Skeleton | MobType::Stray => {
                 if let Some(slot) = super::skeleton::bow_slot(mob) {

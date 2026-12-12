@@ -38521,6 +38521,21 @@ public final class MobOracle {
         }
 
         private static void mobAttacks(List<Sc> all) {
+            for (String kind : new String[] {"evoker", "guardian", "elder_guardian", "warden"}) {
+                Sc sc = incomingHit("spell_" + kind, kind, kind.equals("elder_guardian") ? 3 : 2, 40);
+                sc.entities.getFirst().addProperty("x", 7.5);
+                give(sc.players.getFirst(), "chest", Items.DIAMOND_CHESTPLATE, 1);
+                sc.act(15, "mobAttack", 0);
+                all.add(sc);
+            }
+            Sc resistant = incomingHit("spell_warden_resistant", "warden", 2, 40);
+            resistant.entities.getFirst().addProperty("x", 7.5);
+            enchant(give(resistant.players.getFirst(), "chest", Items.NETHERITE_CHESTPLATE, 1), "protection", 4);
+            resistant.act(15, "mobAttack", 0);
+            // 同样的伤害被受伤冷却挡下，不能再推一次。
+            // The damage cooldown rejects an equal hit, including its impulse.
+            resistant.act(18, "mobAttack", 0);
+            all.add(resistant);
             for (boolean blast : new boolean[] {false, true}) {
                 Sc sc = incomingHit("creeper_" + (blast ? "protected" : "armor"), "creeper", 2, 54);
                 sc.entities.getFirst().addProperty("x", 6.0);
@@ -39245,6 +39260,7 @@ public final class MobOracle {
             JsonArray motionPackets = new JsonArray();
             JsonArray hitPackets = new JsonArray();
             JsonArray hitEffects = new JsonArray();
+            JsonArray hitDamage = new JsonArray();
             List<java.util.ArrayDeque<Integer>> packetKinds = new ArrayList<>();
             if (scene.meleeTrace) {
                 for (RecordingListener connection : connections) {
@@ -39371,7 +39387,32 @@ public final class MobOracle {
                         case "mobAttack" -> {
                             Mob attacker = (Mob) entities.getFirst();
                             setRandom(attacker, 7351L);
-                            if (attacker instanceof net.minecraft.world.entity.monster.Creeper creeper) {
+                            if (attacker instanceof net.minecraft.world.entity.monster.illager.Evoker) {
+                                Class<?> goal = Class.forName("net.minecraft.world.entity.monster.illager.Evoker$EvokerAttackSpellGoal");
+                                var constructor = goal.getDeclaredConstructor(net.minecraft.world.entity.monster.illager.Evoker.class);
+                                constructor.setAccessible(true);
+                                Method cast = goal.getDeclaredMethod("createSpellEntity", double.class, double.class,
+                                        double.class, double.class, float.class, int.class);
+                                cast.setAccessible(true);
+                                cast.invoke(constructor.newInstance(attacker), player.getX(), player.getZ(),
+                                        player.getY(), player.getY() + 1.0, 0.0F, 0);
+                            } else if (attacker instanceof net.minecraft.world.entity.monster.Guardian guardian) {
+                                guardian.setTarget(player);
+                                Class<?> goal = Class.forName("net.minecraft.world.entity.monster.Guardian$GuardianAttackGoal");
+                                var constructor = goal.getDeclaredConstructor(net.minecraft.world.entity.monster.Guardian.class);
+                                constructor.setAccessible(true);
+                                var beam = (net.minecraft.world.entity.ai.goal.Goal) constructor.newInstance(guardian);
+                                putInt(goal, beam, "attackTime", guardian.getAttackDuration() - 1);
+                                beam.tick();
+                            } else if (attacker instanceof net.minecraft.world.entity.monster.warden.Warden warden) {
+                                warden.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.ATTACK_TARGET, player);
+                                warden.getBrain().eraseMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.SONIC_BOOM_SOUND_COOLDOWN);
+                                var boom = new net.minecraft.world.entity.ai.behavior.warden.SonicBoom();
+                                Method fire = boom.getClass().getDeclaredMethod("tick", ServerLevel.class,
+                                        net.minecraft.world.entity.monster.warden.Warden.class, long.class);
+                                fire.setAccessible(true);
+                                fire.invoke(boom, world, warden, world.getGameTime());
+                            } else if (attacker instanceof net.minecraft.world.entity.monster.Creeper creeper) {
                                 creeper.ignite();
                             } else if (attacker instanceof net.minecraft.world.entity.monster.skeleton.AbstractSkeleton archer
                                     && archer.getMainHandItem().is(Items.BOW)) {
@@ -39690,6 +39731,7 @@ public final class MobOracle {
                     JsonArray states = new JsonArray();
                     JsonArray motions = new JsonArray();
                     JsonArray hits = new JsonArray();
+                    JsonArray damageHistory = new JsonArray();
                     JsonArray effects = new JsonArray();
                     for (int i = 0; i < players.size(); i++) {
                         ServerPlayer player = players.get(i);
@@ -39718,6 +39760,15 @@ public final class MobOracle {
                                 status.add(active == null ? 0 : active.getAmplifier());
                             }
                             effects.add(status);
+                            // 激光可能在一刻内写两条战斗记录，两段伤害都按位比。
+                            // A beam may record two hits in one tick. Keep both raw damage values.
+                            JsonArray amounts = new JsonArray();
+                            var entries = (List<?>) get(net.minecraft.world.damagesource.CombatTracker.class,
+                                    player.getCombatTracker(), "entries");
+                            for (Object entry : entries) {
+                                amounts.add(Float.floatToRawIntBits(((net.minecraft.world.damagesource.CombatEntry) entry).damage()));
+                            }
+                            damageHistory.add(amounts);
                         }
                         for (byte[] raw : connections.get(i).bytes.takeRaw()) {
                             // 两侧实体编号不同，按收件人和目标下标比较速度包原始字节。
@@ -39786,6 +39837,7 @@ public final class MobOracle {
                             throw new IllegalStateException(scene.name + " missing damage");
                         }
                         hitEffects.add(effects);
+                        hitDamage.add(damageHistory);
                     }
                 }
                 if (scene.freezeTrace) {
@@ -39885,6 +39937,7 @@ public final class MobOracle {
                     row.addProperty("incoming", true);
                     row.add("hitPackets", hitPackets);
                     row.add("hitEffects", hitEffects);
+                    row.add("hitDamage", hitDamage);
                 }
             }
             if (scene.freezeTrace) {

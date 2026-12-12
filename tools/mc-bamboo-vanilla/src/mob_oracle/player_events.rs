@@ -63,6 +63,8 @@ pub(super) struct PlayerEventsCase {
     hit_packets: Vec<Vec<Vec<i32>>>,
     #[serde(default, rename = "hitEffects")]
     hit_effects: Vec<Vec<[i32; 6]>>,
+    #[serde(default, rename = "hitDamage")]
+    hit_damage: Vec<Vec<Vec<u32>>>,
     #[serde(default, rename = "freezePackets")]
     freeze_packets: Vec<Vec<Vec<[i32; 3]>>>,
     /// 场景有 `watch` 时每刻被盯格子的方块状态。
@@ -384,6 +386,14 @@ impl Report {
                 {
                     let packets = case.hit_packets.get(index);
                     let effects = case.hit_effects.get(index);
+                    let damage = case.hit_damage.get(index);
+                    if damage != Some(&tick.hit_damage) {
+                        self.mismatch(format!(
+                            "{name} tick {}: official damage {damage:?}, bamboo {:?}",
+                            index + 1,
+                            tick.hit_damage
+                        ));
+                    }
                     if packets != Some(&tick.hit_packets) || effects != Some(&tick.hit_effects) {
                         self.mismatch(format!("{name} tick {}: official hits {packets:?} effects {effects:?}, bamboo {:?} effects {:?}", index+1, tick.hit_packets, tick.hit_effects));
                     }

@@ -97,6 +97,9 @@ pub struct PlayerEventTick {
     pub hit_packets: Vec<Vec<i32>>,
     /// 饥饿、缓慢、凋零的剩余时间和等级。 / Remaining duration and amplifier of hunger, slowness and wither.
     pub hit_effects: Vec<[i32; 6]>,
+    /// 每位玩家的全部战斗记录伤害位，含同刻多段伤害。
+    /// Raw combat entry amounts per player, including multiple hits in one tick.
+    pub hit_damage: Vec<Vec<u32>>,
     /// `freezeTrace` 中每位收件人收到的 [玩家下标, 包类型（0 伤害，1 冻结数据）, 值]。
     /// For each recipient in `freezeTrace`: [player index, packet kind (0 damage, 1 freeze data), value].
     pub freeze_packets: Vec<Vec<[i32; 3]>>,
@@ -1525,6 +1528,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         let mut motion_packets = Vec::new();
         let mut hit_packets = Vec::new();
         let mut hit_effects = Vec::new();
+        let mut hit_damage = Vec::new();
         if melee_trace {
             use mc_bamboo_data::registries::custom_stat;
             for (index, (id, _)) in senders.iter().enumerate() {
@@ -1577,6 +1581,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         }
                     }
                     hit_effects.push(effects);
+                    hit_damage.push(
+                        player
+                            .combat_entries
+                            .iter()
+                            .map(|entry| entry.damage.to_bits())
+                            .collect(),
+                    );
                 }
                 collect_player_motion(
                     &mut motion_packets,
@@ -1734,6 +1745,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             motion_packets,
             hit_packets,
             hit_effects,
+            hit_damage,
             freeze_packets,
             watched,
             sounds,
