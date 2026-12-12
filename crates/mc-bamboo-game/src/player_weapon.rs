@@ -182,6 +182,14 @@ pub(crate) fn tick(region: &mut Region) {
             );
             continue;
         }
+        // `ServerPlayer.updateUsingItem`：每刻先 `USING_ITEM.trigger(player, 正在用的物品)`。
+        // `ServerPlayer.updateUsingItem` first fires `USING_ITEM.trigger(player, item in use)`.
+        if crate::advancement_triggers::listens(player, "minecraft:using_item") {
+            let payload = serde_json::json!({
+                "item": crate::advancement_triggers::item_stack_json(player.inventory.held(hand)),
+            });
+            crate::advancement_triggers::record(region, id, "minecraft:using_item", payload);
+        }
         if item == items::CROSSBOW {
             charge_tick(region, id, hand, time_held);
         }
@@ -734,21 +742,12 @@ fn prepare_shot(
 }
 
 fn spawn_arrow(region: &mut Region, shot: ArrowShot) {
-    let shooter = shot.owner.map(crate::inbound::PlayerId);
-    {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        world.spawn_arrow_shot(shot);
-    }
-    if let Some(shooter) = shooter {
-        // 官方 `UsingItemTrigger`：玩家正在用弓 / 弩时每刻触发，箭射出这一刻也报一次。
-        crate::advancement_triggers::record(
-            region,
-            shooter,
-            "minecraft:using_item",
-            serde_json::json!({"item": "minecraft:bow"}),
-        );
-    }
+    // 官方 `UsingItemTrigger` 只在使用中的每一刻触发（[`tick`]），射出这一刻不另报。
+    // Vanilla `UsingItemTrigger` fires only on each tick of use ([`tick`]), not again on the
+    // shot.
+    let (mut level, ticks) = region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    world.spawn_arrow_shot(shot);
 }
 
 /// 弩射出一枚烟花火箭：`CrossbowItem.createProjectile` 生成 `shotAtAngle` 的烟花，

@@ -127,7 +127,7 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
             if crate::player_effects::clear_all_in(parts.players, parts.links, id)
                 && let Some(events) = parts.pending_triggers.as_deref_mut()
             {
-                events.push(effects_changed(id));
+                events.push(effects_changed(parts.players, id));
             }
         }
         ConsumeEffect::ApplyEffects {
@@ -156,7 +156,7 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
                 if crate::player_effects::give_in(parts.players, parts.links, id, added)
                     && let Some(events) = parts.pending_triggers.as_deref_mut()
                 {
-                    events.push(effects_changed(id));
+                    events.push(effects_changed(parts.players, id));
                 }
             }
         }
@@ -166,12 +166,21 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
     }
 }
 
-/// 官方 `EffectsChangedTrigger.trigger(ServerPlayer)`。
-fn effects_changed(id: PlayerId) -> crate::advancement_triggers::PendingEvent {
+/// 官方 `EffectsChangedTrigger.trigger(ServerPlayer, null)`：带玩家此刻的全部效果。
+///
+/// Vanilla `EffectsChangedTrigger.trigger(ServerPlayer, null)`, with all the player's effects
+/// now.
+fn effects_changed(
+    players: &std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    id: PlayerId,
+) -> crate::advancement_triggers::PendingEvent {
     crate::advancement_triggers::PendingEvent {
         player: id,
         trigger: "minecraft:effects_changed",
-        payload: serde_json::json!({"effects": {}}),
+        payload: players.get(&id).map_or_else(
+            || serde_json::json!({"effects": []}),
+            crate::player_effects::effects_payload,
+        ),
     }
 }
 

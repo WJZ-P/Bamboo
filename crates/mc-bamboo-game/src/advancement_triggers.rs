@@ -625,14 +625,35 @@ fn matches_event(trigger: &str, payload: &Value, conditions: &Value) -> bool {
                     })
                 })
         }
-        "minecraft:shot_crossbow" | "minecraft:started_riding" => known_conditions(&[]),
+        // `StartRidingTrigger`、`PlayerTrigger`（`slept_in_bed`、`voluntary_exile`）：只有
+        // player 谓词。
+        // `StartRidingTrigger` and `PlayerTrigger` (`slept_in_bed`, `voluntary_exile`): only
+        // the player predicate.
+        "minecraft:started_riding" | "minecraft:slept_in_bed" | "minecraft:voluntary_exile" => {
+            known_conditions(&[])
+        }
+        // `ShotCrossbowTrigger` / `UsingItemTrigger`：一个物品谓词，比射出用的弩、正在用的物品。
+        // `ShotCrossbowTrigger` / `UsingItemTrigger`: one item predicate on the crossbow shot
+        // or the item in use.
+        "minecraft:shot_crossbow" | "minecraft:using_item" => {
+            known_conditions(&["item"]) && matches_item_field(conditions, payload)
+        }
+        // `EffectsChangedTrigger`：`effects` 是玩家现有效果的 `MobEffectsPredicate`；写了
+        // `source` 时要有施加效果的实体并满足它（官方上下文为 null 时直接不匹配）。
+        // `EffectsChangedTrigger`: `effects` is a `MobEffectsPredicate` on the player's active
+        // effects; with `source` there must be an entity that applied the effect and it must
+        // pass (vanilla fails at once on a null context).
+        "minecraft:effects_changed" => {
+            known_conditions(&["effects", "source"])
+                && fields
+                    .get("effects")
+                    .is_none_or(|effects| effects_match(effects, payload.get("effects")))
+                && fields
+                    .get("source")
+                    .is_none_or(|source| entity_predicate_matches(source, payload.get("source")))
+        }
         // 只用事件里的一个 id / 方块 / 物品名字；`location` 那种位置谓词没建模。
-        "minecraft:slept_in_bed"
-        | "minecraft:effects_changed"
-        | "minecraft:using_item"
-        | "minecraft:placed_block"
-        | "minecraft:item_used_on_block"
-        | "minecraft:consume_item" => {
+        "minecraft:placed_block" | "minecraft:item_used_on_block" | "minecraft:consume_item" => {
             known_conditions(&[
                 "item", "recipe", "recipes", "block", "blocks", "id", "location", "biome",
             ]) && matches_item_or_id(conditions, payload)
@@ -1284,6 +1305,43 @@ fn id_set_contains(expected: &Value, actual: Option<&Value>) -> bool {
         Value::Array(names) => names.iter().any(same),
         name => same(name),
     }
+}
+
+/// 官方 `MobEffectsPredicate.matches(Map)`：条件里的每个效果玩家都要有，并且满足等级、
+/// 时长（`MinMaxBounds.Ints`）和写了的 `ambient` / `visible`。事件里的效果是
+/// `[{"id", "amplifier", "duration", "ambient", "visible"}]`。
+///
+/// Vanilla `MobEffectsPredicate.matches(Map)`: the player must have every effect in the
+/// condition, meeting the amplifier and duration (`MinMaxBounds.Ints`) and any `ambient` /
+/// `visible` given. The event's effects are `[{"id", "amplifier", "duration", "ambient",
+/// "visible"}]`.
+fn effects_match(expected: &Value, actual: Option<&Value>) -> bool {
+    let Some(expected) = expected.as_object() else {
+        return false;
+    };
+    let active = actual.and_then(Value::as_array);
+    expected.iter().all(|(effect, predicate)| {
+        let effect = qualified(effect);
+        let Some(instance) = active.and_then(|active| {
+            active.iter().find(|instance| {
+                instance
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| qualified(id) == effect)
+            })
+        }) else {
+            return false;
+        };
+        let flag = |key: &str| {
+            predicate
+                .get(key)
+                .is_none_or(|wanted| wanted.as_bool() == instance.get(key).and_then(Value::as_bool))
+        };
+        min_max_matches(predicate.get("amplifier"), instance.get("amplifier"))
+            && min_max_matches(predicate.get("duration"), instance.get("duration"))
+            && flag("ambient")
+            && flag("visible")
+    })
 }
 
 fn qualified(name: &str) -> std::borrow::Cow<'_, str> {

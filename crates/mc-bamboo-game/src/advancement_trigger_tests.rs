@@ -461,3 +461,88 @@ fn standing_on_powder_snow_barefoot_does_not_count() {
     fixture.player().on_ground = true;
     assert!(!fixture.awarded("minecraft:adventure/walk_on_powder_snow_with_leather_boots"));
 }
+
+/// `EffectsChangedTrigger` 带玩家此刻的全部效果（官方 `MobEffectsPredicate` 判
+/// `getActiveEffectsMap()`）：挂齐「为什么会变成这样呢？」的十七种效果才完成，少一种不算。
+///
+/// `EffectsChangedTrigger` carries all the player's effects now (vanilla
+/// `MobEffectsPredicate` reads `getActiveEffectsMap()`): A Furious Cocktail completes only
+/// with all seventeen effects on, not with one missing.
+#[test]
+fn every_effect_at_once_awards_a_furious_cocktail() {
+    let names = [
+        "minecraft:fire_resistance",
+        "minecraft:infested",
+        "minecraft:invisibility",
+        "minecraft:jump_boost",
+        "minecraft:night_vision",
+        "minecraft:oozing",
+        "minecraft:poison",
+        "minecraft:regeneration",
+        "minecraft:resistance",
+        "minecraft:slow_falling",
+        "minecraft:slowness",
+        "minecraft:speed",
+        "minecraft:strength",
+        "minecraft:water_breathing",
+        "minecraft:weakness",
+        "minecraft:weaving",
+        "minecraft:wind_charged",
+    ];
+    let mut fixture = Fixture::new();
+    for name in &names[..names.len() - 1] {
+        let effect = mob_effect::by_name(name).expect("效果名");
+        crate::player_effects::give(
+            &mut fixture.region,
+            fixture.id,
+            EffectInstance::with_amplifier(effect, 600, 0),
+        );
+    }
+    assert!(!fixture.awarded("minecraft:nether/all_potions"), "还差一种");
+    let last = mob_effect::by_name(names[names.len() - 1]).expect("效果名");
+    crate::player_effects::give(
+        &mut fixture.region,
+        fixture.id,
+        EffectInstance::with_amplifier(last, 600, 0),
+    );
+    assert!(fixture.awarded("minecraft:nether/all_potions"));
+}
+
+/// 官方 `ServerPlayer.updateUsingItem` 在使用中的每一刻都 `USING_ITEM.trigger(player, 物品)`：
+/// 举着望远镜每刻一条事件，物品是手里的那一堆；放下就不再有。
+///
+/// Vanilla `ServerPlayer.updateUsingItem` fires `USING_ITEM.trigger(player, item)` on every
+/// tick of use: one event per tick while the spyglass is raised, carrying the held stack, and
+/// none once it is lowered.
+#[test]
+fn a_raised_spyglass_fires_using_item_every_tick() {
+    let mut fixture = Fixture::new();
+    let slot = crate::inventory::HOTBAR_START;
+    fixture.player().inventory.slots[slot] = ItemStack::new(items::SPYGLASS, 1);
+    assert!(crate::player_spyglass::start(
+        &mut fixture.region,
+        fixture.id,
+        mc_bamboo_core::Hand::Main
+    ));
+    let using_item = |region: &Region| {
+        region
+            .pending_triggers
+            .iter()
+            .filter(|event| event.trigger == "minecraft:using_item")
+            .map(|event| event.payload["item"]["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    crate::player_consume::tick(&mut fixture.region);
+    crate::player_consume::tick(&mut fixture.region);
+    assert_eq!(
+        using_item(&fixture.region),
+        [
+            serde_json::json!("minecraft:spyglass"),
+            serde_json::json!("minecraft:spyglass")
+        ]
+    );
+    fixture.region.pending_triggers.clear();
+    fixture.player().use_item = None;
+    crate::player_consume::tick(&mut fixture.region);
+    assert!(using_item(&fixture.region).is_empty());
+}

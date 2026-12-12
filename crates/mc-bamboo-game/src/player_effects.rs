@@ -48,15 +48,47 @@ pub(crate) fn give(region: &mut Region, id: PlayerId, instance: EffectInstance) 
         crate::interaction::send_sound(region, None, &packet);
     }
     if changed {
-        // 官方 `EffectsChangedTrigger.trigger(ServerPlayer)`。
-        crate::advancement_triggers::record(
-            region,
-            id,
-            "minecraft:effects_changed",
-            serde_json::json!({"effects": {}}),
-        );
+        record_effects_changed(region, id);
     }
     changed
+}
+
+/// 官方 `ServerPlayer.onEffectAdded/Updated/Removed` 里的
+/// `EffectsChangedTrigger.trigger(player, source)`：事件带玩家此刻的全部效果。Bamboo 施加
+/// 效果时不带来源实体，`source` 一律为空（官方写了 `source` 条件的判据这时不匹配）。
+///
+/// `EffectsChangedTrigger.trigger(player, source)` from vanilla
+/// `ServerPlayer.onEffectAdded/Updated/Removed`: the event carries all the player's effects
+/// now. Bamboo applies effects without a source entity, so `source` is always absent (criteria
+/// with a `source` condition then fail, as in vanilla).
+pub(crate) fn record_effects_changed(region: &mut Region, id: PlayerId) {
+    let Some(payload) = region.players.get(&id).map(effects_payload) else {
+        return;
+    };
+    crate::advancement_triggers::record(region, id, "minecraft:effects_changed", payload);
+}
+
+/// `EffectsChangedTrigger` 的事件：`getActiveEffectsMap()` 里每个效果的 ID、等级、剩余时长、
+/// `ambient` 和 `visible`（藏在下层的效果不算）。
+///
+/// The `EffectsChangedTrigger` event: id, amplifier, remaining duration, `ambient` and
+/// `visible` of each effect in `getActiveEffectsMap()` (hidden lower layers excluded).
+pub(crate) fn effects_payload(player: &Player) -> serde_json::Value {
+    let effects: Vec<serde_json::Value> = player
+        .effects
+        .iter()
+        .filter_map(|instance| {
+            let id = mob_effect::name_of(instance.effect)?;
+            Some(serde_json::json!({
+                "id": id,
+                "amplifier": instance.amplifier,
+                "duration": instance.duration,
+                "ambient": instance.ambient,
+                "visible": instance.visible,
+            }))
+        })
+        .collect();
+    serde_json::json!({ "effects": effects })
 }
 
 /// `MobEffects` 里带 `withSoundOnAdded` 的效果名。
@@ -153,6 +185,11 @@ pub(crate) fn clear(region: &mut Region, id: PlayerId, effect: Option<i32>) -> b
     if events.attributes_changed {
         refresh_limits(region, id);
     }
+    if changed {
+        // 官方 `onEffectsRemoved` 也触发 `EffectsChangedTrigger`。
+        // Vanilla `onEffectsRemoved` fires `EffectsChangedTrigger` too.
+        record_effects_changed(region, id);
+    }
     changed
 }
 
@@ -174,6 +211,11 @@ pub(crate) fn clear_harmful(region: &mut Region, id: PlayerId) -> bool {
     }
     if events.attributes_changed {
         refresh_limits(region, id);
+    }
+    if changed {
+        // 官方 `onEffectsRemoved` 也触发 `EffectsChangedTrigger`。
+        // Vanilla `onEffectsRemoved` fires `EffectsChangedTrigger` too.
+        record_effects_changed(region, id);
     }
     changed
 }
@@ -339,6 +381,13 @@ pub(crate) fn tick(region: &mut Region) {
         }
         if events.attributes_changed {
             refresh_limits(region, id);
+        }
+        // 到期移除、换成下层效果和每 600 刻的补发：官方 `onEffectsRemoved` /
+        // `onEffectUpdated` 都触发 `EffectsChangedTrigger`。
+        // Expiry, falling back to a hidden effect and the 600-tick refresh: vanilla
+        // `onEffectsRemoved` / `onEffectUpdated` both fire `EffectsChangedTrigger`.
+        if !events.changes.is_empty() {
+            record_effects_changed(region, id);
         }
     }
 }

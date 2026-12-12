@@ -406,6 +406,24 @@ pub(crate) fn tick(region: &mut Region) {
             );
             continue;
         }
+        // `ServerPlayer.updateUsingItem`：每刻先 `USING_ITEM.trigger(player, 正在用的物品)`。
+        // 没有判据在听时不拼事件。
+        // `ServerPlayer.updateUsingItem` first fires `USING_ITEM.trigger(player, item in use)`
+        // every tick; nothing is built when no criterion listens.
+        if crate::advancement_triggers::listens(player, "minecraft:using_item") {
+            let payload = serde_json::json!({
+                "item": crate::advancement_triggers::item_stack_json(
+                    player.inventory.held(check_hand),
+                ),
+            });
+            crate::advancement_triggers::record(region, id, "minecraft:using_item", payload);
+        }
+        let Some(player) = region.players.get_mut(&id) else {
+            continue;
+        };
+        let Some(using) = player.use_item.as_mut() else {
+            continue;
+        };
         if using.item == mc_bamboo_data::items::BRUSH && !using.bundle {
             let (hand, remaining) = (using.hand, using.remaining);
             brush_tick(region, id, hand, remaining);

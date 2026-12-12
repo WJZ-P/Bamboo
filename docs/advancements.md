@@ -110,13 +110,13 @@
 | `default_block_use` | 已接 | `interaction::use_held_item`：`used_without_item` 且主手、结果 consumesAction |
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
-| `effects_changed` | 已接 | `player_effects::give` |
+| `effects_changed` | 已接 | `player_effects::give` / `clear` / `tick`（到期、换下层效果、600 刻补发）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；施加效果不带来源实体，写了 `source` 的判据（「美西螈的援助」）不会完成 |
 | `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
 | `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
 | `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |
 | `started_riding` | 已接 | `riding::mount` |
-| `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow` |
-| `using_item` | 已接 | `player_weapon::spawn_arrow` |
+| `shot_crossbow` | 已接 | `player_weapon::shoot_crossbow`，判 `item` 物品谓词 |
+| `using_item` | 已接 | 使用中的每一刻（`ServerPlayer.updateUsingItem`）：`player_consume::tick`（望远镜、食物、山羊角等）和 `player_weapon::tick`（弓、弩、三叉戟、盾），没有判据在听时不拼事件 |
 | `enchanted_item` | 已接 | `command::enchant` 成功改完主手物品，传物品与等级 |
 | `tame_animal` | 已接 | `MobInteraction::tamed`（狼、猫，带品种组件）/ `MobEvent::Tamed`（马科、鹦鹉螺） |
 | `bred_animals` | 已接 | `Effect::BredAnimals`：幼崽落地时按求爱者 UUID 触发 |
@@ -155,8 +155,15 @@
 | `avoid_vibration` | 已接 | `game_event/dispatch.rs`：潜行的玩家发出可忽略的振动、传到手上空闲的幽匿感测体或监守者（在挡振动判定之前） |
 | `allay_drop_item_on_block` | 已接 | `allay_ai::throw_item`：悦灵扔出物品后给喜欢的玩家，带落点下面那格和物品（`Effect::Advancement`） |
 | `player_sheared_equipment` | 已接 | `MobInteraction::sheared_equipment`：剪刀剪下狼铠 / 马铠 / 鞍 / 挽具、硫磺方块吐出方块 |
-| `voluntary_exile` | 不做 | 官方没有判据用它（「自愿流放」改用 `player_killed_entity`） |
+| `voluntary_exile` | 不做 | 官方 26.3 没有代码触发它（「自愿流放」改用 `player_killed_entity`）；判据只有 `player` 谓词 |
 | `impossible` | 不做 | 永不触发 |
+
+**对拍覆盖**：`advancement-trigger-oracle` 用官方 `Criterion.CODEC` 解析出的真实实例判定，
+内置进度的判据之外另有一组附加判据（内置进度没用到的触发器和条件：`any_block_use`、
+`default_block_use`、`used_ender_eye`、`voluntary_exile`，以及效果、交易、钓鱼、信标、
+换维度、下界旅行、配方解锁的其他条件写法），58 种触发器都有题（`impossible` 官方永不触发，
+题目恒为假）。`any_block_use` / `default_block_use` 的 `location` 条件要真实方块，官方假世界
+没有，没出题。
 
 方块层和实体层要给某名玩家报进度时发 `Effect::Advancement { player, event }`
 （`mc_bamboo_blocks::AdvancementEvent`），实体带 uid 和当时的类型，游戏层
@@ -177,8 +184,8 @@
 
 `advancement-trigger-oracle java` 用官方 `ServerAdvancementManager` 里
 `Criterion.CODEC` 解析出的**真实触发器实例**，在 JVM 内的假世界、假物品栏和
-`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 42 种触发器共
-5590 条判定，并按触发器打印官方判真 / 判假的条数；Rust 侧
+`LootContext` 上反射调用实例自己的 `matches`，对固定事件输入判定，导出 58 种触发器共
+9190 条判定（内置判据加 26 条附加判据），并按触发器打印官方判真 / 判假的条数；Rust 侧
 `advancement_triggers::matches_trigger` 复用正式判定规则逐条复放，0 不一致；
 `--break-self-test` 改坏一处能报出来。新接的 13 种和 `spear_mobs` 每种至少一条判真，
 除了四种官方判据没有条件的（`brewed_potion`、`hero_of_the_village`、`avoid_vibration`、
@@ -218,8 +225,9 @@
 - **爆炸摔落**：`currentExplosionImpactPos` / `Cause` 不存档（官方存）；开始下落的位置
   在摔落距离归零时清掉，代替官方的 `resetFallDistance`；创造模式飞着、旁观者被炸到时
   官方也记炸点，Bamboo 只给爆炸包里有击退的玩家记。
-- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 5590 条判定覆盖 42 种有固定
-  事件输入的触发器；其余 16 种没有官方实例判定题，判据 JSON 仍全部能解析。
+- **触发器 oracle 覆盖**：`advancement-trigger-oracle` 的 9190 条判定覆盖全部 58 种触发器；
+  `any_block_use` / `default_block_use` 的 `location` 条件、`effects_changed` 的 `source`
+  在游戏里的来源（Bamboo 施加效果不带来源实体）没有题。
 - **`function` 奖励**：照官方 `AdvancementRewards.grant` 的顺序最后执行，用拿到进度那一刻的
   数据代和玩家的位置、维度、朝向（`advancement_rewards.rs`）；内置 26.3 定义里没有 function 奖励，
   这条路径由数据包触发。
