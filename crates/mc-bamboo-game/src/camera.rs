@@ -100,7 +100,7 @@ pub(crate) fn on_spectator_action(region: &mut Region, id: PlayerId, entity_id: 
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if player.spawn_pending.is_some()
+    if !player.motion.client_loaded()
         || player.game_mode != mc_bamboo_protocol::packet::play::GameMode::Spectator
     {
         return;
@@ -289,6 +289,16 @@ mod tests {
         assert_eq!(scene.region.players[&id].camera, None);
 
         scene.run("gamemode spectator");
+        // 客户端还没加载完：官方直接返回。 / Client not loaded yet: vanilla returns at once.
+        super::on_spectator_action(&mut scene.region, id, Some(near));
+        assert_eq!(scene.region.players[&id].camera, None);
+        scene
+            .region
+            .players
+            .get_mut(&id)
+            .unwrap()
+            .motion
+            .mark_loaded();
         super::on_spectator_action(&mut scene.region, id, None);
         super::on_spectator_action(&mut scene.region, id, Some(far));
         super::on_spectator_action(&mut scene.region, id, Some(near + 1000));

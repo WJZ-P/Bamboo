@@ -342,6 +342,48 @@ fn idle_players_are_kicked_after_the_timeout() {
     assert!(!region.links.is_open(admin));
 }
 
+/// `handleAttack` 只在客户端加载完、不是旁观者时重置闲置计时；`handleInteract` 只要加载完。
+///
+/// `handleAttack` resets the idle timer only with a loaded client and a non-spectator;
+/// `handleInteract` only needs a loaded client.
+#[test]
+fn attacking_and_interacting_reset_the_idle_timer_like_vanilla() {
+    use mc_bamboo_core::{Hand, Vec3};
+    use mc_bamboo_protocol::packet::play::{GameMode, PlayRequest};
+
+    use crate::command::admin::note_action;
+
+    let (_global, mut region, sinks) = world_with(&[("Kitten", 0)]);
+    let (id, _) = sinks[0].clone();
+    let attack = PlayRequest::Attack { entity_id: 999 };
+    let interact = PlayRequest::Interact {
+        entity_id: 999,
+        hand: Hand::Main,
+        location: Vec3::default(),
+        using_secondary_action: false,
+    };
+    region.clock_millis = Some(5_000);
+    let reset_by = |region: &mut crate::region::Region, request: &PlayRequest| {
+        region.last_action_millis.insert(id, 0);
+        note_action(region, id, request);
+        region.last_action_millis[&id] == 5_000
+    };
+
+    // 客户端还没加载完：两个都不重置。 / Client not loaded: neither resets.
+    assert!(!reset_by(&mut region, &attack));
+    assert!(!reset_by(&mut region, &interact));
+
+    region.players.get_mut(&id).unwrap().motion.mark_loaded();
+    // 目标不存在也重置（官方在判空之前重置）。
+    // Resets even without a target (vanilla resets before the null check).
+    assert!(reset_by(&mut region, &attack));
+    assert!(reset_by(&mut region, &interact));
+
+    region.players.get_mut(&id).unwrap().game_mode = GameMode::Spectator;
+    assert!(!reset_by(&mut region, &attack), "旁观者攻击直接返回");
+    assert!(reset_by(&mut region, &interact), "旁观者右键照样重置");
+}
+
 #[test]
 fn transfer_sends_the_official_packet_and_feedback() {
     let (mut global, mut region, sinks) = world_with(&[("Kitten", 4)]);
