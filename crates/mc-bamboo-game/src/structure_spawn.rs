@@ -30,6 +30,7 @@ use mc_bamboo_data::{
     spawning::{self, MobCategory, MobSpawnerDef, SpawnOverrideBox},
 };
 use mc_bamboo_nbt::Tag;
+use mc_bamboo_world::store::ChunkMap;
 use mc_bamboo_worldgen::structure::{
     pipeline::{StartPieces, WorldStructureStart},
     start::{BoundingBox, StructurePiece},
@@ -38,7 +39,7 @@ use mc_bamboo_worldgen::structure::{
 use crate::world_options::WorldGenConfig;
 
 const FORTRESS: &str = "minecraft:fortress";
-const FORTRESS_ENEMIES: &[MobSpawnerDef] = &[
+static FORTRESS_ENEMIES: &[MobSpawnerDef] = &[
     MobSpawnerDef {
         entity_type: entity_type::BLAZE,
         weight: 10,
@@ -145,7 +146,7 @@ fn piece_box(piece: &StructurePiece) -> [i32; 6] {
 /// reused.
 #[derive(Debug, Clone, Default)]
 pub struct StructureSpawnIndex {
-    chunks: HashMap<ChunkPos, ChunkSpawnRows>,
+    chunks: ChunkMap<ChunkSpawnRows>,
     /// 被引用过的起点的盒子，按起点所在区块和结构名记；`None` 表示那里没有有效起点。
     /// 只有已加载路径（[`override_at_loaded`]）用。
     ///
@@ -193,7 +194,7 @@ impl StructureSpawnIndex {
         // Both sides keep the start boxes (`Arc`s, tiny): chunks on either side may
         // reference the same start.
         let mut moved = Self {
-            chunks: HashMap::new(),
+            chunks: ChunkMap::default(),
             starts: self.starts.clone(),
             config: self.config.clone(),
         };
@@ -419,7 +420,9 @@ pub(crate) fn override_at_loaded<'a>(
         return None;
     };
     let chunk = pos.chunk();
-    if !index.chunks.contains_key(&chunk) {
+    let rows = if let Some(rows) = index.chunks.get(&chunk) {
+        rows
+    } else {
         let rows = match structures_of(chunk) {
             ChunkStructures::NotLoaded => return None,
             ChunkStructures::Loaded(None) => ChunkSpawnRows::default(),
@@ -429,9 +432,8 @@ pub(crate) fn override_at_loaded<'a>(
             }
         };
         index.ensure_config(config);
-        index.chunks.insert(chunk, rows);
-    }
-    let rows = &index.chunks[&chunk];
+        index.chunks.entry(chunk).or_insert(rows)
+    };
     // 下界砖上的要塞总盒优先于结构件覆盖，且使用固定怪物表。
     // On nether bricks the fortress's whole box takes precedence over piece overrides.
     if category == MobCategory::Monster
@@ -1046,6 +1048,56 @@ mod tests {
             (None, None) => true,
             (Some(a), Some(b)) => std::ptr::eq(a, b),
             _ => false,
+        }
+    }
+
+    #[test]
+    fn loaded_override_hits_use_the_index_for_every_spawn_category() {
+        let config = WorldGenConfig::default();
+        let index = RefCell::new(StructureSpawnIndex::default());
+        for (i, name) in [
+            "minecraft:stronghold",
+            FORTRESS,
+            "minecraft:monument",
+            "minecraft:swamp_hut",
+            "minecraft:pillager_outpost",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = (i as i32 - 3) * 16;
+            let start = start(name, [x, 60, 0, x + 9, 73, 9], false);
+            let rows = spawning::STRUCTURE_SPAWN_OVERRIDES
+                .iter()
+                .filter(|row| row.structure == name)
+                .map(|row| flat_row(row, &start))
+                .collect();
+            let pos = BlockPos::new(x + 5, 64, 5);
+            index
+                .borrow_mut()
+                .insert(&config, pos.chunk(), ChunkSpawnRows { rows });
+            for category in MobCategory::SPAWNING {
+                for bricks in [false, true] {
+                    let expected = if name == FORTRESS && bricks && category == MobCategory::Monster
+                    {
+                        Some(FORTRESS_ENEMIES)
+                    } else {
+                        resolve_override([(name, &start)], pos, category)
+                    };
+                    let found = override_at_loaded(
+                        &config,
+                        &index,
+                        pos,
+                        category,
+                        || bricks,
+                        |_| panic!("cached {name} should not read the archive"),
+                    );
+                    assert!(
+                        same_table(found, expected),
+                        "{name} {category:?} bricks={bricks}"
+                    );
+                }
+            }
         }
     }
 
