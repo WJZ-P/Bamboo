@@ -332,8 +332,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   每个能存盘的阶段 × 四种邻居状态组合，逐格比方块、群系、高度图、方块实体、光照和结构，
   带结构 / 不带结构各一组，含三种改坏确认，全部 0 不一致。
 - 玩家文件名照官方 `getStringUUID()` 用带连字符 UUID；坏玩家文件另存
-  `<uuid>_corrupted_<yyyy-MM-dd_HH-mm-ss>.dat`（官方 `FileNameDateFormatter`，Bamboo
-  按 UTC 算，官方按本地时区）。`/save-all` 无论是否带 `flush`，都要等本次请求的 IO
+  `<uuid>_corrupted_<yyyy-MM-dd_HH-mm-ss>.dat`（按保存时的服务器本地时间）。
+  `/save-all` 无论是否带 `flush`，都要等本次请求的 IO
   栅栏回执才报告成功或失败（比官方同步保存晚，
   但世界线程不等待 IO）；`/save-all` 和匀速保存都用 `BorrowedParts` 从 `&Region` 只读拍快照，
   **不取出/放回盒子、不算完待算光照、不动区块包缓存、不改运行态表的顺序和版本号**。

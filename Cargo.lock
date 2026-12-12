@@ -2352,6 +2352,7 @@ dependencies = [
 name = "mc-bamboo-storage"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "flate2",
  "libc",
  "mc-bamboo-core",
