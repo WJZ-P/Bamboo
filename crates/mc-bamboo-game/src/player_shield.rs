@@ -320,7 +320,22 @@ fn disable(
         ticks,
     );
     // `LivingEntity.stopUsingItem`。
-    let was_using = player.weapon_use.take().is_some();
+    let using = player.weapon_use.take();
+    if parts
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+        && let Some(using) = &using
+    {
+        crate::plugin::stopped_using(
+            parts.plugins,
+            *parts.now,
+            player,
+            using.hand,
+            using.item,
+            using.time_held(),
+        );
+    }
+    let was_using = using.is_some();
     player.sync.metadata_dirty = true;
     let position = player.position();
     if was_using

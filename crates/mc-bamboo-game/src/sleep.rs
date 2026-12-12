@@ -180,12 +180,24 @@ pub(crate) fn on_sleep_in_bed(
         if set_spawn {
             let spawn = RespawnData::of(region.dim, pos, player.yaw, player.pitch);
             let changed = player.respawn != Some(spawn);
-            if changed {
-                messages.push((Component::translate("block.minecraft.set_spawn", []), false));
+            let refused = region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_SET_SPAWN)
+                && crate::plugin::refuses_spawn(
+                    &mut region.plugins,
+                    region.global.time.0,
+                    player,
+                    spawn,
+                    mc_bamboo_plugin::abi::SET_SPAWN_BED,
+                );
+            if !refused {
+                if changed {
+                    messages.push((Component::translate("block.minecraft.set_spawn", []), false));
+                }
+                let player = region.players.get_mut(&id).expect("玩家还在");
+                player.respawn = Some(spawn);
+                player.respawn_forced = false;
             }
-            let player = region.players.get_mut(&id).expect("玩家还在");
-            player.respawn = Some(spawn);
-            player.respawn_forced = false;
         }
         // `LivingEntity.startSleeping`：把玩家挪到床上、换成睡姿。
         let height = {
@@ -266,7 +278,21 @@ pub(crate) fn on_respawn_anchor_set_spawn(region: &mut Region, id: PlayerId, pos
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    player.respawn = Some(RespawnData::of(dim, pos, 0.0, 0.0));
+    let spawn = RespawnData::of(dim, pos, 0.0, 0.0);
+    if region
+        .extended_hooks
+        .contains(mc_bamboo_plugin::abi::PLAYER_SET_SPAWN)
+        && crate::plugin::refuses_spawn(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            spawn,
+            mc_bamboo_plugin::abi::SET_SPAWN_ANCHOR,
+        )
+    {
+        return;
+    }
+    player.respawn = Some(spawn);
     player.respawn_forced = false;
     let message = Component::translate("block.minecraft.set_spawn", []);
     crate::chat::send_system_message(region, id, &message, false);

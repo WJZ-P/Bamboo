@@ -896,6 +896,16 @@ pub enum EventData<'a> {
     PlayerItemFrameChange(abi::PlayerItemFrameChange),
     /// 使用命名牌前，可取消 / Before applying a name tag, cancellable.
     PlayerNameEntity(abi::Handle, &'a str),
+    /// 激流释放前，可取消 / Before riptide, cancellable.
+    PlayerRiptide(abi::PlayerRiptide),
+    /// 烟花助推前，可取消 / Before boosting, cancellable.
+    PlayerElytraBoost(abi::PlayerElytraBoost),
+    /// 护甲同步时，只读 / Armor change at sync, read only.
+    PlayerArmorChange(abi::PlayerArmorChange),
+    /// 设置个人重生点前，可取消 / Before setting a personal spawn, cancellable.
+    PlayerSetSpawn(abi::PlayerSetSpawn),
+    /// 停止使用物品，只读 / Stopped using an item, read only.
+    PlayerStopUsingItem(abi::PlayerStopUsingItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1542,6 +1552,26 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
                     unsafe { e.name.as_str() }.ok_or(Status::INVALID)?,
                 ),
             )
+        }
+        abi::PLAYER_RIPTIDE => {
+            let e = record!(abi::PlayerRiptide);
+            (e.player, EventData::PlayerRiptide(e))
+        }
+        abi::PLAYER_ELYTRA_BOOST => {
+            let e = record!(abi::PlayerElytraBoost);
+            (e.player, EventData::PlayerElytraBoost(e))
+        }
+        abi::PLAYER_ARMOR_CHANGE => {
+            let e = record!(abi::PlayerArmorChange);
+            (e.player, EventData::PlayerArmorChange(e))
+        }
+        abi::PLAYER_SET_SPAWN => {
+            let e = record!(abi::PlayerSetSpawn);
+            (e.player, EventData::PlayerSetSpawn(e))
+        }
+        abi::PLAYER_STOP_USING_ITEM => {
+            let e = record!(abi::PlayerStopUsingItem);
+            (e.player, EventData::PlayerStopUsingItem(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

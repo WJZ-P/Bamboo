@@ -448,6 +448,9 @@ mod effect_tests;
 #[path = "plugin/entity_motion_tests.rs"]
 mod entity_motion_tests;
 #[cfg(test)]
+#[path = "plugin/gear_tests.rs"]
+mod gear_tests;
+#[cfg(test)]
 #[path = "plugin/grant_tests.rs"]
 mod grant_tests;
 #[cfg(test)]

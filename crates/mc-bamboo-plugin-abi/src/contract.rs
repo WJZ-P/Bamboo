@@ -3520,6 +3520,89 @@ macro_rules! records {
                 /// 新名字的 SNBT 文本组件 / Proposed text component as SNBT.
                 name: Str,
             });
+        number!(/// 激流释放前，可取消 / Before riptide, cancellable.
+            PLAYER_RIPTIDE: u16 = 152);
+        record!(/// 激流释放前，可取消 / Before riptide, cancellable.
+            PlayerRiptide {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 激流力度 / Spin strength.
+                strength: f32,
+            });
+        number!(/// 烟花助推前，可取消 / Before boosting, cancellable.
+            PLAYER_ELYTRA_BOOST: u16 = 153);
+        record!(/// 烟花助推前，可取消 / Before boosting, cancellable.
+            PlayerElytraBoost {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 手中烟花数 / Held rocket count.
+                count: i32,
+            });
+        number!(/// 护甲同步时，只读 / Armor change at sync, read only.
+            PLAYER_ARMOR_CHANGE: u16 = 154);
+        record!(/// 护甲同步时，只读 / Armor change at sync, read only.
+            PlayerArmorChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 装备槽 2–5 / Equipment slot 2–5.
+                slot: u8,
+                /// 旧物品，空为 -1 / Old item or -1.
+                previous: i32,
+                /// 新物品，空为 -1 / New item or -1.
+                current: i32,
+            });
+        number!(/// 设置个人重生点前，可取消 / Before setting a personal spawn, cancellable.
+            PLAYER_SET_SPAWN: u16 = 155);
+        record!(/// 设置个人重生点前，可取消 / Before setting a personal spawn, cancellable.
+            PlayerSetSpawn {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 目标维度 / Target dimension.
+                dimension: Handle,
+                /// 目标格 / Destination.
+                pos: BlockPos,
+                /// 水平朝向 / Yaw.
+                yaw: f32,
+                /// 俯仰 / Pitch.
+                pitch: f32,
+                /// 原因 / Reason.
+                cause: u8,
+                /// 是否强制 / Forced spawn flag.
+                forced: u8,
+            });
+        number!(/// 床 / Bed.
+            SET_SPAWN_BED: u8 = 0);
+        number!(/// 重生锚 / Respawn anchor.
+            SET_SPAWN_ANCHOR: u8 = 1);
+        number!(/// 命令 / Command.
+            SET_SPAWN_COMMAND: u8 = 2);
+        number!(/// 停止使用物品，只读 / Stopped using an item, read only.
+            PLAYER_STOP_USING_ITEM: u16 = 156);
+        record!(/// 停止使用物品，只读 / Stopped using an item, read only.
+            PlayerStopUsingItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 主手 0，副手 1 / Main hand 0, off hand 1.
+                hand: u8,
+                /// 开始使用时的物品 / Original item.
+                item_id: i32,
+                /// 已使用刻数 / Elapsed ticks.
+                ticks: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

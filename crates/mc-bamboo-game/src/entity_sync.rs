@@ -677,7 +677,32 @@ fn take_metadata_frames(player: &mut Player) -> Vec<u8> {
 /// tick 第 7 阶段：比较装备，发 `set_equipment`。`entities.md` 第 11 节。
 pub(crate) fn send_equipment_changes(region: &mut Region) {
     for player in region.players.values_mut() {
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_ARMOR_CHANGE)
+        {
+            notify_armor(&mut region.plugins, region.global.time.0, player);
+        }
         send_equipment_change(player, &mut region.links);
+    }
+}
+
+#[cold]
+fn notify_armor(
+    plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
+    now: i64,
+    player: &Player,
+) {
+    let item = |stack: &ItemStack| if stack.is_empty() { -1 } else { stack.item };
+    for (slot, old) in EQUIPMENT_SLOTS.into_iter().zip(&player.sync.sent_equipment) {
+        if matches!(
+            slot,
+            EquipmentSlot::Feet | EquipmentSlot::Legs | EquipmentSlot::Chest | EquipmentSlot::Head
+        ) && let Some(current) = player.inventory.equipment(slot)
+            && !old.matches(current)
+        {
+            crate::plugin::armor_changed(plugins, now, player, slot, item(old), item(current));
+        }
     }
 }
 

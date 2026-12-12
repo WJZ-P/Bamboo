@@ -245,3 +245,8 @@ record_layout!(EntityToggleSwim; header: EventHeader, subject: EntitySubject, en
 record_layout!(EntityInteract; header: EventHeader, entity: Handle, dimension: Handle, pos: BlockPos, state: Handle);
 record_layout!(PlayerItemFrameChange; header: EventHeader, player: Handle, frame: Handle, item_id: i32, action: u8);
 record_layout!(PlayerNameEntity; header: EventHeader, player: Handle, entity: Handle, name: Str);
+record_layout!(PlayerRiptide; header: EventHeader, player: Handle, hand: u8, strength: f32);
+record_layout!(PlayerElytraBoost; header: EventHeader, player: Handle, hand: u8, count: i32);
+record_layout!(PlayerArmorChange; header: EventHeader, player: Handle, slot: u8, previous: i32, current: i32);
+record_layout!(PlayerSetSpawn; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, yaw: f32, pitch: f32, cause: u8, forced: u8);
+record_layout!(PlayerStopUsingItem; header: EventHeader, player: Handle, hand: u8, item_id: i32, ticks: i32);

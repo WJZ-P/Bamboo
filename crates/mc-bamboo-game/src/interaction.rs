@@ -2687,6 +2687,13 @@ pub(crate) fn on_use_item_with_maps(
         if !fall_flying {
             return;
         }
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_ELYTRA_BOOST)
+            && crate::plugin::refuses_boost(region, id, hand, held.count)
+        {
+            return;
+        }
         let effects = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);

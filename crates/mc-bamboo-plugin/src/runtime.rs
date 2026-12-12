@@ -728,6 +728,11 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "EntityInteract",
     "PlayerItemFrameChange",
     "PlayerNameEntity",
+    "PlayerRiptide",
+    "PlayerElytraBoost",
+    "PlayerArmorChange",
+    "PlayerSetSpawn",
+    "PlayerStopUsingItem",
     "command",
     "suggestion",
     "task",
@@ -1276,7 +1281,12 @@ EntityToggleGlide:ENTITY_TOGGLE_GLIDE,
 EntityToggleSwim:ENTITY_TOGGLE_SWIM,
 EntityInteract:ENTITY_INTERACT,
 PlayerItemFrameChange:PLAYER_ITEM_FRAME_CHANGE,
-PlayerNameEntity:PLAYER_NAME_ENTITY);
+PlayerNameEntity:PLAYER_NAME_ENTITY,
+PlayerRiptide:PLAYER_RIPTIDE,
+PlayerElytraBoost:PLAYER_ELYTRA_BOOST,
+PlayerArmorChange:PLAYER_ARMOR_CHANGE,
+PlayerSetSpawn:PLAYER_SET_SPAWN,
+PlayerStopUsingItem:PLAYER_STOP_USING_ITEM);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

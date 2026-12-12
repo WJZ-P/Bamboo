@@ -1863,6 +1863,50 @@ typedef struct BambooPlayerNameEntity {
     BambooHandle entity;
     BambooStr name;
 } BambooPlayerNameEntity;
+#define BAMBOO_PLAYER_RIPTIDE ((uint16_t)152)
+typedef struct BambooPlayerRiptide {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t hand;
+    float strength;
+} BambooPlayerRiptide;
+#define BAMBOO_PLAYER_ELYTRA_BOOST ((uint16_t)153)
+typedef struct BambooPlayerElytraBoost {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t hand;
+    int32_t count;
+} BambooPlayerElytraBoost;
+#define BAMBOO_PLAYER_ARMOR_CHANGE ((uint16_t)154)
+typedef struct BambooPlayerArmorChange {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t slot;
+    int32_t previous;
+    int32_t current;
+} BambooPlayerArmorChange;
+#define BAMBOO_PLAYER_SET_SPAWN ((uint16_t)155)
+typedef struct BambooPlayerSetSpawn {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    float yaw;
+    float pitch;
+    uint8_t cause;
+    uint8_t forced;
+} BambooPlayerSetSpawn;
+#define BAMBOO_SET_SPAWN_BED ((uint8_t)0)
+#define BAMBOO_SET_SPAWN_ANCHOR ((uint8_t)1)
+#define BAMBOO_SET_SPAWN_COMMAND ((uint8_t)2)
+#define BAMBOO_PLAYER_STOP_USING_ITEM ((uint16_t)156)
+typedef struct BambooPlayerStopUsingItem {
+    BambooEventHeader header;
+    BambooHandle player;
+    uint8_t hand;
+    int32_t item_id;
+    int32_t ticks;
+} BambooPlayerStopUsingItem;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

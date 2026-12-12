@@ -805,3 +805,101 @@ pub(crate) fn refuses_cooldown(
         },
     )
 }
+
+#[cold]
+pub(crate) fn refuses_riptide(r: &mut Region, id: PlayerId, hand: Hand, strength: f32) -> bool {
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        &r.players[&id],
+        abi::PlayerRiptide {
+            header: header::<abi::PlayerRiptide>(),
+            player: handle(id),
+            hand: hand as u8,
+            strength,
+        },
+    )
+}
+#[cold]
+pub(crate) fn refuses_boost(r: &mut Region, id: PlayerId, hand: Hand, count: i32) -> bool {
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        &r.players[&id],
+        abi::PlayerElytraBoost {
+            header: header::<abi::PlayerElytraBoost>(),
+            player: handle(id),
+            hand: hand as u8,
+            count,
+        },
+    )
+}
+#[cold]
+pub(crate) fn armor_changed(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    slot: mc_bamboo_protocol::packet::play::EquipmentSlot,
+    previous: i32,
+    current: i32,
+) {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerArmorChange {
+            header: header::<abi::PlayerArmorChange>(),
+            player: handle(p.id),
+            slot: slot as u8,
+            previous,
+            current,
+        },
+    );
+}
+#[cold]
+pub(crate) fn refuses_spawn(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    spawn: crate::world_state::RespawnData,
+    cause: u8,
+) -> bool {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerSetSpawn {
+            header: header::<abi::PlayerSetSpawn>(),
+            player: handle(p.id),
+            dimension: spawn.dim.index() as u64,
+            pos: position(spawn.pos),
+            yaw: spawn.yaw,
+            pitch: spawn.pitch,
+            cause,
+            forced: u8::from(cause == abi::SET_SPAWN_COMMAND),
+        },
+    )
+}
+
+#[cold]
+pub(crate) fn stopped_using(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    hand: Hand,
+    item_id: i32,
+    ticks: i32,
+) {
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerStopUsingItem {
+            header: header::<abi::PlayerStopUsingItem>(),
+            player: handle(p.id),
+            hand: hand as u8,
+            item_id,
+            ticks,
+        },
+    );
+}

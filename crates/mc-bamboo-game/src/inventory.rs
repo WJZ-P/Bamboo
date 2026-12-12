@@ -636,7 +636,20 @@ pub(crate) fn swap_hands(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Spectator {
         return;
     }
-    if player.weapon_use.take().is_some() {
+    if let Some(using) = player.weapon_use.take() {
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_STOP_USING_ITEM)
+        {
+            crate::plugin::stopped_using(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                using.hand,
+                using.item,
+                using.time_held(),
+            );
+        }
         player.sync.metadata_dirty = true;
     }
     let main_hand = player.inventory.hand_slot(Hand::Main);
