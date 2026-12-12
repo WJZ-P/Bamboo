@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–128 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–129 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -267,6 +267,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 105–114 | `PlayerToggle`、`PlayerSwapHands`、`PlayerItemDamage`、`PlayerItemBreak`、`EntityPickupItem`、`EntityTeleport`、`EntityCombust`、`ItemDespawn`、`ItemMerge`、`EntityResurrect` |
 | 115–118 | `PlayerItemMend`、`InventoryCreative`、`PlayerAnimation`、`EnchantItem` |
 | 119–128 | `TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit` |
+| 129 | `PlayerMove` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -350,7 +351,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerInteractEntityEvent`、`PlayerInteractAtEntityEvent`、`PlayerArmorStandManipulateEvent` | 10 `UseEntity` |
 | `PrePlayerAttackEntityEvent` | 31 `PlayerAttackEntity` |
 | `PlayerBucketFillEvent`、`PlayerBucketEmptyEvent`、`PlayerBucketEntityEvent` | 6 `BucketFill`、7 `BucketEmpty`（含生物装桶） |
-| `PlayerMoveEvent` | 12 `MoveBlock`、13 `MoveChunk`：只在跨方块、跨区块时问。每个移动包都问是热路径，不接 |
+| `PlayerMoveEvent` | 129 `PlayerMove`，只关心跨格可用 12 `MoveBlock` 或 13 `MoveChunk` |
 | `PlayerTeleportEvent`、`PlayerPortalEvent`、`PlayerChangedWorldEvent` | 14 `PlayerTeleport`、15 `ChangeDimension`（在换维度之前问，载荷里没有传送原因） |
 | `PlayerRespawnEvent`、`PlayerPostRespawnEvent` | 16 `PlayerRespawn`（只通知，落点不能改） |
 | `PlayerGameModeChangeEvent` | 17 `ChangeGameMode` |
@@ -447,6 +448,8 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 移动、伤害、死亡、食物、经验和模式事件都在主体玩家的岛上同步执行。混合驱动中，由玩家刻、普通入站或岛任务触发时在岛线程执行。命令和跨维度落地由主控借岛执行。单线程驱动统一在主控执行。
 
+129 `PlayerMove` 在玩家岛校验通过后、提交位置前触发，先于 12 和 13。每个非乘客普通移动包最多一次，含同格位移和单独转向。规范化后位置与朝向都不变的包合并忽略，单改落地标志、等待传送期间和传送确认不触发 129。取消后不再询问跨格事件，发原位置和原朝向的校正包，等待客户端确认。移动和传送目标均只读，避免绕过碰撞、区块归属及目的地加载校验。需要改道时取消，再在玩家任务里请求传送。监听会为每次实际变化同步进入插件，使用借用的玩家视图和栈上事件，无需切换实体驱动。
+
 `MoveBlock`、`MoveChunk` 在玩家岛处理移动包时触发。只有位置通过碰撞校验且跨了方块，才检查监听位。跨区块时先通知跨方块监听器，放行后再通知跨区块监听器。两者均可取消，客户端会收到与移动校验拒绝相同的位置校正。同格移动和传送确认不触发这两个事件。
 
 `ChangeGameMode` 在处理模式切换的线程上、模式和能力写入之前触发。取消会保留原模式，客户端不会收到模式更新。移动和模式回调可读主体身份和位置，需要完整玩家上下文的操作请提交给 `run_on_player`。
@@ -491,7 +494,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | `PlayerJoin`、`PlayerQuit`、`PlayerChat`、`PlayerCommand`、`BlockBreak`、`UseAir`、`UseBlock`、`UseEntity`、`SignEdit`、`PlayerRespawn`、`InventoryClick`、`ContainerOpen`、借发起人岛的插件命令、本岛任务 | 本岛玩家 | 本岛已加载区块 | 本岛玩家可用 | 本岛已加载的容器 |
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
+| `PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |

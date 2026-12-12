@@ -1668,6 +1668,18 @@ typedef struct BambooBookEdit {
     const BambooStr * pages;
     size_t count;
 } BambooBookEdit;
+#define BAMBOO_PLAYER_MOVE ((uint16_t)129)
+typedef struct BambooPlayerMove {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooLocation from;
+    BambooLocation to;
+    float from_yaw;
+    float from_pitch;
+    float yaw;
+    float pitch;
+    uint8_t on_ground;
+} BambooPlayerMove;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

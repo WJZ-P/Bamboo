@@ -268,6 +268,38 @@ fn location(dim: DimId, pos: Vec3) -> abi::Location {
 
 #[cold]
 #[inline(never)]
+pub(crate) fn player_move(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    to: Vec3,
+    angles: (f32, f32),
+    on_ground: bool,
+) -> bool {
+    let (yaw, pitch) = crate::movement::normalized_rotation(angles.0, angles.1);
+    if p.position() == to && p.yaw == yaw && p.pitch == pitch {
+        return false;
+    }
+    subject_event(
+        local,
+        now,
+        p,
+        abi::PlayerMove {
+            header: header::<abi::PlayerMove>(),
+            player: handle(p.id),
+            from: location(p.dim, p.position()),
+            to: location(p.dim, to),
+            from_yaw: p.yaw,
+            from_pitch: p.pitch,
+            yaw,
+            pitch,
+            on_ground: u8::from(on_ground),
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn crossing(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,

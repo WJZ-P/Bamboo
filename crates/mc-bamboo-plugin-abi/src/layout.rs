@@ -222,3 +222,4 @@ record_layout!(RecipeBookClick; header: EventHeader, player: Handle, container: 
 record_layout!(PrepareEnchant; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, cost_0: i32, cost_1: i32, cost_2: i32, clue_0: i32, clue_1: i32, clue_2: i32, level_0: i32, level_1: i32, level_2: i32);
 record_layout!(LecternTake; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, page: i32);
 record_layout!(BookEdit; header: EventHeader, player: Handle, slot: i32, signing: u8, title: Str, pages: *const Str, count: usize);
+record_layout!(PlayerMove; header: EventHeader, player: Handle, from: Location, to: Location, from_yaw: f32, from_pitch: f32, yaw: f32, pitch: f32, on_ground: u8);

@@ -436,6 +436,9 @@ mod inventory_tests;
 #[path = "plugin/book_tests.rs"]
 mod book_tests;
 #[cfg(test)]
+#[path = "plugin/motion_tests.rs"]
+mod motion_tests;
+#[cfg(test)]
 #[path = "plugin/preview_tests.rs"]
 mod preview_tests;
 #[cfg(test)]

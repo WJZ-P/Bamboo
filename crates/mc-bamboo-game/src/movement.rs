@@ -355,8 +355,14 @@ pub(crate) fn invalid_position(position: Vec3, (yaw, pitch): (f32, f32)) -> bool
 }
 
 pub(crate) fn set_rotation(player: &mut Player, yaw: f32, pitch: f32) {
-    player.yaw = wrap_degrees(yaw);
-    player.pitch = wrap_degrees(pitch).clamp(-MAX_PITCH, MAX_PITCH);
+    (player.yaw, player.pitch) = normalized_rotation(yaw, pitch);
+}
+
+pub(crate) fn normalized_rotation(yaw: f32, pitch: f32) -> (f32, f32) {
+    (
+        wrap_degrees(yaw),
+        wrap_degrees(pitch).clamp(-MAX_PITCH, MAX_PITCH),
+    )
 }
 
 /// `use_item` 带来的朝向。官方的 `setYRot`、`setXRot` 分别丢弃不是有限值的角度，不算非法包。

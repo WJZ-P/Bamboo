@@ -850,6 +850,8 @@ pub enum EventData<'a> {
         /// 书页。 / Pages.
         pages: BookPages<'a>,
     },
+    /// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
+    PlayerMove(abi::PlayerMove),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1383,6 +1385,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
                     pages: BookPages(pages),
                 },
             )
+        }
+        abi::PLAYER_MOVE => {
+            let e = record!(abi::PlayerMove);
+            (e.player, EventData::PlayerMove(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

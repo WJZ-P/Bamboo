@@ -3153,6 +3153,29 @@ macro_rules! records {
                 /// 书页数，最多 100 / Page count, at most 100.
                 count: usize,
             });
+        number!(/// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
+            PLAYER_MOVE: u16 = 129);
+        record!(/// 有效移动或转向，可取消 / Cancellable validated movement or rotation.
+            PlayerMove {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 原位置 / Previous position.
+                from: Location,
+                /// 目标位置 / Target position.
+                to: Location,
+                /// 原偏航角 / Previous yaw.
+                from_yaw: f32,
+                /// 原俯仰角 / Previous pitch.
+                from_pitch: f32,
+                /// 目标偏航角 / Target yaw.
+                yaw: f32,
+                /// 目标俯仰角 / Target pitch.
+                pitch: f32,
+                /// 客户端报告落地 / Reported ground flag.
+                on_ground: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

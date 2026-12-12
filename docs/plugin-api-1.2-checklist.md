@@ -103,6 +103,7 @@
 | 126 | `PREPARE_ENCHANT` | `PrepareEnchant` | 80 / 8 | `player@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `item@36 i32` `cost_0@40 i32` `cost_1@44 i32` `cost_2@48 i32` `clue_0@52 i32` `clue_1@56 i32` `clue_2@60 i32` `level_0@64 i32` `level_1@68 i32` `level_2@72 i32` | 可取消 |
 | 127 | `LECTERN_TAKE` | `LecternTake` | 48 / 8 | `player@8 Handle` `dimension@16 Handle` `pos@24 BlockPos` `item@36 i32` `page@40 i32` | 可取消 |
 | 128 | `BOOK_EDIT` | `BookEdit` | 56 / 8 | `player@8 Handle` `slot@16 i32` `signing@20 u8` `title@24 Str` `pages@40 *const Str` `count@48 usize` | 可取消 |
+| 129 | `PLAYER_MOVE` | `PlayerMove` | 104 / 8 | `player@8 Handle` `from@16 Location` `to@48 Location` `from_yaw@80 f32` `from_pitch@84 f32` `yaw@88 f32` `pitch@92 f32` `on_ground@96 u8` | 可取消 |
 
 ## 监听位
 

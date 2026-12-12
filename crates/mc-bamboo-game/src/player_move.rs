@@ -348,7 +348,7 @@ pub(crate) fn on_move_player(
             && should_check_speed(player, &region.global.rules),
         allow_flight: region.global.properties.allow_flight,
     };
-    let landing = apply_change(region, id, attempt);
+    let landing = apply_change::<false>(region, id, attempt);
     if let Some(landing) = landing {
         crate::player_environment::on_land(region, id, landing);
     }
@@ -410,7 +410,7 @@ pub(crate) fn on_accept_teleportation(
         check_speed: should_check_speed(player, &region.global.rules),
         allow_flight: region.global.properties.allow_flight,
     };
-    apply_change(region, id, attempt);
+    apply_change::<true>(region, id, attempt);
 }
 
 /// `handleClientTickEnd`：清掉“这一客户端 tick 已经收过位置”的标记。
@@ -1287,7 +1287,11 @@ struct Attempt {
     allow_flight: bool,
 }
 
-fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Option<Landing> {
+fn apply_change<const CONFIRM: bool>(
+    region: &mut Region,
+    id: PlayerId,
+    mut change: Attempt,
+) -> Option<Landing> {
     let player = region.players.get_mut(&id)?;
     change.target = clamp_position(change.target);
     if reject_speed(player, &change, change.check_speed) {
@@ -1399,6 +1403,23 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
         );
     let accept = player.motion.no_physics || (!fail || !old_clear) && !newly;
     let crossed = BlockPos::containing(start) != BlockPos::containing(change.target);
+    if !CONFIRM
+        && accept
+        && region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_MOVE)
+        && crate::plugin::player_move(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            change.target,
+            (change.yaw, change.pitch),
+            change.on_ground,
+        )
+    {
+        movement::teleport(player, links, grid, now, start);
+        return check_fall(player, blocks, Vec3::default(), change.on_ground);
+    }
     if !accept
         || (crossed
             && region.hook_mask
