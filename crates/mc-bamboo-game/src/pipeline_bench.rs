@@ -329,6 +329,65 @@ impl LoadedColumns {
         self.0.chunks.finish_light_updates();
     }
 
+    /// 分开测交付后空队列、当刻预算和下次交付前的收尾。
+    /// Measure empty drains, one tick of work and the backlog before the next delivery.
+    pub fn measure_delivery_light(&mut self) -> Result<(), String> {
+        use crate::world_options::{LevelType, WorldGenConfig};
+        use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, scope_profile::scope};
+        use mc_bamboo_data::blocks;
+
+        let config = WorldGenConfig {
+            seed: 20261116,
+            level_type: LevelType::Normal,
+            generate_structures: true,
+            ..Default::default()
+        };
+        let region = &mut self.0;
+        for batch in 0..4 {
+            for i in batch * 16..(batch + 1) * 16 {
+                let pos = ChunkPos::new(i % 8, i / 8);
+                let column = assembled_column(&config, pos)?;
+                crate::worldgen_cache::chunk_finished(&config, pos);
+                assert!(region.deliver_column(pos, column).is_ok());
+            }
+            {
+                let _scope = scope("runtime.delivery_baked");
+                region.chunks.finish_light_updates();
+            }
+            // 在新交付的两行柱内跨段放置光源，确保一刻后仍有可测的收尾。
+            // Span several sections in the two new rows to leave work after one tick.
+            let sources = || {
+                (0..128).step_by(8).flat_map(|x| {
+                    (0..32).step_by(8).flat_map(move |z| {
+                        (240..288)
+                            .step_by(8)
+                            .map(move |y| BlockPos::new(x, y, batch * 32 + z))
+                    })
+                })
+            };
+            for pos in sources() {
+                assert!(region.chunks.set_block(pos, blocks::GLOWSTONE));
+            }
+            {
+                let _scope = scope("runtime.delivery_tick");
+                crate::light_updates::run_light_updates(region);
+            }
+            assert!(!region.chunks.ready_to_move_columns());
+            {
+                let _scope = scope("runtime.delivery_finish");
+                region.chunks.finish_light_updates();
+            }
+            assert!(region.chunks.ready_to_move_columns());
+            for pos in sources() {
+                assert_eq!(region.chunks.light_value(LightLayer::Block, pos), 15);
+                let next = BlockPos::new(pos.x + 1, pos.y, pos.z);
+                assert_eq!(region.chunks.light_value(LightLayer::Block, next), 14);
+            }
+        }
+        assert_eq!(self.count(), 64);
+        Ok(())
+    }
+
     /// 交付后仍在内存的柱数。
     /// Number of delivered columns still loaded.
     pub fn count(&self) -> usize {

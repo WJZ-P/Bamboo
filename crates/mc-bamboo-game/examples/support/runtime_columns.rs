@@ -36,6 +36,41 @@ fn edit(store: &mut ChunkStore, remove: bool) {
     }
 }
 
+fn sources(store: &mut ChunkStore, remove: bool) {
+    let state = if remove {
+        blocks::AIR
+    } else {
+        blocks::GLOWSTONE
+    };
+    let label = if remove {
+        "runtime.source_remove"
+    } else {
+        "runtime.source_add"
+    };
+    {
+        let _scope = scope_profile::scope(label);
+        for chunk in columns() {
+            let pos = BlockPos::new(chunk.x * 16 + 15, 80, chunk.z * 16 + 8);
+            assert!(store.set_block(pos, state));
+        }
+        store.finish_light_updates();
+    }
+    for chunk in columns() {
+        let edge = BlockPos::new(chunk.x * 16 + 15, 80, chunk.z * 16 + 8);
+        assert_eq!(
+            store.light_value(LightLayer::Block, edge),
+            if remove { 0 } else { 15 }
+        );
+        if chunk.x < 15 {
+            let next = BlockPos::new(edge.x + 1, edge.y, edge.z);
+            assert_eq!(
+                store.light_value(LightLayer::Block, next),
+                if remove { 0 } else { 14 }
+            );
+        }
+    }
+}
+
 fn region(root: &Path) -> RegionFile {
     RegionFile::open(root.join("r.0.0.mca"), root, RegionCompression::Zlib).expect("打开临时区域")
 }
@@ -151,6 +186,9 @@ fn measure(root: &Path) -> Result<(), String> {
         assert_eq!(loaded.light_value(LightLayer::Block, emitter), 0);
         assert_eq!(loaded.light_value(LightLayer::Sky, emitter), 15);
     }
+    sources(&mut loaded, false);
+    sources(&mut loaded, true);
+    mc_bamboo_game::pipeline_bench::LoadedColumns::default().measure_delivery_light()?;
     Ok(())
 }
 
