@@ -21,6 +21,36 @@ use mc_bamboo_core::DimId;
 use mc_bamboo_data::{block_by_name, blocks, registries};
 use serde_json::Value;
 
+/// 只有打开新世界时才用。自定义键需要等启动表冻结后才能解析。
+/// Used only when creating a world. Pack keys resolve after the startup registries freeze.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresetSelection {
+    /// 选中的世界预设。
+    /// Requested world preset.
+    pub key: String,
+    /// 是否用配置文件中的地层替换 flat 预设里的生成器。
+    /// Whether configured layers replace the flat preset's generator.
+    pub override_flat: bool,
+}
+
+impl PresetSelection {
+    /// 保留自定义预设名和显式地层的存在性，避免在热路径的生成参数里携带字符串。
+    /// Keep custom names and explicit layer presence out of per-chunk generation parameters.
+    pub fn from_properties(level: &str, settings: &str) -> Self {
+        let key = LevelType::from_level_id(level).map_or_else(
+            || {
+                mc_bamboo_datapack::ident::parse(&level.to_ascii_lowercase())
+                    .unwrap_or_else(|| LevelType::Normal.id().to_owned())
+            },
+            |kind| kind.id().to_owned(),
+        );
+        let override_flat = key == LevelType::Flat.id()
+            && serde_json::from_str::<Value>(settings).is_ok_and(|v| v["layers"].is_array())
+            && FlatSettings::parse(settings).is_ok();
+        Self { key, override_flat }
+    }
+}
+
 /// `level-type` 认得的四个主世界预设。
 ///
 /// 26.3 里 `normal` / `large_biomes` / `amplified` 都是 `NoiseBasedChunkGenerator`，

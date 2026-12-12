@@ -1205,6 +1205,7 @@ fn world_config(config: &ServerConfig, server_icon: Option<Arc<[u8]>>) -> WorldC
         island_dead_timeout: config.island_dead_timeout,
         world_dir: config.world_dir.clone(),
         world_gen: config.world_gen.clone(),
+        world_preset: config.world_preset.clone(),
         warm_up_worldgen: true,
         spawn_radius: config.spawn_radius,
         broadcast_console_to_ops: config.broadcast_console_to_ops,

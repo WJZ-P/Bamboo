@@ -306,6 +306,9 @@ pub struct WorldConfig {
     /// World generation parameters (seed, level type, flat preset, structures).
     /// Defaults to superflat / seed 0 to keep embedded-test behaviour.
     pub world_gen: crate::world_options::WorldGenConfig,
+    /// 新世界在启动表里选择的预设。嵌入用法缺省按 world_gen 选。
+    /// Preset to resolve at creation. Embedded worlds default to world_gen.
+    pub world_preset: Option<crate::world_options::PresetSelection>,
     /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
     /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
     /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
@@ -417,6 +420,7 @@ impl Default for WorldConfig {
             island_dead_timeout: crate::island::default_island_dead_timeout(),
             world_dir: None,
             world_gen: crate::world_options::WorldGenConfig::flat_template(),
+            world_preset: None,
             warm_up_worldgen: false,
             spawn_radius: None,
             broadcast_console_to_ops: true,

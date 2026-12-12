@@ -223,6 +223,9 @@ pub struct ServerConfig {
     /// Embedded use defaults to superflat / seed 0; a world created from
     /// `server.properties` is switched to the official default `normal`.
     pub world_gen: WorldGenConfig,
+    /// 新世界在启动表里选择的预设。嵌入用法缺省按 world_gen 选。
+    /// Preset to resolve at creation. Embedded worlds default to world_gen.
+    pub world_preset: Option<mc_bamboo_game::world_options::PresetSelection>,
     /// 启动时给官方 `respawn_radius` 定值；`None` 用官方缺省 10。嵌入式测试
     /// 需要固定出生点时可以显式给 0，等价于官方规则为 0 的结果。
     /// Optional initial value for the official `respawn_radius`; `None` keeps
@@ -362,6 +365,7 @@ impl Default for ServerConfig {
             islands: mc_bamboo_game::default_islands(),
             island_dead_timeout: mc_bamboo_game::default_island_dead_timeout(),
             world_gen: WorldGenConfig::flat_template(),
+            world_preset: None,
             spawn_radius: None,
             broadcast_console_to_ops: true,
             console_enabled: false,

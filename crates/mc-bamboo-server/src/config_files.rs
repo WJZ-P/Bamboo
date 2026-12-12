@@ -23,7 +23,7 @@ use mc_bamboo_game::{
     MIN_ISLAND_DEAD_SECONDS, MailBudget, island_dead_seconds_from_env, island_threads_from_env,
     islands_from_env, recommended_entity_threads, recommended_island_threads,
     server_properties::{self, ServerProperties},
-    world_options::WorldGenConfig,
+    world_options::{LevelType, PresetSelection, WorldGenConfig},
     worldgen_cache::WorldgenCacheSettings,
 };
 use mc_bamboo_protocol::packet::play::GameMode;
@@ -1989,9 +1989,14 @@ impl ConfigFiles {
         let defaults = ServerConfig::default();
         // 按官方 `DedicatedServerProperties` 解析四个世界生成键；坏值回退并记日志。
         // Resolve the four world-gen keys like `DedicatedServerProperties`; bad values fall back and log.
+        let preset = PresetSelection::from_properties(
+            &self.official.level_type,
+            &self.official.generator_settings,
+        );
+        let fallback = LevelType::from_level_id(&preset.key).unwrap_or_default();
         let (world_gen, warnings) = WorldGenConfig::from_properties(
             &self.official.level_seed,
-            &self.official.level_type,
+            fallback.id(),
             &self.official.generator_settings,
             self.official.generate_structures,
         );
@@ -2009,6 +2014,7 @@ impl ConfigFiles {
             list_directory: directory.to_path_buf(),
             world_dir: Some(world_dir(directory, self)),
             world_gen,
+            world_preset: Some(preset),
             spawn_radius: None,
             broadcast_console_to_ops: self.official.broadcast_console_to_ops,
             // 从真实 server.properties 建起来的命令行版才读进程 stdin；嵌入用法不读。
@@ -2781,6 +2787,23 @@ mod tests {
         fs::write(dir.path().join(BAMBOO_FILE), "entity_threads = [1,\n").unwrap();
         let loaded = read(dir.path()).unwrap();
         assert_eq!(loaded.bamboo, BambooConfig::default());
+    }
+
+    #[test]
+    fn custom_world_preset_survives_until_pack_loading() {
+        let dir = Temp::new();
+        let mut files = ConfigFiles::default();
+        for (level, settings, key, present) in [
+            ("DEMO:RIDGES", "{}", "demo:ridges", false),
+            ("flat", "{}", "minecraft:flat", false),
+            ("flat", r#"{"layers":[]}"#, "minecraft:flat", true),
+        ] {
+            files.official.level_type = level.into();
+            files.official.generator_settings = settings.into();
+            let selection = files.to_server_config(dir.path()).world_preset.unwrap();
+            assert_eq!(selection.key, key);
+            assert_eq!(selection.override_flat, present);
+        }
     }
 
     #[test]
