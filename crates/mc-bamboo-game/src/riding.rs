@@ -1028,25 +1028,19 @@ pub(crate) fn remove_vehicle_with_reason(region: &mut Region, id: PlayerId, reas
     let _ = unlink(region, id, None, 0);
 }
 
-/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。没在骑时什么都不做，
-/// 返回假。
-///
-/// Clear both sides of a player's ride: stand at `target` when given and
-/// set the boarding cooldown to `cooldown`. Returns false, doing nothing, when not riding.
-fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) -> bool {
+/// 普通下车和珍珠传送共用的双向摘除。返回载具和可能的坐垫起身声位置。
+/// Unlink both sides for a normal dismount or pearl teleport. Return the vehicle and any cushion sound position.
+pub(crate) fn detach_rider(
+    entities: &mut mc_bamboo_blocks::entity::Entities,
+    player: &mut crate::player::Player,
+    cooldown: i32,
+) -> Option<(EntityUid, Option<Vec3>)> {
     let mut got_up = None;
-    let Some(player) = region.players.get_mut(&id) else {
-        return false;
-    };
-    let Some(vehicle) = player.riding.vehicle.take() else {
-        return false;
-    };
+    let id = player.id;
+    let vehicle = player.riding.vehicle.take()?;
     player.riding.last_vehicle = None;
     player.riding.boarding_cooldown = cooldown;
-    if let Some(target) = target {
-        player.set_position(&mut region.player_grid, target);
-    }
-    region.entities.with_mut(vehicle, |entity| {
+    entities.with_mut(vehicle, |entity| {
         entity.passengers.remove_uid(id.0);
         if let EntityKind::Minecart(cart) = &mut entity.kind {
             cart.rider_intent = Vec3::default();
@@ -1078,6 +1072,24 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
             }
         });
     });
+    Some((vehicle, got_up))
+}
+
+/// 摘掉玩家和载具两边的关系：给了落点就站过去，下车冷却设成 `cooldown`。没在骑时什么都不做，
+/// 返回假。
+///
+/// Clear both sides of a player's ride: stand at `target` when given and
+/// set the boarding cooldown to `cooldown`. Returns false, doing nothing, when not riding.
+fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32) -> bool {
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    let Some((vehicle, got_up)) = detach_rider(&mut region.entities, player, cooldown) else {
+        return false;
+    };
+    if let Some(target) = target {
+        player.set_position(&mut region.player_grid, target);
+    }
     if let Some(at) = got_up {
         crate::decor::play_entity_sound(region, at, "minecraft:entity.cushion.get_up");
     }
@@ -1090,7 +1102,7 @@ fn unlink(region: &mut Region, id: PlayerId, target: Option<Vec3>, cooldown: i32
         mc_bamboo_blocks::game_event::GameEvent::EntityDismount,
         vehicle,
     );
-    after_remove_vehicle(region, id, vehicle);
+    after_remove_vehicle(&region.entities, &mut region.links, id, vehicle);
     true
 }
 
@@ -1430,13 +1442,18 @@ pub(crate) fn after_start_riding(region: &mut Region, id: PlayerId, vehicle: Ent
 /// `setRemoved` stops them one by one in list order.
 ///
 /// [`DepartedVehicle`]: mc_bamboo_blocks::entity::DepartedVehicle
-fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
-    let Some(public) = region.entities.public_at(vehicle) else {
-        let Some(departed) = region.entities.departed_vehicle(vehicle) else {
+pub(crate) fn after_remove_vehicle(
+    entities: &mc_bamboo_blocks::entity::Entities,
+    links: &mut crate::links::Links,
+    id: PlayerId,
+    vehicle: EntityUid,
+) {
+    let Some(public) = entities.public_at(vehicle) else {
+        let Some(departed) = entities.departed_vehicle(vehicle) else {
             return;
         };
         for &effect in &departed.effects {
-            region.links.send(
+            links.send(
                 id,
                 &mc_bamboo_protocol::packet::play::RemoveMobEffect {
                     entity_id: vehicle,
@@ -1451,7 +1468,7 @@ fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             .map_or(&departed.passengers[..], |at| {
                 &departed.passengers[at + 1..]
             });
-        region.links.send(
+        links.send(
             id,
             &mc_bamboo_protocol::packet::play::SetPassengers {
                 vehicle,
@@ -1462,7 +1479,7 @@ fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
     };
     if let KindPublic::Mob(mob) = &public.kind {
         for instance in mob.status_effects.iter() {
-            region.links.send(
+            links.send(
                 id,
                 &mc_bamboo_protocol::packet::play::RemoveMobEffect {
                     entity_id: vehicle,
@@ -1471,7 +1488,7 @@ fn after_remove_vehicle(region: &mut Region, id: PlayerId, vehicle: EntityUid) {
             );
         }
     }
-    region.links.send(
+    links.send(
         id,
         &mc_bamboo_protocol::packet::play::SetPassengers {
             vehicle,

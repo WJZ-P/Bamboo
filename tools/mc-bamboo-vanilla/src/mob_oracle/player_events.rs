@@ -56,7 +56,7 @@ pub(super) struct PlayerEventsCase {
     #[serde(default)]
     healths: Vec<Vec<f32>>,
     #[serde(default, rename = "meleeStates")]
-    melee_states: Vec<Vec<[i64; 15]>>,
+    melee_states: Vec<Vec<[i64; 17]>>,
     #[serde(default, rename = "mobHits")]
     mob_hits: Vec<Vec<[i64; 11]>>,
     #[serde(default, rename = "mobDrops")]

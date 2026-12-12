@@ -88,9 +88,9 @@ pub struct PlayerEventTick {
     pub healths: Vec<f32>,
     /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位、上次伤害位、格挡、盾牌冷却、减伤后的伤害位。
     /// Each player's health bits, hurt time, damage cooldown, velocity bits, last hit bits, blocking, shield cooldown and damage bits after mitigation.
-    /// 最后五项为造成、受到、格挡、抵抗和对方抵抗的伤害统计。
-    /// The final fields track damage dealt, taken, blocked, resisted and resisted by the target.
-    pub melee_states: Vec<[i64; 15]>,
+    /// 后七项为五种伤害统计、骑乘标记和传送门冷却。
+    /// Five damage statistics followed by passenger status and portal cooldown.
+    pub melee_states: Vec<[i64; 17]>,
     /// 生物血量、受击量、实际伤害、计时、缓慢、速度。 / Mob health, incoming and applied damage, timers, slowness and motion.
     pub mob_hits: Vec<[i64; 11]>,
     /// 物品编号和数量（经验球用 -1 和经验值），再接位置和速度的原始位。
@@ -1139,7 +1139,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 continue;
             }
             let kind = text(action, "kind")?;
-            let direct = matches!(kind, "hurt" | "mobAttack" | "teleport" | "setBlock");
+            let direct = matches!(
+                kind,
+                "hurt" | "mobAttack" | "pearlCooldown" | "teleport" | "setBlock"
+            );
             if direct && sent {
                 return Err(format!(
                     "tick {tick}: a direct action ({kind}) must come before this tick's packets"
@@ -1278,6 +1281,18 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 // 直接动作不经过客户端包。脚本里它们排在这一刻的
                 // 包之前（上面检查过）。
                 // Direct actions precede this tick's packets, as checked above.
+                "pearlCooldown" => {
+                    let region = &mut world.islands.region;
+                    let uid = *region.players[&id]
+                        .ender_pearls
+                        .iter()
+                        .next()
+                        .ok_or("no thrown pearl")?;
+                    region
+                        .entities
+                        .with_mut(uid, |entity| entity.portal_cooldown = 8)
+                        .ok_or("missing pearl")?;
+                }
                 "mobAttack" => {
                     let attacker = *uids.first().ok_or("no attacker")?;
                     let region = &mut world.islands.region;
@@ -1597,6 +1612,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                             .item_use_stats
                             .custom(custom_stat::DAMAGE_DEALT_RESISTED),
                     ),
+                    i64::from(player.riding.is_passenger()),
+                    i64::from(player.portal.cooldown),
                 ]);
                 if incoming {
                     use mc_bamboo_data::registries::mob_effect;

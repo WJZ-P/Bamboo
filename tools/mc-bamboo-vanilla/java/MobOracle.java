@@ -38467,20 +38467,29 @@ public final class MobOracle {
         private static void rangedAttacks(List<Sc> all) {
             // 两条射线垂直相交。先落地的珍珠会让投掷者离开另一支箭的轨迹。
             // The two paths cross at right angles. Landing first moves the thrower out of the arrow's path.
-            for (boolean first : new boolean[] {true, false}) {
-                Sc sc = new Sc("pearl_order_" + (first ? "pearl_first" : "arrow_first"), 25);
-                sc.trace = sc.meleeTrace = true;
-                give(sc.player(2.5, 64.0, 4.5, -90.0F, 0.0F), "main", Items.ENDER_PEARL, 1);
-                JsonObject shooter = sc.player(2.5, 64.0, 0.5, 0.0F, 0.0F);
-                give(shooter, "main", Items.BOW, 1);
-                give(shooter, "off", Items.ARROW, 1);
-                sc.block(5, 65, 4, Blocks.STONE.defaultBlockState());
-                sc.block(2, 65, 8, Blocks.STONE.defaultBlockState());
-                sc.useItem(1, 1, MAIN);
-                if (first) sc.useItem(18, 0, MAIN);
-                sc.release(18, 1);
-                if (!first) sc.useItem(18, 0, MAIN);
-                all.add(sc);
+            for (String path : List.of("", "riding_", "portal_")) {
+                for (boolean first : new boolean[] {true, false}) {
+                    Sc sc = new Sc("pearl_order_" + path + (first ? "pearl_first" : "arrow_first"), 25);
+                    sc.trace = sc.meleeTrace = true;
+                    give(sc.player(2.5, 64.0, 4.5, -90.0F, 0.0F), "main", Items.ENDER_PEARL, 1);
+                    JsonObject shooter = sc.player(2.5, 64.0, 0.5, 0.0F, path.equals("riding_") ? 4.0F : 0.0F);
+                    give(shooter, "main", Items.BOW, 1);
+                    give(shooter, "off", Items.ARROW, 1);
+                    sc.block(5, 65, 4, Blocks.STONE.defaultBlockState());
+                    sc.block(2, 65, 8, Blocks.STONE.defaultBlockState());
+                    sc.useItem(1, 1, MAIN);
+                    if (first) sc.useItem(18, 0, MAIN);
+                    sc.release(18, 1);
+                    if (!first) sc.useItem(18, 0, MAIN);
+                    if (path.equals("riding_")) {
+                        sc.entity("oak_boat", 2.5, 64.0, 4.5);
+                        sc.block(2, 64, 8, Blocks.STONE.defaultBlockState());
+                        sc.rideCommand(4, 0, 0);
+                    } else if (path.equals("portal_")) {
+                        sc.act(19, "pearlCooldown", 0);
+                    }
+                    all.add(sc);
+                }
             }
             Sc jump = new Sc("hurt_pvp_shot_wind_jump", 45);
             jump.meleeTrace = true;
@@ -39389,6 +39398,9 @@ public final class MobOracle {
             put(ServerLevel.class, world, "entityTickList", tickList);
 
             RandomSource shotSeeds = RandomSource.create(ENTITY_RANDOM_SEED);
+            // 每个预放的实体也占用一次岛内种子分配。
+            // Preplaced entities also consume one seed each from the island sequence.
+            for (Entity ignored : entities) shotSeeds.nextLong();
             PlayerTrackers trackers = scene.freezeTrace || scene.meleeTrace ? new PlayerTrackers(world, players, connections) : null;
             JsonArray mobHits = new JsonArray();
             JsonArray mobDrops = new JsonArray();
@@ -39468,7 +39480,8 @@ public final class MobOracle {
                 for (JsonObject action : scene.actions) {
                     if (action.get("tick").getAsInt() != tick) continue;
                     String kind = action.get("kind").getAsString();
-                    if (!confirmed && !kind.equals("hurt") && !kind.equals("mobAttack") && !kind.equals("teleport") && !kind.equals("setBlock")) {
+                    if (!confirmed && !kind.equals("hurt") && !kind.equals("mobAttack") && !kind.equals("pearlCooldown")
+                            && !kind.equals("teleport") && !kind.equals("setBlock")) {
                         confirmed = true;
                         confirmTeleports(tick, connections, seenTeleport, confirmAt);
                     }
@@ -39522,6 +39535,9 @@ public final class MobOracle {
                         case "attack" -> connection.handleAttack(
                                 new net.minecraft.network.protocol.game.ServerboundAttackPacket(
                                         entities.get(action.get("entity").getAsInt()).getId()));
+                        case "pearlCooldown" -> world.tracked.stream()
+                                .filter(e -> e.getType() == EntityTypes.ENDER_PEARL)
+                                .findFirst().orElseThrow().setPortalCooldown(8);
                         case "mobAttack" -> {
                             Mob attacker = (Mob) entities.getFirst();
                             setRandom(attacker, 7351L);
@@ -39903,6 +39919,8 @@ public final class MobOracle {
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_BLOCKED_BY_SHIELD)));
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_RESISTED)));
                         state.add(counter.getValue(Stats.CUSTOM.get(Stats.DAMAGE_DEALT_RESISTED)));
+                        state.add(player.isPassenger() ? 1 : 0);
+                        state.add(player.getPortalCooldown());
                         states.add(state);
                         if (scene.incoming) {
                             JsonArray status = new JsonArray();
@@ -39941,6 +39959,19 @@ public final class MobOracle {
                             }
                         }
                     }
+                    if (scene.name.startsWith("player_event_pearl_order_") && tick == 19) {
+                        int landed = 0;
+                        for (var event : events) {
+                            if (event.getAsString().startsWith("minecraft:projectile_land@")) landed++;
+                        }
+                        if (landed != (scene.name.endsWith("_arrow_first") ? 2 : 1)) {
+                            throw new IllegalStateException(scene.name + " impacts " + landed);
+                        }
+                    }
+                    if (scene.name.startsWith("player_event_pearl_order_riding_") && (tick == 18 || tick == 19)
+                            && players.getFirst().isPassenger() != (tick == 18)) throw new IllegalStateException(scene.name);
+                    if (scene.name.startsWith("player_event_pearl_order_portal_") && tick == 19
+                            && !players.getFirst().isOnPortalCooldown()) throw new IllegalStateException(scene.name);
                     if (scene.name.startsWith("player_event_pearl_order_") && tick == 19
                             && (players.get(0).getX() < 3.9 || players.get(0).getHealth() != 15.0F)) {
                         throw new IllegalStateException(scene.name);

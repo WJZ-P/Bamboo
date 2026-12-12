@@ -80,7 +80,11 @@ fn combat_items_matrix_names_exist() {
     }
     let movement = include_str!("../../java/MovementOracle.java");
     let entity = include_str!("../../java/EntityOracle.java");
-    for (key, cell) in ["附魔", "状态效果", "物品用法"].into_iter().flat_map(rows) {
+    for (key, cell) in ["附魔", "状态效果", "物品用法"]
+        .into_iter()
+        .flat_map(rows)
+        .flat_map(|(key, scenes)| scenes.split('、').map(move |scene| (key, scene)))
+    {
         if matches!(cell, "单" | "缺" | "—") {
             continue;
         }

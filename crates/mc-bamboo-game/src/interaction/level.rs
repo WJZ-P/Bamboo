@@ -434,35 +434,46 @@ impl Level for RegionLevel<'_> {
         true
     }
 
-    fn teleport_player_now(&mut self, target: i32, position: Vec3) -> bool {
-        // 有下车或插件回调时需要完整区域，留给原来的落地入口。
-        // Dismounts and plugin callbacks need the full region at the existing landing entry.
+    fn teleport_player_now(
+        &mut self,
+        target: i32,
+        position: Vec3,
+        portal_cooldown: bool,
+    ) -> Option<mc_bamboo_blocks::entity::thrown_egg::PearlTeleport> {
+        // 插件回调需要完整区域，留给原来的落地入口。
+        // Plugin callbacks need the full region at the existing landing entry.
         let id = PlayerId(target);
-        let Some(side) = self.player_side.as_mut() else {
-            return false;
-        };
+        let side = self.player_side.as_mut()?;
         if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
             || !self
                 .chunks
                 .is_loaded(ChunkPos::containing(position.x, position.z))
             || !side.links.is_open(id)
         {
-            return false;
+            return None;
         }
-        let Some(player) = self.players.players_mut().get_mut(&id) else {
-            return false;
-        };
-        if player.riding.is_passenger()
-            || player.dead
-            || player.health.health <= 0.0
-            || player.sleep.is_some()
-        {
-            return false;
+        let player = self.players.players_mut().get_mut(&id)?;
+        if player.dead || player.health.health <= 0.0 || player.sleep.is_some() {
+            return None;
+        }
+        let mut result = mc_bamboo_blocks::entity::thrown_egg::PearlTeleport::default();
+        if player.riding.is_passenger() {
+            if self.entities.hooks.mask & mc_bamboo_blocks::entity::hooks::RIDE != 0 {
+                return None;
+            }
+            let (vehicle, sound) = crate::riding::detach_rider(self.entities, player, 0)?;
+            result.dismounted_at = self.entities.public_at(vehicle).map(|row| row.position);
+            result.cushion_sound = sound.is_some();
+            crate::riding::after_remove_vehicle(self.entities, side.links, id, vehicle);
+        }
+        if portal_cooldown {
+            player.portal.cooldown =
+                mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay();
         }
         crate::ender_pearl::teleport_unmounted(player, side.links, side.grid, side.tick, position);
         player.carried_save.reset_impulse_context();
         player.motion.travel_active = true;
-        true
+        Some(result)
     }
 
     fn routes_pearl_impacts(&self) -> bool {

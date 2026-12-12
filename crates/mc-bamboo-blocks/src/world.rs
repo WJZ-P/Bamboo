@@ -1208,12 +1208,45 @@ impl<'a> World<'a> {
         }
     }
 
+    pub(crate) fn try_teleport_player(
+        &mut self,
+        target: EntityUid,
+        position: Vec3,
+        portal_cooldown: bool,
+    ) -> bool {
+        let Some(result) = self
+            .level
+            .teleport_player_now(target, position, portal_cooldown)
+        else {
+            return false;
+        };
+        if let Some(at) = result.dismounted_at {
+            if result.cushion_sound {
+                self.play_sound(
+                    at,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.cushion.get_up"),
+                    mc_bamboo_data::sounds::NEUTRAL,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
+            self.game_event_with_entity(
+                crate::game_event::GameEvent::EntityDismount,
+                at,
+                Some(target),
+                None,
+            );
+        }
+        true
+    }
+
     /// 末影珍珠把主人放到 `position`：能当场做就当场做，否则记成延后的效果。
     ///
     /// An ender pearl putting its owner at `position`: at once when the level can,
     /// otherwise a deferred effect.
     pub fn teleport_player(&mut self, target: crate::entity::EntityUid, position: Vec3) -> bool {
-        if self.level.teleport_player_now(target, position) {
+        if self.try_teleport_player(target, position, false) {
             return true;
         }
         self.push_effect(Effect::EnderPearlTeleport { target, position });

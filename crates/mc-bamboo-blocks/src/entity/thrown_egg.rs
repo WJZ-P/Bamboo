@@ -188,6 +188,16 @@ pub enum PearlEvent {
     },
 }
 
+/// 同岛传送时在原载具位置补发下车事件和坐垫声。
+/// Dismount event and cushion sound to dispatch at the former vehicle after a local teleport.
+#[derive(Default)]
+pub struct PearlTeleport {
+    /// 载具原位置，未骑乘时为空。 / Former vehicle position, absent when unmounted.
+    pub dismounted_at: Option<Vec3>,
+    /// 是否播放坐垫起身声。 / Whether to play the cushion get-up sound.
+    pub cushion_sound: bool,
+}
+
 /// 玩家珍珠命中时由珍珠确定的数据。 / Impact data sampled on the pearl's island.
 #[derive(Debug, Clone, Copy)]
 pub struct PearlLanding {
@@ -767,14 +777,11 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
                 && rules.spawn_monsters
                 && world.difficulty_id() != 0,
         };
-        // 后一枚投射物的碰撞查询要看到传送后的位置。跨岛、过门和需要完整区域的命中仍交回。
-        // Later projectiles must query the new position. Remote and portal landings still use the router.
-        if !landing.portal_cooldown
-            && let Some(player) = pearl.owner.and_then(|uid| world.level().player_view(uid))
+        // 后一枚投射物的碰撞查询要看到传送后的位置。跨岛和需要完整区域的命中仍交回。
+        // Later projectiles must query the new position. Remote hits and callbacks still use the router.
+        if let Some(player) = pearl.owner.and_then(|uid| world.level().player_view(uid))
             && player.uuid == Some(owner)
-            && world
-                .level_mut()
-                .teleport_player_now(player.uid, landing.position)
+            && world.try_teleport_player(player.uid, landing.position, landing.portal_cooldown)
         {
             if landing.endermite {
                 spawn_endermite(world, player.position, player.yaw, player.pitch);

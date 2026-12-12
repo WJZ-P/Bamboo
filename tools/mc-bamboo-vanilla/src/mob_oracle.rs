@@ -2129,12 +2129,10 @@ impl Level for MobLevel {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         position: Vec3,
-    ) -> bool {
-        let Some(game) = self.game.as_mut() else {
-            return false;
-        };
-        game.teleport(target, position);
-        true
+        _portal_cooldown: bool,
+    ) -> Option<mc_bamboo_blocks::entity::thrown_egg::PearlTeleport> {
+        self.game.as_mut()?.teleport(target, position);
+        Some(Default::default())
     }
 
     fn sky_darken(&self) -> i32 {

@@ -127,8 +127,8 @@
 | `fishing_rod` | `fishing_hook_cow` | 钩住并拉动实体 |
 | `ender_eye` | `ender_eye_drop` | 飞行和掉落 |
 | `ender_pearl` | `player_event_pearl_order_pearl_first` | 珍珠与箭同刻命中 |
-| `pearl_riding` | 缺 | 骑乘者珍珠和箭同刻命中 |
-| `pearl_portal_cooldown` | 缺 | 传送门冷却中的珍珠和箭同刻命中 |
+| `pearl_riding` | `player_event_pearl_order_riding_pearl_first`、`player_event_pearl_order_riding_arrow_first` | 骑乘者珍珠和箭同刻命中 |
+| `pearl_portal_cooldown` | `player_event_pearl_order_portal_pearl_first`、`player_event_pearl_order_portal_arrow_first` | 传送门冷却中的珍珠和箭同刻命中 |
 | `rider_pickup` | 缺 | 骑乘中拾取 |
 | `wind_charge` | `player_event_hurt_pvp_shot_wind_charge` | 命中玩家的冲量 |
 | `experience_bottle` | `thrown_experience_bottle` | 命中后生成经验球 |

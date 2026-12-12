@@ -3712,9 +3712,15 @@ impl Level for Recording<'_> {
         self.level.player_random_float_now(target)
     }
 
-    fn teleport_player_now(&mut self, target: EntityUid, position: mc_bamboo_core::Vec3) -> bool {
+    fn teleport_player_now(
+        &mut self,
+        target: EntityUid,
+        position: mc_bamboo_core::Vec3,
+        portal_cooldown: bool,
+    ) -> Option<crate::entity::thrown_egg::PearlTeleport> {
         self.note_entities(34);
-        self.level.teleport_player_now(target, position)
+        self.level
+            .teleport_player_now(target, position, portal_cooldown)
     }
 
     fn knock_back_player_now(
