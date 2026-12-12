@@ -1915,6 +1915,12 @@ pub struct EntityStore {
     /// Values on empty or taken slots mean nothing; queries check the row when visiting.
     boxes: Vec<RowBox>,
     index: BTreeMap<EntityUid, usize>,
+    // uid 的低位只给出行号提示。碰撞、取出、复用时以活行的 uid 为准，
+    // 找不到仍查有序索引。提示不参与枚举，也不随每次取出和放回改写。
+    // Low uid bits give only a hint. Check the live uid after collisions,
+    // checkout or reuse, falling back to the ordered index. Never enumerate
+    // the hints or rewrite them on every checkout and return.
+    row_hints: Vec<u32>,
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
     track_score_removals: bool,
@@ -2023,6 +2029,7 @@ impl Clone for EntityStore {
             slots: self.slots.clone(),
             boxes: self.boxes.clone(),
             index: self.index.clone(),
+            row_hints: self.row_hints.clone(),
             taken: self.taken.clone(),
             track_score_removals: self.track_score_removals,
             pearl_events: self.pearl_events.clone(),
@@ -2193,6 +2200,7 @@ impl EntityStore {
             slots: Vec::new(),
             boxes: Vec::new(),
             index: BTreeMap::new(),
+            row_hints: Vec::new(),
             taken: BTreeMap::new(),
             track_score_removals: false,
             pearl_events: Vec::new(),
@@ -2261,6 +2269,13 @@ impl EntityStore {
 
     /// 只读公开数据。正在 tick 的那一个读不到。
     pub fn public_at(&self, uid: EntityUid) -> Option<&EntityPublic> {
+        let key = uid as usize & self.row_hints.len().wrapping_sub(1);
+        if let Some(&hint) = self.row_hints.get(key)
+            && let Some(entry) = self.row_at(hint as usize)
+            && entry.public.uid == uid
+        {
+            return Some(&entry.public);
+        }
         let row = *self.index.get(&uid)?;
         Some(&self.slots[row].as_ref()?.public)
     }
@@ -3312,12 +3327,38 @@ impl EntityStore {
     fn insert_row_quietly(&mut self, row: EntityRow) {
         let row_index = self.allocate_slot();
         self.index_sub(row.public.uid, &row.public);
+        self.remember_row(row.public.uid, row_index);
         self.index.insert(row.public.uid, row_index);
         self.chunk_index_add(row.public.uid, row.public.chunk_position());
         let bounds = row.public.bounding_box();
         self.grid_insert_range(row_index, section_range(&bounds));
         self.boxes[row_index] = RowBox::of(&row.public, bounds);
         self.slots[row_index] = Some(row);
+    }
+
+    fn remember_row(&mut self, uid: EntityUid, row: usize) {
+        let size = self.slots.len();
+        if size < 32 {
+            return;
+        }
+        if size > self.row_hints.len() {
+            let buckets = size.next_power_of_two();
+            self.row_hints.resize(buckets, u32::MAX);
+            for (&id, &index) in &self.index {
+                self.row_hints[id as usize & (buckets - 1)] = index as u32;
+            }
+        }
+        let mask = self.row_hints.len() - 1;
+        let key = uid as usize & mask;
+        let hint = self.row_hints[key] as usize;
+        // 不让短命的掉落物挤走仍命中的常驻实体。
+        // Keep a live resident when short-lived drops collide with it.
+        if self
+            .row_at(hint)
+            .is_none_or(|r| r.public.uid as usize & mask != key)
+        {
+            self.row_hints[key] = row as u32;
+        }
     }
 
     fn allocate_slot(&mut self) -> usize {
@@ -3896,7 +3937,11 @@ impl EntityStore {
                     Some((slot.chunk, slot.type_index)),
                 )
             }
-            None => (self.allocate_slot(), None, None),
+            None => {
+                let row = self.allocate_slot();
+                self.remember_row(uid, row);
+                (row, None, None)
+            }
         };
         let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
@@ -5311,6 +5356,31 @@ mod tests {
         ));
         let west_of_it = Aabb::new(0.0, 41.0, 0.0, 15.5, 42.0, 1.0);
         assert_eq!(home_section_uids(&store, west_of_it, None), [east]);
+    }
+
+    #[test]
+    fn public_lookup_checks_reused_rows_and_colliding_hints() {
+        let mut store = EntityStore::new();
+        let item = || Entity::ground_item(Vec3::new(0.5, 64.0, 0.5), ItemStack::new(1, 1));
+        let ids: Vec<_> = (0..64).map(|_| store.spawn(item())).collect();
+        let first = ids[0];
+        let removed = ids[1];
+        assert_eq!(store.row_hints.len(), 64);
+        let held = store.take(first).unwrap();
+        assert!(store.public_at(first).is_none());
+        store.put(held);
+        store.take_row(removed).unwrap();
+        let next = store.spawn(item());
+        assert_eq!(next - first, 64);
+        assert_eq!(store.public_at(first).unwrap().uid, first);
+        assert_eq!(store.public_at(next).unwrap().uid, next);
+        assert!(store.public_at(removed).is_none());
+        for uid in [i32::MIN, -1, i32::MAX] {
+            assert!(store.public_at(uid).is_none());
+        }
+        for &uid in &ids[2..] {
+            assert_eq!(store.public_at(uid).unwrap().uid, uid);
+        }
     }
 
     #[test]
