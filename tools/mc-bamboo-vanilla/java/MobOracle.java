@@ -38190,11 +38190,13 @@ public final class MobOracle {
 
             // 斧子打举着的盾：盾被打掉。
             // An axe hit on a raised shield disables it.
-            Sc axe = new Sc("hurt_pvp_shield_axe", 30);
+            Sc axe = new Sc("hurt_pvp_shield_axe", 130);
             axe.meleeTrace = true;
             give(axe.player(), "main", Items.IRON_AXE, 1);
             give(axe.player(4.5, 64.0, 0.5, 90.0F, 0.0F), "off", Items.SHIELD, 1);
-            axe.useItem(2, 1, OFF).attackPlayer(20, 0, 1);
+            axe.useItem(2, 1, OFF).attackPlayer(20, 0, 1)
+                    .useItem(30, 1, OFF).attackPlayer(45, 0, 1)
+                    .useItem(119, 1, OFF).useItem(120, 1, OFF).attackPlayer(128, 0, 1);
             all.add(axe);
 
             // 同一段无敌帧里，先碰一下再蓄满打，后者只补伤害差额。
@@ -39136,6 +39138,9 @@ public final class MobOracle {
                         state.add(Double.doubleToRawLongBits(delta.x));
                         state.add(Double.doubleToRawLongBits(delta.y));
                         state.add(Double.doubleToRawLongBits(delta.z));
+                        state.add(Float.floatToRawIntBits(getFloat(LivingEntity.class, player, "lastHurt")));
+                        state.add(player.isBlocking() ? 1 : 0);
+                        state.add(player.getCooldowns().isOnCooldown(new ItemStack(Items.SHIELD)) ? 1 : 0);
                         states.add(state);
                         for (byte[] raw : connections.get(i).bytes.takeRaw()) {
                             // 两侧实体编号不同，按收件人和目标下标比较速度包原始字节。

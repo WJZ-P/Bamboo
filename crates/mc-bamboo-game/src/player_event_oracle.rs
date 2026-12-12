@@ -80,9 +80,9 @@ pub struct PlayerEventTick {
     pub frozens: Vec<i32>,
     /// `freezeTrace` 场景的逐刻血量。 / Health per tick in a `freezeTrace` scene.
     pub healths: Vec<f32>,
-    /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位。
-    /// Each player's health bits, hurt time, damage cooldown and raw velocity bits.
-    pub melee_states: Vec<[i64; 6]>,
+    /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位、上次伤害位、格挡和盾牌冷却。
+    /// Each player's health bits, hurt time, damage cooldown, velocity bits, last hit bits, blocking and shield cooldown.
+    pub melee_states: Vec<[i64; 9]>,
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
@@ -1405,6 +1405,13 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     delta.x.to_bits() as i64,
                     delta.y.to_bits() as i64,
                     delta.z.to_bits() as i64,
+                    i64::from(player.health.last_hurt.to_bits()),
+                    i64::from(crate::player_shield::blocking_item(player).is_some()),
+                    i64::from(
+                        player
+                            .cooldowns
+                            .is_on_cooldown(mc_bamboo_data::items::SHIELD, None),
+                    ),
                 ]);
                 collect_player_motion(&mut motion_packets, &frames[index], &senders, index)?;
             }
