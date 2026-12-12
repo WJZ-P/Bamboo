@@ -1071,14 +1071,17 @@ mod tests {
         // 导入后两个新文件都在；之后 load 就不再看旧文件了。
         assert!(directory.join(PROPERTIES_FILE).exists());
         assert!(directory.join(BAMBOO_FILE).exists());
-        // 四个世界生成键、broadcast-console-to-ops、max-world-size、难度等 13 个键、空服暂停、
-        // 资源包五键、hide-online-players、bug-report-link，以及 RCON / 查询 / 限速 / 卡刻检测等
-        // 服务器运维 13 键是已实现项，剩下的未实现键是 20 个。
-        // The four world-gen keys, broadcast-console-to-ops, max-world-size, the difficulty
-        // keys, empty-server pausing, the five resource pack keys, hide-online-players,
-        // bug-report-link and the 13 server operation keys (RCON, query, rate limit, tick
-        // watchdog and so on) are implemented; 20 official keys remain unimplemented.
-        assert_eq!(files.unsupported_keys().len(), 20);
+        assert_eq!(
+            files.unsupported_keys(),
+            [
+                "enable-jmx-monitoring",
+                "sync-chunk-writes",
+                "text-filtering-config",
+                "text-filtering-version",
+                "use-native-transport",
+                "white-list",
+            ]
+        );
     }
 
     #[test]
@@ -1088,8 +1091,14 @@ mod tests {
         fs::create_dir_all(&directory).unwrap();
         import_into(&directory, "{not json");
         let files = read(&directory).unwrap();
-        assert_eq!(files.official, ConfigFiles::default().official);
-        assert_eq!(files.bamboo, ConfigFiles::default().bamboo);
+        let mut defaults = ConfigFiles::default();
+        let secret = &files.official.management.secret;
+        assert_eq!(secret.len(), 40);
+        assert!(secret.bytes().all(|byte| byte.is_ascii_alphanumeric()));
+        assert_ne!(secret, &defaults.official.management.secret);
+        defaults.official.management.secret.clone_from(secret);
+        assert_eq!(files, defaults);
+        assert_eq!(read(&directory).unwrap(), files);
     }
 
     /// 改一项之后的校验结果，方便一项一项地试边界。
