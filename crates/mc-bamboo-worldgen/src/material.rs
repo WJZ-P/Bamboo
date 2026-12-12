@@ -1506,8 +1506,14 @@ struct SurfaceHeights([i32; 256]);
 
 impl SurfaceHeights {
     fn new(layers: &[Vec<u32>], min_y: i32) -> Self {
+        // 上界只对初始高度生效，后续地表扩展可能写到更高处。
+        // Limit only the initial scan. Later extensions can raise the surface.
+        let height = layers
+            .iter()
+            .rposition(|layer| layer.as_slice() != [blocks::AIR; 256])
+            .map_or(0, |i| i + 1);
         Self(std::array::from_fn(|i| {
-            world_surface_height(layers, min_y, (i / 16) as i32, (i % 16) as i32)
+            world_surface_height(&layers[..height], min_y, (i / 16) as i32, (i % 16) as i32)
         }))
     }
 
@@ -1730,6 +1736,7 @@ mod tests {
         ] {
             layer_set(&mut layers, min, x, min + y, z, state);
             heights.refresh(&layers, min, x, z);
+            assert_eq!(SurfaceHeights::new(&layers, min).0, heights.0);
             for (cx, cz) in [(0, 0), (0, 1), (1, 0), (15, 14), (15, 15)] {
                 assert_eq!(
                     heights.at(cx, cz),

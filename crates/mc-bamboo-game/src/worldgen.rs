@@ -283,7 +283,12 @@ fn compute_heightmaps(blocks: &[Vec<u32>], min_y: i32) -> BTreeMap<&'static str,
     const ALL_BITS: u8 = (1 << HEIGHTMAP_KEYS.len()) - 1;
     let mut columns: [Vec<i32>; HEIGHTMAP_KEYS.len()] =
         std::array::from_fn(|_| vec![min_y; WIDTH * WIDTH]);
-    let height = blocks.len() as i32;
+    // 普通空气不命中任何一张图。只跳过顶部连续的整层空气，混合层仍逐列判断。
+    // Plain air matches no heightmap. Only skip contiguous full air layers at the top.
+    let height = blocks
+        .iter()
+        .rposition(|layer| layer.as_slice() != [blocks::AIR; WIDTH * WIDTH])
+        .map_or(0, |i| i as i32 + 1);
     for x in 0..WIDTH {
         for z in 0..WIDTH {
             // 方块层是 `x*16+z`（GeneratedChunk.blocks 的布局），高度图是官方的
@@ -2176,6 +2181,22 @@ mod tests {
             assert_eq!(heightmap_mask(state) & !0x3f, 0, "state {state}");
         }
         assert_eq!(heightmap_mask(blocks::AIR), 0);
+    }
+
+    #[test]
+    fn heightmaps_keep_the_last_nonempty_layer() {
+        let mut layers = vec![vec![blocks::AIR; WIDTH * WIDTH]; 384];
+        let min = -64;
+        let empty = compute_heightmaps(&layers, min);
+        assert!(empty.values().flatten().all(|&y| y == min));
+        for (x, y, z) in [(0, 0, 0), (1, 128, 15), (15, 383, 14)] {
+            layers[y][x * WIDTH + z] = blocks::STONE;
+            let maps = compute_heightmaps(&layers, min);
+            for heights in maps.values() {
+                assert_eq!(heights[x + z * WIDTH], min + y as i32 + 1);
+                assert_eq!(heights[7], min);
+            }
+        }
     }
 
     /// 高度图打包和 `Chunk::from_sections` 从方块重算出的四张 FINAL 字逐字相同，
