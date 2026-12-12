@@ -630,8 +630,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   剥掉破甲的改坏）。风爆 `wind_burst` 按官方 `post_attack` 的 `explode`：下砸且
   `fall_distance ≥ 1.5` 时以攻击者为圆心半径 3.5 的爆炸，只按 `knockback_multiplier`
   （lookup `[1.2, 1.75, 2.2]`、fallback `1.5 + 0.35×(L−1)`）推开范围内的实体、不伤不破坏
-  方块，攻击者自己那份 `pushFromExplosion` 写进服务端速度、爆炸包（gust 粒子和
-  `wind_burst` 音效）`connection.send` 给自己；对拍 `player_attack_mace_wind_burst`
+  方块，所有命中玩家的 `pushFromExplosion` 写进服务端速度，每人收到带各自击退量的爆炸包
+  （gust 粒子和 `wind_burst` 音效）；对拍 `player_attack_mace_wind_burst`
   比攻击者被弹起的速度（`--break-self-test mace_wind_burst` 能抓到剥掉风爆的改坏）。
 - **长矛**按官方 `PiercingWeapon` / `KineticWeapon`：左键穿刺走 `PlayerActionKind::Stab` →
   `PiercingWeapon.attack`，射线（`getHitEntitiesAlong` + 擦边 margin + 方块遮挡）逐个
@@ -661,12 +661,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   客户端只用这个种子给音高加一点扰动；横扫候选里的玩家排在生物之后（官方按实体分区
   顺序），不影响伤害和取数，只影响多目标时的发包顺序；攻击场景的对拍夹具跳过
   `cow.tick()`，否则官方一侧的重力 / AI 会污染击退速度，逐位比较不可行。玩家互攻的
-  `player_event_hurt_pvp` 系列通过正式攻击包逐刻比较游戏事件、双方血量、受伤和冷却计时、
-  近战读取的服务端速度、受击玩家自己收到的速度包。9 个场景共 228 刻，覆盖空手、无敌帧连击、
-  疾跑、举盾、斧子破盾及生存和创造的够距边界。主目标在当次攻击里结算伤害，默认和额外
-  击退合并发包后恢复旧速度。静止玩家站在完整方块上时按需推算重力和阻力留下的竖直速度，
-  其他情况沿用移动层记录的速度。还没有为所有玩家移动和旁观者同步实现通用的
-  `syncVelocity` 状态位。够距按官方 `handleAttack` 的
+  `player_event_hurt_pvp` 系列共 45 个场景、1750 刻，逐刻比较游戏事件、血量、受伤和冷却计时、
+  格挡状态、五项伤害统计、速度以及本人和旁观者收到的速度包。血量、上次受伤量和战斗记录中的
+  减伤后伤害都比原始浮点位。覆盖跑跳、疾跑、下落暴击、横扫、斧子破盾和冷却、弓弩、三叉戟、
+  末影珍珠、风弹、重锤及其附魔、台阶和雪层、梯子、水中、乘船、力量、虚弱、抗性提升、击退、
+  火焰附加、荆棘、保护类附魔及盔甲韧性。主目标的默认和额外击退合并发给本人后恢复旧速度。
+  追踪器在实体刻前采样，跳跃和击退触发旁观者速度检查，`syncVelocity` 另向本人和旁观者同步。
+  同岛珍珠在连接刻前完成传送，跨岛命中仍由主控转交。
+  够距按官方 `handleAttack` 的
   `isWithinAttackRange`：实体交互距离（生存 3.0 / 创造 5.0，武器带 `attack_range`
   组件时读组件）配 3.0 缓冲，量眼睛到目标整个碰撞盒的闭区间距离，并查世界边界
   （`mainHandItem.isItemEnabled(enabledFeatures())` 的 feature flag 没查）。玩家目标的
