@@ -237,17 +237,35 @@ impl VillageSiege {
     /// `VillageSiege.tick(level, spawnEnemies)`; the caller only runs it with `SPAWN_MOBS`
     /// on.
     pub fn tick(&mut self, world: &mut World, players: &[SiegePlayer], spawn_enemies: bool) {
+        let roll = (spawn_enemies
+            && !world.level().is_bright_outside()
+            && world.dimension().default_clock.is_some())
+        .then(|| Self::roll(BlockView::clock_ticks(world), world.random()))
+        .flatten();
+        self.tick_after_roll(world, players, spawn_enemies, roll);
+    }
+
+    /// 只在午夜标记处抽签。 / Roll only at the midnight marker.
+    pub fn roll(clock: i64, random: &dyn crate::random::RandomSource) -> Option<bool> {
+        (clock % DAY_PERIOD == ROLL_VILLAGE_SIEGE).then(|| random.next_int(10) == 0)
+    }
+
+    /// 消费主世界的抽签结果，仍由持有落点的岛刷出僵尸。
+    /// Consume the overworld roll while spawning zombies on the island owning the location.
+    pub fn tick_after_roll(
+        &mut self,
+        world: &mut World,
+        players: &[SiegePlayer],
+        spawn_enemies: bool,
+        roll: Option<bool>,
+    ) {
         if world.level().is_bright_outside() || !spawn_enemies {
             self.state = SiegeState::Done;
             self.has_setup_siege = false;
             return;
         }
-        // `dimensionType.defaultClock()` 在、且时钟正好在 `roll_village_siege` 上。
-        // The dimension has a default clock that sits exactly on `roll_village_siege`.
-        if world.dimension().default_clock.is_some()
-            && BlockView::clock_ticks(world) % DAY_PERIOD == ROLL_VILLAGE_SIEGE
-        {
-            self.state = if world.random().next_int(10) == 0 {
+        if let Some(tonight) = roll {
+            self.state = if tonight {
                 SiegeState::Tonight
             } else {
                 SiegeState::Done
@@ -288,7 +306,9 @@ impl VillageSiege {
                 continue;
             }
             let pos = BlockPos::containing(player.position);
-            if !BlockView::poi_is_close_to_village(world, pos, 1) || without_sieges(world, pos) {
+            if !BlockView::poi_is_close_to_village(world, pos, 1)
+                || without_sieges(world.biome_id(pos))
+            {
                 continue;
             }
             for _ in 0..10 {
@@ -369,8 +389,7 @@ fn find_random_spawn_pos(world: &World, center: BlockPos) -> Option<Vec3> {
 /// `#minecraft:without_zombie_sieges` 的群系标签检查（`Level.getBiome(pos)`）。
 ///
 /// The `#minecraft:without_zombie_sieges` biome tag check (`Level.getBiome(pos)`).
-fn without_sieges(world: &World, pos: BlockPos) -> bool {
-    let id = world.biome_id(pos);
+pub fn without_sieges(id: i32) -> bool {
     mc_bamboo_data::active_tags()
         .groups
         .iter()

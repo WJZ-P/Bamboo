@@ -758,7 +758,15 @@ impl Region {
             phantom_spawner: self.phantom_spawner,
             wandering_trader_spawner: self.wandering_trader_spawner,
             cat_spawner: self.cat_spawner,
-            village_siege: self.village_siege,
+            // 围城的进度跟着已选落点搬，不能在两边继续各刷一波。
+            // A siege follows the chosen spawn chunk so the two halves never duplicate a wave.
+            village_siege: if self.village_siege.has_setup_siege
+                && chunks.contains(&self.village_siege.spawn.chunk())
+            {
+                std::mem::take(&mut self.village_siege)
+            } else {
+                Default::default()
+            },
         };
         crate::plugin::bind_entities(&mut region);
         Ok(region)
@@ -997,7 +1005,7 @@ impl Region {
             phantom_spawner: _,
             wandering_trader_spawner: _,
             cat_spawner: _,
-            village_siege: _,
+            village_siege,
             pending_triggers,
             team_kill_victims,
             neutral_deaths,
@@ -1013,6 +1021,9 @@ impl Region {
             sound_effects: _,
             snowflakes: _,
         } = other;
+        if village_siege.has_setup_siege {
+            self.village_siege = village_siege;
+        }
         let identity = IslandIdentity {
             plugins,
             random,

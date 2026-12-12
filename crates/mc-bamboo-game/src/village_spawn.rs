@@ -27,12 +27,15 @@ use crate::{PlayerId, island::Islands, region::Region};
 pub(crate) struct Plan {
     pub(crate) phantom: bool,
     cat: Option<PlayerId>,
+    siege: Option<PlayerId>,
+    roll: Option<bool>,
 }
 
 pub(crate) struct Schedule {
     random: mc_bamboo_blocks::random::LegacyRandom,
     cats: CatSpawner,
     phantoms: PhantomSpawner,
+    looking_for_village: bool,
     pub(crate) plan: Plan,
 }
 
@@ -42,11 +45,18 @@ impl Schedule {
             random: mc_bamboo_blocks::random::LegacyRandom::new(seed),
             cats: CatSpawner::default(),
             phantoms: PhantomSpawner::default(),
+            looking_for_village: false,
             plan: Plan::default(),
         }
     }
 
-    pub(crate) fn advance(&mut self, islands: &Islands, rules: mc_bamboo_blocks::BlockGameRules) {
+    pub(crate) fn advance(
+        &mut self,
+        islands: &Islands,
+        rules: mc_bamboo_blocks::BlockGameRules,
+        clock: i64,
+        bright: bool,
+    ) {
         self.plan = Plan::default();
         if !rules.spawn_mobs {
             return;
@@ -69,6 +79,50 @@ impl Schedule {
                 self.plan.cat = Some(alive[self.random.next_int(alive.len() as i32) as usize]);
             }
         }
+        if bright || !rules.spawn_monsters {
+            self.looking_for_village = false;
+            return;
+        }
+        self.plan.roll = VillageSiege::roll(clock, &self.random);
+        if let Some(tonight) = self.plan.roll {
+            self.looking_for_village = tonight;
+        }
+        if !self.looking_for_village || !islands.all_parked_in(DimId::Overworld) {
+            return;
+        }
+        // 岛全部交回后才重试，避免上一份请求尚未执行就选中第二座村庄。
+        // Wait for the last attempt to return before choosing another village.
+        let mut first = None;
+        for island in islands.parked() {
+            let region = &island.region;
+            if !has_custom_spawners(region) {
+                continue;
+            }
+            if region.village_siege.has_setup_siege {
+                self.looking_for_village = false;
+                return;
+            }
+            for (&id, player) in &region.players {
+                if first.is_some_and(|best| id >= best) {
+                    break;
+                }
+                let pos = mc_bamboo_core::BlockPos::containing(player.position());
+                if player.game_mode != GameMode::Spectator
+                    && region.poi.is_close_to_village(pos, 1)
+                    && !mc_bamboo_blocks::entity::mob::village_spawners::without_sieges(
+                        crate::biome_lookup::LevelBiomes::new(
+                            &region.chunks,
+                            &region.global.world_gen,
+                        )
+                        .biome(pos) as i32,
+                    )
+                {
+                    first = Some(id);
+                    break;
+                }
+            }
+        }
+        self.plan.siege = first;
     }
 }
 
@@ -115,16 +169,28 @@ pub(crate) fn tick(region: &mut Region) {
         }
         None => None,
     };
-    // `level.players()`：全部玩家，旁观者在围城里跳过。
-    // `level.players()`: every player; the siege skips spectators.
-    let everyone: Vec<SiegePlayer> = region
-        .players
-        .values()
-        .map(|player| SiegePlayer {
-            position: player.position(),
-            spectator: player.game_mode == GameMode::Spectator,
-        })
-        .collect();
+    let plan = region.global.spawn_plan;
+    let selected = plan
+        .and_then(|plan| plan.siege)
+        .and_then(|id| region.players.get(&id));
+    let players = if plan.is_some() {
+        selected
+            .into_iter()
+            .map(|p| SiegePlayer {
+                position: p.position(),
+                spectator: p.game_mode == GameMode::Spectator,
+            })
+            .collect::<Vec<_>>()
+    } else {
+        region
+            .players
+            .values()
+            .map(|p| SiegePlayer {
+                position: p.position(),
+                spectator: p.game_mode == GameMode::Spectator,
+            })
+            .collect()
+    };
     let mut siege: VillageSiege = region.village_siege;
     let effects = {
         let (mut level, ticks) = region.block_level();
@@ -132,7 +198,16 @@ pub(crate) fn tick(region: &mut Region) {
         if let Some(player) = cat {
             CatSpawner::try_spawn(&mut world, player);
         }
-        siege.tick(&mut world, &everyone, spawn_enemies);
+        if let Some(plan) = plan {
+            let roll = if siege.has_setup_siege {
+                plan.roll
+            } else {
+                Some(!players.is_empty())
+            };
+            siege.tick_after_roll(&mut world, &players, spawn_enemies, roll);
+        } else {
+            siege.tick(&mut world, &players, spawn_enemies);
+        }
         world.into_effects()
     };
     region.village_siege = siege;
@@ -167,6 +242,82 @@ mod tests {
             Region::new(2, 20, false),
             Default::default(),
         ))
+    }
+
+    #[test]
+    fn village_siege_rolls_once_and_finds_one_village_across_islands() {
+        use super::{Islands, PlayerId, Schedule};
+        use crate::player::Player;
+        use mc_bamboo_core::{BlockPos, Vec3};
+        use mc_bamboo_protocol::packet::play::GameMode;
+        let mut islands = Islands::new(island(0));
+        islands.insert(island(1));
+        let mut schedule = Schedule::new(0);
+        schedule.cats.next_tick = 200;
+        schedule.phantoms.next_tick = 200;
+        let rules = mc_bamboo_blocks::BlockGameRules::vanilla();
+        schedule.advance(&islands, rules, 18000, false);
+        assert_eq!(schedule.plan.roll, Some(true));
+        assert_eq!(schedule.plan.siege, None);
+        let random = mc_bamboo_blocks::random::LegacyRandom::new(0);
+        assert_eq!(random.next_int(10), 0);
+        assert_eq!(random.seed(), schedule.random.seed());
+        for (id, owner) in [(1, 1), (2, 0)] {
+            let r = &mut islands.get_mut(owner).unwrap().region;
+            let pos = BlockPos::new(512 * owner as i32, 64, 0);
+            r.poi
+                .add(pos, mc_bamboo_data::poi::poi_type_id("meeting").unwrap());
+            assert_eq!(r.poi.take(|_| true, |_, _| true, pos, 8), Some(pos));
+            r.insert_player(Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(id as u128),
+                format!("Villager{id}"),
+                GameMode::Survival,
+                Default::default(),
+                Vec3::new(f64::from(pos.x) + 0.5, 64.0, 0.5),
+            ));
+        }
+        schedule.advance(&islands, rules, 18001, false);
+        assert_eq!(schedule.plan.siege, Some(PlayerId(1)));
+        for island in islands.parked_mut() {
+            let r = &mut island.region;
+            r.global.spawn_plan = Some(schedule.plan);
+            r.global.sky_darken = 11;
+            super::tick(r);
+            assert_eq!(r.village_siege.has_setup_siege, island.id == 1);
+        }
+        schedule.advance(&islands, rules, 18002, false);
+        assert_eq!(schedule.plan.siege, None);
+        assert!(!schedule.looking_for_village);
+    }
+
+    #[test]
+    fn village_siege_moves_with_its_spawn_chunk_and_merges_back() {
+        use mc_bamboo_blocks::entity::mob::village_spawners::{SiegeState, VillageSiege};
+        use mc_bamboo_core::BlockPos;
+        let mut home = Region::new(2, 20, false);
+        home.chunks = mc_bamboo_world::store::ChunkStore::loaded();
+        let siege = VillageSiege {
+            has_setup_siege: true,
+            state: SiegeState::Tonight,
+            zombies_to_spawn: 13,
+            next_spawn_time: 2,
+            spawn: BlockPos::new(512, 64, 0),
+        };
+        home.village_siege = siege;
+        let chunk = siege.spawn.chunk();
+        home.chunks.load(
+            chunk,
+            Box::new(mc_bamboo_world::column::ChunkColumn::from_template()),
+        );
+        let random = home.derive_island_random(0, crate::island_partition::SectionPos::new(1, 0));
+        let moved = home
+            .split_off_island(&[chunk].into(), &Default::default(), random)
+            .unwrap();
+        assert_eq!(home.village_siege, VillageSiege::default());
+        assert_eq!(moved.village_siege, siege);
+        home.absorb_island(moved, 0);
+        assert_eq!(home.village_siege, siege);
     }
 
     #[test]
@@ -226,7 +377,7 @@ mod tests {
                 }
             }
             let schedule = global.spawners.as_mut().unwrap();
-            schedule.advance(&islands, rules);
+            schedule.advance(&islands, rules, tick, true);
             assert_eq!(
                 (schedule.cats.next_tick, schedule.phantoms.next_tick),
                 (cat, phantom)

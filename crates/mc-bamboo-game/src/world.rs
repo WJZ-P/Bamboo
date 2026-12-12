@@ -2969,8 +2969,10 @@ impl World {
         }
         if simulate && self.master.global.spawners.is_some() {
             let rules = self.master.global.rules().block_snapshot();
+            let clock = self.master.global.clocks()[0].1.total_ticks;
+            let bright = self.master.global.sky_darken_of(DimId::Overworld) < 4;
             if let Some(schedule) = &mut self.master.global.spawners {
-                schedule.advance(&self.islands, rules);
+                schedule.advance(&self.islands, rules, clock, bright);
             }
         }
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
