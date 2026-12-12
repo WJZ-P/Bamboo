@@ -2970,7 +2970,12 @@ impl EntityStore {
     /// row (checked in debug builds) without another `index` lookup. The old row is
     /// read and its mob buffer taken in place rather than moving the whole row out;
     /// it is dropped where it lies when the new row is written.
-    pub(crate) fn publish_entity(&mut self, row: usize, mut entity: Entity) {
+    pub(crate) fn publish_entity(
+        &mut self,
+        row: usize,
+        mut entity: Entity,
+        orders: &mut SectionOrders,
+    ) {
         // 和 `put` 一样：算阶段换了身份时登记表跟着换；没换时只比一次。
         // As in `put`: a changed identity moves the registry claim; an unchanged one
         // costs one comparison.
@@ -3037,7 +3042,7 @@ impl EntityStore {
         }
         let order = if old_chunk != new_chunk || old_y != new.public.position.y.floor() as i32 >> 4
         {
-            next_section_order()
+            orders.take()
         } else {
             self.boxes[row].section_order
         };
@@ -3085,8 +3090,9 @@ impl EntityStore {
     ) {
         debug_assert_eq!(rows.len(), public.len());
         debug_assert_eq!(rows.len(), state.len());
+        let mut orders = SectionOrders::new(rows.len());
         for ((row, public), state) in rows.iter().copied().zip(public).zip(state) {
-            self.replace_row(row, EntityRow { public, state }, true, None);
+            self.replace_row(row, EntityRow { public, state }, true, None, &mut orders);
         }
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
@@ -3196,12 +3202,12 @@ impl EntityStore {
         }
         let uid = entity.id;
         if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
-            self.queue_spawn(entity.split());
+            self.queue_spawn(entity.split(), next_section_order());
         }
         uid
     }
 
-    fn queue_spawn(&mut self, row: EntityRow) {
+    fn queue_spawn(&mut self, row: EntityRow, order: u64) {
         let uid = row.public.uid;
         // 正常生成顺序即编号顺序，同步阶段可直接接走整段快照。
         // Ordinary spawns arrive in ID order so tracking can take the entire buffer.
@@ -3221,7 +3227,7 @@ impl EntityStore {
                 Err(index) => self.spawn_snapshots.insert(index, snapshot),
             }
         }
-        self.insert_row(row);
+        self.insert_row(row, order);
     }
 
     /// 本岛已发布、可见的非玩家实体。本刻已取出的行仍占用身份。
@@ -3304,7 +3310,7 @@ impl EntityStore {
         Self::finish_read_anger(&mut row);
         row.public.removed = false;
         if self.claim_uuid(row.public.uuid, uid) {
-            self.queue_spawn(row);
+            self.queue_spawn(row, next_section_order());
         }
         uid
     }
@@ -3335,12 +3341,12 @@ impl EntityStore {
         }
     }
 
-    fn insert_row(&mut self, row: EntityRow) {
+    fn insert_row(&mut self, row: EntityRow, order: u64) {
         self.register_pearl(&row);
         if !self.watched_sections.is_empty() {
             self.note_entity_change(row.public.bounding_box());
         }
-        self.insert_row_quietly(row, next_section_order());
+        self.insert_row_quietly(row, order);
     }
 
     /// 放进一行，不报告位置事件：岛的拆合只是换了张表，实体没有出现也没有动。
@@ -3944,7 +3950,7 @@ impl EntityStore {
                 self.note_entity_change(after.0);
             }
         }
-        self.replace_row(row, split, false, section);
+        self.replace_row(row, split, false, section, &mut SectionOrders::new(1));
         self.index_sub_from_row(uid, row);
         self.index.insert(uid, row);
         if let Some(chunk) = self.slots[row]
@@ -3955,7 +3961,14 @@ impl EntityStore {
         }
     }
 
-    fn replace_row(&mut self, row: usize, new: EntityRow, note: bool, taken_section: Option<i64>) {
+    fn replace_row(
+        &mut self,
+        row: usize,
+        new: EntityRow,
+        note: bool,
+        taken_section: Option<i64>,
+        orders: &mut SectionOrders,
+    ) {
         let old = self.slots[row].take();
         // 这一行在主索引里（uid 指向的就是这一行）。行和 uid 一一对应，所以和「有没有哪个
         // uid 指向这一行」是一回事，只是不用扫整张索引。
@@ -4009,7 +4022,7 @@ impl EntityStore {
         let order = if section == Some(home_section_key(new.public.position)) {
             self.boxes[row].section_order
         } else {
-            next_section_order()
+            orders.take()
         };
         self.boxes[row] = RowBox::of(&new.public, new_box, order);
         self.slots[row] = Some(new);
@@ -4893,11 +4906,12 @@ impl EntityStore {
         rows: Vec<EntityRow>,
         data: EntityPersistentData,
     ) -> Vec<EntityUid> {
+        let mut orders = SectionOrders::new(rows.len());
         self.load_rows(rows, true, None, data)
             .into_iter()
             .map(|row| {
                 let uid = row.public.uid;
-                self.queue_spawn(row);
+                self.queue_spawn(row, orders.take());
                 uid
             })
             .collect()
@@ -4910,13 +4924,14 @@ impl EntityStore {
             self.insert_chunk(ChunkEntities::from_parts(rows, Vec::new()));
             return;
         }
+        let mut orders = SectionOrders::new(rows.len());
         for row in self.load_rows(
             rows,
             true,
             Some((0, SpawnReason::Command)),
             EntityPersistentData::new(),
         ) {
-            self.insert_row(row);
+            self.insert_row(row, orders.take());
         }
     }
 
@@ -5011,6 +5026,7 @@ impl EntityStore {
             );
             raiders.extend(rows.iter().filter_map(LoadedRaider::of));
         }
+        let mut orders = SectionOrders::new(rows.len());
         for row in rows {
             if !entities.from_disk && !same_dimension {
                 if let Some((ids, dim)) = &transfer {
@@ -5022,7 +5038,7 @@ impl EntityStore {
                     continue;
                 }
             }
-            self.insert_row(row);
+            self.insert_row(row, orders.take());
         }
         self.persistent_data.append(&mut entities.persistent_data);
         self.preserved.append(&mut entities.preserved);
@@ -5130,8 +5146,40 @@ fn note_grid_rows_read(count: usize) {
 /// 与玩家共享的入段序号。只在加入或跨段时取号，不占用实体编号。
 /// Allocate a shared order only on admission or a section change, without consuming entity ids.
 pub fn next_section_order() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
+    SECTION_ORDER.fetch_add(1, Ordering::Relaxed)
+}
+
+static SECTION_ORDER: AtomicU64 = AtomicU64::new(1);
+
+/// 一批发布或读入独占本岛，不会夹入玩家移动。首次有实体进段时才取一段连续序号，
+/// 余号不跨批保留，否则下次发布可能排在两批之间进来的玩家前面。
+/// Publication and load batches own the island exclusively. Reserve consecutive numbers
+/// on first entry and leave unused ones behind so later player moves stay in order.
+pub(crate) struct SectionOrders {
+    next: u64,
+    left: u64,
+    count: u64,
+}
+
+impl SectionOrders {
+    pub(crate) fn new(rows: usize) -> Self {
+        Self {
+            next: 0,
+            left: 0,
+            count: rows.clamp(1, 65536) as u64,
+        }
+    }
+
+    fn take(&mut self) -> u64 {
+        if self.left == 0 {
+            self.next = SECTION_ORDER.fetch_add(self.count, Ordering::Relaxed);
+            self.left = self.count;
+        }
+        let order = self.next;
+        self.left -= 1;
+        self.next = self.next.wrapping_add(1);
+        order
+    }
 }
 
 /// 实体脚下方块所在段的排序键。 / The section order key of the entity's feet.
@@ -5212,6 +5260,29 @@ mod tests {
     }
 
     #[test]
+    fn piston_publication_reserves_once_and_leaves_unused_orders_behind() {
+        let mut store = EntityStore::new();
+        let ids = [0.5, 1.5, 2.5].map(|x| store.spawn(item_at(x)));
+        let publish = |store: &mut EntityStore, id, x, orders: &mut SectionOrders| {
+            let mut entity = store.get(id).unwrap();
+            entity.position.x = x;
+            store.publish_entity(store.index[&id], entity, orders);
+        };
+        let mut batch = SectionOrders::new(ids.len());
+        publish(&mut store, ids[0], 0.75, &mut batch);
+        assert_eq!(batch.left, 0);
+        publish(&mut store, ids[1], 17.5, &mut batch);
+        let elsewhere = next_section_order();
+        publish(&mut store, ids[2], 18.5, &mut batch);
+        assert_eq!(store.section_order(ids[2]), store.section_order(ids[1]) + 1);
+        assert!(store.section_order(ids[2]) < elsewhere);
+        assert_eq!(batch.left, 1);
+        let player = next_section_order();
+        publish(&mut store, ids[0], 16.5, &mut SectionOrders::new(3));
+        assert!(store.section_order(ids[0]) > player);
+    }
+
+    #[test]
     fn piston_section_order_only_changes_on_entry_and_survives_island_transfer() {
         let mut store = EntityStore::new();
         let at = Vec3::new(0.1, 64.0, 0.5);
@@ -5233,7 +5304,7 @@ mod tests {
         for x in [-0.1, 0.1] {
             let mut entity = store.get(b).unwrap();
             entity.position.x = x;
-            store.publish_entity(store.index[&b], entity);
+            store.publish_entity(store.index[&b], entity, &mut SectionOrders::new(1));
         }
         assert!(store.section_order(a) < store.section_order(b));
         for z in [16.0, 0.5] {
@@ -5862,7 +5933,7 @@ mod tests {
         let row = store.row_of(third).unwrap();
         let mut computed = store.get(third).unwrap();
         computed.set_uuid([10; 16]);
-        store.publish_entity(row, computed);
+        store.publish_entity(row, computed, &mut SectionOrders::new(1));
         store.end_publish();
         assert_eq!(store.uid_by_uuid(&[10; 16]), Some(third));
         assert_eq!(store.registered_uid(&[7; 16]), None);

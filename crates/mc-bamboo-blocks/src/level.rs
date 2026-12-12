@@ -1064,6 +1064,8 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         // Publishing is a batch of take-and-put: mark both the old and the new chunk.
         // Marking only adds to a set, so interleaving it with each row and adding a
         // shared old/new chunk once leaves the same set as marking everything first.
+        let mut orders =
+            crate::entity::store::SectionOrders::new(entities.size_hint().1.unwrap_or(1024));
         for (row, entity) in entities {
             let new_chunk = entity.block_position().chunk();
             if let Some(old) = self.entities_table().row_at(row) {
@@ -1075,7 +1077,8 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             } else {
                 self.mark_chunk_dirty(new_chunk);
             }
-            self.entities_table_mut().publish_entity(row, entity);
+            self.entities_table_mut()
+                .publish_entity(row, entity, &mut orders);
         }
         self.entities_table().end_publish();
     }

@@ -965,3 +965,115 @@ fn entity_driver_scenes() {
         );
     }
 }
+
+/// 入段顺序的固定工作量。分别量单岛、四岛并行落地、单段碰撞箱筛选和精确驱动的行取还。
+/// Fixed work for section entry order, parallel publication, box scans and row checkout.
+#[test]
+#[ignore = "manual release benchmark"]
+fn section_entry_cost() {
+    use crate::{interaction, region::Region};
+    use mc_bamboo_blocks::{
+        BlockState,
+        entity::{EntityStore, parallel::WorkerPool},
+    };
+    use mc_bamboo_core::Aabb;
+    use std::{hint::black_box, sync::Barrier};
+
+    fn measure(label: &str, units: usize, work: impl FnOnce()) {
+        let before = process_counters();
+        let start = Instant::now();
+        work();
+        let wall = start.elapsed().as_micros();
+        let counters = process_counters()
+            .zip(before)
+            .map(|((i, c), (i0, c0))| (i - i0, c - c0));
+        eprintln!("section {label} units={units} retired/cycles={counters:?} wall_us={wall}");
+    }
+
+    const ROWS: usize = 2048;
+    const TICKS: usize = 28;
+    for islands in [1, 4] {
+        let barrier = Barrier::new(islands + 1);
+        std::thread::scope(|scope| {
+            for island in 0..islands {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let mut region = Region::new(2, 20, false);
+                    let pool = WorkerPool::new("entry", 2).unwrap();
+                    for i in 0..ROWS {
+                        let pos = BlockPos::new(
+                            (island * 32768 + i % 64 * 3) as i32,
+                            200,
+                            (i / 64 * 3) as i32,
+                        );
+                        let mut sand = Entity::falling_block(pos, BlockState(blocks::SAND));
+                        sand.delta.x = 32.0;
+                        region.entities.spawn(sand);
+                    }
+                    let step = |region: &mut Region| {
+                        let (_, precise) =
+                            interaction::run_entity_ticks_with_mode(2, region, Some(&pool));
+                        assert!(!precise);
+                    };
+                    for _ in 0..4 {
+                        step(&mut region);
+                    }
+                    // 32 次阻尼之后速度仍超过每刻一段。/ Still more than one section per tick after 32 drag steps.
+                    barrier.wait();
+                    barrier.wait();
+                    for _ in 0..TICKS {
+                        step(&mut region);
+                    }
+                    barrier.wait();
+                    barrier.wait();
+                    assert_eq!(region.entities.len(), ROWS);
+                    for (i, entity) in region.entities.iter_public().enumerate() {
+                        assert!(entity.delta.x > 16.0);
+                        assert!(entity.position.x > (island * 32768 + i % 64 * 3 + 700) as f64);
+                    }
+                });
+            }
+            barrier.wait();
+            measure(
+                if islands == 1 { "one" } else { "four" },
+                islands * ROWS * TICKS,
+                || {
+                    barrier.wait();
+                    barrier.wait();
+                },
+            );
+            barrier.wait();
+        });
+    }
+
+    let mut store = EntityStore::new();
+    let mut ids = Vec::new();
+    for i in 0..32768 {
+        let pos = BlockPos::new(i % 8, 67, 3);
+        ids.push(store.spawn(Entity::falling_block(pos, BlockState(blocks::SAND))));
+    }
+    let area = Aabb::new(12.0, 66.0, 2.0, 13.0, 69.0, 4.0);
+    let scan = || store.for_each_in(black_box(area), &mut |_| unreachable!());
+    scan();
+    measure("boxes", 4096 * ids.len(), || {
+        for _ in 0..4096 {
+            scan();
+        }
+    });
+    let mut store = EntityStore::new();
+    ids.clear();
+    for i in 0..4096 {
+        ids.push(store.spawn(Entity::falling_block(
+            BlockPos::new(i % 128 * 4, 67, i / 128 * 4),
+            BlockState(blocks::SAND),
+        )));
+    }
+    measure("checkout", 64 * ids.len(), || {
+        for _ in 0..64 {
+            for &uid in &ids {
+                let row = store.take(uid).unwrap();
+                store.put(black_box(row));
+            }
+        }
+    });
+}
