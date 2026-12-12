@@ -171,7 +171,7 @@ pub(crate) const DEFAULT_FUNCTION_PERMISSION: u8 = mc_bamboo_command::permission
 ///
 /// What a background load hands back.
 struct Loaded {
-    creation_count: usize,
+    discovery: u64,
     templates: crate::structure_template::Index,
     scan_sequence: u64,
     repository: Repository,
@@ -717,6 +717,13 @@ impl PackState {
         }
     }
 
+    /// 只更新可见目录，列包不修改存档中的启停配置。
+    /// Refresh discovery without changing the saved pack configuration.
+    pub(crate) fn refresh_listing(&mut self) {
+        refresh_plugin_folders(&mut self.repository, self.plugins.as_ref());
+        self.repository.reload();
+    }
+
     /// 要写进 `level.dat` 的 `DataPacks`。
     ///
     /// The `DataPacks` to write to `level.dat`.
@@ -741,7 +748,7 @@ impl PackState {
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut repository = self.repository.clone();
         let plugins = self.plugins.clone();
-        let creation_count = repository.creation_count();
+        let discovery = repository.discovery();
         let disabled = self.committed_config.disabled.clone();
         let permission = self.function_permission;
         let id = self.data.id + 1;
@@ -773,7 +780,7 @@ impl PackState {
                     generated.as_deref(),
                 )?;
                 Ok(Loaded {
-                    creation_count,
+                    discovery,
                     templates,
                     scan_sequence,
                     repository,
@@ -855,7 +862,7 @@ impl PackState {
         loaded.repository.set_selected(&loaded.selected);
         self.committed_config = loaded.repository.config();
         self.repository
-            .accept_scan(loaded.repository, loaded.creation_count);
+            .accept_scan(loaded.repository, loaded.discovery);
         let old = std::mem::replace(&mut self.data, Arc::new(loaded.data));
         // 主控线程从这一刻起读新的一代；后台线程和连接任务下一件活起读新的；岛在下一次
         // 派出时带上新的一代，一刻之内从头到尾读同一代。

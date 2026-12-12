@@ -61,7 +61,7 @@ fn actual(folder: &Path, id: &str) -> (Value, PackConfig) {
         .collect();
     let target = "file/new_pack";
     let before = repo.pack(target).is_some();
-    repo.list_created();
+    repo.reload();
     let discovery = [
         before,
         repo.pack(target).is_some(),

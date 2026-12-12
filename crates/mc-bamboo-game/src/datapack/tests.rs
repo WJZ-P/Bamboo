@@ -578,6 +578,33 @@ fn datapack_create_is_available_after_listing_and_reload_can_enable_it() {
 }
 
 #[test]
+fn datapack_listing_rediscovers_files_without_installing_resources() {
+    let packs = Packs::new("list-refresh");
+    packs.pack("old");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let config = world.global.packs.config();
+    let generation = Arc::clone(&world.global.packs.data);
+    packs.pack("added");
+    world.run("execute store result score #available x run datapack list available");
+    assert_eq!(world.score("#available"), Some(1));
+    assert!(world.global.packs.repository.pack("file/added").is_some());
+    std::fs::remove_file(packs.0.join("old/pack.mcmeta")).unwrap();
+    world.run("execute store result score #enabled x run datapack list enabled");
+    assert_eq!(world.score("#enabled"), Some(1));
+    assert!(!world.global.packs.repository.is_selected("file/old"));
+    packs.pack("another");
+    world.run("execute store result score #both x run datapack list");
+    assert_eq!(world.score("#both"), Some(3));
+    assert_eq!(world.global.packs.config(), config);
+    assert!(Arc::ptr_eq(&world.global.packs.data, &generation));
+    world.run(r#"datapack enable "file/added""#);
+    world.global.packs.wait_for_reload();
+    assert!(world.global.packs.repository.is_selected("file/added"));
+}
+
+#[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");
     for (name, value) in [("low", 1), ("high", 2)] {

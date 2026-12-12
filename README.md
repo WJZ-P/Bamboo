@@ -2439,7 +2439,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `filter`（屏蔽排在下面的包里命中的资源）都生效。启用顺序按 `MinecraftServer.configurePackRepository`：
   `level.dat` 的 `DataPacks.Enabled` 在前，新出现且不在 `Disabled` 里的包按 id 顺序接在后面；启用列表在存档时
   写回 `level.dat`（等于缺省值时不写这个键）。
-- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。命令只定「选哪些包」
+- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。列包时重新扫描目录和归档，保留仍存在的已选包，不修改存档配置。重载和启停命令只定「选哪些包」
   并立刻发成功反馈；发现包、读文件、编译函数在后台线程 `bamboo-datapack` 上做，结果在之后某一刻的刻首一次换进来
   （世界线程不等 IO）。换代后的第一刻跑 `#minecraft:load`。
 - **函数**：`data/<命名空间>/function/**.mcfunction` 在加载时一次编译成指令序列——每一行解析成参数值加动作指针，
@@ -2560,7 +2560,6 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
   `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
 - `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。
-  `/datapack list` 列的是上一次发现的结果，不重新读盘（官方每次都重读）；新放进去的包要 `/reload` 才看得到。
   `/datapack create <名字> <描述>` 在世界目录下创建带元数据的目录包。列包后可以按名启用，重载会自动发现新包。
 - `execute if|unless function` 和 `execute store ... run function` 是就地嵌套跑完的（嵌套上限 64 层）；官方把它们
   排进队列。只有一个来源时顺序相同；多个来源的 `store ... run function` 时官方先对所有来源发反馈、读参数，再依次
