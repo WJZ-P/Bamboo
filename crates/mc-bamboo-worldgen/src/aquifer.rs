@@ -198,6 +198,7 @@ impl<'a> Aquifer<'a> {
     }
 
     /// `computeSubstance(x, y, z, density)`：`null` 表示用维度的默认方块（石头）。
+    #[inline]
     pub fn compute_substance(
         &mut self,
         context: &mut Context,
@@ -226,6 +227,17 @@ impl<'a> Aquifer<'a> {
             return Some(self.default_lava);
         }
 
+        self.sample_grid(context, x, y, z, density)
+    }
+
+    fn sample_grid(
+        &mut self,
+        context: &mut Context,
+        x: i32,
+        y: i32,
+        z: i32,
+        density: f64,
+    ) -> Option<u32> {
         let grid_x = grid_x(x - 5);
         let grid_y = grid_y(y + 1);
         let grid_z = grid_z(z - 5);

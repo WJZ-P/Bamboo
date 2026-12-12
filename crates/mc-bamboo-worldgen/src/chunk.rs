@@ -740,14 +740,18 @@ impl<'a> Generator<'a> {
             let block_z = chunk_z * 16 + z;
             for x in 0..16 {
                 let block_x = chunk_x * 16 + x;
-                for local_y in (0..density_height).rev() {
-                    let block_y = density_min_y + local_y;
-                    let value = f64::from(density[volume.index(x, local_y, z)]);
+                let start = volume.index(x, 0, z);
+                let column = &density[start..start + density_height as usize];
+                let slot = (x * 16 + z) as usize;
+                let rows = &mut layers[(density_min_y - min_y) as usize..];
+                for (local_y, (&value, row)) in column.iter().zip(rows).enumerate().rev() {
+                    let block_y = density_min_y + local_y as i32;
+                    let value = f64::from(value);
                     let state = aquifer
                         .compute_substance(&mut context, block_x, block_y, block_z, value)
                         .unwrap_or(self.default_block);
                     if state != self.empty {
-                        layers[(block_y - min_y) as usize][x as usize * 16 + z as usize] = state;
+                        row[slot] = state;
                         // `NoiseBasedChunkGenerator.doFill`：含水层要求流体更新、
                         // 且该状态确有流体时记进 PostProcessing。
                         // `NoiseBasedChunkGenerator.doFill`: mark the cell when the
