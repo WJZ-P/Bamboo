@@ -2255,19 +2255,42 @@ fn on_click_default_with_maps(
                 packet.input,
             );
         };
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0 {
+        let check_drops = region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0;
+        let merchant = menu
+            .merchant
+            .as_ref()
+            .filter(|_| region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TRADE) != 0)
+            .map(|state| state.villager);
+        if check_drops || merchant.is_some() {
             let mut next_menu = menu.clone();
             let mut next_inventory = player.inventory.clone();
             apply(&mut next_menu, &mut next_inventory);
-            if thrown.iter().any(|s| {
-                crate::plugin::drop_stack(
+            if let Some(villager) = merchant
+                && crate::plugin::rejects_trades(
                     &mut region.plugins,
                     region.global.time.0,
                     player,
-                    s.item,
-                    s.count,
+                    villager,
+                    &offers,
+                    &uses_before,
                 )
-            }) {
+            {
+                broadcast_full_state(region, id, &mut menu);
+                crate::merchant::send_offers(region, id, &menu);
+                region.menus.insert(id, menu);
+                return;
+            }
+            if check_drops
+                && thrown.iter().any(|s| {
+                    crate::plugin::drop_stack(
+                        &mut region.plugins,
+                        region.global.time.0,
+                        player,
+                        s.item,
+                        s.count,
+                    )
+                })
+            {
                 broadcast_full_state(region, id, &mut menu);
                 region.menus.insert(id, menu);
                 return;

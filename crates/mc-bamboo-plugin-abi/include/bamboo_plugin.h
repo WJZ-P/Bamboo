@@ -1568,6 +1568,20 @@ typedef struct BambooTradeSelect {
     int32_t item;
     int32_t count;
 } BambooTradeSelect;
+#define BAMBOO_PLAYER_TRADE ((uint16_t)120)
+typedef struct BambooPlayerTrade {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle merchant;
+    int32_t index;
+    int32_t item;
+    int32_t count;
+    int32_t cost_a;
+    int32_t count_a;
+    int32_t cost_b;
+    int32_t count_b;
+    int32_t uses;
+} BambooPlayerTrade;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

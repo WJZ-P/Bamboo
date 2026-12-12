@@ -2962,6 +2962,33 @@ macro_rules! records {
                 /// 单笔数量 / Items sold per trade.
                 count: i32,
             });
+        number!(/// 玩家与商人成交 / Player trade.
+            PLAYER_TRADE: u16 = 120);
+        record!(/// 每笔成交写回前，拒绝一笔将取消整次点击 / A refusal cancels the entire click before any trade is applied.
+            PlayerTrade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 商人 / Merchant.
+                merchant: Handle,
+                /// 交易序号，从零开始 / Zero-based offer index.
+                index: i32,
+                /// 出售的物品编号 / Result item id.
+                item: i32,
+                /// 单笔数量 / Items sold per trade.
+                count: i32,
+                /// 第一种付款物品 / First payment item.
+                cost_a: i32,
+                /// 第一种实际价格 / Adjusted first cost.
+                count_a: i32,
+                /// 第二种付款物品，没有时为零 / Second payment item or zero.
+                cost_b: i32,
+                /// 第二种付款数量 / Second cost.
+                count_b: i32,
+                /// 成交前已使用次数 / Uses before this trade.
+                uses: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

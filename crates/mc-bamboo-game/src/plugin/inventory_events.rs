@@ -32,6 +32,46 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
 }
 #[cold]
 #[inline(never)]
+pub(crate) fn rejects_trades(
+    local: &mut Option<Box<IslandPlugins>>,
+    now: i64,
+    p: &Player,
+    merchant: i32,
+    offers: &[mc_bamboo_protocol::merchant::MerchantOffer],
+    previous: &[i32],
+) -> bool {
+    offers
+        .iter()
+        .zip(previous)
+        .enumerate()
+        .any(|(index, (offer, before))| {
+            (*before..offer.uses).any(|uses| {
+                let a = &offer.base_cost_a;
+                let (cost_b, count_b) = offer.cost_b.as_ref().map_or((0, 0), |b| (b.item, b.count));
+                subject_event(
+                    local,
+                    now,
+                    p,
+                    abi::PlayerTrade {
+                        header: header::<abi::PlayerTrade>(),
+                        player: handle(p.id),
+                        merchant: handle(PlayerId(merchant)),
+                        index: index as i32,
+                        item: offer.result.item,
+                        count: offer.result.count,
+                        cost_a: a.item,
+                        count_a: crate::merchant::cost_count(offer, a),
+                        cost_b,
+                        count_b,
+                        uses,
+                    },
+                )
+            })
+        })
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn trade_select(
     r: &mut Region,
     id: PlayerId,
