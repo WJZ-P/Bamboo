@@ -38138,7 +38138,49 @@ public final class MobOracle {
             all.add(sweep);
         }
 
+        private static void combatFooting(List<Sc> all) {
+            for (String floor : new String[] {"slab", "snow", "ladder", "water", "swim", "boat"}) {
+                Sc sc = new Sc("hurt_pvp_on_" + floor, 28);
+                sc.meleeTrace = true;
+                sc.trace = true;
+                sc.player();
+                double y = 64.0;
+                switch (floor) {
+                    case "slab" -> {
+                        sc.block(4, 64, 0, Blocks.STONE_SLAB.defaultBlockState());
+                        y += 0.5;
+                    }
+                    case "snow" -> {
+                        sc.block(4, 64, 0, Blocks.SNOW.defaultBlockState()
+                                .setValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS, 4));
+                        y += 0.375;
+                    }
+                    case "ladder" -> {
+                        for (int h = 64; h <= 66; h++) {
+                            sc.block(4, h, 1, Blocks.STONE.defaultBlockState());
+                            sc.block(4, h, 0, Blocks.LADDER.defaultBlockState());
+                        }
+                        y += 1.0;
+                    }
+                    case "water", "swim" -> {
+                        if (floor.equals("swim")) {
+                            y += 1.0;
+                            sc.block(4, 66, 0, Blocks.WATER.defaultBlockState());
+                        }
+                        sc.block(4, 64, 0, Blocks.WATER.defaultBlockState());
+                        sc.block(4, 65, 0, Blocks.WATER.defaultBlockState());
+                    }
+                    case "boat" -> sc.entity("oak_boat", 4.5, 64.0, 0.5);
+                }
+                sc.player(4.5, y, 0.5, 90.0F, 0.0F);
+                if (floor.equals("boat")) sc.interact(2, 1, 0, MAIN, false);
+                sc.attackPlayer(20, 0, 1);
+                all.add(sc);
+            }
+        }
+
         private static void damage(List<Sc> all) {
+            combatFooting(all);
             meleeAttacks(all);
             movingTargets(all);
             Sc generic = new Sc("hurt_generic", 6);
@@ -39181,6 +39223,11 @@ public final class MobOracle {
                                 buf.release();
                             }
                         }
+                    }
+                    if (scene.name.startsWith("player_event_hurt_pvp_on_") && tick == 20
+                            && (players.get(1).hurtTime == 0
+                                    || (scene.name.endsWith("_boat") && !players.get(1).isPassenger()))) {
+                        throw new IllegalStateException(scene.name);
                     }
                     if (scene.name.equals("player_event_hurt_pvp_critical") && tick == 21
                             && players.get(1).getHealth() != 9.5F) throw new IllegalStateException(scene.name);

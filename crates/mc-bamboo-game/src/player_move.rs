@@ -491,6 +491,9 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         if let Some(player) = players.get_mut(&id) {
             let sample = PlayerBlocks::new(chunks, block_entities);
             update_body(player, &sample);
+            if player.motion.tick_count == 0 && crate::player_glide::on_climbable(player, &sample) {
+                player.motion.travel_active = true;
+            }
             let in_boat = player
                 .riding
                 .vehicle
@@ -586,11 +589,7 @@ fn travel_velocity(
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
 ) -> Option<(emission::Emission, Vec3)> {
-    if player.sync.flying
-        || player.sync.is_fall_flying()
-        || player.motion.no_physics
-        || player.motion.was_touching_water
-    {
+    if player.sync.flying || player.sync.is_fall_flying() || player.motion.no_physics {
         player.motion.travel_active = false;
         return None;
     }
@@ -602,6 +601,24 @@ fn travel_velocity(
     if v.y.abs() < 0.003 {
         v.y = 0.0;
     }
+    let in_water = player.motion.was_touching_water;
+    if !in_water && crate::player_glide::on_climbable(player, blocks) {
+        player.motion.fall_distance = 0.0;
+        let limit = f64::from(0.15_f32);
+        v.x = v.x.clamp(-limit, limit);
+        v.z = v.z.clamp(-limit, limit);
+        v.y = v.y.max(-limit);
+        if v.y < 0.0
+            && player.sync.shift_key_down
+            && !blocks
+                .state(BlockPos::containing(player.position()))
+                .is(blocks::SCAFFOLDING)
+        {
+            v.y = 0.0;
+        }
+    }
+    let falling = v.y <= 0.0;
+    let grounded = player.on_ground;
     let modified = |factor: f32, modifier: f32| (1.0 - (1.0 - factor) * modifier).clamp(0.0, 1.0);
     let friction = if player.on_ground {
         let pos = player.position();
@@ -632,8 +649,39 @@ fn travel_velocity(
         v.y = 0.0;
     }
     let mut gravity = player.attributes.value(attribute::GRAVITY);
-    if v.y <= 0.0 && player.effects.has(mob_effect::SLOW_FALLING) {
+    if (if in_water { falling } else { v.y <= 0.0 }) && player.effects.has(mob_effect::SLOW_FALLING)
+    {
         gravity = gravity.min(0.01);
+    }
+    if step.vertical_collision_below == Some(true) && v.x == 0.0 && v.z == 0.0 {
+        player.motion.travel_active = false;
+    }
+    if in_water {
+        let sprint = player.sync.is_sprinting();
+        let mut drag = if sprint { 0.9_f32 } else { 0.8_f32 };
+        let mut efficiency = player
+            .attributes
+            .value(attribute::WATER_MOVEMENT_EFFICIENCY) as f32;
+        if !grounded {
+            efficiency *= 0.5;
+        }
+        if efficiency > 0.0 {
+            drag += (0.546_000_06 - drag) * efficiency;
+        }
+        if player.effects.has(mob_effect::DOLPHINS_GRACE) {
+            drag = 0.96;
+        }
+        v = v.multiply(f64::from(drag), f64::from(0.8_f32), f64::from(drag));
+        if gravity != 0.0 && !sprint {
+            let sink = v.y - gravity / 16.0;
+            v.y = if falling && (v.y - 0.005).abs() >= 0.003 && sink.abs() < 0.003 {
+                -0.003
+            } else {
+                sink
+            };
+        }
+        player.motion.delta = v;
+        return emission.map(|event| (event, end));
     }
     if let Some(level) = player.effects.amplifier(mob_effect::LEVITATION) {
         v.y += (0.05 * (f64::from(level) + 1.0) - v.y) * 0.2;
@@ -643,43 +691,51 @@ fn travel_velocity(
     let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
     let drag = f64::from(friction * modified(0.91, modifier));
     player.motion.delta = v.multiply(drag, f64::from(modified(0.98, modifier)), drag);
-    if step.vertical_collision_below == Some(true) && v.x == 0.0 && v.z == 0.0 {
-        player.motion.travel_active = false;
-    }
     emission.map(|event| (event, end))
 }
 
-/// 静止玩家站在整块上时，`travelInAir` 每次碰地后从零减去重力，再乘空气阻力。
-/// 只在近战要读受击前的速度时补算；刚入场的第一步还没发生向下碰撞。
-///
-/// For a stationary player on a full block, travel in air applies gravity and drag
-/// from rest after each downward collision. Compute it only for melee. The first
-/// step after joining has not collided downwards yet.
+/// 静止玩家碰地后从零应用重力和阻力，按需补算。第一刻还没向下碰撞。
+/// Compute idle velocity from rest after a collision. The first tick has not collided yet.
 pub(crate) fn melee_motion(chunks: &ChunkStore, player: &Player) -> (Vec3, bool) {
     let motion = &player.motion;
     let raw = (motion.delta, player.on_ground);
     if motion.tick_count == 0
         || motion.delta != Vec3::default()
         || player.riding.is_passenger()
-        || motion.was_touching_water
         || player.sync.flying
         || player.sync.is_fall_flying()
         || motion.no_physics
         || player.effects.has(mob_effect::LEVITATION)
-        || player.position().y.fract() != 0.0
     {
         return raw;
     }
-    let below = BlockPos::containing(player.position()).below();
-    if !chunks
-        .block(below)
-        .is_some_and(|state| BlockState(state).is_collision_shape_full_block())
-    {
+    if !supported(chunks, player) {
         return raw;
     }
     let grounded =
         player.on_ground || (motion.received_move_packets == 0 && motion.tick_count >= 2);
     (riding_travel_delta(player), grounded)
+}
+
+fn supported(chunks: &ChunkStore, player: &Player) -> bool {
+    let at = player.position();
+    if at.y.fract() == 0.0
+        && block_state(chunks, BlockPos::containing(at).below()).is_collision_shape_full_block()
+    {
+        return true;
+    }
+    let mut slab = movement_box(player);
+    slab.max_y = slab.min_y;
+    slab.min_y -= 1.0e-6;
+    !no_block_collision(
+        slab,
+        move_context(player),
+        CollisionBlocks {
+            block_at: |pos| block_state(chunks, pos),
+            piston_at: |_| None,
+            shulker_at: |_| None,
+        },
+    )
 }
 
 /// 骑着的玩家在 `ServerPlayer.doTick` 之后的服务端速度。`Entity.rideTick` 先把速度清零，
@@ -1567,6 +1623,7 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
         feet_state.fluid().is_water()
     };
     let on_climbable = crate::player_glide::on_climbable(player, blocks);
+    player.motion.travel_active |= on_climbable;
     let swimming = !fall_flying && player.motion.body_height == SWIMMING_BODY && !player.on_ground;
     let move_state = crate::stats::movement::MoveState {
         swimming,
@@ -2099,6 +2156,14 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool
     // and suppresses splash; otherwise dry -> wet after the first tick emits `SPLASH`.
     let in_water = !in_boat && touches_fluid(player, blocks, fluid_tags::WATER);
     let splashed = in_water && !prev && player.motion.water_checked;
+    if in_water
+        && !prev
+        && !in_boat
+        && !player.riding.is_passenger()
+        && !supported(blocks.chunks, player)
+    {
+        player.motion.travel_active = true;
+    }
     player.motion.was_touching_water = in_water;
     player.motion.water_checked = true;
     let swimming = if player.sync.flying {
