@@ -56,7 +56,13 @@ struct EntityFrame {
     level: i32,
     #[serde(default)]
     xp: i32,
+    #[serde(default)]
+    reputation: i32,
+    #[serde(default)]
+    prices: Vec<[i32; 4]>,
 }
+
+const CURER: [u8; 16] = ((3_u128 << 64) | 4).to_be_bytes();
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -128,6 +134,11 @@ impl Report {
     pub(super) fn replay_zombie_villager(&mut self, case: &Case) {
         self.cases += 1;
         let mut level = case.level();
+        if case.name.ends_with("_discount") {
+            let mut player = super::bat::player_view((1 << 24) + 1024, [4.5, 61.0, 0.5]);
+            player.uuid = Some(CURER);
+            level.players.push(player);
+        }
         // 改坏确认 3：把加速方块挪到范围外一格（只留 x=5），等价于把扫描
         // 半径写小一格；官方仍看见 x=4 那一格，倒计时必然分叉。
         // Breakage 3: move the speed-up block one cell out of range (keep x=5),
@@ -220,7 +231,7 @@ impl Report {
                     {
                         mc_bamboo_blocks::entity::mob::zombie_villager::start_converting(
                             mob,
-                            Some([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4]),
+                            Some(CURER),
                             30,
                             case.difficulty,
                         );
@@ -380,7 +391,17 @@ fn frame_of(
                 conversion_time: 0,
                 level: 0,
                 xp: 0,
+                reputation: 0,
+                prices: Vec::new(),
             };
+            if mob.mob_type == MobType::Villager && case.name.ends_with("_discount") {
+                let mut healed = mob.villager.clone();
+                frame.reputation = healed.reputation(&CURER);
+                healed.offers = Some(super::villager::price_offers());
+                healed.update_special_prices(frame.reputation, None);
+                frame.prices =
+                    super::villager::quoted_prices(healed.offers.as_deref().unwrap_or_default());
+            }
             if mob.mob_type == MobType::ZombieVillager {
                 frame.converting = mob.zombie_villager.converting;
                 frame.conversion_time = mob.zombie_villager.conversion_time;

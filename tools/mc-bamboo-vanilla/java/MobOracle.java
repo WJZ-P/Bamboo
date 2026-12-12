@@ -24284,7 +24284,7 @@ public final class MobOracle {
                 "zombie_villager_infect_normal_false", "zombie_villager_infect_hard",
                 "zombie_villager_cure_bars", "zombie_villager_cure_bed",
                 "zombie_villager_cure_plain", "zombie_villager_cure_no_weakness",
-                "zombie_villager_cure_far",
+                "zombie_villager_cure_far", "zombie_villager_cure_discount",
                 "zombie_villager_sunburn");
         int cases = 0;
         for (String name : names) {
@@ -24450,6 +24450,14 @@ public final class MobOracle {
                 startConverting(patient, new java.util.UUID(3L, 4L), 30);
             }
         }
+        ServerPlayer curer = null;
+        if (name.endsWith("_discount")) {
+            curer = new ServerPlayer(official.server, world, new GameProfile(new UUID(3, 4), "Curer"),
+                    ClientInformation.createDefault());
+            curer.setPos(4.5, 61.0, 0.5);
+            world.playersList().add(curer);
+        }
+        boolean discounted = false;
         var frames = new StringBuilder("[");
         for (int tick = 0; tick <= ticks; tick++) {
             world.levelEvents.clear();
@@ -24496,6 +24504,16 @@ public final class MobOracle {
                             .append(",\"level\":").append(zv.getVillagerData().level())
                             .append(",\"xp\":").append(zv.getVillagerXp());
                 }
+                if (curer != null && entity instanceof Villager healed) {
+                    healed.setOffers(priceOffers());
+                    Method prices = Villager.class.getDeclaredMethod("updateSpecialPrices", Player.class);
+                    prices.setAccessible(true);
+                    prices.invoke(healed, curer);
+                    int reputation = healed.getPlayerReputation(curer);
+                    frames.append(",\"reputation\":").append(reputation)
+                            .append(",\"prices\":").append(quotedPrices(healed.getOffers()));
+                    discounted = reputation > 0 && healed.getOffers().getFirst().getCostA().getCount() < 10;
+                }
                 frames.append('}');
             }
             frames.append("],\"levelEvents\":[");
@@ -24507,6 +24525,7 @@ public final class MobOracle {
                     .append(",\"removed\":").append(tracked.stream().filter(net.minecraft.world.entity.Entity::isRemoved).count())
                     .append('}');
         }
+        if (curer != null && !discounted) throw new AssertionError(name + " no cure discount");
         frames.append(']');
         return "{\"type\":\"zombieVillager\",\"name\":" + jsonString(name)
                 + ",\"difficulty\":" + difficulty
@@ -29361,7 +29380,8 @@ public final class MobOracle {
      * regeneration and health. Bamboo replays the same scene bit for bit.
      */
     private static int playVillagerTrade(Official official, Writer out, String only) throws Exception {
-        String[] scenes = {"villager_trade_follow", "villager_trade_restock", "villager_trade_levelup"};
+        String[] scenes = {"villager_trade_follow", "villager_trade_restock", "villager_trade_demand",
+                "villager_trade_levelup"};
         int count = 0;
         for (String name : scenes) {
             if (!selected(out, only, name)) continue;
@@ -29381,6 +29401,31 @@ public final class MobOracle {
             offers.add(offer);
         }
         return offers;
+    }
+
+    private static net.minecraft.world.item.trading.MerchantOffers priceOffers() {
+        var offers = new net.minecraft.world.item.trading.MerchantOffers();
+        for (int[] pair : new int[][] {{10, 10}, {10, 1}, {60, 12}, {2, 6}}) {
+            var offer = new net.minecraft.world.item.trading.MerchantOffer(
+                    new net.minecraft.world.item.trading.ItemCost(Items.EMERALD, pair[0]),
+                    new ItemStack(Items.APPLE), 12, 1, 0.05F);
+            for (int i = 0; i < pair[1]; i++) offer.increaseUses();
+            offers.add(offer);
+        }
+        return offers;
+    }
+
+    private static JsonArray quotedPrices(net.minecraft.world.item.trading.MerchantOffers offers) {
+        var prices = new JsonArray();
+        for (var offer : offers) {
+            var entry = new JsonArray();
+            entry.add(offer.getUses());
+            entry.add(offer.getDemand());
+            entry.add(offer.getSpecialPriceDiff());
+            entry.add(offer.getCostA().getCount());
+            prices.add(entry);
+        }
+        return prices;
     }
 
     private static String offersDigest(net.minecraft.world.item.trading.MerchantOffers offers) {
@@ -29409,7 +29454,8 @@ public final class MobOracle {
             }
 
             boolean follow = name.equals("villager_trade_follow");
-            boolean restock = name.equals("villager_trade_restock");
+            boolean demand = name.equals("villager_trade_demand");
+            boolean restock = demand || name.equals("villager_trade_restock");
             boolean levelup = name.equals("villager_trade_levelup");
             long clockStart = 2000L;
             int totalTicks = levelup ? 260 : (follow ? 120 : 90);
@@ -29471,7 +29517,7 @@ public final class MobOracle {
                 v.setHealth(10.0F);
                 v.setVillagerXp(9); // 9 + offer.xp(2) = 11 >= 10 → 升级
             }
-            v.setOffers(restock ? tradeOffers(3, 1) : tradeOffers(0));
+            v.setOffers(demand ? priceOffers() : restock ? tradeOffers(3, 1) : tradeOffers(0));
             world.tracked.add(v);
 
             StringBuilder frames = new StringBuilder("[");
@@ -29533,8 +29579,12 @@ public final class MobOracle {
                         .append(",\"regen\":").append(regen == null ? -1 : regen.getDuration())
                         .append(",\"health\":").append(Float.floatToRawIntBits(v.getHealth()))
                         .append(",\"offers\":").append(offersDigest(v.getOffers()))
+                        .append(",\"prices\":").append(quotedPrices(v.getOffers()))
                         .append(",\"trading\":").append(v.getTradingPlayer() != null ? 1 : 0)
                         .append("}");
+            }
+            if (demand && v.getOffers().getFirst().getCostA().getCount() <= 10) {
+                throw new AssertionError(name + " expected higher price after restocking");
             }
             frames.append(']');
 

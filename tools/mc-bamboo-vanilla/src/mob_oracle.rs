@@ -8946,17 +8946,15 @@ fn behavior_matrix_names_match_registered_scenes() {
             }
         }
     }
-    for row in include_str!("../../../docs/village-world-coverage.md")
-        .lines()
-        .filter(|row| row.starts_with("| "))
-        .skip(1)
-    {
+    let village = include_str!("../../../docs/village-world-coverage.md");
+    let (mut ticks, mut events) = (0, 0);
+    for row in village.lines().filter(|row| row.starts_with("| ")).skip(1) {
         let cells: Vec<_> = row.split('|').map(str::trim).collect();
         assert_eq!(cells.len(), 7, "{row}");
-        assert!(matches!(cells[3], "逐刻" | "逐事件" | "缺"), "{row}");
-        if cells[3] == "缺" {
-            assert!(cells[4].is_empty(), "{row}");
-            continue;
+        match cells[3] {
+            "逐刻" => ticks += 1,
+            "逐事件" => events += 1,
+            _ => panic!("missing village coverage: {row}"),
         }
         for entry in cells[4].split('、') {
             let name = entry
@@ -8970,6 +8968,10 @@ fn behavior_matrix_names_match_registered_scenes() {
             }
         }
     }
+    assert!(village.contains(&format!(
+        "共 {} 项，逐刻 {ticks} 项，逐事件 {events} 项。",
+        ticks + events
+    )));
     assert!(
         missing.is_empty(),
         "unregistered scene prefixes: {missing:?}"

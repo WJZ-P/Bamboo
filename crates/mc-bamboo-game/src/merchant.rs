@@ -921,11 +921,16 @@ fn spawn_trade_xp(region: &mut Region, villager_id: i32, amount: i32, reward_exp
     crate::interaction::send_effects(region, None, &effects);
 }
 
-/// `MerchantOffer.getModifiedCostCount`。
-pub(crate) fn cost_count(offer: &MerchantOffer, cost: &ItemCost) -> i32 {
-    let demand = (cost.count * offer.demand) as f32 * offer.price_multiplier;
-    let extra = demand.floor().max(0.0) as i32;
-    (cost.count + extra + offer.special_price_diff).clamp(1, cost_stack_max(cost))
+/// `MerchantOffer.getModifiedCostCount` 计算需求与折扣生效后的第一项实付数量。
+///
+/// First input count after applying demand, special price and the stack limit.
+pub fn cost_count(offer: &MerchantOffer, cost: &ItemCost) -> i32 {
+    let demand = cost.count.wrapping_mul(offer.demand) as f32 * offer.price_multiplier;
+    let extra = mc_bamboo_core::mth::floor_f32(demand).max(0);
+    cost.count
+        .wrapping_add(extra)
+        .wrapping_add(offer.special_price_diff)
+        .clamp(1, cost_stack_max(cost))
 }
 
 fn cost_stack_max(cost: &ItemCost) -> i32 {
@@ -1147,6 +1152,12 @@ mod tests {
         assert_eq!(cost_count(&offer, &offer.base_cost_a), 5);
         offer.special_price_diff = -2;
         assert_eq!(cost_count(&offer, &offer.base_cost_a), 3);
+        // imul 和 iadd 都在截到物品堆叠上限前按 32 位回绕。
+        // imul and iadd wrap at 32 bits before applying the stack limit.
+        offer.demand = i32::MAX;
+        assert_eq!(cost_count(&offer, &offer.base_cost_a), 2);
+        offer.special_price_diff = i32::MAX;
+        assert_eq!(cost_count(&offer, &offer.base_cost_a), 1);
         let _ = empty_menu();
     }
 

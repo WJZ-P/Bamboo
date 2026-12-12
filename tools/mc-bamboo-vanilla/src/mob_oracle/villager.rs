@@ -1698,6 +1698,7 @@ pub(super) struct VillagerTradeFrame {
     regen: i32,
     health: i64,
     offers: [i64; 4],
+    prices: Vec<[i32; 4]>,
     trading: i32,
 }
 
@@ -1717,6 +1718,33 @@ fn trade_offer(uses: i32) -> mc_bamboo_protocol::merchant::MerchantOffer {
     }
 }
 
+pub(super) fn price_offers() -> Vec<mc_bamboo_protocol::merchant::MerchantOffer> {
+    [(10, 10), (10, 1), (60, 12), (2, 6)]
+        .into_iter()
+        .map(|(count, uses)| {
+            let mut offer = trade_offer(uses);
+            offer.base_cost_a.count = count;
+            offer
+        })
+        .collect()
+}
+
+pub(super) fn quoted_prices(
+    offers: &[mc_bamboo_protocol::merchant::MerchantOffer],
+) -> Vec<[i32; 4]> {
+    offers
+        .iter()
+        .map(|o| {
+            [
+                o.uses,
+                o.demand,
+                o.special_price_diff,
+                mc_bamboo_game::merchant::cost_count(o, &o.base_cost_a),
+            ]
+        })
+        .collect()
+}
+
 impl Report {
     /// 逐刻重放交易场景，附带 5 处 `--break-self-test` 改坏确认：
     /// `vt_no_follow` / `vt_no_close` / `vt_no_restock` / `vt_no_levelup` / `vt_no_orb_rng`。
@@ -1729,7 +1757,8 @@ impl Report {
         let break_test = break_test.as_deref();
         let name = case.name.as_str();
         let follow = name == "villager_trade_follow";
-        let restock = name == "villager_trade_restock";
+        let demand = name == "villager_trade_demand";
+        let restock = demand || name == "villager_trade_restock";
         let levelup = name == "villager_trade_levelup";
 
         let mut blocks_map = std::collections::HashMap::new();
@@ -1814,7 +1843,9 @@ impl Report {
                 mob.y_head_rot_o = 0.0;
                 mob.y_body_rot = 0.0;
                 mob.y_body_rot_o = 0.0;
-                mob.villager.offers = Some(if restock {
+                mob.villager.offers = Some(if demand {
+                    price_offers()
+                } else if restock {
                     vec![trade_offer(3), trade_offer(1)]
                 } else {
                     vec![trade_offer(0)]
@@ -1966,6 +1997,13 @@ impl Report {
                 self.mismatch(format!(
                     "{} tick {tick} offers: official {:?}, bamboo {:?}",
                     case.name, expected.offers, ours_offers
+                ));
+            }
+            let prices = quoted_prices(offers);
+            if prices != expected.prices {
+                self.mismatch(format!(
+                    "{} tick {tick} prices: official {:?}, bamboo {prices:?}",
+                    case.name, expected.prices
                 ));
             }
             let ours_trading = i32::from(mob.villager.is_trading());
