@@ -34,7 +34,7 @@ use mc_bamboo_data::{
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
-        AttributeModifier, AttributeOperation, AttributeSnapshot, GameMode, UpdateAttributes,
+        AttributeModifier, AttributeOperation, AttributeSnapshot, GameMode, Pose, UpdateAttributes,
     },
 };
 
@@ -239,8 +239,9 @@ fn transient_modifiers(player: &Player, on_solid_for_frost: bool) -> Vec<(i32, M
     if player.game_mode == GameMode::Creative {
         mods.extend(creative_modifiers());
     }
-    // 潜行隐藏路标发送距离。
-    if player.sync.is_crouching() {
+    // 官方看当前姿势。睡眠、滑翔等姿势优先于潜行键。
+    // The current pose wins over the sneak key when sleeping or gliding.
+    if player.sync.pose(player.motion.is_fall_flying_pose()) == Pose::Crouching {
         mods.push(crouch_waypoint_modifier());
     }
     // 疾跑加速。
@@ -703,6 +704,47 @@ mod tests {
                 .modifier("minecraft:creative_mode_block_range")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn locator_range_tracks_pose_in_every_game_mode() {
+        let key = attribute::WAYPOINT_TRANSMIT_RANGE;
+        let modifier = "minecraft:waypoint_transmit_range_crouch";
+        for mode in [
+            GameMode::Survival,
+            GameMode::Creative,
+            GameMode::Adventure,
+            GameMode::Spectator,
+        ] {
+            let mut p = player(mode);
+            p.attributes.set_base(key, 37.0);
+            crate::entity_sync::set_shift_key_down(&mut p, true);
+            p.sync.flying = true;
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 37.0);
+
+            p.sync.flying = false;
+            for _ in 0..2 {
+                rebuild_player(&mut p, false);
+                let range = p.attributes.get(key).unwrap();
+                let m = range.modifier(modifier).unwrap();
+                assert_eq!(m.amount, -1.0);
+                assert_eq!(m.operation, Operation::AddMultipliedTotal);
+                assert!(!m.permanent);
+                assert_eq!(range.value(), 0.0);
+            }
+            p.sync.sleeping = true;
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 37.0);
+            assert!(p.attributes.get(key).unwrap().modifier(modifier).is_none());
+
+            p.sync.sleeping = false;
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 0.0);
+            crate::entity_sync::set_shift_key_down(&mut p, false);
+            rebuild_player(&mut p, false);
+            assert_eq!(p.attributes.value(key), 37.0);
+        }
     }
 
     #[test]

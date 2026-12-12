@@ -4016,7 +4016,13 @@ pub fn replay_player_attributes(scene: &ReplayAttrScene) -> ReplayAttrResult {
     if scene.sprinting {
         player.sync.shared_flags |= ENTITY_FLAG_SPRINTING;
     }
-    player.sync.shift_key_down = scene.crouching;
+    // 场景给的是最终蹲姿。旁观者创建时默认飞行，单独按潜行键只会下降。
+    // The scene specifies the resulting pose. Spectators start flying and the
+    // sneak key alone would only descend.
+    if scene.crouching {
+        player.sync.flying = false;
+        entity_sync::set_shift_key_down(&mut player, true);
+    }
     player.environment.ticks_frozen = scene.ticks_frozen;
 
     // 0=MainHand(36), 1=OffHand(45), 2=Feet(8), 3=Legs(7), 4=Chest(6), 5=Head(5)。
