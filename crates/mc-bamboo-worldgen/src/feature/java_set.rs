@@ -443,13 +443,32 @@ impl Bin {
 }
 
 enum Bucket {
+    Empty,
+    Single(Pos),
     List(Vec<Pos>),
     Tree(Box<Bin>),
 }
 
 impl Bucket {
+    // 单元素桶最常见，第二个坐标进入同一个桶时才分配链表。
+    // Singletons dominate. Allocate a list only when a second position shares the bin.
+    fn append(&mut self, pos: Pos, hash: u32) {
+        match self {
+            Self::Empty => *self = Self::Single(pos),
+            Self::Single(first) => {
+                let mut list = Vec::with_capacity(4);
+                list.extend([*first, pos]);
+                *self = Self::List(list);
+            }
+            Self::List(list) => list.push(pos),
+            Self::Tree(tree) => tree.insert_node(pos, hash),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
+            Self::Empty => 0,
+            Self::Single(_) => 1,
             Self::List(list) => list.len(),
             Self::Tree(tree) => tree.order.len(),
         }
@@ -457,6 +476,8 @@ impl Bucket {
 
     fn iter(&self) -> impl Iterator<Item = Pos> + '_ {
         (0..self.len()).map(|i| match self {
+            Self::Empty => unreachable!(),
+            Self::Single(pos) => *pos,
             Self::List(list) => list[i],
             Self::Tree(tree) => tree.nodes[tree.order[i]].pos,
         })
@@ -464,6 +485,8 @@ impl Bucket {
 
     fn contains(&self, pos: Pos) -> bool {
         match self {
+            Self::Empty => false,
+            Self::Single(first) => *first == pos,
             Self::List(list) => list.contains(&pos),
             Self::Tree(tree) => {
                 let key = Node::new(pos, spread(vec3i_hash(pos)));
@@ -530,7 +553,7 @@ impl JavaPosSet {
     /// Returns true for a newly inserted position.
     pub fn insert(&mut self, pos: Pos) -> bool {
         if self.buckets.is_empty() {
-            self.buckets.resize_with(16, || Bucket::List(Vec::new()));
+            self.buckets.resize_with(16, || Bucket::Empty);
         }
         let cap = self.buckets.len();
         let hash = spread(vec3i_hash(pos));
@@ -538,17 +561,14 @@ impl JavaPosSet {
         if bucket.contains(pos) {
             return false;
         }
-        match bucket {
-            Bucket::Tree(tree) => tree.insert_node(pos, hash),
-            Bucket::List(list) => {
-                list.push(pos);
-                if list.len() > TREEIFY_THRESHOLD {
-                    if cap >= MIN_TREEIFY_CAPACITY {
-                        *bucket = Bucket::from_half(std::mem::take(list), true);
-                    } else {
-                        self.resize();
-                    }
-                }
+        bucket.append(pos, hash);
+        if let Bucket::List(list) = bucket
+            && list.len() > TREEIFY_THRESHOLD
+        {
+            if cap >= MIN_TREEIFY_CAPACITY {
+                *bucket = Bucket::from_half(std::mem::take(list), true);
+            } else {
+                self.resize();
             }
         }
         self.len += 1;
@@ -560,7 +580,7 @@ impl JavaPosSet {
 
     fn resize(&mut self) {
         let cap = self.buckets.len();
-        let new = (0..cap * 2).map(|_| Bucket::List(Vec::new())).collect();
+        let new = (0..cap * 2).map(|_| Bucket::Empty).collect();
         let old = std::mem::replace(&mut self.buckets, new);
         for (i, bucket) in old.into_iter().enumerate() {
             if bucket.len() == 0 {
@@ -576,10 +596,15 @@ impl JavaPosSet {
                 } else {
                     bucket
                 };
+            } else if !tree {
+                for pos in bucket.iter() {
+                    let hash = spread(vec3i_hash(pos));
+                    self.buckets[i + (hash as usize & cap)].append(pos, hash);
+                }
             } else {
                 let (hi, lo): (Vec<_>, Vec<_>) = bucket.iter().partition(|&p| high(p));
                 for (slot, half) in [(i, lo), (i + cap, hi)] {
-                    let treeify = tree && half.len() > UNTREEIFY_THRESHOLD;
+                    let treeify = half.len() > UNTREEIFY_THRESHOLD;
                     self.buckets[slot] = Bucket::from_half(half, treeify);
                 }
             }
@@ -592,11 +617,17 @@ impl JavaPosSet {
         let bucket = self.buckets.iter_mut().find(|b| b.len() != 0)?;
         self.len -= 1;
         Some(match bucket {
+            Bucket::Empty => unreachable!(),
+            Bucket::Single(pos) => {
+                let first = *pos;
+                *bucket = Bucket::Empty;
+                first
+            }
             Bucket::List(list) => list.remove(0),
             Bucket::Tree(tree) => {
                 let pos = tree.remove_first();
                 if tree.order.is_empty() {
-                    *bucket = Bucket::List(Vec::new());
+                    *bucket = Bucket::Empty;
                 }
                 pos
             }
@@ -629,6 +660,29 @@ mod tests {
         // Negative coordinates and overflow wrap at 32 bits.
         assert_eq!(vec3i_hash((0, 0, 0)), 0);
         assert_eq!(vec3i_hash((-1, 0, 0)), -1);
+    }
+
+    #[test]
+    fn short_chains_preserve_order_on_pop_spill_and_split() {
+        let mut set = JavaPosSet::new();
+        let pos = |x| (x, 0, 0);
+        assert!(set.insert(pos(0)));
+        assert_eq!(set.pop_first(), Some(pos(0)));
+        assert!(set.insert(pos(0)));
+        assert!(set.insert(pos(16)));
+        assert_eq!(set.pop_first(), Some(pos(0)));
+        assert!(!set.insert(pos(16)));
+        for x in [32, 48, 64] {
+            assert!(set.insert(pos(x)));
+        }
+        assert_eq!(set.to_vec(), [16, 32, 48, 64].map(pos));
+        set.resize();
+        for x in [32, 64, 16, 48] {
+            assert_eq!(set.pop_first(), Some(pos(x)));
+            assert!(!set.contains(pos(x)));
+        }
+        assert!(set.is_empty());
+        assert_eq!(set.pop_first(), None);
     }
 
     #[test]
