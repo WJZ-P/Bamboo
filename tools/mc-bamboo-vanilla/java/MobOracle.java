@@ -38216,7 +38216,7 @@ public final class MobOracle {
                 shoot.setAccessible(true);
                 shoot.invoke(Items.CROSSBOW, player, shot, 0, 3.15F, 1.0F, 0.0F, null);
             } else {
-                float power = name.endsWith("_bow") ? BowItem.getPowerForTime(17) * 3.0F
+                float power = name.endsWith("_bow") || name.endsWith("_projectile_protection") ? BowItem.getPowerForTime(17) * 3.0F
                         : name.endsWith("_trident") ? 2.5F : 1.5F;
                 shot.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0F, power, 1.0F);
             }
@@ -38269,7 +38269,64 @@ public final class MobOracle {
             }
         }
 
+        private static void combatModifiers(List<Sc> all) {
+            for (String kind : new String[] {"strength", "weakness", "resistance", "knockback",
+                    "fire_aspect", "thorns", "thorns_return", "toughness", "protection", "combined", "fire_protection",
+                    "projectile_protection", "blast_protection"}) {
+                Sc sc = new Sc("hurt_pvp_modifier_" + kind, kind.startsWith("fire_") ? 90 : 34);
+                sc.meleeTrace = true;
+                JsonObject attacker = sc.player();
+                JsonObject defender = sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+                if (kind.equals("projectile_protection") || kind.equals("blast_protection")) {
+                    enchant(give(defender, "chest", Items.DIAMOND_CHESTPLATE, 1), kind, 4);
+                    if (kind.equals("projectile_protection")) {
+                        give(attacker, "main", Items.BOW, 1);
+                        give(attacker, "off", Items.ARROW, 1);
+                        sc.useItem(1, 0, MAIN).release(18, 0);
+                    } else {
+                        give(attacker, "main", Items.WIND_CHARGE, 1);
+                        sc.useItem(15, 0, MAIN);
+                    }
+                    all.add(sc);
+                    continue;
+                }
+                if (kind.startsWith("fire_")) sc.watch(4, 63, 0);
+                JsonObject weapon = give(attacker, "main", Items.DIAMOND_SWORD, 1);
+                switch (kind) {
+                    case "fire_protection" -> {
+                        enchant(weapon, "fire_aspect", 2);
+                        enchant(give(defender, "chest", Items.IRON_CHESTPLATE, 1), kind, 4);
+                    }
+                    case "strength", "weakness" -> attacker.addProperty("effect", kind);
+                    case "resistance" -> defender.addProperty("effect", kind);
+                    case "knockback", "fire_aspect" -> enchant(weapon, kind, 2);
+                    case "thorns_return" -> {
+                        enchant(give(defender, "chest", Items.IRON_CHESTPLATE, 1), "thorns", 3);
+                        enchant(give(defender, "head", Items.IRON_HELMET, 1), "thorns", 3);
+                        enchant(give(defender, "feet", Items.IRON_BOOTS, 1), "thorns", 3);
+                    }
+                    case "thorns" -> enchant(give(defender, "chest", Items.IRON_CHESTPLATE, 1), kind, 3);
+                    case "toughness" -> give(defender, "chest", Items.DIAMOND_CHESTPLATE, 1);
+                    case "protection" -> enchant(give(defender, "chest", Items.IRON_CHESTPLATE, 1), kind, 3);
+                    case "combined" -> {
+                        attacker.addProperty("effect", "strength");
+                        defender.addProperty("effect", "resistance");
+                        enchant(give(defender, "chest", Items.DIAMOND_CHESTPLATE, 1), "protection", 4);
+                        enchant(give(defender, "head", Items.DIAMOND_HELMET, 1), "protection", 3);
+                    }
+                }
+                sc.attackPlayer(20, 0, 1);
+                all.add(sc);
+            }
+        }
+
+        private static void enchant(JsonObject item, String key, int level) {
+            item.addProperty("enchantment", key);
+            item.addProperty("level", level);
+        }
+
         private static void damage(List<Sc> all) {
+            combatModifiers(all);
             rangedAttacks(all);
             maceSmash(all);
             combatFooting(all);
@@ -38523,7 +38580,7 @@ public final class MobOracle {
             return written;
         }
 
-        private static ItemStack stack(JsonObject item) {
+        private static ItemStack stack(Official official, JsonObject item) {
             ItemStack stack = new ItemStack(BuiltInRegistries.ITEM.byId(item.get("item").getAsInt()),
                     item.get("count").getAsInt());
             int potion = item.get("potion").getAsInt();
@@ -38533,6 +38590,13 @@ public final class MobOracle {
             }
             int damage = item.get("damage").getAsInt();
             if (damage > 0) stack.setDamageValue(damage);
+            if (item.has("enchantment")) {
+                var registry = official.registries.lookupOrThrow(Registries.ENCHANTMENT);
+                var enchantment = registry.get(Identifier.withDefaultNamespace(item.get("enchantment").getAsString()))
+                        .orElseThrow();
+                stack.enchant(enchantment, item.get("level").getAsInt());
+                item.addProperty("enchantmentId", registry.getId(enchantment.value()));
+            }
             return stack;
         }
 
@@ -38854,10 +38918,16 @@ public final class MobOracle {
                         int index = slot.equals("main") ? selected
                                 : slot.equals("off") ? net.minecraft.world.entity.player.Inventory.SLOT_OFFHAND
                                 : selected + Integer.parseInt(slot.substring("hotbar".length()));
-                        player.getInventory().setItem(index, stack(item));
+                        player.getInventory().setItem(index, stack(official, item));
                     } else {
-                        player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.byName(slot), stack(item));
+                        player.setItemSlot(net.minecraft.world.entity.EquipmentSlot.byName(slot), stack(official, item));
                     }
+                }
+                if (spec.has("effect")) {
+                    var effect = BuiltInRegistries.MOB_EFFECT.get(Identifier.withDefaultNamespace(spec.get("effect").getAsString()))
+                            .orElseThrow();
+                    player.addEffect(new MobEffectInstance(effect, 200));
+                    spec.addProperty("effectId", BuiltInRegistries.MOB_EFFECT.getId(effect.value()));
                 }
                 player.initInventoryMenu();
                 world.playersList().add(player);
@@ -39137,7 +39207,8 @@ public final class MobOracle {
                 // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
                 // players share a chunk and start tracking one another on tick 2, after the first batch.
                 if (trackers != null) trackers.sync(tick);
-                if (scene.name.startsWith("player_event_hurt_pvp_shot_")) {
+                if (scene.name.startsWith("player_event_hurt_pvp_shot_")
+                        || scene.name.endsWith("_projectile_protection") || scene.name.endsWith("_blast_protection")) {
                     for (Entity entity : world.tracked) {
                         if (entity.tickCount == 0 && entity instanceof net.minecraft.world.entity.projectile.Projectile shot) {
                             seedShot(scene.name, players.get(0), shot);
@@ -39308,6 +39379,11 @@ public final class MobOracle {
                         state.add(Float.floatToRawIntBits(getFloat(LivingEntity.class, player, "lastHurt")));
                         state.add(player.isBlocking() ? 1 : 0);
                         state.add(player.getCooldowns().isOnCooldown(new ItemStack(Items.SHIELD)) ? 1 : 0);
+                        var entries = (List<?>) get(net.minecraft.world.damagesource.CombatTracker.class,
+                                player.getCombatTracker(), "entries");
+                        float taken = entries.isEmpty() ? 0.0F
+                                : ((net.minecraft.world.damagesource.CombatEntry) entries.getLast()).damage();
+                        state.add(Float.floatToRawIntBits(taken));
                         states.add(state);
                         for (byte[] raw : connections.get(i).bytes.takeRaw()) {
                             // 两侧实体编号不同，按收件人和目标下标比较速度包原始字节。
@@ -39323,6 +39399,8 @@ public final class MobOracle {
                             }
                         }
                     }
+                    if (scene.name.equals("player_event_hurt_pvp_modifier_thorns_return") && tick == 20
+                            && players.get(0).hurtTime == 0) throw new IllegalStateException(scene.name);
                     if (scene.name.equals("player_event_hurt_pvp_shot_wind_jump")) {
                         if ((tick == 16 && players.get(0).getDeltaMovement().y <= 0.0)
                                 || players.get(0).getHealth() != 20.0F) throw new IllegalStateException(scene.name);

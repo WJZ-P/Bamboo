@@ -80,9 +80,9 @@ pub struct PlayerEventTick {
     pub frozens: Vec<i32>,
     /// `freezeTrace` 场景的逐刻血量。 / Health per tick in a `freezeTrace` scene.
     pub healths: Vec<f32>,
-    /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位、上次伤害位、格挡和盾牌冷却。
-    /// Each player's health bits, hurt time, damage cooldown, velocity bits, last hit bits, blocking and shield cooldown.
-    pub melee_states: Vec<[i64; 9]>,
+    /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位、上次伤害位、格挡、盾牌冷却、减伤后的伤害位。
+    /// Each player's health bits, hurt time, damage cooldown, velocity bits, last hit bits, blocking, shield cooldown and damage bits after mitigation.
+    pub melee_states: Vec<[i64; 10]>,
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
@@ -390,6 +390,17 @@ fn stack(item: &Value) -> Result<ItemStack, String> {
         let (added, removed) = patch.to_opaque();
         stack.added = added;
         stack.removed = removed;
+    }
+    if item.get("enchantmentId").is_some() {
+        let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(
+                int(item, "enchantmentId")?,
+                int(item, "level")?,
+            )])),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
     }
     let damage = int(item, "damage")?;
     if damage > 0 {
@@ -896,6 +907,15 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         .ok_or_else(|| format!("unknown slot {name:?}"))?;
                     *slot = stack(item)?;
                 }
+            }
+            if spec.get("effectId").is_some() {
+                player
+                    .effects
+                    .add(mc_bamboo_blocks::entity::mob::effects::EffectInstance::new(
+                        int(spec, "effectId")?,
+                        200,
+                    ));
+                crate::player_attributes::rebuild_player(&mut player, false);
             }
             player.motion.mark_loaded();
             if !definitions.is_empty() {
@@ -1428,6 +1448,12 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         player
                             .cooldowns
                             .is_on_cooldown(mc_bamboo_data::items::SHIELD, None),
+                    ),
+                    i64::from(
+                        player
+                            .combat_entries
+                            .last()
+                            .map_or(0, |entry| entry.damage.to_bits()),
                     ),
                 ]);
                 collect_player_motion(&mut motion_packets, &frames[index], &senders, index)?;

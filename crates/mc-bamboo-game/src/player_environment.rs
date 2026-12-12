@@ -102,17 +102,18 @@ impl Environment {
     }
 }
 
-/// `Entity.igniteForTicks`：只在现有剩余刻数更短时延长。
-///
-/// `Entity.igniteForTicks`: only extends a shorter remaining burn.
+/// 以刻数点燃玩家。 / Ignite a player for a duration in ticks.
 pub(crate) fn ignite_for_ticks(region: &mut Region, id: PlayerId, ticks: i32) {
     if let Some(player) = region.players.get_mut(&id) {
         ignite_player(player, ticks);
     }
 }
 
-/// `Entity.igniteForTicks` 落在一名玩家上：剩余刻数更短才延长，然后 `clearFreeze`。
+/// `LivingEntity.igniteForTicks` 先按属性缩放并向上取整，再交给 Entity 延长燃烧、清除冻结。
+/// Scale and round up before extending the burn and clearing freeze.
 pub(crate) fn ignite_player(player: &mut Player, ticks: i32) {
+    let burning = player.attributes.value(attribute::BURNING_TIME);
+    let ticks = mc_bamboo_core::mth::ceil(f64::from(ticks) * burning);
     if player.environment.remaining_fire_ticks < ticks {
         set_player_fire_ticks(player, ticks);
     }
@@ -517,11 +518,7 @@ fn in_rain(region: &mut Region, [feet, top]: [BlockPos; 2]) -> bool {
 /// rounded up, then `Entity.igniteForTicks`.
 fn ignite_player_for_seconds(player: &mut Player, seconds: f32) {
     let ticks = mc_bamboo_core::mth::floor_f32(seconds * 20.0);
-    let burning = player.attributes.value(attribute::BURNING_TIME);
-    ignite_player(
-        player,
-        mc_bamboo_core::mth::ceil(f64::from(ticks) * burning),
-    );
+    ignite_player(player, ticks);
 }
 
 /// 收集器的五种效果落在玩家身上。
@@ -949,7 +946,14 @@ fn play_landing_sound(region: &mut Region, id: PlayerId, sound: u16, volume: f32
 /// One environment tick: the equivalent split of the two official base ticks.
 pub(crate) fn tick_environment(region: &mut Region) {
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
-    tick_environment_players(region, &ids);
+    for id in ids {
+        tick_player(region, id);
+        // LivingEntity.baseTick 在 Entity.baseTick 的燃烧伤害之后才减 hurtTime。
+        // LivingEntity.baseTick decrements hurtTime after the fire damage in Entity.baseTick.
+        if let Some(player) = region.players.get_mut(&id) {
+            player.health.tick_hurt_time();
+        }
+    }
 }
 
 /// 只推进给定玩家（对拍假世界里的观察者不参与）。
