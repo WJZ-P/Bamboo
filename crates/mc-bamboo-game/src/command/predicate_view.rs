@@ -737,6 +737,14 @@ impl LevelView for CommandLevel<'_> {
     /// `clockManager().getInstance(clock).totalTicks()`，`time_check` 用。
     ///
     /// `clockManager().getInstance(clock).totalTicks()` for `time_check`.
+    fn environment_attribute(
+        &self,
+        name: &str,
+        origin: Option<(i32, i32, i32)>,
+    ) -> Option<serde_json::Value> {
+        self.chunks().environment_attribute(name, origin)
+    }
+
     fn clock_time(&self, clock: &str) -> Option<i64> {
         self.region
             .global

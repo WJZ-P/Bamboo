@@ -7,6 +7,8 @@
 //! Loot uses the table's `random_sequence` and does not touch `level.random`.
 //! Each dropped stack then draws three position doubles from `level.random`.
 
+mod environment;
+
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::{BlockState, World};
@@ -356,6 +358,14 @@ impl LevelView for ChunkLevel<'_> {
         Some(self.global?.time.0)
     }
 
+    fn environment_attribute(
+        &self,
+        name: &str,
+        origin: Option<(i32, i32, i32)>,
+    ) -> Option<serde_json::Value> {
+        self.attribute(name, origin)
+    }
+
     fn clock_time(&self, clock: &str) -> Option<i64> {
         self.global?
             .clocks()
@@ -380,6 +390,23 @@ mod tests {
         region.global.end_clock.total_ticks = 17;
         region.global.sky_darken = 11;
         let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        let origin = Some((0, 80, 0));
+        assert_eq!(
+            drops.environment_attribute("gameplay/sky_light_level", None),
+            Some(serde_json::json!(4.0))
+        );
+        assert_eq!(
+            drops.environment_attribute("minecraft:gameplay/creaking_active", origin),
+            Some(serde_json::json!(true))
+        );
+        assert_eq!(
+            drops.environment_attribute("minecraft:gameplay/creaking_active", None),
+            Some(serde_json::json!(false))
+        );
+        assert_eq!(
+            drops.environment_attribute("visual/moon_phase", origin),
+            Some(serde_json::json!("full_moon"))
+        );
         assert_eq!(drops.day_time(), Some(18000));
         assert_eq!(drops.game_time(), Some(42));
         assert_eq!(drops.clock_time("minecraft:the_end"), Some(17));

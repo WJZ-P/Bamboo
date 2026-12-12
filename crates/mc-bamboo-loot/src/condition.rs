@@ -428,7 +428,12 @@ impl LootCondition {
                             "environment attribute `{attribute}` is not provided by the level view"
                         ))
                     })?;
-                Ok(actual == *value)
+                // 数值型环境属性按 Float 的位模式比较，JSON 文本按双精度解析。
+                // Numeric attributes compare as Float, while JSON numbers parse as doubles.
+                Ok(match (actual.as_f64(), value.as_f64()) {
+                    (Some(a), Some(b)) => (a as f32).to_bits() == (b as f32).to_bits(),
+                    _ => actual == *value,
+                })
             }
             Self::Unsupported(what) => Err(LootError::Unsupported(what.clone())),
         }

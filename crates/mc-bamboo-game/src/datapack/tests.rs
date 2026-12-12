@@ -3014,3 +3014,36 @@ fn bed_rules_separate_the_spawn_criterion_from_successful_sleep() {
         );
     }
 }
+
+#[test]
+fn environment_predicates_use_the_active_timeline_in_commands() {
+    let packs = Packs::new("environment_predicates");
+    packs.pack("sky");
+    packs.write(
+        "sky/data/minecraft/timeline/day.json",
+        r#"{"clock":"minecraft:overworld","period_ticks":24000,"tracks":{
+            "minecraft:gameplay/monsters_burn":{"keyframes":[{"ticks":0,"value":false}]},
+            "minecraft:gameplay/cat_waking_up_gift_chance":{"keyframes":[{"ticks":0,"value":0.7}]}
+        }}"#,
+    );
+    for (id, attr, value) in [
+        ("burn", "monsters_burn", "false"),
+        ("gift", "cat_waking_up_gift_chance", "0.7"),
+    ] {
+        packs.write(&format!("sky/data/test/predicate/{id}.json"),
+            &format!(r#"{{"type":"minecraft:environment_attribute_check","attribute":"minecraft:gameplay/{attr}","value":{value}}}"#));
+    }
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .unwrap()
+        .set_total_ticks(6000);
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    world.run("execute if predicate test:burn run scoreboard players set #burn x 1");
+    world.run("execute if predicate test:gift run scoreboard players set #gift x 1");
+    assert_eq!(world.score("#burn"), Some(1));
+    assert_eq!(world.score("#gift"), Some(1));
+}
