@@ -2716,6 +2716,20 @@ public final class MobOracle {
             crossbow.mob(93, 0.5, 64.0, 0.5, 0.0F, 4125L, 2);
             crossbow.player(4.5, 64.0, 0.5, Items.AIR);
             scenes.add(crossbow);
+            // 拿弩的猪灵装填完朝 8 格外的玩家射箭，再装填再射。猪灵换成 `OraclePiglin`：射击走官方
+            // `performCrossbowAttack`，只是箭从岛种子源取种子（官方实体的随机源不带种子），所以箭
+            // 的散布、命中后玩家掉的血和击退、弩的耐久、装填和发射的时刻都能逐刻比。
+            // A crossbow piglin loads and shoots a player 8 blocks away, then reloads and
+            // shoots again. The piglin is an `OraclePiglin`: shooting is vanilla
+            // `performCrossbowAttack` except the arrow seeds from the island seed source
+            // (vanilla entity randoms are unseeded), so the spread, the player's damage and
+            // knockback, the crossbow's durability and the load / shot ticks are compared.
+            Scene shoot = new Scene("piglin_crossbow_shoot").ticks(120).difficulty(2).drops();
+            shoot.realPlayers = true;
+            Scenes.ground(shoot, 16);
+            shoot.mob(93, 0.5, 64.0, 0.5, 0.0F, 4127L, 2);
+            shoot.player(8.5, 64.0, 0.5, Items.AIR);
+            scenes.add(shoot);
             // 地上一堆金锭：看见、走过去捡一个、拿在副手看 119 刻，然后朝玩家扔出换来的东西。
             // A stack of gold ingots: seen, walked to, one picked up and admired in the off
             // hand for 119 ticks, then the barter is thrown toward the player.
@@ -2922,6 +2936,14 @@ public final class MobOracle {
                         .anyMatch(json -> json.contains("\"item\":") && !json.contains("\"item\":" + gold + ","));
                 if (spawns != null && !thrown) {
                     throw new IllegalStateException(name + " never threw a barter");
+                }
+            }
+            if (name.equals("piglin_crossbow_shoot")) {
+                long arrows = spawns == null ? 0 : spawns.stream().flatMap(java.util.List::stream)
+                        .filter(json -> json.contains("\"kind\":\"other\"")).count();
+                if (arrows < 2 || !(players.getFirst().getHealth() < scene.playerHealth)) {
+                    throw new IllegalStateException(name + " shot " + arrows
+                            + " arrows, player health " + players.getFirst().getHealth());
                 }
             }
             if (name.equals("piglin_zombify") && !mobs.stream().allMatch(Entity::isRemoved)) {
@@ -9698,6 +9720,50 @@ public final class MobOracle {
             this.onCrossbowAttackPerformed();
         }
     }
+    /**
+     * 射箭对拍用的猪灵：`performRangedAttack` 照 `Piglin` 字节码走
+     * `CrossbowAttackMob.performCrossbowAttack`（力度 1.6），只是 `performShooting` 用带种子的
+     * `SeedCrossbow`，箭的随机源和 UUID 从岛种子源取。
+     *
+     * The piglin for shooting replays: `performRangedAttack` follows the `Piglin` bytecode
+     * through `CrossbowAttackMob.performCrossbowAttack` (power 1.6), except that
+     * `performShooting` runs on a seeded `SeedCrossbow`, so the arrow's random and UUID come
+     * from the island seed source.
+     */
+    private static final class OraclePiglin extends net.minecraft.world.entity.monster.piglin.Piglin {
+        private SeedCrossbow crossbow;
+
+        private OraclePiglin(FakeLevel level) {
+            super(EntityTypes.PIGLIN, level);
+        }
+
+        static OraclePiglin create(FakeLevel level) throws Exception {
+            OraclePiglin piglin = new OraclePiglin(level);
+            unfreezeItems();
+            try {
+                piglin.crossbow = new SeedCrossbow(new Item.Properties().durability(465)
+                        .setId(net.minecraft.resources.ResourceKey.create(Registries.ITEM,
+                                net.minecraft.resources.Identifier.withDefaultNamespace("crossbow"))),
+                        level.entitySeeds);
+            } finally {
+                freezeItems();
+            }
+            return piglin;
+        }
+
+        @Override
+        public void performRangedAttack(LivingEntity target, float power) {
+            InteractionHand hand = net.minecraft.world.entity.projectile.ProjectileUtil
+                    .getWeaponHoldingHand(this, Items.CROSSBOW);
+            ItemStack used = this.getItemInHand(hand);
+            if (used.getItem() instanceof CrossbowItem) {
+                this.crossbow.performShooting(this.level(), this, hand, used, 1.6F,
+                        this.rangedAttackUncertainty(this.level()), this.getTarget());
+            }
+            this.onCrossbowAttackPerformed();
+        }
+    }
+
     private static final class OracleStray extends net.minecraft.world.entity.monster.skeleton.Stray {
         OracleStray(FakeLevel level) {
             super(EntityTypes.STRAY, level);
@@ -39747,6 +39813,12 @@ public final class MobOracle {
                 new java.util.ArrayList<>();
         int spellFangsCount = 0;
         int spellArrowsCount = 0;
+        // 猪灵射箭场景里射出的箭：和 Bamboo 的实体表一样按生成顺序逐刻 tick，能打中玩家。
+        // Arrows shot in the piglin shooting scene: ticked in spawn order like Bamboo's entity
+        // table, so they can hit the player.
+        boolean tickArrows = scene.name.equals("piglin_crossbow_shoot");
+        java.util.List<net.minecraft.world.entity.projectile.arrow.AbstractArrow> arrowList =
+                new java.util.ArrayList<>();
         boolean spellVexCharged = false;
         StringBuilder splits = new StringBuilder("[[]");
         java.util.List<Mob> mobs = new java.util.ArrayList<>();
@@ -39799,7 +39871,8 @@ public final class MobOracle {
                 // 93 猪灵、94 猪灵蛮兵：「年龄」那一列按位带幼年 / 武器 / 不免疫僵尸化，见 `PiglinScenes`。
                 // 93 piglin, 94 piglin brute: the age column carries baby / weapon / not
                 // immune bits, see `PiglinScenes`.
-                case 93 -> new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, level);
+                case 93 -> scene.name.equals("piglin_crossbow_shoot") ? OraclePiglin.create(level)
+                        : new net.minecraft.world.entity.monster.piglin.Piglin(EntityTypes.PIGLIN, level);
                 case 94 -> new net.minecraft.world.entity.monster.piglin.PiglinBrute(EntityTypes.PIGLIN_BRUTE, level);
                 case 51 -> new net.minecraft.world.entity.monster.Witch(EntityTypes.WITCH, level);
                 case 52 -> new net.minecraft.world.entity.monster.zombie.Drowned(EntityTypes.DROWNED, level);
@@ -40537,6 +40610,14 @@ public final class MobOracle {
                 fangs.tick();
             }
             fangsList.removeIf(Entity::isRemoved);
+            for (var arrow : new java.util.ArrayList<>(arrowList)) {
+                if (arrow.isRemoved()) continue;
+                // `commonTick` 加 `tickCount`：命中判定的外扩 `computeMargin` 看它。
+                // `commonTick` bumps `tickCount`, which `computeMargin` reads for the hit test.
+                arrow.commonTick();
+                arrow.tick();
+            }
+            arrowList.removeIf(Entity::isRemoved);
             for (Mob mob : mobs) {
                 if (mob instanceof net.minecraft.world.entity.monster.Vex vex && vex.isCharging()) {
                     spellVexCharged = true;
@@ -40753,8 +40834,12 @@ public final class MobOracle {
                         fangsList.add(fangs);
                         level.tracked.add(fangs);
                         spellFangsCount++;
-                    } else if (born instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow) {
+                    } else if (born instanceof net.minecraft.world.entity.projectile.arrow.AbstractArrow arrow) {
                         spellArrowsCount++;
+                        if (tickArrows) {
+                            arrowList.add(arrow);
+                            level.tracked.add(arrow);
+                        }
                     }
                 }
             }
