@@ -207,18 +207,18 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
+    let tick = |threads, region: &mut Region| {
+        let activations = run_owned_entity_ticks(threads, region, pool);
+        // 拾取在连接刻的 ServerPlayer.doTick，晚于 ServerLevel.tick 中全部实体的移动。
+        // The connection calls ServerPlayer.doTick after every entity has moved in ServerLevel.tick.
+        crate::drops::pickup_nearby(region);
+        activations
+    };
     if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
-        let activations = region
-            .entities
-            .hooks
-            .clone()
-            .scope(|| run_owned_entity_ticks(0, region, pool));
+        let activations = region.entities.hooks.clone().scope(|| tick(0, region));
         return (activations, true);
     }
-    (
-        run_owned_entity_ticks(entity_threads, region, pool),
-        entity_threads == 0,
-    )
+    (tick(entity_threads, region), entity_threads == 0)
 }
 
 fn run_owned_entity_ticks(
@@ -226,10 +226,6 @@ fn run_owned_entity_ticks(
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
-    // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
-    // Players are not in the entity list. Vanilla players usually tick before later items,
-    // so pickup sees the item where it was before this tick's movement.
-    crate::drops::pickup_before_entities(region);
     // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
     // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
     sync_minecart_rider_intents(region);

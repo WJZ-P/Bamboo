@@ -56,7 +56,7 @@ pub(super) struct PlayerEventsCase {
     #[serde(default, rename = "mobHits")]
     mob_hits: Vec<Vec<[i64; 11]>>,
     #[serde(default, rename = "mobDrops")]
-    mob_drops: Vec<Vec<[i32; 2]>>,
+    mob_drops: Vec<Vec<[i64; 8]>>,
     #[serde(default, rename = "motionPackets")]
     motion_packets: Vec<Vec<Vec<u8>>>,
     #[serde(default, rename = "hitPackets")]

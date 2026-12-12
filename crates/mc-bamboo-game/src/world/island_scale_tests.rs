@@ -75,7 +75,7 @@ fn harness(groups: usize) -> Harness {
 fn measure(groups: usize) -> (f64, f64) {
     let mut server = harness(groups);
     for _ in 0..WARMUP {
-        crate::drops::pickup_before_entities(server.region());
+        crate::drops::pickup_nearby(server.region());
         let (mut level, ticks) = server.region().block_level();
         let _ = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
     }
@@ -83,7 +83,7 @@ fn measure(groups: usize) -> (f64, f64) {
     let mut tick = Duration::ZERO;
     for _ in 0..TICKS {
         let start = Instant::now();
-        crate::drops::pickup_before_entities(server.region());
+        crate::drops::pickup_nearby(server.region());
         let mid = Instant::now();
         let (mut level, ticks) = server.region().block_level();
         let _ = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
@@ -229,7 +229,7 @@ fn pickup_uses_only_nearby_items_in_uid_order() {
 
     // 捡起是逐刻跑的；反复跑直到近处两件都不在了，远处的必须还在。
     for _ in 0..20 {
-        crate::drops::pickup_before_entities(server.region());
+        crate::drops::pickup_nearby(server.region());
         let (mut level, ticks) = server.region().block_level();
         let _ = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
     }
@@ -260,7 +260,7 @@ fn pickup_candidates_stay_identical_after_ticks() {
     server.tick();
     let _ = client.take_frames();
     for _ in 0..12 {
-        crate::drops::pickup_before_entities(server.region());
+        crate::drops::pickup_nearby(server.region());
         let (mut level, ticks) = server.region().block_level();
         let _ = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
         let region = server.region();

@@ -87,8 +87,9 @@ pub struct PlayerEventTick {
     pub melee_states: Vec<[i64; 15]>,
     /// 生物血量、受击量、实际伤害、计时、缓慢、速度。 / Mob health, incoming and applied damage, timers, slowness and motion.
     pub mob_hits: Vec<[i64; 11]>,
-    /// 按生成次序的掉落物类型和数量。 / Item type and count for each drop in spawn order.
-    pub mob_drops: Vec<[i32; 2]>,
+    /// 物品编号和数量（经验球用 -1 和经验值），再接位置和速度的原始位。
+    /// Item id and count (-1 and value for an orb), then raw position and velocity bits.
+    pub mob_drops: Vec<[i64; 8]>,
     /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
     /// Each motion packet as recipient index, target index and encoded velocity.
     pub motion_packets: Vec<Vec<u8>>,
@@ -1678,9 +1679,22 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         let mut mob_drops = Vec::new();
         if scene.get("traceMobHits").and_then(Value::as_bool) == Some(true) {
             for entity in region.entities.iter() {
-                if let mc_bamboo_blocks::entity::EntityKind::Item(item) = &entity.kind {
-                    mob_drops.push([item.stack.item, item.stack.count]);
-                }
+                use mc_bamboo_blocks::entity::EntityKind;
+                let (kind, count) = match &entity.kind {
+                    EntityKind::Item(item) => (item.stack.item, item.stack.count),
+                    EntityKind::ExperienceOrb(orb) => (-1, orb.value),
+                    _ => continue,
+                };
+                mob_drops.push([
+                    i64::from(kind),
+                    i64::from(count),
+                    entity.position.x.to_bits() as i64,
+                    entity.position.y.to_bits() as i64,
+                    entity.position.z.to_bits() as i64,
+                    entity.delta.x.to_bits() as i64,
+                    entity.delta.y.to_bits() as i64,
+                    entity.delta.z.to_bits() as i64,
+                ]);
             }
             for &uid in &uids {
                 let Some(entity) = region.entities.get(uid) else {

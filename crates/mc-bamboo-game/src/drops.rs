@@ -196,12 +196,12 @@ fn spawn_thrown(region: &mut Region, id: PlayerId, stack: ItemStack, from_hand: 
     });
 }
 
-/// 实体 tick 之前，玩家碰得到的物品先捡起来。
+/// `Player.aiStep` 按这一刻移动后的位置处理拾取和触碰。
 ///
-/// Items a player is touching are picked up before entity ticks.
-pub(crate) fn pickup_before_entities(region: &mut Region) {
-    // 官方 `Player.tick` 先减拾取冷却，实体再碰玩家。
-    // Vanilla `Player.tick` decrements the pickup cooldown before entities touch players.
+/// Player.aiStep handles pickups and touches at the positions after entity movement.
+pub(crate) fn pickup_nearby(region: &mut Region) {
+    // `Player.tick` 先减经验拾取冷却，再由玩家触碰实体。
+    // Player.tick decrements the experience cooldown before the player touches entities.
     for player in region.players.values_mut() {
         if player.take_xp_delay > 0 {
             player.take_xp_delay -= 1;
@@ -613,7 +613,7 @@ pub fn replay_arrow_pickup(
     // A picked-up arrow leaves the table at once; read it back from the departure
     // log as it was when it left (vanilla reads the removed arrow).
     region.entities.log_departures(true);
-    pickup_before_entities(&mut region);
+    pickup_nearby(&mut region);
     let mut departed = region.entities.log_departures(false);
     let entity = region
         .entities
@@ -714,7 +714,7 @@ mod tests {
         })
         .expect("a pufferfish is a mob");
         region.entities.spawn(fish);
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         let player = &region.players[&id];
         assert_eq!(player.health.health, 17.5);
         assert!(
@@ -745,7 +745,7 @@ mod tests {
             Vec3::new(0.9, 64.0, 0.5),
         );
         region.entities.spawn(fish);
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         let player = &region.players[&id];
         assert_eq!(player.health.health, 20.0);
         assert!(
@@ -805,7 +805,7 @@ mod tests {
             });
         }
         region.pending_triggers.clear();
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         let fired: Vec<(i32, &str, serde_json::Value)> = region
             .pending_triggers
             .iter()
@@ -863,7 +863,7 @@ mod tests {
         let creative = embed(Pickup::CreativeOnly, 0, &mut region);
         let ready = embed(Pickup::Allowed, 0, &mut region);
 
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         for stays in [refused, shaky, creative] {
             assert!(!region.entities.get(stays).unwrap().removed);
         }
@@ -880,7 +880,7 @@ mod tests {
         );
 
         region.players.get_mut(&id).unwrap().game_mode = GameMode::Creative;
-        pickup_before_entities(&mut region);
+        pickup_nearby(&mut region);
         assert!(region.entities.get(creative).is_none(), "捡起的箭当场离表");
         assert_eq!(
             region.players[&id]

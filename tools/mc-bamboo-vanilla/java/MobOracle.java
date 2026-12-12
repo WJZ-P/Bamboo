@@ -39089,6 +39089,7 @@ public final class MobOracle {
             world.gameEventLog = new ArrayList<>();
             world.gameEventSources = true;
             world.respawnsPlayers = true;
+            world.seedMobDrops = scene.mobHits;
             world.liveBlocks = scene.liveBlocks;
             // 真的 `ServerLevel` 构造器就建好 `sleepStatus`；第二名玩家换游戏模式时
             // `updateSleepingPlayerList` 要用它。
@@ -39237,6 +39238,7 @@ public final class MobOracle {
                 entity.setId(FIRST_ID + i);
                 if (scene.mobHits && entity instanceof Mob mob) {
                     put(LivingEntity.class, mob, "combatTracker", new HitTracker(mob));
+                    world.entitySeeds.nextLong();
                 }
                 setRandom(entity, spec.has("seed") ? spec.get("seed").getAsLong() : ENTITY_RANDOM_SEED + 100 + i);
                 world.tracked.add(entity);
@@ -39720,10 +39722,22 @@ public final class MobOracle {
                     mobHits.add(hits);
                     JsonArray drops = new JsonArray();
                     for (Entity entity : world.tracked) {
-                        if (entity instanceof net.minecraft.world.entity.item.ItemEntity item && !item.isRemoved()) {
+                        if (entity.isRemoved()) continue;
+                        JsonArray drop;
+                        if (entity instanceof net.minecraft.world.entity.item.ItemEntity item) {
                             ItemStack stack = item.getItem();
-                            drops.add(spawnInts(BuiltInRegistries.ITEM.getId(stack.getItem()), stack.getCount()));
-                        }
+                            drop = spawnInts(BuiltInRegistries.ITEM.getId(stack.getItem()), stack.getCount());
+                        } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
+                            drop = spawnInts(-1, orb.getValue());
+                        } else continue;
+                        Vec3 velocity = entity.getDeltaMovement();
+                        drop.add(Double.doubleToRawLongBits(entity.getX()));
+                        drop.add(Double.doubleToRawLongBits(entity.getY()));
+                        drop.add(Double.doubleToRawLongBits(entity.getZ()));
+                        drop.add(Double.doubleToRawLongBits(velocity.x));
+                        drop.add(Double.doubleToRawLongBits(velocity.y));
+                        drop.add(Double.doubleToRawLongBits(velocity.z));
+                        drops.add(drop);
                     }
                     mobDrops.add(drops);
                 }
@@ -47832,6 +47846,7 @@ public final class MobOracle {
          * right after) see it.
          */
         boolean listFresh;
+        boolean seedMobDrops;
         int hangingNextId;
         /** 钓鱼对拍：在 `addFreshEntity` 里用 `entitySeeds` 给浮漂换种、重放抛竿初速度并进 `tracked`。 */
         boolean fishingScene;
@@ -48813,7 +48828,10 @@ public final class MobOracle {
                     setRandom(entity, entitySeeds.nextLong());
                 }
             }
-            if (netherScene) {
+            // 掉落物和经验球构造时各有独立的随机源，重放掉落初速度以固定落地刻。
+            // Replay each drop's constructor draws to make the landing tick reproducible.
+            if (netherScene || (seedMobDrops && (entity instanceof net.minecraft.world.entity.item.ItemEntity
+                    || entity instanceof net.minecraft.world.entity.ExperienceOrb))) {
                 if (entity instanceof net.minecraft.world.entity.projectile.hurtingprojectile.Fireball) {
                     setRandom(entity, entitySeeds.nextLong());
                     entity.setUUID(Mth.createInsecureUUID(entity.getRandom()));
