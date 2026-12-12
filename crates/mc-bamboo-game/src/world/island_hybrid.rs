@@ -1394,6 +1394,7 @@ impl World {
             Some(Err(error)) => warn!(%error, "could not encode level data for autosave"),
             None => {}
         }
+        self.master.host.check_disk_space();
         crate::management::notify(
             &self.master.global,
             crate::management::ManagementEvent::SaveCompleted,

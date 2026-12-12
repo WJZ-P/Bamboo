@@ -505,6 +505,7 @@ public final class Probe {
             "handleAddEntity",
             "handleAddObjective",
             "handleAddTransientBlockPacket",
+            "handleLowDiskSpaceWarning",
             "handleSetDisplayObjective",
             "handleSetObjective",
             "handleSetScore",

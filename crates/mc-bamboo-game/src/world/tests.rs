@@ -2939,6 +2939,33 @@ fn d6_saves_a_chunk_with_only_a_container_edit() {
     );
 }
 
+#[test]
+fn low_disk_space_warning_is_empty_and_only_reaches_admins_below_64_mib() {
+    let mut server = Harness::new(2);
+    let admin = server.join_and_settle("Admin");
+    let builder = server.join_and_settle("Builder");
+    for (client, level) in [(&admin, 3), (&builder, 2)] {
+        server
+            .world
+            .islands
+            .region
+            .players
+            .get_mut(&client.id)
+            .unwrap()
+            .permission_level = level;
+        client.take_frames();
+    }
+    for (bytes, expected) in [(67_108_864, 0), (67_108_863, 1), (0, 1)] {
+        server.world.master.host.record_disk_space(bytes);
+        server.tick();
+        let frames = admin.take_frames();
+        let warnings = frames_with_id(&frames, 51);
+        assert_eq!(warnings.len(), expected);
+        assert!(warnings.iter().all(|frame| frame.body.is_empty()));
+        assert!(frames_with_id(&builder.take_frames(), 51).is_empty());
+    }
+}
+
 /// 没 `flush`：`save-all` 成功消息在快照都交给 IO 之后这一刻就发。
 #[test]
 fn save_all_sends_success_after_handoff() {

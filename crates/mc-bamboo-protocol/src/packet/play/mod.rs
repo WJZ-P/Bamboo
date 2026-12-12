@@ -197,6 +197,17 @@ impl ClientboundPacket for HurtAnimation {
     }
 }
 
+/// 存档卷剩余空间不足时给管理员的空包。
+/// Empty notification to administrators when the world volume is low on space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowDiskSpaceWarning;
+
+impl ClientboundPacket for LowDiskSpaceWarning {
+    const ID: i32 = clientbound::LOW_DISK_SPACE_WARNING;
+
+    fn write_body(&self, _out: &mut Vec<u8>) {}
+}
+
 /// 进入战斗，官方 `ClientboundPlayerCombatEnterPacket`。没有包体，只发给玩家自己。
 ///
 /// Vanilla `ClientboundPlayerCombatEnterPacket`: no body, only to the player.

@@ -442,6 +442,7 @@ pub(crate) struct DirectorHost {
     /// Async barrier acks (seq + ok); `World` drains them each tick to release
     /// the waiting `save-all` success/failure messages.
     flushed_barriers: Vec<(u64, bool)>,
+    low_disk_warnings: usize,
     /// 累计的写盘失败次数（每次都在 `poll_io` 记 `error!`）。关服时汇报。
     /// Count of write failures (each logged with `error!` in `poll_io`).
     io_failures: u64,
@@ -635,6 +636,7 @@ impl DirectorHost {
             acked_revisions: HashMap::new(),
             loaded_save_tick: HashMap::new(),
             flushed_barriers: Vec::new(),
+            low_disk_warnings: 0,
             io_failures: 0,
             consecutive_io_failures: 0,
             save_retry_after: 0,
@@ -1139,6 +1141,7 @@ impl DirectorHost {
         error: crate::region::chunk_content::Error,
         cancelled: bool,
     ) -> TaskResult<Box<RegionColumn>> {
+        self.check_disk_space();
         if let crate::region::chunk_content::Error::Column(
             mc_bamboo_storage::chunk_nbt::ChunkNbtError::MissingKey { registry, key },
         ) = error
@@ -1237,6 +1240,26 @@ impl DirectorHost {
     pub(crate) fn take_write_counters(&mut self) -> WriteCounters {
         self.assert_real_host();
         std::mem::take(&mut self.write_counters)
+    }
+
+    /// 与存档写同一队列，不能在世界线程上查询磁盘。
+    /// Queue alongside saves so filesystem queries stay off the world thread.
+    pub(crate) fn check_disk_space(&self) {
+        if let Some(io) = &self.io {
+            io.check_disk_space();
+        }
+    }
+
+    /// `LevelStorageAccess.checkForLowDiskSpace` 的严格下界。 / Strict threshold for usable space.
+    pub(crate) fn record_disk_space(&mut self, available: u64) {
+        if available < 64 * 1024 * 1024 {
+            self.low_disk_warnings = self.low_disk_warnings.saturating_add(1);
+        }
+    }
+
+    /// 每次触发都应告警。 / Each low-space check warns separately.
+    pub(crate) fn take_low_disk_warnings(&mut self) -> usize {
+        std::mem::take(&mut self.low_disk_warnings)
     }
 
     /// 取走这一刻收到的栅栏回执（序号 + 成功标志），由 `World` 发等在上面的消息。
@@ -4053,6 +4076,7 @@ impl DirectorHost {
                     );
                     let bytes = match error {
                         Some(message) => {
+                            self.check_disk_space();
                             tracing::warn!(%message, ?pos, generation, "chunk read failed; treating as missing");
                             None
                         }
@@ -4171,6 +4195,7 @@ impl DirectorHost {
                         }
                     }
                 }
+                Reply::DiskSpace { available } => self.record_disk_space(available),
                 Reply::Flushed { seq, ok } => {
                     // 异步栅栏的回执：World 会在本刻取走它，按 ok 发等在上面的
                     // `save-all` 成功或失败消息。
@@ -4186,6 +4211,9 @@ impl DirectorHost {
                     error,
                 } => {
                     tracing::error!(%path, %error, ?pos, ?seq, "chunk IO write failed");
+                    if pos.is_some() {
+                        self.check_disk_space();
+                    }
                     self.io_failures += 1;
                     self.consecutive_io_failures += 1;
                     let entities_only = seq.is_some_and(|seq| self.entity_only_seqs.remove(&seq));

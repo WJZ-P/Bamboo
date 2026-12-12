@@ -2775,7 +2775,9 @@ impl World {
         // Each `/save-all` waits for its own barrier, registered only after all
         // of its snapshots have been handed to IO (review 8/9).
         let mut flushed = Vec::new();
+        let mut warnings = 0;
         for host in self.master.host.iter_mut() {
+            warnings += host.take_low_disk_warnings();
             let dim = host.dim();
             for (seq, source) in host.take_ready_save_barriers() {
                 self.master.pending_save_success.push(SaveAllWait {
@@ -2789,6 +2791,9 @@ impl World {
                     .into_iter()
                     .map(|(seq, ok)| (dim, seq, ok)),
             );
+        }
+        for _ in 0..warnings {
+            self.send_low_disk_space_warning();
         }
         self.release_flushed_save_success(flushed);
         // IO 线程 panic 或通道断开是致命错误（设计稿 §14 / R12）：记日志，走关服流程，
@@ -3061,6 +3066,31 @@ impl World {
             .dim_transits
             .credits
             .publish_global(&self.master.global);
+    }
+
+    /// `DedicatedServer.sendLowDiskSpaceWarning` 按权限等级筛选，片尾和暂未交回的岛也要收到。
+    /// Filter by command level on each island, including players in the credits and away islands.
+    fn send_low_disk_space_warning(&mut self) {
+        fn send(region: &mut Region) {
+            for (&id, player) in &region.players {
+                if player.permission_level >= mc_bamboo_command::permission::ADMINS {
+                    region
+                        .links
+                        .send(id, &mc_bamboo_protocol::packet::play::LowDiskSpaceWarning);
+                }
+            }
+        }
+
+        warn!("Low disk space! Might not be able to save the world.");
+        for island in self.islands.parked_mut() {
+            send(&mut island.region);
+        }
+        let away = self.islands.away_ids();
+        if !away.is_empty() || !self.master.dim_transits.credits.is_empty() {
+            let items = vec![crate::links::FanOut::Run(std::sync::Arc::new(send))];
+            self.master.dim_transits.credits.apply_fan_out(&items);
+            self.post_fan_out(&away, items);
+        }
     }
 
     /// 主控的帧广播给所有岛和片尾表里的所有玩家（岛都停放着，等于各岛按顺序收下这封出站信）。
@@ -4490,6 +4520,7 @@ impl World {
             }
             None => true,
         };
+        self.master.host.check_disk_space();
         if !encoded {
             self.send_save_failure(source);
             return;
