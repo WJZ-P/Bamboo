@@ -776,27 +776,53 @@ fn perform_command(port: &mut GlobalPort<'_>, region: &mut Region, pos: BlockPos
 /// Restore the output receiver at hand-back. Assign a run number only when queueing.
 #[derive(Clone, Copy)]
 pub(crate) struct QueuedOutput {
-    pos: BlockPos,
+    target: OutputTarget,
     run: u64,
     pub(crate) forked: bool,
     counted: bool,
+}
+
+#[derive(Clone, Copy)]
+enum OutputTarget {
+    Block(BlockPos),
+    Minecart(PlayerId),
 }
 
 impl QueuedOutput {
     pub(crate) fn bind(region: &mut Region, id: PlayerId, counted: bool) -> Option<Self> {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        if id != BLOCK_SOURCE || command::feedback::is_silent() {
+        if command::feedback::is_silent() {
             return None;
         }
-        let pos = base_command_block::block_origin()?;
-        let record = region.command_blocks.get_mut(&pos)?;
-        if record.pending_run == 0 {
-            record.pending_run = NEXT.fetch_add(1, Ordering::Relaxed);
-        }
+        let assign = |pending: &mut u64| {
+            if *pending == 0 {
+                *pending = NEXT.fetch_add(1, Ordering::Relaxed);
+            }
+            *pending
+        };
+        let (target, run) = if id == BLOCK_SOURCE {
+            let pos = base_command_block::block_origin()?;
+            let record = region.command_blocks.get_mut(&pos)?;
+            (OutputTarget::Block(pos), assign(&mut record.pending_run))
+        } else {
+            if !matches!(
+                base_command_block::output_receiver(id),
+                Some((Owner::Minecart, _))
+            ) {
+                return None;
+            }
+            let run = region.entities.with_mut(id.0, |entity| {
+                let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind else {
+                    return None;
+                };
+                Some(assign(&mut cart.command_block.as_mut()?.pending_run))
+            })??;
+            (OutputTarget::Minecart(id), run)
+        };
         Some(Self {
-            pos,
-            run: record.pending_run,
+            target,
+            run,
             forked: crate::datapack::exec::tail_mode().forked,
             counted,
         })
@@ -808,34 +834,70 @@ impl QueuedOutput {
         source: source::Source,
         run: impl FnOnce(&mut command::CommandWorld<'_>) -> bool,
     ) -> bool {
-        let Some(record) = world
-            .command_blocks
-            .get(&self.pos)
-            .filter(|r| r.pending_run == self.run)
-        else {
-            return run(world);
+        let (id, owner, track) = match self.target {
+            OutputTarget::Block(pos) => {
+                let Some(record) = world
+                    .command_blocks
+                    .get(&pos)
+                    .filter(|r| r.pending_run == self.run)
+                else {
+                    return run(world);
+                };
+                let name = crate::block_items::custom_name(world, pos)
+                    .cloned()
+                    .unwrap_or_else(|| Component::text("@"));
+                (BLOCK_SOURCE, Owner::Block(name), record.track_output)
+            }
+            OutputTarget::Minecart(id) => {
+                let track = world
+                    .entities
+                    .with_mut(id.0, |entity| {
+                        let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &entity.kind
+                        else {
+                            return None;
+                        };
+                        cart.command_block
+                            .as_ref()
+                            .filter(|base| base.pending_run == self.run)
+                            .map(|base| base.track_output)
+                    })
+                    .flatten();
+                let Some(track) = track else {
+                    return run(world);
+                };
+                (id, Owner::Minecart, track)
+            }
         };
-        let track = record.track_output;
-        let name = crate::block_items::custom_name(world, self.pos)
-            .cloned()
-            .unwrap_or_else(|| Component::text("@"));
         let mut success = false;
-        let mut output =
-            base_command_block::capture(BLOCK_SOURCE, Owner::Block(name), track, source, || {
-                success = run(world);
-            });
-        if world
-            .command_blocks
-            .get(&self.pos)
-            .is_some_and(|r| r.pending_run == self.run)
-        {
-            // 同岛链尾预先按成功计数，跨维度链尾还未计数。
-            // Same-island tails already counted a provisional success, foreign ones did not.
-            output.successes = i32::from(success) - i32::from(self.counted);
-            let changed = output.successes != 0;
-            finish_output(world, self.pos, output);
-            if changed {
-                crate::region::block_entity_cell::set_changed(world, self.pos);
+        let mut output = base_command_block::capture(id, owner, track, source, || {
+            success = run(world);
+        });
+        // 同岛链尾预先按成功计数，跨维度链尾还未计数。
+        // Same-island tails already counted a provisional success, foreign ones did not.
+        output.successes = i32::from(success) - i32::from(self.counted);
+        match self.target {
+            OutputTarget::Block(pos) => {
+                if world
+                    .command_blocks
+                    .get(&pos)
+                    .is_some_and(|r| r.pending_run == self.run)
+                {
+                    let changed = output.successes != 0;
+                    finish_output(world, pos, output);
+                    if changed {
+                        crate::region::block_entity_cell::set_changed(world, pos);
+                    }
+                }
+            }
+            OutputTarget::Minecart(id) => {
+                world.entities.with_mut(id.0, |entity| {
+                    if let mc_bamboo_blocks::entity::EntityKind::Minecart(cart) = &mut entity.kind
+                        && let Some(base) = &mut cart.command_block
+                        && base.pending_run == self.run
+                    {
+                        crate::minecart_command::finish_output(base, output);
+                    }
+                });
             }
         }
         success

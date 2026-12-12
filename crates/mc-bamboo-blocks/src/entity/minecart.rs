@@ -319,6 +319,9 @@ pub struct CommandBlock {
     pub last_execution: i64,
     /// 是否记录世界刻号。 / Whether to remember the execution game time.
     pub update_last_execution: bool,
+    /// 仅用于识别尚未交回的命令输出，不存盘。
+    /// Identifies uncommitted command feedback and is never saved.
+    pub pending_run: u64,
     last_activated: i32,
     synced_command: String,
     synced_last_output: Option<Tag>,
@@ -333,6 +336,7 @@ impl Default for CommandBlock {
             last_output: None,
             last_execution: -1,
             update_last_execution: true,
+            pending_run: 0,
             last_activated: 0,
             synced_command: String::new(),
             synced_last_output: None,
@@ -343,6 +347,7 @@ impl Default for CommandBlock {
 impl CommandBlock {
     /// 更新命令并重置成功次数。 / Update the command and reset the success count.
     pub fn set_command(&mut self, command: String) {
+        self.pending_run = 0;
         self.command = command;
         self.success_count = 0;
     }
@@ -1109,14 +1114,36 @@ fn update_fluids(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
     scan.lava > 0.0
 }
 
+/// 激活铁轨已触发，尚未处理压板、转向和碰撞。
+/// Rail activation precedes block effects, rotation and collisions.
+pub(crate) struct PausedCart {
+    pub(crate) activation: CommandActivation,
+    killed: bool,
+}
+
+impl PausedCart {
+    pub(crate) fn resume(self, me: &mut Entity, ctx: &mut dyn EntityCtx) {
+        let EntityKind::Minecart(cart) = &mut me.kind else {
+            return;
+        };
+        if let Some(command) = &mut cart.command_block {
+            command.last_activated = me.tick_count;
+        }
+        finish_move(me, ctx, self.activation.yaw, self.killed, Vec::new(), false);
+    }
+}
+
 /// `AbstractMinecart.tick`：`OldMinecartBehavior.tick` 的逐刻顺序。
 ///
 /// `AbstractMinecart.tick`: the per-tick order of `OldMinecartBehavior.tick`.
-pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
+pub(crate) fn tick<const STOP: bool>(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+) -> Option<PausedCart> {
     let mut kind = std::mem::replace(&mut me.kind, EntityKind::Tnt(PrimedTnt::new()));
     let EntityKind::Minecart(cart) = &mut kind else {
         me.kind = kind;
-        return;
+        return None;
     };
     if cart.hurt_time > 0 {
         cart.hurt_time -= 1;
@@ -1137,7 +1164,6 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let on_rails = is_rail(state);
     cart.on_rails = on_rails;
     let mut ejected = Vec::new();
-    let mut command_activation = None;
     let mut primed = false;
     let killed = if on_rails {
         move_along_track(me, &mut kind, ctx)
@@ -1145,7 +1171,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         come_off_track(me, &mut kind, ctx)
     };
     let EntityKind::Minecart(cart) = &mut kind else {
-        return;
+        return None;
     };
     if on_rails && state.is(blocks::ACTIVATOR_RAIL) {
         let powered = state.try_get(POWERED).unwrap_or(false);
@@ -1156,18 +1182,39 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             && let Some(command) = &mut cart.command_block
             && me.tick_count.wrapping_sub(command.last_activated) >= 4
         {
-            command.last_activated = me.tick_count;
-            command_activation = Some(CommandActivation {
+            let activation = CommandActivation {
                 entity: me.id,
                 position: me.position,
                 yaw: me.y_rot,
                 pitch: cart.pitch,
                 game_time: ctx.blocks().game_time(),
-            });
+            };
+            if STOP {
+                me.kind = kind;
+                return Some(PausedCart { activation, killed });
+            }
+            command.last_activated = me.tick_count;
+            ctx.emit(Command::ActivateMinecartCommand(activation), me);
         }
         primed = activate_minecart(cart, powered, ctx);
     }
+    me.kind = kind;
+    finish_move(me, ctx, prev_y_rot, killed, ejected, primed);
+    None
+}
+
+fn finish_move(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    prev_y_rot: f32,
+    killed: bool,
+    ejected: Vec<EntityUid>,
+    primed: bool,
+) {
     let detectors = detector_rails(ctx.blocks(), me);
+    let EntityKind::Minecart(cart) = &mut me.kind else {
+        return;
+    };
     cart.pitch = 0.0;
 
     let dx = me.old_position.x - me.position.x;
@@ -1185,10 +1232,6 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
     me.y_rot %= 360.0;
     me.set_requires_precise_position(me.horizontal_collision || me.vertical_collision);
-    me.kind = kind;
-    if let Some(activation) = command_activation {
-        ctx.emit(Command::ActivateMinecartCommand(activation), me);
-    }
     if primed {
         ctx.emit(Command::MinecartPrimed, me);
     }

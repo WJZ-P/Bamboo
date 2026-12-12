@@ -5957,24 +5957,13 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
-    let tick_entities = |region: &mut Region| {
-        interaction::run_entity_ticks_with_mode(entity_threads, region, entity_pool)
-    };
-    let (activations, precise_entities) =
-        if let (PortMode::Direct, Some(global)) = (port_mode, global.as_deref_mut()) {
-            crate::advancement_rewards::with_authority(global, region, tick_entities)
-        } else {
-            tick_entities(region)
-        };
-    if !activations.is_empty() {
+    let precise_entities = {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
             _ => GlobalPort::Queued(&mut island.effects),
         };
-        for activation in activations {
-            port.submit(region, GlobalEffect::RunMinecartCommand(activation));
-        }
-    }
+        interaction::run_island_entities(&mut port, entity_threads, region, entity_pool)
+    };
     // 乘客的 `rideTick`：载具这一刻的位置定了，骑手的位置跟上来，要下车的在这里下车。
     // 官方把乘客紧跟在载具后面 tick，这里放在实体阶段之后、玩家自己的 tick 之前。
     //

@@ -20,7 +20,7 @@ use crate::{
     behaviour::machines::{PistonMoving, ShulkerBoxEntity, open_support_shape},
     block_entity::{self, BlockEntity, BlockEvent},
     context::BlockHit,
-    entity::{Entity, EntityPublic, EntityUid, PrimedTnt},
+    entity::{Entity, EntityPublic, EntityUid, PrimedTnt, ctx::ThrottlePlan, minecart},
     fluid::Fluid,
     level::{Effect, LecternFacts, Level, Observation, Trigger},
     random::LegacyRandom,
@@ -527,6 +527,29 @@ impl DeferredRead {
             }
         }
     }
+}
+
+/// 可跨游戏层命令继续的精确实体刻，名单和降频计划只取一次。
+/// A precise entity tick with a fixed roster and plans across game-layer commands.
+pub struct EntityTicks {
+    rows: TickList,
+    plans: Vec<crate::entity::ctx::ThrottlePlan>,
+    carts: CartPause,
+}
+
+type TickList = std::iter::Enumerate<std::vec::IntoIter<EntityUid>>;
+
+#[derive(Default)]
+struct CartPause {
+    active: Option<(ThrottlePlan, minecart::PausedCart, Option<Seat>)>,
+    // 只有作为乘客的命令矿车中断了遍历才保存沿途尚未跑到的同车乘客。
+    // Keep unfinished siblings only when a command cart interrupts a passenger tree.
+    siblings: Vec<(EntityUid, TickList)>,
+}
+
+struct Seat {
+    vehicle: EntityUid,
+    index: usize,
 }
 
 /// 一次操作期间的世界。
@@ -6796,7 +6819,16 @@ impl<'a> World<'a> {
         }
     }
 
+    /// 按本刻开始时的名单推进所有根实体和它们的乘客。
+    /// Tick roots and their passengers from the roster at the start of this phase.
     pub fn tick_entities(&mut self) {
+        let mut ticks = self.begin_entity_ticks();
+        self.tick_entity_rows::<false>(&mut ticks);
+    }
+
+    /// 开始实体阶段，调用 `tick_until_cart_command` 直到它返回空。
+    /// Start the phase and call `tick_until_cart_command` until it returns None.
+    pub fn begin_entity_ticks(&mut self) -> EntityTicks {
         // 一刻开头清空寻路去重集合（测试构建的压测探针；正式构建是空操作）。
         #[cfg(test)]
         crate::entity::mob::timing::new_tick!();
@@ -6812,23 +6844,72 @@ impl<'a> World<'a> {
         // entities are not on it).
         let uids = self.level.entities_table().tick_rows().0;
         self.mark_idle_decor_chunks();
-        self.tick_entity_rows(uids, &plans);
+        EntityTicks {
+            rows: uids.into_iter().enumerate(),
+            plans,
+            carts: CartPause::default(),
+        }
     }
 
     /// 冻结时玩家骑着的根载具，以及随其递归 tick 的乘客。
     /// Root vehicles carrying players during a freeze, including their passenger trees.
     pub(crate) fn tick_player_vehicles(&mut self, roots: Vec<EntityUid>) {
-        self.level.begin_entity_tick();
-        self.level.begin_path_tick();
-        self.tick_entity_rows(roots, &[]);
+        let mut ticks = self.begin_player_vehicle_ticks(roots);
+        self.tick_entity_rows::<false>(&mut ticks);
     }
 
-    fn tick_entity_rows(
+    /// 冻结时只遍历玩家所乘的载具树。
+    /// During a freeze only visit vehicle trees carrying players.
+    pub fn begin_player_vehicle_ticks(&mut self, roots: Vec<EntityUid>) -> EntityTicks {
+        self.level.begin_entity_tick();
+        self.level.begin_path_tick();
+        EntityTicks {
+            rows: roots.into_iter().enumerate(),
+            plans: Vec::new(),
+            carts: CartPause::default(),
+        }
+    }
+
+    /// 返回前把矿车放回实体表，让命令可以读取、修改或移除它。下次从转向之前继续。
+    /// Publish the cart for command reads, edits or removal. Resume before rotation.
+    pub fn tick_until_cart_command(
         &mut self,
-        uids: Vec<EntityUid>,
-        plans: &[crate::entity::ctx::ThrottlePlan],
-    ) {
-        for (index, id) in uids.into_iter().enumerate() {
+        ticks: &mut EntityTicks,
+    ) -> Option<minecart::CommandActivation> {
+        let carts = &mut ticks.carts;
+        if let Some((plan, cart, seat)) = carts.active.take() {
+            let id = cart.activation.entity;
+            if let Some(mut entity) = self.level.take_entity(id) {
+                if !entity.removed {
+                    let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
+                    cart.resume(&mut entity, &mut ctx);
+                }
+                if let Some(seat) = seat {
+                    entity.fall_distance = 0.0;
+                    self.finish_passenger::<true>(entity, seat, None, plan, carts);
+                } else {
+                    self.finish_entity_row::<true>(entity, plan, carts);
+                }
+            }
+            while carts.active.is_none() {
+                let Some((vehicle, siblings)) = carts.siblings.pop() else {
+                    break;
+                };
+                self.ride_tick_passengers::<true>(vehicle, siblings, plan, carts);
+            }
+            if let Some((_, cart, _)) = &carts.active {
+                return Some(cart.activation);
+            }
+        }
+        self.tick_entity_rows::<true>(ticks)
+    }
+
+    fn tick_entity_rows<const STOP: bool>(
+        &mut self,
+        ticks: &mut EntityTicks,
+    ) -> Option<minecart::CommandActivation> {
+        let plans = &ticks.plans;
+        for (index, id) in ticks.rows.by_ref() {
             // 先只看公开数据，决定这一刻要不要把它取出来。
             // Peek at the public data first to decide whether to take it out.
             let mut peek = None;
@@ -6875,8 +6956,8 @@ impl<'a> World<'a> {
             // (`ServerLevel.tick` never reaches `tickNonPassenger` when
             // `inEntityTickingRange` is false), so its passengers stay put too.
             // It stays in the table, visible to others, and is not even taken out.
-            let ticks = !removed && self.level.chunk_ticks_entities(chunk);
-            if !ticks && !removed {
+            let active = !removed && self.level.chunk_ticks_entities(chunk);
+            if !active && !removed {
                 if listed_mob(self) {
                     self.check_despawn_without_tick(id, plan_at(plans, index, id));
                 } else {
@@ -6890,13 +6971,18 @@ impl<'a> World<'a> {
             };
             // 这一拍已经被别的实体丢掉的，官方不再 tick，名单里也不再留下。
             // An entity another one discarded earlier this tick is not ticked. Vanilla drops it from the list.
-            if ticks {
+            if active {
                 let plan = plans
                     .get(index)
                     .copied()
                     .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
                 let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
-                entity.tick(&mut ctx);
+                if let Some(cart) = entity.tick_until_command::<STOP>(&mut ctx) {
+                    let activation = cart.activation;
+                    self.level.put_entity(entity);
+                    ticks.carts.active = Some((plan, cart, None));
+                    return Some(activation);
+                }
                 // `LivingEntity.updateDataBeforeSync`：`updateDirtyEffects` 把流浪商人
                 // 的 `isInvisible()` 共享标志位跟着效果表刷新。官方在 `tick()` 之后、
                 // 同步实体之前跑，所以这一刻目标表看到的还是旧值。
@@ -6911,19 +6997,9 @@ impl<'a> World<'a> {
                     });
                 }
             }
-            if entity.removed {
-                // 行离表之后事件就没了：先把这一刻攒下的生物事件交给实体表，
-                // 同步层 `take_mob_events` 才会把它们发出去。
-                // The row leaves the table; hand its pending events to the store
-                // first so the sync layer can send them.
-                self.level.keep_departed_mob_events(&entity);
-                self.eject_passengers_of(&entity);
-            } else {
-                let has_passengers = has_entity_passengers(&entity);
-                self.level.put_entity(entity);
-                if has_passengers && let Some(vehicle_public) = self.level.entity_public(id) {
-                    self.ride_tick_passengers(&vehicle_public, plan_at(plans, index, id));
-                }
+            self.finish_entity_row::<STOP>(entity, plan_at(plans, index, id), &mut ticks.carts);
+            if STOP && let Some((_, cart, _)) = &ticks.carts.active {
+                return Some(cart.activation);
             }
         }
         self.level.end_entity_tick();
@@ -6932,6 +7008,33 @@ impl<'a> World<'a> {
         // 精确驱动只有一个线程；把分段计数并进全局汇总（正式构建是空操作）。
         #[cfg(test)]
         crate::entity::mob::timing::imp::flush_counters();
+        None
+    }
+
+    fn finish_entity_row<const STOP: bool>(
+        &mut self,
+        entity: Entity,
+        plan: ThrottlePlan,
+        carts: &mut CartPause,
+    ) {
+        let id = entity.id;
+        if entity.removed {
+            // 行离表之后事件就没了：先把这一刻攒下的生物事件交给实体表，
+            // 同步层 `take_mob_events` 才会把它们发出去。
+            // The row leaves the table; hand its pending events to the store
+            // first so the sync layer can send them.
+            self.level.keep_departed_mob_events(&entity);
+            self.eject_passengers_of(&entity);
+        } else {
+            let has_passengers = has_entity_passengers(&entity);
+            self.level.put_entity(entity);
+            if has_passengers
+                && let Some(vehicle_public) = self.level.entity_public(id)
+                && let Some(list) = vehicle_passengers(&vehicle_public)
+            {
+                self.ride_tick_passengers::<STOP>(id, list.into_iter().enumerate(), plan, carts);
+            }
+        }
     }
 
     /// 根载具要在模拟距离内，沿路的每个实体乘客还要在 tick 名单中。
@@ -7006,22 +7109,21 @@ impl<'a> World<'a> {
     /// vehicle's position is settled. Player ids are not in the table and are
     /// skipped; entity passengers run `commonTick + rideTick` and then get
     /// positioned at the attachment point.
-    fn ride_tick_passengers(
+    fn ride_tick_passengers<const STOP: bool>(
         &mut self,
-        vehicle: &crate::entity::EntityPublic,
-        plan: crate::entity::ctx::ThrottlePlan,
+        vehicle: EntityUid,
+        mut list: TickList,
+        plan: ThrottlePlan,
+        carts: &mut CartPause,
     ) {
-        let Some(list) = vehicle_passengers(vehicle) else {
-            return;
-        };
-        for (index, passenger_id) in list.iter().copied().enumerate() {
+        while let Some((index, passenger_id)) = list.next() {
             if passenger_id < crate::entity::FIRST_ENTITY_ID {
                 continue;
             }
             let Some(mut passenger) = self.level.take_entity(passenger_id) else {
                 continue;
             };
-            if passenger.vehicle != Some(vehicle.uid) || passenger.removed {
+            if passenger.vehicle != Some(vehicle) || passenger.removed {
                 // 关系已经断了：官方 `tickPassenger` 在这里调 `stopRiding`，两边的关系
                 // 一起摘掉。生物乘客不挪位置。已经离场的乘客不放回表。
                 // The link is gone: vanilla `tickPassenger` calls `stopRiding` here and
@@ -7031,7 +7133,7 @@ impl<'a> World<'a> {
                 } else {
                     RideReason::Other
                 };
-                self.remove_passenger_from(vehicle.uid, passenger_id);
+                self.remove_passenger_from(vehicle, passenger_id);
                 self.force_dismount(&mut passenger, reason);
                 if passenger.removed {
                     self.depart_taken_entity(&passenger);
@@ -7050,7 +7152,7 @@ impl<'a> World<'a> {
             // tick 之前把载具的导航/移动控制与按载具尺寸算的快照换进骑手字段。
             // Vanilla `Mob.getNavigation` / `getMoveControl` delegate to the vehicle
             // for a controlling rider: swap the vehicle's state in before the tick.
-            let vehicle_snapshot = self.entity(vehicle.uid);
+            let vehicle_snapshot = self.entity(vehicle);
             let borrowing = vehicle_snapshot.as_ref().is_some_and(|snapshot| {
                 crate::entity::riding::begin_nav_borrow(&mut passenger, snapshot, self)
             });
@@ -7058,90 +7160,111 @@ impl<'a> World<'a> {
             // 「清零速度 + 乘客自己的 tick + 复位落距 + positionRider」。
             passenger.delta = mc_bamboo_core::Vec3::default();
             let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, passenger_id, plan);
-            passenger.tick(&mut ctx);
-            passenger.fall_distance = 0.0;
-            let world = ctx.into_world();
-            // tick 之后把改过的共享导航/移动控制写回载具，恢复骑手自己的两份。
-            // After the tick, write the mutated shared state back to the vehicle and
-            // restore the rider's own navigation / move control.
-            if borrowing
-                && let Some((navigation, mover)) =
-                    crate::entity::riding::end_nav_borrow(&mut passenger)
-            {
-                let mut shared = Some((navigation, mover));
-                let mut vehicle_look = crate::entity::riding::take_vehicle_look(&mut passenger);
-                world.with_entity_mut(vehicle.uid, &mut |entity| {
-                    if let Some((navigation, mover)) = shared.take() {
-                        crate::entity::riding::put_borrowed_nav(entity, navigation, mover);
-                    }
-                    // `RangedBowAttackGoal.tick()` 的 `vehicle.lookAt`：把这一刻转向
-                    // 目标的请求落到载具的 `yRot` / `xRot`。
-                    if let Some(target_eye) = vehicle_look.take() {
-                        crate::entity::riding::apply_vehicle_look(entity, target_eye);
-                    }
-                });
+            let depth = carts.siblings.len();
+            if let Some(cart) = passenger.tick_until_command::<STOP>(&mut ctx) {
+                self.level.put_entity(passenger);
+                carts.active = Some((plan, cart, Some(Seat { vehicle, index })));
+            } else {
+                passenger.fall_distance = 0.0;
+                let world = ctx.into_world();
+                // tick 之后把改过的共享导航/移动控制写回载具，恢复骑手自己的两份。
+                // After the tick, write the mutated shared state back to the vehicle and
+                // restore the rider's own navigation / move control.
+                if borrowing
+                    && let Some((navigation, mover)) =
+                        crate::entity::riding::end_nav_borrow(&mut passenger)
+                {
+                    let mut shared = Some((navigation, mover));
+                    let mut vehicle_look = crate::entity::riding::take_vehicle_look(&mut passenger);
+                    world.with_entity_mut(vehicle, &mut |entity| {
+                        if let Some((navigation, mover)) = shared.take() {
+                            crate::entity::riding::put_borrowed_nav(entity, navigation, mover);
+                        }
+                        // `RangedBowAttackGoal.tick()` 的 `vehicle.lookAt`：把这一刻转向
+                        // 目标的请求落到载具的 `yRot` / `xRot`。
+                        if let Some(target_eye) = vehicle_look.take() {
+                            crate::entity::riding::apply_vehicle_look(entity, target_eye);
+                        }
+                    });
+                }
+                // 乘客自己的 tick 里可能已经 `stopRiding`（受伤死亡等）：官方这时不再
+                // 定位，直接结束这一支。在自己的 tick 里离场的乘客（`setRemoved` 当场
+                // `stopRiding`）离表，不放回去。
+                // The passenger may have stopped riding in its own tick: vanilla does not
+                // position it then. One that removed itself (`setRemoved` stops riding at
+                // once) leaves the table instead of going back.
+                world.finish_passenger::<STOP>(
+                    passenger,
+                    Seat { vehicle, index },
+                    vehicle_snapshot.as_ref(),
+                    plan,
+                    carts,
+                );
             }
-            // 乘客自己的 tick 里可能已经 `stopRiding`（受伤死亡等）：官方这时不再
-            // 定位，直接结束这一支。在自己的 tick 里离场的乘客（`setRemoved` 当场
-            // `stopRiding`）离表，不放回去。
-            // The passenger may have stopped riding in its own tick: vanilla does not
-            // position it then. One that removed itself (`setRemoved` stops riding at
-            // once) leaves the table instead of going back.
-            if passenger.removed {
-                world.depart_taken_entity(&passenger);
-                continue;
-            }
-            if passenger.vehicle != Some(vehicle.uid) {
-                world.level.put_entity(passenger);
-                continue;
-            }
-            // 载具此刻的公开快照：它自己的 tick 已经落地，位置是这一刻末的值。
-            let Some(current) = world.level.entity_public(vehicle.uid) else {
-                // 载具这一刻被移除了：乘客停在原地，只摘关系。
-                world.force_dismount(&mut passenger, RideReason::VehicleRemoved);
-                world.level.put_entity(passenger);
-                continue;
-            };
-            let passenger_public = passenger.clone().split().public;
-            let at = crate::entity::riding::rider_position(
-                &current,
-                &passenger_public,
-                index,
-                world.game_time(),
-            );
-            passenger.position = at;
-            // `AbstractBoat.positionRider` 末尾的 `clampRotation`。
-            if matches!(current.kind, crate::entity::KindPublic::Boat(_)) {
-                crate::entity::boat::clamp_passenger_rotation(&mut passenger, &current);
-            }
-            // `AbstractSkeleton.rideTick` / `Drowned.rideTick` 结尾：控制载具的骷髅/溺尸
-            // 把载具的 `yBodyRot` 抄成自己的，让蜘蛛骑士朝向一致。
-            if let Some(vehicle) = vehicle_snapshot.as_ref() {
-                crate::entity::riding::sync_rider_body_rotation(&mut passenger, vehicle);
-            }
-            // 官方的 `checkDespawn` 在 uid 顺序里对每个实体各来一次：乘客的那次排在
-            // 它的 `rideTick` 之后，由这里补上（`tick_mob` 对乘客已经跳过）。
-            // Vanilla checks despawn once per entity in uid order; a passenger's
-            // check comes after its `rideTick`, so it happens here.
-            if !passenger.removed {
-                let mut check =
-                    crate::entity::ctx::PreciseCtx::with_plan(world, passenger_id, plan);
-                crate::entity::mob::living::check_despawn_entity(&mut passenger, &mut check);
-            }
-            // 消失检查当场丢掉的乘客离表，不放回去。
-            // A passenger the despawn check discarded leaves the table.
-            if passenger.removed {
-                world.depart_taken_entity(&passenger);
-                continue;
-            }
-            // 乘客可能自己也是载具：递归跑它的乘客树。锚点要用 `positionRider`
-            // 之后的乘客位置，没有乘客时省掉克隆与拆行。
-            let has_passengers = has_entity_passengers(&passenger);
-            world.level.put_entity(passenger);
-            if has_passengers && let Some(nested) = world.level.entity_public(passenger_id) {
-                world.ride_tick_passengers(&nested, plan);
+            if STOP && carts.active.is_some() {
+                if list.len() != 0 {
+                    carts.siblings.insert(depth, (vehicle, list));
+                }
+                return;
             }
         }
+    }
+
+    fn finish_passenger<const STOP: bool>(
+        &mut self,
+        mut passenger: Entity,
+        seat: Seat,
+        vehicle_snapshot: Option<&Entity>,
+        plan: ThrottlePlan,
+        carts: &mut CartPause,
+    ) {
+        if passenger.removed {
+            self.depart_taken_entity(&passenger);
+            return;
+        }
+        if passenger.vehicle != Some(seat.vehicle) {
+            self.level.put_entity(passenger);
+            return;
+        }
+        // 载具此刻的公开快照：它自己的 tick 已经落地，位置是这一刻末的值。
+        let Some(current) = self.level.entity_public(seat.vehicle) else {
+            // 载具这一刻被移除了：乘客停在原地，只摘关系。
+            self.force_dismount(&mut passenger, RideReason::VehicleRemoved);
+            self.level.put_entity(passenger);
+            return;
+        };
+        let passenger_public = passenger.clone().split().public;
+        let at = crate::entity::riding::rider_position(
+            &current,
+            &passenger_public,
+            seat.index,
+            self.game_time(),
+        );
+        passenger.position = at;
+        // `AbstractBoat.positionRider` 末尾的 `clampRotation`。
+        if matches!(current.kind, crate::entity::KindPublic::Boat(_)) {
+            crate::entity::boat::clamp_passenger_rotation(&mut passenger, &current);
+        }
+        // `AbstractSkeleton.rideTick` / `Drowned.rideTick` 结尾：控制载具的骷髅/溺尸
+        // 把载具的 `yBodyRot` 抄成自己的，让蜘蛛骑士朝向一致。
+        if let Some(vehicle) = vehicle_snapshot {
+            crate::entity::riding::sync_rider_body_rotation(&mut passenger, vehicle);
+        }
+        // 官方的 `checkDespawn` 在 uid 顺序里对每个实体各来一次：乘客的那次排在
+        // 它的 `rideTick` 之后，由这里补上（`tick_mob` 对乘客已经跳过）。
+        // Vanilla checks despawn once per entity in uid order; a passenger's
+        // check comes after its `rideTick`, so it happens here.
+        if !passenger.removed {
+            let mut check = crate::entity::ctx::PreciseCtx::with_plan(self, passenger.id, plan);
+            crate::entity::mob::living::check_despawn_entity(&mut passenger, &mut check);
+        }
+        // 消失检查当场丢掉的乘客离表，不放回去。
+        // A passenger the despawn check discarded leaves the table.
+        if passenger.removed {
+            self.depart_taken_entity(&passenger);
+            return;
+        }
+        self.finish_entity_row::<STOP>(passenger, plan, carts);
     }
 
     /// 把乘客从载具的名单里摘掉（官方 `removePassenger` 的一半；另一半是乘客自己的

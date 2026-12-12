@@ -18,7 +18,7 @@ use crate::{
     boat_facts::Capture,
     gamerules::Stored,
     global::{GameTime, Global},
-    global_port::{GlobalEffect, GlobalPort},
+    global_port::GlobalPort,
     inbound::PlayerId,
     player::Player,
     region::Region,
@@ -30,6 +30,8 @@ pub struct CommandMinecartSample {
     pub nbt: Tag,
     /// 经探测铁轨读取的模拟信号。 / Detector rail's analogue signal.
     pub signal: i32,
+    /// 同刻后一辆车的高度原始位。 / Height bits of the next cart in the same tick.
+    pub follower: i64,
     /// 本刻发布的消息和发送者组件。 / Chat message and sender components broadcast this tick.
     pub chat: Vec<(Tag, Tag)>,
 }
@@ -37,7 +39,10 @@ pub struct CommandMinecartSample {
 /// 用游戏层的实体阶段、命令分发、比较器和编码逐刻重放命令矿车。
 ///
 /// Replay a command cart through the game entity phase, dispatcher, comparator and encoder.
-pub fn replay_command_minecart(command: &str) -> Result<Vec<CommandMinecartSample>, String> {
+pub fn replay_command_minecart(
+    command: &str,
+    track: bool,
+) -> Result<Vec<CommandMinecartSample>, String> {
     let mut region = Region::new(2, 20, false);
     let mut global = Global::default();
     global
@@ -91,7 +96,19 @@ pub fn replay_command_minecart(command: &str) -> Result<Vec<CommandMinecartSampl
     let mut cart = row.into_entity();
     cart.random = random;
     region.entities.add(cart);
-    super::on_set(&mut region, id, uid, command.to_owned(), true);
+    let rail = BlockPos::new(4, 64, 0);
+    region.chunks.set_block(rail.below(), blocks::STONE);
+    region.chunks.set_block(
+        rail,
+        BlockState(blocks::RAIL)
+            .with(RAIL_SHAPE, RailShape::NorthSouth)
+            .0,
+    );
+    let follower = region.entities.spawn(Entity::minecart(
+        MinecartKind::Rideable,
+        Vec3::new(4.5, 64.0625, 0.5),
+    ));
+    super::on_set(&mut region, id, uid, command.to_owned(), track);
     region.links.flush();
     capture.take();
 
@@ -99,11 +116,19 @@ pub fn replay_command_minecart(command: &str) -> Result<Vec<CommandMinecartSampl
     for tick in 0..=8 {
         region.start_clock(GameTime(tick));
         if tick > 0 {
-            for activation in crate::interaction::run_entity_ticks(0, &mut region, None) {
-                GlobalPort::Direct(&mut global)
-                    .submit(&mut region, GlobalEffect::RunMinecartCommand(activation));
-            }
+            crate::interaction::run_island_entities(
+                &mut GlobalPort::Direct(&mut global),
+                0,
+                &mut region,
+                None,
+            );
         }
+        let y = region
+            .entities
+            .get(follower)
+            .ok_or("following cart disappeared")?
+            .position
+            .y;
         let cart = region.entities.get(uid).ok_or("command cart disappeared")?;
         let nbt = write_entity(&cart.split()).map_err(|error| error.to_string())?;
         let detector = BlockPos::new(0, 64, 2);
@@ -117,6 +142,7 @@ pub fn replay_command_minecart(command: &str) -> Result<Vec<CommandMinecartSampl
         samples.push(CommandMinecartSample {
             nbt,
             signal,
+            follower: y.to_bits() as i64,
             chat: read_chat(&capture.take())?,
         });
     }

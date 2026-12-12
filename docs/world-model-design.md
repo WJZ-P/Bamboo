@@ -621,7 +621,7 @@ fn apply(command: Command, me: &mut Entity, world: &mut World)
 
 两层并行是叠加的：玩家分散时靠多个 region；玩家和生物扎堆在一个 region 时，靠这个 region 的实体阶段和收尾阶段吃满线程。Folia 只有前一层。
 
-### 8.8 命令方块矿车命令的执行时机（现状：保留延迟执行）
+### 8.8 命令方块矿车在激活铁轨上执行
 
 官方 26.3 在矿车自己这一刻里执行命令。`ServerLevel.tick` 的 `EntityTickList.forEach`
 按加入顺序逐个跑 `tickNonPassenger`；命令方块矿车的 `OldMinecartBehavior.tick()` 先
@@ -637,45 +637,23 @@ tick 的实体、`tickPassenger` 与 `tickBlockEntities` 这一刻就能看到�
 先分离正在遍历的名单，再将新实体加入活动名单；本次外层 `forEach` 不会 tick 新实体，
 但它已进入世界，后续实体仍可能读到它。
 
-Bamboo 把这一步推迟到整个实体阶段之后，细节见 README「命令方块矿车命令的执行时机」。
-`mc-bamboo-blocks` 的 `minecart::tick` 在激活处只按官方冷却生成 `CommandActivation`
-并 `emit` `Command::ActivateMinecartCommand`；`ctx.rs::apply` 对这条命令只
-`world.push_effect(Effect::RunMinecartCommand)`。`interaction::run_entity_ticks` 跑完
-精确驱动（`run_entity_tick` → `World::tick_entities`）或并行驱动（`compute` → `commit`）
-后把效果收成 `Vec<CommandActivation>` 交回主控，`world.rs` 的 tick 循环才经
-`GlobalPort::submit(GlobalEffect::RunMinecartCommand)` → `minecart_command::perform` →
-`command::run_prefixed` 执行。直接模式下，岛内的 `riding::tick` 和方块实体阶段仍在命令
-之后；同刻排在矿车之后 tick 的实体在命令之前，命令读到的也是整个实体阶段结束后的世界。
-多岛排队模式下，`GlobalPort::Queued` 此处只入队，主控收回岛后才执行，所以岛内的
-`riding::tick` 和方块实体阶段也在命令之前。
+`interaction::run_island_entities` 按已有的实体类型索引检查本岛有没有命令方块矿车。
+没有时沿用原来的精确或并行驱动。有时该岛本刻用精确驱动，避免命令执行前就从旧快照
+算好后续实体。别的岛照常并行，岛内玩家拾取、降频计划、寻路阶段和实体名单各处理一次。
 
-把执行挪回官方时机，必须在某只矿车逐刻的中途拿到 `&mut Region` + `&mut Global`
-并当场跑完一条游戏层命令，这与本节已定的约束冲突：命令框架在 `mc-bamboo-game`，
-`mc-bamboo-blocks` 对它是 dev-dependency，正式构建不能反向依赖；`run_entity_ticks`
-用 `region.entity_level()` 把 `&mut Region` 拆成 `RegionLevel`（`World`）借给整个实体
-阶段，`World` 存活期间拿不到 `perform` 要的整份借区；第 8 节规定算阶段只读、对外写
-走缓冲 `Command` 并按 uid 顺序在落地阶段串行应用，精确驱动 `emit → apply` 也只是推
-`Effect`，并行驱动算阶段连 `World` 都没有、更没有逐实体插入点。
+`World::tick_until_cart_command` 在移动后、转向和推挤前将矿车放回实体表，交出激活位置、
+角度和时间，保留名单游标。游戏层结束这一段的世界借用，使用与命令方块相同的命令入口。
+命令可以用 `@s` 选回矿车。继续时重新取车，写入冷却，再完成本刻剩余动作。
+若命令已移除该车就跳过剩余动作。矿车作为乘客时还保留座位和未遍历的同车乘客，
+恢复时先走完这棵乘客树。冻结时只取载着玩家的根载具名单。
+命令生成的实体当场入表，不追加到本刻已取得的根实体名单。
+跨出再进入模拟距离时的名单次序仍有[已知差异](entity-tick-order.md)。
 
-可选方案与代价：A 把主线实体阶段改成逐实体驱动、在激活点释放借区
-并用 `GlobalPort::Direct` 当场执行，代价是改 tick 顺序、第 8 节写入规则、引擎主循环，
-并行驱动要禁用或另设分叉，还要核对 uid 升序与官方 `EntityTickList` 加入顺序是否一致；
-B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与 `RegionLevel` 借区冲突、
-并行算阶段仍无 `World`、跨 crate 边界要新 trait；C 保留延迟执行，代价是 `setblock` /
-`summon` / `tp` 与同刻第二只移动实体交错的 `entity-oracle` 场景无法做到 0 不一致。
+多岛时本岛命令仍在激活点执行。需要主控的命令随来源排队，执行编号把后续反馈送回原车。
+编辑和再次执行会使旧编号失效。下节的同刻连锁限制也适用于读取矿车成功次数的命令。
 
-现状：按设计约束选 C，不改线程模型、tick 顺序或第 8 节写入规则，也不改行为；差异
-保留在 README 已知限制里。**用户 2026-11-28 决定保留延迟执行（C），不做 A / B。**现有 `entity-oracle` 的
-`command_minecart` 场景只比矿车自己的命令字段、输出、成功次数和比较器信号，没有同刻
-交错的第二只实体，不受这条差异影响。
-
-复核补充（2026-11-27）：延迟执行还带两条次生差异，都随「移动途中执行」一并消失，
-单独修不动。`minecart_command::perform`（129 行）执行时才按 UID 取命令方块，实体已
-`removed` 或不在表里就整条返回；官方 `activateMinecart` 当场执行，同刻稍后才被移除的
-矿车不会取消已跑完的命令。`CommandActivation`（`minecart.rs:398`）只带 UID、位置、
-朝向和 `game_time`，命令文本、`TrackOutput`、`SuccessCount`、
-`UpdateLastExecution` 都在 `perform` 里读执行时的值；官方 `BaseCommandBlock.performCommand`
-读的是 `activateMinecart` 那一刻矿车携带的值。
+逐刻对拍除了矿车存档、比较器和聊天，还让前车在第 4 刻执行 `/setblock 4 64 0 air`
+拆掉后车脚下的铁轨。后车当刻开始下落。延迟到整批结束后执行会在第 4、5 刻读到不同的高度。
 
 #### 8.8.1 命令方块（方块）：在计划刻阶段当场执行
 
@@ -1112,7 +1090,7 @@ B 给 `World` 注入跨层回调在 `apply` 里跑命令，代价是闭包仍与
 - 世界生成的噪声阶段（`ae76868`）：纯函数和区块级 `chunkgen` oracle 做完，群系 quart 格和 `doFill` 的方块逐位对拍。地表规则、雕刻器（`docs/worldgen.md`）和接进 Director 流水线（本轮，`docs/worldgen.md`「接进游戏」）都已做完，`gen-world` 对拍 0 不一致；第二轮已把多阶段邻居视图 + `features`（矿石）接进 Director（`docs/worldgen.md`「第二轮」，`gen-world --through features` 0 不一致）；结构、生成时光照、其余地物类型还没接。
 - 命令方块（方块）的执行时机（8.8.1）：**照官方在计划刻阶段当场执行**，游戏层分段驱动计划刻；
   多岛排队端口下全局类命令排给主控、岛上算成功，是已知差异。
-- 命令方块矿车命令的执行时机（8.8）：**没做，按设计约束保留延迟执行**。本轮对照 26.3 复核后确认挪回官方时机要改 tick 顺序、第 8 节写入规则和并行线程模型；**用户 2026-11-28 决定保留延迟执行**；复核又确认「矿车被移除则整条跳过命令」「执行时重读命令文本」两条次生差异，细节见 8.8，已知差异记在 README。
+- 命令方块矿车在激活点执行（8.8）。含这种车的岛在实体阶段使用可暂停的精确驱动。
 - S4 调度粒度（5.3.1 的派活节奏）：**原型量完后已删除（2026-11-28 集成，用户决定）**，下面是当时的记录。
   **设计 + 默认关闭的原型实测做完（2026-11-28，分支 `cx-s4`）**，
   见 `docs/performance-optimizations.md` §34。S0 量到 5.3.1「每刻开头收一次回执、一次派活」让

@@ -132,12 +132,14 @@ struct DispenserBoat {
 
 #[derive(Debug, Deserialize)]
 struct CommandMinecart {
+    track: bool,
     command: String,
     steps: Vec<CommandMinecartStep>,
 }
 
 #[derive(Debug, Deserialize)]
 struct CommandMinecartStep {
+    follower: i64,
     nbt: String,
     signal: i32,
     chat: Vec<[String; 2]>,
@@ -1983,7 +1985,7 @@ impl Report {
     }
 
     fn replay_command_minecart(&mut self, scene: &CommandMinecart) -> Result<(), String> {
-        let steps = mc_bamboo_game::replay_command_minecart(&scene.command)?;
+        let steps = mc_bamboo_game::replay_command_minecart(&scene.command, scene.track)?;
         self.field("command minecart", "steps", scene.steps.len(), steps.len());
         for (tick, (want, got)) in scene.steps.iter().zip(steps).enumerate() {
             self.steps += 1;
@@ -2001,6 +2003,7 @@ impl Report {
                 self.field(&at, key, save_field(&nbt, key), save_field(&got.nbt, key));
             }
             self.field(&at, "detector signal", want.signal, got.signal);
+            self.field(&at, "following cart Y", want.follower, got.follower);
             let chat = want
                 .chat
                 .iter()

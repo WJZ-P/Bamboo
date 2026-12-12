@@ -182,6 +182,119 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
     send_effects(region, None, &outcome.effects);
 }
 
+fn prepare_entity_ticks(region: &mut Region) {
+    if !region.tick_levels.rider_origins.is_empty() {
+        region.tick_levels.rider_origins.retain(|&uid, (chunk, _)| {
+            !region.chunks.is_loaded(*chunk)
+                && region.entities.public_at(uid).is_some_and(|rider| {
+                    rider.vehicle.is_some() && rider.chunk_position() == *chunk
+                })
+        });
+    }
+    // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
+    // Players are not in the entity list. Vanilla players usually tick before later items,
+    // so pickup sees the item where it was before this tick's movement.
+    crate::drops::pickup_before_entities(region);
+    // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
+    // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
+    sync_minecart_rider_intents(region);
+}
+
+/// 只有带命令矿车的岛需要在激活点交还世界。返回实际使用的计时分类。
+/// Only islands with command carts need to yield at activation. Return the actual timing mode.
+pub(crate) fn run_island_entities(
+    port: &mut crate::global_port::GlobalPort<'_>,
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> bool {
+    use crate::global_port::GlobalPort;
+    use mc_bamboo_data::registries::entity_type;
+    if region
+        .entities
+        .uids_of_type(entity_type::COMMAND_BLOCK_MINECART)
+        .next()
+        .is_some()
+    {
+        if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
+            region
+                .entities
+                .hooks
+                .clone()
+                .scope(|| tick_with_command_carts(port, region));
+        } else {
+            tick_with_command_carts(port, region);
+        }
+        return true;
+    }
+    let tick = |region: &mut Region| run_entity_ticks_with_mode(entity_threads, region, pool);
+    let (activations, precise) = match port {
+        GlobalPort::Direct(global) => {
+            crate::advancement_rewards::with_authority(global, region, tick)
+        }
+        GlobalPort::Queued(_) => tick(region),
+    };
+    for activation in activations {
+        crate::minecart_command::perform(port, region, activation);
+    }
+    precise
+}
+
+fn player_vehicle_roots(region: &Region) -> Vec<i32> {
+    let mut roots: Vec<_> = region
+        .players
+        .values()
+        .filter_map(|p| p.riding.vehicle)
+        .map(|v| crate::riding::root_vehicle(region, v))
+        .collect();
+
+    roots.sort_unstable();
+    roots.dedup();
+    roots
+}
+
+fn tick_with_command_carts(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
+    use crate::global_port::GlobalPort;
+    let mut cursor = None;
+    loop {
+        let mut step = |region: &mut Region| {
+            let mut roots = None;
+            if cursor.is_none() {
+                prepare_entity_ticks(region);
+                if !region.global.ticking.runs_normally {
+                    let vehicles = player_vehicle_roots(region);
+                    if vehicles.is_empty() {
+                        return (Vec::new(), None);
+                    }
+                    roots = Some(vehicles);
+                }
+            }
+            let (mut level, ticks) = region.entity_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            let rows = cursor.get_or_insert_with(|| match roots {
+                Some(vehicles) => world.begin_player_vehicle_ticks(vehicles),
+                None => world.begin_entity_ticks(),
+            });
+            let activation = world.tick_until_cart_command(rows);
+            let effects = world.into_effects();
+            (send_entity_effects(region, &effects), activation)
+        };
+        // 执行命令前结束本段的进度奖励借用，命令本身需要同一份权威状态。
+        // Release the reward loan before the command needs the same authority.
+        let (nested, activation) = match port {
+            GlobalPort::Direct(global) => {
+                crate::advancement_rewards::with_authority(global, region, step)
+            }
+            GlobalPort::Queued(_) => step(region),
+        };
+        for activation in nested {
+            crate::minecart_command::perform(port, region, activation);
+        }
+        let Some(activation) = activation else { return };
+        crate::minecart_command::perform(port, region, activation);
+    }
+}
+
 /// `EntityTickList.forEach`。计划刻里生成的实体这一步才第一次 tick。
 ///
 /// 精确驱动（默认）整个阶段算完立刻落地，剖析器记为一段；并行驱动（`bamboo.toml` 里 `entity_threads ≥ 1`）
@@ -226,33 +339,12 @@ fn run_owned_entity_ticks(
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
-    if !region.tick_levels.rider_origins.is_empty() {
-        region.tick_levels.rider_origins.retain(|&uid, (chunk, _)| {
-            !region.chunks.is_loaded(*chunk)
-                && region.entities.public_at(uid).is_some_and(|rider| {
-                    rider.vehicle.is_some() && rider.chunk_position() == *chunk
-                })
-        });
-    }
-    // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
-    // Players are not in the entity list. Vanilla players usually tick before later items,
-    // so pickup sees the item where it was before this tick's movement.
-    crate::drops::pickup_before_entities(region);
-    // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
-    // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
-    sync_minecart_rider_intents(region);
+    prepare_entity_ticks(region);
     if !region.global.ticking.runs_normally {
-        let mut roots: Vec<_> = region
-            .players
-            .values()
-            .filter_map(|p| p.riding.vehicle)
-            .map(|v| crate::riding::root_vehicle(region, v))
-            .collect();
+        let roots = player_vehicle_roots(region);
         if roots.is_empty() {
             return Vec::new();
         }
-        roots.sort_unstable();
-        roots.dedup();
         let (mut level, ticks) = region.entity_level();
         let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
         return send_entity_effects(region, &outcome.effects);

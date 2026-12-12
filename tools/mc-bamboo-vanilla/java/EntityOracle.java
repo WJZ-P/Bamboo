@@ -3181,6 +3181,12 @@ public final class EntityOracle {
     }
 
     private static int commandMinecartFacts(Official official, Writer out) throws Exception {
+        commandMinecart(official, out, "/say carts can speak", true);
+        commandMinecart(official, out, "/setblock 4 64 0 air", false);
+        return 2;
+    }
+
+    private static void commandMinecart(Official official, Writer out, String command, boolean track) throws Exception {
         var spec = new MinecartSpec();
         rails(spec, -1, 4, rail(RailShape.NORTH_SOUTH));
         spec.blocks.put(BlockPos.asLong(0, 64, 1), Blocks.ACTIVATOR_RAIL.defaultBlockState()
@@ -3194,20 +3200,27 @@ public final class EntityOracle {
         var cart = new net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock(
                 EntityTypes.COMMAND_BLOCK_MINECART, level);
         seedIdentity(cart, RandomSource.create(ENTITY_RANDOM_SEED).nextLong());
-        String command = "/say carts can speak";
+        // 命令移除下一辆车脚下的铁轨。它应在同一刻开始下落。
+        // Removing the next cart's rail makes it start falling during this same tick.
+        var follower = new Minecart(EntityTypes.MINECART, level);
+        follower.setPos(4.5, 64.0625, 0.5);
+        level.blocks.put(BlockPos.asLong(4, 64, 0), rail(RailShape.NORTH_SOUTH));
+        level.blocks.put(BlockPos.asLong(4, 63, 0), Blocks.STONE.defaultBlockState());
+        if (!track) cart.getCommandBlock().setTrackOutput(false);
         cart.getCommandBlock().setCommand(command);
-        cart.getCommandBlock().setLastOutput(Component.literal("previous"));
+        if (track) cart.getCommandBlock().setLastOutput(Component.literal("previous"));
         cart.setPos(0.5, 64.0625, 0.5);
         cart.setXRot(490.0F);
         cart.setDeltaMovement(0.0, 0.0, 0.3);
-        level.tracked = List.of(cart);
+        level.tracked = List.of(cart, follower);
         var listeners = allocate(ChatCapture.class);
         listeners.messages = new ArrayList<>();
         official.server.capture = listeners;
         boolean oldRule = official.gameRules.get(GameRules.COMMAND_BLOCKS_WORK);
         official.gameRules.set(GameRules.COMMAND_BLOCKS_WORK, true, null);
         try {
-            out.write("{\"type\":\"commandMinecart\",\"command\":" + jsonString(command) + ",\"steps\":[");
+            out.write("{\"type\":\"commandMinecart\",\"command\":" + jsonString(command)
+                    + ",\"track\":" + track + ",\"steps\":[");
             for (int t = 0; t <= 8; t++) {
                 level.gameTime = t;
                 listeners.messages.clear();
@@ -3215,12 +3228,18 @@ public final class EntityOracle {
                     out.write(",");
                     cart.commonTick();
                     cart.tick();
+                    follower.commonTick();
+                    follower.tick();
+                    if (!track && t == 4 && !(follower.getY() < 64.0625)) {
+                        throw new IllegalStateException("command did not remove the following cart rail at tick 4");
+                    }
                 }
                 var save = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
                         net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
                 cart.save(save);
                 int signal = level.getBlockState(detector).getAnalogOutputSignal(level, detector, Direction.EAST);
                 out.write("{\"nbt\":" + jsonString(save.buildResult().toString()) + ",\"signal\":" + signal
+                        + ",\"follower\":" + Double.doubleToRawLongBits(follower.getY())
                         + ",\"chat\":[" + String.join(",", listeners.messages) + "]}");
             }
             out.write("]}\n");
@@ -3228,7 +3247,6 @@ public final class EntityOracle {
             official.gameRules.set(GameRules.COMMAND_BLOCKS_WORK, oldRule, null);
             official.server.capture = null;
         }
-        return 1;
     }
 
     private static final class ChatCapture extends net.minecraft.server.dedicated.DedicatedPlayerList {

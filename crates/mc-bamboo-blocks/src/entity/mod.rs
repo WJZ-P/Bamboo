@@ -1000,6 +1000,13 @@ impl Entity {
 
     /// 这个 tick 的 `tick()`。逻辑只看得到上下文接口，见 [`ctx`]。
     pub(crate) fn tick(&mut self, ctx: &mut dyn ctx::EntityCtx) {
+        self.tick_until_command::<false>(ctx);
+    }
+
+    pub(crate) fn tick_until_command<const STOP: bool>(
+        &mut self,
+        ctx: &mut dyn ctx::EntityCtx,
+    ) -> Option<minecart::PausedCart> {
         self.sync_position = false;
         let plan = ctx.throttle_plan();
         // 休眠档每刻只推进计时器，不跑物理、不取随机数。全速 / 降频档和官方
@@ -1014,7 +1021,7 @@ impl Entity {
             } else {
                 mob::throttle::sleep_other_timers(self);
             }
-            return;
+            return None;
         }
         self.known_speed = if self.tick_count == 0 {
             Vec3::default()
@@ -1026,7 +1033,7 @@ impl Entity {
         // Mobs run `checkDespawn` before `commonTick`, so they handle the whole tick.
         if matches!(self.kind, EntityKind::Mob(_)) {
             mob::living::tick(self, ctx, plan);
-            return;
+            return None;
         }
         self.common_tick();
         // `Entity.baseTick` / 载具自己的 `tick` 里的 `handlePortal`。
@@ -1039,7 +1046,7 @@ impl Entity {
             .portal_delay(crate::portal_travel::PortalKind::EndGateway)
             && self.handle_portal(ctx, delay)
         {
-            return;
+            return None;
         }
         match &self.kind {
             EntityKind::FallingBlock(_) => falling::tick_falling_block(self, ctx),
@@ -1074,8 +1081,9 @@ impl Entity {
             EntityKind::Painting(_) => hanging::tick_painting(self, ctx),
             EntityKind::ItemFrame(_) => hanging::tick_item_frame(self, ctx),
             EntityKind::Mob(_) => {}
-            EntityKind::Minecart(_) => minecart::tick(self, ctx),
+            EntityKind::Minecart(_) => return minecart::tick::<STOP>(self, ctx),
         }
+        None
     }
 
     /// `new ExperienceOrb(level, pos, Vec3.ZERO, value)`：构造时的朝向和初速度
