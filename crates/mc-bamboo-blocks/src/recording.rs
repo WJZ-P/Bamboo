@@ -2378,6 +2378,11 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        self.note_entities(5);
+        self.level.patrol_players(visit);
+    }
+
     /// 玩家名单算「碰了实体」：压力板、绊线的计划刻要数站在上面的玩家，不能缓存。
     ///
     /// The player list counts as touching entities: plate and tripwire ticks count the

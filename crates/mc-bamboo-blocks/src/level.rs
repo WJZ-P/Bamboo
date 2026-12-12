@@ -1871,7 +1871,18 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
-    /// 世界里的玩家，按加入顺序。生物的 AI 读它。
+    /// 巡逻队先在全员中抽签，再检查旁观和村庄。首列为加入次序。
+    /// Patrols draw from the entire list before checking spectator and village status.
+    /// The first field is the join order.
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        let mut index = 0;
+        self.for_each_player(&mut |p| {
+            visit(index, p.position, p.spectator);
+            index += 1;
+        });
+    }
+
+    /// 世界里的玩家，供生物 AI 查询。
     fn for_each_player(&self, _visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {}
 
     /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家。缺省逐个比；游戏层的世界

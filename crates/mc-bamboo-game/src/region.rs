@@ -620,6 +620,11 @@ impl Region {
     ///
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, mut player: Player) {
+        if player.join_order == 0 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_JOIN: AtomicU64 = AtomicU64::new(1);
+            player.join_order = NEXT_JOIN.fetch_add(1, Ordering::Relaxed);
+        }
         if player.push_order == 0 {
             player.push_order = self.entities.ids_handle().peek();
         }

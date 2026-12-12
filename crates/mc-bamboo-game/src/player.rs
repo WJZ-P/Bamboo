@@ -49,6 +49,9 @@ pub(crate) struct Player {
     /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
     /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
     pub(crate) push_order: i32,
+    /// 玩家列表的加入次序，跨岛迁移时保留。编号可能在登录完成前分配。
+    /// Player list insertion order, retained across island transfers. IDs may predate login.
+    pub(crate) join_order: u64,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
@@ -436,6 +439,7 @@ impl Player {
             in_block_state: Default::default(),
             id,
             push_order: 0,
+            join_order: 0,
             uuid,
             name,
             profile_properties: Vec::new(),

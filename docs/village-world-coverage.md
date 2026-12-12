@@ -17,7 +17,7 @@
 | 袭击 | 村民避难和庆祝 | 逐刻 | `villager_p4_raid_bell`、`villager_p4_raid_victory` | 活动和记忆 |
 | 袭击 | raids.dat 读回继续 | 逐刻 | `raid_flow_normal_reload`、`raid_reload_easy_quick`、`raid_reload_easy_late`、`raid_reload_easy_restart`、`raid_reload_easy_loss` | 名册、旗手、Boss 栏、后续波与胜负 |
 | 围城 | 午夜掷骰、白天与生成 | 逐事件 | `village_siege_night_a`、`village_siege_night_b`、`village_siege_no_roll`、`village_siege_day` | 僵尸位置与计数 |
-| 刷怪 | 巡逻队 | 逐事件 | `patrol_day`、`patrol_day_hard`、`patrol_night`、`patrol_gamerule_off`、`patrol_no_enemies` | 时段、队长与队员 |
+| 刷怪 | 巡逻队 | 逐事件 | `patrol_day`、`patrol_day_hard`、`patrol_day_multiplayer`、`patrol_day_village`、`patrol_night`、`patrol_gamerule_off`、`patrol_no_enemies` | 时段、队长与队员 |
 | 刷怪 | 幻翼 | 逐事件 | `phantom_spawn_night`、`phantom_spawn_rested`、`phantom_spawn_day`、`phantom_spawn_off` | 失眠、白天和规则 |
 | 刷怪 | 猫 | 逐事件 | `cat_spawner_village`、`cat_spawner_village_b`、`cat_spawner_few_beds`、`cat_spawner_wild` | 床数和村外对照 |
 | 刷怪 | 流浪商人计时 | 逐事件 | `wandering_trader_spawner`、`wandering_trader_spawner_off` | 无玩家时延迟与概率 |

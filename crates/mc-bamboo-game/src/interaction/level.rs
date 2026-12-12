@@ -567,6 +567,16 @@ impl Level for RegionLevel<'_> {
         })
     }
 
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        for p in self.players.values() {
+            visit(
+                p.join_order,
+                p.position(),
+                p.game_mode == GameMode::Spectator,
+            );
+        }
+    }
+
     fn for_each_player(&self, visit: &mut dyn FnMut(&mc_bamboo_blocks::entity::ctx::PlayerView)) {
         for view in self.players.views() {
             visit(view);

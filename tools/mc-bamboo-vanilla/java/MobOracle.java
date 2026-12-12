@@ -11867,6 +11867,8 @@ public final class MobOracle {
     private static int playPatrolSpawns(Official official, Writer out, String only) throws Exception {
         List<PatrolScene> scenes = List.of(
                 new PatrolScene("patrol_day", 1L, 260000, 2, true, true, true),
+                new PatrolScene("patrol_day_multiplayer", 1L, 520000, 2, true, true, true),
+                new PatrolScene("patrol_day_village", 1L, 260000, 2, true, true, true),
                 new PatrolScene("patrol_day_hard", 7L, 260000, 3, true, true, true),
                 new PatrolScene("patrol_night", 2L, 26000, 2, false, true, true),
                 new PatrolScene("patrol_gamerule_off", 3L, 26000, 2, true, true, false),
@@ -11903,8 +11905,25 @@ public final class MobOracle {
                 new GameProfile(new UUID(1L, 2L), "PatrolSpawnOracle"), ClientInformation.createDefault());
         player.setPos(0.5, -62.0, 0.5);
         level.playersList().add(player);
-        level.getRandom().setSeed(scene.seed());
         setRule(official, GameRules.SPAWN_PATROLS, scene.spawnPatrols());
+        if (scene.name().equals("patrol_day_multiplayer")) {
+            for (int n = 1; n <= 2; n++) {
+                ServerPlayer other = new ServerPlayer(official.server, level,
+                        new GameProfile(new UUID(1L, 2L + n), "Patrol" + n), ClientInformation.createDefault());
+                other.setPos(n == 1 ? -8.5 : 9.5, -62.0, 0.5);
+                if (n == 1) put(net.minecraft.server.level.ServerPlayerGameMode.class, other.gameMode,
+                        "gameModeForPlayer", GameType.SPECTATOR);
+                level.playersList().add(other);
+            }
+        }
+        if (scene.name().equals("patrol_day_village")) {
+            BlockPos bell = new BlockPos(32, -62, 0);
+            level.blocks.put(bell.asLong(), Blocks.BELL.defaultBlockState());
+            level.enableRealPoi();
+            level.getPoiManager().take(h -> true, (h, p) -> p.equals(bell), bell, 1);
+            level.getPoiManager().tick(() -> true);
+        }
+        level.getRandom().setSeed(scene.seed());
         PatrolSpawner spawner = new PatrolSpawner();
         JsonArray steps = new JsonArray();
         for (int tick = 0; tick < scene.ticks(); tick++) {
@@ -11940,6 +11959,7 @@ public final class MobOracle {
             step.add("spawned", spawned);
             steps.add(step);
         }
+        level.closeRealPoi();
         setRule(official, GameRules.SPAWN_PATROLS, true);
         var row = new JsonObject();
         row.addProperty("type", "patrolSpawn");
