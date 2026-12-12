@@ -1497,7 +1497,7 @@ fn start_using_sends_the_active_hand_immediately_without_consuming_the_equipment
         STEVE,
         Hand::Off
     ));
-    assert_eq!(stage.flush_watcher(), [off.clone()]);
+    assert_eq!(stage.flush_watcher(), std::slice::from_ref(&off));
     assert!(stage.flush_own().is_empty());
     assert!(crate::player_shield::start(
         &mut stage.region,
