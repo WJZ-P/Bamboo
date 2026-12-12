@@ -420,28 +420,19 @@ impl MaterialRules {
                     if y < scan_floor {
                         break;
                     }
-                    let state = layer_get(layers, settings.min_y, x, y, z);
-                    if biome_manager::is_air(state) {
-                        stone_depth_above = 0;
-                        water_height = I32_MIN;
-                        continue;
-                    }
-                    if !biome_manager::fluid_is_empty(state) {
-                        if water_height == I32_MIN {
-                            water_height = y.wrapping_add(1);
+                    match surface_layer(layers, settings.min_y, x, y, z, min_y_stone) {
+                        SurfaceLayer::Air => {
+                            stone_depth_above = 0;
+                            water_height = I32_MIN;
+                            continue;
                         }
-                        continue;
-                    }
-                    if min_y_stone >= y {
-                        min_y_stone = WAY_BELOW_MIN_Y;
-                        let mut below = y.wrapping_sub(1);
-                        while below >= settings.min_y.wrapping_sub(1) {
-                            if !is_stone(layer_get(layers, settings.min_y, x, below, z)) {
-                                min_y_stone = below.wrapping_add(1);
-                                break;
+                        SurfaceLayer::Fluid => {
+                            if water_height == I32_MIN {
+                                water_height = y.wrapping_add(1);
                             }
-                            below = below.wrapping_sub(1);
+                            continue;
                         }
+                        SurfaceLayer::Stone(bottom) => min_y_stone = bottom,
                     }
                     stone_depth_above = stone_depth_above.wrapping_add(1);
                     let stone_depth_below = y.wrapping_sub(min_y_stone).wrapping_add(1);
@@ -1568,6 +1559,43 @@ impl SurfaceHeights {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum SurfaceLayer {
+    Air,
+    Fluid,
+    Stone(i32),
+}
+
+fn surface_layer(
+    layers: &[Vec<u32>],
+    min_y: i32,
+    x: i32,
+    y: i32,
+    z: i32,
+    stone_bottom: i32,
+) -> SurfaceLayer {
+    // 规则只写当前格，向下探过的连续石层在扫描到它之前不会改变。
+    // Rules write only the current cell, leaving the rest of the probed run intact.
+    if y >= stone_bottom {
+        return SurfaceLayer::Stone(stone_bottom);
+    }
+    let state = layer_get(layers, min_y, x, y, z);
+    if biome_manager::is_air(state) {
+        return SurfaceLayer::Air;
+    }
+    if !biome_manager::fluid_is_empty(state) {
+        return SurfaceLayer::Fluid;
+    }
+    let mut below = y.wrapping_sub(1);
+    while below >= min_y.wrapping_sub(1) {
+        if !is_stone(layer_get(layers, min_y, x, below, z)) {
+            return SurfaceLayer::Stone(below.wrapping_add(1));
+        }
+        below = below.wrapping_sub(1);
+    }
+    SurfaceLayer::Stone(WAY_BELOW_MIN_Y)
+}
+
 fn is_stone(state: u32) -> bool {
     !biome_manager::is_air(state) && biome_manager::fluid_is_empty(state)
 }
@@ -1774,6 +1802,34 @@ mod tests {
         assert_eq!(fold_biome(&[1, 2], &[3]), Some(false));
         assert_eq!(fold_biome(&[1, 2], &[2]), Some(true));
         assert_eq!(fold_biome(&[1, 2], &[2, 3]), None);
+    }
+
+    #[test]
+    fn stone_runs_stop_at_fluids_air_and_the_column_floor() {
+        use SurfaceLayer::{Air, Fluid, Stone};
+
+        let mut layers = vec![vec![blocks::STONE; 256]; 8];
+        layer_set(&mut layers, -4, 3, -2, 5, blocks::WATER);
+        layer_set(&mut layers, -4, 3, 0, 5, blocks::AIR);
+        let mut bottom = I32_MAX;
+        for (y, expected) in (-4..=4).rev().zip([
+            Air,
+            Stone(1),
+            Stone(1),
+            Stone(1),
+            Air,
+            Stone(-1),
+            Fluid,
+            Stone(-4),
+            Stone(-4),
+        ]) {
+            let layer = surface_layer(&layers, -4, 3, y, 5, bottom);
+            assert_eq!(layer, expected);
+            if let Stone(floor) = layer {
+                bottom = floor;
+                layer_set(&mut layers, -4, 3, y, 5, blocks::AIR);
+            }
+        }
     }
 
     #[test]
