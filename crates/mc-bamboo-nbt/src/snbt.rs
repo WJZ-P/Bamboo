@@ -634,6 +634,11 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
+        // 同一位置的失败保留最先尝试的终结符。
+        // Tied failures keep the first terminal attempted at this cursor.
+        if self.pos == self.input.len() && self.missed_dot == self.pos {
+            return Err(self.error("expected '.'"));
+        }
         self.expect_char('}')?;
         self.depth -= 1;
         Ok(Tag::Compound(entries))
@@ -1662,6 +1667,21 @@ mod tests {
             assert_eq!(
                 (error.position, error.message.as_str()),
                 (position, "expected '.'")
+            );
+        }
+    }
+
+    #[test]
+    fn unfinished_map_after_decimal_preserves_the_first_failure() {
+        for input in ["{a:1", "{a:1 ", "{a:-11", "{a:{b:1"] {
+            let error = parse_snbt_argument(input).unwrap_err();
+            assert_eq!(error.position, input.len());
+            assert_eq!(error.message, "expected '.'");
+        }
+        for input in ["{a:1b", "{a:1,b:tail", "{a:1.0"] {
+            assert_ne!(
+                parse_snbt_argument(input).unwrap_err().message,
+                "expected '.'"
             );
         }
     }

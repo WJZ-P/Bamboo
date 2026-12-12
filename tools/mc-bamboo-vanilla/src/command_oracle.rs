@@ -14,6 +14,10 @@ use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, per
 use serde_json::Value as Json;
 
 const ARGUMENT_CASES: &[&str] = &[
+    "give @s stick[custom_data={a:1 ",
+    "give @s stick[custom_data={a:1",
+    "give @s stick[custom_data={a:-11",
+    "give @s stick[custom_data={a:{b:1",
     "give @s stick[damage=2147483648]",
     "give @s stick[damage=-2147483649]",
     "give @s stick[damage=2_147_483_648]",
