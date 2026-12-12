@@ -22,6 +22,8 @@ import java.nio.ByteOrder;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.WebSocket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.KeyPairGenerator;
@@ -118,16 +120,24 @@ import net.minecraft.network.protocol.common.ServerboundCustomPayloadPacket;
 import net.minecraft.network.protocol.common.ServerboundKeepAlivePacket;
 import net.minecraft.network.protocol.common.custom.BrandPayload;
 import net.minecraft.network.protocol.configuration.ClientConfigurationPacketListener;
+import net.minecraft.network.protocol.configuration.ClientboundCodeOfConductPacket;
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
 import net.minecraft.network.protocol.common.ClientboundResourcePackPushPacket;
 import net.minecraft.network.protocol.common.ServerboundResourcePackPacket;
+import net.minecraft.network.protocol.game.ClientboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ClientboundServerDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetCameraPacket;
+import net.minecraft.network.protocol.game.ClientboundSetChunkCacheRadiusPacket;
 import net.minecraft.network.protocol.game.ClientboundTagQueryPacket;
+import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
+import net.minecraft.network.protocol.game.ServerboundChangeDifficultyPacket;
 import net.minecraft.network.protocol.game.ServerboundEntityTagQueryPacket;
+import net.minecraft.network.protocol.game.ServerboundLockDifficultyPacket;
 import net.minecraft.network.protocol.game.ServerboundPickItemFromEntityPacket;
 import net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks;
 import net.minecraft.network.protocol.configuration.ClientboundUpdateEnabledFeaturesPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
+import net.minecraft.network.protocol.configuration.ServerboundAcceptCodeOfConductPacket;
 import net.minecraft.network.protocol.configuration.ServerboundFinishConfigurationPacket;
 import net.minecraft.network.protocol.configuration.ServerboundSelectKnownPacks;
 import net.minecraft.network.protocol.game.ClientGamePacketListener;
@@ -226,6 +236,7 @@ import net.minecraft.network.protocol.game.ServerboundPunchPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCreativeModeSlotPacket;
 import net.minecraft.network.protocol.game.ServerboundSignUpdatePacket;
+import net.minecraft.network.protocol.game.ServerboundSpectatorActionPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemOnPacket;
 import net.minecraft.network.protocol.game.ServerboundUseItemPacket;
 import net.minecraft.network.protocol.game.VecDeltaCodec;
@@ -249,6 +260,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.core.Vec3i;
 import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
 import net.minecraft.network.protocol.game.ServerboundSetJigsawBlockPacket;
+import net.minecraft.world.Difficulty;
 import net.minecraft.world.level.block.Mirror;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.SculkSensorBlock;
@@ -569,6 +581,10 @@ public final class Probe {
             "handlePlayerInfoUpdate",
             "handleRemoveEntities",
             "handleRotateMob",
+            "handleProjectilePowerPacket",
+            "handleSetCamera",
+            "handleSetChunkCacheRadius",
+            "handleTeleportEntity",
             "handleSetChunkCacheCenter",
             // 光标变化时官方发 `set_cursor_item`。关菜单把材料退回物品栏时发 `set_player_inventory`。
             // Vanilla sends `set_cursor_item` when the cursor changes, and `set_player_inventory` when closing a menu returns items.
@@ -1018,6 +1034,10 @@ public final class Probe {
                 checkPairing(kitten, mochi);
                 checkPairing(mochi, kitten);
             });
+            String properties = System.getenv("BAMBOO_PROBE_PROPERTIES");
+            if (properties != null) {
+                section("view distance", () -> viewDistance(kitten, mochi, properties));
+            }
             for (Join[] pair : List.of(new Join[] {kitten, mochi}, new Join[] {mochi, kitten})) {
                 Join actor = pair[0];
                 Join observer = pair[1];
@@ -1084,6 +1104,11 @@ public final class Probe {
             section("ender dragon", () -> enderDragon(kitten));
             section("end portal", () -> endPortal(kitten));
             section("end gateway", () -> endGateway(kitten));
+
+            section("difficulty buttons", () -> difficultyButtons(kitten, late));
+            section("styled sign", () -> styledSign(kitten));
+            section("entity teleport", () -> teleportEntity(kitten));
+            section("game test", () -> gameTest(kitten, late));
 
             section("long running", () -> {
                 await("play: keep-alives and the latency broadcast arrived", JOIN_TIMEOUT_MILLIS, kitten::longRunningDone);
@@ -3650,6 +3675,15 @@ public final class Probe {
             await("spectator: the grid arrives", () -> spectator.lastContentState >= 0);
             check("spectator: the menu has forty-six slots", spectator.lastContent.size() == 46);
             spectator.send(new ServerboundContainerClosePacket(spectator.openContainerId));
+            spectator.expectedTeleports++;
+            spectator.send(new ServerboundSpectatorActionPacket(OptionalInt.of(creative.entityId)));
+            await("spectator: possession moves the camera to the selected player",
+                    () -> spectator.cameraId == creative.entityId && spectator.expectedTeleports == 0
+                            && spectator.position.distanceToSqr(creative.position) < 1.0e-6);
+            spectator.expectedTeleports++;
+            spectator.send(new ServerboundPlayerInputPacket(new Input(false, false, false, false, false, true, false)));
+            await("spectator: sneaking returns the camera to the spectator",
+                    () -> spectator.cameraId == spectator.entityId && spectator.expectedTeleports == 0);
             spectator.finishChecks();
             spectator.close();
             clients.remove(spectator);
@@ -4930,6 +4964,132 @@ public final class Probe {
                     "setblock %d %d %d minecraft:end_portal_frame[facing=%s,eye=%s]", x, y, z, facing, eye)));
         }
 
+        private void difficultyButtons(Join actor, Join observer) throws IOException {
+            Difficulty original = actor.difficulty.difficulty();
+            Difficulty next = original == Difficulty.HARD ? Difficulty.NORMAL : Difficulty.HARD;
+            actor.send(new ServerboundChangeDifficultyPacket(next));
+            var changed = new ClientboundChangeDifficultyPacket(next, false);
+            await("options: the difficulty button updates both players",
+                    () -> changed.equals(actor.difficulty) && changed.equals(observer.difficulty));
+            actor.send(new ServerboundLockDifficultyPacket(true));
+            var locked = new ClientboundChangeDifficultyPacket(next, true);
+            await("options: the lock is broadcast",
+                    () -> locked.equals(actor.difficulty) && locked.equals(observer.difficulty));
+            int updates = observer.difficultyUpdates;
+            actor.send(new ServerboundChangeDifficultyPacket(original));
+            pumpFor(SETTLE_MILLIS);
+            check("options: a locked difficulty ignores a change",
+                    observer.difficultyUpdates == updates && locked.equals(actor.difficulty));
+            actor.send(new ServerboundLockDifficultyPacket(false));
+            actor.send(new ServerboundChangeDifficultyPacket(original));
+            var restored = new ClientboundChangeDifficultyPacket(original, false);
+            await("options: unlocking permits the original difficulty",
+                    () -> restored.equals(actor.difficulty) && restored.equals(observer.difficulty));
+        }
+
+        private void viewDistance(Join actor, Join observer, String file) throws IOException {
+            // 只读本次临时世界生成的管理凭据。 / Use only this temporary server's credentials.
+            var settings = new java.util.Properties();
+            try (var input = java.nio.file.Files.newInputStream(java.nio.file.Path.of(file))) {
+                settings.load(input);
+            }
+            var endpoint = URI.create("ws://127.0.0.1:" + settings.getProperty("management-server-port") + "/");
+            var small = new HashSet<ChunkPos>();
+            ChunkTrackingView.of(observer.spawnChunk, 3).forEach(small::add);
+            try (var client = HttpClient.newHttpClient()) {
+                WebSocket socket = client.newWebSocketBuilder()
+                        .connectTimeout(Duration.ofSeconds(5))
+                        .header("Authorization", "Bearer " + settings.getProperty("management-server-secret"))
+                        .buildAsync(endpoint, new WebSocket.Listener() {}).join();
+                try {
+                    setViewDistance(socket, 3);
+                    await("view distance: both players receive radius three",
+                            () -> actor.cacheRadius == 3 && observer.cacheRadius == 3);
+                    await("view distance: distant chunks are forgotten",
+                            () -> observer.loadedChunks.equals(small));
+                    setViewDistance(socket, VIEW_DISTANCE);
+                    await("view distance: restoring the radius resends the missing chunks", JOIN_TIMEOUT_MILLIS,
+                            () -> actor.cacheRadius == VIEW_DISTANCE && observer.cacheRadius == VIEW_DISTANCE
+                                    && observer.loadedChunks.equals(observer.expectedSpawnChunks));
+                } finally {
+                    socket.abort();
+                }
+            }
+        }
+
+        private static void setViewDistance(WebSocket socket, int radius) {
+            socket.sendText("{\"jsonrpc\":\"2.0\",\"id\":" + radius
+                    + ",\"method\":\"minecraft:serversettings/view_distance/set\",\"params\":[" + radius + "]}", true).join();
+        }
+
+        private void styledSign(Join actor) throws IOException {
+            actor.expectedTeleports++;
+            actor.send(new ServerboundChatCommandPacket("tp @s 40.5 -60 40.5"));
+            BlockPos sign = new BlockPos(40, -60, 38);
+            await("styled sign: the player reaches the work area", () ->
+                    actor.position.equals(new Vec3(40.5, -60, 40.5)) && actor.loadedChunks.contains(ChunkPos.containing(sign)));
+            actor.send(new ServerboundChatCommandPacket("setblock 40 -60 38 oak_sign[rotation=0]"));
+            String command = "setblock ~ ~1 ~ minecraft:gold_block";
+            actor.send(new ServerboundChatCommandPacket("data merge block 40 -60 38 {allow_op_features:1b,"
+                    + "front_text:{has_glowing_text:1b,color:'blue',messages:[{text:'Press',color:'red',bold:1b,"
+                    + "click_event:{action:'run_command',command:'" + command + "'}},{text:''},{text:''},{text:''}]}}"));
+            await("styled sign: the glowing front carries a red bold line and a click command", STEP_TIMEOUT_MILLIS,
+                    () -> matchesSign(actor.blockEntityTags.get(sign), command),
+                    () -> "sign=" + actor.blockEntityTags.get(sign));
+            actor.send(new ServerboundSetCarriedItemPacket(0));
+            actor.send(new ServerboundSetCreativeModeSlotPacket(HOTBAR_START, ItemStack.EMPTY));
+            int sequence = actor.nextSequence();
+            actor.send(new ServerboundUseItemOnPacket(InteractionHand.MAIN_HAND,
+                    new BlockHitResult(Vec3.atCenterOf(sign), Direction.SOUTH, sign, false), sequence));
+            await("styled sign: the click runs relative to the sign", () -> actor.lastAck >= sequence
+                    && Blocks.GOLD_BLOCK.defaultBlockState().equals(actor.blocks.get(sign.above())));
+            check("styled sign: the click did not open the editor", !actor.signEditors.containsKey(sign));
+            actor.send(new ServerboundChatCommandPacket("setblock 40 -59 38 air"));
+            actor.send(new ServerboundChatCommandPacket("setblock 40 -60 38 air"));
+        }
+
+        private static boolean matchesSign(CompoundTag tag, String command) {
+            if (tag == null) return false;
+            CompoundTag face = tag.getCompoundOrEmpty("front_text");
+            var lines = face.getListOrEmpty("messages");
+            if (lines.size() != 4) return false;
+            CompoundTag line = lines.getCompoundOrEmpty(0);
+            CompoundTag click = line.getCompoundOrEmpty("click_event");
+            return face.getBooleanOr("has_glowing_text", false) && face.getStringOr("color", "").equals("blue")
+                    && line.getStringOr("text", "").equals("Press") && line.getStringOr("color", "").equals("red")
+                    && line.getBooleanOr("bold", false) && click.getStringOr("action", "").equals("run_command")
+                    && click.getStringOr("command", "").equals(command);
+        }
+
+        private void teleportEntity(Join actor) throws IOException {
+            int before = actor.itemIds.size();
+            actor.send(new ServerboundChatCommandPacket("summon minecraft:item 44.5 -60 40.5 "
+                    + "{PickupDelay:600,Motion:[0.0d,0.0d,0.0d],Item:{id:'minecraft:gravel',count:1}}"));
+            await("entity teleport: the observer is tracking the gravel",
+                    () -> gravelItemsSince(actor, before).size() == 1);
+            int id = gravelItemsSince(actor, before).getFirst();
+            String uuid = actor.remotes.get(id).uuid.toString();
+            actor.send(new ServerboundChatCommandPacket("tp " + uuid + " 45.25 -57 40.5 30 0"));
+            await("entity teleport: the observer gets the item's absolute transition", STEP_TIMEOUT_MILLIS, () -> {
+                var packet = actor.entityTeleport;
+                return packet != null && packet.id() == id && packet.relatives().isEmpty()
+                        && packet.change().position().equals(new Vec3(45.25, -57, 40.5))
+                        && packet.change().deltaMovement().equals(Vec3.ZERO)
+                        && packet.change().yRot() == 30.0f && packet.change().xRot() == 0.0f;
+            }, () -> "item=" + id + ", packet=" + actor.entityTeleport);
+            actor.send(new ServerboundChatCommandPacket("kill " + uuid));
+        }
+
+        private void gameTest(Join actor, Join observer) throws IOException {
+            actor.send(new ServerboundChatCommandPacket("test run minecraft:always_pass"));
+            await("test: the built-in test broadcasts a pass", STEP_TIMEOUT_MILLIS, () -> observer.systemTexts().stream()
+                    .anyMatch(text -> text.startsWith("minecraft:always_pass passed! (")),
+                    () -> "test feedback=" + actor.translationsStartingWith("commands.test"));
+            await("test: the caller gets the successful summary", () -> actor.sawTranslation("commands.test.summary")
+                    && actor.sawTranslation("commands.test.summary.all_required_passed"));
+            actor.send(new ServerboundChatCommandPacket("test clearall 8"));
+        }
+
         private void structureEditor(Join actor) throws IOException {
             BlockPos editor = new BlockPos(6, -57, 5);
             BlockPos jigsaw = editor.east();
@@ -5311,6 +5471,13 @@ public final class Probe {
         private boolean compressionSeen;
         private boolean disconnected;
         private boolean requiredPackDisconnect;
+        private String conduct;
+        private int cameraId = -1;
+        private int cacheRadius = -1;
+        private final Set<ChunkPos> loadedChunks = new HashSet<>();
+        private ClientboundTeleportEntityPacket entityTeleport;
+        private ClientboundChangeDifficultyPacket difficulty;
+        private int difficultyUpdates;
         private String joinedMotd;
         private CompoundTag queriedCow;
         private boolean ownDataChecked;
@@ -5833,7 +6000,15 @@ public final class Probe {
                                             .links().stream().anyMatch(link -> link.type().left().orElse(null)
                                                     == net.minecraft.server.ServerLinks.KnownLinkType.BUG_REPORT
                                                     && link.link().equals("https://example.invalid/bugs")),
+                            "handleCodeOfConduct", value -> {
+                                conduct = ((ClientboundCodeOfConductPacket) value).codeOfConduct();
+                                connection.send(ServerboundAcceptCodeOfConductPacket.INSTANCE);
+                            },
                             "handleResourcePackPush", value -> {
+                                if (System.getenv("BAMBOO_PROBE_PROPERTIES") != null) {
+                                    check("configuration: the rules arrive before the required pack",
+                                            "Play fair.\nRespect others.".equals(conduct));
+                                }
                                 var pack = (ClientboundResourcePackPushPacket) value;
                                 if (DECLINING_PLAYER.equals(player)) {
                                     check("configuration: the configured required pack is offered",
@@ -5979,6 +6154,24 @@ public final class Probe {
                     value -> borderWarningDelays.add((ClientboundSetBorderWarningDelayPacket) value));
             handlers.put("handleSetBorderWarningDistance",
                     value -> borderWarningDistances.add((ClientboundSetBorderWarningDistancePacket) value));
+            handlers.put("handleChangeDifficulty", value -> {
+                difficulty = (ClientboundChangeDifficultyPacket) value;
+                difficultyUpdates++;
+            });
+            handlers.put("handleSetCamera", value -> {
+                // 这个包只提供按世界查实体的接口，重编码读出编号。
+                // The accessor requires a level, so read the id through the packet codec.
+                FriendlyByteBuf buf = new FriendlyByteBuf(Unpooled.buffer());
+                try {
+                    ClientboundSetCameraPacket.STREAM_CODEC.encode(buf, (ClientboundSetCameraPacket) value);
+                    cameraId = buf.readVarInt();
+                } finally {
+                    buf.release();
+                }
+            });
+            handlers.put("handleSetChunkCacheRadius", value -> cacheRadius =
+                    ((ClientboundSetChunkCacheRadiusPacket) value).getRadius());
+            handlers.put("handleTeleportEntity", value -> entityTeleport = (ClientboundTeleportEntityPacket) value);
             handlers.put("handleSetChunkCacheCenter",
                     value -> onChunkCenter((ClientboundSetChunkCacheCenterPacket) value));
             handlers.put("handleForgetLevelChunk",
@@ -6257,6 +6450,7 @@ public final class Probe {
             netherType = spawn.dimensionType().is(BuiltinDimensionTypes.NETHER);
             lastDataToKeep = packet.dataToKeep();
             chunksSinceRespawn.clear();
+            loadedChunks.clear();
             remotes.clear();
             // 客户端换维度时关掉打开的界面。
             // The client closes any open screen on a respawn.
@@ -6485,6 +6679,7 @@ public final class Probe {
         }
 
         private void onForgetChunk(ClientboundForgetLevelChunkPacket packet) {
+            loadedChunks.remove(packet.pos());
             if (walks && !walkDone()) {
                 forgetBeforeCenter |= !walkCenterArrived;
                 walkForgotten.add(packet.pos());
@@ -6495,6 +6690,7 @@ public final class Probe {
             chunks += 1;
             ChunkPos pos = new ChunkPos(packet.x(), packet.z());
             chunksSinceRespawn.add(pos);
+            loadedChunks.add(pos);
             // 别的维度的区块段数不一样（下界 16 段），这里的地层检查只按主世界写。
             // Other dimensions have other section counts (16 in the nether); the
             // ground checks here are written for the overworld.
@@ -6928,6 +7124,8 @@ public final class Probe {
                             || packet.getType() == BlockEntityTypes.BANNER
                             || packet.getType() == BlockEntityTypes.SKULL
                             || packet.getType() == BlockEntityTypes.DECORATED_POT
+                            || packet.getType() == BlockEntityTypes.TEST_INSTANCE_BLOCK
+                                    && packet.getTag().getCompoundOrEmpty("data").contains("status")
                             || packet.getType() == BlockEntityTypes.STRUCTURE_BLOCK
                                     && packet.getTag().contains("showboundingbox") && packet.getTag().contains("mode")
                             || packet.getType() == BlockEntityTypes.JIGSAW
