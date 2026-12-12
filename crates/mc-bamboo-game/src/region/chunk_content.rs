@@ -971,26 +971,21 @@ fn write_component_fields(
     pos: BlockPos,
     patch: &ComponentPatch,
 ) {
+    let Some(entity_kind) = kinds::by_name(id) else {
+        return;
+    };
+    entry.put(
+        "components",
+        crate::block_items::extra_components(entity_kind, patch),
+    );
     for (kind, value) in patch.entries() {
         let PatchEntry::Set(value) = value else {
             continue;
         };
+        if !crate::block_items::consumes(entity_kind, *kind) {
+            continue;
+        }
         let result: Option<(&str, Tag)> = match (id, *kind, value) {
-            // `CopperGolemStatueBlockEntity` 不覆写 `saveAdditional`：自定义名只写在
-            // `components` 组件表里（官方 `{"minecraft:custom_name":...}`），没有
-            // `CustomName` 旧键。雕像的组件表里只有这一项。
-            // A statue overrides no `saveAdditional`: the custom name goes only into
-            // the `components` map, with no legacy `CustomName` key.
-            (
-                "minecraft:copper_golem_statue",
-                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
-                ComponentValue::CustomName(component),
-            ) => text::encode(component, 0).ok().map(|v| {
-                (
-                    "components",
-                    Tag::Compound(vec![("minecraft:custom_name".to_owned(), v.to_tag())]),
-                )
-            }),
             (
                 "minecraft:chest"
                 | "minecraft:trapped_chest"
@@ -1255,6 +1250,18 @@ fn read_game_fields(
     // 旗帜 / 头颅 / 陶罐 / 容器的名字和锁：还原成 block_items 的组件补丁，
     // 之后 update tag 用放置方块时的同一条路径重新生成。
     let mut patch = ComponentPatch::new();
+    if let Some(raw) = field(tag, "components")
+        && let Ok(remaining) = mc_bamboo_protocol::components::archive::stack::decode_patch(raw, 0)
+        && let Some(kind) = kinds::by_name(id)
+    {
+        for (component, entry) in remaining.entries() {
+            if !crate::block_items::consumes(kind, *component)
+                && matches!(entry, PatchEntry::Set(_))
+            {
+                patch.put(*component, entry.clone());
+            }
+        }
+    }
     // 头颅的名字键是小写的 `custom_name`（`SkullBlockEntity.loadAdditional`），其余是 `CustomName`。
     // A head's name key is the lower-case `custom_name` (`SkullBlockEntity.loadAdditional`);
     // every other block entity uses `CustomName`.

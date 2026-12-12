@@ -965,33 +965,81 @@ fn picking_a_chest_with_data_brings_its_contents_along() {
     assert_eq!(plain, ItemStack::new(items::CHEST, 1));
 }
 
-/// Ctrl+中键选取告示牌：文字进 `block_entity_data` 组件，官方不把它算进隐式组件。
+/// 正反面和蜡封各用自己的组件，只有剩余字段进入方块实体数据。
+/// The two faces and wax are components. Only leftover fields go into the block entity tag.
 #[test]
 fn picking_a_sign_with_data_keeps_the_text() {
     let (mut server, client) = settled();
     set_block(&mut server, ABOVE, blocks::OAK_SIGN);
     let mut content = mc_bamboo_core::sign::SignContent::BLANK;
     content.front.messages[0] = "hello".to_owned();
-    assert!(server.region().chunks.set_sign(ABOVE, content));
+    content.front.color = mc_bamboo_core::sign::DyeColor::Red;
+    content.back.messages[3] = "back".to_owned();
+    content.back.glowing = true;
+    content.waxed = true;
+    assert!(server.region().chunks.set_sign(ABOVE, content.clone()));
 
     pick_with_data(&server, &client, ABOVE);
     server.tick();
 
     let picked = inventory(&server, &client).slots[36].clone();
     assert_eq!(picked.item, items::OAK_SIGN);
-    let data = picked
-        .patch()
-        .get(data_component_type::BLOCK_ENTITY_DATA)
-        .cloned();
-    let Some(ComponentValue::BlockEntityData(data)) = data else {
-        panic!("中键带数据的告示牌要有 block_entity_data：{picked:?}");
+    let patch = picked.patch();
+    let Some(ComponentValue::SignTextFront(front)) =
+        patch.get(data_component_type::SIGN_TEXT_FRONT)
+    else {
+        panic!("missing front")
+    };
+    let Some(ComponentValue::SignTextBack(back)) = patch.get(data_component_type::SIGN_TEXT_BACK)
+    else {
+        panic!("missing back")
+    };
+    assert_eq!(
+        front.messages[0].tag(),
+        &mc_bamboo_nbt::Tag::String("hello".into())
+    );
+    assert_eq!(front.color, 14);
+    assert_eq!(
+        back.messages[3].tag(),
+        &mc_bamboo_nbt::Tag::String("back".into())
+    );
+    assert!(back.has_glowing_text);
+    assert_eq!(
+        patch.get(data_component_type::WAXED),
+        Some(&ComponentValue::Waxed)
+    );
+    assert!(patch.get(data_component_type::BLOCK_ENTITY_DATA).is_none());
+
+    server
+        .region()
+        .chunks
+        .set_sign(ABOVE, mc_bamboo_core::sign::SignContent::BLANK);
+    crate::block_items::apply(server.region(), ABOVE, client.id, &picked);
+    assert_eq!(server.region().chunks.sign(ABOVE), Some(content));
+}
+
+#[test]
+fn picking_a_sign_with_data_retains_only_the_non_component_fields() {
+    use mc_bamboo_nbt::Tag;
+    let (mut server, _) = settled();
+    set_block(&mut server, ABOVE, blocks::OAK_SIGN);
+    let remaining = vec![("allow_op_features".to_owned(), Tag::Byte(1))];
+    crate::region::block_entity_cell::write(
+        server.region(),
+        ABOVE,
+        &Tag::Compound(remaining.clone()),
+    )
+    .unwrap();
+    let mut picked = ItemStack::new(items::OAK_SIGN, 1);
+    crate::block_items::add_block_data(server.region(), ABOVE, &mut picked);
+    let patch = picked.patch();
+    let Some(ComponentValue::BlockEntityData(data)) =
+        patch.get(data_component_type::BLOCK_ENTITY_DATA)
+    else {
+        panic!("missing block entity data")
     };
     assert_eq!(data.kind, block_entity_type::SIGN);
-    assert!(
-        format!("{:?}", data.tag).contains("hello"),
-        "{:?}",
-        data.tag
-    );
+    assert_eq!(data.tag, remaining);
 }
 
 #[test]

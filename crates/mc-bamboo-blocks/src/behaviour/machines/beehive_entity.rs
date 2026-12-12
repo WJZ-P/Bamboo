@@ -129,6 +129,11 @@ impl Occupant {
 
     /// `Occupant.createEntity`：把存着的生物读回来。坐标由调用方按巢的朝向覆盖。
     fn into_entity(self, hive: BlockPos) -> Option<Entity> {
+        if let Some(id) = tag::string_or(&self.entity_data, "id")
+            && !matches!(id, "bee" | "minecraft:bee" | ":bee")
+        {
+            return None;
+        }
         let mut entity = Entity::by_mob_type(MobType::Bee, Vec3::default());
         let mut data = self.entity_data;
         strip_ignored(&mut data);
@@ -144,8 +149,16 @@ impl Occupant {
     }
 
     fn to_tag(&self) -> Tag {
+        // Occupant 内部留的是 copyTagWithoutId，存档和物品组件用 TypedEntityData。
+        // Occupants hold copyTagWithoutId internally. Saves and item components need the type.
+        let mut data = self.entity_data.clone();
+        if let Tag::Compound(entries) = &mut data
+            && !entries.iter().any(|(key, _)| key == "id")
+        {
+            entries.push(("id".to_owned(), Tag::String("minecraft:bee".to_owned())));
+        }
         Tag::Compound(vec![
-            ("entity_data".to_owned(), self.entity_data.clone()),
+            ("entity_data".to_owned(), data),
             ("ticks_in_hive".to_owned(), Tag::Int(self.ticks_in_hive)),
             (
                 "min_ticks_in_hive".to_owned(),

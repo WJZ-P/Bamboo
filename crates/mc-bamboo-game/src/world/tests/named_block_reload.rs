@@ -382,6 +382,86 @@ fn a_placed_command_block_keeps_its_name_across_a_save_and_load() {
     server.shut_down();
 }
 
+/// 带 `block_entity_data` 的物品：官方 `BlockItem.updateCustomBlockEntityTag` 对
+/// `onlyOpCanSetNbt` 的方块实体只在放置者 `canUseGameMasterBlocks` 时读进来。管理员放下的
+/// 命令方块拿到命令和 `auto`；普通玩家放下的告示牌不吃这段 NBT，管理员放的吃。
+///
+/// An item with `block_entity_data`: vanilla `BlockItem.updateCustomBlockEntityTag` loads it
+/// into an `onlyOpCanSetNbt` block entity only when the placer `canUseGameMasterBlocks`. An
+/// operator's command block takes the command and `auto`; a plain player's sign ignores the
+/// tag, an operator's sign takes it.
+#[test]
+fn op_only_block_entity_data_needs_a_game_master() {
+    use mc_bamboo_data::registries::{block_entity_type, data_component_type::BLOCK_ENTITY_DATA};
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::components::value::TypedEntityData;
+
+    let stack = |item: i32, kind: i32, tag: Vec<(String, Tag)>| {
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            BLOCK_ENTITY_DATA,
+            PatchEntry::Set(ComponentValue::BlockEntityData(TypedEntityData {
+                kind,
+                tag,
+            })),
+        );
+        let (added, removed) = patch.to_opaque();
+        ItemStack {
+            item,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        }
+    };
+    let command = || {
+        stack(
+            items::COMMAND_BLOCK,
+            block_entity_type::COMMAND_BLOCK,
+            vec![
+                ("Command".to_owned(), Tag::String("seed".to_owned())),
+                ("auto".to_owned(), Tag::Byte(1)),
+            ],
+        )
+    };
+    let mut server = Harness::new(2);
+    place(&mut server, command(), true);
+    let record = server
+        .region()
+        .command_blocks
+        .get(&AT)
+        .expect("the operator's command block has a record");
+    assert_eq!(record.command, "seed");
+    assert!(record.automatic, "auto came from block_entity_data");
+    server.shut_down();
+
+    let sign = || {
+        stack(
+            items::OAK_SIGN,
+            block_entity_type::SIGN,
+            vec![("is_waxed".to_owned(), Tag::Byte(1))],
+        )
+    };
+    let waxed = |server: &mut Harness| {
+        let Ok(Tag::Compound(entries)) =
+            crate::region::block_entity_cell::read(server.region(), AT)
+        else {
+            panic!("the sign has a block entity");
+        };
+        entries
+            .iter()
+            .any(|(key, value)| key == "is_waxed" && *value == Tag::Byte(1))
+    };
+    let mut server = Harness::new(2);
+    place(&mut server, sign(), false);
+    assert!(!waxed(&mut server), "a plain player's sign skips the tag");
+    server.shut_down();
+    let mut server = Harness::new(2);
+    place(&mut server, sign(), true);
+    assert!(waxed(&mut server), "an operator's sign takes the tag");
+    server.shut_down();
+}
+
 /// 熔炉一类和酿造台放下时把物品 `container` 组件里的东西抄进格子（官方
 /// `BaseContainerBlockEntity.applyImplicitComponents` 的 `copyInto`），存盘读盘后还在。
 ///
