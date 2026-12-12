@@ -68,6 +68,7 @@ pub(crate) struct Player {
     ///
     /// Entity position, the feet. Changed only through [`Player::set_position`]; see [`PlayerGrid`].
     position: Vec3,
+    pub(crate) report_position: Option<std::sync::Arc<crate::diagnostics::PlayerSpot>>,
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
     /// 每 tick 由派生状态的阶段写成 `yaw`。
@@ -443,6 +444,7 @@ impl Player {
             permission_level: 0,
             is_op: false,
             position,
+            report_position: None,
             yaw: 0.0,
             pitch: 0.0,
             head_yaw: 0.0,
@@ -624,6 +626,9 @@ impl Player {
             self.in_block_state.take();
         }
         self.position = position;
+        if let Some(spot) = &self.report_position {
+            spot.update(position);
+        }
         grid.place(self.id, position);
     }
 

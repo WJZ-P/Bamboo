@@ -2433,14 +2433,10 @@ impl World {
         self.publish_player_spots();
     }
 
-    /// 每秒一次，把停放着的岛上的玩家位置发布给崩溃报告（`diagnostics`）。
-    /// 不在主控手里的岛沿用上一份。
-    ///
-    /// Once a second, publish the player positions of the parked islands for
-    /// crash reports (`diagnostics`). Islands that are away keep their last
-    /// snapshot.
+    /// 玩家位置本身随移动发布。这里仅刷新岛的成员表。
+    /// Positions are published on movement. Only refresh island membership here.
     fn publish_player_spots(&mut self) {
-        if self.master.global.server_ticks() % 20 != 0 {
+        if !crate::diagnostics::enabled() || self.master.global.server_ticks() % 20 != 0 {
             return;
         }
         let parked = self
@@ -2451,12 +2447,11 @@ impl World {
                     .region
                     .players
                     .values()
-                    .map(|player| {
-                        let position = player.position();
-                        crate::diagnostics::PlayerSpot {
-                            name: player.name.clone(),
-                            position: [position.x, position.y, position.z],
-                        }
+                    .filter_map(|player| {
+                        player
+                            .report_position
+                            .as_ref()
+                            .map(std::sync::Arc::downgrade)
                     })
                     .collect();
                 (island.id, spots)
@@ -4121,6 +4116,9 @@ impl World {
                 ),
             },
         );
+        if let Some(player) = region.players.get_mut(&id) {
+            crate::diagnostics::track_player(player, target);
+        }
         // 官方 `placeNewPlayer`：传送之后、玩家名单之前发 `server_data`。
         // Vanilla `placeNewPlayer`: `server_data` after the teleport, before the player list.
         if !transferred && !self.master.server_data_frame.is_empty() {
