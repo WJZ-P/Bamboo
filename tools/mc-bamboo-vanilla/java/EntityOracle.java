@@ -210,6 +210,8 @@ public final class EntityOracle {
                 cases += fallingPortal(official, out);
             }
             cases += fallingBlockTracking(official, out);
+            cases += passengerRange(official, out, true);
+            cases += passengerRange(official, out, false);
             for (String name : List.of("attributes_stand", "attributes_leash", "attributes_ridden", "attributes_effect")) {
                 cases += attributeStream(official, out, name);
             }
@@ -1062,17 +1064,21 @@ public final class EntityOracle {
 
         void add(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
             if (packet instanceof net.minecraft.network.protocol.game.ClientboundBundlePacket bundle) {
-                for (var inner : bundle.subPackets()) {
-                    add(inner);
-                }
-                return;
+                protocol.bundlerInfo().unbundlePacket(bundle, this::encode);
+            } else {
+                encode(packet);
             }
+        }
+
+        @SuppressWarnings("unchecked")
+        private void encode(net.minecraft.network.protocol.Packet<?> packet) {
             if (attributesAndLinks
                     && !(packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket)
                     && !(packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityLinkPacket)
                     && !(packet instanceof net.minecraft.network.protocol.game.ClientboundSetPassengersPacket)) return;
             var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registries);
-            protocol.codec().encode(buffer, packet);
+            protocol.codec().encode(buffer, (net.minecraft.network.protocol.Packet<? super
+                    net.minecraft.network.protocol.game.ClientGamePacketListener>) packet);
             byte[] body = new byte[buffer.readableBytes()];
             buffer.readBytes(body);
             collected.add(java.util.Base64.getEncoder().encodeToString(body));
@@ -1870,6 +1876,67 @@ public final class EntityOracle {
             }
             if (entity instanceof ItemEntity && !entity.isRemoved()) player.aiStep();
             out.write("{\"y\":" + y + ",\"reach\":" + reach + ",\"packets\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 同一已发送的区块，两实体分别在 32 格边界上和边界外。配对与后续广播都经真实跟踪表。
+     * One sent chunk, with the two entities on opposite sides of the 32-block tracking boundary. */
+    private static int passengerRange(Official official, Writer out, boolean vehicleVisible) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var map = level.getChunkSource().chunkMap;
+        set(ChunkMap.class, map, "level", level);
+        set(ChunkMap.class, map, "serverViewDistance", 2);
+        set(ServerLevel.class, level, "debugSynchronizers", new net.minecraft.util.debug.LevelDebugSynchronizers(level));
+        var connection = allocate(MergeListener.class);
+        var packets = new DecorPackets(official.registries);
+        connection.packets = packets;
+        set(net.minecraft.server.network.ServerGamePacketListenerImpl.class, connection, "chunkSender",
+                new net.minecraft.server.network.PlayerChunkSender(false));
+        var viewer = allocate(ServerPlayer.class);
+        viewer.connection = connection;
+        set(Entity.class, viewer, "position", new Vec3(14.5, -60, 0.5));
+        set(ServerPlayer.class, viewer, "requestedViewDistance", 2);
+        viewer.setChunkTrackingView(net.minecraft.server.level.ChunkTrackingView.of(new ChunkPos(0, 0), 2));
+        var boat = new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+        var rider = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL));
+        Entity[] rows = {boat, rider};
+        for (int i = 0; i < rows.length; ++i) {
+            rows[i].setId(FIRST_ITEM_ID + i);
+            rows[i].setUUID(new UUID(0, FIRST_ITEM_ID + i));
+            rows[i].snapTo((i == 0) == vehicleVisible ? 46.5 : 46.75, -60, 0.5, 0, 0);
+            rows[i].setDeltaMovement(Vec3.ZERO);
+        }
+        if (!rider.startRiding(boat, true, false)) throw new AssertionError("unmounted");
+        var type = Class.forName("net.minecraft.server.level.ChunkMap$TrackedEntity");
+        var constructor = type.getDeclaredConstructor(ChunkMap.class, Entity.class, int.class,
+                net.minecraft.world.entity.UpdateInterval.class, boolean.class);
+        constructor.setAccessible(true);
+        var update = type.getDeclaredMethod("updatePlayer", ServerPlayer.class);
+        update.setAccessible(true);
+        var tracked = new ArrayList<Object>();
+        for (Entity row : rows) {
+            var kind = row.getType();
+            tracked.add(constructor.newInstance(map, row, kind.clientTrackingRange() * 16,
+                    net.minecraft.world.entity.UpdateInterval.periodic(kind.updateInterval()), kind.trackDeltas()));
+        }
+        String name = vehicleVisible ? "vehicle_only" : "passenger_only";
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        for (int step = 1; step <= (vehicleVisible ? 4 : 41); step++) {
+            if (step > 1) out.write(",");
+            if (step == 2 || step == 22) rider.stopRiding();
+            if (step == 21) {
+                rider.setYRot(90);
+                rider.setDeltaMovement(0, -0.125, 0);
+                rider.setPos(46.5, -59, 0.5);
+            }
+            if (step == 3 && !rider.startRiding(boat, true, false)) throw new AssertionError("remount");
+            for (Object entry : tracked) {
+                update.invoke(entry, viewer);
+                ((net.minecraft.server.level.ServerEntity) getField(type, entry, "serverEntity")).sendChanges();
+            }
+            out.write(jsonStrings(packets.take()));
         }
         out.write("]}\n");
         return 1;
@@ -4762,6 +4829,11 @@ public final class EntityOracle {
             server.rules = rules;
             server.debugSubscribers = new ServerDebugSubscribers(server);
             return server;
+        }
+
+        @Override
+        public int getScaledTrackingDistance(int distance) {
+            return distance;
         }
 
         @Override

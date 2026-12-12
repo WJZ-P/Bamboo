@@ -1773,7 +1773,6 @@ fn passenger_list_changes_send_exactly_one_set_passengers() {
     let mut tracked = TrackedEntity::new(&snapshot);
     tracked.seen_by.insert(PlayerId(1));
     // 从「空名单」到「玩家 + 生物」：发一次，内容含两份乘客。
-    tracked.last_passengers.clear();
     send_changes(&snapshot, &mut tracked, &mut links, &mut Vec::new());
     links.flush();
     let bytes = sink.0.lock().unwrap().clone();

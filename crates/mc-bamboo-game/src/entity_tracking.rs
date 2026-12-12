@@ -410,6 +410,7 @@ pub struct TrackedEntity {
     /// `ServerEntity.tickCount`，每刻加一，周期判定和强制位置同步都用。
     tick_count: i32,
     was_on_ground: bool,
+    was_riding: bool,
     /// 上次发出去的乘客名单。官方 `ServerEntity.lastPassengers`。
     ///
     /// The passenger list last sent, vanilla `ServerEntity.lastPassengers`.
@@ -491,7 +492,8 @@ impl TrackedEntity {
             ticks_since_step: -1,
             tick_count: 0,
             was_on_ground: snapshot.on_ground,
-            last_passengers: snapshot.passengers.to_vec(),
+            was_riding: false,
+            last_passengers: Vec::new(),
             paired_at: None,
             seen_by: BTreeSet::new(),
             last_decor,
@@ -794,13 +796,22 @@ impl TrackedEntity {
             let yaw = pack_degrees(snapshot.yaw);
             let pitch = snapshot.data.mob_x_rot().map_or(0, pack_degrees);
             let rotation_changed = yaw != self.last_yaw || pitch != self.last_pitch;
-            self.teleport_delay += 1;
-            let movement = self.choose_movement(snapshot, rotation_changed);
+            // 乘客只发转向，位置基准随座位更新。下车后第一次常规同步强制发绝对位置。
+            // A rider only turns. Follow its seat for the base and force an absolute sync after dismount.
+            let riding = snapshot.vehicle.is_some();
+            let movement = if riding {
+                self.base = snapshot.position;
+                rotation_changed.then_some(Movement::Rotation)
+            } else {
+                self.teleport_delay += 1;
+                self.choose_movement(snapshot, rotation_changed)
+            };
+            self.was_riding = riding;
             // `trackDelta` 为真、或者生物在滑翔、或者 needsSync 时都查速度。
             // Vanilla checks velocity for trackDelta, fall-flying mobs, or needsSync.
             // 官方：`!needsSync && !trackDelta && !fallFlying` 时才跳过速度检查。
             // Vanilla skips the velocity check only for `!needsSync && !trackDelta && !fallFlying`.
-            if needs_sync || snapshot.track_deltas() || snapshot.fall_flying {
+            if !riding && (needs_sync || snapshot.track_deltas() || snapshot.fall_flying) {
                 let diff = snapshot.delta.distance_to_sqr(self.last_movement);
                 if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0) {
                     self.last_movement = snapshot.delta;
@@ -1075,6 +1086,7 @@ impl TrackedEntity {
     fn choose_movement(&mut self, snapshot: &Snapshot, rotation_changed: bool) -> Option<Movement> {
         if snapshot.precise
             || self.teleport_delay > FORCED_TELEPORT_PERIOD
+            || self.was_riding
             || self.was_on_ground != snapshot.on_ground
         {
             self.was_on_ground = snapshot.on_ground;
