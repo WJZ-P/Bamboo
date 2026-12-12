@@ -150,7 +150,7 @@ public final class EntityOracle {
     public static void main(String[] args) {
         PrintStream log = System.err;
         try {
-            run(log, Arrays.asList(args).contains("--include-piston-reentry"));
+            run(log, Arrays.asList(args));
         } catch (Exception error) {
             error.printStackTrace(log);
             System.exit(1);
@@ -158,7 +158,7 @@ public final class EntityOracle {
         System.exit(0);
     }
 
-    private static void run(PrintStream log, boolean includePistonReentry) throws Exception {
+    private static void run(PrintStream log, List<String> options) throws Exception {
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
         System.setOut(log);
         SharedConstants.tryDetectVersion();
@@ -177,6 +177,10 @@ public final class EntityOracle {
             out.write("}\n");
             int cases = 0;
             cases += passengerTicks(official, out);
+            cases += itemTickOrder(official, out, false);
+            if (options.contains("--include-tick-reentry")) {
+                cases += itemTickOrder(official, out, true);
+            }
             cases += contactScenes(official, out);
             cases += sandOnStone(official, out);
             cases += sandOnTorch(official, out);
@@ -213,7 +217,7 @@ public final class EntityOracle {
             cases += movingPistonCollision(official, out);
             cases += blockEntityPushes(official, out);
             cases += pushTargetOrder(official, out);
-            if (includePistonReentry) {
+            if (options.contains("--include-piston-reentry")) {
                 cases += pushTargetReentry(official, out);
             }
             cases += dynamicShapeCollision(official, out);
@@ -279,6 +283,40 @@ public final class EntityOracle {
                     + ",\"chunks\":" + Arrays.toString(chunks) + "}\n");
         }
         return 3;
+    }
+
+    /** 两堆等量物品相隔一条区块边界。第一堆暂停一刻，再同时到达合并刻。
+     * Two equal stacks straddle a chunk border. The first pauses for a tick before both merge. */
+    private static int itemTickOrder(Official official, Writer out, boolean reentered) throws Exception {
+        FakeLevel level = FakeLevel.create(official, 1L);
+        var list = new net.minecraft.world.level.entity.EntityTickList();
+        put(level, ServerLevel.class, "entityTickList", list);
+        ItemEntity[] items = new ItemEntity[2];
+        for (int i = 0; i < items.length; i++) {
+            var item = new ItemEntity(level, 15.75 + 0.5 * i, 64.9, 0.5, new ItemStack(Items.STONE));
+            item.setId(FIRST_ITEM_ID + i);
+            item.setDeltaMovement(Vec3.ZERO);
+            item.tickCount = 39 - i;
+            items[i] = item;
+            level.tracked.add(item);
+            list.add(item);
+        }
+        if (reentered) list.remove(items[0]);
+        list.forEach(e -> {
+            if (e.chunkPosition().x() == 1) level.tickNonPassenger(e);
+        });
+        int[] before = Arrays.stream(items).mapToInt(e -> e.tickCount).toArray();
+        if (reentered) list.add(items[0]);
+        List<Integer> order = new ArrayList<>();
+        list.forEach(e -> {
+            order.add(e.getId() - FIRST_ITEM_ID);
+            if (!e.isRemoved()) level.tickNonPassenger(e);
+        });
+        int[] stacks = Arrays.stream(items).mapToInt(e -> e.isRemoved() ? 0 : e.getItem().getCount()).toArray();
+        out.write("{\"type\":\"itemTickOrder\",\"reentered\":" + reentered
+                + ",\"before\":" + Arrays.toString(before) + ",\"order\":" + order
+                + ",\"stacks\":" + Arrays.toString(stacks) + "}\n");
+        return 1;
     }
 
     private static int contactScenes(Official official, Writer out) throws Exception {

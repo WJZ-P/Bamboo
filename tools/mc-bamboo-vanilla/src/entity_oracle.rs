@@ -61,6 +61,12 @@ enum Line {
     Decor(Box<decor::DecorCase>),
     CushionScene(Box<decor::CushionScene>),
     BlockPush(Box<block_push::PushCase>),
+    ItemTickOrder {
+        reentered: bool,
+        before: [i32; 2],
+        order: Vec<i32>,
+        stacks: [i32; 2],
+    },
     PassengerTicks {
         missing: i32,
         ticks: [i32; 3],
@@ -539,12 +545,13 @@ struct Report {
     boat_facts: bool,
 }
 
-#[derive(Clone, Copy)]
-struct RidingChunks {
-    missing: i32,
+#[derive(Clone, Copy, Default)]
+struct TickChunks {
+    outside: Option<i32>,
+    missing: Option<i32>,
 }
 
-impl mc_bamboo_blocks::entity::view::BlockSource for RidingChunks {
+impl mc_bamboo_blocks::entity::view::BlockSource for TickChunks {
     fn block_state(&self, _pos: BlockPos) -> BlockState {
         BlockState::AIR
     }
@@ -554,16 +561,16 @@ impl mc_bamboo_blocks::entity::view::BlockSource for RidingChunks {
     }
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
-        chunk.x != 1 && chunk.x != self.missing
+        Some(chunk.x) != self.outside && Some(chunk.x) != self.missing
     }
 
     fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
-        chunk.x != self.missing
+        Some(chunk.x) != self.missing
     }
 }
 
 struct PhysicsLevel {
-    riding: Option<RidingChunks>,
+    tick_chunks: TickChunks,
     blocks: HashMap<BlockPos, BlockState>,
     random: LevelRandom,
     rules: mc_bamboo_blocks::BlockGameRules,
@@ -579,7 +586,7 @@ impl PhysicsLevel {
     fn new(seed: i64) -> Self {
         Self {
             blocks: HashMap::new(),
-            riding: None,
+            tick_chunks: TickChunks::default(),
             random: LevelRandom::new(seed),
             rules: mc_bamboo_blocks::BlockGameRules::vanilla(),
             redstone: mc_bamboo_blocks::RedstoneMemory::default(),
@@ -638,14 +645,12 @@ impl EntityTables for PhysicsLevel {
 impl Level for PhysicsLevel {
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
         use mc_bamboo_blocks::entity::view::BlockSource;
-        self.riding
-            .is_none_or(|view| view.chunk_ticks_entities(chunk))
+        self.tick_chunks.chunk_ticks_entities(chunk)
     }
 
     fn chunk_has_entity_ticking_status(&self, chunk: ChunkPos) -> bool {
         use mc_bamboo_blocks::entity::view::BlockSource;
-        self.riding
-            .is_none_or(|view| view.chunk_has_entity_ticking_status(chunk))
+        self.tick_chunks.chunk_has_entity_ticking_status(chunk)
     }
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
@@ -803,6 +808,12 @@ impl Report {
                 Line::Header(header) => self.check_header(&header)?,
                 Line::Contact(case) => self.replay_contact(&case)?,
                 Line::Case(case) => self.replay(&case),
+                Line::ItemTickOrder {
+                    reentered,
+                    before,
+                    order,
+                    stacks,
+                } => self.replay_item_tick_order(reentered, before, order, stacks),
                 Line::PassengerTicks {
                     missing,
                     ticks,
@@ -878,6 +889,77 @@ impl Report {
         Ok(())
     }
 
+    fn replay_item_tick_order(
+        &mut self,
+        reentered: bool,
+        before: [i32; 2],
+        order: Vec<i32>,
+        stacks: [i32; 2],
+    ) {
+        use mc_bamboo_blocks::entity::{
+            parallel::{InlineExecutor, tick_entities_parallel},
+            view::SourceView,
+        };
+
+        self.cases += 1;
+        self.steps += 2;
+        for parallel in [false, true] {
+            let mut level = PhysicsLevel::new(1);
+            let mut ticks = BlockTicks::new();
+            let ids = [0, 1].map(|i| {
+                let mut item = Entity::ground_item_with_delta(
+                    Vec3::new(15.75 + f64::from(i) * 0.5, 64.9, 0.5),
+                    ItemStack::new(mc_bamboo_data::items::STONE, 1),
+                    Vec3::default(),
+                );
+                item.tick_count = 39 - i;
+                level.entities.spawn(item)
+            });
+            let mut step = |level: &mut PhysicsLevel| {
+                let chunks = level.tick_chunks;
+                let mut world = World::new(level, &mut ticks);
+                if parallel {
+                    tick_entities_parallel(&SourceView::new(chunks), &mut world, &InlineExecutor);
+                } else {
+                    world.tick_entities();
+                }
+            };
+            let place = format!("item order reentered={reentered} parallel={parallel}");
+            level.tick_chunks = TickChunks {
+                outside: Some(0),
+                missing: reentered.then_some(0),
+            };
+            step(&mut level);
+            self.field(
+                &place,
+                "before",
+                before,
+                ids.map(|id| level.entities.get(id).map_or(-1, |e| e.tick_count)),
+            );
+            level.tick_chunks = TickChunks::default();
+            let mut actual: Vec<_> = level
+                .entities
+                .tick_rows()
+                .0
+                .into_iter()
+                .map(|uid| uid - ids[0])
+                .collect();
+            if self.break_name.as_deref() == Some("item-tick-order") {
+                actual.reverse();
+            }
+            self.field(&place, "order", &order, &actual);
+            step(&mut level);
+            let counts = ids.map(|id| {
+                level
+                    .entities
+                    .get(id)
+                    .filter(|e| !e.removed)
+                    .map_or(0, |e| e.ground().unwrap().stack.count)
+            });
+            self.field(&place, "stacks", stacks, counts);
+        }
+    }
+
     fn replay_passenger_ticks(&mut self, missing: i32, ticks: [i32; 3], chunks: [i32; 3]) {
         use mc_bamboo_blocks::entity::{
             parallel::{InlineExecutor, tick_entities_parallel},
@@ -887,7 +969,11 @@ impl Report {
         self.cases += 1;
         for parallel in [false, true] {
             let mut level = PhysicsLevel::new(1);
-            level.riding = Some(RidingChunks { missing });
+            let gate = TickChunks {
+                outside: Some(1),
+                missing: (missing >= 0).then_some(missing),
+            };
+            level.tick_chunks = gate;
             let mut queue = BlockTicks::new();
             let mut world = World::new(&mut level, &mut queue);
             let mut ids = [0; 3];
@@ -907,11 +993,7 @@ impl Report {
                 world.add_prepared_entity(item);
             }
             if parallel {
-                tick_entities_parallel(
-                    &SourceView::new(RidingChunks { missing }),
-                    &mut world,
-                    &InlineExecutor,
-                );
+                tick_entities_parallel(&SourceView::new(gate), &mut world, &InlineExecutor);
             } else {
                 world.tick_entities();
             }

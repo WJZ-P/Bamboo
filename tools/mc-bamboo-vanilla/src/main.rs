@@ -102,7 +102,7 @@
 //!     position-based palette choice and rotation, `pieces` = the full addPieces output)
 //! mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
 //!     让官方熔炉、酿造台、信标和潮涌核心在假世界里逐刻跑，比较进度、物品、方块状态和世界随机源
-//! mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --break-self-test <name>]
+//! mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --include-tick-reentry | --break-self-test <name>]
 //!     让官方 `FallingBlockEntity.tick` 和 `PrimedTnt.tick` 在假世界里跑，
 //!     用 Bamboo 重放，逐刻比较位置、速度和落地后的方块
 //! mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
@@ -557,7 +557,7 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla transform <java 路径>
       mc-bamboo-vanilla waypoint-oracle <java 路径> [--show N]
       mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
-      mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --break-self-test <name>]
+      mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --include-tick-reentry | --break-self-test <name>]
       mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
       mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -1362,7 +1362,7 @@ fn trade_oracle(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(feature = "oracle")]
 fn entity_oracle(java: &str, options: &[&str]) -> Result<(), String> {
-    let mut include_piston_reentry = false;
+    let mut reentry = None;
     let mut break_name = None;
     let mut i = 0;
     while i < options.len() {
@@ -1376,17 +1376,21 @@ fn entity_oracle(java: &str, options: &[&str]) -> Result<(), String> {
                         .ok_or("--break-self-test needs a name")?,
                 );
             }
-            "--include-piston-reentry" => include_piston_reentry = true,
+            flag @ ("--include-piston-reentry" | "--include-tick-reentry") => {
+                if reentry.replace(flag).is_some() {
+                    return Err("select one reentry comparison".into());
+                }
+            }
             other => return Err(format!("unknown entity-oracle option {other}")),
         }
         i += 1;
     }
     let mut command = official_program(java, ENTITY_ORACLE_SOURCE)?;
-    if include_piston_reentry {
+    if let Some(flag) = reentry {
         if break_name.is_some() {
-            return Err("the known piston reentry mismatch would mask the deliberate break".into());
+            return Err("the known reentry mismatch would mask the deliberate break".into());
         }
-        command.arg("--include-piston-reentry");
+        command.arg(flag);
     }
     entity_oracle::run(command, break_name)
 }
