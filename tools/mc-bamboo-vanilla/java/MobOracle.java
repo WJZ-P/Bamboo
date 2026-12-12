@@ -516,6 +516,12 @@ public final class MobOracle {
                 playShot(official, out, name);
                 cases++;
             }
+            for (int size = 1; size <= 5; size++) {
+                String name = "frogspawn_" + (size == 1 ? "unsupported" : "hatch_" + size);
+                if (only != null && !name.startsWith(only)) continue;
+                playFrogspawn(official, out, name, size == 1 ? 0 : size);
+                cases++;
+            }
             for (String name : List.of("egg_floor", "egg_water_extinguish", "egg_hatch_one", "egg_hatch_four", "egg_hit_cow",
                     "egg_hit_cow_owned")) {
                 if (only != null && !name.startsWith(only)) continue;
@@ -4220,6 +4226,39 @@ public final class MobOracle {
                         + ", mobs=" + mobs.size() + ", vexCharged=" + vexCharged + ")");
             }
         }
+    }
+
+    // 直接触发计划刻，四个种子覆盖 nextInt(2, 6) 的所有结果。
+    // Fire the scheduled tick directly with seeds covering every nextInt(2, 6) result.
+    private static void playFrogspawn(Official official, Writer out, String name, int count) throws Exception {
+        FakeLevel level = singleEntityLevel(official, new ArrayList<>());
+        BlockPos pos = new BlockPos(-3, 64, 5);
+        BlockState spawn = Blocks.FROGSPAWN.defaultBlockState();
+        level.blocks.put(pos.asLong(), spawn);
+        level.blocks.put(pos.below().asLong(), (count == 0 ? Blocks.STONE : Blocks.WATER).defaultBlockState());
+        long seed = switch (count) {
+            case 2 -> 4096L;
+            case 3 -> 6144L;
+            case 5 -> 256L;
+            default -> 0L;
+        };
+        level.getRandom().setSeed(seed);
+        spawn.tick(level, pos, level.getRandom());
+        if (!level.getBlockState(pos).isAir() || level.spawned.size() != count) {
+            throw new IllegalStateException(name + " released " + level.spawned.size() + " tadpoles");
+        }
+        List<String> rows = new ArrayList<>();
+        for (Entity entity : level.spawned) {
+            if (!(entity instanceof net.minecraft.world.entity.animal.frog.Tadpole tadpole)
+                    || !tadpole.isPersistenceRequired()) throw new IllegalStateException(name);
+            rows.add(Arrays.toString(new long[] {Double.doubleToRawLongBits(tadpole.getX()),
+                    Double.doubleToRawLongBits(tadpole.getY()), Double.doubleToRawLongBits(tadpole.getZ()),
+                    Float.floatToRawIntBits(tadpole.getYRot())}));
+        }
+        out.write("{\"type\":\"frogspawn\",\"name\":" + jsonString(name) + ",\"seed\":" + seed
+                + ",\"supported\":" + (count > 0) + ",\"after\":" + levelSeed(level)
+                + ",\"sounds\":" + level.soundLog.stream().map(row -> row[0]).toList()
+                + ",\"rows\":" + rows + "}\n");
     }
 
     static final class FrogScenes {
