@@ -213,6 +213,9 @@ fn ordered_damage_permissions_and_callback_failure() {
     }
 }
 
+#[path = "ordered_events.rs"]
+mod ordered_events;
+
 mod melee {
     use super::*;
     static HITS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
@@ -323,8 +326,13 @@ fn ordered_damage_fallback_mask() {
     let mut h = Harness::new_with_island_threads(2, false, 0);
     let r = h.region();
     r.extended_hooks = Default::default();
+    assert_eq!(
+        abi::ORDERED_ENTITY_EVENTS,
+        (1 << 29) | (1 << 30) | (1 << 114)
+    );
+    assert_eq!(abi::ORDERED_EXTENDED_EVENTS, 7 << 16);
     for kind in 1..128 {
-        let precise = matches!(kind,27|28|42..=46|100|103|109..=114);
+        let precise = matches!(kind,27|28|42..=46|100|103|109..=113);
         r.hook_mask = abi::ORDERED_DAMAGE_EVENTS | (1 << kind);
         assert_eq!(
             run_entity_ticks_with_mode(4, r, None).1,
@@ -335,7 +343,7 @@ fn ordered_damage_fallback_mask() {
     for kind in 128..256 {
         assert_eq!(
             abi::PRECISE_EXTENDED_EVENTS & (1 << (kind - 128)) != 0,
-            matches!(kind,143..=148|157..=161|163..=173|176),
+            matches!(kind,143|147..=148|157..=161|163..=173|176),
             "event {kind}"
         );
     }

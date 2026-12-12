@@ -20,10 +20,35 @@ use std::{
     time::Instant,
 };
 
+static GROUP: AtomicU64 = AtomicU64::new(2);
+static EVENTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+const KINDS: [u16; 9] = [
+    abi::ENTITY_POTION_EFFECT,
+    abi::ENTITY_KNOCKBACK,
+    abi::ENTITY_DROP_ITEM,
+    abi::ENTITY_RESURRECT,
+    abi::PROJECTILE_HIT,
+    abi::EXPLOSION_PRIME,
+    abi::ENTITY_COMBUST,
+    abi::ENTITY_SPAWN,
+    abi::ENTITY_REMOVE,
+];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
 impl Plugin for Listen {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
+        let group = match GROUP.load(Relaxed) {
+            4 => 0..4,
+            5 => 4..7,
+            6 => 7..9,
+            _ => 0..0,
+        };
+        if !group.is_empty() {
+            for index in group {
+                reg.event(KINDS[index], abi::NORMAL, false, index as u64 + 1)?;
+            }
+            return Ok(Self);
+        }
         for k in [abi::ENTITY_HURT, abi::ENTITY_DEATH] {
             reg.event(k, abi::NORMAL, false, 0)?;
         }
@@ -35,7 +60,11 @@ impl Plugin for Listen {
     fn on_disable(&self) -> Status {
         Status::OK
     }
-    fn on_event(&self, e: &mut Event<'_>, _: u64) -> Result<(), Status> {
+    fn on_event(&self, e: &mut Event<'_>, index: u64) -> Result<(), Status> {
+        if index != 0 {
+            EVENTS[index as usize - 1].fetch_add(1, Relaxed);
+            return Ok(());
+        }
         let (which, id) = match e.data {
             EventData::EntityHurt(s) => (0, s.damage_type),
             EventData::EntityDeath(s) => (1, s.damage_type),
@@ -98,7 +127,7 @@ fn setup(h: &mut Harness, client: &Client) {
     }
 }
 
-fn wave(h: &mut Harness, client: &Client, t: usize) {
+fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
     let r = h.player_region(client);
     let p = r.players[&client.id].position();
     // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
@@ -112,7 +141,46 @@ fn wave(h: &mut Harness, client: &Client, t: usize) {
         e.on_ground = false;
         r.entities.spawn(e);
     }
-    if t.is_multiple_of(20) {
+    if scene == "drops" {
+        use mc_bamboo_blocks::entity::mob::effects::EffectInstance;
+        use mc_bamboo_data::registries::mob_effect;
+        for i in 0..8 {
+            let at = p.add(Vec3::new(
+                4. + (i % 4) as f64 * 2.,
+                0.,
+                5. + (i / 4) as f64 * 2.,
+            ));
+            let mut e = still(MobType::Cow, at);
+            e.remaining_fire_ticks = 20;
+            e.with_mob(|_, m| {
+                m.health = 1.;
+                if i == 0 && t.is_multiple_of(10) {
+                    m.equipment.set(
+                        EquipmentSlot::OffHand,
+                        ItemStack::new(items::TOTEM_OF_UNDYING, 1),
+                    );
+                }
+            });
+            r.entities.spawn(e);
+        }
+        let mut e = still(MobType::Cow, p.add(Vec3::new(5., 0., 1.)));
+        e.with_mob(|_, m| {
+            m.effects.add(EffectInstance::new(mob_effect::SPEED, 1));
+        });
+        e.remaining_fire_ticks = 21;
+        e.with_mob(|_, m| m.health = 1.);
+        r.entities.spawn(e);
+    }
+    if scene == "blast" && t.is_multiple_of(5) {
+        let pos = p.add(Vec3::new(5., 0., 4.));
+        r.entities
+            .spawn(still(MobType::Cow, pos.add(Vec3::new(3., 0., 0.))));
+        let mut shot = Entity::arrow(pos.add(Vec3::new(0., 1., 0.)));
+        shot.delta.x = 4.;
+        shot.remaining_fire_ticks = 100;
+        r.entities.spawn(shot);
+    }
+    if t.is_multiple_of(if scene == "blast" { 5 } else { 20 }) {
         let at = p.add(Vec3::new(12., 0., -14.));
         for j in 0..6 {
             let dx = 2. * (j % 3) as f64 - 2.;
@@ -153,8 +221,8 @@ fn wave(h: &mut Harness, client: &Client, t: usize) {
 fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Snapshot {
     let mut snapshot = Snapshot::default();
     let islands = if scene == "four" { 4 } else { 1 };
-    let mix = matches!(scene, "combat" | "survival");
-    assert!((1..=3).contains(&mode));
+    let mix = matches!(scene, "combat" | "survival" | "blast" | "drops");
+    assert!((1..=6).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -180,7 +248,8 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     if mode == 3 {
         h.world
             .install_plugins(mc_bamboo_plugin::parallel_noop(), false);
-    } else if mode == 2 {
+    } else if mode >= 2 {
+        GROUP.store(u64::from(mode), Relaxed);
         super::install_fixture(&mut h, bamboo_plugin_v1);
     }
     h.world
@@ -238,7 +307,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     }
     for tick in 0..warm {
         if mix {
-            wave(&mut h, &clients[0], tick);
+            wave(&mut h, &clients[0], tick, scene);
         }
         h.tick_without_waiting_for_io();
         for c in &clients {
@@ -247,7 +316,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     }
     let count = std::env::var_os("COUNT_ALL").is_some();
     let mut allocations = 0;
-    for s in &STATS {
+    for s in STATS.iter().chain(&EVENTS) {
         s.store(0, Relaxed);
     }
     let mut whole = Vec::new();
@@ -257,7 +326,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     let mut instructions = 0_u64;
     for tick in 0..ticks {
         if mix {
-            wave(&mut h, &clients[0], tick + warm);
+            wave(&mut h, &clients[0], tick + warm, scene);
         }
         let prior = process_counters();
         let start = Instant::now();
@@ -334,6 +403,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     } else {
         assert_eq!((hurt, death), (0, 0));
     }
+    if mode >= 4 {
+        println!("events={:?}", EVENTS.each_ref().map(|n| n.load(Relaxed)));
+    }
     assert_eq!(precise_ticks, 0);
     if export {
         let _bound = h.world.bind_data();
@@ -398,9 +470,14 @@ impl Snapshot {
 #[test]
 #[ignore = "独立比较完整世界导出 / Isolated full world export comparison"]
 fn ordered_damage_world_exports() {
-    for scene in ["single", "combat", "four", "survival"] {
+    let group = std::env::var("ORDERED_GROUP").map_or(2, |s| s.parse::<u8>().unwrap());
+    let mut scenes = vec!["single", "combat", "four", "survival"];
+    if group >= 4 {
+        scenes.extend(["blast", "drops"]);
+    }
+    for scene in scenes {
         let baseline = sample(scene, 1, 80, 300, true);
-        let passive = sample(scene, 2, 80, 300, true);
+        let passive = sample(scene, group, 80, 300, true);
         baseline.compare(&passive);
     }
 }

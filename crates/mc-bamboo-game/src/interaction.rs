@@ -218,9 +218,9 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    use mc_bamboo_plugin::abi::{ORDERED_DAMAGE_EVENTS, PRECISE_ENTITY_EVENTS};
-    let active = region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_DAMAGE_EVENTS);
-    if active != 0 || region.extended_hooks.requires_precise() {
+    use mc_bamboo_plugin::abi::{ORDERED_ENTITY_EVENTS, PRECISE_ENTITY_EVENTS};
+    let active = region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_ENTITY_EVENTS);
+    if active != 0 || region.extended_hooks.requires_entity_scope() {
         let mut hooks = region.entities.hooks.clone();
         if entity_threads == 0
             || active & PRECISE_ENTITY_EVENTS != 0
@@ -231,8 +231,14 @@ pub(crate) fn run_entity_ticks_with_mode(
                 true,
             );
         }
-        use mc_bamboo_blocks::entity::hooks::{DEATH, HURT};
-        hooks.mask &= HURT | DEATH;
+        use mc_bamboo_blocks::entity::hooks::{DROP_ITEM, ORDERED_COMPUTE};
+        hooks.mask &= ORDERED_COMPUTE | DROP_ITEM;
+        if hooks.mask & ORDERED_COMPUTE == 0 {
+            return (
+                hooks.scope(|| run_owned_entity_ticks::<false>(entity_threads, region, pool)),
+                false,
+            );
+        }
         return (
             hooks.scope(|| run_owned_entity_ticks::<true>(entity_threads, region, pool)),
             false,
@@ -452,7 +458,9 @@ fn parallel_entity_ticks_inner<const ORDERED: bool>(
     let (computed, _melee) = with_entity_view(region, |view, entities| {
         if ORDERED {
             let (result, _candidates, _replays) =
-                mc_bamboo_blocks::entity::parallel::compute_with_damage(view, entities, executor);
+                mc_bamboo_blocks::entity::parallel::compute_with_decisions(
+                    view, entities, executor,
+                );
             (result, (_candidates, _replays))
         } else {
             (compute(view, entities, executor), (0, 0))

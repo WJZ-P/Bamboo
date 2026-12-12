@@ -1,9 +1,10 @@
-//! 按原批次顺序在持岛线程裁决伤害。 / Decide damage in batch order on the island thread.
+//! 按原批次顺序在持岛线程裁决实体事件。 / Decide entity events in batch order on the island thread.
 use super::{Executor, WorkerPool};
 use crate::entity::{
-    hooks::{BlockHooks, EntityEvent, EntityHooks, Subject},
-    mob::DamageSource,
+    hooks::{BlockHooks, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject},
+    mob::{DamageSource, effects::EffectInstance},
 };
+use mc_bamboo_core::{Hand, Vec3};
 use parking_lot::{Condvar, Mutex};
 use std::{
     cell::RefCell,
@@ -12,8 +13,57 @@ use std::{
 
 struct Request {
     subject: Subject,
-    cause: DamageSource,
-    amount: Option<f32>,
+    decision: Decision,
+}
+
+enum Decision {
+    Hurt(DamageSource, f32),
+    Death(DamageSource),
+    Resurrect(Option<(Hand, i32)>),
+    Knockback(f64, Vec3),
+    Apply(Option<EffectInstance>, EffectInstance),
+    Remove(EffectInstance),
+    Clear(EffectInstance),
+    Expire(EffectInstance),
+    Restore(EffectInstance, EffectInstance),
+}
+
+impl Decision {
+    fn capture(event: EntityEvent<'_>) -> Self {
+        // 只传递事件公开的层。隐藏链留在暂停的私有行上。
+        // Only expose the event layers. Hidden chains stay on the suspended row.
+        fn layer(e: &EffectInstance) -> EffectInstance {
+            EffectInstance { hidden: None, ..*e }
+        }
+        match event {
+            EntityEvent::Hurt(source, n) => Self::Hurt(*source, n),
+            EntityEvent::Death(source) => Self::Death(*source),
+            EntityEvent::Resurrect(item) => Self::Resurrect(item),
+            EntityEvent::Knockback(n, v) => Self::Knockback(n, v),
+            EntityEvent::Potion(change) => match change {
+                PotionChange::Apply(old, new) => Self::Apply(old.map(layer), layer(new)),
+                PotionChange::Remove(old) => Self::Remove(layer(old)),
+                PotionChange::Clear(old) => Self::Clear(layer(old)),
+                PotionChange::Expire(old) => Self::Expire(layer(old)),
+                PotionChange::Restore(old, new) => Self::Restore(layer(old), layer(new)),
+            },
+            _ => unreachable!("only compute events are bound"),
+        }
+    }
+
+    fn event(&self) -> EntityEvent<'_> {
+        match self {
+            Self::Hurt(source, n) => EntityEvent::Hurt(source, *n),
+            Self::Death(source) => EntityEvent::Death(source),
+            Self::Resurrect(item) => EntityEvent::Resurrect(*item),
+            Self::Knockback(n, v) => EntityEvent::Knockback(*n, *v),
+            Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),
+            Self::Remove(old) => EntityEvent::Potion(PotionChange::Remove(old)),
+            Self::Clear(old) => EntityEvent::Potion(PotionChange::Clear(old)),
+            Self::Expire(old) => EntityEvent::Potion(PotionChange::Expire(old)),
+            Self::Restore(old, new) => EntityEvent::Potion(PotionChange::Restore(old, new)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -39,20 +89,12 @@ struct Slot {
 
 impl BlockHooks for Slot {
     fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
-        let (cause, amount) = match event {
-            EntityEvent::Hurt(source, n) => (*source, Some(n)),
-            EntityEvent::Death(source) => (*source, None),
-            _ => unreachable!("only damage events are bound"),
-        };
+        let decision = Decision::capture(event);
         let mut state = self.state.lock();
         if matches!(state.phase, Phase::Stopped) {
             return false;
         }
-        state.request = Some(Request {
-            subject,
-            cause,
-            amount,
-        });
+        state.request = Some(Request { subject, decision });
         self.changed.notify_one();
         loop {
             self.changed.wait(&mut state);
@@ -80,11 +122,7 @@ impl Slot {
                 continue;
             };
             drop(state);
-            let event = match request.amount {
-                Some(n) => EntityEvent::Hurt(&request.cause, n),
-                None => EntityEvent::Death(&request.cause),
-            };
-            let veto = hooks.notify(request.subject, event);
+            let veto = hooks.notify(request.subject, request.decision.event());
             state = self.state.lock();
             state.phase = Phase::Answer(veto);
             self.changed.notify_one();
@@ -165,11 +203,7 @@ pub(super) fn run(
                 let next = pending.lock().next();
                 let Some((index, job)) = next else { break };
                 let _finish = Finish(&slots[index]);
-                EntityHooks::new(
-                    hooks.mask & (crate::entity::hooks::HURT | crate::entity::hooks::DEATH),
-                    slots[index].clone(),
-                )
-                .scope(job);
+                EntityHooks::new(hooks.mask & ORDERED_COMPUTE, slots[index].clone()).scope(job);
             }
         } else {
             let first = first.lock().take();

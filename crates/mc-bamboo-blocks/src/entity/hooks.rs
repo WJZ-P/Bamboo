@@ -397,6 +397,9 @@ pub const READY_ARROW: u64 = 1 << 42;
 /// 玩家速度变化 / Player velocity.
 pub const VELOCITY: u64 = 1 << 43;
 
+/// 在实体私有行内可能同步询问的并行事件。 / Parallel decisions possible inside private rows.
+pub const ORDERED_COMPUTE: u64 = HURT | DEATH | RESURRECT | POTION | KNOCKBACK;
+
 pub(crate) const DAMAGE_EVENTS: u64 =
     HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
 /// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.

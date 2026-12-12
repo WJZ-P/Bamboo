@@ -96,7 +96,7 @@ fn potion_changes_veto_before_mutation_and_retry_hidden_layers_and_expiry() {
     for expected in [true, false] {
         r.advance_tick();
         r.block_ticks.set_time(r.tick.game_time());
-        assert!(crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
+        assert!(!crate::interaction::run_entity_ticks_with_mode(4, r, None).1);
         let mob = r.entities.get(cow).unwrap();
         let effects = &mob.kind.mob().unwrap().effects;
         assert!(!effects.has(POISON));

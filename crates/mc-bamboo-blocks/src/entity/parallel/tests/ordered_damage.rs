@@ -2,7 +2,7 @@ use super::*;
 use crate::entity::{
     hooks::{self, BlockHooks, DEATH, EntityEvent, EntityHooks, HURT, Subject},
     mob::{DamageKind, DamageSource, MobType},
-    parallel::{compute_with_damage, ordered},
+    parallel::{compute_with_decisions, ordered},
 };
 use mc_bamboo_data::items;
 use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -96,7 +96,7 @@ fn run(threads: usize, mask: u64, veto: bool, passengers: bool) -> Trace {
     world.begin_entity_tick();
     let blocks = flat_blocks();
     let computed = if mask != 0 {
-        hooks.scope(|| compute_with_damage(&blocks, level.entities_mut_for_test(), &pool).0)
+        hooks.scope(|| compute_with_decisions(&blocks, level.entities_mut_for_test(), &pool).0)
     } else {
         compute(&blocks, level.entities_mut_for_test(), &pool)
     };
@@ -175,7 +175,7 @@ fn rejected_burning_arrow_restores_fire_on_commit() {
         let pool = WorkerPool::new("arrow", 2).unwrap();
         hooks.scope(|| {
             let computed =
-                compute_with_damage(&flat_blocks(), level.entities_mut_for_test(), &pool).0;
+                compute_with_decisions(&flat_blocks(), level.entities_mut_for_test(), &pool).0;
             let mut world = World::new(&mut level, &mut ticks);
             commit(computed, &mut world);
             let target = world.entity(uid).unwrap();
@@ -274,7 +274,7 @@ fn assistant_handoffs_do_not_allocate_per_event() {
     }
     let pool = WorkerPool::new("handoff", 2).unwrap();
     let count = Arc::new(Count(AtomicUsize::new(0)));
-    let hooks = EntityHooks::new(HURT, count.clone());
+    let hooks = EntityHooks::new(hooks::ORDERED_COMPUTE, count.clone());
     let sync = Barrier::new(2);
     let owner = thread::current().id();
     for _ in 0..2 {
@@ -284,15 +284,33 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         let second = || {
             assert_ne!(thread::current().id(), owner);
             sync.wait();
-            assert!(ask(0));
+            let mut layer = crate::entity::mob::effects::EffectInstance::new(1, 20);
+            layer.hidden = Some(Box::new(layer.clone()));
+            let subject = Subject {
+                uid: 2,
+                uuid: [1; 16],
+                kind: 1,
+                position: Vec3::default(),
+            };
+            let forward = |id| {
+                assert!(ask(id));
+                let change = hooks::PotionChange::Restore(&layer, &layer);
+                assert!(hooks::detached(subject, EntityEvent::Potion(change)));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Knockback(0.4, Vec3::default())
+                ));
+                assert!(hooks::detached(subject, EntityEvent::Resurrect(None)));
+            };
+            forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
                 for i in 1..=256 {
-                    assert!(ask(i));
+                    forward(i);
                 }
             });
             assert_eq!(allocations, 0);
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514);
+    assert_eq!(count.0.load(Relaxed), 514 * 4);
 }

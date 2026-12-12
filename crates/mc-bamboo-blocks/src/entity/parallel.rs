@@ -1175,15 +1175,15 @@ pub fn compute(
     compute_timed::<false>(blocks, entities, executor, executor).0
 }
 
-/// 仅为受伤、死亡监听启用同步裁决。返回试算候选行数和实际重跑行数。
-/// Order damage callbacks and return counts of melee candidates and confirmed replays.
-pub fn compute_with_damage(
+/// 按批次同步裁决，返回试算候选行数和实际重跑行数。
+/// Order entity callbacks and return counts of melee candidates and confirmed replays.
+pub fn compute_with_decisions(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
     pool: &WorkerPool,
 ) -> (Computed, usize, usize) {
     let mut hooks = entities.hooks.clone();
-    hooks.mask &= super::hooks::HURT | super::hooks::DEATH;
+    hooks.mask &= super::hooks::ORDERED_COMPUTE;
     let ordered = ordered::Decisions {
         pool,
         hooks: &hooks,
