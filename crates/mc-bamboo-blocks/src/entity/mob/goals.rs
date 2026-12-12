@@ -5287,11 +5287,11 @@ pub(super) fn float_can_use(me: &Entity, mob: &Mob) -> bool {
 /// `PanicGoal.shouldPanic`：最近 40 刻的伤害在 `#panic_causes` 里。
 fn should_panic(mob: &Mob, ctx: &dyn EntityCtx) -> bool {
     // 成年北极熊只怕环境伤害（`PANIC_ENVIRONMENTAL_CAUSES`），幼崽和别的动物一样；
-    // 狼的 `TamableAnimalPanicGoal` 也只认环境伤害。
+    // 熊猫和狼也只认环境伤害。
     // Adult polar bears panic from environmental damage only; cubs panic like any animal.
-    // The wolf's `TamableAnimalPanicGoal` only reacts to `#panic_environmental_causes`.
+    // Pandas and wolves only react to environmental damage.
     let environmental = (mob.mob_type == super::MobType::PolarBear && !mob.is_baby())
-        || mob.mob_type == super::MobType::Wolf;
+        || matches!(mob.mob_type, super::MobType::Wolf | super::MobType::Panda);
     living::last_damage_source(mob, ctx.blocks().game_time()).is_some_and(|source| {
         if environmental {
             damage_type_tagged("minecraft:panic_environmental_causes", source.kind)
@@ -6155,6 +6155,13 @@ fn has_malus(mob: &Mob, view: &dyn BlockView, pos: BlockPos) -> bool {
 /// `Animal.getWalkTargetValue`：脚下是草方块给 10，否则按亮度；
 /// `Monster.getWalkTargetValue` 取负的光照路径代价。
 pub(super) fn walk_target_value(mob: &Mob, view: &dyn BlockView, pos: BlockPos) -> f32 {
+    if mob.mob_type == super::MobType::HappyGhast {
+        return super::happy_ghast::walk_target_value(
+            view.block_state(pos).is_air(),
+            view.block_state(pos.below()).is_air(),
+            !view.block_state(pos.below().below()).is_air(),
+        );
+    }
     // 史莱姆不是 `PathfinderMob`，`Mob.checkSpawnRules` 恒真。
     // Slimes are not `PathfinderMob`s; `Mob.checkSpawnRules` is always true.
     if matches!(

@@ -49,7 +49,7 @@
 | `llama` | `zombie_equine_graze_9_` | `activity_breed_llama` | `zombie_equine_tame_9` | `zombie_equine_buck_9` | — | `activity_farm_llama_panic` | — | `zombie_caravan_leashed` | `zombie_equine_llama_wolf_near` | `llama_spit` |
 | `mooshroom` | `mooshroom_baby` | `mooshroom_breed_red` | — | — | — | `activity_farm_mooshroom_panic` | — | `activity_farm_mooshroom_parent` | — | `mooshroom_stew` |
 | `ocelot` | `ocelot_idle` | `ocelot_breed` | `ocelot_tempt_trust` | — | — | `ocelot_avoid_player` | — | `activity_farm_ocelot_tempt` | `ocelot_hunt_chicken` | `ocelot_tempt_trust` |
-| `panda` | `panda_idle` | `panda_breed` | — | — | — | 缺 | — | 缺 | 缺 | `panda_sneeze` |
+| `panda` | `panda_idle` | `panda_breed` | — | — | — | `activity_special_panda_fire` | — | `activity_special_panda_tempt` | `activity_special_panda_retaliate` | `panda_sneeze` |
 | `polar_bear` | `polar_bear_warn` | — | — | — | — | `polar_bear_panic_fire` | — | `activity_wild_polar_bear_parent` | `polar_bear_fight_cub` | `polar_bear_fight_fox` |
 | `rabbit` | `rabbit_hop_` | `activity_breed_rabbit` | — | — | — | `rabbit_flee_player` | — | `activity_farm_rabbit_tempt` | `rabbit_killer_hunts` | `rabbit_raid` |
 | `sniffer` | `sniffer_wander_11` | `sniffer_breed` | — | — | `sniffer_dig_` | `sniffer_interrupted` | — | `activity_wild_sniffer_tempt` | — | `sniffer_leashed` |
@@ -61,14 +61,14 @@
 
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `allay` | `allay_look_cow` | `allay_duplicate` | — | — | `allay_note_block` | 缺 | — | `allay_give_player` | — | `allay_dance` |
+| `allay` | `allay_look_cow` | `allay_duplicate` | — | — | `allay_note_block` | `activity_special_allay_panic` | — | `allay_give_player` | — | `allay_dance` |
 | `axolotl` | `axolotl_ai_swim_` | `activity_pool_axolotl_breed` | — | — | — | `axolotl_ai_play_dead` | — | `activity_pool_axolotl_tempt` | `axolotl_ai_hunt_squid` | `axolotl_ai_land` |
 | `bat` | `bat_open` | — | — | — | — | `bat_hurt` | `bat_wake` | — | — | `bat_low` |
 | `cod` | `cod_swim` | — | — | — | — | `cod_avoid_player` | — | `activity_pool_cod_school` | — | `cod_beached` |
 | `dolphin` | `dolphin_grace_swimming` | — | — | — | `dolphin_treasure_swim` | `activity_pool_dolphin_retaliate` | — | `dolphin_grace_swimming` | `activity_pool_dolphin_retaliate` | `dolphin_land` |
-| `frog` | `frog_wander_` | `frog_breed` | — | — | — | `frog_hurt` | — | 缺 | `frog_tongue_close` | `frog_long_jump` |
+| `frog` | `frog_wander_` | `frog_breed` | — | — | — | `frog_hurt` | — | `activity_special_frog_tempt` | `frog_tongue_close` | `frog_long_jump` |
 | `glow_squid` | `glow_squid_swim` | — | — | — | — | `glow_squid_hurt` | — | — | — | `glow_squid_hurt` |
-| `happy_ghast` | `happy_ghast_ai_adult` | — | — | `happy_ghast_ai_ride` | — | 缺 | — | `happy_ghast_ai_tempt` | — | `happy_ghast_ai_grow` |
+| `happy_ghast` | `happy_ghast_ai_adult` | — | — | `happy_ghast_ai_ride` | — | `activity_special_happy_ghast_panic` | — | `happy_ghast_ai_tempt` | — | `happy_ghast_ai_grow` |
 | `nautilus` | `nautilus_swim` | `nautilus_breed` | `activity_pool_nautilus_tame` | `nautilus_saddle` | — | `activity_pool_nautilus_hurt` | — | `activity_pool_nautilus_tempt` | `activity_pool_nautilus_charge` | `activity_pool_nautilus_charge` |
 | `pufferfish` | `pufferfish_puff` | — | — | — | — | `activity_pool_pufferfish_panic` | — | — | `pufferfish_puff` | `pufferfish_puff` |
 | `salmon` | `salmon_swim` | — | — | — | — | `activity_pool_salmon_panic` | — | `activity_pool_salmon_school` | — | `activity_pool_salmon_school` |
@@ -85,7 +85,7 @@
 | `breeze` | `breeze_slide` | — | — | — | — | 缺 | — | — | `breeze_shoot` | `breeze_jump` |
 | `camel_husk` | `activity_wild_hurt_camel_husk_alone` | — | — | `camel_husk_ride_static` | — | `activity_wild_hurt_camel_husk_ridden` | — | `activity_wild_husk_tempt` | — | 单 `husk_jockey` |
 | `cave_spider` | `cave_spider_chase` | — | — | — | — | `activity_hostile_cave_spider_armadillo` | — | — | `cave_spider_chase` | 缺 |
-| `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | 缺 | — | — | — | `copper_golem_oxidize` |
+| `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | `activity_special_copper_golem_panic` | — | — | — | `copper_golem_oxidize` |
 | `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
 | `elder_guardian` | `elder_home_far` | — | — | — | — | 缺 | — | — | `laser_player_elder` | `elder_fatigue_survival` |
 | `evoker` | `evoker_summon` | — | — | `evoker_raid_ride` | — | `evoker_raid_hurt` | — | — | `evoker_fangs_line` | `evoker_wololo` |
@@ -101,7 +101,7 @@
 | `slime` | `slime_hop_` | — | — | — | — | `slime_split_` | — | — | `slime_chase_` | `slime_water` |
 | `snow_golem` | `golem_snow_idle` | — | — | — | — | `golem_snow_wet` | — | — | `golem_snow_shoot` | `golem_snow_shear` |
 | `stray` | `stray_bow_normal` | — | — | — | — | `activity_hostile_stray_wolf` | — | — | `stray_bow_normal` | 缺 |
-| `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | 缺 | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
+| `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | `sulfur_cube_hurt` | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
 | `vex` | `vex_charge` | — | — | — | — | 缺 | — | — | `vex_charge` | `vex_life` |
 | `vindicator` | `raid_mob_vindicator_door` | — | — | `activity_raid_vindicator_ride` | — | `activity_raid_vindicator_hurt` | — | — | `activity_raid_vindicator_attack` | `raid_mob_vindicator_door` |
 | `wandering_trader` | `wt_wander` | — | — | — | `wt_trade` | `wt_avoid_zombie` | — | 缺 | — | `wt_drink_night` |
@@ -151,3 +151,6 @@
 | 袭击骑手 | `activity_raid_pillager_ride`、`activity_raid_vindicator_ride`、`evoker_raid_ride` | 按袭击波次的三种搭配，让劫掠兽载着骑手追逐玩家。比较座位、双方朝向和施法时的路径 |
 | 群游鱼 | `activity_pool_cod_school`、`activity_pool_salmon_school`、`activity_pool_tropical_fish_school` | 三条同种鱼自行结群。逐刻核对首领、群体大小、路径、三种鲑鱼尺寸和热带鱼的花纹颜色 |
 | 鹦鹉螺 | `activity_pool_nautilus_`、`activity_pool_zombie_nautilus_` | 用鳕鱼引诱，用河豚驯服，受伤后对水中攻击者冲撞并进入冷却 |
+| 熊猫 | `activity_special_panda_fire`、`activity_special_panda_retaliate` | 环境伤害触发惊逃，普通熊猫受玩家攻击后反击一次 |
+| 快乐恶魂幼崽 | `activity_special_ghast_player`、`activity_special_ghast_adult` | 同时有玩家和成年同类时优先跟随玩家。没有玩家时跟随成年同类 |
+| 硫磺立方怪 | `sulfur_cube_hurt` | 空腹与吞入免疫摔伤方块时，施加相同的摔落伤害，逐刻比较血量和后续运动 |

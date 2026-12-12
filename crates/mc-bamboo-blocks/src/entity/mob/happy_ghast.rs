@@ -490,7 +490,7 @@ fn idle_activity() -> ActivityData {
             ),
             (
                 2,
-                Kind::BabyFollowAdult {
+                Kind::BabyFollowPlayer {
                     min: ADULT_FOLLOW_MIN,
                     max: ADULT_FOLLOW_MAX,
                     speed: Speed::Fixed(SPEED_FOLLOWING_ADULT),

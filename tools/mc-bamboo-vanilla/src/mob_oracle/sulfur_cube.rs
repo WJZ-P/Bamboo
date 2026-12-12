@@ -232,7 +232,9 @@ impl Report {
                 sulfur_cube::set_size(me, mob, 2, true);
             }
             let body = match case.name.as_str() {
-                "sulfur_cube_swallow" | "sulfur_cube_interact" => Some(mc_bamboo_data::items::DIRT),
+                "sulfur_cube_hurt_block" | "sulfur_cube_swallow" | "sulfur_cube_interact" => {
+                    Some(mc_bamboo_data::items::DIRT)
+                }
                 "sulfur_cube_hot" => Some(mc_bamboo_data::items::MAGMA_BLOCK),
                 "sulfur_cube_explosive" | "sulfur_cube_fuse" => Some(mc_bamboo_data::items::TNT),
                 _ => None,
@@ -287,6 +289,10 @@ impl Report {
                     };
                 }
                 let mut world = World::new(&mut level, &mut ticks);
+                if tick == 5 && case.name.starts_with("sulfur_cube_hurt") {
+                    use mc_bamboo_blocks::entity::mob::{DamageKind, DamageSource};
+                    world.hurt_mob(id, DamageSource::environment(DamageKind::Fall), 2.0);
+                }
                 if interact && let Some(held) = interact_held(tick) {
                     world.interact_mob(id, &interact_request(case.first_id, held));
                 }

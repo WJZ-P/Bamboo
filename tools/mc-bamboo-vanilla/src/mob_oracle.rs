@@ -3920,6 +3920,8 @@ impl Report {
                     27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
                     // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
                     28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+                    146 => mc_bamboo_blocks::entity::mob::MobType::Allay,
+                    147 => mc_bamboo_blocks::entity::mob::MobType::HappyGhast,
                     140 => mc_bamboo_blocks::entity::mob::MobType::Cod,
                     141 => mc_bamboo_blocks::entity::mob::MobType::Salmon,
                     142 => mc_bamboo_blocks::entity::mob::MobType::TropicalFish,
@@ -4097,10 +4099,6 @@ impl Report {
                                 ItemStack::new(mc_bamboo_data::items::IRON_CHESTPLATE, 1),
                             );
                         }
-                        // 送花场景：收花的一方不跑 AI。
-                        // Flower scenes: the receiver runs no AI.
-                        if case.name.starts_with("golem_offer_") && index == 1 {
-                            mob.no_ai = true;
                             // 和官方一侧一样，铜傀儡的搬运冷却定成 65。
                             // Pin the copper golem's transport cooldown to 65, as vanilla does.
                             if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::CopperGolem
@@ -4114,6 +4112,10 @@ impl Report {
                                     MemoryValue::Int(65),
                                 );
                             }
+                        // 送花场景：收花的一方不跑 AI。
+                        // Flower scenes: the receiver runs no AI.
+                        if case.name.starts_with("golem_offer_") && index == 1 {
+                            mob.no_ai = true;
                             // 隐身场景：和官方一样一开始就挂上隐身效果。
                             // Invisible scenes: invisibility from the start, as vanilla does.
                             if case.name.starts_with("golem_offer_flower_invisible_") {
@@ -4318,6 +4320,9 @@ impl Report {
                                 }
                             } else {
                                 mob.age = cow.age;
+                            }
+                            if kind == mc_bamboo_blocks::entity::mob::MobType::HappyGhast {
+                                mc_bamboo_blocks::entity::mob::happy_ghast::age_boundary_reached(mob);
                             }
                             if kind == mc_bamboo_blocks::entity::mob::MobType::Goat {
                                 // `setAge` 跨过 0 时 `Goat.ageBoundaryReached` 换攻击力。
@@ -8283,7 +8288,11 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         // 僵尸式场景额外比较僵尸和马科的幼年标志；其他动物比较 age。
         // Zombie-style scenes compare the baby flag for zombies and equines; other animals use age.
         baby: (mob.mob_type.uses_baby_metadata() || mob.mob_type.is_equine()) && mob.is_baby(),
-        aggr: mob.aggressive,
+        aggr: if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Panda {
+            mob.panda.is_aggressive()
+        } else {
+            mob.aggressive
+        },
         caravan_head: mob.equine.as_ref().and_then(|e| e.caravan.head),
         doors: mob.can_break_doors,
         ph: 0,

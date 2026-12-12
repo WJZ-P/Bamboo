@@ -2487,6 +2487,7 @@ public final class MobOracle {
     // This method calls farmVariant, which declares throws Exception, so it must declare it too;
     // without it the whole single-file mob-oracle source fails to compile. Do not revert this in merges.
     static String caseVariant(Mob mob) throws Exception {
+        if (mob instanceof net.minecraft.world.entity.animal.panda.Panda panda) return pandaState(panda);
         if (mob instanceof net.minecraft.world.entity.animal.armadillo.Armadillo armadillo) {
             return "armadillo:" + armadillo.getState().getSerializedName() + "|"
                     + get(armadillo.getClass(), armadillo, "inStateTicks") + "|" + BrainOracle.scuteTime(mob);
@@ -2567,6 +2568,7 @@ public final class MobOracle {
                 || mob instanceof net.minecraft.world.entity.animal.feline.Cat) {
             return farmSound((Animal) mob);
         }
+        if (mob instanceof net.minecraft.world.entity.animal.panda.Panda) return "";
         if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot) return "";
         if (mob instanceof net.minecraft.world.entity.monster.Strider) return "";
         if (mob instanceof net.minecraft.world.entity.animal.nautilus.AbstractNautilus) return "";
@@ -8612,6 +8614,39 @@ public final class MobOracle {
 
         private static void activityScenes(List<Scene> scenes) {
             record Species(String name, int kind) {}
+            Scene fire = activity(scenes, "special_panda_fire", 15, 0, 57L, 100,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.PanicGoal.class));
+            fire.player(12.5, 64.0, 0.5, Items.AIR);
+            fire.fireTicks = 80;
+            fire.fill(2, 63, -2, 4, 63, 2, WATER);
+            for (boolean player : new boolean[] {true, false}) {
+                Scene follow = activity(scenes, player ? "special_ghast_player" : "special_ghast_adult",
+                        147, -24000, 71L, 150, m -> m.getX() > 2.5 && m.getBrain().hasMemoryValue(
+                                player ? MemoryModuleType.NEAREST_VISIBLE_PLAYER : MemoryModuleType.NEAREST_VISIBLE_ADULT));
+                follow.sensorDelay = 1;
+                follow.mob(0, player ? -6.5 : 6.5, 64.0, 0.5, 0.0F, 47L, 0);
+                follow.player(player ? 6.5 : 25.5, 64.0, 0.5, Items.AIR);
+            }
+            Scene panda = activity(scenes, "special_panda_retaliate", 15, 0, 53L, 320,
+                    m -> m.getLastHurtByMob() != null && m.getLastHurtMob() == m.getLastHurtByMob());
+            panda.realPlayers = true;
+            panda.player(3.5, 64.0, 0.5, Items.AIR);
+            panda.hurts.add(new double[] {6, 0, 2.0, 0});
+            Scene bamboo = activity(scenes, "special_panda_tempt", 15, 0, 37L, 150,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class) && m.getX() > 2.5);
+            bamboo.player(7.5, 64.0, 0.5, Items.BAMBOO);
+            Scene slime = activity(scenes, "special_frog_tempt", 18, 0, 67L, 180,
+                    m -> m.getBrain().hasMemoryValue(MemoryModuleType.TEMPTING_PLAYER) && m.getX() > 2.5);
+            slime.player(7.5, 64.0, 0.5, Items.SLIME_BALL);
+            for (Species friend : List.of(new Species("allay", 146), new Species("copper_golem", 97),
+                    new Species("happy_ghast", 147))) {
+                Scene panic = activity(scenes, "special_" + friend.name + "_panic", friend.kind,
+                        friend.kind == 147 ? -24000 : 0, 71L, 130,
+                        m -> m.getHealth() < m.getMaxHealth() && m.getBrain().hasMemoryValue(MemoryModuleType.IS_PANICKING));
+                panic.sensorDelay = 1;
+                panic.player(4.5, 64.0, 0.5, Items.AIR);
+                panic.hurts.add(new double[] {6, 0, 5.0, 0});
+            }
             for (Species fish : List.of(new Species("cod", 140), new Species("salmon", 141),
                     new Species("tropical_fish", 142), new Species("pufferfish", 143))) {
                 if (fish.kind != 143) {
@@ -40611,6 +40646,7 @@ public final class MobOracle {
                 case 2 -> new Husk(EntityTypes.HUSK, level);
                 case 1 -> new Zombie(EntityTypes.ZOMBIE, level);
                 case 17 -> EntityTypes.MOOSHROOM.create(level, EntitySpawnReason.COMMAND);
+                case 15 -> EntityTypes.PANDA.create(level, EntitySpawnReason.COMMAND);
                 case 16 -> new PolarBear(EntityTypes.POLAR_BEAR, level);
                 // 131 潜影贝：山羊长跳场景里挡在起跳弧线上的硬碰撞实体。
                 // 131 shulker: the hard-collision entity on the goat's long-jump arc.
@@ -40654,6 +40690,8 @@ public final class MobOracle {
                 case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
                 case 29 -> EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
                 case 28 -> EntityTypes.NAUTILUS.create(level, EntitySpawnReason.COMMAND);
+                case 146 -> EntityTypes.ALLAY.create(level, EntitySpawnReason.COMMAND);
+                case 147 -> EntityTypes.HAPPY_GHAST.create(level, EntitySpawnReason.COMMAND);
                 case 140 -> EntityTypes.COD.create(level, EntitySpawnReason.COMMAND);
                 case 141 -> EntityTypes.SALMON.create(level, EntitySpawnReason.COMMAND);
                 case 142 -> EntityTypes.TROPICAL_FISH.create(level, EntitySpawnReason.COMMAND);
@@ -40792,17 +40830,16 @@ public final class MobOracle {
             if (scene.name.startsWith("wolf_body_")) {
                 mob.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(Items.IRON_CHESTPLATE));
             }
+            // 铜傀儡构造时的 `nextInt(60, 100)` 用的是无种子随机源，和铜傀儡场景一样定成 65。
+            // The copper golem constructor's `nextInt(60, 100)` uses an unseeded random; pin it
+            // to 65 as the copper golem scenes do.
+            if (mob instanceof net.minecraft.world.entity.animal.golem.CopperGolem) {
+                mob.getBrain().setMemory(MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 65);
+            }
             // 送花场景：收花的一方不跑 AI，站着不动。
             // Flower scenes: the receiver runs no AI and stays put.
             if (scene.name.startsWith("golem_offer_") && i == 1) {
                 mob.setNoAi(true);
-                // 铜傀儡构造时的 `nextInt(60, 100)` 用的是无种子随机源，和铜傀儡场景一样定成 65。
-                // The copper golem constructor's `nextInt(60, 100)` uses an unseeded random; pin it
-                // to 65 as the copper golem scenes do.
-                if (mob instanceof net.minecraft.world.entity.animal.golem.CopperGolem) {
-                    mob.getBrain().setMemory(
-                            net.minecraft.world.entity.ai.memory.MemoryModuleType.TRANSPORT_ITEMS_COOLDOWN_TICKS, 65);
-                }
                 // 隐身场景：挂上隐身效果，隐身标志当场就置上（不等第一次 `tickEffects`）。
                 // Invisible scenes: add the effect and set the flag right away (not waiting for
                 // the first `tickEffects`).
@@ -44209,7 +44246,7 @@ public final class MobOracle {
      * damage and the TNT fuse. Per-tick motion, random, size, fuse, body item and health.
      */
     private static int playSulfurCube(Official official, Writer out, String only) throws Exception {
-        String[] names = {"sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
+        String[] names = {"sulfur_cube_hurt", "sulfur_cube_hurt_block", "sulfur_cube_hop", "sulfur_cube_swallow", "sulfur_cube_hot",
                 "sulfur_cube_explosive", "sulfur_cube_fuse", "sulfur_cube_interact",
                 "sulfur_cube_grow", "sulfur_cube_grow_water",
                 "sulfur_cube_tempt", "sulfur_cube_tempt_baby"};
@@ -44308,10 +44345,10 @@ public final class MobOracle {
             }
             // 吞下的方块用 setItemSlotAndDropWhenKilled 写进 BODY；官方的
             // collectEquipmentChanges 在 setItemSlot 时重算原型。
-            if (name.equals("sulfur_cube_swallow") || name.equals("sulfur_cube_hot")
+            if (name.equals("sulfur_cube_hurt_block") || name.equals("sulfur_cube_swallow") || name.equals("sulfur_cube_hot")
                     || name.equals("sulfur_cube_explosive") || name.equals("sulfur_cube_fuse") || interact) {
                 var item = name.equals("sulfur_cube_hot") ? Items.MAGMA_BLOCK
-                        : name.equals("sulfur_cube_swallow") || interact ? Items.DIRT : Items.TNT;
+                        : name.equals("sulfur_cube_hurt_block") || name.equals("sulfur_cube_swallow") || interact ? Items.DIRT : Items.TNT;
                 cube.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY, new ItemStack(item));
             }
             if (name.equals("sulfur_cube_fuse")) {
@@ -44369,6 +44406,12 @@ public final class MobOracle {
                     if (held != null) {
                         player.setItemInHand(InteractionHand.MAIN_HAND, held);
                         cube.interact(player, InteractionHand.MAIN_HAND, cube.position());
+                    }
+                    if (tick == 5 && name.startsWith("sulfur_cube_hurt")) {
+                        float before = cube.getHealth();
+                        cube.hurtServer(world, world.damageSources().fall(), 2.0F);
+                        float expected = name.endsWith("_block") ? before : before - 2.0F;
+                        if (cube.getHealth() != expected) throw new AssertionError(name + " fall damage");
                     }
                     if (!cube.isRemoved()) {
                         cube.checkDespawn();

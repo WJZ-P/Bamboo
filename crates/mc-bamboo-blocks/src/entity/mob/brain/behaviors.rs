@@ -195,6 +195,9 @@ pub enum Kind {
     },
     /// `BabyFollowAdult.create(UniformInt(min, max), speed)`。
     BabyFollowAdult { min: i32, max: i32, speed: Speed },
+    /// 小快乐恶魂优先跟随最近可见的玩家。
+    /// Ghastlings first follow the nearest visible player.
+    BabyFollowPlayer { min: i32, max: i32, speed: Speed },
     /// `RandomLookAround(UniformInt(min, max), maxYaw, minPitch, maxPitch)`。
     RandomLookAround {
         min_interval: i32,
@@ -433,6 +436,7 @@ impl Kind {
             | Self::LookAtEntitySometimes { .. }
             | Self::LookAtPlayer { .. }
             | Self::BabyFollowAdult { .. }
+            | Self::BabyFollowPlayer { .. }
             | Self::RandomStroll { .. }
             | Self::RandomStrollFly { .. }
             | Self::WalkTargetFromLook { .. }
@@ -491,6 +495,11 @@ impl Kind {
             Self::MakeLove { .. } => MAKE_LOVE_REQUIRED,
             Self::FollowTemptation { .. } => TEMPT_REQUIRED,
             Self::BabyFollowAdult { .. } => FOLLOW_ADULT_REQUIRED,
+            Self::BabyFollowPlayer { .. } => &[
+                (NearestVisiblePlayer, ValuePresent),
+                (LookTarget, Registered),
+                (WalkTarget, ValueAbsent),
+            ],
             Self::RandomLookAround { .. } => LOOK_AROUND_REQUIRED,
             Self::RandomStroll { .. } | Self::RandomStrollFly { .. } => STROLL_REQUIRED,
             Self::WalkTargetFromLook { .. } => WALK_FROM_LOOK_REQUIRED,
@@ -544,6 +553,7 @@ impl Kind {
             | Self::LookAtEntitySometimes { .. }
             | Self::LookAtPlayer { .. }
             | Self::BabyFollowAdult { .. }
+            | Self::BabyFollowPlayer { .. }
             | Self::RandomStroll { .. }
             | Self::RandomStrollFly { .. }
             | Self::WalkTargetFromLook { .. }
@@ -1059,41 +1069,10 @@ impl Kind {
                 true
             }
             Self::BabyFollowAdult { min, max, speed } => {
-                if !cx.mob.is_baby() {
-                    return false;
-                }
-                let Some(adult) = cx.memories.entity(NearestVisibleAdult) else {
-                    return false;
-                };
-                let Some(view) = sensor::living(cx, adult) else {
-                    return false;
-                };
-                let distance = cx.me.position.distance_to_sqr(view.position);
-                let far = f64::from(*max + 1);
-                let near = f64::from(*min);
-                if distance < far * far && distance >= near * near {
-                    let walk = WalkTarget {
-                        target: PositionTracker::Entity {
-                            uid: adult,
-                            track_eye: false,
-                            target_eye: false,
-                        },
-                        speed: speed.value(cx.me.in_water),
-                        close_enough: *min - 1,
-                    };
-                    cx.memories.set(
-                        LookTarget,
-                        MemoryValue::Look(PositionTracker::Entity {
-                            uid: adult,
-                            track_eye: true,
-                            target_eye: false,
-                        }),
-                    );
-                    cx.memories.set(WalkTarget, MemoryValue::Walk(walk));
-                    true
-                } else {
-                    false
-                }
+                baby_follow(cx, NearestVisibleAdult, *min, *max, *speed)
+            }
+            Self::BabyFollowPlayer { min, max, speed } => {
+                baby_follow(cx, NearestVisiblePlayer, *min, *max, *speed)
             }
             Self::RandomStroll {
                 speed,
@@ -1253,6 +1232,45 @@ pub(in crate::entity::mob) fn current_block_position(
     }
 }
 
+fn baby_follow(cx: &mut Cx, target: MemoryType, min: i32, max: i32, speed: Speed) -> bool {
+    if !cx.mob.is_baby() {
+        return false;
+    }
+    let eye = cx.mob.mob_type == MobType::HappyGhast;
+    let Some(adult) = cx.memories.entity(target) else {
+        return false;
+    };
+    let Some(view) = sensor::living(cx, adult) else {
+        return false;
+    };
+    let distance = cx.me.position.distance_to_sqr(view.position);
+    let far = f64::from(max + 1);
+    let near = f64::from(min);
+    if distance < far * far && distance >= near * near {
+        let walk = WalkTarget {
+            target: PositionTracker::Entity {
+                uid: adult,
+                track_eye: eye,
+                target_eye: eye,
+            },
+            speed: speed.value(cx.me.in_water),
+            close_enough: min - 1,
+        };
+        cx.memories.set(
+            LookTarget,
+            MemoryValue::Look(PositionTracker::Entity {
+                uid: adult,
+                track_eye: true,
+                target_eye: eye,
+            }),
+        );
+        cx.memories.set(WalkTarget, MemoryValue::Walk(walk));
+        true
+    } else {
+        false
+    }
+}
+
 /// `PositionTracker.isVisibleBy`：方块总看得见；活体要活着且在 `visible_mobs` 里看得见；
 /// 非活体（掉落物）总看得见。
 ///
@@ -1280,6 +1298,20 @@ fn panic_pos(cx: &mut Cx) -> Option<Vec3> {
             f64::from(water.y),
             f64::from(water.z) + 0.5,
         ));
+    }
+    if cx.mob.mob_type == MobType::HappyGhast {
+        let facing = Vec3::view_vector(cx.mob.y_head_rot_o, cx.mob.x_rot_o);
+        return goals::air_and_water_random_pos(
+            cx.me,
+            cx.mob,
+            cx.ctx.blocks(),
+            5,
+            4,
+            0,
+            facing.x,
+            facing.z,
+            1.570_796_370_506_286_6,
+        );
     }
     goals::land_random_pos(cx.me, cx.mob, cx.ctx.blocks(), 5, 4)
 }
