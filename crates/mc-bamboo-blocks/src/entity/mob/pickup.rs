@@ -122,6 +122,11 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         if !wants_to_pick_up(mob, passenger, &stack) {
             continue;
         }
+        // 插件事件（Paper 的 `EntityPickupItemEvent`）：拒绝时这一堆跳过。
+        // The plugin event: a refusal skips this stack.
+        if crate::entity::hooks::rejects_pickup(me, mob.mob_type.entity_type(), item, &stack) {
+            continue;
+        }
         if matches!(mob.mob_type, MobType::Dolphin | MobType::SulfurCube) {
             collect_special(me, mob, ctx, item, stack);
             continue;
@@ -630,6 +635,48 @@ mod tests {
                 }),
                 "{kind:?}"
             );
+        }
+    }
+
+    /// 生物捡物品事件：精确驱动绑定了监听位、监听方拒绝时，僵尸、猪灵、悦灵都不捡（没有
+    /// `take`，地上那堆还在，僵尸手里还空着）；放行时照常捡。
+    ///
+    /// The mob pickup event: with the precise drive binding the bits and a refusing listener,
+    /// a zombie, a piglin and an allay pick nothing up (no `take`, the stack stays, the
+    /// zombie's hand stays empty); allowed they pick up as usual.
+    #[test]
+    fn a_refused_mob_pickup_leaves_the_item() {
+        use crate::entity::hooks::{PICKUP, testing};
+        for refuse in [true, false] {
+            for (kind, held, ground_item) in [
+                (MobType::Zombie, None, items::IRON_SWORD),
+                (MobType::Piglin, None, items::GOLD_INGOT),
+                (MobType::Allay, Some(items::GOLD_INGOT), items::GOLD_INGOT),
+            ] {
+                let (mut level, mut mob, stack) = pickup_world(ground_item, 1, kind);
+                mob.with_mob(|_, m| {
+                    m.can_pick_up_loot = true;
+                    if let Some(held) = held {
+                        m.equipment
+                            .set(EquipmentSlot::MainHand, ItemStack::new(held, 1));
+                    }
+                });
+                let sink = testing::listen(&mut level, PICKUP, refuse);
+                let mut ticks = crate::BlockTicks::default();
+                let mut world = World::new(&mut level, &mut ticks);
+                let uid = world.spawn_entity(mob);
+                let item = spawn_ground(&mut world, stack, None);
+                let hooks = world.level().entity_hooks().clone();
+                hooks.scope(|| world.tick_entities());
+                let took = world.drain_effects().iter().any(|effect| {
+                    matches!(effect, crate::Effect::TakeItemEntity { taker, .. } if *taker == uid)
+                });
+                assert_eq!(took, !refuse, "{kind:?} refuse={refuse}");
+                assert_eq!(world.entity(item).is_some(), refuse, "{kind:?}");
+                drop(world);
+                assert_eq!(testing::seen(&sink), vec!["pickup"], "{kind:?}");
+                assert_eq!(testing::kinds(&sink), vec![kind.entity_type()], "{kind:?}");
+            }
         }
     }
 

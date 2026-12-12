@@ -197,6 +197,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::ENTITY_HURT, hooks::HURT),
         (abi::ENTITY_DEATH, hooks::DEATH),
         (abi::EXPLOSION_PRIME, hooks::PRIME),
+        (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             mask |= bit;
@@ -454,6 +455,17 @@ impl BlockHooks for Bound {
                     location: subject.location,
                     power,
                     fire: u8::from(fire),
+                },
+            ),
+            EntityEvent::Pickup(item, stack) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityPickupItem {
+                    header: header::<abi::EntityPickupItem>(),
+                    subject,
+                    item: handle(PlayerId(item)),
+                    item_id: stack.item,
+                    count: stack.count,
                 },
             ),
             EntityEvent::Death(s) => {

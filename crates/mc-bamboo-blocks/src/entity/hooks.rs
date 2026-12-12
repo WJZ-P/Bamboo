@@ -129,6 +129,8 @@ pub enum EntityEvent<'a> {
     Death(&'a DamageSource),
     /// 爆炸开始之前：威力、是否放火 / Before an explosion starts: power and fire.
     ExplosionPrime(f32, bool),
+    /// 生物捡起地上的物品之前：掉落物、地上那堆 / Before a mob picks up an item.
+    Pickup(EntityUid, &'a mc_bamboo_protocol::item::ItemStack),
 }
 /// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
 pub trait BlockHooks: Send + Sync {
@@ -212,6 +214,25 @@ pub const TARGET: u32 = 128;
 pub const RIDE: u32 = 256;
 /// 实体引发的爆炸开始检查 / Entity explosion start.
 pub const PRIME: u32 = 512;
+/// 生物捡物品检查 / Mob item pickup.
+pub const PICKUP: u32 = 1024;
+
+/// 生物在自己的刻里要捡起地上的掉落物之前问（Paper 的 `EntityPickupItemEvent`），返回真
+/// 表示拒绝、这一堆跳过。`kind` 是生物类型（在 `with_mob` 里 `e.kind` 是占位）。只有
+/// 精确驱动绑定了监听位才会问，没人听时只测一位。
+///
+/// Ask before a mob picks up a ground item in its own tick; true refuses and skips that
+/// stack. `kind` is the mob type (`e.kind` is a placeholder inside `with_mob`). Only the
+/// precise drive binds the bits, so unheard it costs one bit test.
+#[inline]
+pub(crate) fn rejects_pickup(
+    e: &Entity,
+    kind: i32,
+    item: EntityUid,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+) -> bool {
+    active(PICKUP) && detached(Subject::of(e, kind), EntityEvent::Pickup(item, stack))
+}
 
 /// 实体自己的刻里决定爆炸时问一次（Paper 的 `ExplosionPrimeEvent`），返回真表示拒绝。
 /// `kind` 是实体类型：生物在 `with_mob` 里时 `e.kind` 是占位，要由调用方给。
@@ -422,6 +443,7 @@ pub(crate) mod testing {
                 EntityEvent::Target(..) => "target",
                 EntityEvent::Death(_) => "death",
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
+                EntityEvent::Pickup(..) => "pickup",
             };
             self.seen.lock().unwrap().push(name);
             self.refuse

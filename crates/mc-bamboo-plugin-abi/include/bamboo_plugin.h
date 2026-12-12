@@ -1456,6 +1456,14 @@ typedef struct BambooPlayerItemBreak {
     int32_t item;
     uint8_t hand;
 } BambooPlayerItemBreak;
+#define BAMBOO_ENTITY_PICKUP_ITEM ((uint16_t)109)
+typedef struct BambooEntityPickupItem {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle item;
+    int32_t item_id;
+    int32_t count;
+} BambooEntityPickupItem;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

@@ -2248,7 +2248,11 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
                 found = Some((other.uid, stack.clone()));
             }
         });
-        if let Some((item, taken)) = found {
+        // 插件事件（Paper 的 `EntityPickupItemEvent`）：拒绝时这一刻不捡。
+        // The plugin event: a refusal picks nothing up this tick.
+        if let Some((item, taken)) = found.filter(|(item, taken)| {
+            !crate::entity::hooks::rejects_pickup(me, mob.mob_type.entity_type(), *item, taken)
+        }) {
             // 主手在这里就放上（精确驱动当场落地时熊猫的状态借在 tick 手里，落地那边
             // 改不到它）；落地时再对着物品当前的状态核一遍。
             // The main hand is filled here (when the precise driver commits at once the
@@ -2297,7 +2301,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         // snapshot, and whatever the later one cannot have is taken back out of its
         // inventory, so one stack is never handed out twice.
         for (item, stack) in items {
-            if mob.villager.wants_to_pick_up(&stack) {
+            if mob.villager.wants_to_pick_up(&stack)
+                && !crate::entity::hooks::rejects_pickup(
+                    me,
+                    mob.mob_type.entity_type(),
+                    item,
+                    &stack,
+                )
+            {
                 let mut taken = stack.clone();
                 let leftover = mob.villager.inventory.add_item(stack);
                 taken.count -= leftover.count;
@@ -2341,7 +2352,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
             }
         });
         for (item, stack) in items {
-            if !super::piglin_ai::wants_to_pick_up(mob, None, &stack, griefing) {
+            if !super::piglin_ai::wants_to_pick_up(mob, None, &stack, griefing)
+                || crate::entity::hooks::rejects_pickup(
+                    me,
+                    mob.mob_type.entity_type(),
+                    item,
+                    &stack,
+                )
+            {
                 continue;
             }
             let count = super::piglin_ai::pick_up_item(me, mob, ctx, &stack);
@@ -2403,7 +2421,14 @@ fn animal_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan:
         // 同上：这里加进背包，落地时核对。
         // As above: added here, checked at commit time.
         for (item, stack) in items {
-            if super::allay::wants_to_pick_up(mob, &stack, &rules) {
+            if super::allay::wants_to_pick_up(mob, &stack, &rules)
+                && !crate::entity::hooks::rejects_pickup(
+                    me,
+                    mob.mob_type.entity_type(),
+                    item,
+                    &stack,
+                )
+            {
                 let mut taken = stack.clone();
                 let leftover = mob.allay.add_item(stack);
                 taken.count -= leftover.count;

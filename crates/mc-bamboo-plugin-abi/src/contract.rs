@@ -2749,6 +2749,21 @@ macro_rules! records {
                 /// 哪只手，0 主手 1 副手 / Hand, 0 main and 1 off.
                 hand: u8,
             });
+        number!(/// 生物捡起地上的物品前 / Mob about to pick up an item.
+            ENTITY_PICKUP_ITEM: u16 = 109);
+        record!(/// 生物在自己的刻里看中脚边一个掉落物、要捡起来之前（Paper 的 EntityPickupItemEvent 的生物那一半；玩家捡东西是 26 ItemPickup）；登记它的岛实体阶段退回精确驱动 / Before a mob picks up an item it wants in its own tick (the mob half of Paper's EntityPickupItemEvent; players use 26 ItemPickup); a listening island's entity stage runs on the precise drive.
+            EntityPickupItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 捡东西的生物 / Picking mob.
+                subject: EntitySubject,
+                /// 地上的掉落物实体 / Item entity on the ground.
+                item: Handle,
+                /// 物品编号 / Item id.
+                item_id: i32,
+                /// 地上那堆的数量 / Count on the ground.
+                count: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

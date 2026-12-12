@@ -780,6 +780,8 @@ pub enum EventData<'a> {
     PlayerItemDamage(abi::PlayerItemDamage),
     /// 玩家手上的物品用坏了 / PlayerItemBreak.
     PlayerItemBreak(abi::PlayerItemBreak),
+    /// 生物捡起地上的物品前 / EntityPickupItem.
+    EntityPickupItem(abi::EntityPickupItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1227,6 +1229,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             let e = record!(abi::PlayerItemBreak);
             (e.player, EventData::PlayerItemBreak(e))
         }
+        abi::ENTITY_PICKUP_ITEM => (
+            0,
+            EventData::EntityPickupItem(record!(abi::EntityPickupItem)),
+        ),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

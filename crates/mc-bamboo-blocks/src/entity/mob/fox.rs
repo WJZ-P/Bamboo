@@ -723,7 +723,11 @@ pub(super) fn pick_up_items(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
         }
     });
     for (uid, stack) in found {
-        if can_hold(mob, &stack) {
+        // 插件事件（Paper 的 `EntityPickupItemEvent`）：拒绝时这一堆跳过。
+        // The plugin event: a refusal skips this stack.
+        if can_hold(mob, &stack)
+            && !crate::entity::hooks::rejects_pickup(me, mob.mob_type.entity_type(), uid, &stack)
+        {
             pick_up(me, mob, ctx, uid, stack);
         }
     }
