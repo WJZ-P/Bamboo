@@ -939,7 +939,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   取公钥在连接任务里按 authlib `RetryableFetch` 重试：失败后 5、10、20、40、80、160 分钟，之后一直是 320 分钟，没有次数上限；
   成功后 24 小时再刷新。第一次不论成败都放行登录。失败时保留上一份钥匙，安全聊天保持关闭、服务器照常开。
   没有发现文档。离线模式不去取公钥。
-  没有聊天过滤和举报。`delete_chat` 的编码在，原版专用服务器不会发，这里也不发。
+  外部文本过滤两个版本均已决定不做。`text-filtering-config` 和 `text-filtering-version` 只保留原值，不生效，不向外部服务发送玩家文本。没有独立举报处理。`delete_chat` 的编码在，原版专用服务器不会发，这里也不发。
   所有非 overlay 的系统消息（命令成功/失败与错误位置、给其他 OP 的 `chat.type.admin`、加入/离开提示、
   `/gamerule`、`/random`、签名命令被拒等）都照官方 `ServerPlayer.sendSystemMessage` 看可见性：
   聊天设成 `HIDDEN` 时不发，`overlay=true` 的动作栏消息照常发；「聊天已关闭」的提示照官方
