@@ -4,7 +4,8 @@
 //! 作用域各自独占计数，total 行按阶段求和。进程指令数只在支持的平台记录。
 //! Exclusive scopes roll up into per-stage totals. Process instructions are platform-specific.
 //!
-//! cargo run --release -p mc-bamboo-game --features pipeline-bench --example worldgen_alloc -- overworld on
+//! 用 `pipeline-bench` 特性构建，再运行 `worldgen_alloc overworld on`。
+//! Build with `pipeline-bench` and run `worldgen_alloc overworld on`.
 
 #[path = "support/counting_alloc.rs"]
 mod counting_alloc;

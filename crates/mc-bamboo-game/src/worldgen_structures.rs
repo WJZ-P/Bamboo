@@ -1896,10 +1896,6 @@ mod tests {
         }
     }
 
-    /// 旧存档里的 `References` LongArray 是生成顺序；新存档是官方
-    /// `LongOpenHashSet` 迭代序。读回只把每个 packed 键当集合成员，顺序不影响结果。
-    /// A saved `References` array may be in either order; loading treats keys as
-    /// a set, so both old and new saves resolve the same starts.
     #[test]
     fn direct_references_match_sparse_projection_in_scan_order() {
         let config = normal(42);
@@ -1923,6 +1919,10 @@ mod tests {
         assert_eq!(structure_references_stage(&config, x, z).unwrap(), expected);
     }
 
+    /// 旧存档里的 `References` LongArray 是生成顺序；新存档是官方
+    /// `LongOpenHashSet` 迭代序。读回只把每个 packed 键当集合成员，顺序不影响结果。
+    /// A saved `References` array may be in either order; loading treats keys as
+    /// a set, so both old and new saves resolve the same starts.
     #[test]
     fn references_read_back_is_order_independent() {
         let config = normal(42);
