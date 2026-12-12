@@ -2775,6 +2775,35 @@ macro_rules! records {
                 /// 落点 / Landing.
                 to: Location,
             });
+        number!(/// 玩家或实体着火前 / Player or entity about to catch fire.
+            ENTITY_COMBUST: u16 = 111);
+        record!(/// 玩家或实体着火前。登记后本岛实体阶段使用精确驱动 / Before ignition. Listening runs the island's entity stage on the precise drive.
+            EntityCombust {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 着火的实体 / Entity catching fire.
+                subject: EntitySubject,
+                /// 点火的实体（箭、攻击者、火球），零表示方块或阳光 / Igniting entity; zero for blocks and sunlight.
+                combuster: Handle,
+                /// 要着火的刻数 / Fire ticks to set.
+                ticks: i32,
+                /// 原因，COMBUST_* / Cause, COMBUST_*.
+                cause: u8,
+            });
+        number!(/// 阳光 / Sunlight.
+            COMBUST_SUN: u8 = 0);
+        number!(/// 火、灵魂火 / Fire or soul fire.
+            COMBUST_FIRE: u8 = 1);
+        number!(/// 熔岩、熔岩炼药锅 / Lava.
+            COMBUST_LAVA: u8 = 2);
+        number!(/// 着火的箭 / Burning arrow.
+            COMBUST_ARROW: u8 = 3);
+        number!(/// 火焰附加 / Fire Aspect.
+            COMBUST_ENCHANTMENT: u8 = 4);
+        number!(/// 小火球 / Small fireball.
+            COMBUST_FIREBALL: u8 = 5);
+        number!(/// 着火的僵尸空手攻击 / An unarmed burning zombie.
+            COMBUST_ZOMBIE: u8 = 6);
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

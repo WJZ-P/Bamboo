@@ -784,6 +784,8 @@ pub enum EventData<'a> {
     EntityPickupItem(abi::EntityPickupItem),
     /// 非玩家实体自己传送前 / EntityTeleport.
     EntityTeleport(abi::EntityTeleport),
+    /// 玩家或实体着火前 / EntityCombust.
+    EntityCombust(abi::EntityCombust),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1236,6 +1238,7 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             EventData::EntityPickupItem(record!(abi::EntityPickupItem)),
         ),
         abi::ENTITY_TELEPORT => (0, EventData::EntityTeleport(record!(abi::EntityTeleport))),
+        abi::ENTITY_COMBUST => (0, EventData::EntityCombust(record!(abi::EntityCombust))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

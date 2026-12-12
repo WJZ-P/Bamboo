@@ -963,12 +963,28 @@ fn run_action(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, action: A
             if me.remaining_fire_ticks < 0 {
                 me.remaining_fire_ticks += 1;
             }
-            if me.remaining_fire_ticks >= 0 {
+            // 插件事件（Paper 的 `EntityCombustByBlockEvent`）：拒绝时这一下不着火。
+            // The plugin event: a refusal leaves it unlit this time.
+            if me.remaining_fire_ticks >= 0
+                && !crate::entity::hooks::rejects_combust(
+                    me,
+                    mob.mob_type.entity_type(),
+                    crate::entity::hooks::CombustCause::Fire,
+                    160,
+                )
+            {
                 ignite_for_ticks(me, mob, mth::floor_f32(8.0 * 20.0));
             }
         }
         Action::Effect(EffectType::LavaIgnite) => {
-            ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
+            if !crate::entity::hooks::rejects_combust(
+                me,
+                mob.mob_type.entity_type(),
+                crate::entity::hooks::CombustCause::Lava,
+                300,
+            ) {
+                ignite_for_ticks(me, mob, mth::floor_f32(15.0 * 20.0));
+            }
         }
         Action::Effect(EffectType::Extinguish) => {
             me.remaining_fire_ticks = me.remaining_fire_ticks.min(0);

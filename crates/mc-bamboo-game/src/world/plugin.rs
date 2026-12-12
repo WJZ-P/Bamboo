@@ -380,6 +380,10 @@ mod portal_tests;
 mod toggle_tests;
 
 #[cfg(test)]
+#[path = "plugin/combust_tests.rs"]
+mod combust_tests;
+
+#[cfg(test)]
 #[path = "plugin/tests.rs"]
 mod tests;
 

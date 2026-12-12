@@ -204,3 +204,4 @@ record_layout!(PlayerItemDamage; header: EventHeader, player: Handle, item: i32,
 record_layout!(PlayerItemBreak; header: EventHeader, player: Handle, item: i32, hand: u8);
 record_layout!(EntityPickupItem; header: EventHeader, subject: EntitySubject, item: Handle, item_id: i32, count: i32);
 record_layout!(EntityTeleport; header: EventHeader, subject: EntitySubject, to: Location);
+record_layout!(EntityCombust; header: EventHeader, subject: EntitySubject, combuster: Handle, ticks: i32, cause: u8);

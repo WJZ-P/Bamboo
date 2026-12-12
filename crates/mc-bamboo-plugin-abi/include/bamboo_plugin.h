@@ -1470,6 +1470,21 @@ typedef struct BambooEntityTeleport {
     BambooEntitySubject subject;
     BambooLocation to;
 } BambooEntityTeleport;
+#define BAMBOO_ENTITY_COMBUST ((uint16_t)111)
+typedef struct BambooEntityCombust {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle combuster;
+    int32_t ticks;
+    uint8_t cause;
+} BambooEntityCombust;
+#define BAMBOO_COMBUST_SUN ((uint8_t)0)
+#define BAMBOO_COMBUST_FIRE ((uint8_t)1)
+#define BAMBOO_COMBUST_LAVA ((uint8_t)2)
+#define BAMBOO_COMBUST_ARROW ((uint8_t)3)
+#define BAMBOO_COMBUST_ENCHANTMENT ((uint8_t)4)
+#define BAMBOO_COMBUST_FIREBALL ((uint8_t)5)
+#define BAMBOO_COMBUST_ZOMBIE ((uint8_t)6)
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

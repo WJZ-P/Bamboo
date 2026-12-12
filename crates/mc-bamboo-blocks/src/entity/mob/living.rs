@@ -483,7 +483,16 @@ fn burn_undead(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let slot = EquipmentSlot::Head;
     let stack = mob.equipment.get(slot);
     if stack.is_empty() {
-        motion::ignite_for_seconds(me, mob, 8.0);
+        // 插件事件（Paper 的 `EntityCombustEvent`）：拒绝时这一刻不着火。
+        // The plugin event: a refusal leaves it unlit this tick.
+        if !crate::entity::hooks::rejects_combust(
+            me,
+            mob.mob_type.entity_type(),
+            crate::entity::hooks::CombustCause::Sun,
+            160,
+        ) {
+            motion::ignite_for_seconds(me, mob, 8.0);
+        }
         return;
     }
     if !crate::durability::is_damageable_stack(stack) {
@@ -503,6 +512,39 @@ fn burn_undead(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             event: super::equipment::break_event(slot),
         });
         super::equipment::remove_stack_modifiers(&before, slot, &mut mob.attributes);
+    }
+}
+
+#[cfg(test)]
+mod combust_tests {
+    use super::*;
+    use crate::entity::{
+        ctx::PreciseCtx,
+        hooks::{COMBUST, testing},
+    };
+    use crate::{BlockTicks, World, testing::TestLevel};
+
+    #[test]
+    fn sunlight_combust_can_be_vetoed_before_burning_or_thawing() {
+        for refuse in [false, true] {
+            let mut level = TestLevel::new();
+            let sink = testing::listen(&mut level, COMBUST, refuse);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::default());
+            let hooks = world.level().entity_hooks().clone();
+            hooks.scope(|| {
+                let mut ctx = PreciseCtx::new(&mut world, zombie.id);
+                zombie.with_mob(|me, mob| {
+                    mob.ticks_frozen = 11;
+                    burn_undead(me, mob, &mut ctx);
+                    assert_eq!(mob.ticks_frozen, if refuse { 11 } else { 0 });
+                });
+            });
+            assert_eq!(zombie.remaining_fire_ticks, if refuse { 0 } else { 160 });
+            assert_eq!(testing::seen(&sink), ["combust"]);
+            assert_eq!(testing::kinds(&sink), [MobType::Zombie.entity_type()]);
+        }
     }
 }
 
@@ -5338,12 +5380,17 @@ impl MeleeHit {
             if is_on_fire(me.remaining_fire_ticks, mob) && me.random.next_float() < difficulty * 0.3
             {
                 let ticks = 40 * difficulty as i32;
-                match self.victim {
-                    Victim::Player(uid) => world.ignite_player_from_mob(uid, ticks),
-                    Victim::Mob(uid) => {
-                        world.ignite_mob(uid, ticks);
-                    }
-                }
+                let (uid, player) = match self.victim {
+                    Victim::Player(uid) => (uid, true),
+                    Victim::Mob(uid) => (uid, false),
+                };
+                world.ignite_after_hit(
+                    uid,
+                    player,
+                    ticks,
+                    crate::entity::hooks::CombustCause::Zombie,
+                    Some(me.id),
+                );
             }
             if mob.mob_type == MobType::Husk {
                 give_effect(

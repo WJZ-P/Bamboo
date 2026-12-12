@@ -199,6 +199,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::EXPLOSION_PRIME, hooks::PRIME),
         (abi::ENTITY_PICKUP_ITEM, hooks::PICKUP),
         (abi::ENTITY_TELEPORT, hooks::TELEPORT),
+        (abi::ENTITY_COMBUST, hooks::COMBUST),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             mask |= bit;
@@ -480,6 +481,25 @@ impl BlockHooks for Bound {
                         y: to.y,
                         z: to.z,
                         ..subject.location
+                    },
+                },
+            ),
+            EntityEvent::Combust(cause, combuster, ticks) => hooks.dispatch(
+                owner,
+                subject,
+                abi::EntityCombust {
+                    header: header::<abi::EntityCombust>(),
+                    subject,
+                    combuster: combuster.map_or(0, |uid| handle(PlayerId(uid))),
+                    ticks,
+                    cause: match cause {
+                        hooks::CombustCause::Sun => abi::COMBUST_SUN,
+                        hooks::CombustCause::Fire => abi::COMBUST_FIRE,
+                        hooks::CombustCause::Lava => abi::COMBUST_LAVA,
+                        hooks::CombustCause::Arrow => abi::COMBUST_ARROW,
+                        hooks::CombustCause::Enchantment => abi::COMBUST_ENCHANTMENT,
+                        hooks::CombustCause::Fireball => abi::COMBUST_FIREBALL,
+                        hooks::CombustCause::Zombie => abi::COMBUST_ZOMBIE,
                     },
                 },
             ),

@@ -2361,7 +2361,13 @@ fn hurt_target(
     source: DamageSource,
     damage: f32,
 ) -> bool {
-    let burning = source.arrow_ignite_ticks > 0;
+    let burning = source.arrow_ignite_ticks > 0
+        && !world.rejects_combust_from(
+            target,
+            super::hooks::CombustCause::Arrow,
+            source.direct,
+            source.arrow_ignite_ticks,
+        );
     let mut previous_fire = 0;
     if burning {
         world.with_entity_mut(target, &mut |entity| {

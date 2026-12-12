@@ -536,7 +536,13 @@ fn hit_entity(
         // same as "ignite only on a hit"; a player's fire ticks live in the game layer.
         let attacker = owner.and_then(|uid| world.level().entity_public(uid));
         if world.hurt_player_from_mob(target, source, 5.0, attacker.as_ref()) {
-            world.ignite_player_from_mob(target, 100);
+            world.ignite_after_hit(
+                target,
+                true,
+                100,
+                super::hooks::CombustCause::Fireball,
+                Some(me.id),
+            );
             super::post_attack::after_world_hit(
                 world,
                 Some(me),
@@ -552,9 +558,15 @@ fn hit_entity(
         .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
     let is_vehicle = !is_attached && super::throwable_hit::is_vehicle(world, target);
     let mut before = 0;
+    let ignite = !world.rejects_combust_from(
+        target,
+        super::hooks::CombustCause::Fireball,
+        Some(me.id),
+        100,
+    );
     world.with_entity_mut(target, &mut |entity| {
         before = entity.remaining_fire_ticks;
-        if entity.remaining_fire_ticks < 100 {
+        if ignite && before < 100 {
             entity.remaining_fire_ticks = 100;
         }
     });

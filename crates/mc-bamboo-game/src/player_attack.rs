@@ -1938,6 +1938,7 @@ fn land_attack(
                 &plan.held,
                 target.entity_type,
                 hits_player,
+                plan.source.attacker,
             );
         } else {
             push_sound(
@@ -2438,6 +2439,7 @@ fn do_sweep(
                 spec.held,
                 target.entity_type,
                 target.is_player,
+                source.attacker,
             );
         }
     }
@@ -3116,6 +3118,7 @@ fn stab_hit(
             &setup.held,
             target.entity_type,
             target.is_player,
+            source.attacker,
         );
     }
     hit || setup.spec.deals_knockback
@@ -3172,7 +3175,14 @@ fn stab_vehicle(
         push_non_living(world, target.id, setup.knockback, setup.yaw);
     }
     if hurt {
-        post_attack_effects(world, target.id, &setup.held, target.entity_type, false);
+        post_attack_effects(
+            world,
+            target.id,
+            &setup.held,
+            target.entity_type,
+            false,
+            Some(attacker.0),
+        );
     }
     hurt || knockback
 }
@@ -3923,6 +3933,7 @@ fn kinetic_stab_hit(
                 &setup.held,
                 target.entity_type,
                 target.is_player,
+                source.attacker,
             );
         }
         return Some(magic);
@@ -5365,6 +5376,7 @@ mod tests {
                 &sword,
                 mc_bamboo_data::registries::entity_type::SPIDER,
                 false,
+                None,
             );
         }
 

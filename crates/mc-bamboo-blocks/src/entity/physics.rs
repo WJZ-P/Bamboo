@@ -1232,11 +1232,26 @@ impl InsideTriggers {
                     if me.remaining_fire_ticks < 0 {
                         me.remaining_fire_ticks += 1;
                     }
-                    if me.remaining_fire_ticks >= 0 {
+                    if me.remaining_fire_ticks >= 0
+                        && !super::hooks::rejects_combust(
+                            me,
+                            me.kind.entity_type(),
+                            super::hooks::CombustCause::Fire,
+                            160,
+                        )
+                    {
                         me.remaining_fire_ticks = me.remaining_fire_ticks.max(160);
                     }
                 }
-                Contact::Effect(InsideEffect::LavaIgnite) if !immune => {
+                Contact::Effect(InsideEffect::LavaIgnite)
+                    if !immune
+                        && !super::hooks::rejects_combust(
+                            me,
+                            me.kind.entity_type(),
+                            super::hooks::CombustCause::Lava,
+                            300,
+                        ) =>
+                {
                     me.remaining_fire_ticks = me.remaining_fire_ticks.max(300);
                 }
                 Contact::Hurt(kind, amount) if !immune => {

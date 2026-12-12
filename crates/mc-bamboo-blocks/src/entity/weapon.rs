@@ -64,15 +64,18 @@ pub fn post_attack_effects(
     held: &ItemStack,
     entity_type: i32,
     is_player: bool,
+    attacker: Option<super::EntityUid>,
 ) {
     let fire = enchantment_level(held, "minecraft:fire_aspect");
     if fire > 0 {
         // `Ignite(LevelBasedValue.perLevel(4.0F))` → 4×等级 秒 → ×20 刻。
-        if is_player {
-            world.ignite_player_from_mob(entity_id, fire * 80);
-        } else {
-            world.ignite_mob(entity_id, fire * 80);
-        }
+        world.ignite_after_hit(
+            entity_id,
+            is_player,
+            fire * 80,
+            super::hooks::CombustCause::Enchantment,
+            attacker,
+        );
     }
     let bane = enchantment_level(held, "minecraft:bane_of_arthropods");
     if bane > 0 && entity_in_tag("minecraft:sensitive_to_bane_of_arthropods", entity_type) {

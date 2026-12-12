@@ -606,7 +606,12 @@ impl Hits {
             // sides go to whoever lands it (the source carries `post_attack`).
             if hurt && after_hit(world, attacker.as_mut(), &hit, &self.source) {
                 crate::entity::weapon::post_attack_effects(
-                    world, hit.uid, &self.held, hit.kind, hit.player,
+                    world,
+                    hit.uid,
+                    &self.held,
+                    hit.kind,
+                    hit.player,
+                    self.source.attacker,
                 );
             }
             feedback |= hurt || hit.knockback || hit.dismount;

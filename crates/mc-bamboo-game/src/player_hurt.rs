@@ -721,10 +721,19 @@ pub(crate) fn start_hit(
     // 火矢先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
     // Flaming arrows ignite before damage; rejection restores only the fire timer, not freezing.
     let previous_fire = if source.arrow_ignite_ticks > 0 {
-        parts.players.get_mut(&id).map(|player| {
+        parts.players.get_mut(&id).and_then(|player| {
+            if crate::player_environment::rejects_combust(
+                &parts.entities.hooks,
+                player,
+                mc_bamboo_blocks::entity::hooks::CombustCause::Arrow,
+                source.direct,
+                source.arrow_ignite_ticks,
+            ) {
+                return None;
+            }
             let previous = player.environment.remaining_fire_ticks;
             crate::player_environment::ignite_player(player, source.arrow_ignite_ticks);
-            previous
+            Some(previous)
         })
     } else {
         None

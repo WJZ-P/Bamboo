@@ -133,6 +133,27 @@ pub enum EntityEvent<'a> {
     Pickup(EntityUid, &'a mc_bamboo_protocol::item::ItemStack),
     /// 实体自己传送之前：落点 / Before an entity teleports itself: the landing.
     Teleport(Vec3),
+    /// 实体着火之前的原因、来源和刻数 / Cause, source and duration before ignition.
+    Combust(CombustCause, Option<EntityUid>, i32),
+}
+
+/// 着火的原因。 / Why an entity catches fire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombustCause {
+    /// 阳光 / Sunlight.
+    Sun,
+    /// 火、灵魂火 / Fire or soul fire.
+    Fire,
+    /// 熔岩 / Lava.
+    Lava,
+    /// 着火的箭 / A burning arrow.
+    Arrow,
+    /// 火焰附加 / Fire Aspect.
+    Enchantment,
+    /// 小火球 / A small fireball.
+    Fireball,
+    /// 空手且着火的僵尸 / An unarmed burning zombie.
+    Zombie,
 }
 /// 方块层和持岛调用者之间的检查边界。 / Decision boundary between block logic and its island owner.
 pub trait BlockHooks: Send + Sync {
@@ -220,6 +241,22 @@ pub const PRIME: u32 = 512;
 pub const PICKUP: u32 = 1024;
 /// 实体自己传送检查 / Entity self-teleport.
 pub const TELEPORT: u32 = 2048;
+/// 实体着火检查 / Entity combustion.
+pub const COMBUST: u32 = 4096;
+
+/// 非玩家实体在自己的刻里要着火之前问（Paper 的 `EntityCombustEvent` 一族），返回真表示
+/// 拒绝、这次不着火。`kind` 是实体类型。只有精确驱动绑定了监听位才会问，没人听时只测一位。
+///
+/// Ask before a non-player entity catches fire in its own tick; true refuses. `kind` is the
+/// entity type. Only the precise drive binds the bits, so unheard it costs one bit test.
+#[inline]
+pub(crate) fn rejects_combust(e: &Entity, kind: i32, cause: CombustCause, ticks: i32) -> bool {
+    active(COMBUST)
+        && detached(
+            Subject::of(e, kind),
+            EntityEvent::Combust(cause, None, ticks),
+        )
+}
 
 /// 非玩家实体在自己的刻里要传送到 `to` 之前问（Paper 的 `EntityTeleportEvent`），返回真
 /// 表示拒绝，调用方照 Paper 当成这次没找到落点。`kind` 是实体类型。只有精确驱动绑定了
@@ -306,6 +343,19 @@ pub(crate) fn rejects_target(previous: Option<EntityUid>, proposed: Option<Entit
 }
 
 impl EntityHooks {
+    /// 收到点火请求时在持岛线程问一次。 / Check ignition on the owning island thread.
+    #[inline]
+    pub fn rejects_combust(
+        &self,
+        subject: impl FnOnce() -> Option<Subject>,
+        cause: CombustCause,
+        source: Option<EntityUid>,
+        ticks: i32,
+    ) -> bool {
+        self.mask & COMBUST != 0
+            && subject().is_some_and(|s| self.notify(s, EntityEvent::Combust(cause, source, ticks)))
+    }
+
     /// 关系两端改变之前检查，强制解绑只通知。 / Decide before changing either end of a riding edge.
     #[inline]
     pub fn rejects_ride(
@@ -461,6 +511,7 @@ pub(crate) mod testing {
                 EntityEvent::ExplosionPrime(..) => "explosion_prime",
                 EntityEvent::Pickup(..) => "pickup",
                 EntityEvent::Teleport(_) => "teleport",
+                EntityEvent::Combust(..) => "combust",
             };
             self.seen.lock().unwrap().push(name);
             self.refuse

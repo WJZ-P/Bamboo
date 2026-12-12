@@ -6602,10 +6602,55 @@ impl<'a> World<'a> {
         found
     }
 
-    /// `Entity.igniteForTicks`：火焰附加把目标点着的刻数，只在比现有着火更久时覆盖。
-    ///
-    /// `Entity.igniteForTicks`: Fire Aspect's ignite ticks, applied only when longer
-    /// than the mob's current remaining fire.
+    pub(crate) fn rejects_combust_from(
+        &self,
+        target: EntityUid,
+        cause: crate::entity::hooks::CombustCause,
+        source: Option<EntityUid>,
+        ticks: i32,
+    ) -> bool {
+        self.level.entity_hooks().rejects_combust(
+            || {
+                if target < crate::entity::FIRST_ENTITY_ID {
+                    self.level.player_view(target).map(|player| Subject {
+                        uid: target,
+                        uuid: player.uuid.unwrap_or_default(),
+                        kind: mc_bamboo_data::registries::entity_type::PLAYER,
+                        position: player.position,
+                    })
+                } else {
+                    self.level
+                        .entities_table()
+                        .public_at(target)
+                        .map(Subject::published)
+                }
+            },
+            cause,
+            source,
+            ticks,
+        )
+    }
+
+    /// 攻击附带的点火，可单独拒绝。 / Ignition accompanying a hit can be refused separately.
+    pub(crate) fn ignite_after_hit(
+        &mut self,
+        id: EntityUid,
+        player: bool,
+        ticks: i32,
+        cause: crate::entity::hooks::CombustCause,
+        attacker: Option<EntityUid>,
+    ) {
+        if self.rejects_combust_from(id, cause, attacker, ticks) {
+            return;
+        }
+        if player {
+            self.ignite_player_from_mob(id, ticks);
+        } else {
+            self.ignite_mob(id, ticks);
+        }
+    }
+
+    /// 非玩家目标被攻击者点燃。 / Ignite a non-player target after an attack.
     pub fn ignite_mob(&mut self, id: i32, ticks: i32) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
