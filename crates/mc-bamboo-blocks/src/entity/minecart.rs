@@ -1566,7 +1566,7 @@ fn tick_tnt(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         as f32;
     // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时照 Paper 把引信熄掉（-1），矿车留着。
     // The plugin event: refused, the fuse goes out (-1) and the cart stays, as in Paper.
-    if super::hooks::rejects_explosion(me, radius, false) {
+    if super::hooks::rejects_explosion(me, me.kind.entity_type(), radius, false) {
         if let EntityKind::Minecart(cart) = &mut me.kind {
             cart.fuse = -1;
         }

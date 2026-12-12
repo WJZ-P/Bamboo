@@ -214,15 +214,17 @@ pub const RIDE: u32 = 256;
 pub const PRIME: u32 = 512;
 
 /// 实体自己的刻里决定爆炸时问一次（Paper 的 `ExplosionPrimeEvent`），返回真表示拒绝。
+/// `kind` 是实体类型：生物在 `with_mob` 里时 `e.kind` 是占位，要由调用方给。
 /// 只有精确驱动在岛线程上绑定了监听位才会问，没人听时只测一位。
 ///
-/// Ask once when an entity decides to explode in its own tick; true refuses. Only the precise
-/// drive binds the bits on the island thread, so unheard it costs one bit test.
+/// Ask once when an entity decides to explode in its own tick; true refuses. `kind` is the
+/// entity type, since `e.kind` is a placeholder inside `with_mob`. Only the precise drive
+/// binds the bits on the island thread, so unheard it costs one bit test.
 #[inline]
-pub(crate) fn rejects_explosion(e: &Entity, power: f32, fire: bool) -> bool {
+pub(crate) fn rejects_explosion(e: &Entity, kind: i32, power: f32, fire: bool) -> bool {
     active(PRIME)
         && detached(
-            Subject::of(e, e.kind.entity_type()),
+            Subject::of(e, kind),
             EntityEvent::ExplosionPrime(power, fire),
         )
 }
@@ -403,10 +405,12 @@ pub(crate) mod testing {
     pub(crate) struct EntityVeto {
         pub(crate) refuse: bool,
         pub(crate) seen: Mutex<Vec<&'static str>>,
+        pub(crate) kinds: Mutex<Vec<i32>>,
     }
 
     impl BlockHooks for EntityVeto {
-        fn entity_event(&self, _: Subject, event: EntityEvent<'_>) -> bool {
+        fn entity_event(&self, subject: Subject, event: EntityEvent<'_>) -> bool {
+            self.kinds.lock().unwrap().push(subject.kind);
             let name = match event {
                 EntityEvent::Spawn(_) => "spawn",
                 EntityEvent::Remove(_) => "remove",
@@ -436,6 +440,11 @@ pub(crate) mod testing {
         });
         level.entities_table_mut().hooks = EntityHooks::new(mask, sink.clone());
         sink
+    }
+
+    /// 已收到事件的主体类型。 / Subject entity types seen so far.
+    pub(crate) fn kinds(sink: &EntityVeto) -> Vec<i32> {
+        sink.kinds.lock().unwrap().clone()
     }
 
     /// 已收到的事件名。 / Event names seen so far.

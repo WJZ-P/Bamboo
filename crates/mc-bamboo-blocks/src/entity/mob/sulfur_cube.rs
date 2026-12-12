@@ -1083,7 +1083,12 @@ pub fn tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn crate::entity::ctx::En
         // The plugin event: refused, it neither explodes nor dies nor drops its leash; the
         // fuse is already out until it is primed again.
         if ctx.blocks().block_game_rules().tnt_explodes
-            && crate::entity::hooks::rejects_explosion(me, data.power, data.causes_fire)
+            && crate::entity::hooks::rejects_explosion(
+                me,
+                mob.mob_type.entity_type(),
+                data.power,
+                data.causes_fire,
+            )
         {
             return;
         }

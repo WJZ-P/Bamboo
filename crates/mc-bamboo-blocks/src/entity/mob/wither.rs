@@ -669,7 +669,12 @@ pub(super) fn custom_server_ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dy
 fn spawn_explosion(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
     // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时不炸，凋灵照常出生。
     // The plugin event: refused, nothing explodes and the wither carries on.
-    if crate::entity::hooks::rejects_explosion(me, SPAWN_EXPLOSION_RADIUS, false) {
+    if crate::entity::hooks::rejects_explosion(
+        me,
+        mob.mob_type.entity_type(),
+        SPAWN_EXPLOSION_RADIUS,
+        false,
+    ) {
         return;
     }
     let source = {

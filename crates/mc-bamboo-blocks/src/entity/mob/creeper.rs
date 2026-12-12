@@ -206,7 +206,7 @@ fn explode(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // 熄掉点燃，重新计时。
     // The plugin event: refused, it stays as in Paper with the swell reset and the ignition
     // cleared, so the fuse starts over.
-    if crate::entity::hooks::rejects_explosion(me, radius, false) {
+    if crate::entity::hooks::rejects_explosion(me, mob.mob_type.entity_type(), radius, false) {
         mob.creeper.swell = 0;
         mob.creeper.ignited = false;
         return;
@@ -546,6 +546,10 @@ mod tests {
         assert!(world.block_state(stone).is(blocks::STONE));
         drop(world);
         assert_eq!(testing::seen(&sink), vec!["explosion_prime"]);
+        assert_eq!(
+            testing::kinds(&sink),
+            vec![mc_bamboo_data::registries::entity_type::CREEPER]
+        );
     }
 
     /// 打火石点燃并扣耐久，火焰弹被消耗，别的物品不理。
