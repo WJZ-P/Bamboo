@@ -42,6 +42,7 @@ const BAND_COUNT: usize = 192;
 #[derive(Debug)]
 pub struct MaterialRules {
     steps: Vec<RuleStep>,
+    biome_conditions: Vec<Vec<u32>>,
     /// `MaterialSystem` 的九条内置噪声只跟种子有关，按 `Generator` 缓存一次。
     system: Option<System>,
     /// 条件噪声实例，按 `noise_ids` 的顺序。
@@ -76,7 +77,7 @@ struct VeinBuffers {
 /// 求值直接用 `RuleContext` 当前状态即可，缓存只影响速度。
 #[derive(Debug)]
 enum CondNode {
-    Biome(Vec<u32>),
+    Biome(usize),
     Not(Box<CondNode>),
     Hole,
     Steep,
@@ -164,8 +165,8 @@ struct Scan<'a> {
     clay_bands_offset_noise: &'a NoiseInstance,
     /// `MaterialSystem.noiseRandom`，`getSurfaceDepth` 和冰山扩展用它。
     positional: PositionalFactory,
-    noises: Vec<Arc<NoiseInstance>>,
-    clay_bands: Vec<u32>,
+    noises: &'a [Arc<NoiseInstance>],
+    clay_bands: &'a [u32],
     sea_level: i32,
     min_y: i32,
     height: i32,
@@ -176,11 +177,7 @@ struct Scan<'a> {
     preliminary_ready: bool,
     router: &'a RouterSamplers,
     biome_manager: &'a BiomeGetter<'a>,
-    /// 官方 `MaterialRuleContext.possibleBiomes()`：`None` 时每个群系条件都逐格判定。
-    ///
-    /// Vanilla `MaterialRuleContext.possibleBiomes()`; `None` decides every biome
-    /// condition per cell.
-    possible: Option<&'a [u32]>,
+    biome_tests: Vec<Option<bool>>,
     /// 一次扫描里反复问的气候参数；`topMaterial` 单独建一张 1×1×1 的。
     climate: &'a mut ClimateCache,
     block_x: i32,
@@ -232,6 +229,7 @@ impl MaterialRules {
         let mut resolving = HashSet::new();
         let mut veins = Vec::new();
         let mut noise_ids = Vec::new();
+        let mut biome_conditions = Vec::new();
         let mut noise_map = HashMap::new();
         let mut visited = HashSet::new();
         let mut steps = Vec::new();
@@ -246,7 +244,8 @@ impl MaterialRules {
             &mut resolving,
             compiler,
             &mut veins,
-            &mut NoiseIds {
+            &mut ConditionIds {
+                biomes: &mut biome_conditions,
                 names: &mut noise_ids,
                 map: &mut noise_map,
             },
@@ -254,6 +253,7 @@ impl MaterialRules {
         )?;
         Ok(Self {
             steps,
+            biome_conditions,
             system: None,
             condition_noises: Vec::new(),
             clay_bands: Vec::new(),
@@ -600,27 +600,12 @@ impl MaterialRules {
 
     fn test(&self, condition: &CondNode, scan: &mut Scan<'_>, context: &mut Context) -> bool {
         match condition {
-            // 官方 `BiomeCondition.compile`：`possibleBiomes != null` 时先把
-            // 「集合里没有任何该群系」折叠成常量 `false`、「集合里全是该群系」折叠成常量
-            // `true`，都不碰 `getBiome`。规则树编译一次就固定，所以这里每次重算折叠结论
-            // 和编译期折叠等价，关键是**不调用** `getBiome`（它会推进 R 树的 lastResult）。
-            //
-            // Vanilla `BiomeCondition.compile` folds to constant `false` when none of the
-            // condition's biomes is possible and to constant `true` when all possible
-            // biomes match, without touching `getBiome`. The tree is compiled once, so
-            // re-deciding the fold here is equivalent; what matters is *not* calling
-            // `getBiome`, which advances the R-tree `lastResult`.
-            CondNode::Biome(biomes) => {
-                if let Some(possible) = scan.possible {
-                    if !biomes.iter().any(|biome| possible.contains(biome)) {
-                        return false;
-                    }
-                    if possible.iter().all(|biome| biomes.contains(biome)) {
-                        return true;
-                    }
-                }
-                biomes.contains(&scan.get_biome())
-            }
+            CondNode::Biome(index) => scan
+                .biome_tests
+                .get(*index)
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| self.biome_conditions[*index].contains(&scan.get_biome())),
             CondNode::Not(child) => !self.test(child, scan, context),
             CondNode::Hole => scan.surface_depth <= 0,
             CondNode::Steep => scan.surface_gradient_x <= -4 || scan.surface_gradient_z >= 4,
@@ -766,15 +751,21 @@ impl<'a> Scan<'a> {
             vein_buffers.push(VeinBuffers { density, richness });
         }
         let preliminary = Volume::blocks(preliminary_size, preliminary_min);
-        let condition_noises = rules.condition_noises.clone();
+        let biome_tests = possible.map_or_else(Vec::new, |possible| {
+            rules
+                .biome_conditions
+                .iter()
+                .map(|ids| fold_biome(ids, possible))
+                .collect()
+        });
 
         Ok(Scan {
             surface_noise: &system.surface,
             surface_secondary_noise: &system.surface_secondary,
             clay_bands_offset_noise: &system.clay_bands_offset,
             positional,
-            noises: condition_noises,
-            clay_bands: rules.clay_bands.clone(),
+            noises: &rules.condition_noises,
+            clay_bands: &rules.clay_bands,
             sea_level: settings.sea_level,
             min_y: settings.min_y,
             height: settings.height,
@@ -784,7 +775,7 @@ impl<'a> Scan<'a> {
             preliminary_ready: false,
             router,
             biome_manager,
-            possible,
+            biome_tests,
             climate,
             block_x: min_x,
             block_z: min_z,
@@ -964,13 +955,26 @@ impl System {
     }
 }
 
-/// 编译期按首次出现顺序给条件噪声编号。
-struct NoiseIds<'a> {
+// 官方 `BiomeCondition.compile` 先判无交集。常量条件不能查群系，否则会推进 R 树的 lastResult。
+// Vanilla checks disjointness first. A folded test must leave the R-tree lastResult untouched.
+fn fold_biome(ids: &[u32], possible: &[u32]) -> Option<bool> {
+    if !ids.iter().any(|id| possible.contains(id)) {
+        Some(false)
+    } else if possible.iter().all(|id| ids.contains(id)) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// 编译期给群系条件和条件噪声编号。
+struct ConditionIds<'a> {
+    biomes: &'a mut Vec<Vec<u32>>,
     names: &'a mut Vec<String>,
     map: &'a mut HashMap<String, usize>,
 }
 
-impl NoiseIds<'_> {
+impl ConditionIds<'_> {
     fn id(&mut self, name: &str) -> usize {
         if let Some(id) = self.map.get(name) {
             return *id;
@@ -994,7 +998,7 @@ fn parse_rule(
     resolving: &mut HashSet<String>,
     compiler: &mut Compiler,
     veins: &mut Vec<Vein>,
-    noise_ids: &mut NoiseIds<'_>,
+    ids: &mut ConditionIds<'_>,
     visited: &mut HashSet<String>,
 ) -> Result<(), String> {
     if let Value::String(id) = value {
@@ -1015,7 +1019,7 @@ fn parse_rule(
             resolving,
             compiler,
             veins,
-            noise_ids,
+            ids,
             visited,
         )?;
         visited.remove(id);
@@ -1041,7 +1045,7 @@ fn parse_rule(
                     resolving,
                     compiler,
                     veins,
-                    noise_ids,
+                    ids,
                     visited,
                 )?;
             }
@@ -1051,7 +1055,7 @@ fn parse_rule(
                 object.get("if_true").ok_or("missing if_true")?,
                 conditions,
                 compiler,
-                noise_ids,
+                ids,
             )?;
             let index = steps.len();
             steps.push(RuleStep::Condition(condition, 0));
@@ -1066,7 +1070,7 @@ fn parse_rule(
                 resolving,
                 compiler,
                 veins,
-                noise_ids,
+                ids,
                 visited,
             )?;
             let end = steps.len();
@@ -1120,13 +1124,13 @@ fn parse_condition(
     value: &Value,
     conditions: &serde_json::Map<String, Value>,
     compiler: &mut Compiler,
-    noise_ids: &mut NoiseIds<'_>,
+    ids: &mut ConditionIds<'_>,
 ) -> Result<CondNode, String> {
     if let Value::String(id) = value {
         let found = conditions
             .get(id)
             .ok_or_else(|| format!("unknown material condition {id}"))?;
-        return parse_condition(found, conditions, compiler, noise_ids);
+        return parse_condition(found, conditions, compiler, ids);
     }
     let object = value.as_object().ok_or("condition must be an object")?;
     match string_field(object, "type")? {
@@ -1143,13 +1147,15 @@ fn parse_condition(
                     .collect::<Result<_, _>>()?,
                 _ => return Err("missing biome_is".to_owned()),
             };
-            Ok(CondNode::Biome(names))
+            let index = ids.biomes.len();
+            ids.biomes.push(names);
+            Ok(CondNode::Biome(index))
         }
         "minecraft:not" => Ok(CondNode::Not(Box::new(parse_condition(
             object.get("invert").ok_or("missing invert")?,
             conditions,
             compiler,
-            noise_ids,
+            ids,
         )?))),
         "minecraft:hole" => Ok(CondNode::Hole),
         "minecraft:steep" => Ok(CondNode::Steep),
@@ -1170,7 +1176,7 @@ fn parse_condition(
             add_stone_depth: bool_field(object, "add_stone_depth")?,
         }),
         "minecraft:noise_threshold" => Ok(CondNode::NoiseThreshold {
-            noise: noise_ids.id(string_field(object, "noise")?),
+            noise: ids.id(string_field(object, "noise")?),
             is_3d: bool_field(object, "is_3d").unwrap_or(false),
             min: double_field(object, "min_threshold")?,
             max: double_field(object, "max_threshold")?,
@@ -1607,6 +1613,14 @@ mod tests {
                 RuleStep::Block(blocks::STONE),
             ]
         ));
+    }
+
+    #[test]
+    fn biome_folding_preserves_disjoint_first_and_partial_matches() {
+        assert_eq!(fold_biome(&[1, 2], &[]), Some(false));
+        assert_eq!(fold_biome(&[1, 2], &[3]), Some(false));
+        assert_eq!(fold_biome(&[1, 2], &[2]), Some(true));
+        assert_eq!(fold_biome(&[1, 2], &[2, 3]), None);
     }
 
     #[test]
