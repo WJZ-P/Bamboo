@@ -19,6 +19,7 @@ use crate::{world_options::WorldGenConfig, worldgen::GenerationContext};
 pub(crate) struct Tables {
     root: Option<Value>,
     features: Vec<(Change, Value)>,
+    rebuild_order: bool,
     spawn_overrides: Option<crate::structure_spawn::OwnedRules>,
     changed: Vec<(&'static str, String)>,
 }
@@ -55,6 +56,7 @@ impl Tables {
             );
             warn_unsupported(registry, &unsupported[start..]);
             super::parameters::collect(root, files, errors);
+            self.rebuild_order = true;
             return;
         }
         let Some(entries) = self
@@ -182,6 +184,12 @@ impl Tables {
             super::features::bind(&mut root, self.features, errors, unsupported);
         }
         if !errors.is_empty() {
+            return None;
+        }
+        if self.rebuild_order
+            && let Err(error) = super::feature_order::rebuild(&mut root)
+        {
+            errors.push(error);
             return None;
         }
         if let Err(error) = super::structures::pools(&root) {

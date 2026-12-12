@@ -50,6 +50,7 @@ use mc_bamboo_nbt::Tag;
 use serde_json::Value;
 
 mod dimensions;
+mod feature_order;
 mod features;
 mod parameters;
 mod spawns;
