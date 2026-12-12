@@ -671,6 +671,16 @@ pub struct EntityRow {
 }
 
 impl EntityPublic {
+    fn bat_box_y(&self) -> Option<f64> {
+        if let KindPublic::Mob(mob) = &self.kind
+            && let Some(y) = mob.bat_box_y
+            && self.position.y == super::mob::bat::hanging_y(y, self.kind.dimensions().1)
+        {
+            return Some(y);
+        }
+        None
+    }
+
     /// `Entity.getBoundingBox()`。悬挂实体走自己的 `calculateBoundingBox`。
     pub fn bounding_box(&self) -> Aabb {
         match &self.kind {
@@ -682,13 +692,14 @@ impl EntityPublic {
             }
             _ => {
                 let (width, height) = self.kind.dimensions();
+                let y = self.bat_box_y().unwrap_or(self.position.y);
                 let half = f64::from(width / 2.0);
                 Aabb::new(
                     self.position.x - half,
-                    self.position.y,
+                    y,
                     self.position.z - half,
                     self.position.x + half,
-                    self.position.y + f64::from(height),
+                    y + f64::from(height),
                     self.position.z + half,
                 )
             }
@@ -855,6 +866,7 @@ impl EntityRow {
     pub(crate) fn into_entity_reusing(self) -> (Entity, Option<Box<super::mob::MobPublic>>) {
         let EntityRow { public, state } = self;
         let mut reusable_mob = None;
+        let bat_box = public.bat_box_y().map(super::BoxOverride::Bat);
         let kind = match (public.kind, state.kind) {
             (KindPublic::FallingBlock { state, start_pos }, KindState::FallingBlock(private)) => {
                 EntityKind::FallingBlock(FallingBlock {
@@ -981,7 +993,7 @@ impl EntityRow {
             _ => unreachable!("mismatched public and private entity halves"),
         };
         let dimensions = kind.dimensions();
-        let box_override = kind.box_override();
+        let box_override = bat_box.or_else(|| kind.box_override());
         let experience_consumed = kind.mob().is_some_and(|mob| mob.skip_drop_experience);
         let entity = Entity {
             id: public.uid,
@@ -1041,6 +1053,7 @@ impl Entity {
     /// Reassemble a full entity from a read-only `&EntityPublic` and owned
     /// `EntityState`, avoiding cloning derived buffers such as `Box<MobPublic>`.
     pub(crate) fn from_public_ref_and_state(public: &EntityPublic, state: EntityState) -> Self {
+        let bat_box = public.bat_box_y().map(super::BoxOverride::Bat);
         let kind = match (&public.kind, state.kind) {
             (KindPublic::FallingBlock { state, start_pos }, KindState::FallingBlock(private)) => {
                 EntityKind::FallingBlock(FallingBlock {
@@ -1165,7 +1178,7 @@ impl Entity {
             _ => unreachable!("mismatched public and private entity halves"),
         };
         let dimensions = kind.dimensions();
-        let box_override = kind.box_override();
+        let box_override = bat_box.or_else(|| kind.box_override());
         let experience_consumed = kind.mob().is_some_and(|mob| mob.skip_drop_experience);
         Entity {
             id: public.uid,
@@ -1380,6 +1393,14 @@ impl Entity {
                 // `isInLava()` 在第一刻恒假。
                 // `isInLava()` is always false on the first tick.
                 public.in_lava &= !self.first_tick;
+                public.bat_box_y = match self.box_override {
+                    Some(super::BoxOverride::Bat(y))
+                        if self.position.y == super::mob::bat::hanging_y(y, self.dimensions.1) =>
+                    {
+                        Some(y)
+                    }
+                    _ => None,
+                };
                 public.tick_count = self.tick_count;
                 public.last_hurt_mob = self.last_hurt_mob;
                 (KindPublic::Mob(public), KindState::Mob(mob))
@@ -2506,10 +2527,14 @@ impl EntityStore {
                 continue;
             };
             baseline(&row.public);
-            if let KindState::Mob(mob) = &mut row.state.kind
-                && std::mem::take(&mut mob.hurt_marked)
-            {
-                row.public.outside_sync.hurt = row.public.outside_sync.hurt.wrapping_add(1);
+            if let KindState::Mob(mob) = &mut row.state.kind {
+                let flags = &mut row.public.outside_sync;
+                if std::mem::take(&mut mob.knockback_sync) {
+                    flags.pushed = flags.pushed.wrapping_add(1);
+                }
+                if std::mem::take(&mut mob.hurt_marked) {
+                    flags.hurt = flags.hurt.wrapping_add(1);
+                }
             }
         }
     }

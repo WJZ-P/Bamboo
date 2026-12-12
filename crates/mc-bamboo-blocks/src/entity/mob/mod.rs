@@ -4213,11 +4213,10 @@ pub struct Mob {
     /// `Entity.needsSync`: `jumpFromGround` fired this tick, so the move packets carry velocity.
     pub needs_sync: bool,
     /// 上一次同步之后被击退过（`LivingEntity.knockback` 里的 `needsSync = true`）。受伤常常
-    /// 发生在生物自己的一刻之外，所以先记在这里，下一刻开头并进 `needs_sync`。不存档。
+    /// 发生在生物自己的一刻之外，由接下来的生物刻或跟踪同步先到者消费。不存档。
     ///
     /// Knocked back since the last sync (`needsSync = true` in `LivingEntity.knockback`).
-    /// Hits often land outside the mob's own tick, so the flag waits here and is folded
-    /// into `needs_sync` at the start of the next tick. Not saved.
+    /// Consumed by the next mob tick or tracking pass, whichever comes first. Not saved.
     pub knockback_sync: bool,
     /// `hurtMarked`：速度要强制同步一次。
     pub hurt_marked: bool,
@@ -5862,6 +5861,8 @@ pub struct MobPublic {
     pub zombie_villager_converting: bool,
     /// `Bat.DATA_ID_FLAGS`。
     pub bat_flags: u8,
+    /// 仅倒挂时保留旧盒底。 / Previous bottom while hanging.
+    pub(crate) bat_box_y: Option<f64>,
     /// `Phantom.ID_SIZE`。
     pub phantom_size: i32,
     /// 鱼的桶标记、花纹和河豚的膨胀程度。
@@ -6182,6 +6183,7 @@ impl MobPublic {
             sniffer_state: mob.sniffer.state,
             sniffer_drop_seed_at_tick: mob.sniffer.drop_seed_at_tick,
             bat_flags: mob.bat.flags,
+            bat_box_y: None,
             golem_flags: if mob.mob_type == MobType::IronGolem {
                 mob.iron_golem.flags
             } else {

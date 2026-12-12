@@ -2715,3 +2715,50 @@ fn boat_leash_rotates_with_a_ghast_holder_only() {
         assert_ne!(trace(parallel, true, 0.0), trace(parallel, true, 45.0));
     }
 }
+
+#[test]
+fn hanging_bat_keeps_the_old_box_until_its_next_move() {
+    use crate::entity::mob::MobType;
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        level.set(
+            mc_bamboo_core::BlockPos::new(0, 68, 0),
+            BlockState(mc_bamboo_data::blocks::STONE),
+        );
+        let ceiling = SourceView::new(FlatSource {
+            floor_y: 68,
+            facts: ViewFacts::default(),
+        });
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let start = Vec3::new(0.5, 67.0, 0.5);
+        let mut bat = Entity::by_mob_type(MobType::Bat, start);
+        bat.with_mob(|_, mob| mob.no_ai = true);
+        let uid = world.spawn_entity(bat);
+        for tick in 0..3 {
+            if tick == 2 {
+                world.with_entity_mut(uid, &mut |e| e.kind.mob_mut().unwrap().no_ai = false);
+            }
+            if parallel {
+                tick_entities_parallel(&ceiling, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let bat = world.entity(uid).unwrap();
+            let height = f64::from(bat.dimensions.1);
+            assert_eq!(bat.position.y, 68.0 - height);
+            let y = if tick < 2 { start.y } else { bat.position.y };
+            assert_eq!(bat.bounding_box().min_y, y);
+            assert_eq!(
+                world
+                    .level()
+                    .entity_public(uid)
+                    .unwrap()
+                    .bounding_box()
+                    .min_y,
+                y
+            );
+            assert_eq!(bat.make_bounding_box_at(bat.position).min_y, bat.position.y);
+        }
+    }
+}

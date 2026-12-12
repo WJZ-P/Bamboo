@@ -2643,6 +2643,43 @@ fn outside_pushes_sync_between_update_intervals() {
 }
 
 #[test]
+fn late_bat_knockback_reaches_the_next_tracking_pass_once() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);
+    pair.settle_chunks();
+    let uid = pair.spawn_entity(Entity::by_mob_type(
+        MobType::Bat,
+        Vec3::new(1.5, -60.0, 0.5),
+    ));
+    pair.step();
+    pair.step();
+    let movement = Vec3::new(0.25, 0.4, -0.5);
+    pair.edit(uid, |entity| {
+        entity.delta = movement;
+        entity.kind.mob_mut().unwrap().knockback_sync = true;
+    });
+    assert_eq!(
+        pair.step().0[0].1,
+        encode_frames(&SetEntityMotion {
+            entity_id: uid,
+            movement
+        })
+    );
+    assert!(
+        !pair
+            .new
+            .entities
+            .get(uid)
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .knockback_sync
+    );
+    assert!(pair.step().0[0].1.is_empty());
+}
+
+#[test]
 fn hurt_mob_sends_the_same_velocity_frame_twice_then_consumes_the_mark() {
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};
     let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);

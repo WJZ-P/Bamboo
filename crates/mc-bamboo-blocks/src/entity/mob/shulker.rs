@@ -582,7 +582,8 @@ pub fn snap(position: Vec3) -> Vec3 {
 ///
 /// Copy the shulker's lid state into the entity's bounding-box override.
 pub(crate) fn sync_box(me: &mut Entity, mob: &Mob) {
-    me.box_override = Some(mob.shulker.box_override());
+    let (direction, peek) = mob.shulker.box_override();
+    me.box_override = Some(crate::entity::BoxOverride::Shulker(direction, peek));
 }
 
 // ---- 一刻 ----

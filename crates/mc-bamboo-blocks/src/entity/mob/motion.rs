@@ -137,6 +137,9 @@ pub(crate) fn move_living_with(
             original: Some(delta),
         });
         me.position = to;
+        if matches!(me.box_override, Some(crate::entity::BoxOverride::Bat(_))) {
+            me.box_override = None;
+        }
     }
     let x_collision = !nearly_equal(delta.x, collided.x);
     let z_collision = !nearly_equal(delta.z, collided.z);

@@ -220,6 +220,10 @@ fn random_target(me: &mut Entity) -> BlockPos {
     BlockPos::containing(Vec3::new(x, y, z))
 }
 
+pub(in crate::entity) fn hanging_y(y: f64, height: f32) -> f64 {
+    f64::from(mth::floor(y)) + 1.0 - f64::from(height)
+}
+
 /// `Bat.tick` 在 `super.tick()` 之后的部分：倒挂时速度清零、`setPosRaw` 到这一格顶部
 /// 下面一个身高；飞行时竖直速度乘 0.6。
 ///
@@ -229,8 +233,12 @@ fn random_target(me: &mut Entity) -> BlockPos {
 pub(super) fn tick_after(me: &mut Entity, mob: &Mob) {
     if mob.bat.is_resting() {
         me.delta = Vec3::default();
-        let y = f64::from(mth::floor(me.position.y)) + 1.0 - f64::from(me.dimensions.1);
-        me.position = Vec3::new(me.position.x, y, me.position.z);
+        // setPosRaw 只改坐标，下一次移动的碰撞检测仍从原来的盒子出发。
+        // setPosRaw keeps the old box for the next movement collision check.
+        let bottom = me.bounding_box().min_y;
+        me.position.y = hanging_y(me.position.y, me.dimensions.1);
+        me.box_override =
+            (bottom != me.position.y).then_some(crate::entity::BoxOverride::Bat(bottom));
     } else {
         me.delta = me.delta.multiply(1.0, 0.6, 1.0);
     }

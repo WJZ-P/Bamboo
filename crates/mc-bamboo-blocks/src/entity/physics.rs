@@ -161,7 +161,7 @@ pub fn on_pos(
 impl Entity {
     /// `makeBoundingBox(position)`：实体在某个位置的碰撞盒。
     pub fn make_bounding_box_at(&self, position: Vec3) -> Aabb {
-        if let Some((direction, peek)) = self.box_override {
+        if let Some(super::BoxOverride::Shulker(direction, peek)) = self.box_override {
             return super::mob::shulker::progress_aabb(1.0, direction, peek, position);
         }
         let (width, height) = self.dimensions;
