@@ -546,17 +546,15 @@ impl<'a> Generator<'a> {
         let mut result = Vec::with_capacity(sections);
         for section_y in 0..sections {
             let mut cells = Vec::with_capacity(64);
-            for x in 0..4 {
-                for y in 0..4 {
-                    for z in 0..4 {
-                        let quart = (quart_x + x, quart_y + section_y as i32 * 4 + y, quart_z + z);
-                        cells.push(biome_id(end.biome(
-                            &self.router.erosion,
-                            &mut context,
-                            quart,
-                        ))?);
-                    }
-                }
+            // 末地按区块中心的 x、z 和当前格的 y 取侵蚀值。每层的 16 个水平格相同。
+            // End erosion uses the chunk centre in x/z and the cell's y. All 16 horizontal cells agree.
+            for y in 0..4 {
+                let quart = (quart_x, quart_y + section_y as i32 * 4 + y, quart_z);
+                let id = biome_id(end.biome(&self.router.erosion, &mut context, quart))?;
+                cells.extend([id; 4]);
+            }
+            for _ in 1..4 {
+                cells.extend_from_within(..16);
             }
             result.push(cells);
         }
@@ -1575,6 +1573,24 @@ mod tests {
                 .and_then(Value::as_object)
                 .expect("settings in the document");
             assert_eq!(&fast, fresh, "{id} 的 noise_settings 不一致");
+        }
+    }
+
+    #[test]
+    fn end_sections_match_individual_quart_samples() {
+        let generator =
+            Generator::for_dimension(Worldgen::shared().unwrap(), Dimension::End, 42).unwrap();
+        for (cx, cz) in [(0, 0), (-64, 0), (100, -1), (-103, 7)] {
+            let sections = generator.biomes(cx, cz).unwrap();
+            for (section, cells) in sections.iter().enumerate() {
+                assert_eq!(cells.len(), 64);
+                for (index, &cell) in cells.iter().enumerate() {
+                    let x = cx * 4 + (index / 16) as i32;
+                    let y = section as i32 * 4 + (index / 4 % 4) as i32;
+                    let z = cz * 4 + (index % 4) as i32;
+                    assert_eq!(cell, generator.uncached_noise_biome(x, y, z));
+                }
+            }
         }
     }
 
