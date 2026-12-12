@@ -70,6 +70,8 @@ pub const WIRED_TABLES: &[&str] = &[
     "minecraft:villager_trade",
     "minecraft:trade_set",
     "minecraft:trial_spawner",
+    "minecraft:world_clock",
+    "minecraft:timeline",
 ];
 
 /// 聊天装饰里的一个参数（官方 `ChatTypeDecoration.Parameter`）。
@@ -182,6 +184,10 @@ pub struct WorldTables {
     /// 与核心不同的按键表（[`crate::keyed`]）。
     /// Keyed tables differing from core ([`crate::keyed`]).
     pub keyed: Vec<KeyedTable>,
+    /// 包改了时间线表时整张表的定义，按本世界 ID 排（[`crate::timeline`]）。
+    /// The whole timeline table in this world's id order when packs changed it
+    /// ([`crate::timeline`]).
+    pub timelines: Option<Vec<crate::timeline::Timeline>>,
 }
 
 impl WorldTables {
@@ -192,6 +198,7 @@ impl WorldTables {
             && self.chat_types.is_none()
             && self.variants.is_empty()
             && self.keyed.is_empty()
+            && self.timelines.is_none()
     }
 
     /// 与核心不同的一张变种表。
@@ -255,7 +262,7 @@ pub struct ChatTable {
 /// The startup tables of one world, owned by that world's data
 /// ([`crate::world_data::WorldData`]) and freed with it. A world whose packs change no wired
 /// table has none, and readers use the core statics directly.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct WorldRegistries {
     pub paintings: Option<PaintingTable>,
     pub chat_types: Option<ChatTable>,
@@ -265,6 +272,10 @@ pub struct WorldRegistries {
     /// 与核心不同的按键表。
     /// Keyed tables differing from core.
     pub keyed: Vec<KeyedTable>,
+    /// 包改了时间线或时间线标签时，本世界的时间线和各维度叠的时间线（[`crate::timeline`]）。
+    /// This world's timelines and each dimension's timeline list when packs changed timelines or
+    /// their tags ([`crate::timeline`]).
+    pub timelines: Option<std::sync::Arc<crate::timeline::TimelineSet>>,
 }
 
 impl WorldRegistries {
@@ -313,7 +324,21 @@ impl WorldRegistries {
             chat_types,
             variants: tables.variants.clone(),
             keyed: tables.keyed.clone(),
+            timelines: None,
         }))
+    }
+
+    /// 挂上本世界的时间线；原来没有启动表视图时新建一份只带时间线的。
+    ///
+    /// Attach this world's timelines, creating a view holding only them when there was none.
+    pub fn with_timelines(
+        registries: Option<Self>,
+        timelines: std::sync::Arc<crate::timeline::TimelineSet>,
+    ) -> Self {
+        crate::timeline::note_pack_tables();
+        let mut registries = registries.unwrap_or_default();
+        registries.timelines = Some(timelines);
+        registries
     }
 
     /// 与核心不同的一张变种表。

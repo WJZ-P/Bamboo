@@ -1,0 +1,795 @@
+//! 官方 `Timeline.DIRECT_CODEC` 和 `WorldClock.DIRECT_CODEC`：解码、校验、编成网络 NBT（`NETWORK_CODEC`
+//! 只留可同步的属性轨道），并抽出服务端要读的轨道（[`mc_bamboo_data::timeline`]）。
+//!
+//! 值是粒子、环境粒子、背景音乐、环境音效、床规则或生物生成设置的轨道还没接：遇到时整张表告警并
+//! 沿用核心定义。
+//!
+//! The official `Timeline.DIRECT_CODEC` and `WorldClock.DIRECT_CODEC`: decode, validate, encode the
+//! network NBT (`NETWORK_CODEC` keeps only syncable attribute tracks) and extract the tracks the
+//! server reads ([`mc_bamboo_data::timeline`]). Tracks whose values are particles, ambient
+//! particles, background music, ambient sounds, bed rules or mob spawn settings are not wired yet:
+//! the whole table then warns and keeps the core definitions.
+
+use mc_bamboo_data::timeline::{
+    ACTIVITIES, Attribute, EASE_NAMES, Ease, MOON_PHASES, Marker, Modifier, Timeline, Track, Value,
+};
+use mc_bamboo_nbt::Tag;
+use mc_bamboo_protocol::components::java_hash::hash_order;
+use serde_json::Value as Json;
+
+/// 属性值的类型（`AttributeTypes`）。 / An attribute's value type (`AttributeTypes`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Boolean,
+    TriState,
+    Float,
+    Angle,
+    Rgb,
+    Argb,
+    MoonPhase,
+    Activity,
+    /// 还没接的复杂类型。 / A complex type not wired yet.
+    Complex,
+}
+
+/// `AttributeRange`：`None` 是 `any()`。 / `AttributeRange`; `None` is `any()`.
+type Range = Option<(f32, f32)>;
+
+const UNIT: Range = Some((0.0, 1.0));
+const NON_NEGATIVE: Range = Some((0.0, f32::INFINITY));
+
+/// `EnvironmentAttributes` 的全部 51 种：（名字，类型，范围，可同步）。
+/// All 51 `EnvironmentAttributes`: (name, type, range, syncable).
+const ATTRIBUTES: [(&str, Kind, Range, bool); 51] = [
+    ("visual/fog_color", Kind::Rgb, None, true),
+    ("visual/fog_start_distance", Kind::Float, None, true),
+    ("visual/fog_end_distance", Kind::Float, NON_NEGATIVE, true),
+    (
+        "visual/sky_fog_end_distance",
+        Kind::Float,
+        NON_NEGATIVE,
+        true,
+    ),
+    (
+        "visual/cloud_fog_end_distance",
+        Kind::Float,
+        NON_NEGATIVE,
+        true,
+    ),
+    ("visual/water_fog_color", Kind::Rgb, None, true),
+    ("visual/water_fog_start_distance", Kind::Float, None, true),
+    (
+        "visual/water_fog_end_distance",
+        Kind::Float,
+        NON_NEGATIVE,
+        true,
+    ),
+    ("visual/sky_color", Kind::Rgb, None, true),
+    ("visual/sunrise_sunset_color", Kind::Argb, None, true),
+    ("visual/cloud_color", Kind::Argb, None, true),
+    ("visual/cloud_height", Kind::Float, None, true),
+    ("visual/sun_angle", Kind::Angle, None, true),
+    ("visual/moon_angle", Kind::Angle, None, true),
+    ("visual/star_angle", Kind::Angle, None, true),
+    ("visual/moon_phase", Kind::MoonPhase, None, true),
+    ("visual/star_brightness", Kind::Float, UNIT, true),
+    ("visual/block_light_tint", Kind::Rgb, None, true),
+    ("visual/sky_light_color", Kind::Rgb, None, true),
+    ("visual/sky_light_factor", Kind::Float, UNIT, true),
+    ("visual/night_vision_color", Kind::Rgb, None, true),
+    ("visual/ambient_light_color", Kind::Rgb, None, true),
+    (
+        "visual/default_dripstone_particle",
+        Kind::Complex,
+        None,
+        true,
+    ),
+    ("visual/ambient_particles", Kind::Complex, None, true),
+    ("audio/background_music", Kind::Complex, None, true),
+    ("audio/music_volume", Kind::Float, UNIT, true),
+    ("audio/ambient_sounds", Kind::Complex, None, true),
+    ("audio/firefly_bush_sounds", Kind::Boolean, None, true),
+    (
+        "gameplay/sky_light_level",
+        Kind::Float,
+        Some((0.0, 15.0)),
+        true,
+    ),
+    ("gameplay/can_start_raid", Kind::Boolean, None, false),
+    ("gameplay/water_evaporates", Kind::Boolean, None, true),
+    ("gameplay/bed_rule", Kind::Complex, None, false),
+    ("gameplay/straw_bed_rule", Kind::Complex, None, false),
+    ("gameplay/respawn_anchor_works", Kind::Boolean, None, false),
+    (
+        "gameplay/nether_portal_spawns_piglin",
+        Kind::Boolean,
+        None,
+        false,
+    ),
+    ("gameplay/fast_lava", Kind::Boolean, None, true),
+    (
+        "gameplay/increased_fire_burnout",
+        Kind::Boolean,
+        None,
+        false,
+    ),
+    ("gameplay/eyeblossom_open", Kind::TriState, None, false),
+    ("gameplay/turtle_egg_hatch_chance", Kind::Float, UNIT, false),
+    ("gameplay/piglins_zombify", Kind::Boolean, None, true),
+    ("gameplay/snow_golem_melts", Kind::Boolean, None, false),
+    ("gameplay/creaking_active", Kind::Boolean, None, true),
+    (
+        "gameplay/surface_slime_spawn_chance",
+        Kind::Float,
+        UNIT,
+        false,
+    ),
+    (
+        "gameplay/cat_waking_up_gift_chance",
+        Kind::Float,
+        UNIT,
+        false,
+    ),
+    ("gameplay/bees_stay_in_hive", Kind::Boolean, None, false),
+    ("gameplay/monsters_burn", Kind::Boolean, None, false),
+    (
+        "gameplay/can_pillager_patrol_spawn",
+        Kind::Boolean,
+        None,
+        false,
+    ),
+    ("gameplay/natural_mob_spawns", Kind::Complex, None, false),
+    (
+        "gameplay/creature_world_gen_spawn_probability",
+        Kind::Float,
+        Some((0.0, 0.999_999_9)),
+        false,
+    ),
+    ("gameplay/villager_activity", Kind::Activity, None, false),
+    (
+        "gameplay/baby_villager_activity",
+        Kind::Activity,
+        None,
+        false,
+    ),
+];
+
+/// 一种类型的修饰库里有没有这个修饰。 / Whether a type's modifier library has this modifier.
+fn allowed(kind: Kind, modifier: Modifier) -> bool {
+    use Modifier as M;
+    if modifier == M::Override {
+        return true;
+    }
+    match kind {
+        Kind::Boolean => matches!(
+            modifier,
+            M::And | M::Nand | M::Or | M::Nor | M::Xor | M::Xnor
+        ),
+        Kind::Float | Kind::Angle => matches!(
+            modifier,
+            M::AlphaBlend | M::Add | M::Subtract | M::Multiply | M::Minimum | M::Maximum
+        ),
+        Kind::Rgb | Kind::Argb => matches!(
+            modifier,
+            M::AlphaBlend | M::Add | M::Subtract | M::Multiply | M::Other
+        ),
+        _ => false,
+    }
+}
+
+/// 解码出来的一条时间线：服务端视图、网络 NBT，以及有没有碰到还没接的类型。
+/// One decoded timeline: the server view, the network NBT, and whether it hit an unwired type.
+pub(super) struct Decoded {
+    pub(super) timeline: Timeline,
+    pub(super) network: Tag,
+    pub(super) unwired: Option<String>,
+}
+
+/// `Timeline.DIRECT_CODEC`。`clocks` 是本世界的时钟键。
+/// `Timeline.DIRECT_CODEC`. `clocks` are this world's clock keys.
+pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decoded, String> {
+    let Json::Object(fields) = value else {
+        return Err(format!("Not a JSON object: {value}"));
+    };
+    let clock = match fields.get("clock") {
+        Some(Json::String(name)) => {
+            let name = identifier(name);
+            if !clocks.contains(&name) {
+                return Err(format!(
+                    "Unknown registry key in ResourceKey[minecraft:root / minecraft:world_clock]: {name}"
+                ));
+            }
+            name
+        }
+        Some(other) => return Err(format!("clock: Not a string: {other}")),
+        None => return Err("No key clock".to_owned()),
+    };
+    let period = match fields.get("period_ticks") {
+        None => None,
+        Some(Json::Number(number)) => match number.as_i64() {
+            Some(period) if period > 0 && period <= i64::from(i32::MAX) => Some(period as i32),
+            _ => return Err(format!("Value must be positive: {number}")),
+        },
+        Some(other) => return Err(format!("period_ticks: Not a number: {other}")),
+    };
+    let mut tracks = Vec::new();
+    let mut network_tracks = Vec::new();
+    let mut unwired = None;
+    if let Some(value) = fields.get("tracks") {
+        let Json::Object(entries) = value else {
+            return Err(format!("tracks: Not a JSON object: {value}"));
+        };
+        let mut sorted: Vec<(String, &Json)> = entries
+            .iter()
+            .map(|(name, track)| (identifier(name), track))
+            .collect();
+        sorted.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, track) in sorted {
+            let Some(&(_, kind, range, syncable)) = ATTRIBUTES
+                .iter()
+                .find(|(attribute, ..)| name.strip_prefix("minecraft:") == Some(*attribute))
+            else {
+                return Err(format!(
+                    "Unknown registry key in ResourceKey[minecraft:root / minecraft:environment_attribute]: {name}"
+                ));
+            };
+            if kind == Kind::Complex {
+                unwired.get_or_insert_with(|| name.clone());
+                continue;
+            }
+            let (server, network) = track_of(&name, kind, range, period, track)
+                .map_err(|error| format!("tracks: {name}: {error}"))?;
+            if let (Some(attribute), Some(server)) = (Attribute::by_name(&name), server) {
+                tracks.push(Track {
+                    attribute,
+                    ..server
+                });
+            }
+            if syncable {
+                network_tracks.push((name, network));
+            }
+        }
+    }
+    let mut markers = Vec::new();
+    let mut network_markers = Vec::new();
+    if let Some(value) = fields.get("time_markers") {
+        let Json::Object(entries) = value else {
+            return Err(format!("time_markers: Not a JSON object: {value}"));
+        };
+        for (name, marker) in entries {
+            let (ticks, show) = match marker {
+                Json::Number(_) => (non_negative(marker)?, false),
+                Json::Object(marker) => (
+                    non_negative(marker.get("ticks").ok_or("No key ticks")?)?,
+                    match marker.get("show_in_commands") {
+                        None => false,
+                        Some(Json::Bool(show)) => *show,
+                        Some(other) => return Err(format!("Not a boolean: {other}")),
+                    },
+                ),
+                other => return Err(format!("time_markers: {name}: Not a number: {other}")),
+            };
+            let name = identifier(name);
+            if let Some(period) = period
+                && ticks >= period
+            {
+                return Err(format!("Time Marker {name} must be in range [0; {period})"));
+            }
+            network_markers.push((
+                name.clone(),
+                if show {
+                    Tag::Compound(vec![
+                        ("ticks".to_owned(), Tag::Int(ticks)),
+                        ("show_in_commands".to_owned(), Tag::Byte(1)),
+                    ])
+                } else {
+                    Tag::Int(ticks)
+                },
+            ));
+            markers.push(Marker {
+                key: name,
+                ticks,
+                show_in_commands: show,
+            });
+        }
+    }
+    // 按 `Timeline.NETWORK_CODEC` 的字段顺序放进复合标签，再换成 `HashMap` 的遍历顺序。
+    // Put fields in `Timeline.NETWORK_CODEC` order, then switch to `HashMap` iteration order.
+    let mut network = vec![("clock".to_owned(), Tag::String(clock.clone()))];
+    if let Some(period) = period {
+        network.push(("period_ticks".to_owned(), Tag::Int(period)));
+    }
+    if !network_tracks.is_empty() {
+        network.push(("tracks".to_owned(), Tag::Compound(network_tracks)));
+    }
+    if !network_markers.is_empty() {
+        network.push(("time_markers".to_owned(), Tag::Compound(network_markers)));
+    }
+    Ok(Decoded {
+        timeline: Timeline {
+            key: key.to_owned(),
+            clock,
+            period,
+            tracks,
+            markers,
+        },
+        network: hash_order(Tag::Compound(network)),
+        unwired,
+    })
+}
+
+/// `Timeline.validateRegistry`：同一个时钟上的时间标记不能重名。
+/// `Timeline.validateRegistry`: time marker names must be unique per clock.
+pub(super) fn validate_markers(timelines: &[Timeline]) -> Result<(), String> {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for timeline in timelines {
+        for marker in &timeline.markers {
+            let entry = (timeline.clock.as_str(), marker.key.as_str());
+            if seen.contains(&entry) {
+                return Err(format!(
+                    "{} was defined multiple times in {}",
+                    marker.key, timeline.clock
+                ));
+            }
+            seen.push(entry);
+        }
+    }
+    Ok(())
+}
+
+/// `WorldClock.DIRECT_CODEC` 是 `MapCodec.unitCodec`：任何 JSON 对象都行，网络上是空复合。
+/// `WorldClock.DIRECT_CODEC` is a `MapCodec.unitCodec`: any JSON object, an empty compound on the
+/// wire.
+pub(super) fn world_clock(value: &Json) -> Result<((), Tag), String> {
+    match value {
+        Json::Object(_) => Ok(((), Tag::Compound(Vec::new()))),
+        other => Err(format!("Not a JSON object: {other}")),
+    }
+}
+
+/// `AttributeTrack.createCodec`：服务端视图（服务端不读的属性也照样解出来，调用方丢掉）和网络 NBT。
+/// `AttributeTrack.createCodec`: the server view and the network NBT.
+fn track_of(
+    name: &str,
+    kind: Kind,
+    range: Range,
+    period: Option<i32>,
+    value: &Json,
+) -> Result<(Option<Track>, Tag), String> {
+    let Json::Object(fields) = value else {
+        return Err(format!("Not a JSON object: {value}"));
+    };
+    let (modifier, modifier_name) = match fields.get("modifier") {
+        None => (Modifier::Override, "override".to_owned()),
+        Some(Json::String(id)) => (
+            Modifier::by_name(id).ok_or_else(|| format!("Unknown element name:{id}"))?,
+            id.clone(),
+        ),
+        Some(other) => return Err(format!("modifier: Not a string: {other}")),
+    };
+    if !allowed(kind, modifier) {
+        return Err(format!("Modifier {modifier_name} is not valid for {name}"));
+    }
+    let ease = match fields.get("ease") {
+        None => (Ease::Linear, None),
+        Some(value) => ease(value)?,
+    };
+    let Some(Json::Array(frames)) = fields.get("keyframes") else {
+        return Err("No key keyframes".to_owned());
+    };
+    if frames.is_empty() {
+        return Err("Keyframes must not be empty".to_owned());
+    }
+    let mut keyframes = Vec::with_capacity(frames.len());
+    let mut network_frames = Vec::with_capacity(frames.len());
+    for frame in frames {
+        let Json::Object(frame) = frame else {
+            return Err(format!("Not a JSON object: {frame}"));
+        };
+        let ticks = non_negative(frame.get("ticks").ok_or("No key ticks")?)?;
+        let raw = frame.get("value").ok_or("No key value")?;
+        let (value, tag) = argument(kind, range, modifier, raw)?;
+        keyframes.push((ticks, value));
+        network_frames.push(Tag::Compound(vec![
+            ("ticks".to_owned(), Tag::Int(ticks)),
+            ("value".to_owned(), tag),
+        ]));
+    }
+    // `KeyframeTrack.validateKeyframes`。
+    for pair in keyframes.windows(2) {
+        if pair[1].0 < pair[0].0 {
+            return Err("Keyframes must be ordered by ticks field".to_owned());
+        }
+    }
+    for window in keyframes.windows(3) {
+        if window[0].0 == window[2].0 {
+            return Err(format!(
+                "More than 2 keyframes on same tick: {}",
+                window[0].0
+            ));
+        }
+    }
+    if let Some(period) = period {
+        for (ticks, _) in &keyframes {
+            if *ticks > period {
+                return Err(format!(
+                    "Keyframe at tick {ticks} must be in range [0; {period}]"
+                ));
+            }
+        }
+    }
+    let mut network = Vec::new();
+    if modifier != Modifier::Override {
+        network.push(("modifier".to_owned(), Tag::String(modifier_name)));
+    }
+    network.push(("keyframes".to_owned(), Tag::List(network_frames)));
+    if let Some(tag) = ease.1 {
+        network.push(("ease".to_owned(), tag));
+    }
+    let server = keyframes
+        .iter()
+        .all(|(_, value)| value.is_some())
+        .then(|| Track {
+            // 调用方按名字填上真正的属性。 / The caller fills in the real attribute by name.
+            attribute: Attribute::SkyLightLevel,
+            modifier,
+            ease: ease.0,
+            keyframes: keyframes
+                .iter()
+                .filter_map(|(ticks, value)| value.map(|value| (*ticks, value)))
+                .collect(),
+        });
+    Ok((server, Tag::Compound(network)))
+}
+
+/// `EasingType.CODEC`：名字，或者 `{cubic_bezier: [x1, y1, x2, y2]}`。
+/// `EasingType.CODEC`: a name, or `{cubic_bezier: [x1, y1, x2, y2]}`.
+fn ease(value: &Json) -> Result<(Ease, Option<Tag>), String> {
+    match value {
+        Json::String(name) => {
+            let ease = match name.as_str() {
+                "linear" => return Ok((Ease::Linear, None)),
+                "constant" => Ease::Constant,
+                other => Ease::Named(
+                    EASE_NAMES
+                        .iter()
+                        .position(|known| *known == other)
+                        .ok_or_else(|| format!("Unknown element name:{other}"))?
+                        as u8,
+                ),
+            };
+            Ok((ease, Some(Tag::String(name.clone()))))
+        }
+        Json::Object(fields) => {
+            let Some(Json::Array(controls)) = fields.get("cubic_bezier") else {
+                return Err("No key cubic_bezier".to_owned());
+            };
+            if controls.len() != 4 {
+                return Err(format!(
+                    "Input is not a list of 4 elements: {}",
+                    Json::Array(controls.clone())
+                ));
+            }
+            let mut out = [0.0_f32; 4];
+            for (slot, value) in out.iter_mut().zip(controls) {
+                *slot = value
+                    .as_f64()
+                    .ok_or_else(|| format!("Not a number: {value}"))?
+                    as f32;
+            }
+            if !(0.0..=1.0).contains(&out[0]) {
+                return Err("x1 must be in range [0; 1]".to_owned());
+            }
+            if !(0.0..=1.0).contains(&out[2]) {
+                return Err("x2 must be in range [0; 1]".to_owned());
+            }
+            Ok((
+                Ease::Bezier(out),
+                Some(Tag::Compound(vec![(
+                    "cubic_bezier".to_owned(),
+                    Tag::List(out.iter().map(|value| Tag::Float(*value)).collect()),
+                )])),
+            ))
+        }
+        other => Err(format!("Not a string: {other}")),
+    }
+}
+
+/// 一个关键帧的值：按修饰选参数的编解码（`override` 是属性本身的值，带范围校验）。返回服务端的
+/// 值（服务端用不上的类型是 `None`）和网络 NBT。
+///
+/// One keyframe value, decoded with the modifier's argument codec (`override` uses the attribute's
+/// own value codec with its range). Returns the server value (`None` for types the server does not
+/// use) and the network NBT.
+fn argument(
+    kind: Kind,
+    range: Range,
+    modifier: Modifier,
+    value: &Json,
+) -> Result<(Option<Value>, Tag), String> {
+    match (kind, modifier) {
+        (Kind::Boolean, _) => match value {
+            Json::Bool(flag) => Ok((Some(Value::Bool(*flag)), Tag::Byte(i8::from(*flag)))),
+            other => Err(format!("Not a boolean: {other}")),
+        },
+        (Kind::TriState, _) => {
+            let state = match value {
+                Json::Bool(flag) => Some(*flag),
+                Json::String(name) if name == "true" => Some(true),
+                Json::String(name) if name == "false" => Some(false),
+                Json::String(name) if name == "default" => None,
+                other => return Err(format!("Not a boolean: {other}")),
+            };
+            let tag = match state {
+                Some(flag) => Tag::Byte(i8::from(flag)),
+                None => Tag::String("default".to_owned()),
+            };
+            Ok((Some(Value::TriState(state)), tag))
+        }
+        (Kind::Float | Kind::Angle, Modifier::AlphaBlend) => {
+            let (number, alpha) = match value {
+                Json::Object(fields) => {
+                    let number = float(fields.get("value").ok_or("No key value")?)?;
+                    let alpha = match fields.get("alpha") {
+                        None => 1.0,
+                        Some(alpha) => float(alpha)?,
+                    };
+                    if !(0.0..=1.0).contains(&alpha) {
+                        return Err(format!(
+                            "Value {} outside of range [0.0:1.0]",
+                            java_float(alpha)
+                        ));
+                    }
+                    (number, alpha)
+                }
+                other => (float(other)?, 1.0),
+            };
+            let tag = if alpha == 1.0 {
+                Tag::Float(number)
+            } else {
+                hash_order(Tag::Compound(vec![
+                    ("value".to_owned(), Tag::Float(number)),
+                    ("alpha".to_owned(), Tag::Float(alpha)),
+                ]))
+            };
+            Ok((Some(Value::FloatAlpha(number, alpha)), tag))
+        }
+        (Kind::Float | Kind::Angle, _) => {
+            let number = float(value)?;
+            if modifier == Modifier::Override
+                && let Some((min, max)) = range
+                && !(number >= min && number <= max)
+            {
+                return Err(format!(
+                    "{} is not in range [{}; {}]",
+                    java_float(number),
+                    java_float(min),
+                    java_float(max)
+                ));
+            }
+            Ok((Some(Value::Float(number)), Tag::Float(number)))
+        }
+        (Kind::Rgb | Kind::Argb, Modifier::Other) => blend_to_gray(value).map(|tag| (None, tag)),
+        (Kind::Rgb, Modifier::AlphaBlend) | (Kind::Argb, _) => {
+            let color = color(value, true)?;
+            Ok((None, Tag::String(format!("#{color:08x}"))))
+        }
+        (Kind::Rgb, _) => {
+            let color = color(value, false)?;
+            Ok((None, Tag::String(format!("#{color:06x}"))))
+        }
+        (Kind::MoonPhase, _) => match value {
+            Json::String(name) => {
+                let index = MOON_PHASES
+                    .iter()
+                    .position(|phase| phase == name)
+                    .ok_or_else(|| format!("Unknown element name:{name}"))?;
+                Ok((Some(Value::Index(index as u8)), Tag::String(name.clone())))
+            }
+            other => Err(format!("Not a string: {other}")),
+        },
+        (Kind::Activity, _) => match value {
+            Json::String(name) => {
+                let name = identifier(name);
+                let index = ACTIVITIES
+                    .iter()
+                    .position(|activity| *activity == name)
+                    .ok_or_else(|| {
+                        format!(
+                            "Unknown registry key in ResourceKey[minecraft:root / minecraft:activity]: {name}"
+                        )
+                    })?;
+                Ok((Some(Value::Index(index as u8)), Tag::String(name)))
+            }
+            other => Err(format!("Not a string: {other}")),
+        },
+        (Kind::Complex, _) => Err("unwired attribute type".to_owned()),
+    }
+}
+
+/// `ColorModifier.BLEND_TO_GRAY` 的参数：`{brightness, factor}`，都在 [0, 1]。
+/// The `ColorModifier.BLEND_TO_GRAY` argument: `{brightness, factor}`, both in [0, 1].
+fn blend_to_gray(value: &Json) -> Result<Tag, String> {
+    let Json::Object(fields) = value else {
+        return Err(format!("Not a JSON object: {value}"));
+    };
+    let mut out = Vec::new();
+    for name in ["brightness", "factor"] {
+        let number = float(fields.get(name).ok_or_else(|| format!("No key {name}"))?)?;
+        if !(0.0..=1.0).contains(&number) {
+            return Err(format!(
+                "Value {} outside of range [0.0:1.0]",
+                java_float(number)
+            ));
+        }
+        out.push((name.to_owned(), Tag::Float(number)));
+    }
+    Ok(hash_order(Tag::Compound(out)))
+}
+
+/// `ExtraCodecs.STRING_RGB_VEC3_COLOR` / `STRING_ARGB_VEC4_COLOR` 解成整数颜色：`#rrggbb`
+/// （`#aarrggbb`）、整数或者浮点列表（每通道 `floor(x * 255)`）。
+///
+/// `ExtraCodecs.STRING_RGB_VEC3_COLOR` / `STRING_ARGB_VEC4_COLOR` as an integer colour: `#rrggbb`
+/// (`#aarrggbb`), an integer, or a float list (`floor(x * 255)` per channel).
+fn color(value: &Json, alpha: bool) -> Result<u32, String> {
+    let digits = if alpha { 8 } else { 6 };
+    match value {
+        Json::String(text) => {
+            let Some(hex) = text.strip_prefix('#') else {
+                return Err("Hex color must begin with #".to_owned());
+            };
+            if hex.len() != digits {
+                return Err(format!(
+                    "Hex color is wrong size, expected {digits} digits but got {}",
+                    hex.len()
+                ));
+            }
+            u32::from_str_radix(hex, 16).map_err(|_| format!("Invalid color value: {text}"))
+        }
+        Json::Number(number) => number
+            .as_i64()
+            .map(|value| {
+                let value = value as u32;
+                if alpha { value } else { value & 0x00ff_ffff }
+            })
+            .ok_or_else(|| format!("Not a number: {number}")),
+        Json::Array(channels) => {
+            let wanted = if alpha { 4 } else { 3 };
+            if channels.len() != wanted {
+                return Err(format!("Input is not a list of {wanted} elements: {value}"));
+            }
+            let mut out = 0u32;
+            for channel in channels {
+                let channel = float(channel)?;
+                let byte = (channel * 255.0).floor() as i32;
+                out = (out << 8) | (byte as u32 & 0xff);
+            }
+            // `ARGB` 列表是 r, g, b, a：把 a 挪到最高位。
+            // An `ARGB` list is r, g, b, a: move a to the top byte.
+            Ok(if alpha { out.rotate_right(8) } else { out })
+        }
+        other => Err(format!("Not a string: {other}")),
+    }
+}
+
+fn float(value: &Json) -> Result<f32, String> {
+    value
+        .as_f64()
+        .map(|number| number as f32)
+        .ok_or_else(|| format!("Not a number: {value}"))
+}
+
+/// `ExtraCodecs.NON_NEGATIVE_INT`。
+fn non_negative(value: &Json) -> Result<i32, String> {
+    match value.as_i64() {
+        Some(number) if (0..=i64::from(i32::MAX)).contains(&number) => Ok(number as i32),
+        Some(number) => Err(format!("Value must be non-negative: {number}")),
+        None => Err(format!("Not a number: {value}")),
+    }
+}
+
+/// 没写命名空间的标识符补上 `minecraft:`。 / Default a bare identifier to `minecraft:`.
+fn identifier(name: &str) -> String {
+    if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    }
+}
+
+/// Java `Float.toString` 的常见写法：整数值带 `.0`。
+/// Java's `Float.toString` for common values: integral values get `.0`.
+fn java_float(value: f32) -> String {
+    if value.is_infinite() {
+        if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned()
+    } else if value.fract() == 0.0 && value.abs() < 1.0e7 {
+        format!("{value:.1}")
+    } else {
+        format!("{value}")
+    }
+}
+
+/// 核心包的时间线，按核心 ID 排（只改了时间线标签的世界用它展开维度）。
+/// The core pack's timelines in core id order (used by worlds that only changed timeline tags).
+pub(crate) fn core_timelines() -> Vec<Timeline> {
+    let clocks: Vec<String> = mc_bamboo_data::world_registries::CORE_TABLES
+        .iter()
+        .find(|table| table.name == "minecraft:world_clock")
+        .map(|table| table.keys.iter().map(|key| (*key).to_owned()).collect())
+        .unwrap_or_default();
+    let keys = mc_bamboo_data::world_registries::CORE_TABLES
+        .iter()
+        .find(|table| table.name == "minecraft:timeline")
+        .map_or(&[][..], |table| table.keys);
+    keys.iter()
+        .filter_map(|key| {
+            let path = format!(
+                "{}/timeline/{}.json",
+                key.split(':').next()?,
+                key.split(':').nth(1)?
+            );
+            let (_, text) = mc_bamboo_data::world_registries::CORE_FILES
+                .iter()
+                .find(|(file, _)| *file == path)?;
+            let value: Json = serde_json::from_str(text).ok()?;
+            decode(key, &value, &clocks)
+                .ok()
+                .map(|decoded| decoded.timeline)
+        })
+        .collect()
+}
+
+/// 本世界每种维度类型叠的时间线（官方 `DimensionType.timelines()` 在建 `ServerLevel` 时按当时的
+/// 标签展开，之后 `/reload` 不再变）。包没改时间线、也没改时间线标签时是 `None`，读者走核心快路径。
+///
+/// The timelines each dimension type layers in this world (official `DimensionType.timelines()`,
+/// expanded from the tags when the `ServerLevel` is built and fixed across `/reload`). `None` when
+/// packs changed neither timelines nor their tags, and readers take the core fast path.
+pub(crate) fn timeline_set(
+    timelines: Option<&[Timeline]>,
+    tags: &mc_bamboo_data::tag_snapshot::TagSnapshot,
+) -> Option<mc_bamboo_data::timeline::TimelineSet> {
+    const REGISTRY: &str = "minecraft:timeline";
+    if timelines.is_none() && tags.core_group(REGISTRY) {
+        return None;
+    }
+    let timelines = timelines.map_or_else(core_timelines, <[Timeline]>::to_vec);
+    let dimensions = mc_bamboo_data::world_registries::CORE_FILES
+        .iter()
+        .filter_map(|(path, text)| {
+            let (namespace, rest) = path.split_once('/')?;
+            let name = rest
+                .strip_prefix("dimension_type/")?
+                .strip_suffix(".json")?;
+            let value: Json = serde_json::from_str(text).ok()?;
+            let list = match value.get("timelines") {
+                Some(Json::String(text)) => match text.strip_prefix('#') {
+                    Some(tag) => tags
+                        .find(REGISTRY, &identifier(tag))
+                        .unwrap_or(&[])
+                        .iter()
+                        .filter_map(|&id| usize::try_from(id).ok())
+                        .collect(),
+                    None => index_of(&timelines, text).into_iter().collect(),
+                },
+                Some(Json::Array(items)) => items
+                    .iter()
+                    .filter_map(Json::as_str)
+                    .filter_map(|key| index_of(&timelines, key))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Some((format!("{namespace}:{name}"), list))
+        })
+        .collect();
+    Some(mc_bamboo_data::timeline::TimelineSet {
+        timelines,
+        dimensions,
+    })
+}
+
+fn index_of(timelines: &[Timeline], key: &str) -> Option<usize> {
+    let key = identifier(key);
+    timelines.iter().position(|timeline| timeline.key == key)
+}

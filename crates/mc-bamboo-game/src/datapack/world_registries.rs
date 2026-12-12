@@ -744,6 +744,43 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 });
                 trades.get_or_insert_with(FrozenTrades::default).trades = layer;
             }
+            "minecraft:world_clock" => {
+                let decoded = decode_table(table.name, &files, &mut errors, timeline::world_clock);
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:timeline" => {
+                let clocks: Vec<String> = effective(&resources, "minecraft:world_clock")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    timeline::decode("", value, &clocks)
+                        .map(|decoded| ((decoded.timeline, decoded.unwired), decoded.network))
+                });
+                let mut unwired = None;
+                let mut timelines = Vec::with_capacity(decoded.values.len());
+                for (key, (mut definition, missing)) in decoded.values {
+                    definition.key = key;
+                    if let Some(attribute) = missing {
+                        unwired.get_or_insert(attribute);
+                    }
+                    timelines.push(definition);
+                }
+                if let Err(error) = timeline::validate_markers(&timelines) {
+                    errors.push(format!("{}: {error}", table.name));
+                }
+                if let Some(attribute) = unwired {
+                    // 还没接的属性类型：整张表沿用核心，逐条告警。
+                    // An attribute type not wired yet: keep the whole core table and warn.
+                    warn!(
+                        "timeline track {attribute} is not supported yet; keeping the built-in timelines"
+                    );
+                    unsupported.extend(unsupported_changes(&resources, table.name, &files));
+                } else {
+                    tables.timelines = Some(timelines);
+                    changed.push((table.name, decoded.entries));
+                }
+            }
             "minecraft:trade_set" => {
                 let trades_known: Vec<String> = effective(&resources, "minecraft:villager_trade")
                     .into_iter()
@@ -813,4 +850,5 @@ pub(crate) mod generation;
 mod keyed;
 #[cfg(test)]
 mod tests;
+pub(crate) mod timeline;
 mod variants;

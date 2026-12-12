@@ -340,13 +340,33 @@ fn load(
     };
     let registries = match previous {
         Some(last) => last.bound.registries.clone(),
-        None => world
-            .as_deref()
-            .map(|world| mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables))
-            .transpose()
-            .map_err(std::io::Error::other)?
-            .flatten()
-            .map(Arc::new),
+        None => {
+            let registries = world
+                .as_deref()
+                .map(|world| mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables))
+                .transpose()
+                .map_err(std::io::Error::other)?
+                .flatten();
+            // 时间线按开世界时的标签展开到各维度；包没碰时间线时不建，读者走核心快路径。
+            // Timelines are expanded per dimension from the tags at world open; nothing is built
+            // when packs leave timelines alone, and readers take the core fast path.
+            let timelines = world_registries::timeline::timeline_set(
+                world
+                    .as_deref()
+                    .and_then(|world| world.tables.timelines.as_deref()),
+                &tag_snapshot,
+            );
+            match timelines {
+                Some(set) => Some(
+                    mc_bamboo_data::world_registries::WorldRegistries::with_timelines(
+                        registries,
+                        Arc::new(set),
+                    ),
+                ),
+                None => registries,
+            }
+            .map(Arc::new)
+        }
     };
     let bound = mc_bamboo_data::WorldData { tags, registries };
     // 官方先装好标签和世界表再建其余的可重载资源：这条线程从这里起读新的这一代，建完

@@ -205,6 +205,27 @@ fn core_definitions_encode_to_the_official_frames() {
             }
         }
     }
+    // 时钟和时间线：网络 NBT 和官方核心帧逐字节相同（时间线只留可同步的轨道）。
+    // Clocks and timelines: network NBT equal to the official core frames byte for byte (timelines
+    // keep only syncable tracks).
+    for full in [false, true] {
+        let (frame, _) = frame_of("minecraft:world_clock", super::timeline::world_clock, full);
+        assert_eq!(frame, core_frame("minecraft:world_clock", full));
+        let clocks = [
+            "minecraft:overworld".to_owned(),
+            "minecraft:the_end".to_owned(),
+        ];
+        let (frame, timelines) = frame_of(
+            "minecraft:timeline",
+            |value| {
+                super::timeline::decode("", value, &clocks)
+                    .map(|decoded| (decoded.unwired, decoded.network))
+            },
+            full,
+        );
+        assert_eq!(frame, core_frame("minecraft:timeline", full));
+        assert!(timelines.iter().all(Option::is_none));
+    }
     // 两轮各核对全部 51 种伤害。
     // Each of the two rounds checks all 51 damage kinds.
     assert_eq!(checked_damage, 2 * 51);
@@ -1391,4 +1412,104 @@ fn core_enchantments_encode_to_the_official_frame() {
         }
     }
     assert!(wrong.is_empty(), "{} differ: {wrong:?}", wrong.len());
+}
+
+/// 包改时间线：整张表按 `Timeline.DIRECT_CODEC` 解码，服务端读的轨道冻结下来；网络 NBT 只留可同步
+/// 的轨道、时间标记按 `show_in_commands` 写成复合或整数。不认识的时钟、超出周期的关键帧和时间标记、
+/// 乱序关键帧、修饰库里没有的修饰都整批报错。
+///
+/// A pack changes timelines: the whole table decodes with `Timeline.DIRECT_CODEC` and the tracks
+/// the server reads are frozen; the network NBT keeps only syncable tracks and writes time markers as
+/// a compound or a plain int by `show_in_commands`. Unknown clocks, keyframes and markers outside the
+/// period, unordered keyframes and modifiers outside the type's library fail the batch.
+#[test]
+fn pack_timelines_decode_freeze_and_validate() {
+    use mc_bamboo_data::timeline::{Attribute, Modifier, Value};
+
+    let packs = Packs::new("timelines");
+    packs.pack("days");
+    packs.write(
+        "days/data/minecraft/timeline/day.json",
+        r##"{"clock":"minecraft:overworld","period_ticks":12000,
+            "time_markers":{"minecraft:day":{"ticks":500,"show_in_commands":true},"minecraft:wake_up_from_sleep":0},
+            "tracks":{
+              "minecraft:gameplay/sky_light_level":{"modifier":"multiply","keyframes":[{"ticks":0,"value":1.0},{"ticks":6000,"value":0.25}]},
+              "minecraft:gameplay/monsters_burn":{"modifier":"or","keyframes":[{"ticks":0,"value":true},{"ticks":6000,"value":false}]},
+              "minecraft:visual/sky_color":{"keyframes":[{"ticks":0,"value":"#78a7ff"}]}
+            }}"##,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/days"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let timelines = world.tables.timelines.as_ref().expect("timelines frozen");
+    let keys: Vec<&str> = timelines.iter().map(|t| t.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "minecraft:day",
+            "minecraft:early_game",
+            "minecraft:moon",
+            "minecraft:villager_schedule"
+        ]
+    );
+    let day = &timelines[0];
+    assert_eq!(day.period, Some(12_000));
+    let sky = day.track(Attribute::SkyLightLevel).unwrap();
+    assert_eq!(sky.modifier, Modifier::Multiply);
+    assert_eq!(
+        sky.keyframes,
+        [(0, Value::Float(1.0)), (6000, Value::Float(0.25))]
+    );
+    assert!(day.track(Attribute::MonstersBurn).is_some());
+    assert!(day.track(Attribute::SunAngle).is_none());
+    assert_eq!(day.markers.len(), 2);
+    // 核心时间线原样沿用。 / Core timelines are kept as they are.
+    let moon = &timelines[2];
+    assert_eq!(moon.period, Some(192_000));
+    assert_eq!(moon.track(Attribute::MoonPhase).unwrap().keyframes.len(), 8);
+
+    // 网络帧：天空颜色可同步、留下；怪物燃烧不可同步、去掉。
+    // Network frame: the syncable sky colour stays; monsters_burn is not syncable and goes.
+    let frame = world.frames.frames(false).to_vec();
+    let text = String::from_utf8_lossy(&frame);
+    assert!(text.contains("minecraft:visual/sky_color"));
+    assert!(text.contains("minecraft:gameplay/sky_light_level"));
+    assert!(!text.contains("minecraft:gameplay/monsters_burn"));
+
+    for (body, error) in [
+        (
+            r#"{"clock":"minecraft:moon_clock"}"#,
+            "Unknown registry key in ResourceKey[minecraft:root / minecraft:world_clock]: minecraft:moon_clock",
+        ),
+        (
+            r#"{"clock":"minecraft:overworld","period_ticks":100,"tracks":{"minecraft:gameplay/monsters_burn":{"keyframes":[{"ticks":101,"value":true}]}}}"#,
+            "Keyframe at tick 101 must be in range [0; 100]",
+        ),
+        (
+            r#"{"clock":"minecraft:overworld","period_ticks":100,"time_markers":{"probe:late":100}}"#,
+            "Time Marker probe:late must be in range [0; 100)",
+        ),
+        (
+            r#"{"clock":"minecraft:overworld","tracks":{"minecraft:gameplay/monsters_burn":{"keyframes":[{"ticks":5,"value":true},{"ticks":1,"value":false}]}}}"#,
+            "Keyframes must be ordered by ticks field",
+        ),
+        (
+            r#"{"clock":"minecraft:overworld","tracks":{"minecraft:gameplay/monsters_burn":{"modifier":"add","keyframes":[{"ticks":0,"value":true}]}}}"#,
+            "Modifier add is not valid for minecraft:gameplay/monsters_burn",
+        ),
+        (
+            r#"{"clock":"minecraft:overworld","tracks":{"minecraft:gameplay/sky_light_level":{"keyframes":[{"ticks":0,"value":16.0}]}}}"#,
+            "16.0 is not in range [0.0; 15.0]",
+        ),
+    ] {
+        let packs = Packs::new("bad-timeline");
+        packs.pack("bad");
+        packs.write("bad/data/probe/timeline/bad.json", body);
+        let Err(message) = load(&packs.resources(&["vanilla", "file/bad"])) else {
+            panic!("{body}: the batch fails");
+        };
+        let message = message.to_string();
+        assert!(message.contains(error), "{body}: {message}");
+    }
 }
