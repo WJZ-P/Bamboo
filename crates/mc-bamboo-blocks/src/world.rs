@@ -1971,19 +1971,12 @@ impl<'a> World<'a> {
         )
     }
 
-    /// `environmentAttributes().getValue(INCREASED_FIRE_BURNOUT, pos)` 的维度层：三个原版维度都是假。
-    /// 群系层（丛林、沼泽、红树林沼泽、蘑菇岛、几种山峰把它设成真）没有建模，那些群系里火
-    /// 烧掉旁边方块的机会按平原算。
-    ///
-    /// The dimension layer of `INCREASED_FIRE_BURNOUT`, false in all three vanilla
-    /// dimensions. The biome layer (jungles, swamps, mushroom fields and some peaks set it)
-    /// is not modelled; fire there burns neighbours at the plains odds.
-    pub fn increased_fire_burnout(&self, _pos: BlockPos) -> bool {
-        let dim = self.dimension();
+    /// 在维度和群系值之上叠加时间线。 / Apply timelines over dimension and biome values.
+    pub fn increased_fire_burnout(&self, pos: BlockPos) -> bool {
         crate::timeline::boolean(
             mc_bamboo_data::timeline::Attribute::IncreasedFireBurnout,
-            dim,
-            dim.attributes.increased_fire_burnout,
+            self.dimension(),
+            self.level().fire_burnout_base(pos),
             || self.level().clock_ticks(),
         )
     }

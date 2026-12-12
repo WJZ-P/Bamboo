@@ -2822,6 +2822,11 @@ fn core_biome_server_settings_match_every_exported_table() {
             id != biome::MUSHROOM_FIELDS,
             "{name}"
         );
+        assert_eq!(
+            settings.increased_fire_burnout.unwrap_or(false),
+            mc_bamboo_blocks::level::core_fire_burnout(id),
+            "{name}"
+        );
         assert_eq!(settings.costs.len(), core.costs.len(), "{name}");
         for cost in &settings.costs {
             let expected = core.spawn_cost(cost.entity_type).unwrap();
@@ -2865,6 +2870,7 @@ fn inserted_biome_ids_match_configuration_terrain_tags_and_spawn_tables() {
         .find(|(k, _)| k == "minecraft:plains")
         .unwrap();
     frost["temperature"] = serde_json::json!(-1.0);
+    frost["attributes"]["minecraft:gameplay/increased_fire_burnout"] = true.into();
     frost["attributes"]["minecraft:gameplay/snow_golem_melts"] = true.into();
     frost["attributes"]["minecraft:gameplay/natural_mob_spawns"] = serde_json::json!({
         "spawns_by_category":{"creature":[{"type":"minecraft:fox","count":2,"weight":11}]},
@@ -2932,7 +2938,7 @@ fn inserted_biome_ids_match_configuration_terrain_tags_and_spawn_tables() {
     )
     .unwrap();
     let pos = BlockPos::new(8, 64, 8);
-    let (level, _) = region.block_level();
+    let (mut level, ticks) = region.block_level();
     assert_eq!(level.biome_id(pos), 0);
     assert_eq!(
         level.precipitation_facts(pos).precipitation,
@@ -2952,6 +2958,8 @@ fn inserted_biome_ids_match_configuration_terrain_tags_and_spawn_tables() {
     );
     let cost = level.natural_spawn_cost(pos, entity_type::FOX).unwrap();
     assert_eq!((cost.charge, cost.energy_budget), (2.0, 0.125));
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    assert!(world.increased_fire_burnout(pos));
 }
 
 #[test]

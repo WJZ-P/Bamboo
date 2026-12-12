@@ -2246,6 +2246,13 @@ pub trait Level: LevelSideState + LevelEntities {
                 .unwrap_or(false)
     }
 
+    /// 时间线之前的火焰烧尽属性，按所在四分之一格的群系采样。
+    /// Fire burnout before timelines, sampled from the containing quart biome.
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        self.dimension().attributes.increased_fire_burnout
+            || core_fire_burnout(self.noise_biome_id(pos))
+    }
+
     /// `getOverworldClockTime()`：主世界时钟的整数刻，和算 `skyDarken` 的是同一个值。
     /// 默认 0（新世界的第一刻）。
     fn clock_ticks(&self) -> i64 {
@@ -4849,4 +4856,20 @@ mod tests {
         }
         assert!(caught, "skipping the torch-toggle rebase went unnoticed");
     }
+}
+
+/// 核心群系中启用火焰烧尽加成的八项。 / The eight core biomes with increased fire burnout.
+pub fn core_fire_burnout(id: i32) -> bool {
+    use mc_bamboo_data::registries::biome;
+    matches!(
+        id,
+        biome::BAMBOO_JUNGLE
+            | biome::FROZEN_PEAKS
+            | biome::JAGGED_PEAKS
+            | biome::JUNGLE
+            | biome::MANGROVE_SWAMP
+            | biome::MUSHROOM_FIELDS
+            | biome::SNOWY_SLOPES
+            | biome::SWAMP
+    )
 }

@@ -1439,6 +1439,18 @@ impl Level for RegionLevel<'_> {
         mc_bamboo_data::spawning::for_biome_id(id).spawn_cost(entity_type)
     }
 
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        let id = self.noise_biome_id(pos);
+        let base = self.dimension().attributes.increased_fire_burnout;
+        match self.world_gen.biomes() {
+            Some(table) => table
+                .gameplay(id as u32)
+                .and_then(|s| s.increased_fire_burnout)
+                .unwrap_or(base),
+            None => base || mc_bamboo_blocks::level::core_fire_burnout(id),
+        }
+    }
+
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
         self.biomes()
             .snow_golem_melts(pos, self.dimension().attributes.snow_golem_melts)

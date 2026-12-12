@@ -3255,7 +3255,7 @@ impl Level for Recording<'_> {
         let cost = self.level.natural_spawn_cost(pos, entity_type);
         self.fact(
             Some(pos),
-            45,
+            48,
             (
                 entity_type,
                 cost.map(|entry| (entry.charge.to_bits(), entry.energy_budget.to_bits())),
@@ -3601,6 +3601,12 @@ impl Level for Recording<'_> {
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
         let value = self.level.snow_golem_melts(pos);
         self.fact(Some(pos), 31, value);
+        value
+    }
+
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        let value = self.level.fire_burnout_base(pos);
+        self.fact(Some(pos), 49, value);
         value
     }
 
