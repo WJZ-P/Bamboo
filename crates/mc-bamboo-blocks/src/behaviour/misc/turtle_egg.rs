@@ -198,8 +198,8 @@ mod tests {
     /// on the daytime 0.002 draw.
     fn night_egg(eggs: i32, hatch: i32) -> (TestLevel, BlockTicks, BlockState) {
         let mut level = TestLevel::new();
-        let mut ticks = BlockTicks::new();
-        ticks.set_time(21_500);
+        let ticks = BlockTicks::new();
+        level.clock_ticks = 21_500;
         let egg = BlockState(blocks::TURTLE_EGG)
             .with(EGGS, eggs)
             .with(HATCH, hatch);
@@ -276,6 +276,18 @@ mod tests {
     }
 
     #[test]
+    fn turtle_egg_uses_the_day_clock_even_when_game_time_is_in_the_hatch_window() {
+        let (mut level, mut ticks, egg) = night_egg(2, 0);
+        level.clock_ticks = 0;
+        ticks.set_time(21_500);
+        let mut world = World::new(&mut level, &mut ticks);
+        egg.random_tick(&mut world, EGG_POS);
+        drop(world);
+        assert_eq!(level.get(EGG_POS), egg);
+        assert!(level.entities().is_empty());
+    }
+
+    #[test]
     fn a_cracking_egg_advances_hatch_without_spawning() {
         let (mut level, mut ticks, egg) = night_egg(2, 0);
         let mut world = World::new(&mut level, &mut ticks);
@@ -319,7 +331,7 @@ mod tests {
     fn an_egg_off_sand_never_advances() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::new();
-        ticks.set_time(21_500);
+        level.clock_ticks = 21_500;
         let egg = BlockState(blocks::TURTLE_EGG).with(EGGS, 2).with(HATCH, 2);
         level.set(EGG_POS, egg);
         let mut world = World::new(&mut level, &mut ticks);
