@@ -5895,6 +5895,14 @@ public final class MobOracle {
          */
         static void pandaScenes(List<Scene> scenes) {
             int bamboo = BuiltInRegistries.ITEM.getId(Items.BAMBOO);
+            for (boolean storm : new boolean[] {false, true}) {
+                Scene watch = new Scene(storm ? "panda_watch_thunder" : "panda_watch_player")
+                        .ticks(240).packets();
+                ground(watch, 16);
+                watch.panda(0.5, 64.0, 0.5, 0.0F, 501L, 0, storm ? 2 : 0, 0, Items.AIR);
+                watch.player(storm ? 12.5 : 3.5, 64.0, 0.5, Items.AIR);
+                scenes.add(watch);
+            }
             {
                 // 成年和幼崽闲逛：玩家在 20 格外，躲避和看玩家目标都看不见人。
                 Scene idle = new Scene("panda_idle").ticks(400).packets();
@@ -9798,8 +9806,10 @@ public final class MobOracle {
             level.skipPlayerHurtEvents = true;
             level.gameEventSources = true;
         }
+        boolean watchedPlayer = false;
         for (int tick = 1; tick <= scene.ticks; tick++) {
             level.gameTime++;
+            if (scene.name.equals("panda_watch_thunder")) level.injectedThundering = tick >= 20 && tick < 160;
             for (int[] action : scene.interactions) {
                 if (action[0] != tick) {
                     continue;
@@ -10068,6 +10078,14 @@ public final class MobOracle {
                 cow.commonTick();
                 cow.tick();
             }
+            if (scene.name.equals("panda_watch_player")) {
+                watchedPlayer |= cows.get(0).getGoalSelector().getAvailableGoals().stream().anyMatch(g ->
+                        g.isRunning() && g.getGoal() instanceof net.minecraft.world.entity.ai.goal.LookAtPlayerGoal);
+            }
+            if (scene.name.equals("panda_watch_thunder")
+                    && ((net.minecraft.world.entity.animal.panda.Panda) cows.get(0)).isSitting() != level.injectedThundering) {
+                throw new IllegalStateException("panda posture at tick " + tick);
+            }
             if (scene.name.equals("powder_snow")) {
                 // 冻死掉出的物品从下一刻起按分配的 ID 移动、触雪，和牛共用世界随机源。
                 // Drops from the frozen cow start ticking next tick and share the level random.
@@ -10127,6 +10145,9 @@ public final class MobOracle {
         if (scene.name.equals("lava_strider_breed") && (spawns == null || spawns.stream()
                 .flatMap(java.util.List::stream).noneMatch(json -> json.contains("\"value\":-24000")))) {
             throw new IllegalStateException(scene.name + " never bred");
+        }
+        if (scene.name.equals("panda_watch_player") && !watchedPlayer) {
+            throw new IllegalStateException("panda never watched player");
         }
         // 上鞍后被打死：线和必掉的鞍都要掉出来。
         // Killed after saddling: both string and the guaranteed saddle must drop.
@@ -45197,11 +45218,17 @@ public final class MobOracle {
         var accessor = (net.minecraft.network.syncher.EntityDataAccessor<Integer>) eat.get(null);
         int flags = (panda.isSneezing() ? 2 : 0) | (panda.isRolling() ? 4 : 0)
                 | (panda.isSitting() ? 8 : 0) | (panda.isOnBack() ? 16 : 0);
+        int look = -1;
+        for (var wrapped : panda.getGoalSelector().getAvailableGoals()) {
+            if (wrapped.isRunning() && wrapped.getGoal() instanceof net.minecraft.world.entity.ai.goal.LookAtPlayerGoal goal) {
+                look = getInt(net.minecraft.world.entity.ai.goal.LookAtPlayerGoal.class, goal, "lookTime");
+            }
+        }
         return "g" + panda.getMainGene().getId() + "/" + panda.getHiddenGene().getId()
                 + "|u" + panda.getUnhappyCounter()
                 + "|n" + panda.getSneezeCounter()
                 + "|e" + panda.getEntityData().get(accessor)
-                + "|f" + flags;
+                + "|f" + flags + "|look" + look;
     }
 
     /**

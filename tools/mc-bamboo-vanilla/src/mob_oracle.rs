@@ -3668,6 +3668,8 @@ impl Report {
                 ("loaded_columns", "zombie_turtle_ai_unloaded"),
                 ("drowned_night", "drowned_day_"),
                 ("chicken_empty", "chicken_lay_empty"),
+                ("panda_dry", "panda_watch_thunder"),
+                ("panda_ignore", "panda_watch_player"),
                 ("wolf_legacy", "wolf_owner_legacy_"),
                 ("parrot_view", "parrot_hover"),
                 ("tempt_hold", "tempt_last_"),
@@ -4593,6 +4595,19 @@ impl Report {
                     );
                 });
             }
+            if case.name == "panda_watch_player"
+                && self.break_test.as_deref() == Some("panda_ignore")
+            {
+                world.with_entity_mut(ids[0], &mut |e| {
+                    let mob = e.kind.mob_mut().unwrap();
+                    mob.goals.goals.retain(|g| {
+                        !matches!(
+                            g.goal,
+                            mc_bamboo_blocks::entity::mob::goals::Goal::LookAtPlayer { .. }
+                        )
+                    });
+                });
+            }
             if case.name.starts_with("panda_sneeze_target_") {
                 world.with_entity_mut(ids[1], &mut |e| {
                     let panda = &mut e.kind.mob_mut().unwrap().panda;
@@ -4796,6 +4811,11 @@ impl Report {
         let mut born_items = std::collections::HashSet::new();
         for (index, expected) in case.steps.iter().enumerate().skip(1) {
             ticks.set_time(case.start_time + index as i64);
+            if case.name == "panda_watch_thunder" {
+                level.facts.raining = (20..160).contains(&index);
+                level.facts.thundering =
+                    level.facts.raining && self.break_test.as_deref() != Some("panda_dry");
+            }
             set_zombie_clock(&mut level, case, index as i64, self.break_test.as_deref());
             accumulate_inhabited(&mut level, index as i64, self.break_test.as_deref());
             script_sleep(&mut level, case, index as i32, self.break_test.as_deref());
@@ -8720,13 +8740,23 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             }
         ),
         MobType::Panda => format!(
-            "g{}/{}|u{}|n{}|e{}|f{}",
+            "g{}/{}|u{}|n{}|e{}|f{}|look{}",
             mob.panda.main_gene.id(),
             mob.panda.hidden_gene.id(),
             mob.panda.unhappy_counter,
             mob.panda.sneeze_counter,
             mob.panda.eat_counter,
             mob.panda.flags,
+            mob.goals
+                .goals
+                .iter()
+                .find_map(|g| match g.goal {
+                    mc_bamboo_blocks::entity::mob::goals::Goal::LookAtPlayer {
+                        look_time, ..
+                    } if g.running => Some(look_time),
+                    _ => None,
+                })
+                .unwrap_or(-1),
         ),
         MobType::Ocelot => format!(
             "t{}|c{}|s{}",
