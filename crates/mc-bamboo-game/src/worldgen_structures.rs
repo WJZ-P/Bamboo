@@ -38,8 +38,8 @@ use mc_bamboo_worldgen::{
         placement::Placement,
         save::{self, load_start},
         selection_sequence,
-        start::StructureStarts,
-        structure_references, structures_tag,
+        start::references_from_boxes,
+        structures_tag,
     },
 };
 
@@ -1546,22 +1546,23 @@ pub fn structure_references_stage(
     }) {
         return Ok(cached);
     }
-    let mut neighbors = Vec::with_capacity(17 * 17);
-    let mut sparse: Vec<StructureStarts> = Vec::with_capacity(17 * 17);
+    let mut neighbors = Vec::new();
     for dx in -8..=8 {
         for dz in -8..=8 {
             let starts = structure_starts(config, x + dx, z + dz)?;
-            sparse.push(starts.as_sparse());
+            if !starts.by_structure.is_empty() {
+                neighbors.push((x + dx, z + dz, starts));
+            }
         }
     }
-    let mut index = 0;
-    for dx in -8..=8 {
-        for dz in -8..=8 {
-            neighbors.push((x + dx, z + dz, &sparse[index]));
-            index += 1;
-        }
-    }
-    let result = structure_references(x, z, &neighbors);
+    let boxes = neighbors.iter().flat_map(|(sx, sz, starts)| {
+        starts
+            .by_structure
+            .values()
+            .filter(|start| start.is_valid())
+            .map(move |start| (*sx, *sz, start.structure.as_str(), start.bounding_box()))
+    });
+    let result = references_from_boxes(x, z, boxes);
     STRUCTURE_THREADS.with(|cache| {
         if let Some(thread) = cache.borrow_mut().get_mut(&thread_key(config)) {
             thread.references.insert((x, z), result.clone());
@@ -1899,6 +1900,29 @@ mod tests {
     /// `LongOpenHashSet` 迭代序。读回只把每个 packed 键当集合成员，顺序不影响结果。
     /// A saved `References` array may be in either order; loading treats keys as
     /// a set, so both old and new saves resolve the same starts.
+    #[test]
+    fn direct_references_match_sparse_projection_in_scan_order() {
+        let config = normal(42);
+        let (x, z) = (0, -17);
+        let mut sparse = Vec::new();
+        for sx in x - 8..=x + 8 {
+            for sz in z - 8..=z + 8 {
+                sparse.push((
+                    sx,
+                    sz,
+                    structure_starts(&config, sx, sz).unwrap().as_sparse(),
+                ));
+            }
+        }
+        let neighbors: Vec<_> = sparse
+            .iter()
+            .map(|(sx, sz, starts)| (*sx, *sz, starts))
+            .collect();
+        let expected = mc_bamboo_worldgen::structure::structure_references(x, z, &neighbors);
+        assert!(!expected.is_empty());
+        assert_eq!(structure_references_stage(&config, x, z).unwrap(), expected);
+    }
+
     #[test]
     fn references_read_back_is_order_independent() {
         let config = normal(42);
