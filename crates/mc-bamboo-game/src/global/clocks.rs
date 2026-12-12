@@ -3,7 +3,9 @@
 
 use std::sync::Arc;
 
-use mc_bamboo_data::{keyed::WORLD_CLOCK, registries::world_clock};
+use mc_bamboo_data::{
+    keyed::WORLD_CLOCK, registries::world_clock, timeline::ClockSnapshot, world_data::Bound,
+};
 
 use super::{Clock, Global, GlobalView};
 use crate::datapack::DataGeneration;
@@ -138,24 +140,47 @@ impl Global {
         )
     }
 
+    fn clock_snapshot(&self) -> ClockSnapshot {
+        ClockSnapshot {
+            end: self.end_clock.total_ticks,
+            extra: self.pack_clocks.as_deref().map(PackClocks::snapshot),
+        }
+    }
+
+    pub(super) fn bind_clocks(&self) -> Bound {
+        self.packs.data.bind().with_clocks(self.clock_snapshot())
+    }
+
+    pub(crate) fn bind_data(&self) -> Option<Bound> {
+        let bound = self.packs.data.bound.ensure()?;
+        Some(if self.packs.data.bound.registries_have_timelines() {
+            bound.with_clocks(self.clock_snapshot())
+        } else {
+            bound
+        })
+    }
+
     pub(crate) fn publish_clock_ticks(&self) {
-        if let Some(set) = self
-            .packs
-            .data
-            .bound
-            .registries
-            .as_ref()
-            .and_then(|world| world.timelines.as_deref())
-        {
-            set.publish_clocks(
-                self.registered_clocks()
-                    .map(|(key, clock)| (key, clock.total_ticks)),
-            );
+        let data = &self.packs.data.bound;
+        if data.registries_have_timelines() {
+            data.refresh_clocks(self.clock_snapshot());
         }
     }
 }
 
 impl GlobalView {
+    pub(crate) fn bind_data(&self) -> Bound {
+        let bound = self.data.bind();
+        if self.data.bound.registries_have_timelines() {
+            bound.with_clocks(ClockSnapshot {
+                end: self.end_clock.total_ticks,
+                extra: self.pack_clocks.clone(),
+            })
+        } else {
+            bound
+        }
+    }
+
     pub(crate) fn clocks(&self) -> impl Iterator<Item = (&str, Clock)> {
         all(
             &self.data,

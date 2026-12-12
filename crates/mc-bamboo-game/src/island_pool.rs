@@ -691,7 +691,7 @@ fn run_worker(index: usize, dispatch: &Dispatch, replies: &Sender<HandBack>, bod
         // the generation it came with (the view the master gave it at dispatch), and lets
         // go afterwards: a waiting thread holds no generation.
         let outcome = {
-            let _bound = island.region.global.data.bind();
+            let _bound = island.region.global.bind_data();
             catch_unwind(AssertUnwindSafe(|| body(&mut island)))
         };
         let finished = Instant::now();

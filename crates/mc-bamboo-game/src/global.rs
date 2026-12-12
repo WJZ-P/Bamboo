@@ -39,97 +39,7 @@ const LATENCY_BROADCAST_THRESHOLD: u32 = 600;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct GameTime(pub(crate) i64);
 
-/// 一个世界时钟的状态，官方 `ServerClockInstance`；字段和
-/// `ClockState.CODEC`（`world_clocks.dat`）一一对应。
-///
-/// 26.x 起主世界和末地各有一个。两者都用 [`Clock::default`] 的官方初值
-/// （0 刻、流速 1、不暂停）；老存档由 `world_clocks.dat` 覆盖。
-///
-/// Since 26.x the overworld and the End each have one. Both use the official
-/// [`Clock::default`] (tick 0, rate 1, running); a saved `world_clocks.dat`
-/// overwrites them at startup.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Clock {
-    pub(crate) total_ticks: i64,
-    /// 不足一整刻的部分。流速不是整数时靠它攒出下一整刻。
-    ///
-    /// The fraction of a tick. A non-integer rate accumulates the next whole tick here.
-    pub(crate) partial_tick: f32,
-    pub(crate) rate: f32,
-    pub(crate) paused: bool,
-}
-
-/// 官方 `ServerClockInstance` 的构造器：四个字段都是 Java 的缺省值。
-///
-/// The official `ServerClockInstance` constructor: all four fields are Java's defaults.
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            total_ticks: 0,
-            partial_tick: 0.0,
-            rate: 1.0,
-            paused: false,
-        }
-    }
-}
-
-impl Clock {
-    /// 官方 `ServerClockInstance.tick`。暂停时什么都不做。
-    ///
-    /// Official `ServerClockInstance.tick`. A paused clock does nothing.
-    pub(crate) fn tick(&mut self) {
-        if self.paused {
-            return;
-        }
-        self.partial_tick += self.rate;
-        let full = self.partial_tick.floor() as i32;
-        self.partial_tick -= full as f32;
-        self.total_ticks = self.total_ticks.wrapping_add(i64::from(full));
-    }
-
-    /// 官方 `setTotalTicks`：不足一整刻的部分清零。
-    ///
-    /// Official `setTotalTicks`: the partial tick is cleared.
-    pub(crate) fn set_total_ticks(&mut self, ticks: i64) {
-        self.total_ticks = ticks;
-        self.partial_tick = 0.0;
-    }
-
-    /// 官方 `addTicks`：加上这些刻，结果不低于 0，不足一整刻的部分保留。
-    ///
-    /// Official `addTicks`: add this many ticks, clamp at 0, and keep the partial tick.
-    pub(crate) fn add_ticks(&mut self, ticks: i64) {
-        self.total_ticks = self.total_ticks.wrapping_add(ticks).max(0);
-    }
-
-    /// 发给客户端的流速。官方 `packNetworkState` 在时钟暂停或
-    /// `advance_time` 规则为假时发 0，客户端才不会自己把时间往前推。
-    ///
-    /// The rate sent to the client. Official `packNetworkState` sends 0 while
-    /// the clock is paused or `advance_time` is false, so the client does not
-    /// advance time on its own.
-    pub(crate) fn network_rate(&self, advance_time: bool) -> f32 {
-        if self.paused || !advance_time {
-            0.0
-        } else {
-            self.rate
-        }
-    }
-
-    /// 官方 `setPaused`。
-    ///
-    /// Official `setPaused`.
-    pub(crate) fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
-    }
-
-    /// 官方 `setRate`。
-    ///
-    /// Official `setRate`.
-    pub(crate) fn set_rate(&mut self, rate: f32) {
-        self.rate = rate;
-    }
-}
+pub(crate) use mc_bamboo_data::timeline::Clock;
 
 /// 名单上的一名玩家。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -820,7 +730,7 @@ impl Global {
     /// `#in_end`) are not modelled; nobody can be there yet.
     pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
         if self.packs.data.bound.registries_have_timelines() {
-            let _bound = self.packs.data.bind();
+            let _bound = self.bind_clocks();
             let weather = &self.state.weather;
             let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
                 weather.o_rain_level,
@@ -860,7 +770,7 @@ impl Global {
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
         if self.packs.data.bound.registries_have_timelines() {
-            let _bound = self.packs.data.bind();
+            let _bound = self.bind_clocks();
             let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
             return mc_bamboo_blocks::sky::villager_activity_in(facts, self.clock.total_ticks);
         }
@@ -873,7 +783,7 @@ impl Global {
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn baby_villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
         if self.packs.data.bound.registries_have_timelines() {
-            let _bound = self.packs.data.bind();
+            let _bound = self.bind_clocks();
             let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
             return mc_bamboo_blocks::sky::baby_villager_activity_in(facts, self.clock.total_ticks);
         }

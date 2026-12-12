@@ -901,7 +901,7 @@ impl World {
         // generation from the same cell.
         global.packs.adopt_shared(inbox.world_data());
         global.init_clocks();
-        let _bound = global.packs.data.bound.ensure();
+        let _bound = global.bind_data();
         let authoritative_admin = admin.is_some();
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
@@ -1735,7 +1735,7 @@ impl World {
     /// it first, and so do tests and tools that reach into the world outside a tick.
     #[must_use = "the binding ends when the guard is dropped"]
     pub fn bind_data(&self) -> Option<mc_bamboo_data::world_data::Bound> {
-        self.master.global.packs.data.bound.ensure()
+        self.master.global.bind_data()
     }
 
     /// 按计划运行主控刻，直到关服。

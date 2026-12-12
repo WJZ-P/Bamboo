@@ -17,8 +17,116 @@
 
 use std::{
     collections::BTreeMap,
-    sync::atomic::{AtomicBool, AtomicI64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+/// 一个世界时钟的状态，官方 `ServerClockInstance`；字段和
+/// `ClockState.CODEC`（`world_clocks.dat`）一一对应。
+///
+/// 26.x 起主世界和末地各有一个。两者都用 [`Clock::default`] 的官方初值
+/// （0 刻、流速 1、不暂停）；老存档由 `world_clocks.dat` 覆盖。
+///
+/// Since 26.x the overworld and the End each have one. Both use the official
+/// [`Clock::default`] (tick 0, rate 1, running); a saved `world_clocks.dat`
+/// overwrites them at startup.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Clock {
+    /// 整刻数。 / Whole ticks.
+    pub total_ticks: i64,
+    /// 不足一整刻的部分。流速不是整数时靠它攒出下一整刻。
+    ///
+    /// The fraction of a tick. A non-integer rate accumulates the next whole tick here.
+    pub partial_tick: f32,
+    /// 每刻推进的量。 / Ticks advanced per tick.
+    pub rate: f32,
+    /// 是否暂停。 / Whether the clock is paused.
+    pub paused: bool,
+}
+
+/// 官方 `ServerClockInstance` 的构造器：四个字段都是 Java 的缺省值。
+///
+/// The official `ServerClockInstance` constructor: all four fields are Java's defaults.
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            total_ticks: 0,
+            partial_tick: 0.0,
+            rate: 1.0,
+            paused: false,
+        }
+    }
+}
+
+impl Clock {
+    /// 官方 `ServerClockInstance.tick`。暂停时什么都不做。
+    ///
+    /// Official `ServerClockInstance.tick`. A paused clock does nothing.
+    pub fn tick(&mut self) {
+        if self.paused {
+            return;
+        }
+        self.partial_tick += self.rate;
+        let full = self.partial_tick.floor() as i32;
+        self.partial_tick -= full as f32;
+        self.total_ticks = self.total_ticks.wrapping_add(i64::from(full));
+    }
+
+    /// 官方 `setTotalTicks`：不足一整刻的部分清零。
+    ///
+    /// Official `setTotalTicks`: the partial tick is cleared.
+    pub fn set_total_ticks(&mut self, ticks: i64) {
+        self.total_ticks = ticks;
+        self.partial_tick = 0.0;
+    }
+
+    /// 官方 `addTicks`：加上这些刻，结果不低于 0，不足一整刻的部分保留。
+    ///
+    /// Official `addTicks`: add this many ticks, clamp at 0, and keep the partial tick.
+    pub fn add_ticks(&mut self, ticks: i64) {
+        self.total_ticks = self.total_ticks.wrapping_add(ticks).max(0);
+    }
+
+    /// 发给客户端的流速。官方 `packNetworkState` 在时钟暂停或
+    /// `advance_time` 规则为假时发 0，客户端才不会自己把时间往前推。
+    ///
+    /// The rate sent to the client. Official `packNetworkState` sends 0 while
+    /// the clock is paused or `advance_time` is false, so the client does not
+    /// advance time on its own.
+    pub fn network_rate(&self, advance_time: bool) -> f32 {
+        if self.paused || !advance_time {
+            0.0
+        } else {
+            self.rate
+        }
+    }
+
+    /// 官方 `setPaused`。
+    ///
+    /// Official `setPaused`.
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// 官方 `setRate`。
+    ///
+    /// Official `setRate`.
+    pub fn set_rate(&mut self, rate: f32) {
+        self.rate = rate;
+    }
+}
+
+/// 岛每刻持有的末地和包时钟读数。与主世界时钟在同一次发布时冻结。
+/// End and pack clocks frozen together with the overworld clock for one island tick.
+#[derive(Clone, Debug, Default)]
+pub struct ClockSnapshot {
+    /// 末地时钟的整刻数。 / Whole ticks on the End clock.
+    pub end: i64,
+    /// 按注册顺序跳过主世界、末地后的时钟页。 / Extra clocks in registry order.
+    pub extra: Option<Arc<[Clock]>>,
+}
 
 /// 服务端从时间线上读的环境属性。
 ///
@@ -260,60 +368,46 @@ impl Timeline {
 /// One world's timelines: the whole table (indexed by world id) and which ones each dimension
 /// type layers (official `DimensionType.timelines()`, expanded from its tag when the world opens
 /// and fixed across `/reload`).
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct TimelineSet {
     pub timelines: Vec<Timeline>,
     /// （维度类型键，按标签顺序的时间线下标）。 / (Dimension type key, timeline indexes in tag order).
     pub dimensions: Vec<(String, Vec<usize>)>,
-    // 非主世界时钟的读数只在主控推进或跳时后发布。岛不需要接触可写的时钟实例。
-    // Publish other clock readings after ticks and jumps. Islands never access writable clocks.
-    readings: BTreeMap<String, AtomicI64>,
-}
-
-impl PartialEq for TimelineSet {
-    fn eq(&self, other: &Self) -> bool {
-        self.timelines == other.timelines && self.dimensions == other.dimensions
-    }
+    // 只记录包时钟在只读页里的位置。定义跨刻共用，读数随岛的快照走。
+    // Share slot indices across ticks, but keep readings in the island snapshot.
+    slots: BTreeMap<String, usize>,
 }
 
 impl TimelineSet {
-    /// 绑定维度的轨道，并为它们使用的其他时钟保留读数。
-    /// Bind dimension tracks and keep readings for the other clocks they use.
+    /// 绑定各维度的轨道。
+    /// Bind tracks for each dimension.
     pub fn new(timelines: Vec<Timeline>, dimensions: Vec<(String, Vec<usize>)>) -> Self {
-        let readings = timelines
-            .iter()
-            .filter(|timeline| timeline.clock != "minecraft:overworld")
-            .map(|timeline| (timeline.clock.clone(), AtomicI64::new(0)))
-            .collect();
         Self {
             timelines,
             dimensions,
-            readings,
+            slots: BTreeMap::new(),
         }
     }
 
-    /// 主控在发布岛的快照前更新非主世界时钟。
-    /// Update non-overworld clocks before publishing island snapshots.
-    pub fn publish_clocks<'a>(&self, clocks: impl Iterator<Item = (&'a str, i64)>) {
-        if !self.readings.is_empty() {
-            for (key, ticks) in clocks {
-                if let Some(reading) = self.readings.get(key) {
-                    reading.store(ticks, Ordering::Relaxed);
-                }
-            }
-        }
+    /// 时钟页的顺序与世界注册表一致，两个内置时钟另存。
+    /// Pack clock pages follow registry order with both built-in clocks stored separately.
+    pub fn with_clocks(mut self, keys: &[String]) -> Self {
+        self.slots = keys
+            .iter()
+            .filter(|key| !matches!(key.as_str(), "minecraft:overworld" | "minecraft:the_end"))
+            .enumerate()
+            .map(|(index, key)| (key.clone(), index))
+            .collect();
+        self
     }
 
     /// 取轨道选中的时钟。主世界时钟来自调用方的快照。
     /// Read the track's clock. The caller supplies the overworld snapshot.
     pub fn ticks(&self, clock: &str, overworld: i64) -> i64 {
         if clock == "minecraft:overworld" {
-            overworld
-        } else {
-            self.readings
-                .get(clock)
-                .map_or(0, |reading| reading.load(Ordering::Relaxed))
+            return overworld;
         }
+        crate::world_data::clock_ticks(clock, self.slots.get(clock).copied())
     }
 
     /// 按时钟和标记名取标记的刻和周期。隐藏标记也参与游戏逻辑。

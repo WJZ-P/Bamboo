@@ -357,12 +357,19 @@ fn load(
                 &tag_snapshot,
             );
             match timelines {
-                Some(set) => Some(
-                    mc_bamboo_data::world_registries::WorldRegistries::with_timelines(
-                        registries,
-                        Arc::new(set),
-                    ),
-                ),
+                Some(set) => {
+                    let keys = registries
+                        .as_ref()
+                        .and_then(|world| world.keys(mc_bamboo_data::keyed::WORLD_CLOCK))
+                        .unwrap_or_default();
+                    let set = set.with_clocks(keys);
+                    Some(
+                        mc_bamboo_data::world_registries::WorldRegistries::with_timelines(
+                            registries,
+                            Arc::new(set),
+                        ),
+                    )
+                }
                 None => registries,
             }
             .map(Arc::new)

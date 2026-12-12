@@ -2251,6 +2251,91 @@ fn inserted_timeline_rebinds_dimension_tags_and_moves_the_sleep_marker() {
 }
 
 #[test]
+fn island_clock_snapshot_matches_lockstep_across_master_ticks() {
+    use mc_bamboo_data::{
+        dimension::{DimId, DimensionFacts},
+        timeline::{Attribute, Value},
+    };
+    let packs = Packs::new("clock-pages");
+    packs.pack("time");
+    packs.write("time/data/probe/world_clock/alpha.json", "{}");
+    for (name, clock) in [("a", "probe:alpha"), ("b", "minecraft:the_end")] {
+        packs.write(
+            &format!("time/data/probe/timeline/{name}.json"),
+            &format!(
+                r#"{{
+                "clock":"{clock}","period_ticks":20,
+                "tracks":{{"minecraft:gameplay/sky_light_level":{{"keyframes":[
+                    {{"ticks":0,"value":4}},{{"ticks":10,"value":14}}]}}}}
+            }}"#
+            ),
+        );
+    }
+    packs.write(
+        "time/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values":["probe:a"]}"#,
+    );
+    packs.write(
+        "time/data/minecraft/tags/timeline/in_end.json",
+        r#"{"values":["probe:b"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.init_clocks();
+    let _bound = world.global.bind_data();
+    world.global.publish(&mut world.region);
+    world.run("time of probe:alpha set 2");
+    world.run("time of minecraft:the_end set 5");
+    let sample = || {
+        [DimId::Nether, DimId::End].map(|dim| {
+            let value = mc_bamboo_blocks::timeline::value(
+                Attribute::SkyLightLevel,
+                DimensionFacts::of(dim),
+                Value::Float(0.0),
+                0,
+            );
+            let Some(Value::Float(level)) = value else {
+                panic!("{value:?}")
+            };
+            level.to_bits()
+        })
+    };
+    world.global.tick_clocks();
+    let island = world.global.view();
+    let exact = sample();
+    assert_eq!(exact, [7.0f32.to_bits(), 10.0f32.to_bits()]);
+    let gate = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _bound = island.bind_data();
+            let start = sample();
+            let child = mc_bamboo_data::world_data::carry();
+            gate.wait();
+            gate.wait();
+            assert_eq!(start, exact);
+            assert_eq!(sample(), exact);
+            std::thread::spawn(move || {
+                let _bound = child.bind();
+                assert_eq!(sample(), exact);
+            })
+            .join()
+            .unwrap();
+        });
+        gate.wait();
+        for _ in 0..3 {
+            world.global.tick_clocks();
+        }
+        gate.wait();
+    });
+    assert_eq!(sample(), [10.0f32.to_bits(), 13.0f32.to_bits()]);
+    {
+        let _bound = island.bind_data();
+        assert_eq!(sample(), exact);
+    }
+    assert_eq!(sample(), [10.0f32.to_bits(), 13.0f32.to_bits()]);
+}
+
+#[test]
 fn pack_world_clocks_tick_sync_and_resume_by_key_after_renumbering() {
     use crate::{global::Clock, save_session::SaveSession};
     use mc_bamboo_data::{
