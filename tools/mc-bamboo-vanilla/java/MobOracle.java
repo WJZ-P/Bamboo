@@ -35948,6 +35948,9 @@ public final class MobOracle {
             boolean freezeTrace;
             /** 逐刻比玩家状态和所有收件人的速度包。 / Compare player states and all recipients' velocity packets. */
             boolean meleeTrace;
+            boolean noPvp;
+            /** 非空时前两名玩家同队。 / When set, the first two players share a team. */
+            Boolean friendlyFire;
             /**
              * 下雨：官方 `Level.isRainingAt` 照方块表算高度图，有顶棚的格子不下雨。
              *
@@ -38253,6 +38256,22 @@ public final class MobOracle {
                 jump.move(17 + i, 0, 2.5, 64.0 + heights[i], 0.5, heights[i] == 0.0);
             }
             all.add(jump);
+            // 两人排在墙前，保护前排时箭必须继续飞向后排或墙。
+            // A protected front player must let the arrow reach the rear player or the wall.
+            for (String rule : new String[] {"no_pvp", "team_safe", "team_fire"}) {
+                Sc sc = new Sc("hurt_pvp_shot_rule_" + rule + "_bow", 25);
+                sc.trace = sc.meleeTrace = true;
+                sc.noPvp = rule.equals("no_pvp");
+                if (!sc.noPvp) sc.friendlyFire = rule.equals("team_fire");
+                JsonObject shooter = sc.player();
+                sc.player(4.5, 64.0, 0.5, 90.0F, 0.0F);
+                sc.player(6.5, 64.0, 0.5, 90.0F, 0.0F);
+                sc.block(8, 65, 0, Blocks.STONE.defaultBlockState());
+                give(shooter, "main", Items.BOW, 1);
+                give(shooter, "off", Items.ARROW, 1);
+                sc.useItem(1, 0, MAIN).release(18, 0);
+                all.add(sc);
+            }
             for (String weapon : new String[] {"bow", "crossbow", "trident", "wind_charge", "ender_pearl"}) {
                 Sc sc = new Sc("hurt_pvp_shot_" + weapon, 46);
                 sc.trace = true;
@@ -38587,7 +38606,10 @@ public final class MobOracle {
             for (Sc scene : scenes(official)) {
                 if (only != null && !scene.name.startsWith(only) && !"player_event".startsWith(only)) continue;
                 if (scene.noGrief) setRule(official, GameRules.MOB_GRIEFING, false);
+                boolean pvp = official.gameRules.get(GameRules.PVP);
+                if (scene.noPvp) setRule(official, GameRules.PVP, false);
                 out.write(run(official, scene));
+                if (scene.noPvp) setRule(official, GameRules.PVP, pvp);
                 if (scene.noGrief) setRule(official, GameRules.MOB_GRIEFING, true);
                 written++;
             }
@@ -38958,6 +38980,11 @@ public final class MobOracle {
                 world.tracked.add(player);
                 players.add(player);
                 connections.add(connection);
+            }
+            if (scene.friendlyFire != null) {
+                joinTeam(world, players.get(0).getScoreboardName(), 0);
+                joinTeam(world, players.get(1).getScoreboardName(), 0);
+                world.getScoreboard().getPlayerTeam("t0").setAllowFriendlyFire(scene.friendlyFire);
             }
             if (scene.liveBlocks) {
                 // 场景周围九个区块都有计划刻容器（Bamboo 一侧每个区块都在）。
@@ -39437,6 +39464,13 @@ public final class MobOracle {
                     } else if (scene.name.equals("player_event_hurt_pvp_shot_ender_pearl")) {
                         if (tick == 16 && (players.get(0).getHealth() != 15.0F
                                 || players.get(0).getX() < 3.9)) throw new IllegalStateException(scene.name);
+                    } else if (scene.name.startsWith("player_event_hurt_pvp_shot_rule_") && tick == scene.ticks) {
+                        int victim = scene.noPvp ? -1 : scene.friendlyFire ? 1 : 2;
+                        for (int i = 0; i < players.size(); i++) {
+                            if ((getFloat(LivingEntity.class, players.get(i), "lastHurt") > 0.0F) != (i == victim)) {
+                                throw new IllegalStateException(scene.name + " player " + i);
+                            }
+                        }
                     } else if (scene.name.startsWith("player_event_hurt_pvp_shot_") && tick == scene.ticks
                             && getFloat(LivingEntity.class, players.get(1), "lastHurt") <= 0.0F) throw new IllegalStateException(scene.name);
                     if (scene.name.equals("player_event_hurt_pvp_mace_smash") && tick == 24
@@ -39571,6 +39605,8 @@ public final class MobOracle {
             }
             if (scene.rain) row.addProperty("rain", true);
             if (scene.noGrief) row.addProperty("noGrief", true);
+            if (scene.noPvp) row.addProperty("noPvp", true);
+            if (scene.friendlyFire != null) row.addProperty("friendlyFire", scene.friendlyFire);
             if (scene.liveBlocks) row.addProperty("liveBlocks", true);
             if (nether != null) {
                 JsonArray netherRows = new JsonArray();
@@ -46993,6 +47029,11 @@ public final class MobOracle {
         @Override
         public ServerLevel getLevel(ResourceKey<Level> key) {
             return levels == null ? null : levels.get(key);
+        }
+
+        @Override
+        public Iterable<ServerLevel> getAllLevels() {
+            return levels == null ? List.of() : levels.values();
         }
 
         @Override

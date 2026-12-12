@@ -760,6 +760,19 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         .global
         .rules_mut()
         .assign(mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0");
+    if scene.get("noPvp").and_then(Value::as_bool) == Some(true) {
+        let _ = world
+            .master
+            .global
+            .rules_mut()
+            .assign(mc_bamboo_data::gamerules::PVP, "false");
+    }
+    if let Some(allowed) = scene.get("friendlyFire").and_then(Value::as_bool) {
+        let board = world.master.global.scoreboard_mut();
+        board.insert_team("PlayerEvent0", 0);
+        board.insert_team("PlayerEvent1", 0);
+        board.set_team_friendly_fire("t0", allowed, &mut world.islands.region);
+    }
     if flag(scene, "keepInventory")? {
         let _ = world
             .master
