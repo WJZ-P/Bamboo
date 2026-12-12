@@ -11,7 +11,7 @@
 //! loop: structs are grouped by `structure.step().ordinal()`, seeded with a per-step
 //! local index, and `StructureStart.placeInChunk` runs before the step's features.
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap};
 
 use mc_bamboo_blocks::LegacyRandom;
 
@@ -114,7 +114,7 @@ pub struct FeaturePlacementContext<'a> {
 
 pub struct StructurePlacement<'a> {
     groups: Vec<StepStructure<'a>>,
-    processor_lists: ProcessorLists,
+    processor_lists: Cow<'a, ProcessorLists>,
     seed: i64,
     /// 对拍改坏确认要跳过的结构类型 ID；正常路径为 `None`。
     /// Structure type ID to skip for the oracle's break confirmation.
@@ -148,6 +148,16 @@ impl StructurePlacement<'_> {
 
 impl<'a> StructurePlacement<'a> {
     pub fn new(groups: Vec<StepStructure<'a>>, processor_lists: ProcessorLists, seed: i64) -> Self {
+        Self::with_lists(groups, Cow::Owned(processor_lists), seed)
+    }
+
+    /// 生成任务可以直接借用只读处理器表。
+    /// A generation job can borrow the read-only processor lists.
+    pub fn with_lists(
+        groups: Vec<StepStructure<'a>>,
+        processor_lists: Cow<'a, ProcessorLists>,
+        seed: i64,
+    ) -> Self {
         Self {
             groups,
             processor_lists,
@@ -1340,6 +1350,14 @@ mod tests {
         ] {
             assert!(PLACEABLE_TYPES.contains(&id), "{id} must be placeable");
         }
+    }
+
+    #[test]
+    fn placement_borrows_the_shared_lists() {
+        let lists = ProcessorLists::parse(&serde_json::json!({"empty": []})).unwrap();
+        let placement = StructurePlacement::with_lists(Vec::new(), Cow::Borrowed(&lists), 0);
+        assert!(std::ptr::eq(&*placement.processor_lists, &lists));
+        assert_eq!(placement.processor_lists.get("empty").unwrap().len(), 0);
     }
 
     #[test]

@@ -20,6 +20,7 @@
 //! `Arc<GeneratedChunk>` and merges deltas copy-on-write via `Arc::make_mut`.
 
 use std::{
+    borrow::Cow,
     cell::Cell,
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -510,28 +511,31 @@ fn run_features_filtered(
             .or_default()
             .push(start);
     }
-    let all_structures = crate::worldgen_structures::structure_names(config);
-    let mut owned: Vec<(String, Vec<StartInput>)> = Vec::new();
-    for name in all_structures {
-        owned.push((name.clone(), by_name.remove(&name).unwrap_or_default()));
-    }
-    let groups: Vec<StepStructure<'_>> = owned
-        .iter()
-        .map(|(name, group)| StepStructure {
-            structure: name.as_str(),
-            step: crate::worldgen_structures::structure_step(config, name).unwrap_or(4),
-            starts: group.as_slice(),
-        })
-        .collect();
-    let lists_scope = mc_bamboo_core::scope_profile::scope("features.processor_lists_clone");
-    let lists = processor_lists()?.clone();
-    drop(lists_scope);
-    let mut placement = StructurePlacement::new(groups, lists, config.seed);
-    // 对拍改坏确认：跳过某个结构类型的结构件放置（`None` 是正常路径）。
-    // Oracle break confirmation: drop one structure type's pieces.
-    if let Some(skip) = skip_structure {
-        placement.skip_type(skip);
-    }
+    // 没有起点时，整个结构分支都不会写方块或消耗地物的随机源。
+    // With no starts, structure placement writes nothing and uses no feature randoms.
+    let names = if by_name.is_empty() {
+        Vec::new()
+    } else {
+        crate::worldgen_structures::structure_names(config)
+    };
+    let placement = if names.is_empty() {
+        None
+    } else {
+        let groups = names
+            .iter()
+            .map(|name| StepStructure {
+                structure: name,
+                step: crate::worldgen_structures::structure_step(config, name).unwrap_or(4),
+                starts: by_name.get(name).map_or(&[], Vec::as_slice),
+            })
+            .collect();
+        let mut placement =
+            StructurePlacement::with_lists(groups, Cow::Borrowed(processor_lists()?), config.seed);
+        if let Some(skip) = skip_structure {
+            placement.skip_type(skip);
+        }
+        Some(placement)
+    };
     // 上面反查起点 / 引用会改写一个群的系 R 树 `lastResult`；`BiomeManager`
     // 在 features 里按同样顺序查它，进主循环前清到确定状态。
     // Resolving starts/references above mutates the shared biome R-tree
@@ -554,7 +558,7 @@ fn run_features_filtered(
             input,
             steps_mask,
             allowed_kinds,
-            Some(&placement),
+            placement.as_ref(),
             decoration.as_ref(),
         )
     })
