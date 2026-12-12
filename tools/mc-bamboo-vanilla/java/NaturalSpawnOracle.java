@@ -112,6 +112,8 @@ public final class NaturalSpawnOracle {
                         .applyModifier(EnvironmentAttributes.NATURAL_MOB_SPAWNS, MobSpawnSettings.EMPTY);
                 for (MobCategory category : MobCategory.values()) {
                     WeightedList<MobSpawnSettings.SpawnerData> spawns = settings.getMobsToSpawn(category);
+                    out.write(tableCase(name, category, spawns).toString());
+                    out.write('\n');
                     if (spawns.isEmpty()) {
                         continue;
                     }
@@ -351,6 +353,31 @@ public final class NaturalSpawnOracle {
                 }
             }
         }
+    }
+
+    // 连低权重、抽样里没被选中的条目也要核对。
+    // Include rare entries missed by the weighted draws.
+    private static JsonObject tableCase(Identifier biome, MobCategory category,
+            WeightedList<MobSpawnSettings.SpawnerData> spawns) {
+        RandomSource random = RandomSource.create(42L);
+        JsonArray entries = new JsonArray();
+        for (var entry : spawns.unwrap()) {
+            var data = entry.value();
+            JsonArray row = new JsonArray();
+            row.add(net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(data.type()).toString());
+            row.add(entry.weight());
+            row.add(data.count().minInclusive());
+            row.add(data.count().maxInclusive());
+            row.add(data.count().sample(random));
+            entries.add(row);
+        }
+        JsonObject line = new JsonObject();
+        line.addProperty("type", "biome_table");
+        line.addProperty("biome", biome.toString());
+        line.addProperty("category", category.getName());
+        line.add("entries", entries);
+        line.addProperty("after", seedAfter(random));
+        return line;
     }
 
     private static JsonObject pickCase(Identifier biome, MobCategory category,
