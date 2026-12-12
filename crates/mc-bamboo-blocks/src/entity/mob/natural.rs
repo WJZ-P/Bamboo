@@ -367,13 +367,18 @@ pub fn spawn_for_chunk(
     // 名单不变，计数仍在每个类别开始时读。
     // Only membership is fixed. Read live counts for each category.
     let near = params.per_player_cap.then(|| state.nearby_players(chunk));
+    // 间接寻址比连续扫描贵，名单足够短时才试。
+    // Indexed reads cost more than a linear scan. Try only a short list.
+    let shortlist = near
+        .as_ref()
+        .filter(|range| range.len() <= state.players.len() / 4);
     for &category in categories {
         if let Some(near) = &near
             && !state.can_spawn_for_category_local(category, near.clone())
         {
             continue;
         }
-        spawn_category_for_chunk(world, category, chunk, state, params);
+        spawn_category_for_chunk(world, category, chunk, state, params, shortlist);
     }
 }
 
@@ -384,13 +389,14 @@ fn spawn_category_for_chunk(
     chunk: ChunkPos,
     state: &mut SpawnState,
     params: &SpawnParams,
+    shortlist: Option<&Range<usize>>,
 ) {
     let min_y = world.min_y();
     let start = random_pos_within(world.random(), chunk, min_y, |x, z| {
         world.world_surface_y(BlockPos::new(x, min_y, z))
     });
     if start.y > world.min_y() {
-        spawn_category_for_position(world, category, chunk, start, state, params);
+        spawn_category_for_position(world, category, chunk, start, state, params, shortlist);
     }
 }
 
@@ -419,6 +425,7 @@ fn spawn_category_for_position(
     start: BlockPos,
     state: &mut SpawnState,
     params: &SpawnParams,
+    shortlist: Option<&Range<usize>>,
 ) {
     let y_start = start.y;
     if world.block_state(start).is_redstone_conductor() {
@@ -440,9 +447,11 @@ fn spawn_category_for_position(
             let pos = BlockPos::new(x, y_start, z);
             let xx = f64::from(x) + 0.5;
             let zz = f64::from(z) + 0.5;
-            let Some(nearest) =
-                nearest_player_distance_sqr(&state.players, xx, f64::from(y_start), zz)
-            else {
+            let Some(nearest) = nearest_player_distance_sqr(
+                &state.players,
+                Vec3::new(xx, f64::from(y_start), zz),
+                shortlist.map(|r| (chunk, &state.nearby.indices[r.clone()])),
+            ) else {
                 continue;
             };
             if !is_right_distance_to_player_and_spawn_point(
@@ -1511,16 +1520,31 @@ pub fn is_close_to_spawn_chunk(position: Vec3, chunk: ChunkPos) -> bool {
 /// The squared distance of `Level.getNearestPlayer(x, y, z, -1.0, false)`: only
 /// spectators are skipped, creative players count as in vanilla. [`SpawnState`]
 /// already holds the non-spectator positions for this tick.
-fn nearest_player_distance_sqr(players: &[Vec3], x: f64, y: f64, z: f64) -> Option<f64> {
-    players
-        .iter()
-        .map(|pos| {
-            let dx = pos.x - x;
-            let dy = pos.y - y;
-            let dz = pos.z - z;
-            dx * dx + dy * dy + dz * dz
-        })
-        .reduce(f64::min)
+fn nearest_player_distance_sqr(
+    players: &[Vec3],
+    candidate: Vec3,
+    shortlist: Option<(ChunkPos, &[u32])>,
+) -> Option<f64> {
+    let distance = |pos: &Vec3| pos.subtract(candidate).length_sqr();
+    // 名单外的玩家到区块中心水平距离至少 128 格。候选离中心不超过 16 格时，
+    // 名单外至少还隔 112 格。用 111 留出舍入余量，超出就回到完整三维比较。
+    // Players outside the list are at least 128 horizontal blocks from the centre.
+    // Within 16 of it, they are at least 112 away. Leave a block of rounding
+    // margin and fall back to the full 3D comparison outside that bound.
+    if let Some((chunk, indices)) = shortlist {
+        let dx = candidate.x - f64::from(chunk.x * 16 + 8);
+        let dz = candidate.z - f64::from(chunk.z * 16 + 8);
+        if dx * dx + dz * dz <= 16.0 * 16.0
+            && let Some(best) = indices
+                .iter()
+                .map(|&i| distance(&players[i as usize]))
+                .reduce(f64::min)
+            && best <= 111.0 * 111.0
+        {
+            return Some(best);
+        }
+    }
+    players.iter().map(distance).reduce(f64::min)
 }
 
 #[cfg(test)]
@@ -1653,7 +1677,8 @@ mod tests {
                     expected = Some(expected.map_or(d, |old: f64| old.min(d)));
                 }
                 assert_eq!(
-                    nearest_player_distance_sqr(&positions, x, y, z).map(f64::to_bits),
+                    nearest_player_distance_sqr(&positions, Vec3::new(x, y, z), None)
+                        .map(f64::to_bits),
                     expected.map(f64::to_bits),
                     "count={i}"
                 );
@@ -1663,6 +1688,34 @@ mod tests {
                 f64::from(i % 14) * 4.7,
                 60.0 - f64::from(i),
             ));
+        }
+    }
+
+    #[test]
+    fn nearest_player_shortlist_falls_back_for_height_and_group_drift() {
+        let chunk = ChunkPos::new(-1, 0);
+        let players = [
+            Vec3::new(-8.0, 125.0, 8.0),
+            Vec3::new(120.0, 0.0, 8.0),
+            Vec3::new(120.0, 125.0, 8.0),
+            Vec3::new(-136.0, 80.0, 8.0),
+        ];
+        let near: Vec<_> = players
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| is_close_to_spawn_chunk(**p, chunk))
+            .map(|(i, _)| i as u32)
+            .collect();
+        assert_eq!(near, [0]);
+        for x in -140..=124 {
+            for y in [0.0, 14.0, 15.0, 121.0, 125.0] {
+                for z in [-7.5, 8.5, 29.5] {
+                    let pos = Vec3::new(f64::from(x) + 0.5, y, z);
+                    let all = nearest_player_distance_sqr(&players, pos, None);
+                    let fast = nearest_player_distance_sqr(&players, pos, Some((chunk, &near)));
+                    assert_eq!(fast.map(f64::to_bits), all.map(f64::to_bits), "{pos:?}");
+                }
+            }
         }
     }
 
@@ -1883,6 +1936,7 @@ mod tests {
             BlockPos::new(8, 64, 8),
             &mut state,
             &params(289, false),
+            None,
         );
         // 种子 0 的平原依次抽到 3 头驴、4 头猪、4 头猪，脚下为空，全部尝试都会走完。
         // Seed 0 on plains draws groups of 3 donkeys, 4 pigs and 4 pigs.
