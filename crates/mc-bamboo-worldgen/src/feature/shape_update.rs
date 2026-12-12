@@ -396,7 +396,14 @@ fn update_face(level: &mut ShapeLevel<'_>, cell: Pos, direction: Direction) {
     let state = level.block_state(pos);
     let neighbor = level.block_state(neighbor_pos);
     let mut ticks = BlockTicks::default();
-    let new_state = {
+    // 树叶的形状更新只排水和树叶的计划刻，返回原状态。本面临时刻表随即丢弃，
+    // 对侧查询的是另一格。实时世界已走 live_update_face，仍会正常排刻。
+    // A leaf only schedules water and leaf ticks and returns itself. This face's
+    // queue is discarded and the opposite side queries a different position.
+    // Live updates already took live_update_face and retain their ticks.
+    let new_state = if state.is_a(mc_bamboo_data::BlockAncestor::LeavesBlock) {
+        state
+    } else {
         let mut world = World::new(level, &mut ticks);
         let updated = state.update_shape(&mut world, pos, direction, neighbor_pos, neighbor);
         if updated != state {
@@ -404,6 +411,9 @@ fn update_face(level: &mut ShapeLevel<'_>, cell: Pos, direction: Direction) {
         }
         updated
     };
+    if neighbor.is_a(mc_bamboo_data::BlockAncestor::LeavesBlock) {
+        return;
+    }
     let new_neighbor = {
         let mut world = World::new(level, &mut ticks);
         neighbor.update_shape(
@@ -416,5 +426,44 @@ fn update_face(level: &mut ShapeLevel<'_>, cell: Pos, direction: Direction) {
     };
     if new_neighbor != neighbor {
         level.write_block(neighbor_pos, new_neighbor, 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_data::blocks;
+
+    struct Column([u32; 2]);
+
+    impl BlockAccess for Column {
+        fn get_block(&self, x: i32, y: i32, z: i32) -> u32 {
+            match (x, y, z) {
+                (0, 0..=1, 0) => self.0[y as usize],
+                _ => blocks::AIR,
+            }
+        }
+        fn set_block(&mut self, x: i32, y: i32, z: i32, state: u32) -> bool {
+            assert_eq!((x, z), (0, 0));
+            self.0[y as usize] = state;
+            true
+        }
+        fn min_y(&self) -> i32 {
+            -64
+        }
+        fn max_y(&self) -> i32 {
+            319
+        }
+    }
+
+    #[test]
+    fn a_leaf_face_still_updates_the_other_block_in_both_directions() {
+        for y in [0, 1] {
+            let cell = (0, y, 0);
+            let mut column = Column([blocks::OAK_LEAVES, blocks::WHEAT]);
+            let writes = update_shape_at_edge(&mut column, &HashSet::from([cell]), cell, cell);
+            assert_eq!(column.0, [blocks::OAK_LEAVES, blocks::AIR]);
+            assert_eq!(writes, [(0, 1, 0, blocks::AIR)]);
+        }
     }
 }
