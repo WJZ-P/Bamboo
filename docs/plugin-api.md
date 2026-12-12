@@ -425,7 +425,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `PlayerTradeEvent` | 120 `PlayerTrade` |
 | `PlayerStonecutterRecipeSelectEvent` | 121 `StonecutterSelect` |
 | `PlayerLoomPatternSelectEvent` | 122 `LoomSelect` |
-| `BrewingStartEvent`、`HopperInventorySearchEvent` | 还没有 |
+| `HopperInventorySearchEvent` | 还没有 |
 
 #### 邻格更新和红石电流为什么不做
 

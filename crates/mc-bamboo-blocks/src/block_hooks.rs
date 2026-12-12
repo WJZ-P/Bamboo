@@ -3365,6 +3365,37 @@ pub(crate) mod tests {
         assert_eq!(run(BREW_FUEL, Some(3)), (0, 3, vec![BREW_FUEL]));
     }
 
+    #[test]
+    fn brewing_start_sets_both_timers_after_spending_one_use() {
+        use crate::behaviour::machines::BrewingStandEntity;
+        use mc_bamboo_protocol::item::ItemStack;
+        for (mask, duration, expected) in [(0, None, 400), (COOK_START, Some(23), 23)] {
+            let (mut level, sink) = machine_level(mask, duration);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            world.set_block(
+                POS,
+                BlockState(blocks::BREWING_STAND),
+                crate::world::UPDATE_ALL,
+            );
+            world.with_block_entity::<BrewingStandEntity, _>(POS, |stand, _| {
+                stand.set_item(0, crate::block_entity_sleep::water_bottle());
+                stand.set_item(3, ItemStack::new(mc_bamboo_data::items::NETHER_WART, 1));
+                stand.set_data(1, 5);
+            });
+            run_machines(&mut level, &mut ticks, 1);
+            let data = World::new(&mut level, &mut ticks)
+                .with_block_entity::<BrewingStandEntity, _>(POS, |stand, _| {
+                    (stand.data(0), stand.data(1), stand.data(2))
+                });
+            assert_eq!(data, Some((expected, 4, expected)));
+            assert_eq!(
+                seen(&sink),
+                duration.map(|_| COOK_START).into_iter().collect::<Vec<_>>()
+            );
+        }
+    }
+
     /// 酿造台倒计时还剩一刻：拒绝时三瓶水和地狱疣都不变。
     /// A brew one tick from done: a veto keeps the water bottles and the nether wart.
     #[test]
