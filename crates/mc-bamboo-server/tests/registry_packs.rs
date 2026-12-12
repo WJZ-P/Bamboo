@@ -701,11 +701,13 @@ async fn a_client_item_is_decoded_against_the_tables_of_its_world() {
 
 /// 给官方对拍程序留帧：`REGISTRY_CAPTURE_WORLD` 是已经放好 `datapacks` 的世界目录，
 /// `REGISTRY_CAPTURE_OUT` 收 `confirmed.frames` 和 `unconfirmed.frames`（到 `update_tags` 为止的
-/// 未压缩原帧）。见 `docs/datapack-registry-sync.md`。
+/// 未压缩原帧），以及 `play_tags.frame`（控制台 `/reload` 后 Play 阶段的 `update_tags` 那一帧）。
+/// 见 `docs/datapack-registry-sync.md`。
 ///
 /// Record frames for the official comparison program. `REGISTRY_CAPTURE_WORLD` is a world directory
 /// with its `datapacks` in place and `REGISTRY_CAPTURE_OUT` receives `confirmed.frames` and
-/// `unconfirmed.frames` (raw uncompressed frames up to `update_tags`). See
+/// `unconfirmed.frames` (raw uncompressed frames up to `update_tags`), plus `play_tags.frame` (the
+/// play-phase `update_tags` frame after a console `/reload`). See
 /// `docs/datapack-registry-sync.md`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "需要 REGISTRY_CAPTURE_WORLD 和 REGISTRY_CAPTURE_OUT"]
@@ -732,5 +734,27 @@ async fn capture_configuration_frames() {
         let (_, _, raw) = configure(&mut client, name, &reply).await;
         std::fs::write(output.join(format!("{name}.frames")), raw).unwrap();
     }
+    // 官方 `PlayerList.reloadResources` 给所有人发的那一个包。
+    // The packet vanilla `PlayerList.reloadResources` sends everyone.
+    let player = server.enter("Reloader").await;
+    let mark = player.mark();
+    assert!(server.handle.console_command("reload"));
+    player
+        .wait_until("play update_tags", |frames| {
+            frames[mark..]
+                .iter()
+                .any(|frame| frame.id == play::clientbound::UPDATE_TAGS)
+        })
+        .await;
+    let tags = player.frames()[mark..]
+        .iter()
+        .find(|frame| frame.id == play::clientbound::UPDATE_TAGS)
+        .unwrap()
+        .clone();
+    let mut payload = Vec::new();
+    mc_bamboo_protocol::codec::write_varint(&mut payload, tags.id);
+    payload.extend_from_slice(&tags.body);
+    std::fs::write(output.join("play_tags.frame"), frame(&payload)).unwrap();
+    drop(player);
     server.shutdown_within(Duration::from_secs(60)).await;
 }

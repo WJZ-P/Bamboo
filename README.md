@@ -2653,7 +2653,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
     里工作线程没绑定就读会直接 panic，发布构建回落到内置表。自己起线程调用 Bamboo 的编解码时，先
     `ServerHandle::bind_world_data()`（或者从当前线程 `world_data::carry()` 带过去）。
   - 换代的那一刻已经派出去的岛接着读它带走的那一代，下一次派出时才换；主控线程当场换。
-  - Play 阶段的 `update_tags` 只有单元测试守着标志位，没有用官方客户端探针核对包体。
+  - Play 阶段的 `update_tags` 由 `RegistryConfigurationOracle` 核对：抓取测试在控制台 `/reload` 后录下这一帧，
+    官方程序用 `GameProtocols` 的客户端编码器编出 `PlayerList.reloadResources` 的同一个包，两层标签映射按键排序后
+    逐字节相同（只有原版包、以及另加一个物品标签和改 `mineable/pickaxe` 的包两种情形都核对过）。映射本身的先后
+    和官方 `HashMap` 的遍历顺序不同，客户端按键读，看不出差别。
 
 ## 项目结构
 

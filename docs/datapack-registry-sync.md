@@ -123,7 +123,7 @@
 
 ## 复现
 
-在包含 26.3 内层归档与所需依赖的类路径中运行 `tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java`。工作目录用本工作树的临时目录。参数依次是 `record|check`、世界的 datapacks 目录、帧目录、从低到高的选中包 ID。例如第一次传 `record datapacks plain-a vanilla`，另开进程传 `check datapacks plain-a vanilla`；也可另录 `plain-b` 保留两次的原始字节。目录包选择 `vanilla file/paint`，zip 选择 `vanilla file/paint.zip`。`confirmed.frames` 和 `unconfirmed.frames` 分别保存两种回执的原始未压缩帧。
+在包含 26.3 内层归档与所需依赖的类路径中运行 `tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java`。工作目录用本工作树的临时目录。参数依次是 `record|check`、世界的 datapacks 目录、帧目录、从低到高的选中包 ID。例如第一次传 `record datapacks plain-a vanilla`，另开进程传 `check datapacks plain-a vanilla`；也可另录 `plain-b` 保留两次的原始字节。目录包选择 `vanilla file/paint`，zip 选择 `vanilla file/paint.zip`。`confirmed.frames` 和 `unconfirmed.frames` 分别保存两种回执的原始未压缩帧，`play_tags.frame` 是 Play 阶段 `/reload` 之后的 `update_tags`（官方用 `GameProtocols` 的客户端编码器编 `PlayerList.reloadResources` 发的那个包）。
 
 本端的帧由一个默认不跑的测试抓取。`REGISTRY_CAPTURE_WORLD` 指向已经放好 `datapacks/` 的世界目录，`REGISTRY_CAPTURE_OUT` 是输出目录，`REGISTRY_CAPTURE_PORT` 缺省 34782。
 
@@ -132,4 +132,4 @@ REGISTRY_CAPTURE_WORLD=<世界目录> REGISTRY_CAPTURE_OUT=<帧目录> \
   cargo test -p mc-bamboo-server --test registry_packs capture_configuration_frames -- --ignored
 ```
 
-随后对同一个帧目录运行 `check`，包选择与世界启用的一致。
+抓取测试在两次配置之后让一名玩家进服，再从控制台 `/reload`，把这名玩家收到的 Play 阶段 `update_tags` 写进 `play_tags.frame`。随后对同一个帧目录运行 `check`，包选择与世界启用的一致；`check` 对 `play_tags.frame` 也只把两层标签映射按键排序后逐字节比较。

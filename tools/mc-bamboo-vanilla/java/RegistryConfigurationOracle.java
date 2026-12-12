@@ -26,11 +26,13 @@ import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.Tag;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.VarInt;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.common.ClientboundUpdateTagsPacket;
 import net.minecraft.network.protocol.configuration.ClientboundRegistryDataPacket;
 import net.minecraft.network.protocol.configuration.ConfigurationProtocols;
+import net.minecraft.network.protocol.game.GameProtocols;
 import net.minecraft.resources.FileToIdConverter;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
@@ -48,6 +50,7 @@ import net.minecraft.server.packs.resources.CloseableResourceManager;
 import net.minecraft.server.packs.resources.MultiPackResourceManager;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
 import net.minecraft.tags.TagLoader;
+import net.minecraft.tags.TagNetworkSerialization;
 import net.minecraft.tags.TagNetworkSerialization.NetworkPayload;
 import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.level.DataPackConfig;
@@ -136,7 +139,89 @@ class RegistryConfigurationOracle {
                 }
                 read(file, bytes, core, loaded.layers().getLayer(RegistryLayer.STATIC));
             }
+            if (!export) {
+                playTags(directory.resolve("play_tags.frame"), loaded.layers(), record);
+            }
         }
+    }
+
+    /**
+     * Play 阶段的 update_tags：PlayerList.reloadResources 用 serializeTagsToNetwork 建包，
+     * 走 GameProtocols 的客户端编码器。和配置阶段一样只把两层标签映射按键排序后比较。
+     *
+     * The play-phase update_tags: PlayerList.reloadResources builds it with
+     * serializeTagsToNetwork and the GameProtocols clientbound encoder writes it. As in the
+     * configuration phase only the two tag maps are sorted by key before comparing.
+     */
+    private static void playTags(Path file, LayeredRegistryAccess<RegistryLayer> layers, boolean record)
+            throws Exception {
+        var codec = GameProtocols.CLIENTBOUND_TEMPLATE
+                .bind(RegistryFriendlyByteBuf.decorator(layers.compositeAccess())).codec();
+        var packet = new ClientboundUpdateTagsPacket(TagNetworkSerialization.serializeTagsToNetwork(layers));
+        var body = Unpooled.buffer();
+        var stream = new ByteArrayOutputStream();
+        try {
+            codec.encode(body, packet);
+            var length = Unpooled.buffer(5);
+            try {
+                VarInt.write(length, body.readableBytes());
+                stream.write(ByteBufUtil.getBytes(length));
+            } finally {
+                length.release();
+            }
+            stream.write(ByteBufUtil.getBytes(body));
+        } finally {
+            body.release();
+        }
+        byte[] expected = stream.toByteArray();
+        if (record) {
+            Files.write(file, expected);
+            return;
+        }
+        byte[] actual = Files.readAllBytes(file);
+        byte[] left = playTagsCanonical(codec, expected);
+        byte[] right = playTagsCanonical(codec, actual);
+        int offset = Arrays.mismatch(left, right);
+        if (offset >= 0) {
+            throw new IllegalStateException(file + ": play update_tags differs at byte " + offset
+                    + " (" + expected.length + "/" + actual.length + " bytes)");
+        }
+        System.out.printf("%s: %d bytes, raw %s%n", file, actual.length,
+                Arrays.equals(expected, actual) ? "identical" : "identical after sorting the tag maps");
+    }
+
+    private static byte[] playTagsCanonical(
+            net.minecraft.network.codec.StreamCodec<ByteBuf, ? extends Packet<?>> codec, byte[] frame) {
+        var stream = Unpooled.wrappedBuffer(frame);
+        try {
+            var body = stream.readSlice(VarInt.read(stream));
+            if (stream.isReadable()) {
+                throw new IllegalStateException("trailing bytes after the play update_tags frame");
+            }
+            var packet = codec.decode(body);
+            if (!(packet instanceof ClientboundUpdateTagsPacket) || body.isReadable()) {
+                throw new IllegalStateException("expected one play update_tags, got " + packet.type());
+            }
+        } finally {
+            stream.release();
+        }
+        var canonical = frame.clone();
+        var copy = Unpooled.wrappedBuffer(canonical);
+        try {
+            VarInt.read(copy);
+            VarInt.read(copy);
+            tagMap(copy, group -> tagMap(group, members -> {
+                for (int ids = VarInt.read(members); ids > 0; ids--) {
+                    VarInt.read(members);
+                }
+            }));
+            if (copy.isReadable()) {
+                throw new IllegalStateException("trailing bytes in play update_tags");
+            }
+        } finally {
+            copy.release();
+        }
+        return canonical;
     }
 
     /**
