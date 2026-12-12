@@ -908,3 +908,73 @@ fn brushing_suspicious_sand_with_a_loot_table_counts_for_salvage_sherd() {
     assert!(criterion_done(&server, &client, id, "desert_well"));
     assert!(!criterion_done(&server, &client, id, "desert_pyramid"));
 }
+
+#[test]
+fn variant_advancements_record_exactly_the_cat_wolf_or_frog_interacted_with() {
+    use mc_bamboo_blocks::entity::{
+        JavaRandom,
+        mob::{cat, frog, wolf},
+    };
+
+    let (mut server, client) = settled();
+    let pos = Vec3::new(11.5, -59.0, 8.5);
+    let tree = AdvancementTree::global();
+    for (kind, item, id, count) in [
+        (
+            MobType::Cat,
+            items::COD,
+            "minecraft:husbandry/complete_catalogue",
+            11,
+        ),
+        (
+            MobType::Wolf,
+            items::BONE,
+            "minecraft:husbandry/whole_pack",
+            9,
+        ),
+        (
+            MobType::Frog,
+            items::LEAD,
+            "minecraft:husbandry/leash_all_frog_variants",
+            3,
+        ),
+    ] {
+        let index = tree.index(id).unwrap();
+        let names = tree.nodes[index].advancement.criterion_names();
+        assert_eq!(names.len(), count);
+        for (i, name) in names.iter().enumerate() {
+            hold(&server, &client, item);
+            server.tick();
+            let mut entity = Entity::by_mob_type(kind, pos);
+            entity.with_mob(|_, mob| match kind {
+                MobType::Cat => mob.cat.variant = cat::variant_id(name).unwrap(),
+                MobType::Wolf => mob.wolf.variant = wolf::variant_id(name).unwrap(),
+                MobType::Frog => mob.frog.variant = frog::Variant::from_name(name).unwrap(),
+                _ => unreachable!(),
+            });
+            let uid = server.region().entities.spawn(entity);
+            // 固定首次驯服抽签，避免测试偶尔失败。
+            // Fix the first taming roll to keep the interaction deterministic.
+            server
+                .region()
+                .entities
+                .with_mut(uid, |e| e.random = JavaRandom::new(0));
+            interact(&mut server, &client, uid, pos);
+            let player = server.player(&client);
+            let progress = player
+                .advancements
+                .progress
+                .get(&index)
+                .unwrap_or_else(|| panic!("{id} {name}"));
+            for (j, criterion) in names.iter().enumerate() {
+                assert_eq!(
+                    progress.is_criterion_done(criterion),
+                    j <= i,
+                    "{id} {name} {criterion}"
+                );
+            }
+            assert_eq!(progress.is_done(), i + 1 == count, "{id} {name}");
+            server.region().entities.remove(uid);
+        }
+    }
+}

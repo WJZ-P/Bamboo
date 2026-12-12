@@ -256,3 +256,22 @@
 已做：配方书的网络包（`recipe_book_settings` / `add` / `remove`，客户端的
 `recipe_book_change_settings` / `recipe_book_seen_recipe`，见 `recipe_book.rs`）、奖励配方写进玩家 NBT 的
 `recipeBook`、`/recipe`、`place_recipe`，以及工作台、锻造台和熔炉一类的 `recipe_crafted`。
+
+### 26.3 实体谓词核对
+
+逐份检查 1866 个官方进度文件的判据条件。以下 8 个进度用到实体组件或装备，包括玩家和伤害直接来源。它们的这些条件都能判定。
+
+| 进度 | 判定依据 |
+|---|---|
+| `husbandry/complete_catalogue` | 驯服猫的 `cat/variant`，11 个品种各一条 |
+| `husbandry/whole_pack` | 驯服狼的 `wolf/variant`，9 个品种各一条 |
+| `husbandry/leash_all_frog_variants` | 交互前手持拴绳，目标为青蛙，按 `frog/variant` 分 3 种 |
+| `husbandry/repair_wolf_armor` | 交互后身体槽为狼铠，`damage` 等于 0 |
+| `adventure/voluntary_exile` | 死者头槽是白旗，八层 `banner_patterns` 和 `item_name` 都相等 |
+| `adventure/overoverkill` | 伤害直接来源的主手持重锤 |
+| `adventure/walk_on_powder_snow_with_leather_boots` | 玩家脚槽穿皮革靴，另查脚下方块 |
+| `nether/distract_piglin` | 两种触发方式都排除四个护甲槽任一个穿着 `#piglin_safe_armor` 的玩家 |
+
+前三项的交互回归逐个核对 23 条判据和最终完成时机。实体组件按组件值相等判定，装备先取槽位，再对物品堆求值。猫、狼和青蛙的叫声、项圈颜色及其他生物的花色都不在官方进度的组件条件里。
+
+其余实体子条件包括实体类型（含标签、列表）、位置、距离，以及下列组合。`feed_snifflet`、`uh_oh` 和 `distract_piglin` 查幼年状态，`ride_a_boat_with_a_goat` 查载具和乘客，两条骑炽足兽进度查载具。三条望远镜进度查玩家视线，`lightning_rod_with_villager_no_fire` 查闪电引火数。以上核对范围限于官方判据。
