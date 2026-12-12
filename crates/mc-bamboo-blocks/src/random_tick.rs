@@ -74,18 +74,29 @@ fn tick_chunk_in(world: &mut World, chunk: ChunkPos, speed: i32) {
     if speed > 0 {
         let first = world.min_y() >> 4;
         let last = world.max_y() >> 4;
-        // 官方逐段问 `isRandomlyTicking`。这里一次问出整个区块的答案：绝大多数区块段
-        // 没有会随机刻的方块，逐段问就是每个区块每刻白查二十来次。
-        let mut ticking = world.randomly_ticking_sections(chunk);
-        for (index, section_y) in (first..=last).enumerate() {
-            if ticking & (1 << index) != 0 {
+        tick_sections(
+            first,
+            last,
+            world.randomly_ticking_sections(chunk),
+            |section_y| {
                 let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
                 tick_section(world, section_origin, speed);
-                // 刚跑的随机刻可能改了后面区块段里的方块（往上长、往上烧），
-                // 官方轮到那一段时看到的是改过之后的样子，所以重新问一次。
-                ticking = world.randomly_ticking_sections(chunk);
-            }
+                world.randomly_ticking_sections(chunk)
+            },
+        );
+    }
+}
+
+// 低段的随机刻会改动高段。每次取新掩码，只跳过已经走过的段。
+// A tick can change higher sections. Refresh the mask and skip only visited heights.
+fn tick_sections(first: i32, last: i32, mut mask: u32, mut tick: impl FnMut(i32) -> u32) {
+    while mask != 0 {
+        let index = mask.trailing_zeros();
+        let section_y = first + index as i32;
+        if section_y > last {
+            break;
         }
+        mask = tick(section_y) & u32::MAX.checked_shl(index + 1).unwrap_or(0);
     }
 }
 
@@ -380,6 +391,21 @@ pub fn random_tick(level: &mut dyn Level, ticks: &mut BlockTicks, pos: BlockPos)
     let mut world = World::new(level, ticks);
     tick_one(&mut world, pos);
     finish(world, InteractionResult::Pass)
+}
+
+#[test]
+fn random_sections_follow_live_masks_from_bottom_to_top() {
+    let mut seen = Vec::new();
+    tick_sections(-4, 27, 0b1010, |y| {
+        seen.push(y);
+        match y {
+            -3 => 0b0111,
+            _ => 0b10111 | (1 << 31),
+        }
+    });
+    assert_eq!(seen, [-3, -2, 0, 27]);
+    tick_sections(-4, 19, 1 << 24, |_| panic!("above build height"));
+    tick_sections(-4, 19, 0, |_| panic!("no ticking sections"));
 }
 
 #[cfg(test)]
