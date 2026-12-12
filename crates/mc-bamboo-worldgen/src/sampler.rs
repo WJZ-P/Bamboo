@@ -87,7 +87,29 @@ pub struct Context {
     beardifier: Option<Arc<Beardifier>>,
 }
 
+thread_local! {
+    static TERRAIN_CONTEXT: std::cell::Cell<Option<Context>> = const { std::cell::Cell::new(None) };
+}
+
 impl Context {
+    pub(crate) fn take_terrain(cache_count: usize) -> Self {
+        TERRAIN_CONTEXT
+            .take()
+            .unwrap_or_else(|| Self::new(cache_count))
+    }
+
+    pub(crate) fn recycle_terrain(mut self) {
+        // 只留下容量。格子各自保留缓冲，避免小体积和整柱反复交换容量。
+        // Keep each cell's own allocation so small volumes and full columns do not trade buffers.
+        self.beardifier = None;
+        for cell in &mut self.cells {
+            cell.value = f32::NAN;
+            cell.volume = None;
+            cell.buffer.clear();
+        }
+        TERRAIN_CONTEXT.set(Some(self));
+    }
+
     /// 开了缓存的上下文，和官方 `SamplerContext.builder().enableCaches()` 一样。
     pub fn new(cache_count: usize) -> Self {
         Self {
@@ -2511,6 +2533,29 @@ mod tests {
             | Sampler::SliceXz { input, .. } => unsliced(input),
             other => other,
         }
+    }
+
+    #[test]
+    fn recycled_terrain_keeps_buffers_but_no_sample_or_structure() {
+        let mut context = Context::new(1);
+        let volume = Volume::blocks((2, 1, 1), (0, 0, 0));
+        context.set_beardifier(Arc::new(Beardifier::empty()));
+        let cell = context.cell(0).unwrap();
+        cell.value = 7.0;
+        cell.volume = Some(volume);
+        cell.buffer = vec![2.0, 3.0];
+        let ptr = cell.buffer.as_ptr();
+        context.recycle_terrain();
+
+        let mut next = Context::take_terrain(2);
+        assert!(next.beardifier.is_none());
+        assert_eq!(next.cell(0).unwrap().buffer.as_ptr(), ptr);
+        assert!(next.cell(1).is_some());
+        let input = Sampler::Constant(9.0);
+        assert_eq!(sample_value_cached(&mut next, 0, &input, 0, 0, 0), 9.0);
+        let mut out = [0.0; 2];
+        sample_volume_cached(&mut next, 0, &input, &mut out, &volume);
+        assert_eq!(out, [9.0; 2]);
     }
 
     #[test]

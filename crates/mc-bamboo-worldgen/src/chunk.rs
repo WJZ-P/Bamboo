@@ -700,7 +700,7 @@ impl<'a> Generator<'a> {
             (16, density_height, 16),
             (chunk_x * 16, density_min_y, chunk_z * 16),
         );
-        let mut context = Context::new(self.cache_count);
+        let mut context = Context::take_terrain(self.cache_count);
         if let Some(beardifier) = beardifier {
             context.set_beardifier(std::sync::Arc::new(beardifier.clone()));
         }
@@ -799,6 +799,7 @@ impl<'a> Generator<'a> {
                 &mut post_processing,
             )?;
         }
+        context.recycle_terrain();
         crate::perf::pause();
         // 噪声设置比区块矮时（下界、末地），噪声那一截之外的段全是空气：官方 `doFill`
         // 只写噪声体积里的格子，地表规则和雕刻器也只在 `WorldGenerationContext` 范围内。
