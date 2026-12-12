@@ -2293,6 +2293,51 @@ fn loaded_raiders_rejoin_their_raid() {
 }
 
 #[test]
+fn summoned_anger_reads_the_remote_players_current_mode() {
+    use crate::PlayerId;
+    use crate::{
+        command::{self, CommandWorld},
+        global::Global,
+        player::Player,
+    };
+    use mc_bamboo_blocks::EntityIds;
+    use mc_bamboo_core::{DimId, Vec3};
+    use mc_bamboo_protocol::packet::play::GameMode;
+    let ids = EntityIds::new();
+    let mut home = Region::new(2, 20, false);
+    let mut nether = Region::new(2, 20, false);
+    home.use_entity_ids(ids.clone());
+    nether.use_entity_ids(ids.clone());
+    crate::island::relabel_dimension(&mut nether, DimId::Nether);
+    let uuid = uuid::Uuid::from_u128(77);
+    ids.claim_player(DimId::Nether, *uuid.as_bytes(), 2)
+        .unwrap();
+    nether.insert_player(Player::new(
+        PlayerId(2),
+        uuid,
+        "Remote".into(),
+        GameMode::Survival,
+        Default::default(),
+        Vec3::new(0.5, 65.0, 0.5),
+    ));
+    for (mode, target) in [
+        (GameMode::Survival, Some(2)),
+        (GameMode::Creative, None),
+        (GameMode::Adventure, Some(2)),
+        (GameMode::Spectator, None),
+    ] {
+        command::set_mode(&mut nether, PlayerId(2), mode);
+        command::console::on_console_command_in(
+            &mut Global::default(),
+            &mut CommandWorld::single(&mut home),
+            "summon minecraft:zombified_piglin 1 -60 1 {angry_at:[I;0,0,0,77],AngerTime:145}",
+        );
+        let mob = home.entities.iter().max_by_key(|e| e.id).unwrap();
+        assert_eq!(mob.kind.mob().unwrap().target, target, "{mode:?}");
+    }
+}
+
+#[test]
 fn disk_anger_resolves_an_entity_in_another_dimension_before_publication() {
     use crate::command::command_world::CommandWorld;
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};

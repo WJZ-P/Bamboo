@@ -189,10 +189,7 @@ pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
     if hooks.notify(
         Subject::of(entity, entity.kind.entity_type()),
         EntityEvent::Spawn(SpawnReason::Conversion),
-    ) || !world
-        .level()
-        .entities_table()
-        .claim_uuid(entity.uuid, entity.id)
+    ) || !world.level().entities_table().claim_entity(entity)
     {
         return false;
     }

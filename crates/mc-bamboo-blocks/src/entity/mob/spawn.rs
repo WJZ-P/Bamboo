@@ -364,7 +364,12 @@ impl SummonTree {
             .members
             .iter()
             .filter(|(_, fresh)| *fresh)
-            .map(|(e, _)| (e.uuid, (!e.removed).then_some(e.id)))
+            .map(|(e, _)| {
+                (
+                    e.uuid,
+                    (!e.removed).then(|| crate::entity::identity::Claim::entity(e)),
+                )
+            })
             .collect();
         if !world.level().entities_table().claim_tree(members) {
             return Err(SummonError::DuplicateUuid);

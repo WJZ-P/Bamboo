@@ -135,6 +135,7 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
         ..PlayerHealth::default()
     };
     player.dead = false;
+    player.publish_anger_target(&region.entities);
     player.use_item = None;
     player.weapon_use = None;
     player.sync.flying = player.game_mode == GameMode::Spectator;
@@ -204,6 +205,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
         ..PlayerHealth::default()
     };
     player.dead = false;
+    player.publish_anger_target(&region.entities);
     player.portal.cooldown = 0;
     player.use_item = None;
     player.weapon_use = None;

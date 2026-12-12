@@ -521,6 +521,7 @@ pub(crate) fn die_in(
     if player.dead || player.health.health > 0.0 {
         return None;
     }
+    player.publish_anger_target(parts.entities);
     if *parts.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_DEATH) != 0 {
         crate::plugin::death(parts.plugins, *parts.now, player, &source);
     }

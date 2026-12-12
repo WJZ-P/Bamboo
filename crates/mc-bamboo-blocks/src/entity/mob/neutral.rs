@@ -92,24 +92,18 @@ fn persistent_target(mob: &Mob) -> Option<[u8; 16]> {
 /// Living entity resolved at load, even if unsuitable as a combat target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LoadedTarget {
-    uid: EntityUid,
-    kind: Option<super::MobType>,
-    pub(super) attackable: bool,
+    pub(in crate::entity) uid: EntityUid,
+    pub(in crate::entity) kind: Option<super::MobType>,
+    pub(in crate::entity) attackable: bool,
 }
 
 impl LoadedTarget {
     /// 已发布生物，不加载区块。 / An already published mob, without loading chunks.
     pub fn mob(entity: &crate::entity::EntityPublic) -> Option<Self> {
-        let KindPublic::Mob(mob) = &entity.kind else {
+        if entity.removed || !matches!(entity.kind, KindPublic::Mob(_)) {
             return None;
-        };
-        (!entity.removed).then_some(Self {
-            uid: entity.uid,
-            kind: Some(mob.mob_type),
-            attackable: mob.is_alive()
-                && !mob.invulnerable
-                && mob.mob_type != super::MobType::Ghast,
-        })
+        }
+        crate::entity::identity::Claim::row(entity).living()
     }
 
     /// 已登录玩家的 `Mob.asValidTarget` 条件。 / Player conditions for `Mob.asValidTarget`.
@@ -448,6 +442,75 @@ pub(super) fn read_nbt(mob: &mut Mob, tag: &Tag) {
 mod tests {
     use super::*;
     use crate::entity::mob::MobType;
+
+    #[test]
+    fn new_mobs_resolve_anger_across_islands_and_dimensions() {
+        use crate::{
+            BlockTicks, World,
+            entity::{EntityIds, EntityStore, mob::spawn},
+            testing::TestLevel,
+        };
+        use mc_bamboo_core::{BlockPos, DimId, Vec3};
+        let ids = EntityIds::new();
+        let mut near = TestLevel::new();
+        near.set_entities(EntityStore::with_ids(ids.clone()));
+        let mut far = EntityStore::with_ids(ids.clone());
+        let mut nether = EntityStore::with_ids(ids.clone());
+        nether.set_dimension(DimId::Nether);
+        let uuid = 77u128.to_be_bytes();
+        let mut cow = Entity::cow(Vec3::new(4096.5, 65.0, 0.5));
+        cow.set_uuid(uuid);
+        let away = nether.spawn(cow.clone());
+        let local = far.spawn(cow);
+        assert_ne!(away, local);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut near, &mut ticks);
+        let pos = Vec3::new(0.5, 65.0, 0.5);
+        let fields = vec![
+            ("angry_at".to_owned(), Tag::IntArray(vec![0, 0, 0, 77])),
+            ("anger_end_time".to_owned(), Tag::Long(145)),
+        ];
+        let data = Tag::Compound(fields.clone());
+        let mut check = |expected| {
+            let tree =
+                spawn::prepare_summon(&mut world, "minecraft:zombified_piglin", pos, Some(&data))
+                    .unwrap();
+            let cmd = tree.add_to_world(&mut world).unwrap();
+            let egg = spawn::spawn_item_use_egg(
+                &mut world,
+                MobType::ZombifiedPiglin,
+                BlockPos::containing(pos),
+                false,
+                false,
+                None,
+                Some(&fields),
+            );
+            for uid in [cmd, egg] {
+                let e = world.entity(uid).unwrap();
+                let mob = e.kind.mob().unwrap();
+                assert_eq!(mob.anger.target, Some(uuid));
+                assert_eq!(mob.target, expected);
+            }
+        };
+        check(Some(local));
+        far.with_mut(local, |e| e.kind.mob_mut().unwrap().health = 0.0);
+        check(None);
+        let mut restored = far.get(local).unwrap();
+        restored.kind.mob_mut().unwrap().health = 5.0;
+        far.reload(local, restored.split());
+        check(Some(local));
+        far.remove(local);
+        check(Some(away));
+        nether.remove(away);
+        check(None);
+        ids.claim_player(DimId::End, uuid, 2).unwrap();
+        let mut end = EntityStore::with_ids(ids);
+        end.set_dimension(DimId::End);
+        for active in [true, false, true] {
+            end.update_player_target(&uuid, 2, active);
+            check(active.then_some(2));
+        }
+    }
 
     #[test]
     fn anger_lasts_until_the_end_time() {

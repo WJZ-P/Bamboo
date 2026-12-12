@@ -412,6 +412,17 @@ pub(crate) struct Player {
 }
 
 impl Player {
+    /// 只发布生成时解析仇恨需要的状态，不共享玩家表。
+    /// Publish only the eligibility needed for spawn-time anger references.
+    pub(crate) fn publish_anger_target(&self, entities: &mc_bamboo_blocks::entity::Entities) {
+        entities.update_player_target(
+            self.uuid.as_bytes(),
+            self.id.0,
+            !self.health.is_dead_or_dying()
+                && !matches!(self.game_mode, GameMode::Spectator | GameMode::Creative),
+        );
+    }
+
     pub(crate) fn new(
         id: PlayerId,
         uuid: Uuid,

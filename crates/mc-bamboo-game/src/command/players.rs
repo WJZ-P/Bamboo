@@ -464,6 +464,7 @@ pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode
     if let Some(player) = region.players.get_mut(&target) {
         player.previous_game_mode = Some(player.game_mode);
         player.game_mode = protocol;
+        player.publish_anger_target(&region.entities);
         player.sync.flying = flying;
     }
     let abilities = PlayerAbilities {

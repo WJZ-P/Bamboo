@@ -8,6 +8,7 @@
 //! design, section 4.3. Row slots keep their indices stable; [`EntityStore::snapshot`] lays
 //! out three parallel arrays for the parallel driver.
 
+use super::identity::Claim;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
@@ -2403,6 +2404,11 @@ impl EntityStore {
             *cache = fresh;
             *live = rebuilt;
         });
+        if let Some(row) = self.public_at(uid) {
+            self.ids
+                .identities(self.dimension)
+                .update(&row.uuid, Claim::row(row));
+        }
     }
 
     fn edit<R>(
@@ -2444,7 +2450,7 @@ impl EntityStore {
             );
             return Some(result);
         }
-        self.follow_uuid_change(old_uuid, &mut entity);
+        self.follow_identity_change(old_uuid, mob_public.as_deref(), &mut entity);
         let new = entity.split_reusing(mob_public);
         let new_chunk = new.public.chunk_position();
         if old_chunk != new_chunk {
@@ -2486,21 +2492,34 @@ impl EntityStore {
         Some(result)
     }
 
-    /// 整行修改或取放之间改了已登记实体的 UUID 时让登记表跟着换；新值已被占用就换回原值。
-    /// 官方加入世界后不再改 UUID（`/data` 会换回去），这里只服务夹具和测试；没改时只比一次。
-    ///
-    /// Move the registry claim when a whole-row edit or a take/put cycle changed a
-    /// registered entity's UUID, keeping the old one if the new value is taken. Vanilla
-    /// never changes a UUID after admission (`/data` restores it), so this serves fixtures
-    /// and tests; an unchanged UUID costs one comparison.
-    fn follow_uuid_change(&self, old: [u8; 16], entity: &mut Entity) {
-        if entity.uuid == old || self.registered_uid(&old) != Some(entity.id) {
+    /// 只在活物状态或 UUID 改变时写维度登记表。UUID 冲突时保留旧值。
+    /// Update the dimension registry only on eligibility or UUID changes, retaining the old UUID on conflict.
+    fn follow_identity_change(
+        &self,
+        old: [u8; 16],
+        prior: Option<&super::mob::MobPublic>,
+        entity: &mut Entity,
+    ) {
+        if entity.uuid == old {
+            if let Some(before) = prior
+                && let Some(after) = entity.kind.mob()
+                && (before.is_alive() != (after.health > 0.0)
+                    || before.invulnerable != after.invulnerable
+                    || before.mob_type != after.mob_type)
+            {
+                self.ids
+                    .identities(self.dimension)
+                    .update(&old, Claim::entity(entity));
+            }
+            return;
+        }
+        if self.registered_uid(&old) != Some(entity.id) {
             return;
         }
         self.release_uuid(old, entity.id);
-        if !self.claim_uuid(entity.uuid, entity.id) {
+        if !self.claim_entity(entity) {
             entity.set_uuid(old);
-            self.claim_uuid(old, entity.id);
+            self.claim_entity(entity);
         }
     }
 
@@ -3037,8 +3056,12 @@ impl EntityStore {
         // 和 `put` 一样：算阶段换了身份时登记表跟着换；没换时只比一次。
         // As in `put`: a changed identity moves the registry claim; an unchanged one
         // costs one comparison.
-        if let Some(old) = self.slots[row].as_ref().map(|entry| entry.public.uuid) {
-            self.follow_uuid_change(old, &mut entity);
+        if let Some(entry) = self.slots[row].as_ref() {
+            let old = match &entry.public.kind {
+                KindPublic::Mob(mob) => Some(mob.as_ref()),
+                _ => None,
+            };
+            self.follow_identity_change(entry.public.uuid, old, &mut entity);
         }
         let watching = !self.watched_sections.is_empty();
         let recorded = self.boxes[row];
@@ -3150,6 +3173,13 @@ impl EntityStore {
         debug_assert_eq!(rows.len(), state.len());
         let mut orders = SectionOrders::new(rows.len());
         for ((row, public), state) in rows.iter().copied().zip(public).zip(state) {
+            if let Some(old) = self.slots[row].as_ref()
+                && Claim::row(&old.public) != Claim::row(&public)
+            {
+                self.ids
+                    .identities(self.dimension)
+                    .update(&public.uuid, Claim::row(&public));
+            }
             self.replace_row(row, EntityRow { public, state }, true, None, &mut orders);
         }
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
@@ -3259,7 +3289,7 @@ impl EntityStore {
             }
         }
         let uid = entity.id;
-        if !entity.removed && (entity.uuid_reserved || self.claim_uuid(entity.uuid, uid)) {
+        if !entity.removed && (entity.uuid_reserved || self.claim_entity(&entity)) {
             self.queue_spawn(entity.split(), next_section_order());
         }
         uid
@@ -3304,7 +3334,41 @@ impl EntityStore {
     /// 为加入此维度的实体登记 UUID。
     /// Claim a UUID for an entity entering this dimension.
     pub fn claim_uuid(&self, uuid: [u8; 16], uid: EntityUid) -> bool {
-        self.ids.identities(self.dimension).claim(uuid, uid)
+        self.ids
+            .identities(self.dimension)
+            .claim(uuid, Claim::plain(uid))
+    }
+
+    pub(in crate::entity) fn claim_entity(&self, entity: &Entity) -> bool {
+        self.ids
+            .identities(self.dimension)
+            .claim(entity.uuid, Claim::entity(entity))
+    }
+
+    fn claim_row(&self, row: &EntityPublic) -> bool {
+        self.ids
+            .identities(self.dimension)
+            .claim(row.uuid, Claim::row(row))
+    }
+
+    /// 只在玩家上线、换模式、死亡和重生时更新跨岛可攻击性。
+    /// Refresh remote player eligibility at admission, game mode changes, death and respawn.
+    pub fn update_player_target(&self, uuid: &[u8; 16], uid: EntityUid, attackable: bool) {
+        self.ids
+            .identities(self.dimension)
+            .player(uuid, uid, attackable);
+    }
+
+    /// 生成时在本维度优先解析 UUID。首次命中的不是活物时也停止查找。
+    /// Resolve a fresh spawn's reference locally first. A non-living match also ends the search.
+    pub(crate) fn spawn_anger_target(
+        &self,
+        uuid: &[u8; 16],
+    ) -> Option<super::mob::neutral::LoadedTarget> {
+        std::iter::once(self.dimension.index())
+            .chain((0..DimId::COUNT).filter(|&index| index != self.dimension.index()))
+            .find_map(|index| self.ids.dimensions[index].get()?.lookup(uuid))
+            .and_then(Claim::living)
     }
 
     /// 实体离开维度时释放自己的 UUID。
@@ -3313,7 +3377,7 @@ impl EntityStore {
         self.ids.identities(self.dimension).release(uuid, uid);
     }
 
-    pub(crate) fn claim_tree(&self, members: Vec<([u8; 16], Option<EntityUid>)>) -> bool {
+    pub(in crate::entity) fn claim_tree(&self, members: Vec<([u8; 16], Option<Claim>)>) -> bool {
         self.ids.identities(self.dimension).claim_tree(members)
     }
 
@@ -3367,7 +3431,7 @@ impl EntityStore {
         let mut row = self.seed_loaded_row(row);
         Self::finish_read_anger(&mut row);
         row.public.removed = false;
-        if self.claim_uuid(row.public.uuid, uid) {
+        if self.claim_row(&row.public) {
             self.queue_spawn(row, next_section_order());
         }
         uid
@@ -3897,7 +3961,7 @@ impl EntityStore {
 
     /// 移入另一维度时登记现有身份和编号。 / Admit an existing identity into another dimension.
     pub fn admit_row(&mut self, row: EntityRow) -> bool {
-        if self.claim_uuid(row.public.uuid, row.public.uid) {
+        if self.claim_row(&row.public) {
             self.insert_row_preserving(row);
             true
         } else {
@@ -3997,7 +4061,7 @@ impl EntityStore {
                 // 取出期间（对拍夹具的整行修改）换了身份时，登记表跟着换。
                 // A changed identity while taken (an oracle fixture's whole-row edit)
                 // moves the registry claim.
-                self.follow_uuid_change(slot.uuid, &mut entity);
+                self.follow_identity_change(slot.uuid, slot.mob_public.as_deref(), &mut entity);
                 (slot.row, slot.mob_public, Some(slot.section))
             }
             None => (self.allocate_slot(), None, None),
@@ -5033,7 +5097,7 @@ impl EntityStore {
             {
                 continue;
             }
-            if self.claim_uuid(row.public.uuid, uid) {
+            if self.claim_row(&row.public) {
                 fresh.insert(old, uid);
                 accepted.push(row);
             }
@@ -5098,7 +5162,7 @@ impl EntityStore {
                     ids.identities(*dim)
                         .release(row.public.uuid, row.public.uid);
                 }
-                if !self.claim_uuid(row.public.uuid, row.public.uid) {
+                if !self.claim_row(&row.public) {
                     entities.persistent_data.remove(&row.public.uid);
                     continue;
                 }

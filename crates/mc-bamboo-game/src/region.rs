@@ -619,6 +619,7 @@ impl Region {
         if player.push_order == 0 {
             player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
+        player.publish_anger_target(&self.entities);
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);

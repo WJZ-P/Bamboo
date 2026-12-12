@@ -5075,12 +5075,8 @@ impl<'a> World<'a> {
         self.level.prepare_entity(entity)
     }
 
-    /// 生成时读取实体数据，在它首次加入世界前恢复仇恨目标。只查这个世界能看到的岛，
-    /// 不像读盘交付那样跨岛、跨维度（见 README 已知限制）。
-    ///
-    /// Restore anger while loading entity data, before its first insertion. Only the
-    /// islands this world can see are searched, unlike disk delivery, which crosses
-    /// islands and dimensions (see the README limits).
+    /// 入表前恢复仇恨目标。本岛优先，再按维度登记解析远端活物。
+    /// Resolve anger before admission, checking local views before remote living identities.
     pub fn restore_loaded_anger(&self, entity: &mut Entity) {
         if !entity
             .kind
@@ -5096,6 +5092,7 @@ impl<'a> World<'a> {
                     .find(|player| player.uuid == Some(uuid))
                     .map(crate::entity::mob::neutral::LoadedTarget::player)
                     .or_else(|| self.level.loaded_anger_target(&uuid))
+                    .or_else(|| self.level.entities_table().spawn_anger_target(&uuid))
             });
             mob.prepare_loaded_anger(self.game_time(), self.difficulty_id(), found);
             crate::entity::mob::neutral::finish_read(me, mob);
