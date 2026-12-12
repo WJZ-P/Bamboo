@@ -8,9 +8,7 @@
 
 use std::sync::Arc;
 
-use mc_bamboo_auth::{
-    AuthError, Profile, ServerKeyPair, Timeouts, has_joined, random_challenge, server_id_hash,
-};
+use mc_bamboo_auth::{AuthError, Profile, ServerKeyPair, random_challenge, server_id_hash};
 use mc_bamboo_protocol::{
     frame::append_frame,
     packet::login::{
@@ -186,12 +184,11 @@ async fn authenticate(
         .prevent_proxy_connections
         .then(|| connection.peer_ip())
         .flatten();
-    let url = &shared.config.session_server_url;
-    let timeouts = Timeouts {
-        connect: shared.config.auth_connect_timeout,
-        read: shared.config.auth_read_timeout,
+    let verified = match &shared.services {
+        Some(services) => services.verify(&name, &digest, ip).await,
+        None => Err(AuthError::Unavailable("online services disabled".into())),
     };
-    match has_joined(url, &name, &digest, ip, timeouts).await {
+    match verified {
         Ok(profile) => {
             info!("UUID of player {} is {}", profile.name, profile.uuid);
             Ok(Some(profile))

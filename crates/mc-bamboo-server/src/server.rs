@@ -16,9 +16,7 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use mc_bamboo_auth::{
-    ProfileKeySchedule, ServerKeyPair, Timeouts, fetch_profile_keys, public_keys_url,
-};
+use mc_bamboo_auth::{ProfileKeySchedule, ProfileLookup, ServerKeyPair, Timeouts};
 use mc_bamboo_data::{registries, world_registries};
 use mc_bamboo_game::{
     Inbound, InboundReceiver, InboundSender, ServiceProfileKeys, World, WorldConfig,
@@ -391,6 +389,9 @@ pub(crate) struct Shared {
     /// The keys Mojang uses to sign player public keys. Connection tasks write them.
     /// The world thread only reads.
     pub(crate) profile_keys: Arc<ServiceProfileKeys>,
+    /// 正版模式的登录、证书和名字查询共用一份服务地址。
+    /// Shared online service endpoints.
+    pub(crate) services: Option<Arc<ProfileLookup>>,
     /// 第一次取钥（成功或失败）结束时变成 `true`。登录在这之前等着。
     ///
     /// Becomes `true` when the first key fetch finishes, successfully or not.
@@ -757,6 +758,15 @@ impl Server {
             mc_bamboo_plugin::discover_all(&plugins_dir)
         };
         let shared = Arc::new(Shared {
+            services: config.online_mode.then(|| {
+                Arc::new(ProfileLookup::new(
+                    &config.session_server_url,
+                    Timeouts {
+                        connect: config.auth_connect_timeout,
+                        read: config.auth_read_timeout,
+                    },
+                ))
+            }),
             management: config
                 .management
                 .as_ref()
@@ -887,15 +897,11 @@ impl Server {
             .flatten();
         let link = config.dev_restart.clone();
         let keys = Arc::clone(&self.shared.profile_keys);
-        let lookup = self.shared.config.online_mode.then(|| {
+        let lookup = self.shared.services.clone().map(|profiles| {
             let timeouts = Timeouts {
                 connect: self.shared.config.auth_connect_timeout,
                 read: self.shared.config.auth_read_timeout,
             };
-            let profiles = Arc::new(mc_bamboo_auth::ProfileLookup::new(
-                &self.shared.config.session_server_url,
-                timeouts,
-            ));
             let runtime = tokio::runtime::Handle::current();
             // 名字决定本条命令的目标。只在缓存未命中时等连接层，给发现和查询各留一轮时限。
             // The name selects this command's target. Wait only on a cache miss, allowing
@@ -1051,11 +1057,14 @@ impl Server {
             error!(%error, "failed to start the world thread");
             world_stopped.cancel();
         }
-        if shared.config.online_mode {
+        if let Some(services) = shared.services.clone() {
             let refreshing = Arc::clone(&shared);
             let stop = cancel.clone();
             tokio::spawn(async move {
-                refresh_profile_keys(refreshing, stop).await;
+                tokio::select! {
+                    () = services.refresh_discovery() => {},
+                    () = refresh_profile_keys(refreshing, stop, &services) => {},
+                }
             });
         }
 
@@ -1218,35 +1227,40 @@ pub(crate) async fn ensure_profile_keys(shared: &Arc<Shared>) {
 ///
 /// Fetches Mojang's public keys in the background. Failures back off like `RetryableFetch`,
 /// and a success refreshes after 24 hours. The world thread never touches the network.
-async fn refresh_profile_keys(shared: Arc<Shared>, cancel: CancellationToken) {
+async fn refresh_profile_keys(
+    shared: Arc<Shared>,
+    cancel: CancellationToken,
+    services: &ProfileLookup,
+) {
+    let mut has_keys = false;
     let mut schedule = ProfileKeySchedule::default();
     loop {
         if cancel.is_cancelled() {
             mark_keys_ready(&shared);
             return;
         }
-        let url = public_keys_url(&shared.config.session_server_url);
-        let timeouts = Timeouts {
-            connect: shared.config.auth_connect_timeout,
-            read: shared.config.auth_read_timeout,
-        };
-        let delay = match fetch_profile_keys(&url, timeouts).await {
+        match services.profile_keys().await {
             Ok(keys) => {
                 if shared.profile_keys.replace(&keys) {
                     let players = shared.players.lock().expect("玩家表的锁不应该中毒");
                     shared.refresh_status(&players);
-                    schedule.after_success()
+                    has_keys = true;
                 } else {
                     warn!(
                         "discarding Mojang profile keys because one of them is not an RSA public key"
                     );
-                    schedule.after_failure()
                 }
             }
             Err(error) => {
                 warn!(%error, "could not fetch Mojang profile keys; will retry");
-                schedule.after_failure()
             }
+        };
+        // 上次的结果还在时，刷新失败也沿用一天的间隔。
+        // Cached results keep the daily refresh interval even after a failed request.
+        let delay = if has_keys {
+            schedule.after_success()
+        } else {
+            schedule.after_failure()
         };
         mark_keys_ready(&shared);
         let stop = tokio::select! {

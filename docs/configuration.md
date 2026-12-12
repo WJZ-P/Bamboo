@@ -418,8 +418,14 @@ GameSpy4 查询每 30 秒清扫上一周期签发的挑战。26.3 用 `Date.getT
 
 ### 不在文件里的项
 
-- `session_server_url`（Mojang 的 `hasJoined` 地址）只给测试用，留在 `ServerConfig`
-  里由代码指定，不开放给用户改。
+- 在线模式默认从 `https://discovery.minecraftservices.com/minecraft/client` 发现三个服务地址。
+  在 `discovery` 下分别读 `authentication.endpoints.getPublicKeys.uri`、
+  `session.endpoints.verify.uri` 和 `profiles.endpoints.getByName.uri`。生产环境只接受 HTTPS。
+  官方先读虚拟机系统属性 `minecraft.api.env`（忽略大小写的 `prod` 或 `staging`），
+  无法识别才读 `minecraft.api.discovery.host` 指定的完整地址，二者都没有就用生产环境。
+  这些属性不属于环境变量或 `server.properties`。Bamboo 沿用生产环境，不模拟虚拟机属性。
+  本地测试可由代码指定 `ServerConfig.session_server_url`，此时直接访问该会话地址，
+  只从同源的 `/publickeys` 取公钥，按需从同源的 `/minecraft/client` 发现名字查询地址。
 - 四份管理名单（`ops.json`、`banned-players.json`、`banned-ips.json`、
   `whitelist.json`）和档案缓存 `usercache.json` 固定在服务器目录里，不单独配置。
 - `BAMBOO_PROFILE=<秒>`（剖析器）和 `BAMBOO_TEST_LOADED=1`（测试走已加载模式）

@@ -928,17 +928,17 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （时间是现在、盐是 0、已读列表是空的）。全零 UUID 的系统消息（不带签名的 `chat_command`）仍是 `disguised_chat`。
   不可信的广播日志带 `[Not Secure]`，格式和官方 `PlayerList.logChatMessage` 一样。
   `enforce-secure-profile` 默认 true，但只在 `online_mode` 打开、并且服务公钥已经能验玩家钥匙时才生效
-  （官方是发现文档里的 `getPublicKeys`，正式环境是 `https://api.minecraftservices.com/publickeys`；
-  session host 不是 `sessionserver.mojang.com` 时改问同一个源，这样探针不访问外网）。
+  （登录、服务公钥、管理命令查名字共用生产环境发现文档，分别取 `verify`、`getPublicKeys`、`getByName`）。
   生效时 `login` 和状态 JSON 的 `enforcesSecureChat` 为 true，钥匙后来才到也会立刻按这个判断。
   `chat_session_update` 用 `SHA1withRSA` 验玩家公钥（过期时间、公钥 DER、Mojang 的签名必须属于这名玩家），
   失败按官方翻译键断开。验过之后广播只有 `INITIALIZE_CHAT` 的 `player_info_update`。
   签名聊天和带 `message` 参数的签名命令（`/say`、`/me`、`/msg`）走消息链和 `LastSeenMessages`：
   链断了、签名错了、时间倒退只给发送者发红色系统消息；已读窗口不合法则断开。
   合法的签名消息按接收者打包成 `player_chat`，对方客户端能验过。
-  取公钥在连接任务里按 authlib `RetryableFetch` 重试：失败后 5、10、20、40、80、160 分钟，之后一直是 320 分钟，没有次数上限；
-  成功后 24 小时再刷新。第一次不论成败都放行登录。失败时保留上一份钥匙，安全聊天保持关闭、服务器照常开。
-  没有发现文档。离线模式不去取公钥。
+  发现文档和公钥在连接任务中独立刷新。首次成功前分别从 1 分钟和 5 分钟开始，失败时等待时间逐次翻倍，
+  分别封顶 64 和 320 分钟。成功后每 24 小时刷新，刷新失败保留上一份结果。
+  公钥首次请求结束就放行登录，安全聊天等公钥到达才启用。会话地址不可用时按认证服务不可用处理。
+  离线模式不访问这些服务。发现地址的选择见[配置说明](docs/configuration.md)。
   外部文本过滤两个版本均已决定不做。`text-filtering-config` 和 `text-filtering-version` 只保留原值，不生效，不向外部服务发送玩家文本。没有独立举报处理。`delete_chat` 的编码在，原版专用服务器不会发，这里也不发。
   所有非 overlay 的系统消息（命令成功/失败与错误位置、给其他 OP 的 `chat.type.admin`、加入/离开提示、
   `/gamerule`、`/random`、签名命令被拒等）都照官方 `ServerPlayer.sendSystemMessage` 看可见性：
