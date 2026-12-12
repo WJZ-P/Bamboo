@@ -366,6 +366,21 @@ impl MaterialRules {
         } else {
             &[]
         };
+        // 同一高度的各列共用规则入口。超过内置高度的部分从头求值。
+        // All columns share an entry at each height. Taller custom levels start at step zero above the table.
+        let mut entries = [0; 384];
+        for (dy, entry) in entries
+            .iter_mut()
+            .take(settings.height as usize)
+            .enumerate()
+        {
+            *entry = height_entry(
+                &self.steps,
+                settings.min_y,
+                settings.height,
+                settings.min_y.wrapping_add(dy as i32),
+            );
+        }
         let mut scan = Scan::new(
             self,
             system,
@@ -438,7 +453,11 @@ impl MaterialRules {
                     let stone_depth_below = y.wrapping_sub(min_y_stone).wrapping_add(1);
                     scan.update_y(stone_depth_above, stone_depth_below, water_height, y);
                     if y >= settings.min_y && y < settings.min_y + settings.height {
-                        let state = self.apply(&mut scan, context, block_x, y, block_z);
+                        let entry = entries
+                            .get((y - settings.min_y) as usize)
+                            .copied()
+                            .unwrap_or(0);
+                        let state = self.apply(&mut scan, context, entry);
                         if state != NO_STATE {
                             layer_set(layers, settings.min_y, x, y, z, state);
                             // 扫描只替换非空方块，仅移除原列顶时可能改变高度。
@@ -548,7 +567,7 @@ impl MaterialRules {
         )?;
         scan.update_xz(x, z, surface_gradient_x, surface_gradient_z);
         scan.update_y(1, 1, water_height, y);
-        let state = self.apply(&mut scan, context, x, y, z);
+        let state = self.apply(&mut scan, context, 0);
         for buffer in scan.veins {
             context.release(buffer.density);
             context.release(buffer.richness);
@@ -558,8 +577,8 @@ impl MaterialRules {
     }
 
     /// `RuleEvaluator.tryApply`。
-    fn apply(&self, scan: &mut Scan<'_>, context: &mut Context, x: i32, y: i32, z: i32) -> u32 {
-        let mut pc = 0;
+    fn apply(&self, scan: &mut Scan<'_>, context: &mut Context, mut pc: usize) -> u32 {
+        let (x, y, z) = (scan.block_x, scan.block_y, scan.block_z);
         loop {
             if let Some(&next) = scan.next_step.get(pc) {
                 pc = next;
@@ -977,6 +996,46 @@ impl System {
             positional,
         })
     }
+}
+
+// 只跳过由高度决定的前缀。随机过渡带和依赖列状态的条件必须留在原位。
+// Stop at the first random transition or condition that depends on column state.
+fn height_entry(steps: &[RuleStep], min_y: i32, height: i32, y: i32) -> usize {
+    let mut pc = 0;
+    while let Some(RuleStep::Condition {
+        node,
+        inverted,
+        skip_to,
+    }) = steps.get(pc)
+    {
+        let result = match node {
+            CondNode::VerticalGradient {
+                true_at_and_below,
+                false_at_and_above,
+                ..
+            } => {
+                if y <= true_at_and_below.resolve(min_y, height) {
+                    true
+                } else if y >= false_at_and_above.resolve(min_y, height) {
+                    false
+                } else {
+                    break;
+                }
+            }
+            CondNode::YAbove {
+                anchor,
+                add_stone_depth: false,
+                surface_depth_multiplier: 0,
+            } => y >= anchor.resolve(min_y, height),
+            _ => break,
+        };
+        pc = if result == *inverted {
+            *skip_to
+        } else {
+            pc + 1
+        };
+    }
+    pc
 }
 
 // 官方 `BiomeCondition.compile` 先判无交集。常量条件不能查群系，否则会推进 R 树的 lastResult。
@@ -1769,6 +1828,43 @@ mod tests {
             .unwrap();
             assert!(matches!(node, CondNode::Hole));
             assert_eq!(inverted, expected);
+        }
+    }
+
+    #[test]
+    fn height_entries_preserve_both_gradient_transitions() {
+        let gradient = |low, high, inverted, skip_to| RuleStep::Condition {
+            node: CondNode::VerticalGradient {
+                true_at_and_below: low,
+                false_at_and_above: high,
+                random: PositionalFactory::Legacy { seed: 0 },
+            },
+            inverted,
+            skip_to,
+        };
+        let steps = [
+            gradient(Anchor::AboveBottom(0), Anchor::AboveBottom(3), false, 2),
+            RuleStep::Block(1),
+            gradient(Anchor::BelowTop(3), Anchor::BelowTop(0), true, 4),
+            RuleStep::Block(2),
+            RuleStep::Condition {
+                node: CondNode::YAbove {
+                    anchor: Anchor::Absolute(0),
+                    add_stone_depth: false,
+                    surface_depth_multiplier: 0,
+                },
+                inverted: false,
+                skip_to: 6,
+            },
+            RuleStep::Block(3),
+            RuleStep::Condition {
+                node: CondNode::Hole,
+                inverted: false,
+                skip_to: 7,
+            },
+        ];
+        for (y, expected) in (-5..5).zip([1, 0, 0, 6, 6, 5, 5, 2, 2, 3]) {
+            assert_eq!(height_entry(&steps, -5, 10, y), expected, "y={y}");
         }
     }
 
