@@ -12,6 +12,7 @@ pub mod message;
 pub mod particle;
 pub mod primitives;
 pub mod scoreboard;
+mod slot_source;
 
 use crate::{
     ErrorArg, ParseError, Value,
@@ -893,14 +894,8 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
         // command belongs to.
         let name = id.to_registry_name();
         return match mc_bamboo_loot::data::current_slot_source(&name) {
-            Some(source) => slot_source_from_tag(&mc_bamboo_loot::json_to_tag(&source), Some(name))
-                .map(Value::SlotSource)
-                .ok_or_else(|| {
-                    ParseError::text(
-                        "argument.resource_or_id.failed_to_parse",
-                        "unsupported slot source",
-                    )
-                }),
+            Some(source) => slot_source::from_tag(&mc_bamboo_loot::json_to_tag(&source), Some(name))
+                .map(Value::SlotSource),
             None => Err(ParseError::with_args(
                 "argument.resource_or_id.no_such_element",
                 [
@@ -916,159 +911,7 @@ fn parse_slot_source(reader: &mut StringReader) -> Result<Value, ParseError> {
     };
     // 内联来源没有注册名（`Holder.getRegisteredNameIfPresent` 为空）。
     // An inline source has no registered name.
-    slot_source_from_tag(&tag, None)
-        .map(Value::SlotSource)
-        .ok_or_else(|| {
-            ParseError::text(
-                "argument.resource_or_id.failed_to_parse",
-                "unsupported slot source",
-            )
-        })
-}
-
-/// 名字引用的来源（`SlotSources.CODEC` 是持有者编解码，里层的 `slot_source` 也能写名字）
-/// 最多套这么多层；数据包里互相引用成环的来源到这里就按解不出处理。
-///
-/// How deep sources referred to by name may nest (`SlotSources.CODEC` is a holder codec, so
-/// an inner `slot_source` may be a name too); sources that refer to each other in a cycle
-/// stop here and fail to decode.
-const MAX_SLOT_SOURCE_DEPTH: u32 = 64;
-
-/// 容器范围、空来源、分组、`filtered`、`limit_slots` 和 `contents` 解成来源树，同时把
-/// 顶层槽位按顺序平铺进 `ids`（重复项按 `SlotCollection.concat` 保留）。`filtered` /
-/// `limit_slots` 先展开里面的来源，再登记套在这一段编号上的变换；`contents` 不登记平铺的
-/// 变换，用到它的来源走树。
-///
-/// Container ranges, empty sources, groups, `filtered`, `limit_slots` and `contents` parse
-/// into a source tree while the top-level slots are flattened into `ids` in order
-/// (duplicates kept like `SlotCollection.concat`). `filtered` / `limit_slots` expand their
-/// inner source first, then record the transform over that span of ids; `contents` records
-/// no flat transform, and a source using it goes through the tree.
-fn collect_slot_ranges(
-    tag: &mc_bamboo_nbt::Tag,
-    ids: &mut Vec<i32>,
-    transforms: &mut Vec<crate::value::SlotTransform>,
-    depth: u32,
-) -> Option<SlotNode> {
-    use crate::value::{SlotTransform, SlotTransformKind};
-    use mc_bamboo_nbt::Tag;
-    if depth > MAX_SLOT_SOURCE_DEPTH {
-        return None;
-    }
-    match tag {
-        Tag::List(terms) => terms
-            .iter()
-            .map(|term| collect_slot_ranges(term, ids, transforms, depth + 1))
-            .collect::<Option<Vec<_>>>()
-            .map(SlotNode::Group),
-        Tag::String(name) => {
-            let id = Identifier::parse(name)?;
-            let source = mc_bamboo_loot::data::current_slot_source(&id.to_registry_name())?;
-            collect_slot_ranges(
-                &mc_bamboo_loot::json_to_tag(&source),
-                ids,
-                transforms,
-                depth + 1,
-            )
-        }
-        Tag::Compound(entries) => {
-            let field = |name| {
-                entries
-                    .iter()
-                    .find(|(key, _)| key == name)
-                    .map(|(_, tag)| tag)
-            };
-            let mut wrap = |kind: SlotTransformKind| {
-                let source = field("slot_source")?;
-                let start = ids.len();
-                let inner = collect_slot_ranges(source, ids, transforms, depth + 1)?;
-                transforms.push(SlotTransform {
-                    range: start..ids.len(),
-                    kind: kind.clone(),
-                });
-                Some(SlotNode::Transform(Box::new(inner), kind))
-            };
-            let Some(Tag::String(kind)) = field("type") else {
-                return None;
-            };
-            match kind.strip_prefix("minecraft:").unwrap_or(kind) {
-                "empty" => Some(SlotNode::Group(Vec::new())),
-                "filtered" => {
-                    let tag = field("item_filter")?;
-                    let predicate = mc_bamboo_loot::ItemPredicate::parse_tag(tag).ok()?;
-                    wrap(SlotTransformKind::Filter {
-                        tag: tag.clone(),
-                        predicate: std::sync::Arc::new(predicate),
-                    })
-                }
-                // `LimitSlotSource`：`limit` 是 `ExtraCodecs.POSITIVE_INT`。
-                // `LimitSlotSource`: `limit` is `ExtraCodecs.POSITIVE_INT`.
-                "limit_slots" => match field("limit").and_then(codec_int) {
-                    Some(limit) if limit >= 1 => wrap(SlotTransformKind::Limit(limit)),
-                    _ => None,
-                },
-                // `ContentsSlotSource`：`component` 照 `ContainerComponentManipulators.CODEC`
-                // 只认三种容器组件。
-                // `ContentsSlotSource`: `component` follows `ContainerComponentManipulators.CODEC`,
-                // only the three container components.
-                "contents" => {
-                    let Some(Tag::String(component)) = field("component") else {
-                        return None;
-                    };
-                    let component = Identifier::parse(component)?.to_registry_name();
-                    let kind =
-                        mc_bamboo_protocol::components::contents::ContentsKind::by_registry_name(
-                            &component,
-                        )?;
-                    let inner =
-                        collect_slot_ranges(field("slot_source")?, ids, transforms, depth + 1)?;
-                    Some(SlotNode::Contents(Box::new(inner), kind))
-                }
-                "group" => match field("terms") {
-                    Some(terms @ Tag::List(_)) => {
-                        collect_slot_ranges(terms, ids, transforms, depth + 1)
-                    }
-                    _ => None,
-                },
-                // `RangeSlotSource`：`source` 缺省是 `container`（命令的目标）；平铺的 `ids` 只收
-                // 目标自己的范围。
-                // `RangeSlotSource`: `source` defaults to `container` (the command's target); the
-                // flat `ids` only take the target's own ranges.
-                "slot_range" => {
-                    let holder = match field("source") {
-                        None => crate::value::SlotHolder::Container,
-                        Some(Tag::String(name)) => crate::value::SlotHolder::by_name(name)?,
-                        Some(_) => return None,
-                    };
-                    let Some(Tag::String(range)) = field("slots") else {
-                        return None;
-                    };
-                    let range = mc_bamboo_data::slot_ranges::slots_of(range)?;
-                    if holder == crate::value::SlotHolder::Container {
-                        ids.extend_from_slice(range);
-                    }
-                    Some(SlotNode::Slots(range.to_vec(), holder))
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
-/// 解一个槽位来源标签；用到 `contents` 时留下来源树。
-///
-/// Parse one slot source tag, keeping the tree when `contents` is used.
-fn slot_source_from_tag(tag: &mc_bamboo_nbt::Tag, name: Option<String>) -> Option<SlotSourceInput> {
-    let mut ids = Vec::new();
-    let mut transforms = Vec::new();
-    let tree = collect_slot_ranges(tag, &mut ids, &mut transforms, 0)?;
-    Some(SlotSourceInput {
-        ids,
-        name,
-        transforms,
-        tree: tree.needs_tree().then(|| std::sync::Arc::new(tree)),
-    })
+    slot_source::from_tag(&tag, None).map(Value::SlotSource)
 }
 
 /// `Codec.INT` 读 NBT 数值：任何数值标签都按 `Number.intValue` 取整数（长整数截低 32 位，

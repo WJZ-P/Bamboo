@@ -14,6 +14,21 @@ use mc_bamboo_command::{StringReader, Value, argument::entity::parse_entity, per
 use serde_json::Value as Json;
 
 const ARGUMENT_CASES: &[&str] = &[
+    "item replace entity @s hotbar.0 from entity @s {type:contents,slot_source:{type:empty},component:damage}",
+    "item replace entity @s hotbar.0 from entity @s {type:nope}",
+    "item replace entity @s hotbar.0 from entity @s {type:slot_range,slots:nope}",
+    "item replace entity @s hotbar.0 from entity @s {}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered}",
+    "item replace entity @s hotbar.0 from entity @s {type:group}",
+    "item replace entity @s hotbar.0 from entity @s {type:contents,slot_source:{type:empty},component:foo}",
+    "item replace entity @s hotbar.0 from entity @s {type:limit_slots,limit:0,slot_source:{type:empty}}",
+    "item replace entity @s hotbar.0 from entity @s {type:group,terms:[{type:nope}]}",
+    "item replace entity @s hotbar.0 from entity @s {type:slot_range,source:xx,slots:invalid}",
+    "item replace entity @s hotbar.0 from entity @s {type:slot_range}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered,slot_source:{type:empty}}",
+    "item replace entity @s hotbar.0 from entity @s {type:limit_slots,limit:1,slot_source:nope}",
+    "item replace entity @s hotbar.0 from entity @s {type:limit_slots}",
+    "item replace entity @s hotbar.0 from entity @s {type:filtered,slot_source:{type:empty},item_filter:{items:unknown}}",
     "tellraw @s {}",
     "tellraw @s 42",
     "tellraw @s []",

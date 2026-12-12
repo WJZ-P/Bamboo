@@ -125,7 +125,14 @@ public final class CommandOracle {
                 emitAdvancement(out, dispatcher, source, input);
             }
             var lookup = net.minecraft.data.registries.VanillaRegistries.createWorldLookup();
-            var context = net.minecraft.commands.Commands.createValidationContext(lookup);
+            // 缺少注册表时，参数只读语法，跳过内联来源的解码。
+            // Without the registry the argument skips decoding inline slot sources.
+            var slots = new net.minecraft.core.MappedRegistry<>(
+                    net.minecraft.core.registries.Registries.SLOT_SOURCE,
+                    com.mojang.serialization.Lifecycle.stable()).freeze();
+            var registries = net.minecraft.core.HolderLookup.Provider.create(
+                    java.util.stream.Stream.concat(lookup.listRegistries(), java.util.stream.Stream.of(slots)));
+            var context = net.minecraft.commands.Commands.createValidationContext(registries);
             var commands = new net.minecraft.commands.Commands(
                     net.minecraft.commands.Commands.CommandSelection.DEDICATED, context);
             var owner = source.withPermission(net.minecraft.server.permissions.LevelBasedPermissionSet.OWNER);
