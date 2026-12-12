@@ -1205,6 +1205,26 @@ macro_rules! records {
             PlayerChannelFn(player: Handle, channel: Str, out: *mut u8) -> Status);
         callback!(/// 提交异步工作 / Schedule background work.
             RunAsyncFn(task: Task) -> Status);
+        callback!(/// 复制当前事件的格列表，容量不足时返回 TOO_OLD 并写回所需个数。
+            /// Copy the current event's cell list; TOO_OLD writes back the needed count.
+            EventBlocksFn(out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 只保留给出的格，每格必须仍在列表里且不重复。
+            /// Keep only the given cells, each still listed and unique.
+            SetEventBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
+        callback!(/// 读当前事件的可改数值，含本监听器尚未提交的修改。
+            /// Read the current event's editable amount, including this listener's pending edit.
+            EventAmountFn(out: *mut i32) -> Status);
+        callback!(/// 改当前事件的可改数值，超出事件允许的范围返回 INVALID。
+            /// Replace the current event's editable amount; out of range is INVALID.
+            SetEventAmountFn(value: i32) -> Status);
+        callback!(/// 读当前事件的物品列表，含本监听器尚未提交的修改；容量不够时写入总数并返回 TOO_OLD。
+            /// Read the current event's items, including this listener's pending edit; too small a
+            /// buffer gets the total and TOO_OLD.
+            EventItemsFn(out: *mut Item, capacity: u32, count: *mut u32) -> Status);
+        callback!(/// 替换当前事件的物品列表：不能比原列表长，物品编号必须有效、数量 1–99。
+            /// Replace the current event's items: no longer than the original list, valid item
+            /// ids and counts from 1 to 99.
+            SetEventItemsFn(items: *const Item, count: u32) -> Status);
         record!(/// 宿主函数表，只在末尾追加 / Append-only host function table.
             HostTable {
                 /// 结构字节数 / Structure size.
@@ -1645,26 +1665,6 @@ macro_rules! records {
                 /// 数据 / Bytes.
                 data: Bytes,
             });
-        callback!(/// 复制当前事件的格列表，容量不足时返回 TOO_OLD 并写回所需个数。
-            /// Copy the current event's cell list; TOO_OLD writes back the needed count.
-            EventBlocksFn(out: *mut BlockPos, capacity: u32, count: *mut u32) -> Status);
-        callback!(/// 只保留给出的格，每格必须仍在列表里且不重复。
-            /// Keep only the given cells, each still listed and unique.
-            SetEventBlocksFn(blocks: *const BlockPos, count: u32) -> Status);
-        callback!(/// 读当前事件的可改数值，含本监听器尚未提交的修改。
-            /// Read the current event's editable amount, including this listener's pending edit.
-            EventAmountFn(out: *mut i32) -> Status);
-        callback!(/// 改当前事件的可改数值，超出事件允许的范围返回 INVALID。
-            /// Replace the current event's editable amount; out of range is INVALID.
-            SetEventAmountFn(value: i32) -> Status);
-        callback!(/// 读当前事件的物品列表，含本监听器尚未提交的修改；容量不够时写入总数并返回 TOO_OLD。
-            /// Read the current event's items, including this listener's pending edit; too small a
-            /// buffer gets the total and TOO_OLD.
-            EventItemsFn(out: *mut Item, capacity: u32, count: *mut u32) -> Status);
-        callback!(/// 替换当前事件的物品列表：不能比原列表长，物品编号必须有效、数量 1–99。
-            /// Replace the current event's items: no longer than the original list, valid item
-            /// ids and counts from 1 to 99.
-            SetEventItemsFn(items: *const Item, count: u32) -> Status);
         number!(/// 爆炸毁方块前 / Explosion about to destroy blocks.
             BLOCK_EXPLODE: u16 = 51);
         record!(/// 爆炸毁方块前；格列表经宿主表读写 / Before an explosion destroys blocks; cells via the host table.

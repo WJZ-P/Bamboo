@@ -651,6 +651,12 @@ typedef BambooStatus (*BambooRegisterChannelFn)(BambooStr channel);
 typedef BambooStatus (*BambooSendPayloadFn)(BambooHandle player, BambooStr channel, BambooBytes data);
 typedef BambooStatus (*BambooPlayerChannelFn)(BambooHandle player, BambooStr channel, uint8_t * out);
 typedef BambooStatus (*BambooRunAsyncFn)(BambooTask task);
+typedef BambooStatus (*BambooEventBlocksFn)(BambooBlockPos * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooSetEventBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
+typedef BambooStatus (*BambooEventAmountFn)(int32_t * out);
+typedef BambooStatus (*BambooSetEventAmountFn)(int32_t value);
+typedef BambooStatus (*BambooEventItemsFn)(BambooItem * out, uint32_t capacity, uint32_t * count);
+typedef BambooStatus (*BambooSetEventItemsFn)(const BambooItem * items, uint32_t count);
 typedef struct BambooHostTable {
     uint32_t size;
     uint16_t abi_minor;
@@ -879,12 +885,6 @@ typedef struct BambooPluginMessage {
     BambooStr channel;
     BambooBytes data;
 } BambooPluginMessage;
-typedef BambooStatus (*BambooEventBlocksFn)(BambooBlockPos * out, uint32_t capacity, uint32_t * count);
-typedef BambooStatus (*BambooSetEventBlocksFn)(const BambooBlockPos * blocks, uint32_t count);
-typedef BambooStatus (*BambooEventAmountFn)(int32_t * out);
-typedef BambooStatus (*BambooSetEventAmountFn)(int32_t value);
-typedef BambooStatus (*BambooEventItemsFn)(BambooItem * out, uint32_t capacity, uint32_t * count);
-typedef BambooStatus (*BambooSetEventItemsFn)(const BambooItem * items, uint32_t count);
 #define BAMBOO_BLOCK_EXPLODE ((uint16_t)51)
 typedef struct BambooBlockExplode {
     BambooEventHeader header;
