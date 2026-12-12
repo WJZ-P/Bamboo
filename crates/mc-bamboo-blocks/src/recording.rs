@@ -3241,7 +3241,7 @@ impl Level for Recording<'_> {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         let value = self.level.natural_spawn_table(pos, category);
         self.fact(Some(pos), 8, (value.as_ptr() as usize, value.len()));
         value
@@ -3251,7 +3251,7 @@ impl Level for Recording<'_> {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         let value = self.level.structure_spawn_override(pos, category);
         self.fact(
             Some(pos),

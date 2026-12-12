@@ -1553,7 +1553,7 @@ pub trait Level: LevelSideState + LevelEntities {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
     }
 
@@ -1569,7 +1569,7 @@ pub trait Level: LevelSideState + LevelEntities {
         &self,
         _pos: BlockPos,
         _category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         None
     }
 

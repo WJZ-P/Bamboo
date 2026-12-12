@@ -1363,7 +1363,7 @@ impl Level for RegionLevel<'_> {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         use crate::structure_spawn::ChunkStructures;
         let chunks = &*self.chunks;
         crate::structure_spawn::override_at_loaded(

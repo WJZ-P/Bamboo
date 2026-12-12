@@ -3,7 +3,10 @@
 use std::collections::{HashMap, HashSet};
 
 use mc_bamboo_core::{BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, sign::SignContent};
-use mc_bamboo_data::{BlockAncestor, blocks, items};
+use mc_bamboo_data::{
+    BlockAncestor, blocks, items,
+    spawning::{self, MobCategory, MobSpawnerDef},
+};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::poi::{Occupancy, PoiStore};
 
@@ -24,6 +27,8 @@ const MAX_Y: i32 = 319;
 
 /// 方块存在表里，没写过的格子是空气，世界外是 `void_air`。随机数的种子固定是 0，玩家总在附近。
 pub(crate) struct TestLevel {
+    pub(crate) spawn_table: Option<Vec<MobSpawnerDef>>,
+    pub(crate) override_table: Option<Vec<MobSpawnerDef>>,
     blocks: HashMap<BlockPos, BlockState>,
     /// 方块变更版本戳：每次写方块 / 形状变化加一（守卫者视线缓存的差分单测用）。
     ///
@@ -112,6 +117,8 @@ impl TestLevel {
         Self {
             blocks: HashMap::new(),
             block_change_stamp: std::cell::Cell::new(0),
+            spawn_table: None,
+            override_table: None,
             frozen_chunks: HashSet::new(),
             listed_frozen_chunks: HashSet::new(),
             signs: HashMap::new(),
@@ -516,6 +523,20 @@ impl Level for TestLevel {
 
     fn random(&self) -> &LevelRandom {
         &self.random
+    }
+
+    fn natural_spawn_table(&self, pos: BlockPos, category: MobCategory) -> &[MobSpawnerDef] {
+        self.spawn_table
+            .as_deref()
+            .unwrap_or_else(|| spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category))
+    }
+
+    fn structure_spawn_override(
+        &self,
+        _pos: BlockPos,
+        _category: MobCategory,
+    ) -> Option<&[MobSpawnerDef]> {
+        self.override_table.as_deref()
     }
 
     /// 测试世界处处是平原。

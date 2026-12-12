@@ -1825,7 +1825,7 @@ impl Level for MobLevel {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         match &self.natural_spawn {
             Some(scene) if category == scene.category => std::slice::from_ref(scene.entry),
             Some(_) => &[],

@@ -420,7 +420,7 @@ fn spawn_category_for_position(
                     break;
                 };
                 current = Some(entry);
-                max = sample(entry, world.random());
+                max = sample(&entry, world.random());
             }
             let entry = current.expect("上面刚填过");
             // 保留未实现生物的权重和组大小抽取，但不能为它创建实体。
@@ -429,7 +429,7 @@ fn spawn_category_for_position(
                 break;
             };
             let facts = (nearest, params.sea_level);
-            if !is_valid_spawn_position_for_type(world, category, entry, kind, pos, facts, state) {
+            if !is_valid_spawn_position_for_type(world, category, &entry, kind, pos, facts, state) {
                 continue;
             }
             let Some(mut entity) = create_mob(world, kind) else {
@@ -537,7 +537,7 @@ fn can_spawn_mob_at(
 ///
 /// `NaturalSpawner.mobsAt`: check the whole-box fortress rule and structure overrides
 /// before falling back to the biome table.
-fn mobs_at(world: &World, category: MobCategory, pos: BlockPos) -> &'static [MobSpawnerDef] {
+fn mobs_at<'a>(world: &'a World, category: MobCategory, pos: BlockPos) -> &'a [MobSpawnerDef] {
     structure_spawn_override_timed(world, pos, category)
         .unwrap_or_else(|| world.level().natural_spawn_table(pos, category))
 }
@@ -547,21 +547,21 @@ fn mobs_at(world: &World, category: MobCategory, pos: BlockPos) -> &'static [Mob
 /// One virtual call in production; the test build also records the query and its cost.
 #[cfg(not(test))]
 #[inline(always)]
-fn structure_spawn_override_timed(
-    world: &World,
+fn structure_spawn_override_timed<'a>(
+    world: &'a World,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
+) -> Option<&'a [MobSpawnerDef]> {
     world.level().structure_spawn_override(pos, category)
 }
 
 #[cfg(test)]
 #[inline(always)]
-fn structure_spawn_override_timed(
-    world: &World,
+fn structure_spawn_override_timed<'a>(
+    world: &'a World,
     pos: BlockPos,
     category: MobCategory,
-) -> Option<&'static [MobSpawnerDef]> {
+) -> Option<&'a [MobSpawnerDef]> {
     let started = std::time::Instant::now();
     let table = world.level().structure_spawn_override(pos, category);
     record_structure_query!(started.elapsed().as_nanos() as u64);
@@ -582,7 +582,7 @@ fn random_spawn_mob_at(
     world: &mut World,
     category: MobCategory,
     pos: BlockPos,
-) -> Option<&'static MobSpawnerDef> {
+) -> Option<MobSpawnerDef> {
     if category == MobCategory::WaterAmbient
         && biome_tag_contains(
             "minecraft:reduced_water_ambient_spawns",
@@ -593,7 +593,7 @@ fn random_spawn_mob_at(
         return None;
     }
     let table = mobs_at(world, category, pos);
-    pick(table, world.random())
+    pick(table, world.random()).copied()
 }
 
 /// 官方 `WeightedList.getRandom`：`nextInt(总权重)` 之后按累减权重挑一项。
@@ -1475,6 +1475,39 @@ mod tests {
     use mc_bamboo_data::registries::entity_type as types;
 
     use crate::{BlockState, BlockTicks, entity::Entity, testing::TestLevel};
+
+    #[test]
+    fn selected_group_outlives_a_world_owned_spawn_table() {
+        let pos = BlockPos::new(0, 64, 0);
+        let category = MobCategory::Creature;
+        let entry = |entity_type| MobSpawnerDef {
+            entity_type,
+            min: 2,
+            max: 2,
+            weight: 3,
+        };
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        level.spawn_table = Some(vec![entry(types::SHEEP)]);
+        level.override_table = Some(vec![entry(types::COW)]);
+        let picked =
+            random_spawn_mob_at(&mut World::new(&mut level, &mut ticks), category, pos).unwrap();
+        assert_eq!(picked.entity_type, types::COW);
+        level.override_table = Some(Vec::new());
+        assert!(
+            random_spawn_mob_at(&mut World::new(&mut level, &mut ticks), category, pos).is_none()
+        );
+        level.override_table = None;
+        let mut world = World::new(&mut level, &mut ticks);
+        assert_eq!(
+            random_spawn_mob_at(&mut world, category, pos)
+                .unwrap()
+                .entity_type,
+            types::SHEEP
+        );
+        assert!(!can_spawn_mob_at(&world, category, &picked, pos));
+        assert_eq!(sample(&picked, world.random()), 2);
+    }
 
     /// `Monster.isDarkEnoughToSpawn` 读维度的 `MonsterSettings`：主世界一点方块光都不行；
     /// 下界不看方块光上限，亮度到 7 都行；末地方块光上限 0，测试是常数 15。
