@@ -366,20 +366,20 @@ impl Level for RegionLevel<'_> {
     }
 
     fn on_tracking_end(&mut self, uid: i32, effects: &mut Vec<mc_bamboo_blocks::Effect>) {
-        let Some(side) = self
+        // 不提前取走离场事件。只有发包时才消费它们，未交付的效果仍可在同步时补发。
+        // Leave events in the store until delivery so sync can still flush an unconsumed batch.
+        if !effects.is_empty() {
+            effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
+        } else if let Some(side) = self
             .player_side
             .as_mut()
             .or(self.melee_player_side.as_mut())
-        else {
-            return;
-        };
-        // 拾取、受伤、死亡等已经产生的包仍要用原来的观察者。没有前置事件就直接发。
-        // Takes, damage and death still need the original viewers. Otherwise send immediately.
-        let events = self.entities.take_departed_events(uid).unwrap_or_default();
-        if effects.is_empty() && events.is_empty() {
-            side.tracking.remove(uid, side.links);
-        } else {
-            effects.push(mc_bamboo_blocks::Effect::EndTracking((uid, events)));
+        {
+            if self.entities.has_departed_events(uid) {
+                effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
+            } else {
+                side.tracking.remove(uid, side.links);
+            }
         }
     }
 

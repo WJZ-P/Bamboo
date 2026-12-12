@@ -361,6 +361,7 @@ c0 0a 00 00 00 00 00 00                            z
 | 时机 | 动作 |
 |---|---|
 | `visible` 变 false | 给该 viewer 发 |
+| `discard` 导致 `onTrackingEnd` | 对每个已有观察者发一个 ID。拾取先发 `take_item_entity`，剪哞菇先发挂在原实体上的声音，移除后不再发常规同步 |
 | 玩家退出 | 给所有 `seen_by` 发，然后广播 `player_info_remove`（`ChunkMap.removeEntity`、`PlayerList.remove`） |
 | 退出玩家是观察者 | 从所有 `seen_by` 里删掉它 |
 

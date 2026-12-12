@@ -1103,6 +1103,30 @@ mod tests {
     }
 
     #[test]
+    fn a_dispenser_does_not_return_a_sheared_mooshroom_to_the_table() {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(Entity::by_mob_type(
+            MobType::Mooshroom,
+            Vec3::new(0.5, 64.0, 0.5),
+        ));
+        assert!(world.shear_for_dispenser(
+            mc_bamboo_core::BlockPos::new(0, 64, 0),
+            &ItemStack::new(items::SHEARS, 1)
+        ));
+        assert!(world.entity(id).is_none());
+        assert_eq!(
+            world
+                .live_entities()
+                .iter()
+                .filter(|e| e.kind.mob().is_some_and(|m| m.mob_type == MobType::Cow))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn shearing_attaches_to_the_original_entity_with_the_callers_category() {
         for (kind, name) in [
             (MobType::Sheep, "minecraft:entity.sheep.shear"),

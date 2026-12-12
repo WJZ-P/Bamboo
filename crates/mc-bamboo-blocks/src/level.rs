@@ -3774,7 +3774,7 @@ pub enum Effect {
     EntityEvent { entity: EntityUid, event: u8 },
     /// 离场前还有待发的事件，按发生顺序发完再解除配对。
     /// Deliver outstanding events in order before ending the pairing.
-    EndTracking((EntityUid, Vec<crate::entity::mob::MobEvent>)),
+    EndTracking(EntityUid),
     /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
     /// `take_item_entity`（拾取动画）。
     ///

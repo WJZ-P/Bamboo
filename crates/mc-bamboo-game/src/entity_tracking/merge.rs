@@ -61,8 +61,11 @@ fn scene() -> (Region, Capture) {
 /// Direct packets, next sync packets and remaining counts, with -1 for an absent row.
 #[derive(Debug)]
 pub struct MergeStep {
+    /// 实体阶段发出的包。 / Packets from the entity phase.
     pub immediate: Vec<Vec<u8>>,
+    /// 随后跟踪同步的包。 / Packets from the subsequent tracking pass.
     pub sync: Vec<Vec<u8>>,
+    /// 按编号升序的数量。 / Counts in ascending id order.
     pub counts: [i32; 2],
 }
 

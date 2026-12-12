@@ -2950,6 +2950,52 @@ fn a_cow_spawn_egg_places_a_cow_and_consumes_the_egg() {
     );
 }
 
+#[test]
+fn shearing_a_mooshroom_plays_its_sound_then_removes_it_before_any_tick() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    use mc_bamboo_protocol::{codec::Reader, packet::play::RemoveEntities};
+    let (mut server, client) = settled();
+    hold(&server, &client, items::SHEARS);
+    server.tick();
+    let uid = server.region().entities.spawn(Entity::by_mob_type(
+        MobType::Mooshroom,
+        Vec3::new(SPAWN_X + 1.0, SPAWN_Y, SPAWN_Z),
+    ));
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
+    client.take_frames();
+
+    crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
+    server.region().links.flush();
+    let frames = client.take_frames();
+    assert!(server.region().entities.get(uid).is_none());
+    let sound = frames
+        .iter()
+        .position(|f| f.id == clientbound::SOUND_ENTITY)
+        .unwrap();
+    let mut r = Reader::new(&frames[sound].body);
+    assert_eq!(
+        r.varint().unwrap(),
+        1 + i32::from(sounds::sound_event("minecraft:entity.mooshroom.shear"))
+    );
+    assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+    assert_eq!(r.varint().unwrap(), uid);
+    let removed = frames
+        .iter()
+        .position(|f| f.id == clientbound::REMOVE_ENTITIES)
+        .unwrap();
+    assert_eq!(
+        frames[removed],
+        frame_of(&RemoveEntities { entity_ids: &[uid] })
+    );
+    assert!(sound < removed);
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
+    let later = client.take_frames();
+    assert!(frames_with_id(&later, clientbound::REMOVE_ENTITIES).is_empty());
+    assert!(frames_with_id(&later, clientbound::SOUND_ENTITY).is_empty());
+}
+
 /// 拿水桶右键一条鳕鱼：生存模式手里换成鳕鱼桶，鱼从世界消失。
 ///
 /// Water-bucketing a cod in survival: the hand becomes a cod bucket and the fish leaves.
@@ -2971,6 +3017,8 @@ fn a_water_bucket_picks_up_a_cod_and_discards_it() {
             mc_bamboo_blocks::entity::mob::MobType::Cod,
             Vec3::new(11.5, -59.0, 8.5),
         ));
+    crate::entity_tracking::sync(server.region());
+    server.region().links.flush();
     client.take_frames();
 
     crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, false);
@@ -2981,6 +3029,14 @@ fn a_water_bucket_picks_up_a_cod_and_discards_it() {
     assert!(
         server.region().entities.get(uid).is_none(),
         "the cod should be gone"
+    );
+    server.region().links.flush();
+    let frames = client.take_frames();
+    let removed = frames_with_id(&frames, clientbound::REMOVE_ENTITIES);
+    assert_eq!(removed.len(), 1);
+    assert_eq!(
+        *removed[0],
+        frame_of(&mc_bamboo_protocol::packet::play::RemoveEntities { entity_ids: &[uid] })
     );
 }
 

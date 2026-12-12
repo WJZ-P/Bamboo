@@ -939,7 +939,8 @@ fn hash_effect(effect: &Effect) -> u64 {
     };
     tag.hash(&mut hasher);
     match *effect {
-        Effect::EndTracking(ref batch) | Effect::RidingEvents(ref batch) => {
+        Effect::EndTracking(uid) => uid.hash(&mut hasher),
+        Effect::RidingEvents(ref batch) => {
             format!("{batch:?}").hash(&mut hasher);
         }
         Effect::PassengerFall {

@@ -4104,6 +4104,12 @@ impl EntityStore {
         out
     }
 
+    /// 有离场事件时必须保留观察者，直到最后一包发完。
+    /// Keep the viewers until the last event has been delivered.
+    pub fn has_departed_events(&self, uid: EntityUid) -> bool {
+        self.departed_mob_events.contains_key(&uid)
+    }
+
     /// 实体阶段要先发该实体的最后一批事件，再向同一批观察者发移除包。
     /// Deliver the entity's final events to its viewers before the removal packet.
     pub fn take_departed_events(&mut self, uid: EntityUid) -> Option<Vec<super::mob::MobEvent>> {

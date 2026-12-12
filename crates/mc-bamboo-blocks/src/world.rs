@@ -3112,7 +3112,7 @@ impl<'a> World<'a> {
                     false,
                 );
             }
-            self.level.put_entity(entity);
+            self.put_or_depart(entity);
             if shear || snipped {
                 return true;
             }
@@ -6094,15 +6094,11 @@ impl<'a> World<'a> {
             crate::durability::hurt_hand(self, request.hand, 1);
         }
         if outcome.discard {
-            // `Bucketable.bucketMobPickup` 的 `pickupEntity.discard()`：不 `put` 回来
-            // 就等于从表里拿掉，攒下的事件留给同步层。
-            // `pickupEntity.discard()`: leaving it out of the table removes it; keep
-            // the events it queued for the sync layer.
             entity.discard_with_reason(crate::entity::hooks::RemoveReason::Bucket);
-            self.level.keep_departed_mob_events(&entity);
-        } else {
-            self.level.put_entity(entity);
         }
+        // 剪哞菇时转换过程已经丢弃了原实体。
+        // Shearing a mooshroom already discarded the original during conversion.
+        self.put_or_depart(entity);
         if let Some(amount) = outcome.self_hurt {
             // 鹦鹉吃曲奇：`hurtServer(playerAttack, Float.MAX_VALUE)`。
             // A parrot eating a cookie: `hurtServer(playerAttack, Float.MAX_VALUE)`.
@@ -6583,6 +6579,7 @@ impl<'a> World<'a> {
 
     /// 命中等回调可能直接丢弃借出的实体。死亡倒计时中的生物仍然放回表里。
     /// A hit can discard the borrowed target outright. Dying mobs still return to the table.
+    #[inline]
     pub(crate) fn put_or_depart(&mut self, entity: Entity) {
         if entity.removed {
             self.depart_taken_entity(&entity);
@@ -6692,16 +6689,14 @@ impl<'a> World<'a> {
         id: i32,
         reason: crate::entity::hooks::RemoveReason,
     ) {
-        let links = self
-            .level
-            .entities_table()
-            .public_at(id)
-            .and_then(|public| {
-                (public.vehicle.is_some() || !public.passengers.is_empty())
-                    .then(|| (public.vehicle, public.passengers.to_vec(), public.position))
-            });
-        if let Some((vehicle, passengers, position)) = links {
-            self.removal_dismount_events(id, vehicle, &passengers, position);
+        let Some(public) = self.level.entities_table().public_at(id) else {
+            // 借出的实体由持有者在离表时解除配对。
+            // The owner of a borrowed row ends tracking on departure.
+            return;
+        };
+        if public.vehicle.is_some() || !public.passengers.is_empty() {
+            let passengers = public.passengers.to_vec();
+            self.removal_dismount_events(id, public.vehicle, &passengers, public.position);
         }
         self.level.remove_entity_with_reason(id, reason);
         self.end_tracking(id);

@@ -227,6 +227,15 @@ pub(crate) fn apply_shear(
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
+        // 剪毛发生在变成牛之前，声音挂在即将离场的哞菇上。
+        // Shearing precedes conversion, so attach the sound to the departing mooshroom.
+        super::interact::shear_sound(
+            world,
+            mob,
+            me,
+            "minecraft:entity.mooshroom.shear",
+            dispenser,
+        );
         super::EntityLootRequest::new("minecraft:shearing/mooshroom", me, mob, Some(tool.clone()))
     }) else {
         return;
@@ -241,18 +250,7 @@ pub(crate) fn apply_shear(
         },
     );
     conversion::transfer_single_links(world, entity, &mut cow);
-    // 剪毛发生在变成牛之前，音效必须挂在即将离场的哞菇上。
-    // Shearing precedes conversion, so attach the sound to the departing mooshroom.
     let position = entity.position;
-    entity.with_mob(|me, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
-            me,
-            "minecraft:entity.mooshroom.shear",
-            dispenser,
-        );
-    });
     world.push_effect(crate::level::Effect::Particles {
         particle: mc_bamboo_data::registries::particle_type::EXPLOSION,
         position: position.add(Vec3::new(0.0, f64::from(entity.dimensions.1) * 0.5, 0.0)),
