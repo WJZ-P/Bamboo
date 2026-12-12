@@ -1933,6 +1933,65 @@ fn the_parallel_adapter_overrides_every_block_view_method() {
     );
 }
 
+/// 两条生产路径只允许下列缺省方法。每实体随机数和装备损耗由最外层适配器接管。
+/// Only these defaults are intentional. The outer adapter supplies per-entity randomness and durability.
+#[test]
+fn production_block_views_account_for_every_query() {
+    use crate::recording::forwarding_tests::{block_after, code_only, top_level_fns};
+
+    let ctx = code_only(include_str!("../ctx.rs"));
+    let view = code_only(include_str!("../view.rs"));
+    let game = code_only(include_str!(
+        "../../../../mc-bamboo-game/src/entity_view.rs"
+    ));
+    let queries = top_level_fns(block_after(&ctx, "pub trait BlockView"));
+    let shared_defaults = [
+        "clip_visual",
+        "cloud_height",
+        "is_in_clouds",
+        "read_states",
+        "snow_layer_can_survive",
+    ];
+    for (source, header, defaults) in [
+        (
+            &ctx,
+            "BlockView for World",
+            &[
+                "section_is_safe_path_neighbor",
+                "with_batch_view",
+                "with_parallel_entity_view",
+            ][..],
+        ),
+        (
+            &view,
+            "BlockView for SourceView",
+            &[
+                "hurt_mob_equipment",
+                "level_random_boolean",
+                "level_random_double",
+                "level_random_float",
+                "level_random_int",
+            ][..],
+        ),
+    ] {
+        let overrides = top_level_fns(block_after(source, header));
+        let actual: std::collections::BTreeSet<_> =
+            queries.difference(&overrides).map(String::as_str).collect();
+        let allowed = shared_defaults
+            .into_iter()
+            .chain(defaults.iter().copied())
+            .collect();
+        assert_eq!(actual, allowed, "unexpected defaults in {header}");
+    }
+    let source = top_level_fns(block_after(&view, "pub trait BlockSource"));
+    let reads = top_level_fns(block_after(&game, "BlockSource for WorldReads"));
+    assert!(source.len() > 20, "parsed {source:?}");
+    assert_eq!(
+        source, reads,
+        "WorldReads must implement every block source query"
+    );
+}
+
 /// 驱动先请视图按自己的具体类型套每实体那一层（[`SourceView`] 这么做），不套的视图由驱动按
 /// `&dyn BlockView` 自己套：两条路给同一个实体的答案逐位相同（世界随机数按同样的
 /// `(game_time, uid, serial)` 派生、读方块原样转发），`run` 恰好跑一次，套出来的那一层不会再
