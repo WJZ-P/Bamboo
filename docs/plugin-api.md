@@ -174,6 +174,30 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 带有 `subject` 的载荷提供带维度的位置、类型注册号、句柄和 UUID。伤害和死亡还提供伤害类型、攻击者句柄、攻击者 UUID。来源是玩家时 `player` 为该玩家的句柄，插件可以用 `attacker_uuid` 排入 `run_on_player`。生成原因由 `SPAWN_*` 常量表示，区分自然、刷怪笼、繁殖、刷怪蛋、转换、召唤、命令、掉落或经验、投射物和其它。移除原因由 `REMOVE_*` 常量表示，区分死亡、自然消失、收进桶、合并、转换、命令和其它。读档、卸载、临时借出行、岛和维度间的移交属于既有实体的转移。
 
+#### 29、30 回调中的宿主权限
+
+下表按有效参数、有效租约和已登记的权限或通道列出全部宿主入口。算阶段只转交值拷贝。精确驱动、并行算阶段与提交阶段都在持岛线程用同一种实体上下文分发。助手不交出私有行引用，岛线程也不借用计算中的世界。攻击者句柄只是标识。保留句柄需要在后续任务中重新确认归属与存活。
+
+| 宿主入口 | 精确驱动 | 并行驱动及生效时点 |
+| --- | --- | --- |
+| `entity_subject`、`entity_by_id`、`entity_by_uuid` | 仅当前受害者的快照或句柄，其他目标含攻击者为 `UNAVAILABLE` | 同左，读取调用点副本 |
+| `event_amount`、`set_event_amount`、`event_blocks`、`set_event_blocks`、`event_items`、`set_event_items` | `UNAVAILABLE`。29 的浮点伤害量只读，只可按监听规则修改取消位。30 只读 | 同左，29 的拒绝立即返回原调用点 |
+| `entity_velocity`、`set_entity_velocity`、`set_entity_position`、`set_entity_type`、`entity_health`、`set_entity_health`、`entity_name`、`set_entity_name`、`entity_tags`、`set_entity_tag`、`spawn_entity`、`remove_entity`、`ride_entity` | `UNAVAILABLE`，包括受害者 | 同左，不暂存写入 |
+| `player_info`、`player_name`、`inventory_slot`、`set_inventory_slot`、`health`、`set_health`、`food`、`set_food`、`experience`、`set_experience`、`set_game_mode`、`effect`、`add_effect`、`remove_effect`、`request_teleport` | `UNAVAILABLE`，效果接口针对玩家 | 同左，不能从伤害来源取得玩家访问权 |
+| `read_block`、`write_block`、`read_block_entity`、`write_block_entity`、`container_slot`、`set_container_slot`、`biome`、`heightmap`、`item_from_slot`、`item_to_slot` | `UNAVAILABLE` | 同左，不读取共享区块 |
+| `persistent_get`、`persistent_set`、`persistent_remove`、`persistent_has`、`persistent_keys` | 世界对象不可用，回调内的物品副本可用 | 同左，副本当场生效 |
+| `item_new`、`item_info`、`item_count`、`item_encode`、`item_decode`、`item_component`、`set_item_component` | 回调私有物品 | 同左，当场生效，句柄随回调失效 |
+| `game_tick`、`find_block`、`block_name`、`log`、`island_random`、`island_value`、`set_island_value` | 当前刻、静态表、日志、插件独立的岛随机流与槽 | 同左，岛线程当场执行，后续回调能读到已写入的槽 |
+| `has_permission`、`scoreboard_read`、`boss_bar_read` | 读全局快照 | 同左，本轮尚未提交的写入不可见 |
+| `message`、`kick`、`scoreboard_write`、`tab_header_footer`、`tab_display_name`、`boss_bar_write`、`acquire_chunk_ticket`、`release_chunk_ticket` | 记录全局作用 | 同左，按本岛回调顺序追加，在原全局阶段落地 |
+| `title`、`action_bar`、`sound`、`particles`、`send_payload`、`player_channel`、`chat_replace`、`chat_decorate`、`chat_decorate_inline` | `UNAVAILABLE` | 同左，不直接触碰连接或聊天 |
+| `run_global`、`run_at`、`run_on_player`、`run_on_entity`、`run_exclusive` | 记录任务，最早下一刻执行 | 同左，按本岛回调顺序入队，到期按任务目标分派 |
+| `run_async` | 提交后台任务 | 同左，当场提交，无世界访问权，不保证异步完成顺序 |
+| `world_stats` | `NOT_OWNED`，需要独占任务 | 同左 |
+| `listen`、`command`、`command_tree`、`permission_node`、`permission_provider`、`permission_tree`、`register_channel` | 仅装载期，回调内为 `NO_CONTEXT` | 同左 |
+
+失效租约上的世界调用返回 `NO_CONTEXT`。参数、通道、任务容量等校验仍可能先返回各自的错误。插件不能从这两种回调直接修改生命或施加效果。需要完整现场时另行调度任务。回调顺序变化会影响依赖前一次回调的插件，尤其是插件自己的随机流、槽和全局作用的先后。
+
 #### 精确驱动回退的既有测量
 
 默认自动计算 7 岛线程、7 实体线程，4 个活动岛相隔 512 格，每岛 1 玩家和 16×16 头牛，实体随机种子为 1234 加岛序号。完成就绪后预热 80 刻，计 300 刻，断言每种模式每轮 307200 次实体更新。无插件与排除回退事件的 noop 走并行，单独注册 29 的插件走精确驱动，采样期 29 的调用增量为零。整刻单独计墙钟，实体阶段取四个岛起止区间的并集。每刻在整刻前后取进程退休指令之差。9 次各列分别取中位数。
