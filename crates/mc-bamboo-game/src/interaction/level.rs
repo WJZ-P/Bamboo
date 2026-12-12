@@ -2224,11 +2224,20 @@ impl Level for RegionLevel<'_> {
         )
     }
 
-    /// `destroyBlock` 的 `getDrops`。和爆炸一样没有半径，工具是空手；破坏方块的实体是
-    /// `THIS_ENTITY`。
-    ///
-    /// The `getDrops` of `destroyBlock`: no radius as in explosions, an empty tool, and the
-    /// breaking entity as `THIS_ENTITY`.
+    fn compost_layers(&self, attempt: mc_bamboo_blocks::level::CompostAttempt<'_>) -> Option<i32> {
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        view.compost_layers(
+            attempt,
+            || std::borrow::Cow::Borrowed(self.random.source()),
+            |uid| {
+                self.players
+                    .get(&crate::inbound::PlayerId(uid))
+                    .map(crate::command::predicate_view::player_entity_view)
+            },
+        )
+    }
+
     fn workstation_fuel(
         &self,
         pos: BlockPos,
@@ -2269,6 +2278,11 @@ impl Level for RegionLevel<'_> {
         numbers.fuel(component, &LootContext::new(&params, self.random.source()))
     }
 
+    /// `destroyBlock` 的 `getDrops`。和爆炸一样没有半径，工具是空手；破坏方块的实体是
+    /// `THIS_ENTITY`。
+    ///
+    /// The `getDrops` of `destroyBlock`: no radius as in explosions, an empty tool, and the
+    /// breaking entity as `THIS_ENTITY`.
     fn block_loot_drops(
         &mut self,
         state: BlockState,

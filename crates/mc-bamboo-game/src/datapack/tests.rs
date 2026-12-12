@@ -2031,3 +2031,72 @@ fn workstation_fuel_uses_the_machine_position_and_consumes_each_random_number_on
     assert_eq!(stand.data(3), 9);
     assert_eq!(stand.observed_facts().speed_multiplier, 2.5_f32.to_bits());
 }
+
+#[test]
+fn compost_layers_follow_the_stack_and_the_interacting_entity() {
+    use mc_bamboo_blocks::{
+        BlockHit, BlockState,
+        interact::use_item_on_with_stack,
+        level::{CompostAttempt, CompostInput, CompostSource, Level},
+        state::LEVEL_COMPOSTER,
+    };
+    use mc_bamboo_core::{BlockPos, Direction, Hand};
+    use mc_bamboo_data::{blocks, items, registries::data_component_type::COMPOSTABLE};
+    use mc_bamboo_protocol::{
+        components::{ComponentValue, value::ResolvableInt},
+        item::ItemStack,
+    };
+
+    let packs = Packs::new("compost");
+    packs.pack("one");
+    packs.write("one/data/minecraft/context_int_provider/compostable/low.json", r#"{
+        "type":"number_dispatcher","cases":[
+            {"condition":{"type":"minecraft:entity_properties","entity":"interacting_entity","predicate":{"minecraft:entity_type":"minecraft:player"}},"value":3},
+            {"condition":{"type":"minecraft:entity_properties","entity":"interacting_entity","predicate":{"minecraft:entity_type":"minecraft:villager"}},"value":4},
+            {"condition":{"type":"minecraft:match_block","blocks":"minecraft:composter","state":{"level":"3"}},"value":5}
+        ],"default":0}"#);
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let _bound = harness.global.packs.data.bind();
+    harness.global.publish(&mut harness.region);
+    let mut actor = crate::interaction::actor_of(&harness.region.players[&harness.id], harness.id);
+    actor.main_hand = items::WHEAT_SEEDS;
+    let pos = BlockPos::new(12, 65, -3);
+    let hit = BlockHit {
+        pos,
+        face: Direction::Up,
+        location: Vec3::new(12.5, 66.0, -2.5),
+        inside: false,
+    };
+    harness.region.chunks.set_block(pos, blocks::COMPOSTER);
+    let (mut level, ticks) = harness.region.block_level();
+    let mut stack = ItemStack::new(items::WHEAT_SEEDS, 1);
+    use_item_on_with_stack(&mut level, ticks, &actor, Hand::Main, &hit, &stack);
+    assert_eq!(level.block_state(pos).get(LEVEL_COMPOSTER), 3);
+    let input = CompostInput::Custom(ResolvableInt::Reference("minecraft:compostable/low".into()));
+    let attempt = CompostAttempt {
+        pos,
+        state: BlockState(blocks::COMPOSTER).with(LEVEL_COMPOSTER, 3),
+        input: &input,
+        source: None,
+    };
+    assert_eq!(level.compost_layers(attempt), Some(5));
+    assert_eq!(
+        level.compost_layers(CompostAttempt {
+            source: Some(CompostSource::Villager(actor.position)),
+            ..attempt
+        }),
+        Some(4)
+    );
+    stack.removed.push(COMPOSTABLE);
+    use_item_on_with_stack(&mut level, ticks, &actor, Hand::Main, &hit, &stack);
+    assert_eq!(level.block_state(pos).get(LEVEL_COMPOSTER), 3);
+    actor.main_hand = items::STONE;
+    let mut stack = ItemStack::new(items::STONE, 1);
+    let mut value = Vec::new();
+    ComponentValue::Compostable(ResolvableInt::Constant(i32::MAX)).write(&mut value);
+    stack.added.push((COMPOSTABLE, value));
+    use_item_on_with_stack(&mut level, ticks, &actor, Hand::Main, &hit, &stack);
+    assert_eq!(level.block_state(pos).get(LEVEL_COMPOSTER), 0);
+}

@@ -1730,8 +1730,8 @@ fn use_composter_workstation(cx: &mut Cx) {
 }
 
 fn compost_items_at_workstation(pos: BlockPos, cx: &mut Cx) {
-    use crate::behaviour::common::item_of;
     use crate::behaviour::misc::{COMPOST_MAX_LEVEL, COMPOST_READY, roll_compost_layers};
+    use crate::level::{CompostAttempt, CompostInput, CompostSource};
     use crate::state::LEVEL_COMPOSTER;
 
     const COMPOSTABLE_ITEMS: [i32; 2] = [items::WHEAT_SEEDS, items::BEETROOT_SEEDS];
@@ -1763,14 +1763,26 @@ fn compost_items_at_workstation(pos: BlockPos, cx: &mut Cx) {
             continue;
         }
         remaining -= to_insert;
-        let Some(layers) = item_of(stack.item).and_then(|info| info.compostable) else {
+        let Some(layers) = CompostInput::of(stack.item, Some(&stack)) else {
             continue;
         };
         for _ in 0..to_insert {
             if level < COMPOST_MAX_LEVEL {
-                let added = roll_compost_layers(layers, level, |b| cx.level_next_int(b));
+                let attempt = CompostAttempt {
+                    pos,
+                    state: initial_state.with(LEVEL_COMPOSTER, level),
+                    source: Some(CompostSource::Villager(cx.me.position)),
+                    input: &layers,
+                };
+                let added = cx
+                    .ctx
+                    .blocks()
+                    .compost_layers(attempt, None)
+                    .unwrap_or_else(|| {
+                        roll_compost_layers(&layers, level, |b| cx.level_next_int(b))
+                    });
                 if added > 0 {
-                    level = (level + added).clamp(0, COMPOST_MAX_LEVEL);
+                    level = level.wrapping_add(added).clamp(0, COMPOST_MAX_LEVEL);
                 }
                 cx.mob.villager.inventory.shrink_slot(slot_idx, 1);
             }

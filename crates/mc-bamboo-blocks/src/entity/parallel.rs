@@ -1031,6 +1031,15 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.next_random().next_float()
     }
 
+    fn compost_layers(
+        &self,
+        attempt: crate::level::CompostAttempt<'_>,
+        _random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        self.inner
+            .compost_layers(attempt, Some(&|| self.next_random()))
+    }
+
     fn level_random_int(&self, bound: i32) -> i32 {
         self.next_random().next_int(bound)
     }

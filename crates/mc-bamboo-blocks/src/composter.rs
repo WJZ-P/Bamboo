@@ -5,8 +5,12 @@
 //! 放进输入容器会走 `setChanged` → `addLayer`，取走输出容器里的骨粉会走 `empty`。
 
 use mc_bamboo_core::{BlockPos, Direction};
+use mc_bamboo_data::registries::data_component_type::COMPOSTABLE;
 use mc_bamboo_data::{CompostLayers, items};
-use mc_bamboo_protocol::item::ItemStack;
+use mc_bamboo_protocol::{
+    components::{ComponentValue, defaults, value::ResolvableInt},
+    item::ItemStack,
+};
 
 use crate::{
     behaviour::{
@@ -28,7 +32,7 @@ const NO_SLOTS: &[usize] = &[];
 /// 一次 `setChanged` 要在回调结束之后写进世界的事。
 enum Pending {
     /// `InputContainer.setChanged`：按物品的堆肥规则加层，并发 `levelEvent(1500)`。
-    Fill(CompostLayers),
+    Fill(CompostInput),
     /// `OutputContainer.setChanged`：`empty`，等级归零。
     Empty,
 }
@@ -67,9 +71,47 @@ pub(crate) fn with_container(
     true
 }
 
-/// 物品注册表上的 `compostable`。堆肥桶认的是这个组件，和右键同一条规则。
-fn compostable(stack: &ItemStack) -> Option<CompostLayers> {
-    item_of(stack.item).and_then(|item| item.compostable)
+/// 堆肥物品的层数。默认组件保留内置的快速抽样表，物品堆也可以单独覆盖或移除组件。
+///
+/// A default compostable retains its precomputed distribution. Stacks may override or
+/// remove the component.
+pub enum CompostInput {
+    /// 物品编号和内置分布。 Item id and built-in distribution.
+    Default(i32, CompostLayers),
+    /// 物品堆上的覆盖。 Per-stack override.
+    Custom(ResolvableInt),
+}
+
+impl CompostInput {
+    pub(crate) fn of(item: i32, stack: Option<&ItemStack>) -> Option<Self> {
+        if let Some(stack) = stack {
+            if stack.is_empty() || stack.removed.contains(&COMPOSTABLE) {
+                return None;
+            }
+            if stack.added.iter().any(|(kind, _)| *kind == COMPOSTABLE) {
+                return match stack.patch().get(COMPOSTABLE)? {
+                    ComponentValue::Compostable(value) => Some(Self::Custom(value.clone())),
+                    _ => None,
+                };
+            }
+        }
+        Some(Self::Default(item, item_of(item)?.compostable?))
+    }
+
+    /// 这一代的数据包要解析的层数。 Layers to resolve in this pack generation.
+    pub fn layers(&self) -> Option<&ResolvableInt> {
+        match self {
+            Self::Default(item, _) => match defaults::of_item(*item).get(COMPOSTABLE)? {
+                ComponentValue::Compostable(value) => Some(value),
+                _ => None,
+            },
+            Self::Custom(value) => Some(value),
+        }
+    }
+}
+
+fn compostable(stack: &ItemStack) -> Option<CompostInput> {
+    CompostInput::of(stack.item, Some(stack))
 }
 
 /// `SimpleContainer.setItem` 里的 `limitSize(getMaxStackSize(stack))`。这两种容器上限都是 1。

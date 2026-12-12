@@ -6,11 +6,10 @@ use mc_bamboo_core::{BlockPos, Direction};
 use mc_bamboo_data::{CompostLayers, sounds::sound_event};
 
 use crate::{
-    behaviour::{Behaviour, common::item_of},
+    behaviour::Behaviour,
     context::UseContext,
     interact::InteractionResult,
-    level::Effect,
-    random::LegacyRandom,
+    level::{CompostAttempt, CompostInput, CompostSource, Effect},
     state::{BlockState, LEVEL_COMPOSTER},
     world::World,
 };
@@ -25,28 +24,21 @@ pub(crate) const MAX_LEVEL: i32 = 7;
 /// 满了之后等多久变成 [`READY`]。
 const READY_DELAY: i32 = 20;
 
-/// `WeightedList.getRandomOrThrow`：`nextInt(总权重)` 落在哪一项。
-fn pick_weighted(distribution: &[(i32, i32)], random: &LegacyRandom) -> i32 {
-    let total = distribution.iter().map(|&(_, weight)| weight).sum();
-    let mut selection = random.next_int(total);
-    for &(layers, weight) in distribution {
-        selection -= weight;
-        if selection < 0 {
-            return layers;
-        }
-    }
-    // 抽到的数小于总权重，一定落在上面某一项里。
-    0
-}
-
 /// `compostable.layers().get(...)`：供村民堆肥等处按等级和随机抽样函数抽层数增量。
 ///
 /// `compostable.layers().get(...)`: rolls compost layer increment for a given level.
 pub(crate) fn roll_layers(
-    layers: CompostLayers,
+    layers: &CompostInput,
     level: i32,
     mut next_int: impl FnMut(i32) -> i32,
 ) -> i32 {
+    let layers = match layers {
+        CompostInput::Default(_, layers) => *layers,
+        CompostInput::Custom(mc_bamboo_protocol::components::value::ResolvableInt::Constant(
+            value,
+        )) => return *value,
+        CompostInput::Custom(_) => return 0,
+    };
     match layers {
         CompostLayers::Constant(layers) => layers,
         CompostLayers::Weighted { when_empty, .. } if level == 0 => when_empty,
@@ -67,15 +59,6 @@ pub(crate) fn roll_layers(
     }
 }
 
-/// `compostable.layers().get(...)`。战利品上下文没有给种子，用的是世界的随机数。
-fn layers_to_add(layers: CompostLayers, state: BlockState, world: &World) -> i32 {
-    match layers {
-        CompostLayers::Constant(layers) => layers,
-        CompostLayers::Weighted { when_empty, .. } if state.get(LEVEL_COMPOSTER) == 0 => when_empty,
-        CompostLayers::Weighted { distribution, .. } => pick_weighted(distribution, world.random()),
-    }
-}
-
 /// `addLayer`：没抽中时什么也不改，返回更新后的方块状态。加了层就从 `source`（玩家、村民；
 /// 漏斗是 null）发 `BLOCK_CHANGE`，受影响状态是新状态。
 ///
@@ -85,14 +68,29 @@ pub(crate) fn add_layer_state(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
-    layers: CompostLayers,
+    layers: CompostInput,
     source: Option<crate::entity::EntityUid>,
 ) -> BlockState {
-    let added = layers_to_add(layers, state, world);
+    let added = world
+        .level()
+        .compost_layers(CompostAttempt {
+            pos,
+            state,
+            source: source.map(CompostSource::Player),
+            input: &layers,
+        })
+        .unwrap_or_else(|| {
+            roll_layers(&layers, state.get(LEVEL_COMPOSTER), |bound| {
+                world.random().next_int(bound)
+            })
+        });
     if added <= 0 {
         return state;
     }
-    let level = (state.get(LEVEL_COMPOSTER) + added).clamp(0, MAX_LEVEL);
+    let level = state
+        .get(LEVEL_COMPOSTER)
+        .wrapping_add(added)
+        .clamp(0, MAX_LEVEL);
     let next = state.with(LEVEL_COMPOSTER, level);
     world.set_block_and_update(pos, next);
     world.game_event_at_block(
@@ -112,7 +110,7 @@ fn add_layer(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
-    layers: CompostLayers,
+    layers: CompostInput,
     source: Option<crate::entity::EntityUid>,
 ) -> bool {
     add_layer_state(state, world, pos, layers, source) != state
@@ -150,7 +148,7 @@ pub(crate) fn compost_fill(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
-    layers: CompostLayers,
+    layers: CompostInput,
     source: Option<crate::entity::EntityUid>,
 ) {
     let success = add_layer(state, world, pos, layers, source);
@@ -197,7 +195,7 @@ impl Behaviour for Composter {
         ctx: &UseContext,
     ) -> InteractionResult {
         let level = state.get(LEVEL_COMPOSTER);
-        let compostable = item_of(ctx.item).and_then(|item| item.compostable);
+        let compostable = CompostInput::of(ctx.item, ctx.stack);
         let Some(layers) = compostable.filter(|_| level < READY) else {
             return InteractionResult::TryEmptyHandInteraction;
         };
@@ -257,6 +255,7 @@ mod tests {
     use crate::{
         behaviour::misc::test_support::tick,
         level::Effect,
+        random::LegacyRandom,
         testing::{TestLevel, actor_holding, top_hit, use_item},
     };
 

@@ -45,6 +45,7 @@ use crate::tick_levels::TickLevels;
 /// 算阶段只读的世界事实。字段都在 tick 开始时按值拷进来，不借用 `Region` 的可变部分。
 pub(crate) struct ReadOnlyWorld<'a> {
     pub(crate) chunks: &'a ChunkStore,
+    pub(crate) global: &'a crate::global::GlobalView,
     /// 同一份区块表上的群系查询（`Level.getBiome` / `getNoiseBiome`），和精确驱动的
     /// `RegionLevel` 给同一份答案。
     ///
@@ -187,6 +188,23 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     #[inline]
     fn block_state(&self, pos: BlockPos) -> BlockState {
         BlockState(self.blocks.block(pos).unwrap_or(blocks::VOID_AIR))
+    }
+
+    fn compost_layers(
+        &self,
+        attempt: mc_bamboo_blocks::level::CompostAttempt<'_>,
+        random: Option<&dyn Fn() -> mc_bamboo_blocks::LegacyRandom>,
+    ) -> Option<i32> {
+        let view = crate::block_drops::ChunkLevel::new(self.chunks, self.global, self.dimension);
+        view.compost_layers(
+            attempt,
+            || {
+                std::borrow::Cow::Owned(
+                    random.map_or_else(|| mc_bamboo_blocks::LegacyRandom::new(0), |draw| draw()),
+                )
+            },
+            |_| None,
+        )
     }
 
     /// 给这一批任务建一份记住上一个区块的视图。它在这个栈帧里，`run` 返回就没了。
@@ -591,6 +609,7 @@ mod tests {
     ) -> ReadOnlyWorld<'_> {
         ReadOnlyWorld {
             chunks: &region.chunks,
+            global: &region.global,
             biomes: crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen),
             poi: &region.poi,
             tick_levels: &region.tick_levels,

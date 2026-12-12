@@ -26,6 +26,27 @@ use crate::{
     world_border::BlockBox,
 };
 
+pub use crate::composter::CompostInput;
+
+/// 堆肥桶一次加层时的交互者。 The interacting entity for a compost attempt.
+#[derive(Clone, Copy)]
+pub enum CompostSource {
+    /// 玩家实体编号。 Player id.
+    Player(EntityUid),
+    /// 工作中的村民位置。 Working villager's position.
+    Villager(mc_bamboo_core::Vec3),
+}
+
+/// `ComposterBlock.addLayer` 当前看到的方块和物品。
+/// The current block and item for `ComposterBlock.addLayer`.
+#[derive(Clone, Copy)]
+pub struct CompostAttempt<'a> {
+    pub pos: BlockPos,
+    pub state: BlockState,
+    pub source: Option<CompostSource>,
+    pub input: &'a CompostInput,
+}
+
 /// 发射器前方一格里、可能被穿上装备的生物。
 ///
 /// A living entity in front of a dispenser that might receive equipment.
@@ -1769,6 +1790,12 @@ pub trait Level: LevelSideState + LevelEntities {
     ) -> Vec<ItemStack> {
         let _ = radius;
         self.explosion_block_drops(state, pos, source_type)
+    }
+
+    /// 数据包覆盖的堆肥层数，返回空时走内置分布。
+    /// Composting override, falling back to the built-in distribution when absent.
+    fn compost_layers(&self, _attempt: CompostAttempt<'_>) -> Option<i32> {
+        None
     }
 
     /// 消耗燃料之前在工作站当前位置求值。缺少世界视图时回落到配方源。

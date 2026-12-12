@@ -89,6 +89,16 @@ pub trait BlockSource {
         super::mob::living::player_climbing(player, |pos| self.block_state(pos))
     }
 
+    /// 只读视图按需取并行随机源，没覆盖时不推进取数序号。
+    /// Draw the parallel seed lazily so the built-in path keeps its random serial.
+    fn compost_layers(
+        &self,
+        _attempt: crate::level::CompostAttempt<'_>,
+        _random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        None
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState;
     /// [`BlockView::with_batch_view`] 的实现：要给每批任务一份自己的读视图的来源，在自己的
     /// 栈上建好、套上 [`SourceView`]，拿它调 `run` 恰好一次。缺省不调，驱动用共享的这一份。
@@ -495,6 +505,14 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.0.block_state(pos)
+    }
+
+    fn compost_layers(
+        &self,
+        attempt: crate::level::CompostAttempt<'_>,
+        random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        self.0.compost_layers(attempt, random)
     }
 
     fn with_batch_view(&self, run: &mut dyn FnMut(&dyn BlockView)) {

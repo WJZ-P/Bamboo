@@ -597,6 +597,16 @@ pub trait BlockView {
         0.0
     }
 
+    /// 只读视图按需取并行随机源，没覆盖时不推进取数序号。
+    /// Draw the parallel seed lazily so the built-in path keeps its random serial.
+    fn compost_layers(
+        &self,
+        _attempt: crate::level::CompostAttempt<'_>,
+        _random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        None
+    }
+
     /// `level.random.nextInt(bound)`：大脑行为的时长、偶尔看人的间隔用它。并行视图同上给 0。
     ///
     /// `level.random.nextInt(bound)`, for brain behaviour durations and look intervals;
@@ -1174,6 +1184,14 @@ impl BlockView for World<'_> {
 
     fn level_random_float(&self) -> f32 {
         self.random().next_float()
+    }
+
+    fn compost_layers(
+        &self,
+        attempt: crate::level::CompostAttempt<'_>,
+        _random: Option<&dyn Fn() -> crate::LegacyRandom>,
+    ) -> Option<i32> {
+        self.level().compost_layers(attempt)
     }
 
     fn level_random_int(&self, bound: i32) -> i32 {

@@ -239,6 +239,64 @@ pub(crate) struct ChunkLevel<'a> {
 }
 
 impl<'a> ChunkLevel<'a> {
+    pub(crate) fn compost_layers<'r>(
+        &self,
+        attempt: mc_bamboo_blocks::level::CompostAttempt<'_>,
+        random: impl FnOnce() -> std::borrow::Cow<'r, mc_bamboo_blocks::LegacyRandom>,
+        player: impl FnOnce(i32) -> Option<mc_bamboo_loot::EntityView>,
+    ) -> Option<i32> {
+        use mc_bamboo_blocks::level::{CompostInput, CompostSource};
+        use mc_bamboo_loot::{EntityView, LootContext, LootParams, Position};
+        use mc_bamboo_protocol::components::value::ResolvableInt;
+
+        let numbers = self.global?.data.numbers.as_deref();
+        if numbers.is_none() && matches!(attempt.input, CompostInput::Default(..)) {
+            return None;
+        }
+        let value = attempt.input.layers()?;
+        if let ResolvableInt::Constant(value) = value {
+            return Some(*value);
+        }
+        let pos = attempt.pos;
+        let mut params = LootParams::new(0.0).with_origin(Position::new(
+            f64::from(pos.x) + 0.5,
+            f64::from(pos.y) + 0.5,
+            f64::from(pos.z) + 0.5,
+        ));
+        params.level = Some(self);
+        params.block_state = Some(attempt.state);
+        params.interacting_entity = match attempt.source {
+            None => None,
+            Some(CompostSource::Player(uid)) => player(uid),
+            Some(CompostSource::Villager(pos)) => {
+                let mut view = EntityView::new(mc_bamboo_data::registries::entity_type::VILLAGER);
+                view.position = Some(Position::new(pos.x, pos.y, pos.z));
+                view.is_living = true;
+                Some(view)
+            }
+        };
+        let random = random();
+        let context = LootContext::new(&params, &*random);
+        if let Some(numbers) = numbers {
+            return Some(numbers.integer(value, &context));
+        }
+        let ResolvableInt::Reference(name) = value else {
+            return None;
+        };
+        Some(
+            self.loot_data()
+                .scope(|| {
+                    mc_bamboo_loot::parse_int_provider(
+                        &serde_json::Value::String(name.clone()),
+                        "compostable",
+                    )
+                })
+                .ok()?
+                .get(&context)
+                .unwrap_or(0),
+        )
+    }
+
     pub(crate) fn new(
         chunks: &'a ChunkStore,
         global: &'a crate::global::GlobalView,

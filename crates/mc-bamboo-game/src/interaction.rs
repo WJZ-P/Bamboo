@@ -513,6 +513,7 @@ fn with_entity_view<R>(
     };
     let read_only = crate::entity_view::ReadOnlyWorld {
         chunks,
+        global,
         biomes: crate::biome_lookup::LevelBiomes::new(chunks, &global.world_gen),
         poi,
         tick_levels,
