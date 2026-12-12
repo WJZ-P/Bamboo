@@ -1812,7 +1812,8 @@ pub fn replay_entity(frames: &[Frame], entity: i32) -> Option<Tracked> {
     tracked
 }
 
-/// 客户端现在看到的这一格：最新的区块或者 `block_update`。区块没收到时是 `None`。
+/// 按顺序应用区块和单格、整段更新。未跟踪该区块时返回空。
+/// Apply chunk, single-block and section updates in order, ignoring untracked chunks.
 pub fn replay_block(frames: &[Frame], pos: Pos) -> Option<u32> {
     let mut state = None;
     for frame in frames {
@@ -1827,6 +1828,13 @@ pub fn replay_block(frames: &[Frame], pos: Pos) -> Option<u32> {
                 let packet: ForgetLevelChunk = frame.decode();
                 if (packet.x, packet.z) == pos.chunk() {
                     state = None;
+                }
+            }
+            clientbound::SECTION_BLOCKS_UPDATE if state.is_some() => {
+                for (cell, value) in frame.decode::<SectionBlocksUpdate>().blocks {
+                    if cell == pos {
+                        state = Some(value);
+                    }
                 }
             }
             clientbound::BLOCK_UPDATE => {

@@ -1,0 +1,69 @@
+//! 环回测试的动态库。观察回调把宿主最终采用的取消位留给测试。
+//! Library for the loopback test. Monitors record the final cancellation flags.
+use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi};
+use std::{fs, path::PathBuf};
+
+struct Guard(PathBuf);
+
+impl Plugin for Guard {
+    fn on_load(reg: &Registrar) -> Result<Self, Status> {
+        for kind in [
+            abi::BLOCK_DAMAGE,
+            abi::ITEM_DESPAWN,
+            abi::INVENTORY_CREATIVE,
+            abi::PLAYER_ANIMATION,
+            abi::LECTERN_TAKE,
+            abi::PLAYER_MOVE,
+            abi::RESOURCE_PACK_STATUS,
+        ] {
+            reg.event(kind, abi::NORMAL, false, u64::from(kind))?;
+            reg.monitor(kind, false, u64::from(kind))?;
+        }
+        Ok(Self(reg.plugin_dir().to_owned()))
+    }
+
+    fn on_enable(&self) -> Status {
+        Status::OK
+    }
+
+    fn on_disable(&self) -> Status {
+        if fs::write(self.0.join("stopped"), []).is_ok() {
+            Status::OK
+        } else {
+            Status::INVALID
+        }
+    }
+
+    fn on_event(&self, event: &mut Event<'_>, kind: u64) -> Result<(), Status> {
+        let refuse = match event.data {
+            EventData::BlockDamage(e) => (e.pos.x, e.pos.y, e.pos.z) == (10, -60, 8),
+            EventData::ItemDespawn(e) => e.subject.entity != 0 && e.count == 3,
+            EventData::InventoryCreative(e) => e.slot == 36 && e.count == 7,
+            EventData::PlayerAnimation(e) => e.hand == 0,
+            EventData::LecternTake(e) => (e.pos.x, e.pos.y, e.pos.z) == (8, -60, 10),
+            EventData::PlayerMove(e) => e.from.x == 8.5 && e.to.x == 8.625,
+            EventData::ResourcePackStatus(e) => {
+                if (e.pack.high, e.pack.low, e.action) != (7, 11, 3)
+                    || event.set_cancelled(true) != Status::INVALID
+                {
+                    return Err(Status::INVALID);
+                }
+                false
+            }
+            _ => return Err(Status::INVALID),
+        };
+        if refuse && event.set_cancelled(true) != Status::OK {
+            return Err(Status::INVALID);
+        }
+        fs::write(self.0.join(format!("received-{kind}")), []).map_err(|_| Status::INVALID)
+    }
+
+    fn on_monitor(&self, event: &Event<'_>, kind: u64) -> Result<(), Status> {
+        fs::write(
+            self.0.join(format!("observed-{kind}")),
+            [u8::from(event.cancelled())],
+        )
+        .map_err(|_| Status::INVALID)
+    }
+}
+bamboo_plugin::export_plugin!(Guard);
