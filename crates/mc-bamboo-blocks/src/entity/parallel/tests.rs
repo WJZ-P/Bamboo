@@ -2662,3 +2662,56 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
     }
 }
+
+#[test]
+fn boat_leash_rotates_with_a_ghast_holder_only() {
+    use crate::entity::mob::{MobType, leash};
+    use mc_bamboo_data::registries::entity_type::OAK_BOAT;
+
+    fn trace(parallel: bool, happy: bool, yaw: f32) -> Vec<Vec3> {
+        let mut level = TestLevel::new();
+        // 只让船跑刻，牵引者停在相邻区块，避免自身转向。
+        // Keep the holder in a frozen adjacent chunk so its yaw cannot change.
+        let frozen = ChunkPos::new(1, 0);
+        level.set_frozen(frozen, true);
+        let blocks = SourceView::new(GatedSource {
+            floor_y: 64,
+            frozen,
+        });
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(16.5, 75.0, 0.5);
+        let mut holder = if happy {
+            Entity::by_mob_type(MobType::HappyGhast, at)
+        } else {
+            Entity::boat(OAK_BOAT, at)
+        };
+        holder.with_mob(|_, mob| mob.no_ai = true);
+        let id = world.spawn_entity(holder);
+        world.with_entity_mut(id, &mut |entity| entity.y_rot = yaw);
+        let uuid = world.entity(id).unwrap().uuid;
+        let mut boat = Entity::boat(OAK_BOAT, Vec3::new(8.5, 75.0, 0.5));
+        boat.with_leashable(|_, b| leash::set_leashed_to(b, id, leash::LeashDelayed::Entity(uuid)));
+        let uid = world.spawn_entity(boat);
+        let mut steps = Vec::new();
+        for _ in 0..4 {
+            if parallel {
+                tick_entities_parallel(&blocks, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let row = world.entity(uid).unwrap();
+            assert!(row.delta.x > 0.0);
+            steps.push(row.delta);
+            if happy {
+                let holder = world.entity(id).unwrap();
+                assert_eq!(holder.kind.mob().unwrap().happy_ghast.leash_holder_time, 5);
+            }
+        }
+        steps
+    }
+    for parallel in [false, true] {
+        assert_eq!(trace(parallel, false, 0.0), trace(parallel, false, 45.0));
+        assert_ne!(trace(parallel, true, 0.0), trace(parallel, true, 45.0));
+    }
+}

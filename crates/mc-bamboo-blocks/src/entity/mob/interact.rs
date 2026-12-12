@@ -419,9 +419,16 @@ pub fn leash_interact(
     let hostile = mob.mob().is_some_and(|m| m.mob_type.sound_is_hostile());
     // 分支 1：潜行 + 可拴 + 活着 + 非幼崽 → 把玩家牵着的生物转到自己身上。
     if req.sneaking
-        && mob
-            .mob()
-            .is_none_or(|m| super::leash::can_be_leashed(m, &me.passengers, now))
+        && mob.mob().is_none_or(|m| {
+            super::leash::can_be_leashed(
+                m,
+                crate::entity::boat::is_mob_controlled(
+                    world.level().entities_table(),
+                    &me.passengers,
+                ),
+                now,
+            )
+        })
         && alive
         && mob.mob().is_none_or(|m| !m.is_baby())
     {
@@ -435,14 +442,15 @@ pub fn leash_interact(
         );
         let mut tied = false;
         for uid in transfers {
+            let controlled = super::leash::has_mob_rider(world.level(), uid);
             let mut attached = false;
             world.with_entity_mut(uid, &mut |other| {
                 let position = other.position;
                 let height = other.dimensions.1;
-                other.with_leashable(|entity, other_mob| {
+                other.with_leashable(|_, other_mob| {
                     let can = super::leash::can_have_a_leash_attached_to(
                         other_mob,
-                        &entity.passengers,
+                        controlled,
                         position,
                         height,
                         me.position,
@@ -561,7 +569,7 @@ pub fn leash_interact(
     if req.held.item == items::LEAD && !leash_holder_is_player(world, mob) {
         if !super::leash::can_have_a_leash_attached_to(
             mob,
-            &me.passengers,
+            crate::entity::boat::is_mob_controlled(world.level().entities_table(), &me.passengers),
             me.position,
             me.dimensions.1,
             req.position,

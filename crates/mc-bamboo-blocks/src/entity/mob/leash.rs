@@ -324,11 +324,18 @@ pub fn player_bounding_box(player: &crate::entity::ctx::PlayerView) -> Aabb {
     )
 }
 
+pub(crate) fn has_mob_rider(level: &dyn crate::level::Level, uid: EntityUid) -> bool {
+    let entities = level.entities_table();
+    entities
+        .public_at(uid)
+        .is_some_and(|me| crate::entity::boat::is_mob_controlled(entities, &me.passengers))
+}
+
 /// `Mob.canBeLeashed()` 和各生物的覆盖。`now` 是岛时钟（狼的愤怒要看还剩多久）。
 ///
 /// `Mob.canBeLeashed()` and each mob's override. `now` is the island clock (a wolf's
 /// anger reads how much remains).
-pub fn can_be_leashed(mob: &Mob, riders: &[EntityUid], now: i64) -> bool {
+pub fn can_be_leashed(mob: &Mob, mob_controlled: bool, now: i64) -> bool {
     match mob.mob_type {
         // `AmbientCreature`（蝙蝠）/ `AgeableWaterCreature`（海龟）/ `WaterAnimal`（鱼、
         // 蝌蚪）/ `Panda` / `AbstractVillager`（村民）：不能拴。
@@ -348,12 +355,11 @@ pub fn can_be_leashed(mob: &Mob, riders: &[EntityUid], now: i64) -> bool {
         MobType::Wolf => !super::wolf::Wolf::is_angry(&mob.wolf, now),
         // `Nautilus.canBeLeashed()`：`!isAggravated()`；僵尸鹦鹉螺还要求不被骑。
         MobType::Nautilus => !nautilus_is_aggravated(mob),
-        MobType::ZombieNautilus => !nautilus_is_aggravated(mob) && !crate::entity::boat::is_mob_controlled(riders),
+        MobType::ZombieNautilus => !nautilus_is_aggravated(mob) && !mob_controlled,
         // `SulfurCube.canBeLeashed()`：`hasBodyItem()`。
         MobType::SulfurCube => super::sulfur_cube::has_body_item(mob),
-        // `CamelHusk` / `ZombieHorse` 的覆盖是 `!isMobControlled()`；Bamboo 没有生物骑
-        // 生物，`isMobControlled()` 恒假，所以总能拴。
-        MobType::CamelHusk | MobType::ZombieHorse => !crate::entity::boat::is_mob_controlled(riders),
+        MobType::CamelHusk => !mob_controlled,
+        MobType::ZombieHorse => !mob_controlled || mob.equine.as_ref().is_some_and(|horse| horse.tame),
         // `Hoglin.canBeLeashed()` / `Zoglin.canBeLeashed()` 覆写成真。
         MobType::Hoglin | MobType::Zoglin => true,
         // `Mob.canBeLeashed()`：`!(this instanceof Enemy)`。
@@ -374,7 +380,7 @@ fn nautilus_is_aggravated(mob: &Mob) -> bool {
 /// `canHaveALeashAttachedTo(holder)`：距离在断裂距离内且能拴。
 pub fn can_have_a_leash_attached_to(
     mob: &(impl Leashable + ?Sized),
-    riders: &[EntityUid],
+    mob_controlled: bool,
     entity_position: Vec3,
     entity_height: f32,
     holder_position: Vec3,
@@ -389,7 +395,9 @@ pub fn can_have_a_leash_attached_to(
     ) <= mob
         .mob()
         .map_or(LEASH_TOO_FAR_DIST, |m| snap_distance_of(m.mob_type))
-        && mob.mob().is_none_or(|m| can_be_leashed(m, riders, now))
+        && mob
+            .mob()
+            .is_none_or(|m| can_be_leashed(m, mob_controlled, now))
 }
 
 /// `leashDistanceTo(holder)`：两个碰撞盒中心的距离。
@@ -1012,5 +1020,27 @@ fn clear_leash(mob: &mut (impl Leashable + ?Sized)) {
     *mob.leash_mut() = None;
     if let Some(m) = mob.mob_mut() {
         m.home = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leash_with_mob_rider_respects_zombie_horse_taming() {
+        for kind in [
+            MobType::CamelHusk,
+            MobType::ZombieHorse,
+            MobType::ZombieNautilus,
+        ] {
+            let mut mob = Mob::new(kind);
+            assert!(can_be_leashed(&mob, false, 0));
+            assert!(!can_be_leashed(&mob, true, 0));
+            if let Some(horse) = mob.equine.as_mut() {
+                horse.tame = true;
+            }
+            assert_eq!(can_be_leashed(&mob, true, 0), kind == MobType::ZombieHorse);
+        }
     }
 }

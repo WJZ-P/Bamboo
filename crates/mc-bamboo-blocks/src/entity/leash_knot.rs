@@ -125,14 +125,15 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
     let now = world.game_time();
     let mut tied = false;
     for uid in mobs {
+        let controlled = leash::has_mob_rider(world.level(), uid);
         let mut attached = false;
         world.with_entity_mut(uid, &mut |entity| {
             let position = entity.position;
             let height = entity.dimensions.1;
-            entity.with_leashable(|me, mob| {
+            entity.with_leashable(|_, mob| {
                 if leash::can_have_a_leash_attached_to(
                     mob,
-                    &me.passengers,
+                    controlled,
                     position,
                     height,
                     knot_position(pos),
@@ -253,7 +254,7 @@ fn can_attach_to(world: &World, uid: EntityUid, holder_position: Vec3, holder_he
     leash::of(&entity.kind).is_some_and(|mob| {
         leash::can_have_a_leash_attached_to(
             mob,
-            &entity.passengers,
+            leash::has_mob_rider(world.level(), uid),
             entity.position,
             entity.dimensions.1,
             holder_position,

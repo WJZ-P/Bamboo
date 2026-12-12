@@ -413,8 +413,12 @@ pub(crate) fn refuses_bucket_capture(
     {
         return false;
     }
+    use mc_bamboo_blocks::entity::boat::is_mob_controlled;
     let now = r.global.time.0;
-    if request.sneaking && !mob.is_baby() && leash::can_be_leashed(mob, &target.passengers, now) {
+    if request.sneaking
+        && !mob.is_baby()
+        && leash::can_be_leashed(mob, is_mob_controlled(&r.entities, &target.passengers), now)
+    {
         // 转移拴绳优先于装桶。 / A successful leash transfer consumes the interaction before capture.
         let area = leash::leashable_area(target.bounding_box().center());
         let mut transfers = false;
@@ -428,7 +432,7 @@ pub(crate) fn refuses_bucket_capture(
                     transfers = leash::of(&other.kind).is_some_and(|leashed| {
                         leash::can_have_a_leash_attached_to(
                             leashed,
-                            &other.passengers,
+                            is_mob_controlled(&r.entities, &other.passengers),
                             other.position,
                             other.dimensions.1,
                             target.position,
