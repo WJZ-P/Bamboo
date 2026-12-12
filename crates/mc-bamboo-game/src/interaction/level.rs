@@ -96,7 +96,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     pub(crate) baby_villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     /// 本岛袭击表的只读快照：`SetRaidStatus` / `ReactToBell` 按中心位置查。
-    pub(crate) raids: mc_bamboo_blocks::entity::raid::Raids,
+    pub(crate) raids: &'a mc_bamboo_blocks::entity::raid::Raids,
     /// `getOverworldClockTime()`：主世界时钟的整数刻，`MONSTERS_BURN` 和区域难度读它。
     pub(crate) clock_ticks: i64,
     /// `WorldGenLevel.getSeed()`：世界种子，史莱姆区块读它。
@@ -144,7 +144,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 这一维度的世界边界快照，`Level.getWorldBorder()`。
     ///
     /// This dimension's world-border snapshot, `Level.getWorldBorder()`.
-    pub(crate) world_border: WorldBorder,
+    pub(crate) world_border: &'a WorldBorder,
     pub(crate) command_blocks:
         &'a mut crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
     /// 这一刻哪些区块参与各阶段。无限超平坦模式下恒为真。
@@ -2753,6 +2753,24 @@ mod tests {
 
     use crate::region::Region;
     use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn level_reads_current_raids_and_border_without_allocating() {
+        use mc_bamboo_blocks::{Level, entity::raid::Raid};
+        use mc_bamboo_core::BlockPos;
+
+        let mut region = Region::new(2, 20, false);
+        let pos = BlockPos::new(11, 64, 22);
+        for id in [1, 2] {
+            region.raids.raids.clear();
+            region.raids.raids.insert(id, Raid::new(pos, 2));
+            region.global.world_border.set_center(f64::from(id), 22.0);
+            let ((level, _), count) = crate::alloc_count::allocations(|| region.block_level());
+            assert_eq!(count, 0);
+            assert_eq!(level.raid_at(pos).unwrap().id, id);
+            assert_eq!(level.world_border().center_x(), f64::from(id));
+        }
+    }
 
     #[test]
     fn indirect_skeleton_death_uses_the_causing_players_current_looting() {
