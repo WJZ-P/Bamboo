@@ -522,7 +522,7 @@ pub struct Explode {
     pub damage_type: Option<String>,
     pub knockback_multiplier: Option<LevelValue>,
     /// `block` 注册表 ID。
-    pub immune_blocks: Option<HolderSet>,
+    pub immune_blocks: Option<std::sync::Arc<HolderSet>>,
     pub offset: [f64; 3],
     pub radius: LevelValue,
     pub create_fire: bool,

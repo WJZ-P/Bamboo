@@ -574,7 +574,7 @@ impl Reader<'_> {
                     knockback_multiplier: field(fields, "knockback_multiplier")
                         .map(|tag| self.level_value(Some(tag))),
                     immune_blocks: field(fields, "immune_blocks")
-                        .map(|tag| self.holder_set(tag, Ids::Block)),
+                        .map(|tag| self.holder_set(tag, Ids::Block).into()),
                     offset: vec3(field(fields, "offset")),
                     radius: self.level_value(field(fields, "radius")),
                     create_fire: boolean(field(fields, "create_fire")).unwrap_or(false),

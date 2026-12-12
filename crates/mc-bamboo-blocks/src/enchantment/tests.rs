@@ -912,3 +912,56 @@ fn explode_effects_carry_the_definition_particles_and_sound() {
         }
     );
 }
+
+#[test]
+fn enchanted_trigger_ignites_above_the_floor_and_skips_the_source_player() {
+    use super::attack::{Attacker, attacker_explosion};
+    use crate::{
+        BlockState, BlockTicks, World,
+        entity::mob::{DamageKind, DamageSource, throttle::test_player},
+        testing::TestLevel,
+    };
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_data::{blocks, items, registries::entity_type};
+
+    let mut level = TestLevel::new();
+    let center = Vec3::new(0.5, 64.5, 0.5);
+    for uid in [1, 2] {
+        level.players.push(test_player(uid, center));
+    }
+    for x in -4..=4 {
+        for z in -4..=4 {
+            level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+        }
+    }
+    let attacker = Attacker {
+        entity_type: entity_type::PLAYER,
+        position: [center.x, center.y, center.z],
+        on_ground: false,
+        flying: false,
+        fall_distance: 2.0,
+    };
+    let mut burst = attacker_explosion(
+        &enchanted(items::MACE, &[("minecraft:wind_burst", 1)]),
+        None,
+        DamageKind::PlayerAttack,
+        &attacker,
+        &mut no_draw,
+    )
+    .unwrap();
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let player = DamageSource::player(1, center, false);
+    let (_, players, small) = world.explode_enchantment(center, &burst, &player);
+    assert!(!small);
+    assert_eq!(players.len(), 2);
+    burst.attribute_to_user = true;
+    burst.create_fire = true;
+    let (_, players, _) = world.explode_enchantment(center, &burst, &player);
+    assert_eq!(players.len(), 1);
+    assert_eq!(players[0].0, 2);
+    assert!(
+        (-4..=4)
+            .any(|x| (-4..=4).any(|z| world.block_state(BlockPos::new(x, 64, z)).is(blocks::FIRE)))
+    );
+}

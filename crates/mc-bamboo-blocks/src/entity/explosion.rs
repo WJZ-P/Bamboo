@@ -365,9 +365,125 @@ impl World<'_> {
         (block_count, hit_players)
     }
 
-    /// `ServerExplosion.calculateExplodedPositions`，按 `SimpleExplosionDamageCalculator`
-    /// 的免疫方块标签把抗性换成 3600000.0f（射线到此为止）。
+    /// 应用玩家的附魔爆炸，返回命中格数、玩家击退和是否使用小粒子。
+    /// Apply a player's enchantment explosion and return count, player pushes and particle size.
+    pub fn explode_enchantment(
+        &mut self,
+        center: Vec3,
+        effect: &crate::enchantment::attack::AttackerExplosion,
+        player: &DamageSource,
+    ) -> (i32, Vec<(EntityUid, Vec3)>, bool) {
+        use mc_bamboo_data::enchantment::BlockInteraction;
+
+        let radius = effect.radius;
+        if effect.block_interaction == BlockInteraction::Trigger
+            && !effect.attribute_to_user
+            && !effect.create_fire
+            && effect.damage.is_none()
+            && matches!(effect.immune_blocks.as_deref(),
+                Some(mc_bamboo_data::enchantment::HolderSet::Tag(tag))
+                    if tag == mc_bamboo_data::tags::block_tags::BLOCKS_WIND_CHARGE_EXPLOSIONS.name)
+        {
+            let (count, players) =
+                self.explode_wind_burst(center, radius, effect.knockback_multiplier);
+            return (count, players, radius < 2.0);
+        }
+        let source = player.attacker.filter(|_| effect.attribute_to_user);
+        self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, source, None);
+        let rules = self.block_game_rules();
+        let interaction = effect.block_interaction;
+        let interacts = match interaction {
+            BlockInteraction::None => false,
+            BlockInteraction::Mob => rules.mob_griefing,
+            _ => true,
+        };
+        // NONE 的计算器拒绝所有格，仍为 16³ 立方体外壳的每条射线取一次随机数。
+        // NONE rejects every cell, but each ray on the 16³ cube's surface still draws once.
+        let mut broken = if interaction == BlockInteraction::None {
+            for _ in 0..RAY_GRID.pow(3) - (RAY_GRID - 2).pow(3) {
+                self.random().next_float();
+            }
+            Vec::new()
+        } else if let Some(immune) = effect.immune_blocks.as_deref() {
+            self.calculate_filtered_positions(center, radius, |state| {
+                immune.contains("minecraft:block", state.block_id() as i32)
+            })
+        } else {
+            self.calculate_exploded_positions(center, radius, None, None)
+        };
+        let mut damage = if let Some(uid) = source {
+            let mut damage = DamageSource::player(
+                uid,
+                player.position.unwrap_or(center),
+                player.creative_player,
+            );
+            damage.attacker_uuid = player.attacker_uuid;
+            damage.attacker_may_build = player.attacker_may_build;
+            damage.kind = DamageKind::PlayerExplosion;
+            damage
+        } else {
+            let mut damage = DamageSource::environment(DamageKind::Explosion);
+            if effect.damage.is_some() {
+                damage.position = Some(center);
+                damage.raw_position = Some(center);
+            }
+            damage
+        };
+        if let Some(kind) = effect.damage {
+            damage.kind = kind;
+        }
+        let hit_players = hurt_entities(
+            self,
+            &EntityBlast {
+                source_uid: source,
+                indirect: source,
+                simple: Some((effect.damage.is_some(), effect.knockback_multiplier)),
+                ..EntityBlast::sourceless(
+                    center,
+                    radius,
+                    damage,
+                    affects_blocklike(self, interacts, false),
+                )
+            },
+        );
+        if interaction == BlockInteraction::Trigger {
+            self.random().shuffle(&mut broken);
+            for &pos in &broken {
+                self.trigger_wind_charge_block(pos, true);
+            }
+        } else if interacts {
+            let decay = match interaction {
+                BlockInteraction::Block => rules.block_explosion_drop_decay,
+                BlockInteraction::Mob => rules.mob_explosion_drop_decay,
+                BlockInteraction::Tnt => rules.tnt_explosion_drop_decay,
+                _ => false,
+            };
+            self.interact_with_blocks(
+                &mut broken,
+                decay.then_some(radius),
+                source.map(|_| mc_bamboo_data::registries::entity_type::PLAYER),
+                source,
+                &damage,
+            );
+        }
+        if effect.create_fire {
+            self.create_fire(&broken);
+        }
+        (broken.len() as i32, hit_players, radius < 2.0 || !interacts)
+    }
+
     fn calculate_wind_charge_positions(&mut self, center: Vec3, radius: f32) -> Vec<BlockPos> {
+        self.calculate_filtered_positions(center, radius, |state| {
+            state.is_tagged(mc_bamboo_data::tags::block_tags::BLOCKS_WIND_CHARGE_EXPLOSIONS)
+        })
+    }
+
+    fn calculate_filtered_positions(
+        &mut self,
+        center: Vec3,
+        radius: f32,
+        immune: impl Fn(BlockState) -> bool,
+    ) -> Vec<BlockPos> {
         let mut blown = PositionSet::default();
         for xx in 0..RAY_GRID {
             for yy in 0..RAY_GRID {
@@ -394,18 +510,10 @@ impl World<'_> {
                             break;
                         }
                         let state = self.block_state(pos);
-                        let fluid = state.fluid();
-                        // `SimpleExplosionDamageCalculator.getBlockExplosionResistance`：
-                        // `immuneBlocks` 存在时只判这个标签，命中给 3600000.0f，
-                        // 没命中直接返回 `Optional.empty()`，**不**回退到基类的
-                        // `max(方块抗性, 流体抗性)`（风弹就是这种计算器）。
-                        let resistance = state
-                            .is_tagged(
-                                mc_bamboo_data::tags::block_tags::BLOCKS_WIND_CHARGE_EXPLOSIONS,
-                            )
-                            .then_some(3_600_000.0_f32);
-                        let _ = fluid;
-                        if let Some(resistance) = resistance {
+                        // 给出免疫集合时，未命中的方块和流体没有抗性。
+                        // An explicit immunity set removes resistance from all nonmembers.
+                        if immune(state) {
+                            let resistance = 3_600_000.0_f32;
                             remaining -= (resistance + RESISTANCE_BONUS) * RESISTANCE_COST;
                         }
                         if remaining > 0.0 {
@@ -1420,7 +1528,9 @@ fn hurt_entities_inner(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(Entit
     // range, so no extra filter is needed. Without players the list stays untouched.
     let mut players = Vec::new();
     world.level().for_each_player(&mut |player| {
-        players.push((home_section_key(player.position), *player));
+        if Some(player.uid) != blast.source_uid {
+            players.push((home_section_key(player.position), *player));
+        }
     });
     if !players.is_empty() {
         players.sort_by_key(|(key, player)| (*key, player.uid));

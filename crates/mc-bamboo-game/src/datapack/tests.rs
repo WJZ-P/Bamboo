@@ -2622,3 +2622,99 @@ fn bed_and_water_tracks_follow_the_world_clock_and_keep_pack_messages() {
     assert!(player.respawn.is_some());
     assert!(player.sleep.is_none());
 }
+
+#[test]
+fn pack_explosion_uses_its_own_block_set_source_and_interaction() {
+    use mc_bamboo_blocks::{
+        World,
+        enchantment::{
+            attack::{Attacker, attacker_explosion},
+            with_table,
+        },
+        entity::mob::{DamageKind, DamageSource},
+    };
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{
+        blocks, items,
+        registries::{data_component_type, entity_type},
+        world_registries::CORE_FILES,
+    };
+    use mc_bamboo_protocol::{
+        components::{ComponentPatch, ComponentValue, PatchEntry},
+        item::ItemStack,
+    };
+
+    let packs = Packs::new("enchanted-blast");
+    packs.pack("blast");
+    let (_, text) = CORE_FILES
+        .iter()
+        .find(|(path, _)| *path == "minecraft/enchantment/wind_burst.json")
+        .unwrap();
+    let mut definition: serde_json::Value = serde_json::from_str(text).unwrap();
+    let effect = &mut definition["effects"]["minecraft:post_attack"][0];
+    effect.as_object_mut().unwrap().remove("requirements");
+    let effect = &mut effect["effect"];
+    effect["immune_blocks"] = serde_json::json!(["stone"]);
+    effect["attribute_to_user"] = true.into();
+    effect["create_fire"] = true.into();
+    effect["damage_type"] = "minecraft:magic".into();
+    effect["block_interaction"] = "block".into();
+    packs.write(
+        "blast/data/minecraft/enchantment/wind_burst.json",
+        &definition.to_string(),
+    );
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    harness.global.publish(&mut harness.region);
+    let _bound = harness.global.packs.data.bound.bind();
+    let mut stack = ItemStack::new(items::MACE, 1);
+    let id = with_table(|table| table.id("minecraft:wind_burst").unwrap());
+    let mut patch = ComponentPatch::default();
+    patch.put(
+        data_component_type::ENCHANTMENTS,
+        PatchEntry::Set(ComponentValue::Enchantments(vec![(id, 1)])),
+    );
+    (stack.added, stack.removed) = patch.to_opaque();
+    let y = flat::surface_y() + 1;
+    let pos = BlockPos::new(8, y, 8);
+    let center = Vec3::new(8.5, f64::from(y) + 0.5, 8.5);
+    let player = DamageSource::player(harness.id.0, center, true);
+    let mut explosion = attacker_explosion(
+        &stack,
+        None,
+        DamageKind::PlayerAttack,
+        &Attacker {
+            entity_type: entity_type::PLAYER,
+            position: [center.x, center.y, center.z],
+            on_ground: true,
+            flying: false,
+            fall_distance: 0.0,
+        },
+        &mut || panic!("unconditional"),
+    )
+    .unwrap();
+    assert_eq!(explosion.damage, Some(DamageKind::Magic));
+    assert!(explosion.attribute_to_user && explosion.create_fire);
+
+    // 命中免疫集合时连中心格也不算。其余方块忽略通常的抗性。
+    // An immune center stops every ray. Other blocks ignore ordinary resistance.
+    for (block, protected) in [(blocks::STONE, true), (blocks::OBSIDIAN, false)] {
+        harness.region.chunks.set_block(pos, block);
+        let (mut level, ticks) = harness.region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let (count, players, small) = world.explode_enchantment(center, &explosion, &player);
+        assert!(!small);
+        assert!(players.is_empty());
+        assert_eq!(count == 0, protected);
+        assert_eq!(world.block_state(pos).is(block), protected);
+    }
+    explosion.block_interaction = mc_bamboo_data::enchantment::BlockInteraction::None;
+    harness.region.chunks.set_block(pos, blocks::DIRT);
+    let (mut level, ticks) = harness.region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    let (count, _, small) = world.explode_enchantment(center, &explosion, &player);
+    assert!(small);
+    assert_eq!(count, 0);
+    assert!(world.block_state(pos).is(blocks::DIRT));
+}

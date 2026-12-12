@@ -16,7 +16,8 @@
 //! conditions about its other state or about the attacker fail.
 
 use mc_bamboo_data::enchantment::{
-    Conditional, Effects, EntityEffect, EntityTarget, FloatProvider, HolderSet, Target, ValueEffect,
+    BlockInteraction, Conditional, Effects, EntityEffect, EntityTarget, FloatProvider, HolderSet,
+    Target, ValueEffect,
 };
 use mc_bamboo_data::variant::SoundRef;
 use mc_bamboo_protocol::item::ItemStack;
@@ -365,6 +366,17 @@ impl Facts for MeleeContext<'_> {
 /// definition's particles and sound (for the explosion packet).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttackerExplosion {
+    /// 爆炸是否归因于玩家。 / Attribute the event and damage to the player.
+    pub attribute_to_user: bool,
+    /// 省略时仍有击退。 / Omission preserves knockback without damage.
+    pub damage: Option<DamageKind>,
+    /// 有集合时只看集合，缺省用通常的方块和流体抗性。
+    /// An explicit set replaces normal block and fluid resistance.
+    pub immune_blocks: Option<std::sync::Arc<HolderSet>>,
+    /// 处理命中格后点火。 / Attempt ignition after block interaction.
+    pub create_fire: bool,
+    /// 由世界规则决定是否掉落及衰减。 / World rules determine drops and decay.
+    pub block_interaction: BlockInteraction,
     /// 爆炸中心相对受影响实体位置的偏移。 / The centre's offset from the affected entity.
     pub offset: [f64; 3],
     pub radius: f32,
@@ -422,6 +434,15 @@ pub fn attacker_explosion(
                     .as_ref()
                     .map_or(1.0, |value| value.calculate(level));
                 found = Some(AttackerExplosion {
+                    attribute_to_user: explode.attribute_to_user,
+                    damage: explode.damage_type.as_deref().map(|key| {
+                        key.strip_prefix("minecraft:")
+                            .and_then(DamageKind::by_name)
+                            .unwrap_or(DamageKind::Generic)
+                    }),
+                    immune_blocks: explode.immune_blocks.clone(),
+                    create_fire: explode.create_fire,
+                    block_interaction: explode.block_interaction,
                     offset: explode.offset,
                     radius: explode.radius.calculate(level).max(0.0),
                     knockback_multiplier: multiplier,

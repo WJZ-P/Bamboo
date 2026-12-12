@@ -447,6 +447,7 @@ struct WindBurst {
     center: Vec3,
     explosion: mc_bamboo_blocks::enchantment::attack::AttackerExplosion,
     block_count: i32,
+    is_small: bool,
     hit_players: Vec<(i32, Vec3)>,
 }
 
@@ -463,7 +464,7 @@ struct WindBurst {
 /// takes the small particle.
 fn send_wind_burst_explode(region: &mut Region, burst: &WindBurst) {
     let explosion = &burst.explosion;
-    let particle = if explosion.radius < 2.0 {
+    let particle = if burst.is_small {
         &explosion.small_particle
     } else {
         &explosion.large_particle
@@ -2004,14 +2005,12 @@ fn land_attack(
                 // `ExplodeEffect.apply`: the centre is the affected entity's position plus `offset`.
                 let [dx, dy, dz] = explosion.offset;
                 let center = plan.position.add(Vec3::new(dx, dy, dz));
-                let (block_count, hit_players) = world.explode_wind_burst(
-                    center,
-                    explosion.radius,
-                    explosion.knockback_multiplier,
-                );
+                let (block_count, hit_players, is_small) =
+                    world.explode_enchantment(center, &explosion, &plan.source);
                 wind_burst = Some(WindBurst {
                     center,
                     explosion,
+                    is_small,
                     block_count,
                     hit_players,
                 });
