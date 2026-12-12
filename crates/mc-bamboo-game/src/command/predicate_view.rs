@@ -16,7 +16,7 @@ use mc_bamboo_blocks::{
     shape::block_collision_boxes,
     state::LIT,
 };
-use mc_bamboo_core::{Aabb, BlockPos, Hand, LightLayer, Vec3};
+use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3};
 use mc_bamboo_data::registries::entity_type;
 use mc_bamboo_data::tags::block_tags;
 use mc_bamboo_loot::{
@@ -598,17 +598,20 @@ pub(super) fn row_view(
     view
 }
 
-/// 命令谓词要问的世界：方块、群系、流体、天空可见、亮度和结构走区块表与世界生成数据，
-/// 天气、时间、积分板走岛上的全局快照，进度和配方书走玩家表。烟雾（营火）和统计没接，
-/// 结构标签没能从官方导出，问到就报不支持。
-///
-/// The world a command predicate can ask. Blocks, biomes, fluids, sky visibility, light
-/// and structures come from the chunk store and world-gen data; weather, time and the
-/// scoreboard from the island's global snapshot; advancements and the recipe book from
-/// the player table. Campfire smoke and statistics are not wired in, and structure tags
-/// are not exported from vanilla, so those report unsupported.
+/// 命令谓词额外读取玩家的统计、进度和配方书。
+/// Command predicates additionally consult player statistics, advancements and recipe books.
 pub(crate) struct CommandLevel<'a> {
     pub(crate) region: &'a Region,
+}
+
+impl CommandLevel<'_> {
+    fn chunks(&self) -> crate::block_drops::ChunkLevel<'_> {
+        crate::block_drops::ChunkLevel::new(
+            &self.region.chunks,
+            &self.region.global,
+            self.region.facts,
+        )
+    }
 }
 
 impl LevelView for CommandLevel<'_> {
@@ -652,12 +655,7 @@ impl LevelView for CommandLevel<'_> {
     ///
     /// `BlockAndLightGetter.canSeeSky`: whether the sky light level reaches 15.
     fn can_see_sky(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        Some(
-            self.region
-                .chunks
-                .light_value(LightLayer::Sky, BlockPos::new(x, y, z))
-                >= 15,
-        )
+        self.chunks().can_see_sky(x, y, z)
     }
 
     fn is_smokey(&self, x: i32, y: i32, z: i32) -> Option<bool> {
@@ -746,13 +744,7 @@ impl LevelView for CommandLevel<'_> {
     /// `LevelReader.getMaxLocalRawBrightness(pos)`: 15 outside the horizontal
     /// world bounds as in vanilla, otherwise `max(block light, sky light - skyDarken)`.
     fn light(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
-            return Some(15);
-        }
-        let pos = BlockPos::new(x, y, z);
-        let sky = i32::from(self.region.chunks.light_value(LightLayer::Sky, pos));
-        let block = i32::from(self.region.chunks.light_value(LightLayer::Block, pos));
-        Some(block.max(sky - self.region.global.sky_darken))
+        self.chunks().light(x, y, z)
     }
 
     /// `StructureManager.getStructureWithPieceAt(pos, structures).isValid()`：
@@ -768,9 +760,6 @@ impl LevelView for CommandLevel<'_> {
         z: i32,
         structures: &[String],
     ) -> Option<bool> {
-        if structures.iter().any(|name| name.starts_with('#')) {
-            return None;
-        }
         Some(super::structure_predicate::matches(
             &self.region.chunks,
             BlockPos::new(x, y, z),

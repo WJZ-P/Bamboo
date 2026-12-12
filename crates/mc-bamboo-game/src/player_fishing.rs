@@ -16,22 +16,21 @@
 
 use mc_bamboo_blocks::enchantment::attack::Struck;
 use mc_bamboo_blocks::{
-    BlockState, World,
+    World,
     entity::{
         Entity, EntityKind, KindPublic,
         fishing_hook::{FishingHookCast, caught_item_velocity, should_stop_fishing},
     },
     game_event::{GameEvent, dispatch::EventContext},
 };
-use mc_bamboo_core::{BlockPos, Hand, Vec3};
+use mc_bamboo_core::{Hand, Vec3};
 use mc_bamboo_data::{
     items,
     registries::{attribute, custom_stat, entity_type},
     sounds,
 };
-use mc_bamboo_loot::{EntityView, LevelView, LootParams, LootStack, Position};
+use mc_bamboo_loot::{EntityView, LootParams, LootStack, Position};
 use mc_bamboo_protocol::{item::ItemStack, packet::play::GameMode};
-use mc_bamboo_world::store::ChunkStore;
 use tracing::debug;
 
 use crate::{
@@ -392,11 +391,7 @@ fn evaluate_fishing_loot(
     #[cfg(test)]
     tests::observe_fishing_luck(luck);
     let origin = Position::new(hook_pos.x, hook_pos.y, hook_pos.z);
-    let view = FishingLevelView {
-        chunks: &region.chunks,
-        global: &region.global,
-        dimension: region.facts.key,
-    };
+    let view = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
     let mut hook_view = EntityView::new(entity_type::FISHING_BOBBER);
     hook_view.is_fishing_hook = true;
     hook_view.in_open_water = open_water;
@@ -501,79 +496,6 @@ fn play_neutral_sound(region: &mut Region, position: Vec3, sound: &str, volume: 
         world.drain_effects()
     };
     crate::interaction::send_effects(region, None, &effects);
-}
-
-struct FishingLevelView<'a> {
-    chunks: &'a ChunkStore,
-    global: &'a crate::global::GlobalView,
-    /// 所在维度的资源键。
-    dimension: &'static str,
-}
-
-impl LevelView for FishingLevelView<'_> {
-    fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
-        Some(self.global.command_storage.get(name))
-    }
-
-    fn score(&self, holder: &str, objective: &str) -> Option<Option<i32>> {
-        Some(self.global.scoreboard.score_value(holder, objective))
-    }
-
-    fn is_loaded(&self, x: i32, y: i32, z: i32) -> Option<bool> {
-        Some(self.chunks.block(BlockPos::new(x, y, z)).is_some())
-    }
-
-    fn block_state(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
-        self.chunks.block(BlockPos::new(x, y, z)).map(BlockState)
-    }
-
-    fn loot_data(&self) -> &mc_bamboo_loot::LootData {
-        &self.global.data.loot
-    }
-
-    fn loot_table_tag(&self, name: &str) -> Option<Vec<String>> {
-        self.global
-            .data
-            .server_tags
-            .get("loot_table", name)
-            .map(<[String]>::to_vec)
-    }
-
-    fn recipes(&self) -> &mc_bamboo_recipes::RecipeManager<'_> {
-        self.global.data.recipe_source.manager()
-    }
-
-    /// `LocationPredicate` 读的是 `level.getBiome(pos)`（八角插值）。
-    ///
-    /// `LocationPredicate` reads `level.getBiome(pos)` (octant interpolated).
-    fn biome(&self, x: i32, y: i32, z: i32) -> Option<i32> {
-        let biomes = crate::biome_lookup::LevelBiomes::new(self.chunks, &self.global.world_gen);
-        i32::try_from(biomes.biome(BlockPos::new(x, y, z))).ok()
-    }
-
-    fn can_see_sky(&self, _x: i32, _y: i32, _z: i32) -> Option<bool> {
-        None
-    }
-
-    fn is_raining(&self) -> Option<bool> {
-        Some(self.global.block_weather.is_raining())
-    }
-
-    fn is_thundering(&self) -> Option<bool> {
-        Some(self.global.block_weather.is_thundering())
-    }
-
-    fn day_time(&self) -> Option<i64> {
-        None
-    }
-
-    fn game_time(&self) -> Option<i64> {
-        None
-    }
-
-    fn dimension(&self) -> Option<&'static str> {
-        Some(self.dimension)
-    }
 }
 
 #[cfg(test)]

@@ -2106,8 +2106,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   数据包另加的维度没有可切换的世界实例，返回 `argument.dimension.invalid`。关系只读当前命令上下文可见的已建模数据，
   玩家攻击者等关系仍未接。`/summon` 与 `/execute summon` 共用已建模实体的构造和 NBT 回读入口。所有允许载客的实体共用有序乘客表，包括掉落物、经验球、点燃的 TNT 和下落方块。命令按 NBT 次序加载、定位各层乘客，再整树检查已有持久 UUID 冲突。同一份新树内重复 UUID 时，命令仍成功，只登记首次出现的成员；当前乘客表只能引用已登记的实体。区块和玩家存档保留各层关系，重连时以直接载具的 UUID 复位。所有已建模实体都从实体随机源生成 UUID，命令或存档中的 `UUID` 会保留，跨岛移交和重连沿用同一身份。每个维度分别查重。精确模式按加入顺序保留首个实体；并行模式中，两个岛同时加入相同 UUID 时由调度决定谁先登记。玩家登录或跨维度时优先取得自己的 UUID。若已有同 UUID 的非玩家实体，服务端记录警告，解除骑乘、原地留下乘客并丢弃旧实体及其物品。官方 26.3 在此处会因类型转换失败而异常。
   内联的 `contents`、`limit_slots` 和非容器上下文来源、熔炉/酿造台等
-  不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构标签（`#minecraft:...`）未导出，
-  引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
+  不在通用容器表内的方块实体，以及部分实体专有槽位仍未支持。结构谓词按当前标签检查已交付结构件的包围盒，
+  引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时回退到群系源。
   营火烟雾、会话内已记录的全部统计（清单见计分板一节）和已知配方已接；未接统计见计分板一节。
   `/stopwatch create|query|restart|remove` 照官方 `StopwatchCommand` 接上（等级 2，`query` 返回
   `(int)(秒数 * scale)` 给 `execute store result`）：秒表量进程内单调钟的真实毫秒（官方 `Util.getMillis()`），
@@ -2116,9 +2116,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `MinMaxBounds.Doubles` 比此刻秒数，范围参数照官方 `RangeArgument.floatRange()` 解析。
   `if|unless function` 对每个来源把函数就地跑完，按返回值留下或丢掉这个来源（见下面「数据包和函数」）；
   函数不存在或标签为空时这条链到此为止（官方对不存在的函数抛 `arguments.function.unknown`，分叉节点上的错误不报给来源）。
-  `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；`if predicate` 按名字引用恒报
-  `argument.resource_or_id.no_such_element`（这个命令入口尚未接世界的命名谓词），内联条件解码失败在执行时报
-  `argument.resource_or_id.failed_to_parse`（官方在解析期报并带原因）；内联 SNBT 先转成 JSON 再解析，
+  `if|unless predicate` 问到还没建模的谓词部分时也按出错处理（链中间分支被丢掉，`unless` 同样不会通过；链尾报 `command.failed`）；命名谓词从本世界当前数据代解析，找不到时报告
+  `argument.resource_or_id.no_such_element`。内联 SNBT 先转成 JSON 再解析，
   字节 0 / 1 当布尔（`1b` 写在整数字段上会被拒绝）；`if blocks` 不比较方块实体；
   `anchored eyes` / `facing` 用的眼高：生物按自己的 `eyeHeight`，其余实体按生成器从官方
   `EntityType.Builder.eyeHeight` 导出的 `EntityDimensions.eyeHeight`（尺寸被改过时按 `height * 0.85`）。`if/unless data` 和 `store ... block|entity|storage` 已接上；`store` 照官方每个分支跑完各回调一次
@@ -2264,8 +2263,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `targeted_entity`）各打一次；`targeted_entity` 读生物的 `Mob.target`。`stepping_on` / `movement_affected_by` /
   `flags.is_in_water`：世界实体读自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`；玩家不存支撑方块，
   按 `checkSupportingBlock` 的规则现算（掉落路径的玩家视角同样有这三项）。
-  **还没给、问到仍让整次求值失败的**：部分统计、掉落路径上的 `looking_at`、
-  `location_check.structures` 的结构标签（没从官方导出）；掉落路径上非玩家实体（被杀的生物、钓鱼钩）的
+  掉落和钓鱼读取本维度的天空光、局部亮度、世界时钟和已交付的结构件。`location_check.structures` 可用直接键和结构标签。
+  **尚缺**部分统计、掉落路径上的 `looking_at`，以及非玩家实体（被杀的生物、钓鱼钩）的
   NBT、积分板和这三项世界字段。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
   同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，

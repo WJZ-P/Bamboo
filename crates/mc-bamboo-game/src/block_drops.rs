@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use mc_bamboo_blocks::{BlockState, World};
-use mc_bamboo_core::BlockPos;
+use mc_bamboo_core::{BlockPos, LightLayer};
 use mc_bamboo_loot::{BlockDropParams, BlockEntityView, LevelView, LootStack, block_drops};
 use mc_bamboo_protocol::item::ItemStack;
 use mc_bamboo_world::store::ChunkStore;
@@ -307,8 +307,36 @@ impl LevelView for ChunkLevel<'_> {
         Some(biomes.biome(BlockPos::new(x, y, z)) as i32)
     }
 
-    fn can_see_sky(&self, _: i32, _: i32, _: i32) -> Option<bool> {
-        None
+    fn can_see_sky(&self, x: i32, y: i32, z: i32) -> Option<bool> {
+        Some(
+            self.chunks
+                .light_value(LightLayer::Sky, BlockPos::new(x, y, z))
+                >= 15,
+        )
+    }
+
+    fn light(&self, x: i32, y: i32, z: i32) -> Option<i32> {
+        if !(-30_000_000..30_000_000).contains(&x) || !(-30_000_000..30_000_000).contains(&z) {
+            return Some(15);
+        }
+        let pos = BlockPos::new(x, y, z);
+        let sky = i32::from(self.chunks.light_value(LightLayer::Sky, pos));
+        let block = i32::from(self.chunks.light_value(LightLayer::Block, pos));
+        Some(block.max(sky - self.global?.sky_darken))
+    }
+
+    fn structure_with_piece_at(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+        structures: &[String],
+    ) -> Option<bool> {
+        Some(crate::command::structure_predicate::matches(
+            self.chunks,
+            BlockPos::new(x, y, z),
+            structures,
+        ))
     }
 
     fn is_raining(&self) -> Option<bool> {
@@ -320,14 +348,43 @@ impl LevelView for ChunkLevel<'_> {
     }
 
     fn day_time(&self) -> Option<i64> {
-        None
+        Some(self.global?.clock.total_ticks)
     }
 
     fn game_time(&self) -> Option<i64> {
-        None
+        Some(self.global?.time.0)
+    }
+
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        self.global?
+            .clocks()
+            .find(|(name, _)| *name == clock)
+            .map(|(_, instance)| instance.total_ticks)
     }
 
     fn dimension(&self) -> Option<&'static str> {
         Some(self.dimension)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drop_conditions_use_the_sky_channel_and_the_requested_clock() {
+        let (_, mut region, _) = crate::command::tests::world_with("Kitten", 2);
+        region.global.time.0 = 42;
+        region.global.clock.total_ticks = 18000;
+        region.global.end_clock.total_ticks = 17;
+        region.global.sky_darken = 11;
+        let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        assert_eq!(drops.day_time(), Some(18000));
+        assert_eq!(drops.game_time(), Some(42));
+        assert_eq!(drops.clock_time("minecraft:the_end"), Some(17));
+        assert_eq!(drops.clock_time("probe:unknown"), None);
+        assert_eq!(drops.can_see_sky(0, 80, 0), Some(true));
+        assert_eq!(drops.light(0, 80, 0), Some(4));
+        assert_eq!(drops.light(30_000_000, 0, 0), Some(15));
     }
 }

@@ -96,7 +96,7 @@ mod spectate;
 pub(crate) mod spread;
 mod stopsound;
 pub(crate) mod stopwatch;
-mod structure_predicate;
+pub(crate) mod structure_predicate;
 mod summon;
 mod swing;
 pub(crate) mod tag;
