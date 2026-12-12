@@ -1,0 +1,406 @@
+//! 有序受伤裁决的固定工作量。 / Fixed workload for ordered damage decisions.
+use super::super::{
+    PlayRequest, WorldConfig,
+    entity_phase_bench::{process_counters, quantile_ms},
+    tests::{Client, Harness},
+};
+use bamboo_plugin::{Event, EventData, Plugin, Registrar, Status, abi};
+use mc_bamboo_blocks::entity::{
+    Entity,
+    mob::{DamageKind, MobType},
+};
+use mc_bamboo_core::{BlockPos, Vec3};
+use mc_bamboo_data::{blocks, items};
+use mc_bamboo_protocol::{
+    item::ItemStack,
+    packet::play::{EquipmentSlot, GameMode},
+};
+use std::{
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+    time::Instant,
+};
+
+static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+struct Listen;
+impl Plugin for Listen {
+    fn on_load(reg: &Registrar) -> Result<Self, Status> {
+        for k in [abi::ENTITY_HURT, abi::ENTITY_DEATH] {
+            reg.event(k, abi::NORMAL, false, 0)?;
+        }
+        Ok(Self)
+    }
+    fn on_enable(&self) -> Status {
+        Status::OK
+    }
+    fn on_disable(&self) -> Status {
+        Status::OK
+    }
+    fn on_event(&self, e: &mut Event<'_>, _: u64) -> Result<(), Status> {
+        let (which, id) = match e.data {
+            EventData::EntityHurt(s) => (0, s.damage_type),
+            EventData::EntityDeath(s) => (1, s.damage_type),
+            _ => unreachable!(),
+        };
+        STATS[which].fetch_add(1, Relaxed);
+        if which == 0 {
+            let src = [
+                DamageKind::Fall,
+                DamageKind::Arrow,
+                DamageKind::PlayerAttack,
+                DamageKind::Explosion,
+                DamageKind::PlayerExplosion,
+            ];
+            let i = src
+                .iter()
+                .position(|s| mc_bamboo_data::damage_type_id(s.name()) == Some(id))
+                .unwrap_or(5);
+            STATS[2 + i].fetch_add(1, Relaxed);
+        }
+        Ok(())
+    }
+}
+bamboo_plugin::export_plugin!(Listen, static_when = test);
+
+fn still(kind: MobType, at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(kind, at);
+    e.with_mob(|_, m| {
+        m.no_ai = true;
+        m.persistence_required = true;
+    });
+    e
+}
+
+fn setup(h: &mut Harness, client: &Client) {
+    let p = h.player(client).position();
+    for dx in 3..=21 {
+        for dz in -22..=-6 {
+            h.set_block(
+                BlockPos::containing(p.add(Vec3::new(f64::from(dx), -1., f64::from(dz)))),
+                blocks::OBSIDIAN,
+            );
+        }
+    }
+    let r = h.player_region(client);
+    for i in 0..8 {
+        let at = p.add(Vec3::new(12., 0., f64::from(2 * i) - 4.));
+        let mut target = still(MobType::IronGolem, at.add(Vec3::new(6., 0., 0.)));
+        target.with_mob(|_, m| m.health = 1000.);
+        let target = r.entities.spawn(target);
+        let mut e = Entity::by_mob_type(MobType::Skeleton, at);
+        e.on_ground = true;
+        e.with_mob(|_, m| {
+            m.target = Some(target);
+            m.persistence_required = true;
+            m.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(items::BOW, 1));
+        });
+        r.entities.spawn(e);
+    }
+}
+
+fn wave(h: &mut Harness, client: &Client, t: usize) {
+    let r = h.player_region(client);
+    let p = r.players[&client.id].position();
+    // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
+    for j in 0..4 {
+        let mut e = Entity::by_mob_type(
+            MobType::Husk,
+            p.add(Vec3::new(7. + (j % 2) as f64, 0.15, 12. + (j / 2) as f64)),
+        );
+        e.fall_distance = 40.;
+        e.delta.y = -1.;
+        e.on_ground = false;
+        r.entities.spawn(e);
+    }
+    if t.is_multiple_of(20) {
+        let at = p.add(Vec3::new(12., 0., -14.));
+        for j in 0..6 {
+            let dx = 2. * (j % 3) as f64 - 2.;
+            r.entities.spawn(still(
+                MobType::Cow,
+                at.add(Vec3::new(dx, 0., if j < 3 { 1.5 } else { -1.5 })),
+            ));
+        }
+        let mut e = still(MobType::Creeper, at);
+        e.with_mob(|_, m| {
+            m.creeper.ignited = true;
+            m.creeper.swell = m.creeper.max_swell - 1;
+        });
+        r.entities.spawn(e);
+    }
+    if t.is_multiple_of(20) && r.players[&client.id].game_mode == GameMode::Survival {
+        let mut enemy = Entity::by_mob_type(MobType::Husk, p.add(Vec3::new(0.5, 0., 0.)));
+        enemy.on_ground = true;
+        enemy.remaining_fire_ticks = 100;
+        enemy.with_mob(|_, m| m.target = Some(client.id.0));
+        r.entities.spawn(enemy);
+        let player = r.players.get_mut(&client.id).unwrap();
+        player.health.health = 20.;
+        player.health.invulnerable_time = 0;
+    }
+    if t.is_multiple_of(4) {
+        let mut e = still(MobType::Husk, p.add(Vec3::new(0., 0., 2.)));
+        e.with_mob(|_, m| m.health = 0.1);
+        let entity_id = r.entities.spawn(e);
+        r.players
+            .get_mut(&client.id)
+            .unwrap()
+            .attack_strength_ticker = 100;
+        h.request(client, PlayRequest::Attack { entity_id });
+    }
+}
+
+fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Snapshot {
+    let mut snapshot = Snapshot::default();
+    let islands = if scene == "four" { 4 } else { 1 };
+    let mix = matches!(scene, "combat" | "survival");
+    assert!((1..=3).contains(&mode));
+    let island_threads = crate::island::recommended_island_threads();
+    let entity_threads = crate::world::recommended_entity_threads();
+    assert!(island_threads > 0 && entity_threads > 1);
+    let config = WorldConfig {
+        view_distance: 4,
+        islands: true,
+        island_threads,
+        entity_threads,
+        enforce_secure_profile: false,
+        max_entity_collisions: 8,
+        mob_throttle_distance: 32,
+        mob_sleep_distance: 64,
+        mob_pathfinding_phase: true,
+        mob_pathfinding_fail_cooldown: true,
+        ..Default::default()
+    };
+    let mut h = Harness::from_config(config, true);
+    assert!(
+        h.world.plugins.is_none(),
+        "run without an externally installed plugin"
+    );
+
+    if mode == 3 {
+        h.world
+            .install_plugins(mc_bamboo_plugin::parallel_noop(), false);
+    } else if mode == 2 {
+        super::install_fixture(&mut h, bamboo_plugin_v1);
+    }
+    h.world
+        .master
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .unwrap()
+        .set_total_ticks(18000);
+    h.world.publish_global();
+    let clients: Vec<_> = (0..islands)
+        .map(|i| {
+            let c = h.join_and_settle(&format!("Bench{i}"));
+            if i != 0 {
+                h.move_to(&c, 8.5 + 512. * i as f64, 8.5);
+                h.receive_all_chunks(&c);
+            }
+            c
+        })
+        .collect();
+    for _ in 0..20 {
+        h.tick();
+    }
+    let ids: std::collections::BTreeSet<_> = clients
+        .iter()
+        .map(|c| h.world.islands.island_of_player(c.id).unwrap())
+        .collect();
+    assert_eq!(ids.len(), islands);
+
+    for (i, c) in clients.iter().enumerate() {
+        let r = h.player_region(c);
+        r.entities.set_entity_seeds(1234 + i as i64);
+        let player = r.players.get_mut(&c.id).unwrap();
+        player.game_mode = if scene == "survival" {
+            GameMode::Survival
+        } else {
+            GameMode::Creative
+        };
+        let p = player.position();
+        let width = if islands == 4 { 16 } else { 32 };
+        let spacing = if islands == 4 { 2. } else { 1. };
+        for j in 0..if mix { 480 } else { 1024 / islands } {
+            let (x, z) = if mix {
+                (-28. + (j % 24) as f64, -10. + (j / 24) as f64)
+            } else {
+                (
+                    ((j % width) as f64 - (width - 1) as f64 / 2.) * spacing,
+                    ((j / width) as f64 - (width - 1) as f64 / 2.) * spacing,
+                )
+            };
+            r.entities.spawn(Entity::cow(p.add(Vec3::new(x, 0., z))));
+        }
+    }
+    if mix {
+        setup(&mut h, &clients[0]);
+    }
+    for tick in 0..warm {
+        if mix {
+            wave(&mut h, &clients[0], tick);
+        }
+        h.tick_without_waiting_for_io();
+        for c in &clients {
+            c.discard_frames();
+        }
+    }
+    let count = std::env::var_os("COUNT_ALL").is_some();
+    let mut allocations = 0;
+    for s in &STATS {
+        s.store(0, Relaxed);
+    }
+    let mut whole = Vec::new();
+    let mut phase = Vec::new();
+    let mut precise_ticks = 0;
+    let (mut guarded, mut candidates, mut replays) = (0, 0, 0);
+    let mut instructions = 0_u64;
+    for tick in 0..ticks {
+        if mix {
+            wave(&mut h, &clients[0], tick + warm);
+        }
+        let prior = process_counters();
+        let start = Instant::now();
+        if count {
+            allocations +=
+                crate::alloc_count::process_allocations(|| h.tick_without_waiting_for_io());
+        } else {
+            h.tick_without_waiting_for_io();
+        }
+        let end = Instant::now();
+        if let Some(((a, _), (b, _))) = prior.zip(process_counters()) {
+            instructions += b - a;
+        }
+        whole.push((end - start).as_nanos() as u64);
+        // 多个岛的实体阶段会重叠，按区间并集计算墙钟。
+        // Take the union of island windows so overlapping work counts once.
+        let mut windows = ids
+            .iter()
+            .map(|&id| {
+                let island = h.world.islands.get(id).unwrap();
+                if export {
+                    snapshot.random.push(island.region.random.source().seed());
+                }
+                assert_eq!(island.entity_threads, entity_threads);
+                let (a, b, precise) = island.region.profiler.entity_window.unwrap();
+                assert!(a >= start && b <= end);
+                precise_ticks += usize::from(precise);
+                let (n, m) = island.region.profiler.melee_preflight;
+                guarded += usize::from(n != 0);
+                candidates += n;
+                replays += m;
+                (a, b)
+            })
+            .collect::<Vec<_>>();
+        windows.sort_unstable();
+        let mut last = start;
+        let mut nanos = 0;
+        for (a, b) in windows {
+            nanos += b.saturating_duration_since(last.max(a)).as_nanos() as u64;
+            last = last.max(b);
+        }
+        phase.push(nanos);
+        for c in &clients {
+            c.discard_frames();
+        }
+    }
+
+    whole.sort_unstable();
+    phase.sort_unstable();
+    let stats = STATS.each_ref().map(|s| s.load(Relaxed));
+    let [hurt, death, fall, arrow, player, explosion, pex, other] = stats;
+
+    println!(
+        "scene={scene} mode={mode} islands={islands} workers={entity_threads} warm={warm} ticks={ticks} hurt={hurt} death={death} precise={precise_ticks} guarded={guarded} candidates={candidates} replays={replays} fall={fall} arrow={arrow} player={player} explosion={} other={other} allocs={allocations} tick50={:.4} tick99={:.4} entity50={:.4} entity99={:.4} ins={}",
+        explosion + pex,
+        quantile_ms(&whole, 0.5),
+        quantile_ms(&whole, 0.99),
+        quantile_ms(&phase, 0.5),
+        quantile_ms(&phase, 0.99),
+        instructions / ticks as u64
+    );
+    if scene == "combat" && mode == 2 && (warm, ticks) == (80, 300) {
+        assert_eq!(
+            (hurt, death, fall, arrow, player, explosion + pex, other),
+            (1557, 1365, 1200, 36, 75, 246, 0)
+        );
+    }
+    if mix && mode == 2 {
+        assert!(fall >= (4 * ticks) as u64 && player > 0 && explosion + pex > 0);
+        if ticks >= 100 {
+            assert!(arrow > 0);
+        }
+        assert!(death > 0);
+    } else {
+        assert_eq!((hurt, death), (0, 0));
+    }
+    assert_eq!(precise_ticks, 0);
+    if export {
+        let _bound = h.world.bind_data();
+        for id in ids {
+            let region = &h.world.islands.get(id).unwrap().region;
+            snapshot.entities.extend(region.entities.iter());
+            for pos in region.chunks.loaded_positions() {
+                let column = region.encode_loaded_column(pos).unwrap().unwrap();
+                snapshot.columns.push((pos, column.pack()));
+            }
+        }
+        snapshot.entities.sort_unstable_by_key(|e| e.id);
+        snapshot.columns.sort_unstable_by_key(|(pos, _)| *pos);
+    }
+    h.shut_down();
+    snapshot
+}
+
+#[test]
+#[ignore = "单独测量有序裁决 / Isolated ordered dispatch measurement"]
+fn ordered_damage_benchmark() {
+    // 1 无插件，2 只监听伤害和死亡，3 其余并行事件。 / No plugins, damage only, other parallel listeners.
+    let short = std::env::var_os("QUICK").is_some();
+    let (warm, ticks) = if short { (10, 40) } else { (80, 300) };
+    let jobs = std::env::var("RUNS").unwrap_or_else(|_| {
+        "single1 single2 single3 combat1 combat2 combat3 four1 four2 four3".to_owned()
+    });
+    for job in jobs.split_ascii_whitespace() {
+        let (scene, mode) = job.split_at(job.len() - 1);
+        sample(scene, mode.parse().unwrap(), warm, ticks, false);
+    }
+}
+#[derive(Default)]
+struct Snapshot {
+    random: Vec<i64>,
+    entities: Vec<Entity>,
+    columns: Vec<(mc_bamboo_core::ChunkPos, Vec<u8>)>,
+}
+
+impl Snapshot {
+    fn compare(&self, other: &Self) {
+        assert_eq!(self.random, other.random);
+        assert_eq!(self.entities.len(), other.entities.len());
+        for (a, b) in self.entities.iter().zip(&other.entities) {
+            assert_eq!(a, b, "entity {}", a.id);
+        }
+        assert_eq!(self.columns.len(), other.columns.len());
+        assert!(!self.columns.is_empty());
+        for ((pos, a), (q, b)) in self.columns.iter().zip(&other.columns) {
+            assert_eq!(pos, q);
+            assert!(
+                a == b,
+                "column {pos:?}, offset {:?}, lengths {} {}",
+                a.iter().zip(b).position(|(x, y)| x != y),
+                a.len(),
+                b.len()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "独立比较完整世界导出 / Isolated full world export comparison"]
+fn ordered_damage_world_exports() {
+    for scene in ["single", "combat", "four", "survival"] {
+        let baseline = sample(scene, 1, 80, 300, true);
+        let passive = sample(scene, 2, 80, 300, true);
+        baseline.compare(&passive);
+    }
+}

@@ -329,6 +329,9 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "plugin/damage_bench.rs"]
+mod damage_bench;
+#[cfg(test)]
 #[path = "plugin/entity_tests.rs"]
 mod entity_tests;
 #[cfg(test)]
