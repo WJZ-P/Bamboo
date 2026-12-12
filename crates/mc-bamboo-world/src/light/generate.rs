@@ -299,9 +299,9 @@ fn light_of(
     }
     drop(sources_scope);
     let run_scope = mc_bamboo_core::scope_profile::scope("light.run");
-    engines.block.run_generation_block_light(&view, center);
+    engines.block.run_generation_increases(&view, center);
     if let Some(sky) = &mut engines.sky {
-        sky.run_light_updates(&view, &mut 0, usize::MAX);
+        sky.run_generation_increases(&view, center);
         SKY_QUEUE.set(recycle_queue(std::mem::take(&mut sky.increase)));
     }
     BLOCK_QUEUE.set(recycle_queue(engines.block.increase));
@@ -563,7 +563,7 @@ mod tests {
                 engines.propagate_light_sources(&view, pos);
             }
             if clipped {
-                engines.block.run_generation_block_light(&view, center);
+                engines.block.run_generation_increases(&view, center);
             } else {
                 engines.run_light_updates(&view);
             }
@@ -577,6 +577,64 @@ mod tests {
         let expected = run(false);
         assert_eq!(expected[8].as_ref().unwrap().get(0, 4, 7), 1);
         assert_eq!(expected, run(true));
+    }
+
+    #[test]
+    fn generation_sky_matches_full_propagation_with_and_without_gaps() {
+        use mc_bamboo_data::blocks;
+        let height = LevelHeight::OVERWORLD;
+        let air = Chunk::empty(0);
+        let center = ChunkPos::new(0, 0);
+        for (floor, gaps) in [(-16, false), (-64, true)] {
+            let mut chunks = ChunkMap::default();
+            for cx in -1..=1 {
+                for cz in -1..=1 {
+                    let mut chunk = air.clone();
+                    for x in 0..16 {
+                        for z in 0..16 {
+                            chunk.set_block_for_light(x, floor, z, blocks::STONE);
+                            // 屋檐外最后一列到中心柱有十四步，亮度恰好剩一。
+                            // The last exposed column is fourteen steps from the center.
+                            if cx != -1 || x > 2 {
+                                chunk.set_block_for_light(x, 0, z, blocks::STONE);
+                            }
+                        }
+                    }
+                    if gaps && cx == 0 && cz == 0 {
+                        // 中心柱在相邻空段的高度仍存光，覆盖跨段写入的情况。
+                        // Keep storage opposite an empty neighbor section to exercise gap writes.
+                        chunk.set_block_for_light(8, -32, 8, blocks::STONE);
+                    }
+                    chunk.initialize_light_sources();
+                    chunks.insert(ChunkPos::new(cx, cz), chunk);
+                }
+            }
+            let view = Chunks::new(&air, &chunks);
+            let run = |clipped| {
+                let mut engines = Engines::new(
+                    Some(LightStorage::for_generation(LightLayer::Sky, height)),
+                    LightStorage::for_generation(LightLayer::Block, height),
+                );
+                for (&pos, chunk) in &chunks {
+                    engines.initialize_chunk(chunk, pos);
+                }
+                engines.run_light_updates(&view);
+                for &pos in chunks.keys() {
+                    engines.propagate_light_sources(&view, pos);
+                }
+                let sky = engines.sky.as_mut().unwrap();
+                assert_eq!(sky.storage.has_generation_gaps(), gaps);
+                if clipped {
+                    sky.run_generation_increases(&view, center);
+                } else {
+                    sky.run_light_updates(&view, &mut 0, usize::MAX);
+                }
+                sky.storage.column_at(center).lit().into_layers(height)
+            };
+            let full = run(false);
+            assert_eq!(full[4].as_ref().unwrap().get(0, 15, 7), 1);
+            assert_eq!(full, run(true));
+        }
     }
 
     #[test]

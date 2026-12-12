@@ -189,14 +189,17 @@ impl LightEngine {
         true
     }
 
-    /// 生成期只读取中心柱。方块光每走一步至少减一，亮度不够走到中心柱的
-    /// 队列项可以跳过。这里没有变暗或方块修改，也不走天空光跨空段的逻辑。
+    /// 生成期只读取中心柱。普通传播每步至少减一，剩余亮度到不了中心时可以跳过。
+    /// 天空光跨空段时会直接写入下一列，可能覆盖旧值，此时必须保留完整队列顺序。
     ///
-    /// Only the center column is read. Block light loses at least one level per
-    /// step. Generation has no decreases, block edits or sky gap propagation here.
-    pub(super) fn run_generation_block_light(&mut self, chunks: &Chunks<'_>, center: ChunkPos) {
-        debug_assert_eq!(self.layer(), LightLayer::Block);
+    /// Only the center column is read. Ordinary steps lose at least one level.
+    /// Sky light across gaps can overwrite earlier levels, so keep the full queue in that case.
+    pub(super) fn run_generation_increases(&mut self, chunks: &Chunks<'_>, center: ChunkPos) {
         debug_assert!(self.nodes_to_check.is_empty() && self.decrease.is_empty());
+        if self.layer() == LightLayer::Sky && self.storage.has_generation_gaps() {
+            self.run_light_updates(chunks, &mut 0, usize::MAX);
+            return;
+        }
         let x = center.x.wrapping_mul(16);
         let z = center.z.wrapping_mul(16);
         while let Some((node, data)) = self.increase.pop_front() {

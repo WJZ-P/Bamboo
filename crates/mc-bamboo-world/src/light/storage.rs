@@ -369,6 +369,16 @@ impl LightStorage {
         storage
     }
 
+    /// 生成时每个有光照的柱都从全局最低段连续存储，才不会跨过空段传播。
+    /// Contiguous storage down to the common bottom excludes propagation across gaps.
+    pub(super) fn has_generation_gaps(&self) -> bool {
+        debug_assert!(!self.track_changes);
+        self.columns.values().any(|column| {
+            (self.lowest_section..column.top_section_y(self.lowest_section))
+                .any(|y| column.layer(y).is_none())
+        })
+    }
+
     /// 世界高度。
     pub(crate) fn height(&self) -> LevelHeight {
         self.height
