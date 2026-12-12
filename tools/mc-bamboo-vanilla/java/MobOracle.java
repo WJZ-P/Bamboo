@@ -11385,6 +11385,7 @@ public final class MobOracle {
                 "raid_bonus_wave", "raid_victory", "raid_gamerule_off",
                 "raid_wave7_hard", "raid_flow_easy", "raid_flow_normal_reload",
                 "raid_flow_hard_bonus", "raid_flow_loss", "raid_horn_range",
+                "raid_bar_range", "raid_bar_return",
                 "raid_reload_easy_quick", "raid_reload_easy_late",
                 "raid_reload_easy_restart", "raid_reload_easy_loss");
         int count = 0;
@@ -11494,6 +11495,21 @@ public final class MobOracle {
         row.add("roster", roster);
     }
 
+    // 每 20 刻检查一次观众，冷却期另按冷却剩余刻数检查。跨过边界后停留到下一次检查。
+    // Cross the boundary between the active-tick and cooldown checks and stay for the next check.
+    private static double[] raidViewer(String name, int tick) {
+        if (name.endsWith("_return")) {
+            return new double[]{0.5, -60, 0.5, tick >= 7 && tick < 37 ? 0 : 20};
+        }
+        if (tick < 8) return new double[]{95.999, -62, 0.5, 20};
+        if (tick < 20) return new double[]{96.0, -62, 0.5, 20};
+        if (tick < 28) return new double[]{-94.999, -62, 0.5, 20};
+        if (tick < 46) return new double[]{-95.001, -62, 0.5, 20};
+        if (tick < 66) return new double[]{0.5, 33.999, 0.5, 20};
+        if (tick < 85) return new double[]{0.5, 34, 0.5, 20};
+        return new double[]{0.5, -60, 0.5, 20};
+    }
+
     private static String runRaid(Official official, String name, FakeLevel level) throws Exception {
         boolean flow = name.startsWith("raid_flow_");
         boolean loss = name.endsWith("_loss");
@@ -11518,6 +11534,11 @@ public final class MobOracle {
         setRule(official, GameRules.RAIDS, !name.endsWith("off"));
 
         boolean horn = name.equals("raid_horn_range");
+        boolean bar = name.startsWith("raid_bar_");
+        var viewer = new JsonArray();
+        level.lookupActiveRaids = bar;
+        var viewerChanges = new ArrayList<Integer>();
+        boolean watching = false;
         boolean loaded = name.startsWith("raid_reload_");
         boolean restart = loaded && (name.endsWith("_restart") || loss);
         // 首领栏远端、64 格边界、界外、水平重合、负坐标斜向投影和另一名远端玩家。
@@ -11596,6 +11617,11 @@ public final class MobOracle {
             level.setRaid(raid);
             put(Raid.class, raid, "raidCooldownTicks", 20);
         }
+        if (bar) {
+            put(net.minecraft.world.BossEvent.class, raidBar(raid), "id", new UUID(0L, 1L));
+            var connection = (RecordingListener) player.connection;
+            connection.bytes.filter = packet -> packet instanceof net.minecraft.network.protocol.game.ClientboundBossEventPacket;
+        }
         boolean wave7 = name.equals("raid_wave7_hard");
         put(net.minecraft.world.entity.raid.Raid.class, raid, "random", RandomSource.create(raidSeed));
         if (!flow) put(Raid.class, raid, "raidOmenLevel", omenLevel);
@@ -11626,7 +11652,7 @@ public final class MobOracle {
         // Use a fixed spot in the isolated cases and real selection in the full raids.
         BlockPos spawnAt = new BlockPos(horn ? 104 : 3, -61, 4);
         JsonArray steps = new JsonArray();
-        int ticks = loaded ? (loss ? 55 : 400) : horn ? 22 : flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
+        int ticks = bar ? 105 : loaded ? (loss ? 55 : 400) : horn ? 22 : flow ? (loss ? 305 : 301 * (raid.getNumGroups(Difficulty.byId(difficulty))
                 + (omenLevel > 1 ? 1 : 0)) + 50) : wave7 ? 10 : name.startsWith("raid_victory") ? 60 : 340;
         int wave7Ravagers = 0;
         int wave7EvokerRiders = 0;
@@ -11634,6 +11660,14 @@ public final class MobOracle {
         for (int tick = 0; tick < ticks; tick++) {
             level.gameTime = tick;
             level.spawned.clear();
+            if (bar) {
+                var at = raidViewer(name, tick);
+                player.setPos(at[0], at[1], at[2]);
+                player.setHealth((float) at[3]);
+                var input = new JsonArray();
+                for (double value : at) input.add(value);
+                viewer.add(input);
+            }
             if (loaded) {
                 if (tick == 1) {
                     savedCaptain = unloadRaider(official, level, captain);
@@ -11690,6 +11724,15 @@ public final class MobOracle {
             row.addProperty("tick", tick);
             row.add("raids", raidStateJson(raids, raid));
             if (loaded) recordRoster(row, raid, player, barPackets);
+            if (bar) {
+                var packets = new JsonArray();
+                for (var packet : ((RecordingListener) player.connection).bytes.take()) packets.add(packet);
+                row.add("barPackets", packets);
+                boolean present = raidBar(raid).getPlayers().contains(player);
+                if (present != watching) viewerChanges.add(tick);
+                watching = present;
+                row.addProperty("watching", present);
+            }
             if (horn) {
                 var sounds = new JsonArray();
                 for (Bytes listener : listeners) {
@@ -11740,6 +11783,11 @@ public final class MobOracle {
         }
         var scene = new JsonObject();
         scene.add("omens", omens);
+        if (bar) {
+            var expected = name.endsWith("_return") ? List.of(0, 19, 39) : List.of(0, 19, 20, 39, 59, 79, 99);
+            if (!viewerChanges.equals(expected)) throw new AssertionError(name + " transitions " + viewerChanges);
+            scene.add("viewer", viewer);
+        }
         if (horn) {
             scene.add("listeners", new com.google.gson.Gson().toJsonTree(positions));
             scene.addProperty("startCooldown", 20);
@@ -49216,6 +49264,8 @@ public final class MobOracle {
         /** 注入的袭击：袭击行为场景里 `getRaidAt` / `isRaided` 返回它。 */
         net.minecraft.world.entity.raid.Raid raid;
 
+        boolean lookupActiveRaids;
+
         void setRaid(net.minecraft.world.entity.raid.Raid raid) {
             this.raid = raid;
         }
@@ -49223,6 +49273,7 @@ public final class MobOracle {
         /** 假世界没有袭击系统；场景注入 `raid` 时按官方半径就近返回，否则 null。 */
         @Override
         public net.minecraft.world.entity.raid.Raid getRaidAt(BlockPos pos) {
+            if (lookupActiveRaids) return super.getRaidAt(pos);
             if (raid == null) return null;
             if (raid.getCenter().distSqr(pos) >= net.minecraft.world.entity.raid.Raid.VALID_RAID_RADIUS_SQR) {
                 return null;

@@ -33,6 +33,8 @@ pub(super) struct Case {
     omens: Vec<[i64; 5]>,
     #[serde(default)]
     listeners: Vec<[f64; 3]>,
+    #[serde(default)]
+    viewer: Vec<[f64; 4]>,
     steps: Vec<Step>,
 }
 
@@ -48,6 +50,7 @@ struct Step {
     spawned: Vec<[i32; 6]>,
     #[serde(default)]
     sounds: Vec<Vec<String>>,
+    bar_packets: Option<Vec<String>>,
     #[serde(default)]
     roster: Vec<[i64; 8]>,
     bar: Option<String>,
@@ -110,6 +113,7 @@ impl Report {
         let scene = mc_bamboo_game::raid::ReplayRaidScene {
             difficulty: case.difficulty,
             listeners: case.listeners.clone(),
+            viewer: case.viewer.clone(),
             omen_level: case.omen_level,
             raids_rule: case.raids_rule,
             seed: case.seed,
@@ -169,6 +173,15 @@ impl Report {
                     roster.members.pop();
                 }
             }
+            Some("raid_no_bar") => {
+                if let Some((_, packets)) = ours
+                    .iter_mut()
+                    .filter_map(|step| step.viewer.as_mut())
+                    .find(|(_, packets)| !packets.is_empty())
+                {
+                    packets.pop();
+                }
+            }
             Some("raid_no_horn") => {
                 for step in &mut ours {
                     for sounds in &mut step.sounds {
@@ -197,8 +210,8 @@ impl Report {
         }
         let label = match break_test {
             Some(
-                test @ ("raid_no_rejoin" | "raid_no_horn" | "raid_no_cooldown" | "raid_no_spawn"
-                | "raid_no_victory" | "raid_fake_hero"),
+                test @ ("raid_no_bar" | "raid_no_rejoin" | "raid_no_horn" | "raid_no_cooldown"
+                | "raid_no_spawn" | "raid_no_victory" | "raid_fake_hero"),
             ) => format!("{test}: {}", case.name),
             _ => case.name.clone(),
         };
@@ -232,6 +245,19 @@ impl Report {
                 self.mismatch(format!(
                     "{label} tick {index} sounds: official {sounds:?}, Bamboo {:?}",
                     actual.sounds
+                ));
+            }
+            let viewer = expected.bar_packets.as_ref().map(|packets| {
+                let bytes = packets
+                    .iter()
+                    .map(|p| super::base64_stub::decode(p).expect("boss bar packet"))
+                    .collect();
+                (expected.watching, bytes)
+            });
+            if viewer != actual.viewer {
+                self.mismatch(format!(
+                    "{label} tick {index} viewer: official {viewer:?}, Bamboo {:?}",
+                    actual.viewer
                 ));
             }
             match (&expected.bar, &actual.roster) {

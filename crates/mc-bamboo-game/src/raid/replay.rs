@@ -32,6 +32,9 @@ pub struct ReplayRaidScene {
     pub victory: bool,
     /// 逐人记录号角的听众坐标。
     pub listeners: Vec<[f64; 3]>,
+    /// 首领栏观众每刻的位置和生命值。
+    /// Boss bar viewer position and health each tick.
+    pub viewer: Vec<[f64; 4]>,
     /// 由玩家身上的不祥之兆触发，并在真实平地上选择波次位置。
     pub flow: bool,
     /// 首波后失去最后一个村庄兴趣点。
@@ -99,6 +102,9 @@ pub struct ReplayRaidStep {
     pub hero: (i32, i32),
     /// 逐个听众收到的声音包，含包 ID。
     pub sounds: Vec<Vec<Vec<u8>>>,
+    /// 首领栏观众的成员资格和逐包内容。
+    /// Boss bar viewer membership and individual packets.
+    pub viewer: Option<(bool, Vec<Vec<u8>>)>,
     /// 带存活队员的读回场景同时比较完整名册和首领栏。
     pub roster: Option<ReplayRaidRoster>,
 }
@@ -396,8 +402,19 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
     if scene.return_tick.is_some() {
         surviving_pair(&mut region, raid_id);
     }
+    let viewer = (!scene.viewer.is_empty()).then(|| {
+        region.raids.raids.get_mut(&raid_id).unwrap().boss_uuid = 1u128.to_be_bytes();
+        let capture = crate::replay_players::Capture::default();
+        region.links.add(id, Box::new(capture.clone()));
+        capture
+    });
     let mut last_wave = Vec::new();
     for tick in 0..scene.ticks {
+        if let Some(&[x, y, z, health]) = scene.viewer.get(tick as usize) {
+            let player = region.players.get_mut(&id).unwrap();
+            player.set_position(&mut region.player_grid, Vec3::new(x, y, z));
+            player.dead = health <= 0.;
+        }
         if let Some(return_tick) = scene.return_tick {
             if tick == 1 {
                 let snapshot = roster_snapshot(&region, raid_id, id, &[]);
@@ -493,7 +510,7 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
                 });
             }
         }
-        if !listeners.is_empty() {
+        if !listeners.is_empty() || viewer.is_some() {
             region.links.flush();
         }
         let sounds = listeners
@@ -513,6 +530,20 @@ pub fn replay_raid(scene: &ReplayRaidScene) -> ReplayRaidRun {
             .effects
             .get(mob_effect::HERO_OF_THE_VILLAGE);
         out.steps.push(ReplayRaidStep {
+            viewer: viewer.as_ref().map(|capture| {
+                let packets = capture
+                    .take_packets()
+                    .into_iter()
+                    .filter(|packet| {
+                        mc_bamboo_protocol::codec::Reader::new(packet).varint().ok()
+                            == Some(mc_bamboo_data::packets::play::clientbound::BOSS_EVENT)
+                    })
+                    .collect();
+                (
+                    region.raids.raids[&raid_id].boss_players.contains(&id.0),
+                    packets,
+                )
+            }),
             roster: scene
                 .return_tick
                 .map(|_| roster_snapshot(&region, raid_id, id, &unloaded)),
