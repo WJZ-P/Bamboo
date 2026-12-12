@@ -864,8 +864,14 @@ pub fn decompose_component(content: &mc_bamboo_protocol::text::Component) -> Str
             mc_bamboo_nbt::Tag::Short(value) => out.push_str(&format!("S[{value}]")),
             mc_bamboo_nbt::Tag::Int(value) => out.push_str(&format!("S[{value}]")),
             mc_bamboo_nbt::Tag::Long(value) => out.push_str(&format!("S[{value}]")),
-            mc_bamboo_nbt::Tag::Float(value) => out.push_str(&format!("S[{value}]")),
-            mc_bamboo_nbt::Tag::Double(value) => out.push_str(&format!("S[{value}]")),
+            mc_bamboo_nbt::Tag::Float(value) => out.push_str(&format!(
+                "S[{}]",
+                mc_bamboo_nbt::java_float_to_string(*value)
+            )),
+            mc_bamboo_nbt::Tag::Double(value) => out.push_str(&format!(
+                "S[{}]",
+                mc_bamboo_nbt::java_double_to_string(*value)
+            )),
             other => {
                 out.push_str("S[");
                 out.push_str(&format!("{other:?}"));

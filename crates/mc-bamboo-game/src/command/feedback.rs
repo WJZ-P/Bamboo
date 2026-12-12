@@ -104,15 +104,22 @@ pub(crate) fn fail_with(
 pub(crate) fn fail_parse(input: &str, error: &ParseError, cursor: usize) -> CommandFail {
     let _ = input;
     CommandFail {
-        message: Component::translate(error.key, error.args.iter().map(arg_to_translate)),
+        message: Component::translate(
+            error.key,
+            error
+                .args
+                .iter()
+                .map(|arg| arg_to_translate(error.key, arg)),
+        ),
         cursor: error.context_cursor(cursor),
     }
 }
 
-fn arg_to_translate(arg: &ErrorArg) -> TranslateArg {
+fn arg_to_translate(key: &str, arg: &ErrorArg) -> TranslateArg {
     match arg {
         ErrorArg::Text(text) => text.clone().into(),
         ErrorArg::Int(value) => (*value).into(),
+        ErrorArg::Float(value) if key.starts_with("argument.float.") => (*value as f32).into(),
         ErrorArg::Float(value) => (*value).into(),
         ErrorArg::Bool(value) => (*value).into(),
     }
@@ -407,6 +414,21 @@ mod tests {
     use mc_bamboo_protocol::text::{Color, Component};
 
     use super::{context_line, plain_text};
+
+    #[test]
+    fn range_feedback_keeps_the_original_float_precision() {
+        use mc_bamboo_nbt::Tag;
+        let value = super::ErrorArg::from(-0.1_f32);
+        assert_eq!(
+            super::arg_to_translate("argument.float.low", &value).into_tag(),
+            Tag::Float(-0.1)
+        );
+        let value = super::ErrorArg::from(-0.1_f64);
+        assert_eq!(
+            super::arg_to_translate("argument.double.low", &value).into_tag(),
+            Tag::Double(-0.1)
+        );
+    }
 
     #[test]
     fn console_sprint_report_distinguishes_rate_from_milliseconds() {

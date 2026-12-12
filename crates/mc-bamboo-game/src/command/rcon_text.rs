@@ -15,8 +15,8 @@ pub(crate) fn append(tag: &Tag, out: &mut String) {
         Tag::Short(v) => out.push_str(&v.to_string()),
         Tag::Int(v) => out.push_str(&v.to_string()),
         Tag::Long(v) => out.push_str(&v.to_string()),
-        Tag::Float(v) => out.push_str(&v.to_string()),
-        Tag::Double(v) => out.push_str(&v.to_string()),
+        Tag::Float(v) => out.push_str(&mc_bamboo_nbt::java_float_to_string(*v)),
+        Tag::Double(v) => out.push_str(&mc_bamboo_nbt::java_double_to_string(*v)),
         Tag::List(rows) => rows.iter().for_each(|row| append(row, out)),
         Tag::Compound(rows) => {
             let field = |key| rows.iter().find(|(k, _)| k == key).map(|(_, v)| v);
