@@ -4506,6 +4506,9 @@ impl<'a> World<'a> {
         flags: u32,
         limit: u32,
     ) {
+        if flags & UPDATE_CLIENTS != 0 {
+            crate::entity::mob::navigation::block_changed(self, pos, old, state);
+        }
         if flags & UPDATE_NEIGHBORS != 0 {
             self.update_neighbors_at(pos, old.block());
             if state.has_analog_output_signal() {

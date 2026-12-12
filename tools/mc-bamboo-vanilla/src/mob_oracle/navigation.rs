@@ -16,6 +16,7 @@ pub(crate) struct Case {
     speed: f64,
     pinned: f32,
     ticks: usize,
+    changes: Vec<[i32; 6]>,
     accepted: bool,
     frames: Vec<Frame>,
 }
@@ -158,6 +159,17 @@ impl Case {
             if i > 0 {
                 ticks.set_time(1000 + i as i64);
                 let mut world = World::new(&mut level, &mut ticks);
+                for &[tick, x, y, z, state, flags] in &self.changes {
+                    if tick as usize == i
+                        && !world.set_block(
+                            BlockPos::new(x, y, z),
+                            BlockState(state as u32),
+                            flags as u32,
+                        )
+                    {
+                        return Err(format!("{} failed block update at tick {i}", self.name));
+                    }
+                }
                 if self.pinned > 0.0 {
                     let mut entity = world
                         .take_entity_for_oracle(uid)
@@ -169,9 +181,18 @@ impl Case {
                 }
             }
             let mut actual = capture(&level.entities.get(uid).ok_or("lost navigator")?);
-            if break_test && i == 1 && actual == *expected {
-                actual.index += 1;
-                broken = true;
+            if break_test && !broken && actual == *expected {
+                if self.changes.is_empty() && i == 1 {
+                    actual.index += 1;
+                    broken = true;
+                } else if self
+                    .changes
+                    .first()
+                    .is_some_and(|change| change[0] as usize == i)
+                {
+                    actual.recomputed += 1;
+                    broken = true;
+                }
             }
             if actual != *expected {
                 if mismatches < show {

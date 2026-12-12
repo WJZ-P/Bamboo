@@ -1885,6 +1885,56 @@ pub struct TeamConversion {
     pub targets: Vec<[u8; 16]>,
 }
 
+/// 每个正在跟随路径的槽位占一位。首次有路径时才扩容，随后复用。
+/// One bit per following row. Grow on first use and retain storage between ticks.
+#[derive(Clone, Debug, Default)]
+struct NavigatingRows {
+    words: Vec<u64>,
+    count: usize,
+}
+
+impl NavigatingRows {
+    fn record(&mut self, row: usize, entry: &EntityRow) {
+        let active = matches!(&entry.state.kind, KindState::Mob(mob)
+            if !mob.navigation.is_done() && !mob.navigation.has_delayed_recomputation);
+        if !active {
+            self.remove(row);
+            return;
+        }
+        let index = row / 64;
+        if index >= self.words.len() {
+            self.words.resize(index + 1, 0);
+        }
+        let mask = 1 << (row % 64);
+        let word = &mut self.words[index];
+        self.count += usize::from(*word & mask == 0);
+        *word |= mask;
+    }
+
+    fn remove(&mut self, row: usize) {
+        let mask = 1 << (row % 64);
+        if let Some(word) = self.words.get_mut(row / 64)
+            && *word & mask != 0
+        {
+            self.count -= 1;
+            *word &= !mask;
+        }
+    }
+
+    fn next(&self, from: usize) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        let mut i = from / 64;
+        let mut bits = *self.words.get(i)? & (u64::MAX << (from % 64));
+        while bits == 0 {
+            i += 1;
+            bits = *self.words.get(i)?;
+        }
+        Some(i * 64 + bits.trailing_zeros() as usize)
+    }
+}
+
 /// 一个 region 的实体表。
 ///
 /// 行槽的下标稳定，`take` / `put` O(1)；`index` 是 uid 到行号的映射，`grid` 是 16³ 段的行号索引。
@@ -1912,6 +1962,7 @@ pub struct EntityStore {
     /// box anyway. Range queries filter on it alone instead of touching the large row.
     /// Values on empty or taken slots mean nothing; queries check the row when visiting.
     boxes: Vec<RowBox>,
+    navigating: NavigatingRows,
     index: BTreeMap<EntityUid, usize>,
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
     taken: BTreeMap<EntityUid, TakenSlot>,
@@ -2020,6 +2071,7 @@ impl Clone for EntityStore {
             hooks: Default::default(),
             slots: self.slots.clone(),
             boxes: self.boxes.clone(),
+            navigating: self.navigating.clone(),
             index: self.index.clone(),
             taken: self.taken.clone(),
             track_score_removals: self.track_score_removals,
@@ -2190,6 +2242,7 @@ impl EntityStore {
             hooks: Default::default(),
             slots: Vec::new(),
             boxes: Vec::new(),
+            navigating: NavigatingRows::default(),
             index: BTreeMap::new(),
             taken: BTreeMap::new(),
             track_score_removals: false,
@@ -2392,6 +2445,7 @@ impl EntityStore {
             self.grid_insert_range(row, new_sections);
         }
         self.boxes[row] = RowBox::of(&new.public, new_box);
+        self.navigating.record(row, &new);
         self.slots[row] = Some(new);
         Some(result)
     }
@@ -2652,6 +2706,42 @@ impl EntityStore {
                 }
             }
         }
+    }
+
+    /// 没有候选路径时，方块更新也无需比较碰撞形状。
+    /// Skip collider comparisons when no path is eligible.
+    pub(crate) fn has_navigators(&self) -> bool {
+        self.navigating.count != 0
+    }
+
+    /// 只借出需要重算的行。导航不改变位置或类型，保留所有空间索引。
+    /// Lend only an affected row. Navigation changes neither position nor type, so keep all spatial indices.
+    pub(crate) fn take_next_navigator(
+        &mut self,
+        from: usize,
+        changed: BlockPos,
+    ) -> Option<(usize, EntityRow)> {
+        let mut next = from;
+        while let Some(index) = self.navigating.next(next) {
+            if let Some(row) = self.row_at(index)
+                && let KindState::Mob(mob) = &row.state.kind
+                && mob
+                    .navigation
+                    .should_recompute_path(row.public.position, changed)
+            {
+                return Some((index, self.slots[index].take()?));
+            }
+            next = index + 1;
+        }
+        None
+    }
+
+    /// 归还仅更新了导航的行。
+    /// Return a row with only its navigation updated.
+    pub(crate) fn restore_navigator(&mut self, index: usize, row: EntityRow) {
+        debug_assert!(self.slots[index].is_none() && self.boxes[index].matches(&row.public));
+        self.navigating.record(index, &row);
+        self.slots[index] = Some(row);
     }
 
     /// 只读一行。给并行算阶段的引用快照用：这里不克隆，也不搬走行。
@@ -2993,6 +3083,7 @@ impl EntityStore {
             self.grid_insert_range(row, new_sections);
         }
         self.boxes[row] = RowBox::of(&new.public, new_box);
+        self.navigating.record(row, &new);
         self.slots[row] = Some(new);
     }
 
@@ -3303,6 +3394,7 @@ impl EntityStore {
         let bounds = row.public.bounding_box();
         self.grid_insert_range(row_index, section_range(&bounds));
         self.boxes[row_index] = RowBox::of(&row.public, bounds);
+        self.navigating.record(row_index, &row);
         self.slots[row_index] = Some(row);
     }
 
@@ -3564,6 +3656,7 @@ impl EntityStore {
             }
         }
         self.hard_colliding.remove(&uid);
+        self.navigating.remove(row);
         self.chunk_index_remove(uid, chunk);
         self.grid_remove_range(row, sections);
         self.free.push(row);
@@ -3948,6 +4041,7 @@ impl EntityStore {
             self.grid_insert_range(row, new_sections);
         }
         self.boxes[row] = RowBox::of(&new.public, new_box);
+        self.navigating.record(row, &new);
         self.slots[row] = Some(new);
     }
 
@@ -3962,6 +4056,7 @@ impl EntityStore {
     }
 
     fn unindex_sub(&mut self, uid: EntityUid, row: usize) {
+        self.navigating.remove(row);
         if let Some(entry) = &self.slots[row] {
             let key = entry.public.kind.type_index();
             if let Some(uids) = self.by_type.get_mut(&key) {

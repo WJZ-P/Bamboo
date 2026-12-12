@@ -13,6 +13,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.GoalSelector;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
@@ -37,11 +38,12 @@ final class NavigationOracle {
         oracle.water();
         oracle.fly();
         oracle.climb();
+        oracle.changes();
         return oracle.cases;
     }
 
     private record Case(String type, String name, String mob, List<int[]> fills, int[] start, int[] goal,
-            boolean grounded, double speed, float pinned, int ticks, boolean accepted, List<Frame> frames) {}
+            boolean grounded, double speed, float pinned, int ticks, int[][] changes, boolean accepted, List<Frame> frames) {}
     private record Frame(long[] position, long[] velocity, int speed, long[] wanted, long modifier,
             int tick, int index, List<Integer> nodes, boolean reached, boolean done, boolean stuck,
             int waypoint, int lastStuck, long[] lastPos, int[] cached, long timer, long checked,
@@ -104,7 +106,7 @@ final class NavigationOracle {
     }
 
     private void check(String name, EntityType<? extends Mob> type, PathOracle.Terrain terrain, int[] start,
-            int[] goal, boolean grounded, double speed, float pinned, int ticks) throws Exception {
+            int[] goal, boolean grounded, double speed, float pinned, int ticks, int[]... changes) throws Exception {
         if (!name.startsWith(prefix)) return;
         var level = MobOracle.FakeLevel.create(official);
         // 流体形状按状态全局缓存，先读露天水面，固定首次取值。
@@ -113,6 +115,7 @@ final class NavigationOracle {
         terrain.place(level);
         level.gameTime = 1000;
         var mob = type.create(level, EntitySpawnReason.LOAD);
+        if (changes.length != 0) level.trackNavigation(mob);
         mob.snapTo(start[0] + .5, start[1], start[2] + .5, 0, 0);
         mob.setYHeadRot(0);
         mob.setOnGround(grounded);
@@ -131,6 +134,12 @@ final class NavigationOracle {
         frames.add(capture(mob));
         for (int tick = 1; tick <= ticks; tick++) {
             level.gameTime++;
+            for (var change : changes) {
+                if (change[0] == tick) {
+                    level.changeForNavigation(new BlockPos(change[1], change[2], change[3]),
+                            Block.stateById(change[4]), change[5]);
+                }
+            }
             if (pinned > 0) {
                 // 固定实体，只推进导航内部的两种卡住判定。
                 // Pin the mob while both navigation stall checks continue to run.
@@ -142,7 +151,7 @@ final class NavigationOracle {
             frames.add(capture(mob));
         }
         out.println(JSON.toJson(new Case("navigation", name, BuiltInRegistries.ENTITY_TYPE.getKey(type).toString(),
-                terrain.fills, start, goal, grounded, speed, pinned, ticks, accepted, frames)));
+                terrain.fills, start, goal, grounded, speed, pinned, ticks, changes, accepted, frames)));
         cases++;
     }
 
@@ -199,5 +208,35 @@ final class NavigationOracle {
                 .fill(15, 60, -1, 15, 63, 4, Blocks.STONE.defaultBlockState()), start, end, true, 1, 0, 130);
         check("nav_climb_air", EntityTypes.SPIDER, new PathOracle.Terrain(), new int[]{11, 63, 2}, end,
                 false, 1, 0, 90);
+    }
+
+    private static int[] place(int tick, int x, int y, int z, Block block) {
+        return new int[]{tick, x, y, z, Block.getId(block.defaultBlockState()),
+                Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE};
+    }
+
+    private void changes() throws Exception {
+        int[] start = {11, 60, 2};
+        int[] end = {22, 60, 2};
+        var obstacle = place(3, 16, 60, 2, Blocks.STONE);
+        var clear = place(8, 16, 60, 2, Blocks.AIR);
+        check("nav_change_detour", EntityTypes.COW, new PathOracle.Terrain(), start, end, true, 1, 0, 160,
+                obstacle, place(3, 16, 61, 2, Blocks.STONE));
+        check("nav_change_delayed", EntityTypes.COW, new PathOracle.Terrain(), start, end, true, 1, .25f, 60,
+                obstacle, clear, place(9, 18, 60, 2, Blocks.STONE), place(45, 18, 60, 2, Blocks.AIR));
+        check("nav_change_same_shape", EntityTypes.COW, new PathOracle.Terrain(), start, end, true, 1, .25f, 40,
+                place(3, 16, 59, 2, Blocks.DIRT), place(6, 17, 60, 2, Blocks.SHORT_GRASS));
+        var silent = place(3, 16, 60, 2, Blocks.STONE);
+        silent[5] = Block.UPDATE_KNOWN_SHAPE;
+        check("nav_change_silent", EntityTypes.COW, new PathOracle.Terrain(), start, end, true, 1, .25f, 45,
+                silent, place(7, 0, 60, 2, Blocks.STONE));
+        check("nav_change_finished", EntityTypes.COW, new PathOracle.Terrain(), start, new int[]{14, 60, 2},
+                true, 1.5, 0, 70, place(60, 14, 60, 2, Blocks.STONE));
+        check("nav_change_water", EntityTypes.COD, PathOracle.pool(), new int[]{11, 61, 2}, new int[]{20, 61, 2},
+                false, 1, 0, 115, place(3, 15, 61, 2, Blocks.STONE), place(24, 15, 61, 2, Blocks.WATER));
+        check("nav_change_fly", EntityTypes.PARROT, new PathOracle.Terrain(), new int[]{11, 62, 2},
+                new int[]{22, 62, 2}, false, 1, 0, 120, place(5, 15, 62, 2, Blocks.STONE));
+        check("nav_change_climb", EntityTypes.SPIDER, new PathOracle.Terrain(), start, end, true, 1, 0, 110,
+                obstacle, clear);
     }
 }

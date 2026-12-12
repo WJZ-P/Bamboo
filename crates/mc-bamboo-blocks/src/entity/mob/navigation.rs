@@ -942,6 +942,45 @@ fn can_cut_corner(path_type: PathType) -> bool {
         && path_type != PathType::WalkableDoor
 }
 
+/// 只有碰撞体改变才通知导航。按槽位前进，重算时无需复制整份路径名单。
+/// Only collider changes notify navigators. Advance by slot without copying the list.
+pub(crate) fn block_changed(
+    world: &mut crate::World<'_>,
+    pos: BlockPos,
+    old: crate::BlockState,
+    new: crate::BlockState,
+) {
+    if !world.level().entities_table().has_navigators()
+        || !world.level().chunk_ticks_blocks(pos.chunk())
+    {
+        return;
+    }
+    let before = collision_boxes(world, old, pos, CollisionContext::Empty);
+    let after = collision_boxes(world, new, pos, CollisionContext::Empty);
+    if before == after
+        || !crate::shape::join_is_not_empty(&before, &after, crate::shape::BooleanOp::NotSame)
+    {
+        return;
+    }
+    let mut next = 0;
+    while let Some((index, row)) = world
+        .level_mut()
+        .entities_table_mut()
+        .take_next_navigator(next, pos)
+    {
+        let (mut entity, reusable) = row.into_entity_reusing();
+        entity.with_mob(|me, mob| {
+            let nav = super::living::nav_mob_own(me, mob, world);
+            mob.navigation.recompute_path(world, &nav);
+        });
+        world
+            .level_mut()
+            .entities_table_mut()
+            .restore_navigator(index, entity.split_reusing(reusable));
+        next = index + 1;
+    }
+}
+
 /// 飞行的捷径射线还会被流体挡住，水中只看碰撞形状。
 /// Flight shortcuts also hit fluids. Swimming only checks colliders.
 fn clear_for_movement(

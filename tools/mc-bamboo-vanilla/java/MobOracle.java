@@ -47673,6 +47673,9 @@ public final class MobOracle {
         }
 
         @Override
+        public void blockChanged(BlockPos pos) {}
+
+        @Override
         public ChunkGenerator getGenerator() {
             return naturalGenerator == null ? super.getGenerator() : naturalGenerator;
         }
@@ -47906,6 +47909,18 @@ public final class MobOracle {
         private Official official;
         Long2ObjectOpenHashMap<BlockState> blocks;
         ChunkPos missingPathChunk;
+
+        void trackNavigation(Mob owner) {
+            put(ServerLevel.class, this, "navigatingMobs", java.util.Set.of(owner));
+            put(ServerLevel.class, this, "pathTypesByPosCache", new net.minecraft.world.level.pathfinder.PathTypeCache());
+        }
+
+        void changeForNavigation(BlockPos pos, BlockState state, int flags) {
+            var old = getBlockState(pos);
+            if (old != state && setBlock(pos, state, flags, 512) && (flags & Block.UPDATE_CLIENTS) != 0) {
+                super.sendBlockUpdated(pos, old, state, flags);
+            }
+        }
 
         void setPathDifficulty(Difficulty difficulty) {
             ((TickingLevelData) levelData).difficulty = difficulty;

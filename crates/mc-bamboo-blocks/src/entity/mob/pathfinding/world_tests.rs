@@ -430,3 +430,72 @@ fn guardian_precise_and_parallel_drives_match() {
         );
     }
 }
+
+#[test]
+fn block_changes_recompute_across_slots_and_honor_the_pathfinding_phase() {
+    use crate::entity::mob::living::nav_mob_own;
+    use crate::world::UPDATE_CLIENTS;
+    let (mut level, mut ticks) = level();
+    let pos = BlockPos::new(5, 64, 0);
+    level.rules.mob_pathfinding_phase = false;
+    ticks.set_time(100);
+    let mut ids = Vec::new();
+    {
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..=65 {
+            let mut cow = Entity::cow(Vec3::new(0.5, 64.0, 0.5));
+            cow.on_ground = true;
+            if matches!(index, 0 | 63 | 64 | 65) {
+                cow.with_mob(|me, mob| {
+                    let nav = nav_mob_own(me, mob, &world);
+                    assert!(
+                        mob.navigation
+                            .move_to(&world, &nav, Vec3::new(10.5, 64.0, 0.5), 1.0)
+                    );
+                });
+            }
+            ids.push(world.spawn_entity(cow));
+        }
+    }
+    level.entities_mut_for_test().remove(ids[64]);
+    level.entities_mut_for_test().with_mut(ids[63], |cow| {
+        cow.kind.mob_mut().unwrap().navigation.stop();
+    });
+    level.set_frozen(pos.chunk(), true);
+    World::new(&mut level, &mut ticks).set_block(pos, BlockState(blocks::STONE), UPDATE_CLIENTS);
+    let nav = |level: &TestLevel, i: usize| {
+        level
+            .entities()
+            .get(ids[i])
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .navigation
+            .clone()
+    };
+    assert_eq!(nav(&level, 0).time_last_recompute, 0);
+    level.set_frozen(pos.chunk(), false);
+    level.rules.mob_pathfinding_phase = true;
+    World::new(&mut level, &mut ticks).set_block(pos, BlockState(blocks::AIR), UPDATE_CLIENTS);
+    for i in [0, 65] {
+        let following = nav(&level, i);
+        assert_eq!(following.time_last_recompute, 100);
+        assert_eq!(
+            following.pending_request.unwrap().action,
+            super::Action::Recompute
+        );
+    }
+    assert_eq!(nav(&level, 63).time_last_recompute, 0);
+    assert!(!level.entities().has_navigators());
+    World::new(&mut level, &mut ticks).run_pathfinding_phase();
+    level.entities_mut_for_test().begin_path_tick();
+    for i in [0, 65] {
+        let mut cow = level.entities().get(ids[i]).unwrap();
+        super::install(
+            cow.kind.mob_mut().unwrap(),
+            &World::new(&mut level, &mut ticks),
+        );
+        assert!(!cow.kind.mob().unwrap().navigation.is_done());
+    }
+}
