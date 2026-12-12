@@ -157,6 +157,9 @@ fn wrap(priority: i32, goal: Goal) -> WrappedGoal {
 /// `Bee.registerGoals`：0..9 的目标优先级和三个目标目标。
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     navigation.flags.fly = true;
+    // 第 9 优先级的 FloatGoal 构造时重新打开了浮水。
+    // The priority-9 FloatGoal re-enables floating when constructed.
+    navigation.flags.can_float = true;
     GoalSelector::from_goals(vec![
         wrap(
             0,
@@ -1287,3 +1290,16 @@ pub fn nectar_particles(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCtx) {
 
 /// 蜜蜂用到的 POISON 效果 ID（对拍状态列会读）。
 pub const POISON: i32 = mob_effect::POISON;
+
+#[cfg(test)]
+mod tests {
+    use crate::entity::mob::{Mob, MobType};
+
+    #[test]
+    fn bee_float_goal_enables_surface_paths() {
+        let bee = Mob::new(MobType::Bee);
+        assert!(bee.navigation.flags.fly);
+        assert!(bee.navigation.can_float());
+        assert!(!bee.navigation.flags.can_open_doors);
+    }
+}

@@ -57,6 +57,7 @@ public final class PathOracle {
                 oracle.ground();
                 oracle.water();
                 oracle.walls();
+                oracle.aerial();
                 var version = SharedConstants.getCurrentVersion();
                 out.println(JSON.toJson(new End(version.id(), version.protocolVersion(), oracle.cases)));
             }
@@ -237,6 +238,30 @@ public final class PathOracle {
                     START, true, END, 20, 0, 192, 1);
             tower.missing = new int[]{1, 0};
             check(name + "_unloaded", type, tower, START, true, END, 20, 0, 192, 1);
+        }
+    }
+
+    private void aerial() throws Exception {
+        int[] from = {11, 62, 2};
+        int[] to = {20, 64, 5};
+        for (var type : List.of(EntityTypes.PARROT, EntityTypes.ALLAY, EntityTypes.BEE)) {
+            String name = "fly_" + BuiltInRegistries.ENTITY_TYPE.getKey(type).getPath();
+            check(name + "_diagonal", type, new Terrain(), from, false, to, 20, 0, 192, 1);
+            check(name + "_cut", type, new Terrain(), from, false, to, 20, 0, 5, 1);
+            check(name + "_skim", type, new Terrain(), START, true, END, 20, 0, 192, 1);
+            check(name + "_surface", type, pool(), from, false, to, 20, 1, 192, 1);
+            check(name + "_hazard", type, new Terrain().barrier(Blocks.FIRE.defaultBlockState()),
+                    START, true, END, 20, 0, 224, 1);
+            for (boolean open : List.of(true, false)) {
+                check(name + (open ? "_open" : "_closed"), type, new Terrain().door(Blocks.OAK_DOOR, open),
+                        START, true, END, 20, 0, 256, 1);
+            }
+            Terrain wall = new Terrain().fill(15, 60, -2, 15, 66, 7, Blocks.STONE.defaultBlockState())
+                    .fill(15, 61, 3, 15, 61, 3, Blocks.AIR.defaultBlockState());
+            check(name + "_gap", type, wall, from, false, to, 20, 0, 256, 1);
+            Terrain missing = new Terrain().fill(16, 60, 0, 23, 69, 10, Blocks.STONE.defaultBlockState());
+            missing.missing = new int[] {1, 0};
+            check(name + "_unloaded", type, missing, from, false, to, 20, 0, 192, 1);
         }
     }
 }
