@@ -198,7 +198,7 @@ impl IllusionerGoal {
             }
             Self::MirrorSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     living::add_effect(
                         mob,
                         super::effects::EffectInstance::new(
@@ -211,7 +211,7 @@ impl IllusionerGoal {
             }
             Self::BlindnessSpell { spell, .. } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     if let Some(target) = mob.target {
                         ctx.emit(
                             Command::BlindTarget {

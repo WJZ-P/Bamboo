@@ -746,6 +746,13 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "PigZap",
     "StriderTemperatureChange",
     "BatToggleSleep",
+    "PiglinBarter",
+    "VillagerCareerChange",
+    "VillagerAcquireTrade",
+    "VillagerReplenishTrade",
+    "HorseJump",
+    "EntityEnterLoveMode",
+    "EntitySpellCast",
     "command",
     "suggestion",
     "task",
@@ -1312,7 +1319,14 @@ SlimeSplit:SLIME_SPLIT,
 CreeperPower:CREEPER_POWER,
 PigZap:PIG_ZAP,
 StriderTemperatureChange:STRIDER_TEMPERATURE_CHANGE,
-BatToggleSleep:BAT_TOGGLE_SLEEP);
+BatToggleSleep:BAT_TOGGLE_SLEEP,
+PiglinBarter:PIGLIN_BARTER,
+VillagerCareerChange:VILLAGER_CAREER_CHANGE,
+VillagerAcquireTrade:VILLAGER_ACQUIRE_TRADE,
+VillagerReplenishTrade:VILLAGER_REPLENISH_TRADE,
+HorseJump:HORSE_JUMP,
+EntityEnterLoveMode:ENTITY_ENTER_LOVE_MODE,
+EntitySpellCast:ENTITY_SPELL_CAST);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

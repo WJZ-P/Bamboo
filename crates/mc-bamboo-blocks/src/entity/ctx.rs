@@ -4093,7 +4093,9 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             eye_y,
             target,
         } => {
-            super::mob::piglin_ai::apply_barter(world, request, position, eye_y, target, thrower);
+            super::mob::piglin_ai::apply_barter(
+                world, me, request, position, eye_y, target, thrower,
+            );
         }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;

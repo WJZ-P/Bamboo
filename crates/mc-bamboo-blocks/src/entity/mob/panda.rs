@@ -665,6 +665,9 @@ pub(super) fn interact(
         return Some(MobInteraction::pass());
     }
     if mob.age == 0 && mob.in_love <= 0 {
+        if super::interact::refuses_love(me, mob, req) {
+            return Some(MobInteraction::pass());
+        }
         mob.in_love = 600;
         mob.love_cause = Some(req.player_uuid);
         mob.events.push(MobEvent::Hearts);

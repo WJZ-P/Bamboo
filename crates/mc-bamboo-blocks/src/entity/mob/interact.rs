@@ -785,6 +785,16 @@ pub(super) fn golden_dandelion(
     None
 }
 
+#[inline]
+pub(super) fn refuses_love(me: &Entity, mob: &Mob, req: &MobInteractRequest) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::LOVE)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Love(req.player_uid),
+        )
+}
+
 /// `Animal.mobInteract`：吃的能让成年动物发情、让幼崽长大。
 ///
 /// `Animal.mobInteract`: food puts adults in love or ages babies up.
@@ -850,6 +860,9 @@ pub(super) fn animal_interact(
             (!req.creative, None)
         };
     if age == 0 && mob.in_love <= 0 && can_fall_in_love {
+        if refuses_love(me, mob, req) {
+            return MobInteraction::pass();
+        }
         // `Animal.setInLove(player)`：600 刻求爱、记住玩家 UUID、发爱心事件 18。
         mob.in_love = 600;
         mob.love_cause = Some(req.player_uuid);
@@ -1090,6 +1103,48 @@ pub fn age_up(me: &mut Entity, mob: &mut Mob, seconds: i32, force: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profession_veto_suppresses_love_spells_and_barter() {
+        use crate::entity::hooks::{BARTER, LOVE, SPELL, testing};
+        use crate::entity::mob::{
+            EntityLootRequest,
+            evoker::EvokerGoal,
+            piglin_ai,
+            spellcaster::{IllagerSpell, SpellcasterUseSpell},
+        };
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, LOVE | SPELL | BARTER, true);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let hooks = world.level().entity_hooks().clone();
+        let at = Vec3::new(0.5, 64., 0.5);
+        let cow = world.spawn_entity(Entity::cow(at));
+        assert!(!world.interact_mob(cow, &request(items::WHEAT)).shrink_held);
+        assert_eq!(world.entity(cow).unwrap().kind.mob().unwrap().in_love, 0);
+        let evoker = world.spawn_entity(Entity::by_mob_type(MobType::Evoker, at));
+        hooks
+            .scope(|| {
+                world.run_on_mob(evoker, |me, mob, ctx| {
+                    mob.spellcaster.set_spell(IllagerSpell::SummonVex);
+                    let mut goal = EvokerGoal::SummonSpell {
+                        spell: SpellcasterUseSpell {
+                            attack_warmup_delay: 1,
+                            next_attack_tick_count: 340,
+                        },
+                    };
+                    goal.tick(me, mob, ctx);
+                })
+            })
+            .unwrap();
+        let mut piglin = Entity::by_mob_type(MobType::Piglin, at);
+        let request = piglin
+            .with_mob(|me, mob| EntityLootRequest::new(piglin_ai::BARTER_LOOT_TABLE, me, mob, None))
+            .unwrap();
+        piglin_ai::apply_barter(&mut world, &piglin, request, at, 65., at, piglin.uuid);
+        assert_eq!(world.entity_ids().len(), 2);
+        assert_eq!(testing::seen(&sink), ["love", "spell", "barter"]);
+    }
 
     #[test]
     fn species_veto_preserves_wool_and_cold_and_rest_but_allows_growth() {

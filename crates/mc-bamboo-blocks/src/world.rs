@@ -6099,7 +6099,8 @@ impl<'a> World<'a> {
             & (crate::entity::hooks::TAME
                 | crate::entity::hooks::TARGET
                 | crate::entity::hooks::POTION
-                | crate::entity::hooks::DYE)
+                | crate::entity::hooks::DYE
+                | crate::entity::hooks::LOVE)
             != 0
         {
             return self

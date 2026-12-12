@@ -992,8 +992,23 @@ fn start_riding_jump(region: &mut Region, id: PlayerId, scale: i32) {
     };
     let time = region.tick.game_time();
     let mut emit_action = None;
+    use mc_bamboo_blocks::entity::hooks::{self, EntityEvent, Subject};
+    let jump =
+        (region.entities.hooks.mask & hooks::JUMP != 0).then(|| region.entities.hooks.clone());
     region.entities.with_mut(vehicle, |entity| {
         entity.with_mob(|me, mob| {
+            if let Some(hooks) = &jump
+                && scale > 0
+                && mob.mob_type.is_equine()
+                && !mob.mob_type.is_camel()
+                && !mob.equipment.get(EquipmentSlot::Saddle).is_empty()
+                && hooks.notify(
+                    Subject::of(me, mob.mob_type.entity_type()),
+                    EntityEvent::Jump(id.0, scale),
+                )
+            {
+                return;
+            }
             if mc_bamboo_blocks::entity::mob::start_riding_jump(me, mob, scale, time)
                 == mc_bamboo_blocks::entity::mob::RidingJump::Dashed
             {

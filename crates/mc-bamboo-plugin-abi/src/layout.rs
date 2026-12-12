@@ -263,3 +263,10 @@ record_layout!(CreeperPower; header: EventHeader, subject: EntitySubject, bolt: 
 record_layout!(PigZap; header: EventHeader, subject: EntitySubject, bolt: Handle);
 record_layout!(StriderTemperatureChange; header: EventHeader, subject: EntitySubject, cold: u8);
 record_layout!(BatToggleSleep; header: EventHeader, subject: EntitySubject, resting: u8);
+record_layout!(PiglinBarter; header: EventHeader, subject: EntitySubject, stacks: i32);
+record_layout!(VillagerCareerChange; header: EventHeader, subject: EntitySubject, previous: i32, proposed: i32);
+record_layout!(VillagerAcquireTrade; header: EventHeader, subject: EntitySubject, cost: i32, result: i32, count: i32, uses: i32, max_uses: i32);
+record_layout!(VillagerReplenishTrade; header: EventHeader, subject: EntitySubject, cost: i32, result: i32, count: i32, uses: i32, max_uses: i32);
+record_layout!(HorseJump; header: EventHeader, subject: EntitySubject, rider: Handle, scale: i32);
+record_layout!(EntityEnterLoveMode; header: EventHeader, subject: EntitySubject, player: Handle, ticks: i32);
+record_layout!(EntitySpellCast; header: EventHeader, subject: EntitySubject, spell: i32);

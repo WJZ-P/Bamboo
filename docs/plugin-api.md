@@ -15,7 +15,7 @@
 
 1.1 在 1.0 函数表 `world_stats` 之后先追加聊天、计分板、Tab、Boss 栏和权限的 13 个入口（`chat_replace` 至 `permission_tree`），再追加异步与插件消息通道的 4 个入口（`run_async`、`register_channel`、`send_payload`、`player_channel`）。新增事件编号为 47 `ConsoleCommand`、48 `PreLogin`、49 `ServerListPing`、50 `PluginMessage`；聊天格式沿用 `PlayerChat`，计分板、显示与权限没有新事件。
 
-1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–169 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
+1.2 尚未冻结。见[冻结前核对表](plugin-api-1.2-checklist.md)，列出 6 个新入口、事件 51–176 的编号、结构布局及取消规则。函数表在 1.1 的 `player_channel` 之后追加三对入口。
 
 | 读写入口 | 作用 |
 | --- | --- |
@@ -163,7 +163,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 
 | 已登记的监听 | 本岛的实体阶段 |
 | --- | --- |
-| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114、自然断绳 143、状态效果 144、击退和掉物 145–146、姿态 147–148、药水和烟花等 157–161、生物状态 163–169，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
+| 生成 27、移除 28、受伤 29、死亡 30、驯服 42、繁殖 43、弹射物命中 44、目标变化 45、骑乘 46、钓鱼 100、爆炸开始 103、生物捡物品 109、实体传送 110、点火 111、掉落物到期 112、合并 113、复生 114、自然断绳 143、状态效果 144、击退和掉物 145–146、姿态 147–148、药水和烟花等 157–161、生物状态与交易 163–173、施法 176，其中任一项 | 使用精确驱动，相当于实体线程数 0 |
 | 仅登记其余事件，含玩家攻击 31、手持格 38、消耗 39、拖拽 40、合成 41 | 保留配置的实体并行度 |
 
 齐步模式由主控持岛，混合模式由本岛执行线程持岛。回退时依精确驱动的实体 UID 遍历顺序结算，一次攻击的连带事件在发生时同步分发。即使监听器什么都不做，世界随机源、后续方块随机刻和存档也随精确配置。岛间仍可并行。
@@ -280,6 +280,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 152–156 | `PlayerRiptide`、`PlayerElytraBoost`、`PlayerArmorChange`、`PlayerSetSpawn`、`PlayerStopUsingItem` |
 | 157–162 | `PotionSplash`、`LingeringPotionSplash`、`AreaEffectCloudApply`、`ExpBottle`、`FireworkExplode`、`EntityPlace` |
 | 163–169 | `SheepDyeWool`、`SheepRegrowWool`、`SlimeSplit`、`CreeperPower`、`PigZap`、`StriderTemperatureChange`、`BatToggleSleep` |
+| 170–176 | `PiglinBarter`、`VillagerCareerChange`、`VillagerAcquireTrade`、`VillagerReplenishTrade`、`HorseJump`、`EntityEnterLoveMode`、`EntitySpellCast` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`、108 `PlayerItemBreak`。100 `PlayerFish` 的 `FISH_FAILED_ATTEMPT` 只读。其余 1.2 事件和钓鱼状态均可取消。
 
@@ -435,7 +436,8 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | `EntityRegainHealthEvent`、`EntityAirChangeEvent`、`EntityExhaustionEvent`、`EntityPortalEnterEvent`、`EntityInsideBlockEvent` | 不接：每刻每个实体都要过，是热路径 |
 | `EntityInteractEvent` | 149 `EntityInteract`，压力板和绊线。海龟蛋走 61 |
 | `SheepDyeWoolEvent`、`SheepRegrowWoolEvent`、`SlimeSplitEvent`、`CreeperPowerEvent`、`PigZapEvent`、`StriderTemperatureChangeEvent`、`BatToggleSleepEvent` | 163–169 |
-| `PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent`、`ArrowBodyCountChangeEvent` | 还没有 |
+| `PiglinBarterEvent`、`VillagerCareerChangeEvent`、`VillagerAcquireTradeEvent`、`VillagerReplenishTradeEvent`、`HorseJumpEvent`、`EntityEnterLoveModeEvent`、`EntitySpellCastEvent` | 170–176 |
+| `ArrowBodyCountChangeEvent` | 还没有，尚未跟踪体表箭数 |
 | `PotionSplashEvent`、`LingeringPotionSplashEvent`、`AreaEffectCloudApplyEvent`、`ExpBottleEvent`、`FireworkExplodeEvent` | 157–161 |
 | `EntityPlaceEvent` | 162 `EntityPlace` |
 
@@ -549,6 +551,14 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 
 163 玩家染色和施法染色前提供原色与新色，施法时玩家句柄为零。164 仅在剪过毛的羊进食时询问，取消保留剪毛状态，进食与幼羊成长照常。165 史莱姆等分裂时提供原尺寸和抽出的子代数，取消不生成子代，父代正常移除。166 取消雷击充能保留雷伤。167 非和平难度取消猪的雷击转化时保留原猪。168 炽足兽冷热变化和 169 蝙蝠休息状态变化均在真正切换时询问，取消保留原状态，不阻止其他伤害。
 
+### 交易、骑乘、求爱和施法
+
+170–176 均可取消，回调只读事件快照。170–173 和 176 会让整岛实体阶段使用精确驱动，174、175 由持岛线程在玩家输入时检查。
+
+170 在抽取回报后、抛出前询问，取消不返回已经接受的金锭。171 拦截取得或失去职业，拒绝认领时保留候选工作点。172 对新生成的每笔交易询问一次，包括首次开窗、升级、地图回填和 AI 读取交易。173 仅对已有使用次数的交易询问，取消保留该笔使用次数，需求和当日补货时钟仍然推进。
+
+174 仅对上鞍、正蓄力的马类起跳询问，取消不扬蹄、不发跳跃声，骆驼等冲刺不在内。175 取消时不进入 600 刻求爱状态，独立的喂食治疗仍可发生。176 在法术预热结束时询问，取消阻止施法效果与施法音，原冷却照常。法术 1–5 依次为召唤恼鬼、尖牙、染羊、隐身和致盲。
+
 ### 137–144 的固定工作量核对
 
 `status_path_allocations` 在同一线程上给每条路径执行 512 轮。先用相同的实体标识预热掉落物索引，再重放实体随机种子，最后确认 512 份断绳掉落物都已登记。无监听时，增量按基线与改后版本交替两次比较。以下为一次 64 位优化构建实测，计数包含游戏路径自身的分配。
@@ -590,7 +600,7 @@ Paper 的 `BlockPhysicsEvent`（每次邻格更新）和 `BlockRedstoneEvent`（
 | 世界命令、独占任务 | 全服玩家 | 全服已加载区块 | 全服玩家可用 | 全服已加载的容器 |
 | `BlockPlace`、`BucketFill`、`BucketEmpty` | 方块世界中的玩家视图 | 本岛已加载区块 | 本岛玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
 | 152–156、`AdvancementCriterion`、`AdvancementDone`、`PlayerItemCooldown`、`ClientOptions`、`LocaleChange`、`ResourcePackStatus`、`PlayerInput`、`PlayerJump`、`PlayerMove`、`MoveBlock`、`MoveChunk`、`PlayerTeleport`、`ChangeDimension`、`ChangeGameMode`、`PlayerToggle`、`PlayerHurt`、`PlayerDeath`、`FoodChange`、`ExperienceChange`、`ContainerClose`、`ItemDrop`、`ItemPickup`、`HeldSlotChange`、`PlayerSwapHands`、`ItemConsume`、`InventoryDrag`、`CraftResult`、`TradeSelect`、`PlayerTrade`、`StonecutterSelect`、`LoomSelect`、`PrepareResult`、`RecipeDiscover`、`RecipeBookClick`、`PrepareEnchant`、`LecternTake`、`BookEdit`、`EnchantItem`、`PlayerAnimation`、`InventoryCreative`、`PlayerItemMend`、107 和 108 的装备路径 | 主体玩家 | `UNAVAILABLE` | 主体玩家返回 `UNAVAILABLE` | `UNAVAILABLE` |
-| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–148、157–161、163–169 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
+| `EntityTame`、`EntityBreed`、`ProjectileHit`、`TargetChange`、`EntityRide`、109–114、143–148、157–161、163–176 以及实体刻内的 100、103 | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 世界方块事件 51–99、130、139、141–142、149–151、162 和同一边界的 100 抛竿与收竿、101–104 的串行入口、107 和 108 的手持工具路径 | `UNAVAILABLE` | 只读本岛已加载区块，写入 `UNAVAILABLE` | `UNAVAILABLE` | `UNAVAILABLE` |
 | 全局任务、启停、退役回调 | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` | `NOT_OWNED` |
 

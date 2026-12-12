@@ -3758,6 +3758,105 @@ macro_rules! records {
                 /// 开始休息为 1 / One when starting rest.
                 resting: u8,
             });
+        number!(/// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+            PIGLIN_BARTER: u16 = 170);
+        record!(/// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+            PiglinBarter {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 回报堆数 / Reward stack count.
+                stacks: i32,
+            });
+        number!(/// 村民转职前，可取消 / Before changing profession, cancellable.
+            VILLAGER_CAREER_CHANGE: u16 = 171);
+        record!(/// 村民转职前，可取消 / Before changing profession, cancellable.
+            VillagerCareerChange {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 旧职业 / Old profession.
+                previous: i32,
+                /// 新职业 / Proposed profession.
+                proposed: i32,
+            });
+        number!(/// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+            VILLAGER_ACQUIRE_TRADE: u16 = 172);
+        record!(/// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+            VillagerAcquireTrade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 首项支付物品 / First payment item.
+                cost: i32,
+                /// 结果物品 / Result item.
+                result: i32,
+                /// 结果数量 / Result count.
+                count: i32,
+                /// 现有使用次数 / Current uses.
+                uses: i32,
+                /// 最大使用次数 / Maximum uses.
+                max_uses: i32,
+            });
+        number!(/// 补货前，可取消 / Before replenishing an offer, cancellable.
+            VILLAGER_REPLENISH_TRADE: u16 = 173);
+        record!(/// 补货前，可取消 / Before replenishing an offer, cancellable.
+            VillagerReplenishTrade {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 首项支付物品 / First payment item.
+                cost: i32,
+                /// 结果物品 / Result item.
+                result: i32,
+                /// 结果数量 / Result count.
+                count: i32,
+                /// 现有使用次数 / Current uses.
+                uses: i32,
+                /// 最大使用次数 / Maximum uses.
+                max_uses: i32,
+            });
+        number!(/// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+            HORSE_JUMP: u16 = 174);
+        record!(/// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+            HorseJump {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 骑手 / Rider.
+                rider: Handle,
+                /// 跳跃蓄力 / Jump charge.
+                scale: i32,
+            });
+        number!(/// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+            ENTITY_ENTER_LOVE_MODE: u16 = 175);
+        record!(/// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+            EntityEnterLoveMode {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 喂食者 / Feeder.
+                player: Handle,
+                /// 持续刻数 / Duration.
+                ticks: i32,
+            });
+        number!(/// 释放法术前，可取消 / Before casting, cancellable.
+            ENTITY_SPELL_CAST: u16 = 176);
+        record!(/// 释放法术前，可取消 / Before casting, cancellable.
+            EntitySpellCast {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 实体 / Entity.
+                subject: EntitySubject,
+                /// 法术编号 / Spell id.
+                spell: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

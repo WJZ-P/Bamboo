@@ -144,6 +144,13 @@
 | 167 | `PIG_ZAP` | `PigZap` | 80 / 8 | `subject@8 EntitySubject` `bolt@72 Handle` | 可取消 |
 | 168 | `STRIDER_TEMPERATURE_CHANGE` | `StriderTemperatureChange` | 80 / 8 | `subject@8 EntitySubject` `cold@72 u8` | 可取消 |
 | 169 | `BAT_TOGGLE_SLEEP` | `BatToggleSleep` | 80 / 8 | `subject@8 EntitySubject` `resting@72 u8` | 可取消 |
+| 170 | `PIGLIN_BARTER` | `PiglinBarter` | 80 / 8 | `subject@8 EntitySubject` `stacks@72 i32` | 可取消 |
+| 171 | `VILLAGER_CAREER_CHANGE` | `VillagerCareerChange` | 80 / 8 | `subject@8 EntitySubject` `previous@72 i32` `proposed@76 i32` | 可取消 |
+| 172 | `VILLAGER_ACQUIRE_TRADE` | `VillagerAcquireTrade` | 96 / 8 | `subject@8 EntitySubject` `cost@72 i32` `result@76 i32` `count@80 i32` `uses@84 i32` `max_uses@88 i32` | 可取消 |
+| 173 | `VILLAGER_REPLENISH_TRADE` | `VillagerReplenishTrade` | 96 / 8 | `subject@8 EntitySubject` `cost@72 i32` `result@76 i32` `count@80 i32` `uses@84 i32` `max_uses@88 i32` | 可取消 |
+| 174 | `HORSE_JUMP` | `HorseJump` | 88 / 8 | `subject@8 EntitySubject` `rider@72 Handle` `scale@80 i32` | 可取消 |
+| 175 | `ENTITY_ENTER_LOVE_MODE` | `EntityEnterLoveMode` | 88 / 8 | `subject@8 EntitySubject` `player@72 Handle` `ticks@80 i32` | 可取消 |
+| 176 | `ENTITY_SPELL_CAST` | `EntitySpellCast` | 80 / 8 | `subject@8 EntitySubject` `spell@72 i32` | 可取消 |
 
 ## 监听位
 

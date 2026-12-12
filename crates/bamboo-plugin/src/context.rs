@@ -932,6 +932,20 @@ pub enum EventData<'a> {
     StriderTemperatureChange(abi::StriderTemperatureChange),
     /// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
     BatToggleSleep(abi::BatToggleSleep),
+    /// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+    PiglinBarter(abi::PiglinBarter),
+    /// 村民转职前，可取消 / Before changing profession, cancellable.
+    VillagerCareerChange(abi::VillagerCareerChange),
+    /// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+    VillagerAcquireTrade(abi::VillagerAcquireTrade),
+    /// 补货前，可取消 / Before replenishing an offer, cancellable.
+    VillagerReplenishTrade(abi::VillagerReplenishTrade),
+    /// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+    HorseJump(abi::HorseJump),
+    /// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+    EntityEnterLoveMode(abi::EntityEnterLoveMode),
+    /// 释放法术前，可取消 / Before casting, cancellable.
+    EntitySpellCast(abi::EntitySpellCast),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1624,6 +1638,25 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
             EventData::StriderTemperatureChange(record!(abi::StriderTemperatureChange)),
         ),
         abi::BAT_TOGGLE_SLEEP => (0, EventData::BatToggleSleep(record!(abi::BatToggleSleep))),
+        abi::PIGLIN_BARTER => (0, EventData::PiglinBarter(record!(abi::PiglinBarter))),
+        abi::VILLAGER_CAREER_CHANGE => (
+            0,
+            EventData::VillagerCareerChange(record!(abi::VillagerCareerChange)),
+        ),
+        abi::VILLAGER_ACQUIRE_TRADE => (
+            0,
+            EventData::VillagerAcquireTrade(record!(abi::VillagerAcquireTrade)),
+        ),
+        abi::VILLAGER_REPLENISH_TRADE => (
+            0,
+            EventData::VillagerReplenishTrade(record!(abi::VillagerReplenishTrade)),
+        ),
+        abi::HORSE_JUMP => (0, EventData::HorseJump(record!(abi::HorseJump))),
+        abi::ENTITY_ENTER_LOVE_MODE => (
+            0,
+            EventData::EntityEnterLoveMode(record!(abi::EntityEnterLoveMode)),
+        ),
+        abi::ENTITY_SPELL_CAST => (0, EventData::EntitySpellCast(record!(abi::EntitySpellCast))),
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);
             (e.player, EventData::PlayerAttackEntity(e))

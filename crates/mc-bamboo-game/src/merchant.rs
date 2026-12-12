@@ -295,6 +295,9 @@ pub(crate) fn interact(
         if !baby && let Some(level) = villager.pending_offer_level {
             queue_offer_tier(region, player, villager_id, level);
         }
+        use mc_bamboo_blocks::entity::hooks::{self, Subject};
+        let acquiring =
+            region.entities.hooks.mask & hooks::ACQUIRE != 0 && villager.offers.is_none();
         ensure_offers(
             &mut villager,
             kind,
@@ -302,6 +305,17 @@ pub(crate) fn interact(
             &region.global.data.loot,
             &region.loot_sequences,
         );
+        if acquiring && let Some(offers) = &mut villager.offers {
+            region.entities.hooks.filter_offers(
+                Subject::published(region.entities.public_at(villager_id)?),
+                offers,
+            );
+            if offers.is_empty() || baby {
+                region.entities.with_mut(villager_id, |entry| {
+                    entry.with_mob(|_, mob| mob.villager.offers = Some(offers.clone()));
+                });
+            }
+        }
         let offers = villager.offers.clone().unwrap_or_default();
         (villager, offers, baby, kind)
     };
@@ -742,6 +756,9 @@ fn complete_trade(
     let mut reward_exp = false;
     let mut orb_amount = 0;
     let mut advancement_villager = "minecraft:villager";
+    use mc_bamboo_blocks::entity::hooks::{self, Subject};
+    let acquisition =
+        (region.entities.hooks.mask & hooks::ACQUIRE != 0).then(|| region.entities.hooks.clone());
     region.entities.with_mut(villager_id, |entity| {
         let mc_bamboo_blocks::entity::EntityKind::Mob(mob) = &mut entity.kind else {
             return;
@@ -786,6 +803,7 @@ fn complete_trade(
         // `increaseMerchantCareer` 追加的是新等级这一套交易；只在升级时求值（blocks 不依赖 loot）。
         // `increaseMerchantCareer` appends the new tier's offers; evaluated only on a
         // level-up (blocks does not depend on loot).
+        let entity_type = mob.mob_type.entity_type();
         let new_offers = || {
             if crate::exploration_map::trade::needs_maps(
                 generate_structures,
@@ -795,14 +813,26 @@ fn complete_trade(
                 map_tier = Some(next_level);
                 return Vec::new();
             }
-            generate_level_offers(
+            let mut offers = generate_level_offers(
                 &region.global.data.loot,
                 &region.loot_sequences,
                 profession,
                 kind,
                 position,
                 next_level,
-            )
+            );
+            if let Some(hooks) = &acquisition {
+                hooks.filter_offers(
+                    Subject {
+                        uid: villager_id,
+                        uuid: entity.uuid,
+                        kind: entity_type,
+                        position,
+                    },
+                    &mut offers,
+                );
+            }
+            offers
         };
         if trader {
             // `WanderingTrader.rewardTradeXp`: 3 + nextInt(4) 经验球，不升级、不加

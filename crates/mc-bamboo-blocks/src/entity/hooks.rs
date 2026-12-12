@@ -166,6 +166,20 @@ pub enum EntityEvent<'a> {
     Temperature(bool),
     /// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
     Rest(bool),
+    /// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+    Barter(i32),
+    /// 村民转职前，可取消 / Before changing profession, cancellable.
+    Career(i32, i32),
+    /// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+    Acquire(&'a mc_bamboo_protocol::merchant::MerchantOffer),
+    /// 补货前，可取消 / Before replenishing an offer, cancellable.
+    Replenish(&'a mc_bamboo_protocol::merchant::MerchantOffer),
+    /// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+    Jump(EntityUid, i32),
+    /// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+    Love(EntityUid),
+    /// 释放法术前，可取消 / Before casting, cancellable.
+    Spell(i32),
     /// 游泳切换 / Swimming transition.
     Swim(bool),
     /// 牵引关系失效 / Leash invalidated.
@@ -357,6 +371,21 @@ pub const TEMPERATURE: u64 = 1 << 33;
 /// 蝙蝠切换休息前，可取消 / Before a bat toggles rest, cancellable.
 pub const REST: u64 = 1 << 34;
 
+/// 猪灵抛出交易物前，可取消 / Before barter rewards, cancellable.
+pub const BARTER: u64 = 1 << 35;
+/// 村民转职前，可取消 / Before changing profession, cancellable.
+pub const CAREER: u64 = 1 << 36;
+/// 商人获得交易前，可取消 / Before acquiring an offer, cancellable.
+pub const ACQUIRE: u64 = 1 << 37;
+/// 补货前，可取消 / Before replenishing an offer, cancellable.
+pub const REPLENISH: u64 = 1 << 38;
+/// 骑马起跳前，可取消 / Before a mounted jump, cancellable.
+pub const JUMP: u64 = 1 << 39;
+/// 动物进入求爱前，可取消 / Before entering love mode, cancellable.
+pub const LOVE: u64 = 1 << 40;
+/// 释放法术前，可取消 / Before casting, cancellable.
+pub const SPELL: u64 = 1 << 41;
+
 pub(crate) const DAMAGE_EVENTS: u64 =
     HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
 /// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.
@@ -381,6 +410,13 @@ pub(crate) fn drop_subject(e: &Entity) -> Subject {
         .filter(|a| a.uid == e.id)
         .map_or_else(|| e.kind.entity_type(), |a| a.kind);
     Subject::of(e, kind)
+}
+
+#[cold]
+pub(crate) fn rejects_replenishment(offer: &mc_bamboo_protocol::merchant::MerchantOffer) -> bool {
+    ACTOR
+        .get()
+        .is_some_and(|actor| detached(actor, EntityEvent::Replenish(offer)))
 }
 
 #[cold]
@@ -578,6 +614,15 @@ impl EntityHooks {
             .as_ref()
             .is_some_and(|s| s.entity_event(subject, event))
     }
+    /// 只保留允许新增的交易，已有交易不重问。 / Filter newly generated offers only.
+    #[cold]
+    pub fn filter_offers(
+        &self,
+        subject: Subject,
+        offers: &mut Vec<mc_bamboo_protocol::merchant::MerchantOffer>,
+    ) {
+        offers.retain(|offer| !self.notify(subject, EntityEvent::Acquire(offer)));
+    }
     /// 持岛线程临时借出实体行，嵌套返回时恢复原岛。 / Bind detached rows to the island for this call.
     pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
         struct Reset(u64, Option<Arc<dyn BlockHooks>>);
@@ -704,6 +749,13 @@ pub(crate) mod testing {
                 EntityEvent::Zap(..) => "zap",
                 EntityEvent::Temperature(..) => "temperature",
                 EntityEvent::Rest(..) => "rest",
+                EntityEvent::Barter(..) => "barter",
+                EntityEvent::Career(..) => "career",
+                EntityEvent::Acquire(..) => "acquire",
+                EntityEvent::Replenish(..) => "replenish",
+                EntityEvent::Jump(..) => "jump",
+                EntityEvent::Love(..) => "love",
+                EntityEvent::Spell(..) => "spell",
                 EntityEvent::Swim(..) => "swim",
                 EntityEvent::Unleash(..) => "unleash",
                 EntityEvent::Combust(cause, source, ticks) => {

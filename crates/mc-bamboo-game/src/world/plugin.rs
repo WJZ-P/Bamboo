@@ -460,6 +460,9 @@ mod leash_tests;
 #[path = "plugin/motion_tests.rs"]
 mod motion_tests;
 #[cfg(test)]
+#[path = "plugin/mount_jump_tests.rs"]
+mod mount_jump_tests;
+#[cfg(test)]
 #[path = "plugin/path_tests.rs"]
 mod path_tests;
 #[cfg(test)]

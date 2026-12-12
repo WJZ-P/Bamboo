@@ -1991,6 +1991,59 @@ typedef struct BambooBatToggleSleep {
     BambooEntitySubject subject;
     uint8_t resting;
 } BambooBatToggleSleep;
+#define BAMBOO_PIGLIN_BARTER ((uint16_t)170)
+typedef struct BambooPiglinBarter {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t stacks;
+} BambooPiglinBarter;
+#define BAMBOO_VILLAGER_CAREER_CHANGE ((uint16_t)171)
+typedef struct BambooVillagerCareerChange {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t previous;
+    int32_t proposed;
+} BambooVillagerCareerChange;
+#define BAMBOO_VILLAGER_ACQUIRE_TRADE ((uint16_t)172)
+typedef struct BambooVillagerAcquireTrade {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t cost;
+    int32_t result;
+    int32_t count;
+    int32_t uses;
+    int32_t max_uses;
+} BambooVillagerAcquireTrade;
+#define BAMBOO_VILLAGER_REPLENISH_TRADE ((uint16_t)173)
+typedef struct BambooVillagerReplenishTrade {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t cost;
+    int32_t result;
+    int32_t count;
+    int32_t uses;
+    int32_t max_uses;
+} BambooVillagerReplenishTrade;
+#define BAMBOO_HORSE_JUMP ((uint16_t)174)
+typedef struct BambooHorseJump {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle rider;
+    int32_t scale;
+} BambooHorseJump;
+#define BAMBOO_ENTITY_ENTER_LOVE_MODE ((uint16_t)175)
+typedef struct BambooEntityEnterLoveMode {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    BambooHandle player;
+    int32_t ticks;
+} BambooEntityEnterLoveMode;
+#define BAMBOO_ENTITY_SPELL_CAST ((uint16_t)176)
+typedef struct BambooEntitySpellCast {
+    BambooEventHeader header;
+    BambooEntitySubject subject;
+    int32_t spell;
+} BambooEntitySpellCast;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
