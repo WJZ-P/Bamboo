@@ -13,12 +13,9 @@
 
 use mc_bamboo_blocks::random::RandomSource;
 use mc_bamboo_command::{ParsedCommand, Value};
-use mc_bamboo_protocol::{
-    packet::play::SystemChat,
-    text::{Color, Component},
-};
+use mc_bamboo_protocol::{packet::play::SystemChat, text::Component};
 
-use crate::command::CommandWorld;
+use crate::command::{CommandWorld, console, source};
 use crate::{
     command::feedback::{self, CommandFail, fail},
     global::Global,
@@ -57,17 +54,25 @@ pub(crate) fn sample(
         None => RandomSource::next_int_between_inclusive(region.random.source(), min, max),
     };
     if roll {
-        let name = region
-            .players
-            .get(&id)
-            .map(|player| Component::text(player.name.clone()))
-            .unwrap_or_else(|| Component::text(""));
+        let name = match source::of(region, id).entity {
+            Some(source::Entity::Player(uid)) => region.players.get(&uid).map(|player| {
+                crate::player_death::player_display_name(
+                    &region.global.scoreboard,
+                    &player.name,
+                    *player.uuid.as_bytes(),
+                )
+            }),
+            Some(entity) => source::display_name(region, entity),
+            None if crate::base_command_block::tracks_output(id).is_some() => {
+                Some(crate::base_command_block::display_name(region, id))
+            }
+            None => Some(Component::text(console::name(id))),
+        }
+        .unwrap_or_else(|| Component::text(""));
         let content = Component::translate(
             "commands.random.roll",
             [name.into(), value.into(), min.into(), max.into()],
-        )
-        .color(Color::Gray)
-        .italic();
+        );
         // 官方 `RandomCommand` 走 `PlayerList.broadcastSystemMessage`，逐玩家看可见性。
         //
         // Official `RandomCommand` uses `PlayerList.broadcastSystemMessage`, which checks

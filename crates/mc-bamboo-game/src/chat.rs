@@ -448,6 +448,22 @@ pub(crate) mod oracle_feedback {
         ORACLE_FEEDBACK.with(|list| list.borrow()[start..].to_vec())
     }
 
+    /// 广播复用已编码的包，在实际发出的每个收件人处记录一次。
+    /// Broadcasts reuse encoded frames. Record a message for each actual recipient.
+    pub fn record_broadcast(mut frames: &[u8]) {
+        use mc_bamboo_protocol::{components::cursor::Cursor, frame, text::Component};
+        while let Ok(Some(header)) = frame::find_frame(frames, frame::MAX_FRAME_LEN) {
+            let end = header.header_len + header.payload_len;
+            let mut r = Cursor::new(&frames[header.header_len..end]);
+            if r.varint().ok() == Some(mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT)
+                && let Ok(tag) = r.nbt_tag()
+            {
+                push(&Component::trusted(tag));
+            }
+            frames = &frames[end..];
+        }
+    }
+
     pub fn push(content: &mc_bamboo_protocol::text::Component) {
         ORACLE_FEEDBACK.with(|list| list.borrow_mut().push(content.clone()));
     }
@@ -501,6 +517,8 @@ pub(crate) fn broadcast_system_frames(
         .map(|(id, _)| *id)
         .collect();
     for id in ids {
+        #[cfg(feature = "oracle-samples")]
+        oracle_feedback::record_broadcast(frames);
         links.send_frames(id, frames);
     }
     // 不在主控手里的岛上的接收者：那个岛落地时照同样的条件自己发（计划 5.5.3）。

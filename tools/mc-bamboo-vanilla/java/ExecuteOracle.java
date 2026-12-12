@@ -672,6 +672,39 @@ public final class ExecuteOracle {
         "#owner transfer example.invalid 65536",
         "#owner transfer example.invalid 65535 @s",
         "summon pig 4 -60 6 {Tags:['a','b','c','d','e','f','g','h','i','j','k','l','m']} ;; data merge entity @e[type=pig,limit=1] {Tags:['a']} ;; tag @e[type=pig] add p ;; data get entity @e[type=pig,limit=1] Tags",
+        "#owner execute store result score #total result run kick Observer",
+        "#owner execute store result score #total result run kick @a[name=Observer] Maintenance",
+        "#owner kick @a[name=Absent]",
+        "#owner execute store result score #total result run save-off",
+        "#owner save-off ;; execute store result score #total result run save-on",
+        "#owner save-off ;; save-off",
+        "#owner save-on",
+        "#owner execute store result score #total result run setidletimeout 0",
+        "#owner execute store result score #total result run setidletimeout 23",
+        "#owner setidletimeout -1",
+        "#owner execute store result score #total result run stop",
+        "#owner execute store result score #total result run version",
+        "damage @s -0.1",
+        "damage @s -1",
+        "spreadplayers ~ ~ 4 0 false @a",
+        "summon pig ~ ~ ~ {Passengers:[}",
+        "summon pig ~ ~ ~ {Passengers:[{id:'minecraft:sheep',Tags:['child'],Passengers:[{id:'minecraft:chicken',Tags:['baby']}]}]} ;; execute as @e[tag=baby] on vehicle if entity @s[tag=child]",
+        "summon pig ~ ~ ~ {Health:5f,Age:-24000,Silent:1b,Invulnerable:1b,Tags:['test']} ;; data get entity @e[tag=test,limit=1] Health",
+        "summon minecraft:item ~ ~ ~ {Item:{id:'minecraft:diamond',count:4,components:{'minecraft:custom_name':'Gem'}},Age:-32768s} ;; data get entity @e[type=item,limit=1] Age",
+        "summon armor_stand 4 -60 6 {Small:1b,ShowArms:1b,NoBasePlate:1b,Tags:['stand']} ;; data get entity @e[tag=stand,limit=1] Small",
+        "random roll 1..10 example:roll",
+        "random value 1..1 example:roll",
+        "stopwatch query example:missing",
+        "stopwatch create example:clock ;; stopwatch create example:clock",
+        "rotate @s 360 100 ;; execute if entity @s[y_rotation=0,x_rotation=90] run setblock 4 -60 6 stone",
+        "locate structure example:missing",
+        "locate biome example:missing",
+        "locate poi example:missing",
+        "place feature example:missing",
+        "place structure example:missing",
+        "place jigsaw example:missing example:target 1",
+        "execute as @e[type=cow,limit=1,sort=nearest] run random roll 1..10 example:roll",
+        "execute as @a[name=Observer] run random roll 1..10 example:roll",
     };
 
     /** `/advancement` 的整条命令题：官方假世界里执行，比较返回值、反馈和进度状态。 */
@@ -1121,7 +1154,9 @@ public final class ExecuteOracle {
      */
     static void perform(Official official, CommandSourceStack source, String command)
             throws Exception {
-        if (command.startsWith("spreadplayers ")) {
+        if (command.startsWith("spreadplayers ")
+                && net.minecraft.commands.Commands.getParseException(
+                        official.commands.getDispatcher().parse(command, source)) == null) {
             try {
                 spreadPlayersPinned(official, source, command);
             } catch (com.mojang.brigadier.exceptions.CommandSyntaxException error) {
@@ -1979,6 +2014,14 @@ public final class ExecuteOracle {
     }
 
     static final class FakeServer extends DedicatedServer {
+        // 假服务器只跑命令逻辑，不关闭进程、不写服务器配置。
+        // Only run command logic in the fixture. Do not shut down or write properties.
+        @Override
+        public void halt(boolean wait) {}
+
+        @Override
+        public void setPlayerIdleTimeout(int minutes) {}
+
         net.minecraft.world.RandomSequences sequences;
 
         @Override
