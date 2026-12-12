@@ -3084,6 +3084,39 @@ macro_rules! records {
                 /// 摆尽可能多份 / Place as many as possible.
                 use_max_items: u8,
             });
+        number!(/// 附魔选项预览 / Enchantment offers.
+            PREPARE_ENCHANT: u16 = 126);
+        record!(/// 可在发送三个选项前一并取消 / Cancellable as a group before publishing the three offers.
+            PrepareEnchant {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 位置 / Position.
+                pos: BlockPos,
+                /// 输入物品 / Input item.
+                item: i32,
+                /// 选项 0 等级要求 / Offer 0 cost.
+                cost_0: i32,
+                /// 选项 1 等级要求 / Offer 1 cost.
+                cost_1: i32,
+                /// 选项 2 等级要求 / Offer 2 cost.
+                cost_2: i32,
+                /// 选项 0 提示附魔 / Offer 0 enchantment hint.
+                clue_0: i32,
+                /// 选项 1 提示附魔 / Offer 1 enchantment hint.
+                clue_1: i32,
+                /// 选项 2 提示附魔 / Offer 2 enchantment hint.
+                clue_2: i32,
+                /// 选项 0 提示等级 / Offer 0 level hint.
+                level_0: i32,
+                /// 选项 1 提示等级 / Offer 1 level hint.
+                level_1: i32,
+                /// 选项 2 提示等级 / Offer 2 level hint.
+                level_2: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

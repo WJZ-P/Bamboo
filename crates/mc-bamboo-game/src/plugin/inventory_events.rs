@@ -365,6 +365,56 @@ pub(crate) fn inventory_drag(
 
 #[cold]
 #[inline(never)]
+pub(crate) fn prepare_enchant(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    item: i32,
+    data: &[i32],
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    let &[
+        cost_0,
+        cost_1,
+        cost_2,
+        _,
+        clue_0,
+        clue_1,
+        clue_2,
+        level_0,
+        level_1,
+        level_2,
+    ] = data
+    else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::PrepareEnchant {
+            header: header::<abi::PrepareEnchant>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            item,
+            cost_0,
+            cost_1,
+            cost_2,
+            clue_0,
+            clue_1,
+            clue_2,
+            level_0,
+            level_1,
+            level_2,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn recipe_book_click(
     r: &mut Region,
     id: PlayerId,

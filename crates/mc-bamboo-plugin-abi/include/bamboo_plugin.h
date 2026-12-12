@@ -1632,6 +1632,23 @@ typedef struct BambooRecipeBookClick {
     BambooStr recipe;
     uint8_t use_max_items;
 } BambooRecipeBookClick;
+#define BAMBOO_PREPARE_ENCHANT ((uint16_t)126)
+typedef struct BambooPrepareEnchant {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t item;
+    int32_t cost_0;
+    int32_t cost_1;
+    int32_t cost_2;
+    int32_t clue_0;
+    int32_t clue_1;
+    int32_t clue_2;
+    int32_t level_0;
+    int32_t level_1;
+    int32_t level_2;
+} BambooPrepareEnchant;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

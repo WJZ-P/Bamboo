@@ -17,6 +17,7 @@ static SEEN: Mutex<Vec<(i32, i32, i32)>> = Mutex::new(Vec::new());
 impl Plugin for Previews {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         reg.event(abi::PREPARE_RESULT, abi::NORMAL, false, 0)?;
+        reg.event(abi::PREPARE_ENCHANT, abi::NORMAL, false, 0)?;
         Ok(Self)
     }
     fn on_enable(&self) -> Status {
@@ -26,6 +27,18 @@ impl Plugin for Previews {
         Status::OK
     }
     fn on_event(&self, event: &mut Event<'_>, _: u64) -> Result<(), Status> {
+        if let EventData::PrepareEnchant(e) = event.data {
+            assert_eq!([e.cost_0, e.cost_1, e.cost_2], [2, 5, 3]);
+            assert!(e.clue_0 >= 0 && e.level_0 >= 1);
+            SEEN.lock()
+                .unwrap()
+                .push((types::ENCHANTMENT, e.cost_0, e.item));
+            assert_eq!(
+                event.set_cancelled(e.item == items::DIAMOND_SWORD),
+                Status::OK
+            );
+            return Ok(());
+        }
         let EventData::PrepareResult(e) = event.data else {
             unreachable!()
         };
@@ -187,6 +200,51 @@ fn cancelled_previews_keep_inputs_without_exposing_the_result() {
             assert_eq!(table.slot_item(start + i).item, item);
         }
         assert!(r.global.maps.get(1).is_none());
+        menu::close_menu(r, id);
+    }
+
+    for item in [items::BOOK, items::DIAMOND_SWORD] {
+        r.players.get_mut(&id).unwrap().enchantment_seed = 42;
+        r.chunks.set_block(pos, blocks::ENCHANTING_TABLE);
+        assert!(station::try_open(r, id, pos));
+        let container_id = r.menus[&id].container_id;
+        r.menus
+            .get_mut(&id)
+            .unwrap()
+            .station
+            .as_mut()
+            .unwrap()
+            .set_carried(ItemStack::new(item, 1));
+        station::click_menu(
+            r,
+            id,
+            menu::ClickPacket {
+                container_id,
+                state_id: 0,
+                slot: 0,
+                button: 0,
+                input: ContainerInput::Pickup,
+                changed_slots: Default::default(),
+                carried: HashedStack::Empty,
+            },
+        );
+        assert_eq!(
+            std::mem::take(&mut *SEEN.lock().unwrap()),
+            [(types::ENCHANTMENT, 2, item)]
+        );
+        let table = r.menus[&id].station.as_ref().unwrap();
+        let data = table.replay_view().data;
+        if item == items::BOOK {
+            assert_eq!(data[..4], [2, 5, 3, 42]);
+        } else {
+            assert_eq!(data, [0, 0, 0, 42, -1, -1, -1, -1, -1, -1]);
+            station::on_button(r, id, container_id, 0);
+            assert_eq!(r.players[&id].enchantment_seed, 42);
+            assert_eq!(
+                r.menus[&id].station.as_ref().unwrap().slot_item(0),
+                ItemStack::new(item, 1)
+            );
+        }
         menu::close_menu(r, id);
     }
 }

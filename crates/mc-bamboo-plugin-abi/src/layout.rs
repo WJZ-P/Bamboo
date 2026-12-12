@@ -219,3 +219,4 @@ record_layout!(LoomSelect; header: EventHeader, player: Handle, dimension: Handl
 record_layout!(PrepareResult; header: EventHeader, player: Handle, container: i32, menu_type: i32, slot: i32, item: i32, count: i32, cost: i32, addition: i32, map_id: i32, recipe: Str);
 record_layout!(RecipeDiscover; header: EventHeader, player: Handle, recipe: Str);
 record_layout!(RecipeBookClick; header: EventHeader, player: Handle, container: i32, display: i32, recipe: Str, use_max_items: u8);
+record_layout!(PrepareEnchant; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, cost_0: i32, cost_1: i32, cost_2: i32, clue_0: i32, clue_1: i32, clue_2: i32, level_0: i32, level_1: i32, level_2: i32);

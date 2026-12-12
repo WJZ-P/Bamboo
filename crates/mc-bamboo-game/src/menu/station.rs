@@ -3896,6 +3896,20 @@ fn apply_click(
         for stack in std::mem::take(&mut station.enchantment_changes) {
             station.refresh_enchantment(&stack, Some(&region.chunks));
         }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PREPARE_ENCHANT) != 0
+            && station.data[..enchantment::OPTIONS]
+                .iter()
+                .any(|&cost| cost > 0)
+            && crate::plugin::prepare_enchant(
+                region,
+                id,
+                station.pos,
+                station.slots[0].item,
+                &station.data,
+            )
+        {
+            enchantment::clear_offers(&mut station.data);
+        }
         station.suppress = false;
     }
     for (slot, hash) in &packet.changed_slots {
