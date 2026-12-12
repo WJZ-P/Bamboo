@@ -5,7 +5,7 @@
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_worldgen::{
-    biome_manager::{BiomeManager, fiddled_corner, obfuscate_seed},
+    biome_manager::{fiddled_corner, obfuscate_seed},
     feature::{
         composition::place_placed,
         placement::PlacementEnv,
@@ -80,7 +80,7 @@ fn place_feature(
         let world = FeatureWorld::new(&input, sea_level, config.seed)?;
         let zoom = obfuscate_seed(config.seed);
         let mut context = Context::uncached();
-        let manager = BiomeManager::new(generator.biome_source(), config.seed);
+        let manager = generator.biome_manager();
         let mut biome_at = |x, y, z| {
             let (qx, qy, qz) = fiddled_corner(zoom, x, y, z);
             noise_biome_in(&input.biomes, center.x, center.z, input.min_y, qx, qy, qz)

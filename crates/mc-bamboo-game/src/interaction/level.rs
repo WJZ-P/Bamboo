@@ -1355,6 +1355,42 @@ impl Level for RegionLevel<'_> {
         self.world_seed
     }
 
+    fn natural_spawn_table(
+        &self,
+        pos: BlockPos,
+        category: mc_bamboo_data::spawning::MobCategory,
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
+        let id = self.biome_id(pos);
+        if let Some(table) = self.world_gen.biomes() {
+            return table
+                .gameplay(id as u32)
+                .map_or(&[], |s| &s.spawns[category.index()]);
+        }
+        mc_bamboo_data::spawning::for_biome_id(id).mobs_to_spawn(category)
+    }
+
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        let id = self.biome_id(pos);
+        if let Some(table) = self.world_gen.biomes() {
+            return table
+                .gameplay(id as u32)?
+                .costs
+                .iter()
+                .find(|cost| cost.entity_type == entity_type)
+                .copied();
+        }
+        mc_bamboo_data::spawning::for_biome_id(id).spawn_cost(entity_type)
+    }
+
+    fn snow_golem_melts(&self, pos: BlockPos) -> bool {
+        self.biomes()
+            .snow_golem_melts(pos, self.dimension().attributes.snow_golem_melts)
+    }
+
     /// `ChunkGenerator.getMobsAt` 的结构分支：位置落在结构覆盖盒里就用结构的表。
     ///
     /// The structure branch of `ChunkGenerator.getMobsAt`: use the structure's list
@@ -1433,7 +1469,13 @@ impl Level for RegionLevel<'_> {
     /// `getNoiseBiomeAtPosition`.
     fn can_pillager_patrol_spawn(&self, pos: BlockPos) -> bool {
         let biome = self.noise_biome_id(pos);
-        let biome_allows = biome != mc_bamboo_data::registries::biome::MUSHROOM_FIELDS;
+        let biome_allows = match self.world_gen.biomes() {
+            Some(table) => table
+                .gameplay(biome as u32)
+                .and_then(|s| s.can_patrol)
+                .unwrap_or(true),
+            None => biome != mc_bamboo_data::registries::biome::MUSHROOM_FIELDS,
+        };
         if let Some(allowed) = mc_bamboo_blocks::sky::pack_can_patrol_spawn(
             self.dimension(),
             self.clock_ticks,
@@ -1441,7 +1483,7 @@ impl Level for RegionLevel<'_> {
         ) {
             return allowed;
         }
-        mc_bamboo_blocks::entity::mob::patrol::can_patrol_spawn_at(self.clock_ticks, biome)
+        self.clock_ticks >= mc_bamboo_blocks::entity::mob::patrol::EARLY_GAME_END && biome_allows
     }
 
     /// `ServerLevel.hasChunksAt(x - margin, z - margin, x + margin, z + margin)`。
@@ -1893,7 +1935,11 @@ impl Level for RegionLevel<'_> {
         biome_pos: BlockPos,
         pos: BlockPos,
     ) -> mc_bamboo_blocks::PrecipitationFacts {
-        crate::entity_view::precipitation_facts(self.biome_id(biome_pos), pos, self.sea_level)
+        crate::entity_view::precipitation_facts(
+            self.biomes().climate(biome_pos),
+            pos,
+            self.sea_level,
+        )
     }
 
     /// `Level.getBiome(pos)`：八角插值选 quart，读区块调色板，没加载的区块问群系源。

@@ -2067,13 +2067,14 @@ pub(crate) fn trigger_location(region: &mut Region, player: PlayerId) {
     // Vanilla `LocationPredicate.matches` asks `level.getBiome` (octant interpolated) at
     // `BlockPos.containing(x, y, z)`; map the id to its full name.
     let biomes = crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen);
-    let biome = mc_bamboo_data::BIOME_CLIMATES
-        .get(biomes.biome(mc_bamboo_core::BlockPos::new(
+    let biome = region
+        .global
+        .world_gen
+        .biome_name(biomes.biome(mc_bamboo_core::BlockPos::new(
             pos.x.floor() as i32,
             pos.y.floor() as i32,
             pos.z.floor() as i32,
-        )) as usize)
-        .map(|climate| climate.name)
+        )))
         .unwrap_or("minecraft:plains");
     let payload = serde_json::json!({
         "x": pos.x,

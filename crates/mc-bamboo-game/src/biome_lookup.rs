@@ -106,6 +106,30 @@ pub struct LevelBiomes<'a> {
 }
 
 impl<'a> LevelBiomes<'a> {
+    pub(crate) fn climate(
+        &self,
+        pos: BlockPos,
+    ) -> mc_bamboo_worldgen::biome_temperature::BiomeClimate {
+        let id = self.biome(pos);
+        match self.world_gen.biomes() {
+            Some(table) => table.climate(id).unwrap_or_default(),
+            None => mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(id as i32),
+        }
+    }
+
+    pub(crate) fn snow_golem_melts(&self, pos: BlockPos, base: bool) -> bool {
+        if let Some(table) = self.world_gen.biomes() {
+            return table
+                .gameplay(self.noise_biome_at(pos))
+                .and_then(|s| s.snow_golem_melts)
+                .unwrap_or(base);
+        }
+        base || mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
+            .get(self.noise_biome_at(pos) as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
     pub fn new(chunks: &'a ChunkStore, world_gen: &'a WorldGenConfig) -> Self {
         Self::with_zoom_seed(chunks, world_gen, zoom_seed(world_gen.seed))
     }
@@ -196,7 +220,12 @@ pub fn uncached_noise_biome(
             Ok(generator.uncached_noise_biome_in(&sources[index].3, quart_x, quart_y, quart_z))
         })
     })
-    .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
+    .unwrap_or_else(|_| {
+        config
+            .biomes()
+            .and_then(|table| table.id("minecraft:plains"))
+            .unwrap_or(mc_bamboo_data::registries::biome::PLAINS as u32)
+    })
 }
 
 /// 对拍用：清掉这个线程上 `getUncachedNoiseBiome` 那份 R 树的 `lastResult`，让两边从同一个
@@ -230,7 +259,7 @@ pub fn generated_biome_store(
     let mut store = ChunkStore::loaded();
     for &pos in chunks {
         let generated = crate::worldgen::generate_biomes(config, pos.x, pos.z)?;
-        let column = crate::worldgen::build_region_column(&generated)?;
+        let column = crate::worldgen::build_region_column_in(&generated, config.biome_count())?;
         store.mark_loaded(pos);
         store
             .insert_column(pos, Box::new(column.chunk_column().clone()))

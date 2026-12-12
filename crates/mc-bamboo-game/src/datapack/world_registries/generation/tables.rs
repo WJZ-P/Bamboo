@@ -18,6 +18,7 @@ use crate::{world_options::WorldGenConfig, worldgen::GenerationContext};
 #[derive(Default)]
 pub(crate) struct Tables {
     root: Option<Value>,
+    biomes: Option<Arc<mc_bamboo_worldgen::biome_registry::BiomeRegistry>>,
     features: Vec<(Change, Value)>,
     rebuild_order: bool,
     spawn_overrides: Option<crate::structure_spawn::OwnedRules>,
@@ -25,6 +26,44 @@ pub(crate) struct Tables {
 }
 
 impl Tables {
+    fn ensure_root(&mut self) -> Result<&mut Value, String> {
+        if self.root.is_none() {
+            self.root = Some(
+                serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN)
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        self.root
+            .as_mut()
+            .ok_or_else(|| "missing generation tables".to_owned())
+    }
+
+    pub(in crate::datapack::world_registries) fn bind_biomes(
+        &mut self,
+        definitions: Vec<(String, Option<super::super::biomes::Definition>)>,
+        changes: Vec<Change>,
+        tags: std::collections::HashMap<String, Vec<i32>>,
+    ) -> Result<(), String> {
+        let root = self.ensure_root()?;
+        let mut climates = Vec::with_capacity(definitions.len());
+        let mut gameplay = Vec::with_capacity(definitions.len());
+        for (name, definition) in definitions {
+            let definition = definition.ok_or_else(|| format!("missing definition for {name}"))?;
+            root["biome_features"][&name] = definition.features;
+            root["biome_carvers"][&name] = definition.carvers;
+            climates.push((name, definition.climate));
+            gameplay.push(definition.gameplay);
+        }
+        self.biomes = Some(Arc::new(
+            mc_bamboo_worldgen::biome_registry::BiomeRegistry::new(climates, tags)?
+                .with_gameplay(gameplay)?,
+        ));
+        self.changed
+            .extend(changes.into_iter().map(|change| (super::BIOME, change.key)));
+        self.rebuild_order = true;
+        Ok(())
+    }
+
     pub(crate) fn collect(
         &mut self,
         resources: &ResourceManager,
@@ -36,14 +75,9 @@ impl Tables {
         let Some(name) = registry.strip_prefix("minecraft:worldgen/") else {
             return;
         };
-        if self.root.is_none() {
-            match serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN) {
-                Ok(core) => self.root = Some(core),
-                Err(error) => {
-                    errors.push(error.to_string());
-                    return;
-                }
-            }
+        if let Err(error) = self.ensure_root() {
+            errors.push(error);
+            return;
         }
         if registry == super::PARAMETER_LIST
             && let Some(root) = &mut self.root
@@ -199,7 +233,7 @@ impl Tables {
         let result = root
             .as_object()
             .ok_or_else(|| "invalid generation tables".to_owned())
-            .and_then(Worldgen::from_root);
+            .and_then(|root| Worldgen::from_root_with_biomes(root, self.biomes));
         match result {
             Ok(tables) => {
                 let mut context = GenerationContext::new(tables);
@@ -210,7 +244,12 @@ impl Tables {
                     for (registry, key) in self.changed {
                         let name = registry.trim_start_matches("minecraft:worldgen/");
                         let mut values = Vec::new();
-                        super::json_strings(&root[name][&key], &mut values);
+                        if registry == super::BIOME {
+                            super::json_strings(&root["biome_features"][&key], &mut values);
+                            super::json_strings(&root["biome_carvers"][&key], &mut values);
+                        } else {
+                            super::json_strings(&root[name][&key], &mut values);
+                        }
                         context
                             .pack_links
                             .entry(registry)

@@ -1541,6 +1541,16 @@ pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<Genera
 /// settled by the runtime light engine after delivery (design 5.6, see README
 /// known limitations).
 pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, String> {
+    build_region_column_in(
+        chunk,
+        mc_bamboo_data::keyed::count(mc_bamboo_data::keyed::BIOME) as u32,
+    )
+}
+
+pub(crate) fn build_region_column_in(
+    chunk: &GeneratedChunk,
+    biome_count: u32,
+) -> Result<Box<RegionColumn>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("column.build");
     let height = chunk.level_height();
     let section_count = height.section_count();
@@ -1634,7 +1644,7 @@ pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, 
             .collect(),
         ..ChunkColumnParts::empty_in(height, chunk.has_skylight())
     };
-    let mut column = ChunkColumn::from_parts(parts)
+    let mut column = ChunkColumn::from_parts_with_biome_count(parts, biome_count)
         .map_err(|error| format!("cannot assemble generated column: {error}"))?;
     // 官方 `PostProcessing` 是每段一个 packed short 列表：
     // `(x&15) | ((y&15)<<4) | ((z&15)<<8)`，按标记顺序保留重复。

@@ -5,7 +5,6 @@
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_worldgen::{
-    biome_manager::BiomeManager,
     feature::{
         flat::{FlatDecoration, SEA_LEVEL},
         world::FeatureWorld,
@@ -242,7 +241,7 @@ fn run_placement(
             .as_ref()
             .map_or(generator.settings().sea_level, |_| SEA_LEVEL);
         let world = FeatureWorld::new(&input, sea_level, config.seed)?;
-        let manager = BiomeManager::new(generator.biome_source(), config.seed);
+        let manager = generator.biome_manager();
         let ctx = FeaturePlacementContext {
             registry: generator.feature_registry(),
             samplers: generator.samplers(),

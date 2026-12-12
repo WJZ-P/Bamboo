@@ -464,13 +464,8 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     ///
     /// `SNOW_GOLEM_MELTS` is not full-resolution: the quart biome of the cell.
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
-        // 维度层（下界为真）或群系把它设成真，见 `Level::snow_golem_melts`。
-        // The dimension layer (true in the Nether) or-ed with the biome table.
-        self.dimension.attributes.snow_golem_melts
-            || mc_bamboo_data::spawning::SNOW_GOLEM_MELTS
-                .get(self.biomes.noise_biome_at(pos) as usize)
-                .copied()
-                .unwrap_or(false)
+        self.biomes
+            .snow_golem_melts(pos, self.dimension.attributes.snow_golem_melts)
     }
 
     fn raid_at(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::entity::raid::RaidView> {
@@ -492,7 +487,7 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
     }
 
     fn precipitation_facts(&self, pos: BlockPos) -> mc_bamboo_blocks::PrecipitationFacts {
-        precipitation_facts(self.biomes.biome(pos) as i32, pos, self.facts.sea_level)
+        precipitation_facts(self.biomes.climate(pos), pos, self.facts.sea_level)
     }
 }
 
@@ -504,12 +499,11 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
 /// for the `biome` the caller took with `getBiome`, with the temperature at `pos` and this
 /// dimension's sea level. Shared by the precise `RegionLevel` and the read-only view.
 pub(crate) fn precipitation_facts(
-    biome: i32,
+    biome: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
     pos: BlockPos,
     sea_level: i32,
 ) -> mc_bamboo_blocks::PrecipitationFacts {
     use mc_bamboo_worldgen::biome_temperature as climate;
-    let biome = climate::BiomeClimate::of(biome);
     mc_bamboo_blocks::PrecipitationFacts {
         precipitation: match climate::precipitation_at(biome, pos.x, pos.y, pos.z, sea_level) {
             climate::Precipitation::None => mc_bamboo_blocks::Precipitation::None,

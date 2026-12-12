@@ -67,23 +67,6 @@ pub(super) fn decode(value: &Value) -> Result<(Option<Definition>, Tag), String>
     Ok((definition(value, flag)?, top_level_order(entries)))
 }
 
-pub(super) fn server_fields(mut value: Value) -> Value {
-    if let Some(fields) = value.as_object_mut() {
-        fields.remove("effects");
-        if let Some(Value::Object(attrs)) = fields.get_mut("attributes") {
-            attrs.retain(|name, _| {
-                name.strip_prefix("minecraft:")
-                    .unwrap_or(name)
-                    .starts_with("gameplay/")
-            });
-            if attrs.is_empty() {
-                fields.remove("attributes");
-            }
-        }
-    }
-    value
-}
-
 pub(super) struct Definition {
     pub climate: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
     pub gameplay: mc_bamboo_worldgen::biome_registry::BiomeGameplay,

@@ -2786,3 +2786,111 @@ fn core_biome_server_settings_match_every_exported_table() {
         }
     }
 }
+
+#[test]
+fn inserted_biome_ids_match_configuration_terrain_tags_and_spawn_tables() {
+    use crate::{
+        world_options::{LevelType, WorldGenConfig},
+        worldgen::generate_biomes,
+    };
+    use mc_bamboo_blocks::{Level, Precipitation};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{
+        registries::{biome, entity_type},
+        spawning::MobCategory,
+    };
+    let packs = Packs::new("insert-biome");
+    packs.pack("frost");
+    let (_, mut frost) = core_values(biomes::REGISTRY)
+        .into_iter()
+        .find(|(k, _)| k == "minecraft:plains")
+        .unwrap();
+    frost["temperature"] = serde_json::json!(-1.0);
+    frost["attributes"]["minecraft:gameplay/snow_golem_melts"] = true.into();
+    frost["attributes"]["minecraft:gameplay/natural_mob_spawns"] = serde_json::json!({
+        "spawns_by_category":{"creature":[{"type":"minecraft:fox","count":2,"weight":11}]},
+        "spawn_costs":{"minecraft:fox":{"energy_budget":0.125,"charge":2.0}}
+    });
+    packs.write(
+        "frost/data/probe/worldgen/biome/aaa.json",
+        &frost.to_string(),
+    );
+    packs.write(
+        "frost/data/probe/tags/worldgen/biome/pair.json",
+        r#"{"values":["minecraft:plains","probe:aaa"]}"#,
+    );
+    let loaded = load(&packs.resources(&["vanilla", "file/frost"])).unwrap();
+    assert!(loaded.unsupported.is_empty(), "{:?}", loaded.unsupported);
+    let world = loaded.world.unwrap();
+    let core = WorldGenConfig {
+        seed: 1234,
+        level_type: LevelType::Normal,
+        ..Default::default()
+    };
+    let config = WorldGenConfig {
+        generation: loaded.generation,
+        ..core.clone()
+    };
+    let table = config.biomes().unwrap();
+    assert_eq!(table.name(0), Some("probe:aaa"));
+    assert_eq!(table.tag("probe:pair").unwrap(), [biome::PLAINS + 1, 0]);
+    assert!(
+        table
+            .tag("minecraft:is_overworld")
+            .unwrap()
+            .contains(&(biome::PLAINS + 1))
+    );
+    for confirmed in [true, false] {
+        let (_, entries) = read_frames(world.frames.frames(confirmed))
+            .into_iter()
+            .find(|(name, _)| name == biomes::REGISTRY)
+            .unwrap();
+        assert_eq!(entries.len(), table.count() as usize);
+        for (id, (key, _)) in entries.iter().enumerate() {
+            assert_eq!(table.id(key), Some(id as u32));
+        }
+        assert!(entries[0].1.is_some());
+    }
+    let original = generate_biomes(&core, 0, 0).unwrap();
+    let changed = generate_biomes(&config, 0, 0).unwrap();
+    for (old, new) in original
+        .biomes
+        .iter()
+        .flatten()
+        .zip(changed.biomes.iter().flatten())
+    {
+        assert_eq!(old + 1, *new);
+    }
+    let mut region = crate::region::Region::new(2, 20, false);
+    region.global.world_gen = WorldGenConfig {
+        generation: config.generation,
+        ..Default::default()
+    };
+    region.global.world_gen.flat.biome = 0;
+    region.chunks = crate::biome_lookup::generated_biome_store(
+        &region.global.world_gen,
+        &[mc_bamboo_core::ChunkPos::new(0, 0)],
+    )
+    .unwrap();
+    let pos = BlockPos::new(8, 64, 8);
+    let (level, _) = region.block_level();
+    assert_eq!(level.biome_id(pos), 0);
+    assert_eq!(
+        level.precipitation_facts(pos).precipitation,
+        Precipitation::Snow
+    );
+    assert!(level.snow_golem_melts(pos));
+    let list = level.natural_spawn_table(pos, MobCategory::Creature);
+    assert_eq!(list.len(), 1);
+    assert_eq!(
+        (
+            list[0].entity_type,
+            list[0].weight,
+            list[0].min,
+            list[0].max
+        ),
+        (entity_type::FOX, 11, 2, 2)
+    );
+    let cost = level.natural_spawn_cost(pos, entity_type::FOX).unwrap();
+    assert_eq!((cost.charge, cost.energy_budget), (2.0, 0.125));
+}

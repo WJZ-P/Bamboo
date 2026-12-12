@@ -366,11 +366,11 @@ impl mc_bamboo_worldgen::structure::rings::NoiseBiomeLookup for StructureBiomes 
 /// 平坦世界固定群系（按注册表 ID 查名字），正常世界返回 `None`。
 ///
 /// Fixed flat-world biome (resolved from its registry id); `None` for normal worlds.
-fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
+fn flat_biome(config: &WorldGenConfig) -> Result<Option<&str>, String> {
     if config.is_flat() {
         Ok(Some(
-            *mc_bamboo_data::registries::biome::NAMES
-                .get(config.flat.biome as usize)
+            config
+                .biome_name(config.flat.biome)
                 .ok_or("unknown flat biome")?,
         ))
     } else {
@@ -685,8 +685,15 @@ fn with_thread<T>(
                     "minecraft:overworld",
                     config.seed,
                 )?;
+                let name = match config.biomes() {
+                    Some(_) => std::borrow::Cow::Owned(biome.to_owned()),
+                    None => std::borrow::Cow::Borrowed(
+                        mc_bamboo_data::registries::biome::name_of(config.flat.biome as i32)
+                            .ok_or("unknown flat biome")?,
+                    ),
+                };
                 generator.set_flat_columns(
-                    biome,
+                    name,
                     mc_bamboo_world::MIN_Y,
                     mc_bamboo_world::WORLD_HEIGHT,
                     &config.flat.layers,

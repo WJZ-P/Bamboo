@@ -42,7 +42,7 @@ use crate::{
     region::RegionColumn,
     world_options::WorldGenConfig,
     worldgen::{
-        GeneratedBlockEntity, GeneratedChunk, build_region_column, cached_beardified_chunk,
+        GeneratedBlockEntity, GeneratedChunk, build_region_column_in, cached_beardified_chunk,
         cached_generate_chunk, with_generator,
     },
     worldgen_profile::{
@@ -1539,7 +1539,7 @@ pub(crate) fn generate_features_stage(
     // 中心盒子先回到 CARVERS 地形，写增量由世界线程按来源分组收集，完工再组装。
     // The center column returns to CARVERS terrain here; the world thread
     // collects the source-grouped writes and assembles them at completion.
-    let column = build_carvers_column(&terrain)?;
+    let column = build_carvers_column(config, &terrain)?;
     Ok(GenerateOutput {
         column,
         terrain: None,
@@ -1705,7 +1705,7 @@ pub(crate) fn generate_terrain_stage(
     // The dependency table guarantees the radius-8 starts and center references;
     // the Beardifier is derived only from those and cached by (seed,x,z).
     let chunk = cached_generate_chunk_with_structures(config, cx, cz)?;
-    let column = build_carvers_column(&chunk)?;
+    let column = build_carvers_column(config, &chunk)?;
     Ok(GenerateOutput {
         column,
         terrain: Some(chunk),
@@ -1733,8 +1733,11 @@ pub(crate) fn generate_terrain_stage(
 /// never gets features or light. Marked `Terrain` it resumes from `features`
 /// like any half-generated chunk read from disk. Assembly builds its own box
 /// (or raises this one to `Full`), so the normal path is unchanged.
-fn build_carvers_column(terrain: &GeneratedChunk) -> Result<Box<RegionColumn>, String> {
-    let mut column = build_region_column(terrain)?;
+fn build_carvers_column(
+    config: &WorldGenConfig,
+    terrain: &GeneratedChunk,
+) -> Result<Box<RegionColumn>, String> {
+    let mut column = build_region_column_in(terrain, config.biome_count())?;
     column.set_persisted_status(mc_bamboo_world::ticket::ChunkStatus::Terrain);
     Ok(column)
 }
@@ -1780,6 +1783,7 @@ fn apply_block_deltas(blocks: &mut [Vec<u32>], min_y: i32, deltas: &[BlockDelta]
 /// first-writer-wins, so append order (`TaskId` batching, 1 vs 4 threads) cannot
 /// change the final blocks; results are byte-identical.
 pub(crate) fn assemble_feature_column(
+    config: &WorldGenConfig,
     terrain: &GeneratedChunk,
     groups: &mut Vec<FeatureWrites>,
 ) -> Result<Box<RegionColumn>, String> {
@@ -1787,7 +1791,7 @@ pub(crate) fn assemble_feature_column(
     let mut chunk = terrain.clone();
     drop(clone_scope);
     merge_feature_writes(&mut chunk, groups.drain(..));
-    build_region_column(&chunk)
+    build_region_column_in(&chunk, config.biome_count())
 }
 
 #[cfg(test)]
@@ -2201,9 +2205,9 @@ mod tests {
             entities: Vec::new(),
             entity_tags: Vec::new(),
         });
-        let ca = assemble_feature_column(&terrain, &mut a).unwrap();
-        let cb = assemble_feature_column(&terrain, &mut b).unwrap();
-        let cc = assemble_feature_column(&terrain, &mut c).unwrap();
+        let ca = assemble_feature_column(&config, &terrain, &mut a).unwrap();
+        let cb = assemble_feature_column(&config, &terrain, &mut b).unwrap();
+        let cc = assemble_feature_column(&config, &terrain, &mut c).unwrap();
         assert_eq!(
             ca.parts().column.chunk().block(3, 0, 5),
             100 + CENTER as u32,

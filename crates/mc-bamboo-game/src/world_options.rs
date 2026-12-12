@@ -286,6 +286,22 @@ impl Default for WorldGenConfig {
 }
 
 impl WorldGenConfig {
+    pub(crate) fn biomes(&self) -> Option<&mc_bamboo_worldgen::biome_registry::BiomeRegistry> {
+        self.generation.as_ref()?.tables.biome_registry()
+    }
+
+    pub(crate) fn biome_count(&self) -> u32 {
+        self.biomes()
+            .map_or(registries::biome::TOTAL, |table| table.count())
+    }
+
+    pub(crate) fn biome_name(&self, id: u32) -> Option<&str> {
+        match self.biomes() {
+            Some(table) => table.name(id),
+            None => registries::biome::name_of(id as i32),
+        }
+    }
+
     pub(crate) fn worldgen(&self) -> Result<&mc_bamboo_worldgen::Worldgen, String> {
         match &self.generation {
             Some(context) => Ok(&context.tables),

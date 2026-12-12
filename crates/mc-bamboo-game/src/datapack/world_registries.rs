@@ -639,6 +639,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     if !resources.touches(&directories, ".json") {
         return Ok(Loaded::default());
     }
+    let pack_resources = resources;
     let resources = resources.with_builtin(CORE_FILES);
     let mut errors = Vec::new();
     let mut tables = WorldTables::default();
@@ -777,34 +778,31 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             }
             biomes::REGISTRY => {
                 let changes = table_changes(&resources, table.name, &files);
+                let decoded = decode_table(table.name, &files, &mut errors, biomes::decode);
                 if changes
                     .iter()
-                    .any(|change| change.kind != ChangeKind::Replaced)
+                    .any(|change| change.kind == ChangeKind::Filtered)
+                    || decoded
+                        .values
+                        .iter()
+                        .any(|(_, definition)| definition.is_none())
                 {
                     warn_unsupported(table.name, &changes);
                     unsupported.extend(changes);
                     continue;
                 }
-                let decoded = decode_table(table.name, &files, &mut errors, biomes::decode);
-                let start = unsupported.len();
-                for change in changes {
-                    let path = format!(
-                        "minecraft/worldgen/biome/{}.json",
-                        change.key.trim_start_matches("minecraft:")
-                    );
-                    let core = CORE_FILES
-                        .iter()
-                        .find(|(key, _)| *key == path)
-                        .and_then(|(_, s)| serde_json::from_str(s).ok());
-                    let replacement = files
-                        .iter()
-                        .find(|(key, _)| *key == change.key)
-                        .and_then(|(_, file)| read(file).ok());
-                    if core.map(biomes::server_fields) != replacement.map(biomes::server_fields) {
-                        unsupported.push(change);
-                    }
+                let keys = decoded.values.iter().map(|(key, _)| key.clone()).collect();
+                tables
+                    .keyed
+                    .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                let snapshot = super::tag_overrides::build(pack_resources, None, Some(&tables))?;
+                let mut tags = std::collections::HashMap::new();
+                snapshot.group(table.name).for_each(|name, ids| {
+                    tags.insert(name.to_owned(), ids.to_vec());
+                });
+                if let Err(error) = generation.bind_biomes(decoded.values, changes, tags) {
+                    errors.push(format!("{}: {error}", table.name));
                 }
-                warn_unsupported(table.name, &unsupported[start..]);
                 changed.push((table.name, decoded.entries));
             }
             dimension_type::REGISTRY => {

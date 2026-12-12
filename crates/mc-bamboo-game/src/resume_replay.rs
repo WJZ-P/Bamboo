@@ -237,13 +237,14 @@ pub fn resume_chunk(
             if (disk_status as usize) >= (ChunkStatus::Features as usize) {
                 let mut assembled = (*snapshot.as_ref()).clone();
                 crate::worldgen_features::merge_feature_writes(&mut assembled, groups.drain(..));
-                column = *crate::worldgen::build_region_column(&assembled)?;
+                column =
+                    *crate::worldgen::build_region_column_in(&assembled, config.biome_count())?;
             } else if break_kind == Some(ResumeBreak::ReplacePostProcessing) {
                 let mut replaced = (*snapshot.as_ref()).clone();
                 replaced.post_processing.clear();
-                column = *assemble_feature_column(&replaced, &mut groups)?;
+                column = *assemble_feature_column(config, &replaced, &mut groups)?;
             } else {
-                column = *assemble_feature_column(snapshot, &mut groups)?;
+                column = *assemble_feature_column(config, snapshot, &mut groups)?;
             }
         }
         if let Some(generated) = light.take() {
