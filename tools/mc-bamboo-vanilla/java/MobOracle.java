@@ -363,7 +363,7 @@ public final class MobOracle {
                     "arrow_memory_hit", "arrow_memory_miss", "arrow_memory_blocked",
                     "skeleton_reequip_bow", "skeleton_reequip_head", "skeleton_reequip_durability",
                     "skeleton_offhand_tipped", "skeleton_offhand_spectral", "skeleton_offhand_stick",
-                    "stray_bow_normal", "bogged_bow_normal", "bogged_bow_hard",
+                    "stray_bow_normal", "stray_bow_hard", "bogged_bow_normal", "bogged_bow_hard",
                     "parched_bow_normal", "parched_bow_hard", "wither_skeleton_bow_normal",
                     "skeleton_freeze", "bogged_shear",
                     "pillager_crossbow_normal", "pillager_crossbow_hard", "pillager_crossbow_multishot",
@@ -8614,6 +8614,48 @@ public final class MobOracle {
 
         private static void activityScenes(List<Scene> scenes) {
             record Species(String name, int kind) {}
+            Scene jockey = activity(scenes, "enemy_husk_jockey", 62, 0, 831L, 110,
+                    m -> m.getPassengers().size() == 2 && m.getX() > 2.5
+                            && m.getFirstPassenger() instanceof Mob husk && husk.getTarget() != null);
+            jockey.mob(2, 0.5, 64.0, 0.5, 0.0F, 832L, 0);
+            jockey.mob(61, 0.5, 64.0, 0.5, 0.0F, 833L, 0);
+            jockey.ride(1, 0).ride2(2).bowRider(2);
+            jockey.player(12.5, 64.0, 0.5, Items.AIR);
+            Scene sun = activity(scenes, "enemy_husk_sun", 2, 0, 61L, 120,
+                    m -> m.tickCount >= 110 && !m.isOnFire() && m.getHealth() == m.getMaxHealth());
+            sun.clockStart = 1000;
+            sun.monstersBurn = true;
+            sun.player(13.5, 64.0, 0.5, Items.AIR);
+            Scene poison = activity(scenes, "enemy_cave_spider_poison", 42, 0, 41L, 100,
+                    m -> m.getLastHurtMob() != null && m.getLastHurtMob().hasEffect(MobEffects.POISON));
+            poison.realPlayers = true;
+            poison.clockStart = 18000;
+            poison.player(5.5, 64.0, 0.5, Items.AIR);
+            for (Species enemy : List.of(new Species("breeze", 148), new Species("elder_guardian", 149),
+                    new Species("vex", 64), new Species("illusioner", 65))) {
+                Scene damage = observed(scenes, enemy.kind == 65 ? "illusioner_enemy_hurt" : "activity_enemy_" + enemy.name + "_hurt",
+                        enemy.kind, 0, 41L, 80, m -> m.getHealth() < m.getMaxHealth() && m.getLastHurtByMob() != null
+                                && (m.getTarget() == m.getLastHurtByMob()
+                                    || m.getBrain().hasMemoryValue(MemoryModuleType.ATTACK_TARGET)));
+                if (enemy.kind == 149) damage.fill(-10, 64, -10, 10, 69, 10, WATER);
+                if (enemy.kind == 65) damage.drops();
+                damage.sensorDelay = 1;
+                damage.player(7.5, 64.0, 0.5, Items.AIR);
+                damage.hurts.add(new double[] {3, 0, 2.0, 0});
+            }
+            Scene laserHurt = activity(scenes, "enemy_elder_guardian_laser", 149, 0, 41L, 80,
+                    m -> m.getHealth() < m.getMaxHealth() && m.getTarget() != null
+                            && m.getTarget() == m.getLastHurtByMob());
+            laserHurt.fill(-10, 64, -10, 10, 69, 10, WATER);
+            laserHurt.player(7.5, 64.0, 0.5, Items.AIR);
+            laserHurt.hurts.add(new double[] {30, 0, 2.0, 0});
+            Scene foal = activity(scenes, "enemy_skeleton_horse_follow", 25, -24000, 75L, 140,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.FollowParentGoal.class) && m.getX() > 2.5);
+            foal.mob(25, 7.5, 64.0, 0.5, 0.0F, 67L, 0);
+            Scene horseHurt = activity(scenes, "enemy_skeleton_horse_hurt", 25, 0, 71L, 120,
+                    m -> m.getHealth() < m.getMaxHealth() && m.getLastHurtByMob() != null);
+            horseHurt.player(4.5, 64.0, 0.5, Items.AIR);
+            horseHurt.hurts.add(new double[] {5, 0, 2.0, 0});
             Scene fire = activity(scenes, "special_panda_fire", 15, 0, 57L, 100,
                     m -> running(m, net.minecraft.world.entity.ai.goal.PanicGoal.class));
             fire.player(12.5, 64.0, 0.5, Items.AIR);
@@ -40690,6 +40732,8 @@ public final class MobOracle {
                 case 27 -> EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
                 case 29 -> EntityTypes.BEE.create(level, EntitySpawnReason.COMMAND);
                 case 28 -> EntityTypes.NAUTILUS.create(level, EntitySpawnReason.COMMAND);
+                case 149 -> EntityTypes.ELDER_GUARDIAN.create(level, EntitySpawnReason.COMMAND);
+                case 148 -> EntityTypes.BREEZE.create(level, EntitySpawnReason.COMMAND);
                 case 146 -> EntityTypes.ALLAY.create(level, EntitySpawnReason.COMMAND);
                 case 147 -> EntityTypes.HAPPY_GHAST.create(level, EntitySpawnReason.COMMAND);
                 case 140 -> EntityTypes.COD.create(level, EntitySpawnReason.COMMAND);
@@ -41213,6 +41257,7 @@ public final class MobOracle {
         if (scene.realPlayers) {
             zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
                     lastSentHealth, true, scene.name.startsWith("zombie_husk_hunger_")
+                            || scene.name.equals("activity_enemy_cave_spider_poison")
                             || scene.name.startsWith("wither_skeleton_"), shieldScene);
             ArmorScenes.step(scene, players.get(0), armorSteps, true);
         }
@@ -41372,7 +41417,7 @@ public final class MobOracle {
             // Bamboo 一侧这一刻的新生实体也算上它们，所以在打之前清空。
             // A player kill drops its loot at once (`LivingEntity.die` → `dropAllDeathLoot`);
             // Bamboo counts those in this tick's spawns, so clear before the hits.
-            level.spawned.clear();
+            if (!scene.name.equals("activity_enemy_breeze_hurt")) level.spawned.clear();
             if (tick == 5 && scene.name.startsWith("zombie_reinforce_")) {
                 level.captureReinforcement = true;
                 mobs.get(0).getAttribute(Attributes.SPAWN_REINFORCEMENTS_CHANCE)
@@ -41441,6 +41486,7 @@ public final class MobOracle {
             if (scene.sprint != null) {
                 players.get(0).setSprinting(tick >= scene.sprint[0] && tick < scene.sprint[1]);
             }
+            int beforeBreeze = scene.name.equals("activity_enemy_breeze_hurt") ? level.spawned.size() : 0;
             for (Mob mob : new java.util.ArrayList<>(mobs)) {
                 if (mob.isRemoved()) continue;
                 mob.checkDespawn();
@@ -41451,6 +41497,15 @@ public final class MobOracle {
                 mob.tick();
                 if (scene.ridePassenger >= 0) {
                     tickMobRiders(mob);
+                }
+            }
+            // 和独立旋风人场景一样，已发射的风弹从下一刻起在生物之后行动。
+            // As in the dedicated breeze cases, tick existing wind charges after the mob.
+            for (int i = 0; i < beforeBreeze; i++) {
+                Entity shot = level.spawned.get(i);
+                if (!shot.isRemoved() && shot.getType() == EntityTypes.BREEZE_WIND_CHARGE) {
+                    shot.commonTick();
+                    shot.tick();
                 }
             }
             // TNT 场景：额外实体按 ID 排在生物之后，每刻自己 tick（重力、移动、引信、
@@ -41746,6 +41801,7 @@ public final class MobOracle {
             if (scene.realPlayers) {
                 zombiePlayerStep(players.get(0), zombieSinks.get(0), playerStates, playerPackets,
                         lastSentHealth, false, scene.name.startsWith("zombie_husk_hunger_")
+                                || scene.name.equals("activity_enemy_cave_spider_poison")
                                 || scene.name.startsWith("wither_skeleton_"), shieldScene);
                 ArmorScenes.step(scene, players.get(0), armorSteps, false);
             }

@@ -105,7 +105,7 @@ fn run_around_like_crazy() -> Goal {
 }
 
 pub(in crate::entity::mob) fn goals(kind: MobType, navigation: &mut Navigation) -> GoalSelector {
-    navigation.flags.can_float = true;
+    navigation.flags.can_float = kind != MobType::SkeletonHorse;
     if kind == MobType::Llama {
         return selector(vec![
             wrap(0, Goal::Float),
@@ -128,7 +128,7 @@ pub(in crate::entity::mob) fn goals(kind: MobType, navigation: &mut Navigation) 
             wrap(9, random_look()),
         ]);
     }
-    selector(vec![
+    let mut goals = vec![
         wrap(1, run_around_like_crazy()),
         wrap(2, breed()),
         wrap(4, follow_parent()),
@@ -141,12 +141,17 @@ pub(in crate::entity::mob) fn goals(kind: MobType, navigation: &mut Navigation) 
                 next_stand: -AMBIENT_STAND_INTERVAL,
             },
         ),
-        wrap(0, Goal::Float),
-        // `AbstractHorse.MountPanicGoal`：没被生物控制时就是普通的 `PanicGoal`。
-        // `MountPanicGoal` is a plain `PanicGoal` while no mob controls the horse.
-        wrap(1, panic()),
-        wrap(3, tempt()),
-    ])
+    ];
+    // 两种亡灵马都沿用公共目标，各自覆写 addBehaviourGoals。
+    // Both undead horses inherit the common goals and override addBehaviourGoals.
+    if kind != MobType::SkeletonHorse {
+        goals.push(wrap(0, Goal::Float));
+        if kind != MobType::ZombieHorse {
+            goals.push(wrap(1, panic()));
+        }
+        goals.push(wrap(3, tempt()));
+    }
+    selector(goals)
 }
 
 /// 马、驴、骡没有 `targetSelector`；羊驼有回击（吐过一口就停）和打野狼（四分之一跟随距离）两个。

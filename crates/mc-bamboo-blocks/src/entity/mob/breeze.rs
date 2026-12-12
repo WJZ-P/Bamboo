@@ -739,9 +739,10 @@ pub(super) fn tick(me: &mut Entity, mob: &mut Mob) {
         mob.breeze.sound_tick -= 1;
     }
     if mob.breeze.sound_tick == 0 {
-        let pitch = 0.7 + me.random.next_float() * 0.4;
-        let volume = 0.8 + me.random.next_float() * 0.2;
-        living::play_sound(me, mob, "minecraft:entity.breeze.whirl", volume, pitch);
+        // playLocalSound 在服务端不广播，也不消耗世界随机数。
+        // playLocalSound neither broadcasts nor consumes world randomness on the server.
+        let _ = me.random.next_float();
+        let _ = me.random.next_float();
     }
 }
 

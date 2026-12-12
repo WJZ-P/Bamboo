@@ -3920,6 +3920,8 @@ impl Report {
                     27 => mc_bamboo_blocks::entity::mob::MobType::Squid,
                     // 28 鹦鹉螺：繁殖场景。 / 28 nautilus: the breeding scene.
                     28 => mc_bamboo_blocks::entity::mob::MobType::Nautilus,
+                    149 => mc_bamboo_blocks::entity::mob::MobType::ElderGuardian,
+                    148 => mc_bamboo_blocks::entity::mob::MobType::Breeze,
                     146 => mc_bamboo_blocks::entity::mob::MobType::Allay,
                     147 => mc_bamboo_blocks::entity::mob::MobType::HappyGhast,
                     140 => mc_bamboo_blocks::entity::mob::MobType::Cod,
@@ -8284,7 +8286,16 @@ fn step_of_mob(entity: &Entity, mob: &Mob, lr: i64) -> CowStep {
         lr,
         goals: mob.goals.running_names_of(mob).join(" "),
         path,
-        target: mob.target.unwrap_or(-1),
+        target: if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Breeze {
+            mob.brain.as_ref().and_then(|brain| {
+                brain
+                    .memories
+                    .entity(mc_bamboo_blocks::entity::mob::brain::memory::MemoryType::AttackTarget)
+            })
+        } else {
+            mob.target
+        }
+        .unwrap_or(-1),
         // 僵尸式场景额外比较僵尸和马科的幼年标志；其他动物比较 age。
         // Zombie-style scenes compare the baby flag for zombies and equines; other animals use age.
         baby: (mob.mob_type.uses_baby_metadata() || mob.mob_type.is_equine()) && mob.is_baby(),

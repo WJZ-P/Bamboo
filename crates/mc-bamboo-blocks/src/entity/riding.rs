@@ -712,6 +712,12 @@ pub(crate) fn sync_rider_body_rotation(rider: &mut Entity, vehicle: &Entity) {
     let (Some(rider_mob), Some(vehicle_mob)) = (rider.kind.mob_mut(), vehicle.kind.mob()) else {
         return;
     };
+    // AbstractHorse.positionRider 会同步所有活体乘客，包括骆驼的后座。
+    // AbstractHorse.positionRider aligns every living passenger, including a camel's rear rider.
+    if vehicle_mob.mob_type.is_equine() {
+        rider_mob.y_body_rot = vehicle_mob.y_body_rot;
+        return;
+    }
     // 炽足兽没有 `Chicken` 那样的 `positionRider` 覆写：只有骷髅一支和溺尸自己的
     // `rideTick` 会抄它的身体朝向（小炽足兽骑手保留自己的）。
     // The strider has no `positionRider` override like `Chicken`'s: only skeletons'

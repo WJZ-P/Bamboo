@@ -30,6 +30,9 @@ pub struct NavMob {
     pub speed: f32,
     /// `isInLiquid()`。
     pub in_liquid: bool,
+    /// 这份导航的所有者是否是乘客。
+    /// Whether the owner of this navigation is a passenger.
+    pub passenger: bool,
     /// `getAttributeValue(FOLLOW_RANGE)`。
     pub follow_range: f64,
     pub game_time: i64,
@@ -202,14 +205,12 @@ impl Navigation {
         }
         if self.flags.fly {
             // `FlyingPathNavigation.canUpdatePath`：会浮水且在水里，或者不是乘客。
-            // Bamboo 的生物不会骑生物，所以后一半恒真。
             // `FlyingPathNavigation.canUpdatePath`: floating in liquid, or not a passenger.
-            // Bamboo mobs never ride mobs, so the second half is always true.
-            return (self.can_float() && mob.in_liquid) || true;
+            return (self.can_float() && mob.in_liquid) || !mob.passenger;
         }
         match self.water() {
             Some(allow_breaching) => allow_breaching || mob.in_liquid,
-            None => mob.path.on_ground || mob.in_liquid,
+            None => mob.path.on_ground || mob.in_liquid || mob.passenger,
         }
     }
 

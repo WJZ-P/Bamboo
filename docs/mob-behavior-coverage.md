@@ -82,27 +82,27 @@
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `bogged` | `bogged_bow_normal` | — | — | — | — | `activity_hostile_bogged_wolf` | — | — | `bogged_bow_normal` | `bogged_shear` |
-| `breeze` | `breeze_slide` | — | — | — | — | 缺 | — | — | `breeze_shoot` | `breeze_jump` |
-| `camel_husk` | `activity_wild_hurt_camel_husk_alone` | — | — | `camel_husk_ride_static` | — | `activity_wild_hurt_camel_husk_ridden` | — | `activity_wild_husk_tempt` | — | 单 `husk_jockey` |
-| `cave_spider` | `cave_spider_chase` | — | — | — | — | `activity_hostile_cave_spider_armadillo` | — | — | `cave_spider_chase` | 缺 |
+| `breeze` | `breeze_slide` | — | — | — | — | `activity_enemy_breeze_hurt` | — | — | `breeze_shoot` | `breeze_jump` |
+| `camel_husk` | `activity_wild_hurt_camel_husk_alone` | — | — | `camel_husk_ride_static` | — | `activity_wild_hurt_camel_husk_ridden` | — | `activity_wild_husk_tempt` | — | `activity_enemy_husk_jockey` |
+| `cave_spider` | `cave_spider_chase` | — | — | — | — | `activity_hostile_cave_spider_armadillo` | — | — | `cave_spider_chase` | `activity_enemy_cave_spider_poison` |
 | `copper_golem` | `copper_golem_transport` | — | — | — | `copper_golem_transport` | `activity_special_copper_golem_panic` | — | — | — | `copper_golem_oxidize` |
 | `creaking` | `creaking_watched` | — | — | — | — | `creaking_hurt` | — | — | `creaking_chase` | `creaking_heart_removed` |
-| `elder_guardian` | `elder_home_far` | — | — | — | — | 缺 | — | — | `laser_player_elder` | `elder_fatigue_survival` |
+| `elder_guardian` | `elder_home_far` | — | — | — | — | `activity_enemy_elder_guardian_laser` | — | — | `laser_player_elder` | `elder_fatigue_survival` |
 | `evoker` | `evoker_summon` | — | — | `evoker_raid_ride` | — | `evoker_raid_hurt` | — | — | `evoker_fangs_line` | `evoker_wololo` |
 | `giant` | — | — | — | — | — | 缺 | — | — | — | 缺 |
 | `guardian` | `guardian_swim` | — | — | — | — | `guardian_thorns_static` | — | — | `laser_player_normal` | `guardian_flop` |
-| `husk` | `zombie_husk` | — | — | 单 `husk_jockey` | — | `activity_hostile_husk_hurt` | — | — | `zombie_husk_hunger_` | 缺 |
-| `illusioner` | `illusioner_blind_arrow` | — | — | — | — | 缺 | — | — | `illusioner_blind_arrow` | `illusioner_blind_arrow` |
-| `parched` | `parched_bow_normal` | — | — | 缺 | — | `activity_hostile_parched_wolf` | — | — | `parched_bow_normal` | `parched_burn_day` |
+| `husk` | `zombie_husk` | — | — | `activity_enemy_husk_jockey` | — | `activity_hostile_husk_hurt` | — | — | `zombie_husk_hunger_` | `activity_enemy_husk_sun` |
+| `illusioner` | `illusioner_blind_arrow` | — | — | — | — | `illusioner_enemy_hurt` | — | — | `illusioner_blind_arrow` | `illusioner_blind_arrow` |
+| `parched` | `parched_bow_normal` | — | — | `activity_enemy_husk_jockey` | — | `activity_hostile_parched_wolf` | — | — | `parched_bow_normal` | `parched_burn_day` |
 | `pillager` | `pillager_patrol` | — | — | `activity_raid_pillager_ride` | — | `activity_raid_pillager_hurt` | — | `pillager_patrol` | `pillager_crossbow_normal` | `raid_mob_banner` |
 | `ravager` | `raid_mob_ravager_crops` | — | — | `activity_raid_vindicator_ride` | — | `activity_raid_ravager_hurt` | — | — | `raid_mob_ravager_roar` | `raid_mob_ravager_crops` |
 | `silverfish` | `silverfish_merge` | — | — | — | — | `silverfish_wake` | — | — | `silverfish_melee` | `silverfish_merge` |
-| `skeleton_horse` | `skeleton_horse_ride_chase` | — | `undead_horse_tick` | `skeleton_horse_ride_chase` | — | 缺 | — | 缺 | — | `undead_horse_tick` |
+| `skeleton_horse` | `skeleton_horse_ride_chase` | — | `undead_horse_tick` | `skeleton_horse_ride_chase` | — | `activity_enemy_skeleton_horse_hurt` | — | `activity_enemy_skeleton_horse_follow` | — | `undead_horse_tick` |
 | `slime` | `slime_hop_` | — | — | — | — | `slime_split_` | — | — | `slime_chase_` | `slime_water` |
 | `snow_golem` | `golem_snow_idle` | — | — | — | — | `golem_snow_wet` | — | — | `golem_snow_shoot` | `golem_snow_shear` |
-| `stray` | `stray_bow_normal` | — | — | — | — | `activity_hostile_stray_wolf` | — | — | `stray_bow_normal` | 缺 |
+| `stray` | `stray_bow_normal` | — | — | — | — | `activity_hostile_stray_wolf` | — | — | `stray_bow_normal` | `stray_bow_hard` |
 | `sulfur_cube` | `sulfur_cube_hop` | — | — | — | — | `sulfur_cube_hurt` | — | `sulfur_cube_tempt` | — | `sulfur_cube_swallow` |
-| `vex` | `vex_charge` | — | — | — | — | 缺 | — | — | `vex_charge` | `vex_life` |
+| `vex` | `vex_charge` | — | — | — | — | `activity_enemy_vex_hurt` | — | — | `vex_charge` | `vex_life` |
 | `vindicator` | `raid_mob_vindicator_door` | — | — | `activity_raid_vindicator_ride` | — | `activity_raid_vindicator_hurt` | — | — | `activity_raid_vindicator_attack` | `raid_mob_vindicator_door` |
 | `wandering_trader` | `wt_wander` | — | — | — | `wt_trade` | `wt_avoid_zombie` | — | 缺 | — | `wt_drink_night` |
 | `warden` | `warden_investigate` | — | — | — | — | `warden_projectile` | — | — | `warden_sonic_boom` | `warden_emerge` |
@@ -154,3 +154,5 @@
 | 熊猫 | `activity_special_panda_fire`、`activity_special_panda_retaliate` | 环境伤害触发惊逃，普通熊猫受玩家攻击后反击一次 |
 | 快乐恶魂幼崽 | `activity_special_ghast_player`、`activity_special_ghast_adult` | 同时有玩家和成年同类时优先跟随玩家。没有玩家时跟随成年同类 |
 | 硫磺立方怪 | `sulfur_cube_hurt` | 空腹与吞入免疫摔伤方块时，施加相同的摔落伤害，逐刻比较血量和后续运动 |
+| 尸壳与焦骸 | `activity_enemy_husk_jockey` | 尸壳在前座驱动坐骑追玩家，后座焦骸持弓独立寻路。两名骑手都随坐骑转身 |
+| 远古守卫者 | `activity_enemy_elder_guardian_laser`、`activity_enemy_elder_guardian_hurt` | 分别在锁定玩家后和锁定前受击。后者水中摆动在部分平台有浮点末位差，仍逐位比较 |

@@ -759,6 +759,7 @@ pub(crate) fn nav_mob_own(me: &Entity, mob: &Mob, view: &dyn BlockView) -> NavMo
         },
         speed: mob.speed,
         in_liquid: is_in_liquid(me, mob),
+        passenger: me.vehicle.is_some(),
         follow_range: mob.attributes.value(attribute::FOLLOW_RANGE),
         game_time: view.game_time(),
         owner_uid: me.id,

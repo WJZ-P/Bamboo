@@ -195,6 +195,7 @@ fn install_drops_cancelled_and_stale_results() {
         },
         speed: 1.0,
         in_liquid: false,
+        passenger: false,
         follow_range: 16.0,
         game_time: 0,
         owner_uid: 1,
