@@ -189,6 +189,7 @@ pub fn finalize_spawn(
     entity: &mut Entity,
     reason: SpawnReason,
     group: &mut Option<SpawnGroup>,
+    region: Option<&dyn crate::random::RandomSource>,
 ) {
     let biome = world.biome_id(entity.block_position());
     entity.with_mob(|_, mob| {
@@ -203,7 +204,7 @@ pub fn finalize_spawn(
     // `ZombieVillager.finalizeSpawn` calls `Zombie.finalizeSpawn`, not the villager's
     // `AgeableMob` layers.
     let kind = MobType::ZombieVillager;
-    super::zombie_spawn::finalize_spawn(world, kind, entity, reason, group);
+    super::zombie_spawn::finalize_spawn(world, kind, entity, reason, group, region);
 }
 
 /// `ZombieVillager.mobInteract`：主手金苹果且身上有虚弱才开始转化。

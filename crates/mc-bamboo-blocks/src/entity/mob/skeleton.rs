@@ -488,7 +488,7 @@ pub(super) fn enchant_spawn_equipment(
     }
 }
 
-pub(super) fn equip_halloween_head(mob: &mut Mob, random: &crate::random::LegacyRandom) {
+pub(super) fn equip_halloween_head(mob: &mut Mob, random: &dyn crate::random::RandomSource) {
     if random.next_float() < 0.25 {
         let item = if random.next_float() < 0.1 {
             items::JACK_O_LANTERN
@@ -503,7 +503,7 @@ pub(super) fn equip_halloween_head(mob: &mut Mob, random: &crate::random::Legacy
 
 pub(super) fn populate_armor(
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     difficulty: i32,
     special: f32,
 ) {

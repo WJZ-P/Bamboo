@@ -524,7 +524,7 @@ pub fn place_piece_with_entities(
         let (kind, mobs) = match metadata.as_str() {
             "Mage" => (entity_type::EVOKER, 1),
             "Warrior" => (entity_type::VINDICATOR, 1),
-            "Group of Allays" => (entity_type::ALLAY, level.level_random().next_int(3) + 1),
+            "Group of Allays" => (entity_type::ALLAY, level.mansion_allay_count()),
             _ => (0, 0),
         };
         for _ in 0..mobs {
@@ -667,7 +667,15 @@ fn write_marker_chest(
     level.set_block(world.0, world.1, world.2, chest);
     // `chestBlockEntity.setLootTable(lootTable, random.nextLong())`。
     // `chestBlockEntity.setLootTable(lootTable, random.nextLong())`.
-    random.next_long();
+    use mc_bamboo_nbt::Tag;
+    let tag = Tag::Compound(vec![
+        (
+            "LootTable".into(),
+            Tag::String("minecraft:chests/woodland_mansion".into()),
+        ),
+        ("LootTableSeed".into(), Tag::Long(random.next_long())),
+    ]);
+    level.set_block_entity(world.0, world.1, world.2, &tag);
 }
 
 /// `WoodlandMansionStructure.afterPlace`：对区块里每个 `boundingBox.isInside` 且

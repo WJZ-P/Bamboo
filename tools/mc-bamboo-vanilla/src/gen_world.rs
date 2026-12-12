@@ -1203,7 +1203,21 @@ impl Report {
             &result.template_entities,
         );
         if self.structure_mobs {
-            self.compare_structure_mobs(value, &config, &template_entries)?;
+            if result.entities.is_empty() {
+                self.compare_structure_mobs(value, &config, &template_entries)?;
+            } else {
+                let (kept, entries) = mc_bamboo_game::worldgen_finalize::structure_entity_entries(
+                    &config,
+                    x,
+                    z,
+                    &result.entities,
+                    &result.template_entities,
+                );
+                if !kept.is_empty() {
+                    return Err(format!("unhandled structure mobs at ({x},{z}): {kept:?}"));
+                }
+                self.compare_structure_mobs(value, &config, &entries)?;
+            }
         }
         self.stats.chunks += 1;
         for (index, chunk) in chunks.iter().enumerate() {
@@ -2468,6 +2482,9 @@ fn structure_mob(tag: &mc_bamboo_nbt::Tag) -> Result<String, String> {
         "Patrolling",
         "Brain",
         "DuplicationCooldown",
+        "AttachFace",
+        "Peek",
+        "Color",
         "CollarColor",
         "Passengers",
     ] {
@@ -2481,6 +2498,12 @@ fn structure_mob(tag: &mc_bamboo_nbt::Tag) -> Result<String, String> {
             tag.to_snbt()
         ));
     };
+    if saved_id(tag) == "minecraft:shulker" {
+        // 潜影贝不做生成初始化，完整比较属性列表，连意外加上的修饰符也能检出。
+        // Sentries skip spawn initialization. Compare all attributes to catch stray modifiers.
+        fields.push(("attributes".to_owned(), Tag::List(attributes.clone())));
+        return Ok(Tag::Compound(fields).to_snbt());
+    }
     let range = attributes
         .iter()
         .find(|a| saved_id(a) == "minecraft:follow_range")

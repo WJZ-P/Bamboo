@@ -108,6 +108,11 @@ pub trait PieceLevel {
     /// into the chunk. The default drops it; only callers that collect entity rows
     /// for the delivered column implement it.
     fn add_generated_entity(&mut self, _entity: crate::feature::GeneratedEntity) {}
+
+    /// 府邸悦灵标记的记录数。 Number of records for a mansion allay marker.
+    fn mansion_allay_count(&self) -> i32 {
+        self.level_random().next_int(3) + 1
+    }
     /// `LevelReader.getMinY()`。
     fn min_y(&self) -> i32;
     /// `LevelReader.getMaxY()`。

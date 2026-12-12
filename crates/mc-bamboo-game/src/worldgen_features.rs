@@ -1272,12 +1272,12 @@ fn compute_feature_run(
     // 结构放下的生物先在这一区块的区域随机源上跑完 `finalizeSpawn(STRUCTURE)`
     // （`worldgen_finalize`）：结构件代码建的（远古守卫者、女巫、府邸的灾厄村民……）和模板实体
     // （村民、堡垒遗迹的猪灵……）都写成实体条目；末地城的潜影贝官方不跑 `finalizeSpawn`，
-    // 照旧按 `GeneratedEntity` 交出去。
+    // 写出时保留构造朝向。
     // Structure mobs first run `finalizeSpawn(STRUCTURE)` on this chunk's
     // region random (`worldgen_finalize`): those built by piece code (elder
     // guardians, witches, mansion illagers, ...) and template entities
     // (villagers, bastion piglins, ...) become entries; end city shulkers skip
-    // `finalizeSpawn` in vanilla and still leave as `GeneratedEntity`.
+    // `finalizeSpawn` and retain their constructor yaw.
     let (kept_mobs, structure_entries) = crate::worldgen_finalize::structure_entity_entries(
         config,
         cx,

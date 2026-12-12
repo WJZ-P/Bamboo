@@ -1002,9 +1002,9 @@ fn finalize_with_random(
         return;
     }
     if kind.is_zombie() {
-        super::zombie_spawn::finalize_spawn(world, kind, entity, reason, group);
+        super::zombie_spawn::finalize_spawn(world, kind, entity, reason, group, region);
         if kind == MobType::Drowned {
-            super::drowned::after_zombie_finalize(world, entity, reason);
+            super::drowned::after_zombie_finalize(world, entity, reason, region);
         }
         return;
     }
@@ -1222,7 +1222,7 @@ fn finalize_with_random(
         return;
     }
     if kind == MobType::ZombieVillager {
-        super::zombie_villager::finalize_spawn(world, entity, reason, group);
+        super::zombie_villager::finalize_spawn(world, entity, reason, group, region);
         return;
     }
     if matches!(kind, MobType::Hoglin | MobType::Zoglin) {

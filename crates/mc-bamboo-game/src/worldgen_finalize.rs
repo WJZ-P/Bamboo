@@ -292,23 +292,11 @@ pub fn template_entity_entries(
     structure_entity_entries(config, cx, cz, &[], entities).1
 }
 
-/// 区块 `(cx, cz)` 跑 FEATURES 时结构放下的生物：结构件代码直接建的（远古守卫者、女巫小屋的
-/// 女巫和猫、林地府邸的唤魔者 / 卫道士 / 悦灵、海底废墟的溺尸）先依次跑
-/// `finalizeSpawn(STRUCTURE)` 写成实体条目，模板实体（[`template_entity_entries`]）接在后面，
-/// 共用这一区块的区域随机源。末地城的潜影贝官方不跑 `finalizeSpawn`，和游戏层不认识的种类
-/// 一起原样还给调用方（第一项）。
+/// 按结构件的放置顺序交错处理模板与直接生成的生物，两者共用区域随机源。
+/// 返回未识别的记录和已写好的实体条目。
 ///
-/// 两类在官方是按各结构件 `addFreshEntityWithPassengers` 的先后交错的；这里先结构件生物、后
-/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别（下界、末地没有前一类生物）。
-///
-/// The mobs structures place while chunk `(cx, cz)` runs FEATURES. Those
-/// built by piece code (elder guardians, the swamp hut's witch and cat, the
-/// mansion's evokers / vindicators / allays, ocean ruin drowned) run
-/// `finalizeSpawn(STRUCTURE)` in turn and become entries, followed by the
-/// template entities, sharing the chunk's region random. End city shulkers
-/// skip `finalizeSpawn` in vanilla and come back unchanged (first item) with
-/// unmodelled kinds. Vanilla interleaves both kinds in piece order; only a
-/// chunk holding both, with a bit-exact region random, could tell.
+/// Process template and direct mobs in placement order on one region stream.
+/// Returns unhandled records and serialized entity entries.
 pub fn structure_entity_entries(
     config: &WorldGenConfig,
     cx: i32,
@@ -316,13 +304,10 @@ pub fn structure_entity_entries(
     mobs: &[GeneratedEntity],
     templates: &[PlacedEntity],
 ) -> (Vec<GeneratedEntity>, Vec<Tag>) {
-    let (finalized, kept): (Vec<_>, Vec<_>) = mobs.iter().partition(|mob| {
-        MobType::by_entity_type(mob.entity_type).is_some_and(|kind| kind != MobType::Shulker)
-    });
-    let kept: Vec<GeneratedEntity> = kept.into_iter().copied().collect();
-    if finalized.is_empty() && templates.is_empty() {
-        return (kept, Vec::new());
+    if mobs.is_empty() && templates.is_empty() {
+        return (Vec::new(), Vec::new());
     }
+    let mut kept = Vec::new();
     let entries: Vec<Tag> = templates
         .iter()
         .map(crate::worldgen_entities::template_entity_tag)
@@ -340,17 +325,32 @@ pub fn structure_entity_entries(
             .as_ref()
             .map(|r| r as &dyn mc_bamboo_blocks::RandomSource);
         let mut ticks = BlockTicks::new();
-        let mut out = Vec::with_capacity(finalized.len() + entries.len());
-        out.extend(
-            finalized
-                .iter()
-                .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob, random)),
-        );
-        for entry in &entries {
-            out.push(
-                finalize_entry(&mut level, &mut ticks, entry, random)
-                    .unwrap_or_else(|| entry.clone()),
-            );
+        let mut out = Vec::with_capacity(mobs.len() + entries.len());
+        let mut pending = templates.iter().zip(&entries).peekable();
+        for index in 0..=mobs.len() {
+            while let Some((template, entry)) = pending
+                .next_if(|(template, _)| index == mobs.len() || template.direct_before <= index)
+            {
+                out.push(
+                    finalize_entry(&mut level, &mut ticks, entry, random, template.finalize)
+                        .unwrap_or_else(|| entry.clone()),
+                );
+            }
+            let Some(mob) = mobs.get(index) else { break };
+            // 府邸的每个悦灵标记在这里才取数量，组间穿插逐只初始化的随机数。
+            // Each mansion marker draws its size here, interleaved with per-mob draws.
+            let count = if mob.entity_type == mc_bamboo_data::registries::entity_type::ALLAY {
+                random.unwrap_or_else(|| level.random.source()).next_int(3) + 1
+            } else {
+                1
+            };
+            for _ in 0..count {
+                if let Some(tag) = finalize_structure_mob(&mut level, &mut ticks, mob, random) {
+                    out.push(tag);
+                } else {
+                    kept.push(*mob);
+                }
+            }
         }
         Ok(out)
     });
@@ -384,7 +384,11 @@ fn finalize_structure_mob(
     let uid = {
         let mut world = World::new(level, ticks);
         let mut entity = world.prepare_entity(Entity::by_mob_type(kind, at));
-        snap_to(&mut entity, at, 0.0);
+        // 末地城只调用 setPos，保留构造函数抽到的朝向。
+        // End cities only call setPos and retain the constructor yaw.
+        if kind != MobType::Shulker {
+            snap_to(&mut entity, at, 0.0);
+        }
         entity.with_mob(|_, state| {
             state.persistence_required = mob.persistence_required;
             // `heal(getMaxHealth())`：新实体本来就满血，这里照官方显式写一遍。
@@ -396,7 +400,9 @@ fn finalize_structure_mob(
                     as f32;
             }
         });
-        spawn::finalize_structure_spawn(&mut world, kind, &mut entity, random);
+        if kind != MobType::Shulker {
+            spawn::finalize_structure_spawn(&mut world, kind, &mut entity, random);
+        }
         let uid = world.add_prepared_entity(entity);
         world.finish_jockeys(uid);
         uid
@@ -419,6 +425,7 @@ fn finalize_entry(
     ticks: &mut BlockTicks,
     entry: &Tag,
     random: Option<&dyn mc_bamboo_blocks::RandomSource>,
+    finalize: bool,
 ) -> Option<Tag> {
     // 占位号直接用表的号（读完把分配器推过去），读进来的骑乘关系不用改号。
     // Placeholders are the table's own ids (the allocator is advanced past
@@ -448,7 +455,7 @@ fn finalize_entry(
         .filter(|&kind| kind != MobType::ArmorStand);
     {
         let mut world = World::new(level, ticks);
-        if let Some(kind) = kind {
+        if let Some(kind) = kind.filter(|_| finalize) {
             spawn::finalize_structure_spawn(&mut world, kind, &mut entity, random);
         }
         world.add_prepared_entity(entity);
@@ -818,6 +825,49 @@ mod tests {
             "主世界没有不 finalize 的结构生物：{kept:?}"
         );
         entries
+    }
+
+    #[test]
+    fn template_and_direct_mobs_share_placement_order() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(42);
+        let direct = GeneratedEntity {
+            entity_type: entity_type::IRON_GOLEM,
+            pos: (2, 65, 2),
+            persistence_required: true,
+            full_health: false,
+        };
+        let mut middle = PlacedEntity {
+            direct_before: 1,
+            finalize: true,
+            block_pos: direct.pos,
+            x: 2.5,
+            y: 65.,
+            z: 2.5,
+            y_rot: 0.,
+            x_rot: 0.,
+            raw_y_rot: 0.,
+            tag: Tag::Compound(vec![
+                ("id".into(), Tag::String("minecraft:iron_golem".into())),
+                ("PersistenceRequired".into(), Tag::Byte(1)),
+                ("anger_end_time".into(), Tag::Long(0)),
+            ]),
+        };
+        let last = GeneratedEntity {
+            pos: (4, 65, 4),
+            ..direct
+        };
+        let reference = structure_entity_entries(&config, 0, 0, &[direct, direct, last], &[]).1;
+        let mixed =
+            |template| structure_entity_entries(&config, 0, 0, &[direct, last], &[template]).1;
+        assert_eq!(mixed(middle.clone()), reference);
+        middle.finalize = false;
+        let unfinalized = mixed(middle);
+        assert!(!summary(&unfinalized[1]).contains("bonus=true"));
+        assert_eq!(
+            unfinalized[2],
+            structure_entity_entries(&config, 0, 0, &[direct, last], &[]).1[1]
+        );
     }
 
     /// 主世界结构里的生物都生成、都跑过 `finalizeSpawn(STRUCTURE)`（跟随距离加成）而且持久：

@@ -312,7 +312,7 @@ pub(super) fn tick_drowning(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
 ///
 /// `Drowned.populateDefaultEquipmentSlots`: on `nextFloat() > 0.9`, a `nextInt(16)` below
 /// ten gives a trident and otherwise a fishing rod. It does not call `super`, so no armour.
-pub(super) fn populate_equipment(mob: &mut Mob, random: &crate::random::LegacyRandom) {
+pub(super) fn populate_equipment(mob: &mut Mob, random: &dyn crate::random::RandomSource) {
     if random.next_float() <= 0.9 {
         return;
     }
@@ -471,8 +471,9 @@ pub(super) fn after_zombie_finalize(
     world: &mut World<'_>,
     entity: &mut Entity,
     reason: SpawnReason,
+    region: Option<&dyn crate::random::RandomSource>,
 ) {
-    let random = world.random();
+    let random = region.unwrap_or_else(|| world.random());
     let mut place_shell = false;
     entity.with_mob(|_, mob| {
         if mob.equipment.get(EquipmentSlot::OffHand).is_empty() && random.next_float() < 0.03 {
@@ -581,7 +582,7 @@ pub fn after_zombie_finalize_for_oracle(world: &mut World<'_>, uid: i32) {
         return;
     };
     let mut entity = entity;
-    after_zombie_finalize(world, &mut entity, SpawnReason::Natural);
+    after_zombie_finalize(world, &mut entity, SpawnReason::Natural, None);
     world.put_entity_for_oracle(entity);
 }
 

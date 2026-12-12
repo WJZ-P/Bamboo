@@ -350,6 +350,7 @@ pub(crate) fn apply_convert(
             &mut entity,
             super::spawn::SpawnReason::Conversion,
             &mut group,
+            None,
         );
     }
     if from.mob_type == MobType::ZombieVillager && to == MobType::Villager {

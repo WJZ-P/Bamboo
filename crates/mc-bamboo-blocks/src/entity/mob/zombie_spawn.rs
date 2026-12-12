@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     entity::{Entity, ctx::BlockView, random::JavaRandom},
-    random::LegacyRandom,
+    random::RandomSource,
     shape::Aabb,
     world::World,
 };
@@ -133,6 +133,7 @@ pub(super) fn finalize_spawn(
     entity: &mut Entity,
     reason: SpawnReason,
     group: &mut Option<SpawnGroup>,
+    region: Option<&dyn RandomSource>,
 ) {
     let difficulty = BlockView::difficulty(world);
     let special = special_multiplier(BlockView::effective_difficulty(
@@ -140,12 +141,13 @@ pub(super) fn finalize_spawn(
         entity.block_position(),
     ));
     // 和蜘蛛骑士一样：副本随机源取完数再写回，好让闭包里能 `&mut World` 排队。
-    let random = crate::random::LegacyRandom::from_raw_seed(world.random().seed());
+    let local = crate::random::LegacyRandom::from_raw_seed(world.random().seed());
+    let random = region.unwrap_or(&local);
     // 官方在这里读的是 `getBoundingBox()`（幼年尺寸），闭包里 `entity` 被借走，
     // 先按值拷出来。
     let (position, yaw) = (entity.position, entity.y_rot);
     entity.with_mob(|me, mob| {
-        mob_finalize_spawn(mob, &random);
+        mob_finalize_spawn(mob, random);
         // `CONVERSION`（村民被咬成僵尸村民）不重抽捡物，也不发装备：两样都沿用转化前的。
         // `CONVERSION` (a villager bitten into a zombie villager) neither rerolls pickup nor
         // populates equipment; both keep what the conversion carried over.
@@ -153,11 +155,11 @@ pub(super) fn finalize_spawn(
         if !converted {
             mob.can_pick_up_loot = random.next_float() < 0.55 * special;
         }
-        let data = zombie_group(&random, group);
+        let data = zombie_group(random, group);
         if data.is_baby {
             set_baby(me, mob);
             if data.can_spawn_jockey {
-                roll_chicken_jockey(world, kind, position, yaw, &random);
+                roll_chicken_jockey(world, kind, position, yaw, random);
             }
         }
         set_can_break_doors(mob, random.next_float() < special * 0.1);
@@ -166,24 +168,26 @@ pub(super) fn finalize_spawn(
             // Drowned override `populateDefaultEquipmentSlots` without `super`: no armour,
             // only the trident or fishing rod.
             if kind == MobType::Drowned {
-                super::drowned::populate_equipment(mob, &random);
+                super::drowned::populate_equipment(mob, random);
             } else if kind == MobType::ZombifiedPiglin {
                 // `ZombifiedPiglin.populateDefaultEquipmentSlots` 不调 `super`：只有金剑 / 金矛。
                 // `ZombifiedPiglin.populateDefaultEquipmentSlots` skips `super`: just the
                 // golden sword or spear.
-                super::zombified_piglin::populate_equipment(mob, &random);
+                super::zombified_piglin::populate_equipment(mob, random);
             } else {
-                skeleton::populate_armor(mob, &random, difficulty, special);
-                populate_weapon(mob, &random, difficulty);
+                skeleton::populate_armor(mob, random, difficulty, special);
+                populate_weapon(mob, random, difficulty);
             }
-            skeleton::enchant_spawn_equipment(world, mob, &random, special);
+            skeleton::enchant_spawn_equipment(world, mob, random, special);
         }
         if mob.equipment.get(EquipmentSlot::Head).is_empty() && world.level().is_halloween() {
-            skeleton::equip_halloween_head(mob, &random);
+            skeleton::equip_halloween_head(mob, random);
         }
         handle_attributes(mob, &mut me.random, special);
     });
-    world.set_level_random_seed(random.seed());
+    if region.is_none() {
+        world.set_level_random_seed(local.seed());
+    }
     if kind == MobType::Husk {
         husk_finalize_spawn(world, entity, reason, special, group);
     }
@@ -208,7 +212,7 @@ pub(super) fn special_multiplier(effective: f32) -> f32 {
 ///
 /// A null group gets `ZombieGroupData(getSpawnAsBabyOdds(random), true)`; later members
 /// of the group reuse it without drawing.
-fn zombie_group(random: &LegacyRandom, group: &mut Option<SpawnGroup>) -> ZombieGroupData {
+fn zombie_group(random: &dyn RandomSource, group: &mut Option<SpawnGroup>) -> ZombieGroupData {
     match group {
         Some(SpawnGroup::Zombie(data)) => return *data,
         Some(SpawnGroup::Husk { zombie, .. }) => return *zombie,
@@ -226,7 +230,7 @@ fn zombie_group(random: &LegacyRandom, group: &mut Option<SpawnGroup>) -> Zombie
 ///
 /// `Mob.finalizeSpawn`: a `triangle(0, 0.11485)` follow-range bonus when absent, then
 /// left-handedness.
-fn mob_finalize_spawn(mob: &mut Mob, random: &LegacyRandom) {
+fn mob_finalize_spawn(mob: &mut Mob, random: &dyn RandomSource) {
     if let Some(range) = mob.attributes.instance(attribute::FOLLOW_RANGE)
         && range.modifier(RANDOM_SPAWN_BONUS).is_none()
     {
@@ -260,7 +264,7 @@ fn roll_chicken_jockey(
     kind: MobType,
     position: mc_bamboo_core::Vec3,
     yaw: f32,
-    random: &LegacyRandom,
+    random: &dyn RandomSource,
 ) {
     if f64::from(random.next_float()) < 0.05 {
         // 官方查的是 `getBoundingBox().inflate(5, 3, 5)`；幼年僵尸已经 `setBaby(true)`，
@@ -310,7 +314,7 @@ pub(super) fn set_can_break_doors(mob: &mut Mob, can_break_doors: bool) {
 /// `Zombie.populateDefaultEquipmentSlots` 在盔甲之后的武器：困难 5%，其余 1%。
 ///
 /// The weapon roll of `Zombie.populateDefaultEquipmentSlots`: 5% on hard, 1% otherwise.
-fn populate_weapon(mob: &mut Mob, random: &LegacyRandom, difficulty: i32) {
+fn populate_weapon(mob: &mut Mob, random: &dyn RandomSource, difficulty: i32) {
     let chance = if difficulty == 3 { 0.05 } else { 0.01 };
     if random.next_float() >= chance {
         return;

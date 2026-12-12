@@ -236,6 +236,13 @@ final class FeatureLevelHandler implements InvocationHandler {
             row.add(shulker.posX);
             row.add(shulker.posY);
             row.add(shulker.posZ);
+        } else if (entity instanceof net.minecraft.world.entity.monster.Shulker shulker) {
+            row.add(Math.floorDiv(shulker.getBlockX(), 16));
+            row.add(Math.floorDiv(shulker.getBlockZ(), 16));
+            row.add("minecraft:shulker");
+            row.add(shulker.getX());
+            row.add(shulker.getY());
+            row.add(shulker.getZ());
         } else if (entity instanceof net.minecraft.world.entity.decoration.ItemFrame frame) {
             BlockPos at = frame.getPos();
             row.add(Math.floorDiv(frame.getBlockX(), 16));
@@ -2189,6 +2196,11 @@ public final class ChunkgenOracle {
             };
             if (this.options.structureMobs()) {
                 handler.structureMobs = new JsonArray();
+                if (levelKeyPath().equals("the_end")) {
+                    Sentry.seeds = net.minecraft.util.RandomSource.create(seed ^ 0x0054454D504CL
+                            ^ (long) pos.x() * 0x2F0F1F2537C54E1BL
+                            ^ (long) pos.z() * 0x5851F42D4C957F2DL);
+                }
                 putFinal(entityStub, net.minecraft.server.level.ServerLevel.class, "structureManager", structures);
                 // 村民的初始日程需要世界时钟和环境属性，构造失败会被模板静默丢弃。
                 // Villagers need a clock and environment for their initial schedule.
@@ -3039,6 +3051,26 @@ public final class ChunkgenOracle {
             }
         }
 
+        // 末地城只设位置，保留构造朝向。在实体定义同步字段时重放同种子的 UUID 抽取，
+        // 后续朝向仍由原构造函数抽取。
+        // End cities retain constructor yaw. Replay the seeded UUID draws during data
+        // definition, leaving the subsequent rotation draw to the real constructor.
+        private static final class Sentry extends net.minecraft.world.entity.monster.Shulker {
+            private static net.minecraft.util.RandomSource seeds;
+
+            Sentry(net.minecraft.world.entity.EntityType<? extends net.minecraft.world.entity.monster.Shulker> type,
+                    net.minecraft.world.level.Level level) {
+                super(type, level);
+            }
+
+            @Override
+            protected void defineSynchedData(net.minecraft.network.syncher.SynchedEntityData.Builder builder) {
+                this.random.setSeed(seeds.nextLong());
+                net.minecraft.util.Mth.createInsecureUUID(this.random);
+                super.defineSynchedData(builder);
+            }
+        }
+
         private static final class InertWitch
                 extends net.minecraft.world.entity.monster.Witch {
             private InertWitch() {
@@ -3358,11 +3390,14 @@ public final class ChunkgenOracle {
                     putFinal(fakeLevel, level, "random", net.minecraft.util.RandomSource.create(seed));
                     putFinal(fakeLevel, level, "thread", Thread.currentThread());
                     boolean nether = levelKeyPath().equals("the_nether");
+                    boolean end = levelKeyPath().equals("the_end");
                     putFinal(fakeLevel, level, "dimension", nether
-                            ? net.minecraft.world.level.Level.NETHER : net.minecraft.world.level.Level.OVERWORLD);
+                            ? net.minecraft.world.level.Level.NETHER : end
+                            ? net.minecraft.world.level.Level.END : net.minecraft.world.level.Level.OVERWORLD);
                     putFinal(fakeLevel, level, "dimensionTypeRegistration",
                             this.registries.lookupOrThrow(Registries.DIMENSION_TYPE).getOrThrow(nether
                                     ? net.minecraft.world.level.dimension.BuiltinDimensionTypes.NETHER
+                                    : end ? net.minecraft.world.level.dimension.BuiltinDimensionTypes.END
                                     : net.minecraft.world.level.dimension.BuiltinDimensionTypes.OVERWORLD));
                     putFinal(fakeLevel, net.minecraft.server.level.ServerLevel.class,
                             "players", new ArrayList<>());
@@ -3384,8 +3419,16 @@ public final class ChunkgenOracle {
                 // at its `blockPosition()`, so the inert instance keeps the `snapTo` position.
                 installInertMob(net.minecraft.world.entity.EntityTypes.END_CRYSTAL,
                         InertEndCrystal.class);
-                installInertMob(net.minecraft.world.entity.EntityTypes.SHULKER,
-                        InertShulker.class);
+                if (!this.options.structureMobs()) {
+                    installInertMob(net.minecraft.world.entity.EntityTypes.SHULKER,
+                            InertShulker.class);
+                } else if (levelKeyPath().equals("the_end")) {
+                    setField(net.minecraft.world.entity.EntityType.class,
+                            net.minecraft.world.entity.EntityTypes.SHULKER, "factory",
+                            (net.minecraft.world.entity.EntityType.EntityFactory<
+                                    net.minecraft.world.entity.Entity>) (t, level) ->
+                                    new Sentry(net.minecraft.world.entity.EntityTypes.SHULKER, level));
+                }
                 // 下界生成期刷出的炽足兽走真实构造器和真实的 `finalizeSpawn`（骑手、鞍、幼年），
                 // 只把 `checkSpawnObstruction` 换成生成期区域里的恒真（区域里没有实体）。
                 // Nether generation-time striders use the real constructor and the real

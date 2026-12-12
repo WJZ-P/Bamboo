@@ -126,8 +126,29 @@ const OVERWORLD_MOBS: &[(i64, i32, i32)] = &[
     (42, -380, -302),   // outpost cage
     (42, -6380, -6053), // mansion
     (0, -71, -16),      // monument
+    (0, 28, 21),        // 海底废墟。 Ocean ruin.
     (42, -17, 22),      // swamp hut
     (42, 18, 9),        // breeze spawner
+    (42, 208, -306),
+    (42, 336, -55),
+    (42, -367, -320),
+    (42, -395, -229),
+    (42, -351, 378),
+    (42, 364, -29),
+    (42, -384, -289),
+    (42, 3, -367),
+    (42, -6382, -6052),
+    (42, -6380, -6055),
+    (42, -6379, -2375),
+    (42, -6379, -2374),
+    (42, 119, -126),
+    (7, 6, -501),
+    (7, 1, 393),
+    (7, 49, 38),
+    (7, 50, 38),
+    (7, 38, 107),
+    (7, 102, -533),
+    (7, 101, -533),
 ];
 
 const NETHER_MOBS: &[(i64, i32, i32)] = &[
@@ -138,6 +159,24 @@ const NETHER_MOBS: &[(i64, i32, i32)] = &[
     (1, 12, 2),
     (1, 13, -2),
     (1, 13, 0),
+    (1, 20, -426),
+    (1, 20, -427),
+    (1, 19, -360),
+    (1, -2, -335),
+    (1, -1, -333),
+    (1, 1, -37),
+    (1, -1, -37),
+];
+
+const END_MOBS: &[(i64, i32, i32)] = &[
+    (42, 3, -115),
+    (42, 0, -115),
+    (42, 5, -115),
+    (42, -1, -73),
+    (42, 6, 145),
+    (42, 13, 149),
+    (42, 3, 203),
+    (42, 25, -158),
 ];
 
 /// 建造模板实体时异常会被吞掉，不能把两边都空的样本当作覆盖。
@@ -149,7 +188,7 @@ pub(super) fn check_mob_sample(
     kinds: &[String],
     value: &serde_json::Value,
 ) -> Result<(), String> {
-    use mc_bamboo_core::DimId::{Nether, Overworld};
+    use mc_bamboo_core::DimId::{End, Nether, Overworld};
     let case = (config.dimension, config.seed, x, z);
     let expected: &[&str] = match case {
         (Overworld, 2, -26, 15) => &["villager/adult/none", "cat", "iron_golem"],
@@ -158,9 +197,36 @@ pub(super) fn check_mob_sample(
         (Overworld, 42, -380, -302) => &["allay"],
         (Overworld, 42, -6380, -6053) => &["evoker", "vindicator"],
         (Overworld, 0, -71, -16) => &["elder_guardian"],
-        (Overworld, 42, -17, 22) => &["witch", "cat"],
+        (Overworld, 0, 28, 21) => &["drowned"],
+        (Overworld, 42, -17, 22) | (Overworld, 42, 119, -126) => &["witch", "cat"],
+        (Overworld, 42, 208, -306) | (Overworld, 42, 336, -55) => {
+            &["villager/adult/cleric", "zombie_villager"]
+        }
+        (Overworld, 42, 3, -367) | (Overworld, 7, 6, -501) => &["zombie_villager"],
+        (Overworld, 42, -6382, -6052) => &["vindicator"],
+        (Overworld, 42, -6380, -6055) => &["evoker", "vindicator"],
+        (Overworld, 42, -6379, -2375 | -2374) => &["allay", "vindicator"],
+        (Overworld, 42, -367, -320) | (Overworld, 7, 102, -533) => {
+            &["villager/adult/none", "camel", "iron_golem"]
+        }
+        (Overworld, 7, 38, 107) => &["villager/child/none"],
+        (Overworld, 42, 364, -29) => &["villager/child/none", "iron_golem", "cat"],
+        (Overworld, 42, -395, -229)
+        | (Overworld, 42, -351, 378)
+        | (Overworld, 42, -384, -289)
+        | (Overworld, 7, 1, 393)
+        | (Overworld, 7, 49 | 50, 38)
+        | (Overworld, 7, 101, -533) => &["villager/adult/none", "cat"],
         (Nether, 1, 19, -361) => &["hoglin"],
-        (Nether, 1, 12, -2) => &["piglin", "piglin_brute"],
+        (Nether, 1, 20, -427) => &["hoglin", "piglin", "piglin_brute"],
+        (Nether, 1, 12, -2)
+        | (Nether, 1, 13, -2 | 0)
+        | (Nether, 1, 20, -426)
+        | (Nether, 1, 19, -360)
+        | (Nether, 1, -1, -333)
+        | (Nether, 1, 1 | -1, -37) => &["piglin", "piglin_brute"],
+        (Nether, 1, 12, 0 | 2) | (Nether, 1, -2, -335) => &["piglin"],
+        (End, ..) if END_MOBS.contains(&(config.seed, x, z)) => &["shulker"],
         _ => &[],
     };
     for kind in expected {
@@ -189,7 +255,7 @@ pub(super) fn check_mob_sample(
 }
 
 const USAGE: &str = "usage: structure-e2e <java> [--break-self-test] [--break-structure KIND] \
-     [--structure-types IDS] [--show N] [--known-gaps] [--mobs overworld|nether] [--chunks-file FILE] \
+     [--structure-types IDS] [--show N] [--known-gaps] [--mobs overworld|nether|end] [--chunks-file FILE] \
      | structure-e2e <java> --scan-desert-well SEED RADIUS";
 
 #[derive(Debug)]
@@ -229,7 +295,7 @@ impl Options {
                 "--known-gaps" => known_gaps = true,
                 "--mobs" => {
                     let dimension = *args.next().ok_or(USAGE)?;
-                    if !matches!(dimension, "overworld" | "nether") {
+                    if !matches!(dimension, "overworld" | "nether" | "end") {
                         return Err(USAGE.to_owned());
                     }
                     mobs = Some(dimension.to_owned());
@@ -267,6 +333,8 @@ pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Resul
         KNOWN_GAPS
     } else if parsed.mobs.as_deref() == Some("nether") {
         NETHER_MOBS
+    } else if parsed.mobs.as_deref() == Some("end") {
+        END_MOBS
     } else if parsed.mobs.is_some() {
         OVERWORLD_MOBS
     } else {
@@ -311,7 +379,7 @@ pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Resul
     ];
     if let Some(dimension) = parsed.mobs {
         forwarded.push("--structure-mobs".to_owned());
-        if dimension == "nether" {
+        if dimension != "overworld" {
             forwarded.extend(["--dimension".to_owned(), dimension]);
         }
     }
