@@ -16,19 +16,14 @@ use mc_bamboo_blocks::entity::{
     mob::{MobType, villager::Villager},
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, DimId, Vec3};
-use mc_bamboo_data::{dimension::DimensionFacts, registries::biome};
+use mc_bamboo_data::dimension::DimensionFacts;
 use mc_bamboo_loot::{
     ExplorationMapRequest, ExplorationMapResult, LevelView, Position, RandomSequences,
     trade::{GeneratedOffer, TradeParams, TradeSet, add_offers_from_trade_set_with_level},
 };
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_storage::chunk_io::{StructureReader, StructuresOnDisk};
-use mc_bamboo_world::{
-    LevelHeight,
-    column::{ChunkColumn, ChunkColumnParts, SectionParts},
-    director::Owner,
-    ticket::ChunkStatus,
-};
+use mc_bamboo_world::{director::Owner, ticket::ChunkStatus};
 
 use crate::{inbound::PlayerId, region::Region, world::World, world_options::WorldGenConfig};
 
@@ -170,19 +165,7 @@ impl Search {
     }
 
     fn encode_start(&self, pos: ChunkPos, tag: &Tag) -> Result<Vec<u8>, String> {
-        let facts = DimensionFacts::of(self.config.dimension);
-        let height = LevelHeight::of(facts);
-        let mut parts = ChunkColumnParts::empty_in(height, facts.has_skylight);
-        parts.sections = vec![
-            SectionParts {
-                block_palette: vec![mc_bamboo_data::blocks::AIR],
-                block_data: Vec::new(),
-                biome_palette: vec![biome::PLAINS as u32],
-                biome_data: Vec::new(),
-            };
-            height.section_count()
-        ];
-        let column = ChunkColumn::from_parts(parts).map_err(|error| error.to_string())?;
+        let column = crate::chunk_generator::initial_column(&self.config)?;
         mc_bamboo_storage::chunk_nbt::encode_bytes(
             &column,
             &mc_bamboo_storage::chunk_nbt::ChunkEncodeExtra {
@@ -842,6 +825,71 @@ impl World {
         } else {
             work.worker = None;
             None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk_generator::{ChunkGenerator, NoiseGenerator};
+
+    #[test]
+    fn unfinished_columns_and_saved_structure_starts_use_world_plains() {
+        let dir = crate::world::tests::D6TempDir::new("start-biomes");
+        let folder = dir.0.join("datapacks");
+        let pack = folder.join("first");
+        let biomes = pack.join("data/probe/worldgen/biome");
+        std::fs::create_dir_all(&biomes).unwrap();
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            r#"{"pack":{"description":"x","min_format":121,"max_format":121}}"#,
+        )
+        .unwrap();
+        let (_, plains) = mc_bamboo_data::world_registries::CORE_FILES
+            .iter()
+            .find(|(name, _)| *name == "minecraft/worldgen/biome/plains.json")
+            .unwrap();
+        std::fs::write(biomes.join("aaa.json"), plains).unwrap();
+        let data = crate::datapack::PackState::open(Some(folder), &Default::default(), 2)
+            .unwrap()
+            .data;
+        let _bound = data.bind();
+        let mut config = WorldGenConfig::default();
+        config.bind_generation(data.generation.as_ref(), true);
+        let pos = ChunkPos::new(2, -3);
+        let id = mc_bamboo_data::registries::biome::PLAINS as u32 + 1;
+        for dim in [DimId::Overworld, DimId::Nether, DimId::End] {
+            let config = config.for_dimension(dim);
+            let generator = NoiseGenerator::new(config.clone());
+            let output = generator.generate(ChunkStatus::StructureStarts, pos, None, None, &[]);
+            let column = output.column.chunk_column();
+            assert!(
+                column
+                    .chunk()
+                    .sections()
+                    .iter()
+                    .all(|s| s.biomes().get(0) == id)
+            );
+            assert_eq!(column.chunk().archive().status, ChunkStatus::Empty);
+            let search = Search::new(config, BTreeMap::new(), None, mpsc::channel().0);
+            let start = search.encode_start(pos, &Tag::Compound(vec![])).unwrap();
+            let facts = DimensionFacts::of(dim);
+            let decoded = mc_bamboo_storage::chunk_nbt::decode_bytes_in(
+                &start,
+                mc_bamboo_world::LevelHeight::of(facts),
+                facts.has_skylight,
+            )
+            .unwrap();
+            assert_eq!(decoded.persisted_status, ChunkStatus::StructureStarts);
+            assert!(
+                decoded
+                    .column
+                    .chunk()
+                    .sections()
+                    .iter()
+                    .all(|s| s.biomes().get(0) == id)
+            );
         }
     }
 }
