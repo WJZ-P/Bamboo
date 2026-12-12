@@ -12,6 +12,11 @@
 //! 环境变量：`BENCH_PLAYERS`（缺省 `1,20,100`）、`BENCH_MOBS`（缺省 `500,1000`）、
 //! `BENCH_WARMUP`（缺省 40 刻）、`BENCH_TICKS`（缺省 100 刻）。
 //!
+//! 用 `BENCH_ENTITY_THREADS` 和 `BENCH_ISLAND_THREADS` 分别指定实体和岛线程数，
+//! 缺省都为 0。固定这两项和场景参数后，可用 `contend.py` 包住编好的测试程序。
+//! Set both thread counts and scene parameters for repeatable runs under
+//! contention. Both default to zero. Wrap the built test binary with `contend.py`.
+//!
 //! 第二个基准 `entity_phase_with_a_frozen_ring` 走已加载模式：20 名玩家站在中间，
 //! 生物铺满整片已加载的区域（视距 + 2），模拟距离取 `BENCH_SIM`（缺省 `8,4`），
 //! 模拟距离外的生物不在实体 tick 范围里。
@@ -82,7 +87,12 @@ struct Scene {
 
 impl Scene {
     fn new(players: usize, mobs: usize) -> Self {
-        let mut server = Harness::new_with_island_threads(VIEW, false, 0);
+        let mut server = Harness::new_with_island_threads(
+            VIEW,
+            false,
+            number_from_env("BENCH_ISLAND_THREADS", 0),
+        );
+        server.set_entity_threads(number_from_env("BENCH_ENTITY_THREADS", 0));
         server
             .world
             .master
@@ -162,7 +172,9 @@ impl Scene {
         }
         let profiler = &self.server.world.islands.region.profiler;
         (
-            profiler.phase_nanos_this_tick(Phase::Entities),
+            profiler.phase_nanos_this_tick(Phase::Entities)
+                + profiler.phase_nanos_this_tick(Phase::EntityCompute)
+                + profiler.phase_nanos_this_tick(Phase::EntityCommit),
             profiler.phase_nanos_this_tick(Phase::EntitySyncAndTracking),
             whole,
         )
@@ -196,12 +208,19 @@ fn entity_phase_against_players_and_mobs() {
             let mut entity_phase = Vec::with_capacity(ticks);
             let mut sync_phase = Vec::with_capacity(ticks);
             let mut whole_tick = Vec::with_capacity(ticks);
+            let start = process_counters();
             for _ in 0..ticks {
                 let (entities, sync, whole) = scene.tick();
                 entity_phase.push(entities);
                 sync_phase.push(sync);
                 whole_tick.push(whole);
             }
+            let instructions = start
+                .zip(process_counters())
+                .map(|(a, b)| (b.0 - a.0) / ticks as u64);
+            whole_tick.sort_unstable();
+            let p99 = quantile_ms(&whole_tick, 0.99);
+            println!("ticks={ticks} p99={p99:.3}ms instructions/tick={instructions:?}");
             let after = scene.server.region().entities.len();
             let pairs: usize = scene
                 .server
