@@ -2100,3 +2100,34 @@ fn compost_layers_follow_the_stack_and_the_interacting_entity() {
     use_item_on_with_stack(&mut level, ticks, &actor, Hand::Main, &hit, &stack);
     assert_eq!(level.block_state(pos).get(LEVEL_COMPOSTER), 0);
 }
+
+#[test]
+fn filtering_a_core_item_tag_rebinds_unchanged_recipe_files() {
+    use mc_bamboo_data::{RecipeType, items};
+    use mc_bamboo_protocol::item::ItemStack;
+    use mc_bamboo_recipes::{CraftingInput, RecipeManager};
+    let packs = Packs::new("filter-planks");
+    packs.write(
+        "one/pack.mcmeta",
+        r#"{
+        "pack":{"description":"planks","min_format":121,"max_format":121},
+        "filter":{"block":[{"namespace":"minecraft","path":"^tags/item/planks[.]json$"}]}
+    }"#,
+    );
+    packs.write(
+        "one/data/minecraft/tags/item/planks.json",
+        r#"{"values":["minecraft:diamond"]}"#,
+    );
+    let state = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let makes_sticks = |manager: &RecipeManager<'_>, item| {
+        let slots = [ItemStack::new(item, 1), ItemStack::new(item, 1)];
+        manager
+            .get_recipe_for(RecipeType::Crafting, &CraftingInput::of(1, 2, &slots), None)
+            .is_some_and(|recipe| recipe.id == "minecraft:stick")
+    };
+    let recipes = state.data.recipe_source();
+    assert!(makes_sticks(RecipeManager::global(), items::OAK_PLANKS));
+    assert!(!makes_sticks(RecipeManager::global(), items::DIAMOND));
+    assert!(makes_sticks(recipes.manager(), items::DIAMOND));
+    assert!(!makes_sticks(recipes.manager(), items::OAK_PLANKS));
+}
