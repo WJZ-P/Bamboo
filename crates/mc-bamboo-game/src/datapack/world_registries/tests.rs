@@ -2728,3 +2728,61 @@ fn biome_effects_reach_configuration_without_generation_fields() {
             .contains("temperature_modifier")
     );
 }
+
+#[test]
+fn core_biome_server_settings_match_every_exported_table() {
+    use mc_bamboo_data::{
+        registries::biome,
+        spawning::{self, MobCategory},
+    };
+    use mc_bamboo_worldgen::biome_temperature::BiomeClimate;
+    let root: Value = serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+    let all = core_values(biomes::REGISTRY);
+    assert_eq!(all.len(), biome::NAMES.len());
+    for (name, value) in all {
+        let id = biome::by_name(&name).unwrap();
+        let (settings, _) = biomes::decode(&value).unwrap();
+        let definition = settings.unwrap();
+        assert_eq!(definition.climate, BiomeClimate::of(id), "{name}");
+        assert_eq!(definition.features, root["biome_features"][&name], "{name}");
+        assert_eq!(definition.carvers, root["biome_carvers"][&name], "{name}");
+        let settings = definition.gameplay;
+        let core = spawning::for_biome_id(id);
+        assert_eq!(
+            settings.creature_spawn_probability.to_bits(),
+            core.creature_spawn_probability.to_bits(),
+            "{name}"
+        );
+        assert_eq!(
+            settings.snow_golem_melts.unwrap_or(false),
+            spawning::SNOW_GOLEM_MELTS[id as usize],
+            "{name}"
+        );
+        assert_eq!(
+            settings.can_patrol.unwrap_or(true),
+            id != biome::MUSHROOM_FIELDS,
+            "{name}"
+        );
+        assert_eq!(settings.costs.len(), core.costs.len(), "{name}");
+        for cost in &settings.costs {
+            let expected = core.spawn_cost(cost.entity_type).unwrap();
+            assert_eq!(
+                (cost.charge, cost.energy_budget),
+                (expected.charge, expected.energy_budget),
+                "{name}"
+            );
+        }
+        for category in MobCategory::ALL {
+            let actual = &settings.spawns[category.index()];
+            let expected = core.mobs_to_spawn(category);
+            assert_eq!(actual.len(), expected.len(), "{name} {category:?}");
+            for (a, b) in actual.iter().zip(expected) {
+                assert_eq!(
+                    (a.entity_type, a.weight, a.min, a.max),
+                    (b.entity_type, b.weight, b.min, b.max),
+                    "{name} {category:?}"
+                );
+            }
+        }
+    }
+}

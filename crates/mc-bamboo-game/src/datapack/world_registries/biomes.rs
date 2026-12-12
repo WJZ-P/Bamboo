@@ -40,7 +40,7 @@ fn effects(value: &Value) -> Result<Tag, String> {
     Ok(top_level_order(entries))
 }
 
-pub(super) fn decode(value: &Value) -> Result<((), Tag), String> {
+pub(super) fn decode(value: &Value) -> Result<(Option<Definition>, Tag), String> {
     let flag = value["has_precipitation"]
         .as_bool()
         .ok_or("expected has_precipitation")?;
@@ -64,7 +64,7 @@ pub(super) fn decode(value: &Value) -> Result<((), Tag), String> {
         entries.push(("attributes".into(), tag));
     }
     entries.push(("effects".into(), effects(&value["effects"])?));
-    Ok(((), top_level_order(entries)))
+    Ok((definition(value, flag)?, top_level_order(entries)))
 }
 
 pub(super) fn server_fields(mut value: Value) -> Value {
@@ -82,4 +82,54 @@ pub(super) fn server_fields(mut value: Value) -> Value {
         }
     }
     value
+}
+
+pub(super) struct Definition {
+    pub climate: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
+    pub gameplay: mc_bamboo_worldgen::biome_registry::BiomeGameplay,
+    pub carvers: Value,
+    pub features: Value,
+}
+
+fn holders(value: &Value) -> Result<Option<Value>, String> {
+    let mut keys = Vec::new();
+    for holder in value
+        .as_array()
+        .map_or(std::slice::from_ref(value), Vec::as_slice)
+    {
+        if holder.is_object() || holder.as_str().is_some_and(|s| s.starts_with('#')) {
+            return Ok(None);
+        }
+        keys.push(Value::String(super::variants::identifier(
+            Some(holder),
+            "biome holder",
+        )?));
+    }
+    Ok(Some(Value::Array(keys)))
+}
+
+fn definition(value: &Value, has_precipitation: bool) -> Result<Option<Definition>, String> {
+    let Some(gameplay) = super::generation::spawns::gameplay(&value["attributes"])? else {
+        return Ok(None);
+    };
+    let Some(carvers) = holders(&value["carvers"])? else {
+        return Ok(None);
+    };
+    let mut features = Vec::new();
+    for step in value["features"].as_array().ok_or("missing features")? {
+        let Some(placed) = holders(step)? else {
+            return Ok(None);
+        };
+        features.push(placed);
+    }
+    Ok(Some(Definition {
+        climate: mc_bamboo_worldgen::biome_temperature::BiomeClimate {
+            has_precipitation,
+            temperature: value["temperature"].as_f64().ok_or("missing temperature")? as f32,
+            frozen: value["temperature_modifier"] == "frozen",
+        },
+        gameplay,
+        carvers,
+        features: Value::Array(features),
+    }))
 }

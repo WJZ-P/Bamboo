@@ -53,7 +53,7 @@ mod dimensions;
 mod feature_order;
 mod features;
 mod parameters;
-mod spawns;
+pub(super) mod spawns;
 mod structures;
 mod tables;
 pub(crate) use dimensions::Dimensions;
