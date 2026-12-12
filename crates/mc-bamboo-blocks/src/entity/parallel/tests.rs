@@ -2750,3 +2750,25 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
     }
 }
+
+#[test]
+fn a_locked_mailbox_never_stalls_the_dispatcher() {
+    let pool = WorkerPool::new("preempted", 2).unwrap();
+    let held = pool.workers[0].slot.lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut counts = [0; 8];
+            pool.run(
+                counts
+                    .iter_mut()
+                    .map(|n| Box::new(move || *n += 1) as Box<dyn FnOnce() + Send + '_>)
+                    .collect(),
+            );
+            tx.send(counts).unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(held);
+        assert_eq!(result.unwrap(), [1; 8]);
+    });
+}

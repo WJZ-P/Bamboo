@@ -168,6 +168,7 @@ impl<'a> SharedBatch<'a> {
                 .unfinished
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
                 == 1
+                && background
             {
                 let _finished = lock_ignoring_poison(&self.finished);
                 self.all_done.notify_all();
@@ -179,14 +180,18 @@ impl<'a> SharedBatch<'a> {
     /// Wait until every job finished (jobs, not background threads) and take the first
     /// panic's payload.
     fn wait_finished(&self) -> Option<PanicPayload> {
-        let mut finished = lock_ignoring_poison(&self.finished);
-        while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
-            finished = self
-                .all_done
-                .wait(finished)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 自己收尾时无需通知自己。后台线程已归零时也不必等它放下通知锁。
+        // The dispatcher need not notify itself or wait for a worker that has
+        // already published the last result to release the notification lock.
+        if self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            let mut finished = lock_ignoring_poison(&self.finished);
+            while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                finished = self
+                    .all_done
+                    .wait(finished)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
         }
-        drop(finished);
         lock_ignoring_poison(&self.first_panic).take()
     }
 }
@@ -376,10 +381,19 @@ impl Executor for WorkerPool {
             if !batch.has_parallel_work() {
                 break;
             }
-            let mut guard = worker.slot.lock();
-            *guard = Some(std::sync::Arc::clone(&batch));
-            worker.slot.ready.notify_all();
+            // 工作线程可能拿着信箱锁被抢占。派活线程可以自己领，不必等这把锁。
+            // A worker can be preempted with its mailbox locked. The dispatcher
+            // can claim jobs itself instead of waiting for this worker.
+            let mut guard = match worker.slot.state.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+            };
+            let wake = guard.replace(std::sync::Arc::clone(&batch)).is_none();
             drop(guard);
+            if wake {
+                worker.slot.ready.notify_one();
+            }
         }
         // 当前线程和后台线程一起抢任务，然后只等任务跑完。
         // The current thread claims jobs alongside, then waits for the jobs only.
