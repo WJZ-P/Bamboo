@@ -36,6 +36,7 @@ final class NavigationOracle {
         oracle.ground();
         oracle.water();
         oracle.fly();
+        oracle.climb();
         return oracle.cases;
     }
 
@@ -185,5 +186,18 @@ final class NavigationOracle {
                 start, end, false, 1, 0, 155);
         check("nav_fly_fluid", EntityTypes.PARROT, new PathOracle.Terrain()
                 .fill(10, 60, 1, 13, 62, 3, Blocks.WATER.defaultBlockState()), start, end, false, 1, 0, 160);
+    }
+
+    private void climb() throws Exception {
+        int[] start = {11, 60, 2};
+        int[] end = {22, 60, 2};
+        check("nav_climb_flat", EntityTypes.SPIDER, new PathOracle.Terrain(), start, end, true, 1, 0, 110);
+        check("nav_climb_wall", EntityTypes.SPIDER, new PathOracle.Terrain()
+                .fill(15, 60, -1, 20, 64, 5, Blocks.STONE.defaultBlockState()), start, new int[]{17, 65, 2},
+                true, 1, 0, 115);
+        check("nav_climb_detour", EntityTypes.SPIDER, new PathOracle.Terrain()
+                .fill(15, 60, -1, 15, 63, 4, Blocks.STONE.defaultBlockState()), start, end, true, 1, 0, 130);
+        check("nav_climb_air", EntityTypes.SPIDER, new PathOracle.Terrain(), new int[]{11, 63, 2}, end,
+                false, 1, 0, 90);
     }
 }
