@@ -1,357 +1,328 @@
 # 协议覆盖表
 
-目标版本：Minecraft: Java Edition 26.3，协议 777。这份表从官方协议报告（`target/vanilla/generated/reports/packets.json`）取全部 260 个包，逐个写 Bamboo 现在怎么处理：服务端收到的包在哪处理、和官方有什么差别；发给客户端的包在哪发，从来不发的写清官方在原版玩法里什么时候发。
-
-官方行为按 26.3 服务端 jar 的字节码核对（`ServerGamePacketListenerImpl`、`ServerCommonPacketListenerImpl`、`ServerConfigurationPacketListenerImpl` 和各个发包点）。M2 时期的完整性审查（规格之间的矛盾、当时的缺口和实现清单）已经全部落地，原文留在 git 历史里。
-
----
+26.3 协议 777 的四个阶段共 259 项，其中向服务端 86 项，向客户端 173 项。另列握手意图 1 项。包名省略 `minecraft:`，ID 为阶段及方向内的十进制编号。同名包在不同阶段分别计数。
 
 ## 0. 总览
 
-| 阶段 | 方向 | 包数 | Bamboo |
-|---|---|---|---|
-| handshake | serverbound | 1 | 全部处理 |
-| status | 两个方向 | 2 + 2 | 全部处理；另外认 1.6 以前的旧版状态请求 |
-| login | serverbound | 5 | 4 个处理；`cookie_response` 按未知包断开，官方没请求过时也断开 |
-| login | clientbound | 6 | 5 个会发；`cookie_request` 官方也不发 |
-| configuration | serverbound | 10 | 7 个处理；`cookie_response`、`custom_payload`、`pong` 丢弃，`custom_payload` 和 `pong` 官方也什么都不做 |
-| configuration | clientbound | 21 | 11 个会发；不发的 10 个官方专用服在原版玩法里也不发（第 3 节） |
-| play | serverbound | 69 | 65 个处理；丢弃的 4 个见 1.3，其中 `pong` 官方也什么都不做 |
-| play | clientbound | 144 | 125 个会发；不发的 19 个里 17 个见第 3 节，另外 2 个（`resource_pack_push`、`server_links`）官方也只在配置阶段发 |
+| 阶段 | serverbound 收到后处理 | serverbound 忽略 | clientbound 会发 | clientbound 从不发 |
+|---|---:|---:|---:|---:|
+| status | 2 | 0 | 2 | 0 |
+| login | 5 | 0 | 5 | 1 |
+| configuration | 8 | 2 | 11 | 10 |
+| play | 67 | 2 | 128 | 16 |
+| 四阶段合计 | 82 | 4 | 146 | 27 |
+| handshake | 1 | 0 | 0 | 0 |
 
----
+以官方 `reports/packets.json` 和各阶段双向注册表为准。服务端方向查登录、配置、游戏、状态及公共监听器。客户端方向查包的构造、工厂、单例和最终发送方法，区分注册编解码器和实际发送。表中「不适用」指发行版独立服在该阶段没有发送点或收到后直接返回。扩展功能单列，计入能处理或能发送的包。
 
 ## 1. Serverbound
 
-### 1.0 不解码的包不能断开连接
+所有注册 ID 都能进入连接任务。「忽略」表示不处理业务内容，未知 ID 也由 `Other` 分支跳过。未请求的 Cookie 回应等属于已知协议错误，校验后向客户端返回断开原因。已知包的帧错误及解码失败另算，创造栏物品的兼容处理见 `blocks-inventory.md` 2.5。
 
-这条约定对下面所有「丢弃」都成立：
-
-- `PlayRequest::decode` 的 `other => Ok(Self::Other(other))` 分支必须保留，未知 ID 也走这里。这个分支不调用 `reader.finish()`。
-- `Other` 在连接任务里就地丢弃，不转发给世界线程，也不记日志。例外是 `client_tick_end` 和 `player_loaded`：它们也是 `Other`，但连接任务把它们转给世界线程（1.3）。
-- 官方对其中两个包会断开：没请求过的 `cookie_response` 发 `multiplayer.disconnect.unexpected_query_response`，不在重新配置时收到的 `configuration_acknowledged` 抛异常。Bamboo 不照做：只有服务端先发了 `cookie_request` / `start_configuration`，客户端才会发这两个包，而 Bamboo 从来不发。
-- 只有 Bamboo 解码的包才可能因为内容畸形断开。帧层错误（`FrameError`）仍然断开。
-- `set_creative_mode_slot` 不能调用 `finish()`（`blocks-inventory.md` 2.5）。
+「岛上」指玩家所在的区域线程。「主控」指 `world/island_inbound.rs` 中需要全局状态或跨岛的处理。
 
 ### 1.1 handshake、status、login
 
-| 阶段 | ID | 包 | Bamboo 处理 | 和官方的差别 |
-|---|---|---|---|---|
-| handshake | 0 | `intention` | `connection/mod.rs` 读意图和地址，分到状态、登录或转服 | 没有。另外认 1.6 以前的旧版状态请求（`server.rs`） |
-| status | 0 | `status_request` | `connection/status.rs` 回 `status_response`：MOTD、人数、玩家样本、图标 | 没有 |
-| status | 1 | `ping_request` | `connection/status.rs` 回 `pong_response` 后关连接 | 没有 |
-| login | 0 | `hello` | `connection/login.rs`：名字校验，在线模式走加密 | 没有 |
-| login | 1 | `key` | `connection/login.rs`：解密共享密钥、会话服务器认证 | 没有 |
-| login | 2 | `custom_query_answer` | `connection/forwarding.rs`：Velocity 转发的签名数据 | 官方专用服不发 `custom_query`，这个包只在开了 Velocity 转发时出现 |
-| login | 3 | `login_acknowledged` | `connection/login.rs` 切到配置阶段 | 没有 |
-| login | 4 | `cookie_response` | 不解码，按未知包断开 | 没有。官方没请求过时也断开 |
+| 阶段 | 方向 | ID | 包 | Bamboo 状态 | 官方独立服时机或处理 | Bamboo 处理结果或发送位置 |
+|---|---|---:|---|---|---|---|
+| handshake | serverbound | 0 | `intention` | 处理 | 按意图区分查询、登录和转服，检查协议版本 | `connection/mod.rs` 读意图和地址，分到状态、登录或转服 |
+| status | serverbound | 0 | `status_request` | 处理 | 首次请求回服务器状态，重复请求断开 | `connection/status.rs` 回 `status_response`，MOTD、人数、玩家样本、图标 |
+| status | serverbound | 1 | `ping_request` | 处理 | 原样回显时间戳并结束连接 | `connection/status.rs` 回 `pong_response` 后关连接 |
+| login | serverbound | 0 | `hello` | 处理 | 校验名字，在线模式发加密挑战，否则验证离线档案 | `connection/login.rs`，名字校验，在线模式走加密 |
+| login | serverbound | 1 | `key` | 处理 | 校验挑战并启用加密，向会话服务验证玩家身份 | `connection/login.rs`，解密共享密钥、会话服务器认证 |
+| login | serverbound | 2 | `custom_query_answer` | 扩展处理 | 独立服没有主动询问，收到回应就断开 | `connection/forwarding.rs` 处理已请求的代理转发结果，其余用意外回应原因断开 |
+| login | serverbound | 3 | `login_acknowledged` | 处理 | 确认登录成功，切换到配置协议 | `connection/login.rs` 切到配置阶段 |
+| login | serverbound | 4 | `cookie_response` | 拒绝 | 没有待答请求，按意外回应断开 | 校验后回 `multiplayer.disconnect.unexpected_query_response` 并断开 |
 
 ### 1.2 configuration
 
-| ID | 包 | Bamboo 处理 | 和官方的差别 |
-|---|---|---|---|
-| 0 | `client_information` | `connection/configuration.rs` 记下，进服时交给世界线程 | 没有 |
-| 1 | `cookie_response` | 丢弃 | 同 1.0 |
-| 2 | `custom_payload` | 丢弃 | 没有。官方 `handleCustomPayload` 也什么都不做 |
-| 3 | `finish_configuration` | `connection/configuration.rs` 进 Play | 没有 |
-| 4 | `keep_alive` | `connection/configuration.rs`，只在等玩家（行为准则、资源包）时发心跳 | 没有 |
-| 5 | `pong` | 丢弃 | 没有。官方 `handlePong` 也什么都不做 |
-| 6 | `resource_pack` | `connection/configuration.rs`：拒绝必需的资源包就断开，最终回应结束资源包这一步 | 没有 |
-| 7 | `select_known_packs` | `connection/configuration.rs`：确认官方核心包后发注册表和标签 | 没有 |
-| 8 | `custom_click_action` | `connection/mod.rs` 记一行 debug 日志 | 没有。官方专用服 `handleCustomClickAction` 也只记日志 |
-| 9 | `accept_code_of_conduct` | `connection/configuration.rs`：在等行为准则时结束这一步，接着推资源包或结束配置；别的时候收到就断开（官方 `finishCurrentTask` 抛异常） | 没有 |
+| 阶段 | 方向 | ID | 包 | Bamboo 状态 | 官方独立服时机或处理 | Bamboo 处理结果或发送位置 |
+|---|---|---:|---|---|---|---|
+| configuration | serverbound | 0 | `client_information` | 处理 | 保存语言、视距等选项供进服使用 | `connection/configuration.rs` 记下，进服时交给世界线程 |
+| configuration | serverbound | 1 | `cookie_response` | 拒绝 | 没有待答请求，按意外回应断开 | 校验后回 `multiplayer.disconnect.unexpected_query_response` 并断开 |
+| configuration | serverbound | 2 | `custom_payload` | 忽略 | 不适用，公共监听器直接返回 | 不转交世界线程。归插件事件分支 |
+| configuration | serverbound | 3 | `finish_configuration` | 处理 | 核对结束任务，切换协议并安排玩家进服 | `connection/configuration.rs` 进 Play |
+| configuration | serverbound | 4 | `keep_alive` | 处理 | 校验待答的心跳 ID，错答或抢答按超时断开 | `connection/configuration.rs` 核对心跳，失败回 `disconnect.timeout` |
+| configuration | serverbound | 5 | `pong` | 忽略 | 不适用，公共监听器直接返回 | 公共包按 ID 跳过 |
+| configuration | serverbound | 6 | `resource_pack` | 处理 | 拒绝必需包就断开，终态结束资源包任务 | `connection/configuration.rs`，拒绝必需的资源包就断开，最终回应结束资源包这一步 |
+| configuration | serverbound | 7 | `select_known_packs` | 处理 | 核对已知包，发送注册表与标签并推进配置 | `connection/configuration.rs`，确认官方核心包后发注册表和标签。归数据包注册表分支 |
+| configuration | serverbound | 8 | `custom_click_action` | 处理 | 记录自定义点击事件及附加数据 | `connection/mod.rs` 记一行 debug 日志 |
+| configuration | serverbound | 9 | `accept_code_of_conduct` | 处理 | 结束当前行为准则任务，阶段不符时报错 | `connection/configuration.rs`，在等行为准则时结束这一步，接着推资源包或结束配置，别的时候收到就断开（官方 `finishCurrentTask` 抛异常） |
 
 ### 1.3 play
 
-「岛上」是玩家所在的岛在自己的线程上处理；「主控」是要碰全局状态或别的岛，交给主控（`world/island_inbound.rs` 的 `needs_master`）。
-
-| ID | 包 | Bamboo 处理 | 和官方的差别 |
-|---|---|---|---|
-| 0 | `accept_teleportation` | 岛上，`movement.rs`：对上等着的传送 ID 才放开移动 | 没有 |
-| 1 | `attack` | 岛上，`player_hurt.rs` / `player_attack.rs`：近战伤害、击退、横扫、暴击、耐久 | 没有 |
-| 2 | `block_entity_tag_query` | 岛上，`entity_pick.rs`：等级至少 2 时回 `tag_query` | 没有 |
-| 3 | `bundle_item_selected` | 岛上，`menu` | 没有 |
-| 4 | `change_difficulty` | 主控，`command/world_settings.rs`：等级至少 2；锁定后不生效，极限模式一律困难，再广播 | 没有 |
-| 5 | `change_game_mode` | 主控，`world.rs`（F3+N、F3+F4） | 没有 |
-| 6 | `chat_ack` | 岛上，`secure_chat.rs` | 没有 |
-| 7 | `chat_command` | 主控，`command` | 没有 |
-| 8 | `chat_command_signed` | 主控，`command`；签名校验在 `secure_chat.rs` | 没有 |
-| 9 | `chat` | 主控，`chat.rs` | 没有 |
-| 10 | `chat_session_update` | 主控，`secure_chat.rs` | 没有 |
-| 11 | `chunk_batch_received` | 岛上，`chunk_tracking.rs`：按客户端报的速度调下一批的大小 | 没有 |
-| 12 | `client_command` | 重生交主控（可能换维度、极限模式转旁观），统计（`award_stats`）和游戏规则值在岛上 | 没有 |
-| 13 | `client_tick_end` | 连接任务转给世界线程，`movement.rs` 结束这一刻的移动检查 | 没有 |
-| 14 | `client_information` | 连接任务记下名单可见性；主控改视距、主手、皮肤层、聊天可见性（帽子层要扇出给别的岛） | 没有 |
-| 15 | `command_suggestion` | 主控，`command` 的补全 | 没有 |
-| 16 | `configuration_acknowledged` | 丢弃 | 同 1.0。Bamboo 不发 `start_configuration` |
-| 17 | `container_button_click` | 岛上，`menu`：附魔台、切石机、织布机、讲台翻页 | 没有 |
-| 18 | `container_click` | 岛上，`menu`；制图台界面交主控（写全局地图表） | 没有 |
-| 19 | `container_close` | 岛上，`menu` | 没有 |
-| 20 | `container_slot_state_changed` | 岛上，`menu`（合成器的禁用格） | 没有 |
-| 21 | `cookie_response` | 丢弃 | 同 1.0 |
-| 22 | `custom_payload` | 插件订阅了的通道交给插件（`plugin`），其余丢弃 | 官方 `handleCustomPayload` 什么都不做；插件通道是 Bamboo 的扩展 |
-| 23 | `debug_subscription_request` | 丢弃 | 官方记下 OP 的调试订阅，之后发 `debug/*` 和 `debug_sample`。只影响 F3 调试界面，见 3.2 |
-| 24 | `edit_book` | 岛上，`book.rs` | 没有 |
-| 25 | `entity_tag_query` | 岛上，`entity_pick.rs` | 没有 |
-| 26 | `interact` | 岛上，`interaction.rs` | 没有 |
-| 27 | `jigsaw_generate` | 主控（借整个世界），`structure_editor` | 没有 |
-| 28 | `keep_alive` | 连接任务 | 没有 |
-| 29 | `lock_difficulty` | 主控，`command/world_settings.rs`：等级至少 2 时写锁定标志并广播 | 没有 |
-| 30–33 | `move_player_pos`、`move_player_pos_rot`、`move_player_rot`、`move_player_status_only` | 岛上，`movement.rs`：服务端物理、移动校验、摔落 | 没有 |
-| 34 | `move_vehicle` | 岛上，`riding.rs` | 没有 |
-| 35 | `paddle_boat` | 岛上，`riding.rs`：船桨动画 | 没有 |
-| 36 | `pick_item_from_block` | 岛上，`inventory.rs` | 没有 |
-| 37 | `pick_item_from_entity` | 岛上，`entity_pick.rs` | 没有 |
-| 38 | `ping_request` | 连接任务回 `pong_response` | 没有 |
-| 39 | `place_recipe` | 岛上，`menu` | 没有 |
-| 40 | `player_abilities` | 岛上，`entity_sync.rs`：开关飞行 | 没有 |
-| 41 | `player_action` | 岛上，`interaction.rs`：挖掘、丢物品、换手、松开使用 | 没有 |
-| 42 | `player_command` | 岛上：疾跑、鞘翅、马跳、打开坐骑物品栏、离床 | 没有 |
-| 43 | `player_input` | 岛上：潜行、跳跃、方向键 | 没有 |
-| 44 | `player_loaded` | 连接任务转给世界线程，`movement.rs` 结束进服保护 | 没有 |
-| 45 | `pong` | 丢弃 | 没有。官方 `handlePong` 也什么都不做 |
-| 46 | `punch` | 岛上，`entity_sync.rs`：给观察者发 `swing_animation`，重置攻击冷却 | 没有 |
-| 47 | `recipe_book_change_settings` | 岛上，`recipe_book.rs` | 没有 |
-| 48 | `recipe_book_seen_recipe` | 岛上，`recipe_book.rs` | 没有 |
-| 49 | `rename_item` | 岛上，`menu`（铁砧） | 没有 |
-| 50 | `resource_pack` | 连接任务：拒绝必需的资源包就断开 | 没有 |
-| 51 | `seen_advancements` | 岛上，`advancements.rs` | 没有 |
-| 52 | `select_trade` | 岛上，`menu` | 没有 |
-| 53 | `set_beacon` | 岛上，`menu` | 没有 |
-| 54 | `set_carried_item` | 岛上，`inventory.rs` | 没有 |
-| 55 | `set_command_block` | 岛上，`command_block.rs` | 没有 |
-| 56 | `set_command_minecart` | 岛上，`minecart_command.rs` | 没有 |
-| 57 | `set_creative_mode_slot` | 岛上，`inventory.rs` | 物品组件解不开时丢弃这个包（`blocks-inventory.md` 2.5），官方断开 |
-| 58 | `set_game_rule` | 主控，`gamerules.rs` | 没有 |
-| 59 | `set_jigsaw_block` | 岛上，`structure_editor` | 没有 |
-| 60 | `set_structure_block` | 主控（借整个世界），`structure_editor` | 没有 |
-| 61 | `set_test_block` | 岛上，`test_block_editor.rs` | 没有 |
-| 62 | `sign_update` | 岛上，`sign.rs` | 没有 |
-| 63 | `spectator_action` | 岛上，`camera.rs`：客户端加载完、自己是旁观者时，目标在世界边界内、离眼睛不超过实体交互距离加 3、`isPickable` 就附身（`setCamera`），并重置闲置计时 | 末影龙的分体不附身，官方会附身到分体上 |
-| 64 | `teleport_to_entity` | 主控，`world.rs`：旁观者在全部维度里按 UUID 找实体，传过去 | 没有 |
-| 65 | `test_instance_block_action` | `init` / `query` 在岛上；其余交主控，`test_block_editor.rs` 接 GameTest | 没有 |
-| 66 | `use_item_on` | 岛上，`interaction.rs`；手里是地图时交主控 | 没有 |
-| 67 | `use_item` | 岛上，`interaction.rs`；手里是空地图时交主控 | 没有 |
-| 68 | `custom_click_action` | 连接任务记一行 debug 日志 | 没有。官方专用服也只记日志 |
-
----
+| 阶段 | 方向 | ID | 包 | Bamboo 状态 | 官方独立服时机或处理 | Bamboo 处理结果或发送位置 |
+|---|---|---:|---|---|---|---|
+| play | serverbound | 0 | `accept_teleportation` | 处理 | 匹配待确认传送，更新位置并允许继续移动 | 岛上，`movement.rs`，对上等着的传送 ID 才放开移动 |
+| play | serverbound | 1 | `attack` | 处理 | 检查攻击对象、范围和交互权限，执行攻击 | 岛上，`player_hurt.rs` / `player_attack.rs`，近战伤害、击退、横扫、暴击、耐久。归战斗物品分支 |
+| play | serverbound | 2 | `block_entity_tag_query` | 处理 | 有权限且存在方块实体时回存档数据 | 岛上，`entity_pick.rs`，等级至少 2 时回 `tag_query` |
+| play | serverbound | 3 | `bundle_item_selected` | 处理 | 选择指定槽位收纳袋内的物品 | 岛上，`menu`。归战斗物品分支 |
+| play | serverbound | 4 | `change_difficulty` | 处理 | 校验权限后请求修改难度，受难度锁和极限模式限制 | 主控，`command/world_settings.rs`，等级至少 2，锁定后不生效，极限模式一律困难，再广播 |
+| play | serverbound | 5 | `change_game_mode` | 处理 | 校验权限后切换游戏模式 | 主控，`world.rs`（F3+N、F3+F4） |
+| play | serverbound | 6 | `chat_ack` | 处理 | 从已见消息窗口移除已确认的偏移量 | 岛上，`secure_chat.rs` |
+| play | serverbound | 7 | `chat_command` | 处理 | 解析并执行不带签名的命令 | 主控，`command`。归进度命令分支 |
+| play | serverbound | 8 | `chat_command_signed` | 处理 | 校验时间、已读记录及参数签名，再执行命令 | 主控，`command`，签名校验在 `secure_chat.rs`。归进度命令分支 |
+| play | serverbound | 9 | `chat` | 处理 | 校验消息和已读记录，按聊天设置广播 | 主控，`chat.rs` |
+| play | serverbound | 10 | `chat_session_update` | 处理 | 验证聊天公钥，发布新会话 | 主控，`secure_chat.rs` |
+| play | serverbound | 11 | `chunk_batch_received` | 处理 | 按客户端回报调整区块批次速率 | 岛上，`chunk_tracking.rs`，按客户端报的速度调下一批的大小 |
+| play | serverbound | 12 | `client_command` | 处理 | 处理重生请求，或返回统计及游戏规则 | 重生交主控（可能换维度、极限模式转旁观），统计（`award_stats`）和游戏规则值在岛上 |
+| play | serverbound | 13 | `client_tick_end` | 处理 | 结束客户端本刻移动，更新输入和移动检查 | 连接任务转给世界线程，`movement.rs` 结束这一刻的移动检查 |
+| play | serverbound | 14 | `client_information` | 处理 | 刷新玩家选项并更新名单可见性 | 连接任务记下名单可见性，主控改视距、主手、皮肤层、聊天可见性（帽子层要扇出给别的岛） |
+| play | serverbound | 15 | `command_suggestion` | 处理 | 解析光标前的命令并回补全结果 | 主控，`command` 的补全。归进度命令分支 |
+| play | serverbound | 16 | `configuration_acknowledged` | 拒绝 | 仅切回配置时接受，否则抛出协议状态异常 | `connection/play.rs` 未请求重新配置，回 `disconnect.genericReason` 后断开 |
+| play | serverbound | 17 | `container_button_click` | 处理 | 核对菜单后触发按钮并同步结果 | 岛上，`menu`，附魔台、切石机、织布机、讲台翻页 |
+| play | serverbound | 18 | `container_click` | 处理 | 校验菜单与状态号，执行点击并同步差异或全量 | 岛上，`menu`，制图台界面交主控（写全局地图表）。归战斗物品分支 |
+| play | serverbound | 19 | `container_close` | 处理 | 关闭容器并归还临时物品 | 岛上，`menu` |
+| play | serverbound | 20 | `container_slot_state_changed` | 处理 | 核对合成器菜单并修改格子启用状态 | 岛上，`menu`（合成器的禁用格） |
+| play | serverbound | 21 | `cookie_response` | 拒绝 | 没有待答请求，按意外回应断开 | 校验后回 `multiplayer.disconnect.unexpected_query_response` 并断开 |
+| play | serverbound | 22 | `custom_payload` | 扩展处理 | 不适用，游戏监听器直接返回 | 仅将已订阅的通道交给插件，其余忽略。归插件事件分支 |
+| play | serverbound | 23 | `debug_subscription_request` | 忽略 | 核验权限并替换调试订阅集合 | 未登记订阅，见第 3 节 |
+| play | serverbound | 24 | `edit_book` | 处理 | 过滤文字后更新书页，签名时生成成书 | 岛上，`book.rs` |
+| play | serverbound | 25 | `entity_tag_query` | 处理 | 有权限时查询实体并回存档数据 | 岛上，`entity_pick.rs` |
+| play | serverbound | 26 | `interact` | 处理 | 检查距离和目标，执行常规或指定位置交互 | 岛上，`interaction.rs`。归实体村庄分支 |
+| play | serverbound | 27 | `jigsaw_generate` | 处理 | 校验管理员编辑权限并从拼图方块生成 | 主控（借整个世界），`structure_editor` |
+| play | serverbound | 28 | `keep_alive` | 处理 | 用待答 ID 校验连接，成功更新延迟，失败断开 | 连接任务 |
+| play | serverbound | 29 | `lock_difficulty` | 处理 | 校验权限，设置难度锁并广播 | 主控，`command/world_settings.rs`，等级至少 2 时写锁定标志并广播 |
+| play | serverbound | 30 | `move_player_pos` | 处理 | 校验坐标、速度、碰撞和落地 | 岛上，`movement.rs`，服务端物理、移动校验、摔落 |
+| play | serverbound | 31 | `move_player_pos_rot` | 处理 | 校验坐标与转角并处理移动 | 岛上，`movement.rs`，服务端物理、移动校验、摔落 |
+| play | serverbound | 32 | `move_player_rot` | 处理 | 校验转角，保留位置 | 岛上，`movement.rs`，服务端物理、移动校验、摔落 |
+| play | serverbound | 33 | `move_player_status_only` | 处理 | 只更新着地和水平碰撞状态 | 岛上，`movement.rs`，服务端物理、移动校验、摔落 |
+| play | serverbound | 34 | `move_vehicle` | 处理 | 校验控制权和载具移动，非法位移时纠正 | 岛上，`riding.rs` |
+| play | serverbound | 35 | `paddle_boat` | 处理 | 更新所乘船的左右桨状态 | 岛上，`riding.rs`，船桨动画 |
+| play | serverbound | 36 | `pick_item_from_block` | 处理 | 校验方块交互范围后选取对应物品 | 岛上，`inventory.rs` |
+| play | serverbound | 37 | `pick_item_from_entity` | 处理 | 校验实体交互范围后选取对应物品 | 岛上，`entity_pick.rs` |
+| play | serverbound | 38 | `ping_request` | 处理 | 回显客户端时间戳 | 连接任务回 `pong_response` |
+| play | serverbound | 39 | `place_recipe` | 处理 | 核对菜单和已解锁配方，放入材料或提示缺料 | 岛上，`menu` |
+| play | serverbound | 40 | `player_abilities` | 处理 | 允许飞行时更新飞行标志 | 岛上，`entity_sync.rs`，开关飞行 |
+| play | serverbound | 41 | `player_action` | 处理 | 处理挖掘阶段、丢弃、换手和停止使用 | 岛上，`interaction.rs`，挖掘、丢物品、换手、松开使用。归战斗物品分支 |
+| play | serverbound | 42 | `player_command` | 处理 | 处理疾跑、滑翔、离床、坐骑跳跃及物品栏 | 岛上，疾跑、鞘翅、马跳、打开坐骑物品栏、离床 |
+| play | serverbound | 43 | `player_input` | 处理 | 保存本刻按键和潜行状态 | 岛上，潜行、跳跃、方向键 |
+| play | serverbound | 44 | `player_loaded` | 处理 | 结束等待客户端加载的保护阶段 | 连接任务转给世界线程，`movement.rs` 结束进服保护 |
+| play | serverbound | 45 | `pong` | 忽略 | 不适用，公共监听器直接返回 | 公共包按 ID 跳过 |
+| play | serverbound | 46 | `punch` | 处理 | 执行空挥并重置攻击计时 | 岛上，`entity_sync.rs`，给观察者发 `swing_animation`，重置攻击冷却。归战斗物品分支 |
+| play | serverbound | 47 | `recipe_book_change_settings` | 处理 | 保存指定配方书的展开及筛选状态 | 岛上，`recipe_book.rs` |
+| play | serverbound | 48 | `recipe_book_seen_recipe` | 处理 | 清除已查看配方的高亮标志 | 岛上，`recipe_book.rs` |
+| play | serverbound | 49 | `rename_item` | 处理 | 在有效的铁砧菜单中修改名称 | 岛上，`menu`（铁砧） |
+| play | serverbound | 50 | `resource_pack` | 处理 | 拒绝必需资源包时断开 | 连接任务，拒绝必需的资源包就断开 |
+| play | serverbound | 51 | `seen_advancements` | 处理 | 打开进度页时记录选中标签 | 岛上，`advancements.rs`。归进度命令分支 |
+| play | serverbound | 52 | `select_trade` | 处理 | 选择交易并尝试将材料移入输入槽 | 岛上，`menu`。归实体村庄分支 |
+| play | serverbound | 53 | `set_beacon` | 处理 | 校验信标菜单并应用效果选择 | 岛上，`menu` |
+| play | serverbound | 54 | `set_carried_item` | 处理 | 校验快捷栏范围，切换手持槽 | 岛上，`inventory.rs` |
+| play | serverbound | 55 | `set_command_block` | 处理 | 检查编辑权限后更新命令方块 | 岛上，`command_block.rs` |
+| play | serverbound | 56 | `set_command_minecart` | 处理 | 检查编辑权限后更新命令方块矿车 | 岛上，`minecart_command.rs` |
+| play | serverbound | 57 | `set_creative_mode_slot` | 处理 | 创造模式校验槽和物品，更新背包或丢出物品 | 岛上，`inventory.rs`。物品组件解不开时丢弃这个包（`blocks-inventory.md` 2.5），官方断开。归战斗物品分支 |
+| play | serverbound | 58 | `set_game_rule` | 处理 | 校验权限后应用规则，刷新规则界面 | 主控，`gamerules.rs` |
+| play | serverbound | 59 | `set_jigsaw_block` | 处理 | 检查权限后更新拼图方块 | 岛上，`structure_editor` |
+| play | serverbound | 60 | `set_structure_block` | 处理 | 校验权限，更新结构或执行保存、加载和探测 | 主控（借整个世界），`structure_editor` |
+| play | serverbound | 61 | `set_test_block` | 处理 | 检查权限后更新测试方块模式和消息 | 岛上，`test_block_editor.rs` |
+| play | serverbound | 62 | `sign_update` | 处理 | 过滤文本并核对编辑者与正反面后写入 | 岛上，`sign.rs` |
+| play | serverbound | 63 | `spectator_action` | 处理 | 检查旁观状态、边界、距离及可选目标后切换镜头 | 岛上，`camera.rs`，客户端加载完、自己是旁观者时，目标在世界边界内、离眼睛不超过实体交互距离加 3、`isPickable` 就附身（`setCamera`），并重置闲置计时。末影龙的分体不附身，官方会附身到分体上。归实体村庄分支 |
+| play | serverbound | 64 | `teleport_to_entity` | 处理 | 旁观者按 UUID 跨维寻找目标并传送 | 主控，`world.rs`，旁观者在全部维度里按 UUID 找实体，传过去 |
+| play | serverbound | 65 | `test_instance_block_action` | 处理 | 处理测试实例初始化、查询、保存及运行等动作 | `init` / `query` 在岛上，其余交主控，`test_block_editor.rs` 接 GameTest |
+| play | serverbound | 66 | `use_item_on` | 处理 | 校验命中点及交互范围，执行方块交互并确认预测 | 岛上，`interaction.rs`，手里是地图时交主控。归战斗物品分支 |
+| play | serverbound | 67 | `use_item` | 处理 | 更新朝向并执行手中物品的使用动作 | 岛上，`interaction.rs`，手里是空地图时交主控。归战斗物品分支 |
+| play | serverbound | 68 | `custom_click_action` | 处理 | 记录自定义点击及附加数据 | 连接任务记一行 debug 日志 |
 
 ## 2. Clientbound
 
+方块层的效果由 `interaction::send_effects` 编成包。会发表示存在实际发送路径，未启用特性、无订阅或收件人不在跟踪范围内时不会无条件发送。
+
 ### 2.1 status、login
 
-| 阶段 | ID | 包 | Bamboo 在哪发 |
-|---|---|---|---|
-| status | 0 | `status_response` | `connection/status.rs` |
-| status | 1 | `pong_response` | `connection/status.rs` |
-| login | 0 | `login_disconnect` | `connection/mod.rs`：白名单、封禁、名字不合法、服务端已满等 |
-| login | 1 | `hello` | `connection/login.rs`（在线模式） |
-| login | 2 | `login_finished` | `connection/login.rs` |
-| login | 3 | `login_compression` | `connection/login.rs`（开了压缩时） |
-| login | 4 | `custom_query` | `connection/forwarding.rs`（开了 Velocity 转发时） |
-| login | 5 | `cookie_request` | 不发。官方服务端没有调用点 |
+| 阶段 | 方向 | ID | 包 | Bamboo 状态 | 官方独立服时机或处理 | Bamboo 处理结果或发送位置 |
+|---|---|---:|---|---|---|---|
+| status | clientbound | 0 | `status_response` | 会发 | 首次服务器列表查询 | `connection/status.rs` |
+| status | clientbound | 1 | `pong_response` | 会发 | 收到状态阶段的延迟测量请求 | `connection/status.rs` |
+| login | clientbound | 0 | `login_disconnect` | 会发 | 版本、身份或准入检查失败，或登录超时 | `connection/mod.rs`，白名单、封禁、名字不合法、服务端已满等 |
+| login | clientbound | 1 | `hello` | 会发 | 在线认证开始，发送公钥和挑战 | `connection/login.rs`（在线模式） |
+| login | clientbound | 2 | `login_finished` | 会发 | 准入通过，通知客户端确认登录 | `connection/login.rs` |
+| login | clientbound | 3 | `login_compression` | 会发 | 启用压缩时，在登录完成前告知阈值 | `connection/login.rs`（开了压缩时） |
+| login | clientbound | 4 | `custom_query` | 扩展发送 | 不适用，独立服没有查询发起点 | `connection/forwarding.rs` 仅代理转发时查询 |
+| login | clientbound | 5 | `cookie_request` | 从不发 | 不适用，没有请求点 | 没有发送点 |
 
 ### 2.2 configuration
 
-| ID | 包 | Bamboo 在哪发 |
-|---|---|---|
-| 0 | `cookie_request` | 不发。官方服务端没有调用点 |
-| 1 | `custom_payload` | `server.rs`（品牌 `Bamboo`）、插件通道 |
-| 2 | `disconnect` | `connection/configuration.rs` |
-| 3 | `finish_configuration` | `connection/configuration.rs` |
-| 4 | `keep_alive` | `connection/configuration.rs`（等行为准则或资源包时） |
-| 5 | `ping` | 不发。官方服务端没有调用点 |
-| 6 | `reset_chat` | 不发。官方服务端没有调用点 |
-| 7 | `registry_data` | `datapack/world_registries.rs` 打开世界时编好，`connection/configuration.rs` 发 |
-| 8 | `resource_pack_pop` | 不发。官方只有开发环境的 `/serverpack` 会发 |
-| 9 | `resource_pack_push` | `server.rs`（配了 `resource-pack` 时） |
-| 10 | `post_effects` | 配置阶段不发。官方也只在 Play 里发（`ServerPlayer.sendPostEffects`） |
-| 11 | `store_cookie` | 不发。官方服务端没有调用点 |
-| 12 | `transfer` | 配置阶段不发。官方也只在 Play 里由 `/transfer` 发 |
-| 13 | `update_enabled_features` | `server.rs` |
-| 14 | `update_tags` | `datapack/network.rs` |
-| 15 | `select_known_packs` | `server.rs` |
-| 16 | `custom_report_details` | 不发。官方服务端没有调用点 |
-| 17 | `server_links` | `server.rs`（配了服务器链接时） |
-| 18 | `clear_dialog` | 配置阶段不发。官方也只在 Play 里由 `/dialog clear` 发 |
-| 19 | `show_dialog` | 配置阶段不发。官方配置阶段只有开发环境的 `/debugconfig` 会发 |
-| 20 | `code_of_conduct` | `connection/configuration.rs`：打开 `enable-code-of-conduct` 时，标签之后、资源包之前按玩家语言发一份（`code_of_conduct.rs` 开服时读 `codeofconduct/`） |
+| 阶段 | 方向 | ID | 包 | Bamboo 状态 | 官方独立服时机或处理 | Bamboo 处理结果或发送位置 |
+|---|---|---:|---|---|---|---|
+| configuration | clientbound | 0 | `cookie_request` | 从不发 | 不适用，没有请求点 | 没有发送点 |
+| configuration | clientbound | 1 | `custom_payload` | 会发 | 配置开始时告知服务端品牌 | `server.rs` 发送品牌，支持插件通道。归插件事件分支 |
+| configuration | clientbound | 2 | `disconnect` | 会发 | 配置失败、拒绝必需包或连接超时 | `connection/configuration.rs` |
+| configuration | clientbound | 3 | `finish_configuration` | 会发 | 配置任务完成后要求切换到游戏 | `connection/configuration.rs` |
+| configuration | clientbound | 4 | `keep_alive` | 会发 | 配置开始后每 15 秒探测，发出终止包后停止 | `connection/configuration.rs` 从等待已知包到发出配置结束包前 |
+| configuration | clientbound | 5 | `ping` | 从不发 | 不适用，没有发送点 | 没有发送点 |
+| configuration | clientbound | 6 | `reset_chat` | 从不发 | 不适用，没有发送点 | 没有发送点 |
+| configuration | clientbound | 7 | `registry_data` | 会发 | 客户端确认已知包后下发注册表及缺少的条目内容 | `datapack/world_registries.rs` 打开世界时编好，`connection/configuration.rs` 发。归数据包注册表分支 |
+| configuration | clientbound | 8 | `resource_pack_pop` | 从不发 | 不适用，仅开发命令可在游戏阶段撤包 | 未启用开发命令 |
+| configuration | clientbound | 9 | `resource_pack_push` | 会发 | 配置了服务器资源包时，在结束配置前推送 | `server.rs`（配了 `resource-pack` 时） |
+| configuration | clientbound | 10 | `post_effects` | 从不发 | 不适用，仅游戏阶段按玩家状态发送 | 仅在游戏阶段发送 |
+| configuration | clientbound | 11 | `store_cookie` | 从不发 | 不适用，没有写入点 | 没有发送点 |
+| configuration | clientbound | 12 | `transfer` | 从不发 | 不适用，转服命令只发给游戏阶段的玩家 | 仅在游戏阶段发送 |
+| configuration | clientbound | 13 | `update_enabled_features` | 会发 | 配置开始时声明启用的特性 | `server.rs`。归数据包注册表分支 |
+| configuration | clientbound | 14 | `update_tags` | 会发 | 注册表之后同步标签内容 | `datapack/network.rs`。归数据包注册表分支 |
+| configuration | clientbound | 15 | `select_known_packs` | 会发 | 注册表同步任务开始时询问已知包 | `server.rs`。归数据包注册表分支 |
+| configuration | clientbound | 16 | `custom_report_details` | 从不发 | 不适用，没有发送点 | 没有发送点 |
+| configuration | clientbound | 17 | `server_links` | 会发 | 配置开始时发送非空服务器链接表 | `server.rs`（配了服务器链接时） |
+| configuration | clientbound | 18 | `clear_dialog` | 从不发 | 不适用，清除对话框命令仅面向游戏阶段 | 仅在游戏阶段发送 |
+| configuration | clientbound | 19 | `show_dialog` | 从不发 | 不适用，仅开发命令可在配置阶段显示对话框 | 仅在游戏阶段发送 |
+| configuration | clientbound | 20 | `code_of_conduct` | 会发 | 启用准则且找到适用文本时，在资源包之前要求接受 | `connection/configuration.rs`，打开 `enable-code-of-conduct` 时，标签之后、资源包之前按玩家语言发一份（`code_of_conduct.rs` 开服时读 `codeofconduct/`） |
 
 ### 2.3 play
 
-「方块层效果」是 `mc-bamboo-blocks` 产生的 `Effect`，游戏层在 `interaction::send_effects` 里编成包。不发的包的说明见第 3 节。
+| 阶段 | 方向 | ID | 包 | Bamboo 状态 | 官方独立服时机或处理 | Bamboo 处理结果或发送位置 |
+|---|---|---:|---|---|---|---|
+| play | clientbound | 0 | `bundle_delimiter` | 会发 | 实体配对或联动变化时标记一组包的起止 | `entity_tracking`（配对时把实体的全部包包成一组） |
+| play | clientbound | 1 | `add_entity` | 会发 | 开始跟踪实体时发送生成信息 | `entity_sync`、`entity_tracking` |
+| play | clientbound | 2 | `animate` | 会发 | 暴击、魔法暴击和玩家起床 | `player_attack`、`sleep` |
+| play | clientbound | 3 | `award_stats` | 会发 | 玩家请求统计时发送待同步条目 | `chat` |
+| play | clientbound | 4 | `block_changed_ack` | 会发 | 处理完方块预测请求后确认最大序号 | `interaction`、`interaction/mining` |
+| play | clientbound | 5 | `block_destruction` | 会发 | 附近玩家可见的挖掘裂纹进度变化 | `interaction/mining` |
+| play | clientbound | 6 | `block_entity_data` | 会发 | 方块实体更新或打开需要数据的编辑界面 | `block_items`、`chunk_broadcast`、`command_block`、`sign` |
+| play | clientbound | 7 | `block_event` | 会发 | 方块事件执行成功后通知附近玩家 | 方块层效果经 `interaction::send_effects` |
+| play | clientbound | 8 | `block_update` | 会发 | 单个方块改变、交互纠正或下落方块落地 | `chunk_broadcast`、`interaction`、`interaction/mining`、`player_move`、`sign` |
+| play | clientbound | 9 | `boss_event` | 会发 | 首领条新增、移除或属性改变 | `dragon_fight`、`wither_boss`、`raid`、`scoreboard/boss` |
+| play | clientbound | 10 | `change_difficulty` | 会发 | 进服、重生、换维或难度与锁定状态改变 | `command/world_settings`、`global`、`player_respawn`、`world`、`world/island_inbound` |
+| play | clientbound | 11 | `chunk_batch_finished` | 会发 | 批次末尾报告实际区块数 | `chunk_tracking`、`links`、`outgoing` |
+| play | clientbound | 12 | `chunk_batch_start` | 会发 | 开始发送本批区块 | `chunk_tracking` |
+| play | clientbound | 13 | `chunks_biomes` | 会发 | 修改生物群系后重发受影响区块的群系数据 | `command/fillbiome` |
+| play | clientbound | 14 | `clear_titles` | 会发 | 清除或重置标题 | `command/title` |
+| play | clientbound | 15 | `command_suggestions` | 会发 | 有命令补全结果时按事务 ID 返回 | `command/mod`。归进度命令分支 |
+| play | clientbound | 16 | `commands` | 会发 | 进服、权限变化或重载时同步可见命令树 | `command`（进服、权限变化、数据包重载）。归进度命令分支 |
+| play | clientbound | 17 | `container_close` | 会发 | 服务端关闭玩家容器 | `container`、`menu`、`lectern` 等（服务端关界面） |
+| play | clientbound | 18 | `container_set_content` | 会发 | 初始化菜单或全量纠正槽位及光标 | `lectern`、`menu`、`menu/station`、`player_respawn` |
+| play | clientbound | 19 | `container_set_data` | 会发 | 菜单同步数值变化 | `lectern`、`menu/station` |
+| play | clientbound | 20 | `container_set_slot` | 会发 | 单个容器槽位或合成结果发生变化 | `book`、`interaction/mining`、`inventory`、`lectern`、`menu` 等 |
+| play | clientbound | 21 | `cookie_request` | 从不发 | 不适用，没有请求点 | 没有发送点 |
+| play | clientbound | 22 | `cooldown` | 会发 | 物品冷却开始或结束 | `cooldowns`（物品冷却）。归战斗物品分支 |
+| play | clientbound | 23 | `custom_chat_completions` | 从不发 | 不适用，没有发送点 | 没有发送点 |
+| play | clientbound | 24 | `custom_payload` | 扩展发送 | 不适用，品牌仅在配置阶段发送 | `plugin`（插件通道）。归插件事件分支 |
+| play | clientbound | 25 | `damage_event` | 会发 | 广播实体所受伤害的来源 | `entity_tracking`（实体层受伤）、`player_hurt`。归战斗物品分支 |
+| play | clientbound | 26 | `debug/block_value` | 从不发 | 订阅方块调试值的OP 收到更新或清除 | 未提供 F3 数据，见第 3 节 |
+| play | clientbound | 27 | `debug/chunk_value` | 从不发 | 订阅追踪区块调试值的OP 收到更新 | 未提供 F3 数据，见第 3 节 |
+| play | clientbound | 28 | `debug/entity_value` | 从不发 | 订阅实体调试值的OP 收到更新或清除 | 未提供 F3 数据，见第 3 节 |
+| play | clientbound | 29 | `debug/event` | 从不发 | 向订阅并跟踪目标的 OP 广播调试事件 | 未提供 F3 数据，见第 3 节 |
+| play | clientbound | 30 | `debug_sample` | 从不发 | 向订阅独立服刻耗时的 OP 发送采样 | 未提供 F3 数据，见第 3 节 |
+| play | clientbound | 31 | `delete_chat` | 从不发 | 不适用，没有发送点 | 有编码器，没有发送点 |
+| play | clientbound | 32 | `disconnect` | 会发 | 被踢出、停服、协议错误或超时 | `links`（踢出、关服、超时）、`movement`、`chunk_tracking` |
+| play | clientbound | 33 | `disguised_chat` | 会发 | 发送无需玩家签名的伪装聊天 | `command/players` |
+| play | clientbound | 34 | `entity_event` | 会发 | 实体状态事件、玩家权限或规则相关状态变化 | 方块层效果经 `interaction::send_effects`，以及实体层和玩家模块 |
+| play | clientbound | 35 | `entity_position_sync` | 会发 | 相对移动无法表达、强制同步或实体停止特殊移动 | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
+| play | clientbound | 36 | `explode` | 会发 | 爆炸后通知附近玩家效果及个人冲量 | 方块层效果经 `interaction::send_effects`（`entity/explosion`） |
+| play | clientbound | 37 | `add_transient_block` | 会发 | 成功放置下落方块后，紧随单方块更新，早于移除实体 | `interaction::send_effects` 按实体跟踪者发送落点和实际状态，保留刻末区块广播 |
+| play | clientbound | 38 | `forget_level_chunk` | 会发 | 玩家停止跟踪已发送的区块 | `chunk_tracking` |
+| play | clientbound | 39 | `game_event` | 会发 | 开始等待区块、天气、游戏模式等客户端事件 | `region`（进服）、`player_respawn`、`world`（天气、开始等待区块）、方块层效果 |
+| play | clientbound | 40 | `game_rule_values` | 会发 | 玩家查询或修改游戏规则 | `gamerules` |
+| play | clientbound | 41 | `game_test_highlight_pos` | 会发 | 测试命令标记目标位置 | `command/test` |
+| play | clientbound | 42 | `mount_screen_open` | 会发 | 打开马科或鹦鹉螺坐骑物品栏 | `menu/station/mount` |
+| play | clientbound | 43 | `hurt_animation` | 会发 | 播放受击方向动画 | `player_hurt` |
+| play | clientbound | 44 | `initialize_border` | 会发 | 进入维度时发送边界全量参数 | `player_respawn`、`region` |
+| play | clientbound | 45 | `keep_alive` | 会发 | 公共监听器定期发心跳，等待回显 | 连接任务（`connection/play`） |
+| play | clientbound | 46 | `level_chunk_with_light` | 会发 | 批量发送玩家新跟踪的区块和光照 | `chunk_encoding`、`chunk_tracking`、`links` |
+| play | clientbound | 47 | `level_event` | 会发 | 触发局部或全局世界事件 | 方块层效果经 `interaction::send_effects` |
+| play | clientbound | 48 | `level_particles` | 会发 | 向可见范围内的玩家发送粒子效果 | `command/particle`、`entity_tracking`、`interaction` 等 |
+| play | clientbound | 49 | `light_update` | 会发 | 已跟踪区块中有光照分段变更 | `light_updates` |
+| play | clientbound | 50 | `login` | 会发 | 玩家加入世界，初始化游戏状态 | `region`（进服） |
+| play | clientbound | 51 | `low_disk_space_warning` | 会发 | 保存世界或区块读写失败时，可用空间低于 64 MiB，通知权限至少 3 的玩家 | `chunk_io` 异步查世界卷，`world` 记警告并按权限发空包。查询失败时跳过 |
+| play | clientbound | 52 | `map_item_data` | 会发 | 玩家持有或观察的地图有待同步标记或像素 | `map` |
+| play | clientbound | 53 | `merchant_offers` | 会发 | 打开交易或刷新商人报价 | `merchant`。归实体村庄分支 |
+| play | clientbound | 54 | `move_entity_pos` | 会发 | 实体仅有可用相对位移表示的位置改变 | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
+| play | clientbound | 55 | `move_entity_pos_rot` | 会发 | 实体相对位置及朝向一起改变 | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
+| play | clientbound | 56 | `move_minecart_along_track` | 从不发 | 仅启用新矿车实验时同步沿轨插值步骤 | 未实现新矿车实验，默认矿车沿用实体移动包。归实体村庄分支 |
+| play | clientbound | 57 | `move_entity_rot` | 会发 | 实体朝向改变或乘客转向 | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
+| play | clientbound | 58 | `move_vehicle` | 会发 | 服务端纠正玩家控制的载具位置 | `riding`（服务端拉回坐骑） |
+| play | clientbound | 59 | `open_book` | 会发 | 打开手持成书 | `book` |
+| play | clientbound | 60 | `open_screen` | 会发 | 打开普通菜单，给出类型和标题 | `boat_facts`、`lectern`、`menu`、`menu/station`、`merchant` |
+| play | clientbound | 61 | `open_sign_editor` | 会发 | 开始编辑告示牌指定面 | 方块层效果经 `interaction::send_effects`（告示牌） |
+| play | clientbound | 62 | `ping` | 从不发 | 不适用，没有发送点 | 没有发送点 |
+| play | clientbound | 63 | `pong_response` | 会发 | 游戏阶段收到延迟测量请求 | 连接任务 |
+| play | clientbound | 64 | `place_ghost_recipe` | 会发 | 配方放置请求缺材料时展示空缺槽 | `menu/station/place` |
+| play | clientbound | 65 | `player_abilities` | 会发 | 进服、传送或飞行等能力变化 | `command/players`、`region`、`world/island_inbound` |
+| play | clientbound | 66 | `player_chat` | 会发 | 发送带玩家身份及签名上下文的聊天 | `chat`（签名聊天）、`plugin/chat_format` |
+| play | clientbound | 67 | `player_combat_end` | 会发 | 玩家离开战斗 | `player_death`。归战斗物品分支 |
+| play | clientbound | 68 | `player_combat_enter` | 会发 | 玩家进入战斗 | `player_hurt`。归战斗物品分支 |
+| play | clientbound | 69 | `player_combat_kill` | 会发 | 玩家死亡，发送死亡消息 | `player_death`。归战斗物品分支 |
+| play | clientbound | 70 | `player_info_remove` | 会发 | 玩家离服，移除名单条目 | `global` |
+| play | clientbound | 71 | `player_info_update` | 会发 | 玩家加入、延迟刷新、会话或名单属性更新 | `global` |
+| play | clientbound | 72 | `player_look_at` | 会发 | 要求玩家看向指定点或实体 | `command/rotate` |
+| play | clientbound | 73 | `player_position` | 会发 | 初始定位、玩家传送或移动纠正 | `movement`、`player_move` |
+| play | clientbound | 74 | `player_rotation` | 会发 | 强制旋转玩家视角 | `command/rotate` |
+| play | clientbound | 75 | `recipe_book_add` | 会发 | 初始化配方书或新解锁配方 | `recipe_book` |
+| play | clientbound | 76 | `recipe_book_remove` | 会发 | 撤销已解锁配方 | `recipe_book` |
+| play | clientbound | 77 | `recipe_book_settings` | 会发 | 初始化配方书时同步展开和筛选状态 | `recipe_book` |
+| play | clientbound | 78 | `remove_entities` | 会发 | 停止与实体配对 | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
+| play | clientbound | 79 | `remove_mob_effect` | 会发 | 玩家或其坐骑失去效果 | `player_effects`、`riding` |
+| play | clientbound | 80 | `reset_score` | 会发 | 清除指定分数或移除计分对象 | `scoreboard`（含插件计分板接口） |
+| play | clientbound | 81 | `resource_pack_pop` | 从不发 | 不适用，仅开发命令撤包 | 未启用开发命令 |
+| play | clientbound | 82 | `resource_pack_push` | 从不发 | 不适用，游戏内推包仅有开发命令 | 只在配置阶段推送服务器资源包 |
+| play | clientbound | 83 | `post_effects` | 会发 | 玩家后处理效果列表变化 | `command/posteffect`、`player_effects` |
+| play | clientbound | 84 | `respawn` | 会发 | 死亡重生或切换维度 | `player_respawn`、`dimension_change`、`world/transits` |
+| play | clientbound | 85 | `rotate_head` | 会发 | 实体头部角度改变 | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
+| play | clientbound | 86 | `section_blocks_update` | 会发 | 同一区块段内多个方块变化 | `chunk_broadcast` |
+| play | clientbound | 87 | `select_advancements_tab` | 会发 | 选中的进度标签改变 | `advancements`。归进度命令分支 |
+| play | clientbound | 88 | `server_data` | 会发 | 向玩家同步服务器简介和图标 | `world`（进服时、`/motd` 变化时） |
+| play | clientbound | 89 | `set_action_bar_text` | 会发 | 标题命令写入动作栏 | `command/title`、`plugin/context` |
+| play | clientbound | 90 | `set_border_center` | 会发 | 世界边界中心改变 | `command/world_border` |
+| play | clientbound | 91 | `set_border_lerp_size` | 会发 | 开始渐变边界大小 | `command/world_border` |
+| play | clientbound | 92 | `set_border_size` | 会发 | 世界边界大小立即改变 | `command/world_border` |
+| play | clientbound | 93 | `set_border_warning_delay` | 会发 | 边界警告提前时间改变 | `command/world_border` |
+| play | clientbound | 94 | `set_border_warning_distance` | 会发 | 边界警告距离改变 | `command/world_border` |
+| play | clientbound | 95 | `set_camera` | 会发 | 旁观者切换观察目标或返回自己 | `camera` |
+| play | clientbound | 96 | `set_chunk_cache_center` | 会发 | 区块跟踪视图的中心改变 | `chunk_tracking` |
+| play | clientbound | 97 | `set_chunk_cache_radius` | 会发 | 运行中更改服务端视距 | `management`（管理协议改视距时广播原值，`PlayerList.setViewDistance`，各维度夹到 2..=32 后改票、重算玩家视野） |
+| play | clientbound | 98 | `set_cursor_item` | 会发 | 玩家光标携带物品变化 | `menu`、`menu/station` |
+| play | clientbound | 99 | `set_default_spawn_position` | 会发 | 进入维度、重生或默认重生位置改变 | `command/world_settings`、`global`、`player_respawn`、`region` |
+| play | clientbound | 100 | `set_display_objective` | 会发 | 计分板显示槽开始或停止显示目标 | `scoreboard/mod` |
+| play | clientbound | 101 | `set_entity_data` | 会发 | 实体配对时发非默认值，后续发脏数据 | `entity_tracking`（配对和脏数据）、`region`（进服）、`player_respawn` |
+| play | clientbound | 102 | `set_entity_link` | 会发 | 拴绳连接、解除或开始配对 | `entity_tracking` |
+| play | clientbound | 103 | `set_entity_motion` | 会发 | 实体速度变化或玩家受到冲量 | `entity_sync`、`entity_tracking`、`entity_tracking/reference`、`player_attack`、`player_hurt` |
+| play | clientbound | 104 | `set_equipment` | 会发 | 实体配对或穿戴装备变化 | `entity_tracking`、`interaction/mining`、`player_respawn`。归战斗物品分支 |
+| play | clientbound | 105 | `set_experience` | 会发 | 经验值变化或玩家重生 | `experience`、`player_respawn` |
+| play | clientbound | 106 | `set_health` | 会发 | 玩家生命值、饥饿或饱和状态变化 | `player_hurt`、玩家刻 |
+| play | clientbound | 107 | `set_held_slot` | 会发 | 进服、重生或服务端纠正选中槽 | `inventory`、`region`（进服）、`player_respawn` |
+| play | clientbound | 108 | `set_objective` | 会发 | 计分目标开始跟踪、修改或移除 | `scoreboard/mod` |
+| play | clientbound | 109 | `set_passengers` | 会发 | 实体配对或乘客关系改变 | `entity_tracking`、`entity_tracking/reference`、`riding` |
+| play | clientbound | 110 | `set_player_inventory` | 会发 | 直接更新玩家背包内指定格 | `command/enchant`、`menu` |
+| play | clientbound | 111 | `set_player_team` | 会发 | 队伍创建、资料或成员变化，以及全量初始化 | `scoreboard/mod` |
+| play | clientbound | 112 | `set_score` | 会发 | 开始跟踪计分目标或分数改变 | `scoreboard`（含插件计分板接口） |
+| play | clientbound | 113 | `set_simulation_distance` | 会发 | 运行中更改模拟距离 | `management`（管理协议改模拟距离时广播，`PlayerList.setSimulationDistance`） |
+| play | clientbound | 114 | `set_subtitle_text` | 会发 | 标题命令设置副标题 | `command/title`、`plugin/context` |
+| play | clientbound | 115 | `set_time` | 会发 | 强制同步时间或世界时钟管理器发全量与增量 | `player_respawn`、`region`、`world` |
+| play | clientbound | 116 | `set_title_text` | 会发 | 标题命令设置主标题 | `command/title`、`plugin/context` |
+| play | clientbound | 117 | `set_titles_animation` | 会发 | 标题命令更改淡入、停留和淡出时间 | `command/title` |
+| play | clientbound | 118 | `sound_entity` | 会发 | 播放跟随实体的声音 | `entity_tracking`、`interaction`、`player_horn` |
+| play | clientbound | 119 | `sound` | 会发 | 播放指定位置的声音 | 方块层效果经 `interaction::send_effects`，以及实体层和玩家模块 |
+| play | clientbound | 120 | `start_configuration` | 从不发 | 不适用，仅开发命令请求重新进入配置 | 未启用开发命令 |
+| play | clientbound | 121 | `stop_sound` | 会发 | 停止符合声源或声音标识符条件的播放 | `command/stopsound` |
+| play | clientbound | 122 | `store_cookie` | 从不发 | 不适用，没有写入点 | 没有发送点 |
+| play | clientbound | 123 | `swing_animation` | 会发 | 生物挥手或执行挥手命令 | `entity_sync`、`command/swing` |
+| play | clientbound | 124 | `system_chat` | 会发 | 服务端通知、命令反馈或系统消息 | `chat`、`command/*`、`advancements` 等 |
+| play | clientbound | 125 | `tab_list` | 扩展发送 | 不适用，独立服没有名单页眉页脚发送点 | `global_port` 按插件请求更新页眉页脚。归插件事件分支 |
+| play | clientbound | 126 | `tag_query` | 会发 | 回应有权限的实体或方块实体数据查询 | `entity_pick` |
+| play | clientbound | 127 | `take_item_entity` | 会发 | 实体拾取掉落物或经验 | 实体层（拾取）经 `entity_tracking` |
+| play | clientbound | 128 | `teleport_entity` | 会发 | 同维传送时通知玩家乘客和符合条件的跟踪者 | `command/teleport` 的 `send_teleport_entity`，官方只在 `Entity.teleportSameDimension` 里发（`sendTeleportTransitionToPlayers`），收件人是玩家乘客（控制者收传送本身，其余收绝对状态），以及没有同步间隔或两边都模拟移动的实体的观察者。Bamboo 的同维度非玩家传送都走这里，`/tp`、`/spreadplayers`、末地折跃门（实体、玩家骑着的载具、珍珠）和珍珠命中后传送非玩家主人。`randomTeleport`（紫颂果、末影人）走 `teleportTo(x, y, z)`，不发。珍珠传送玩家主人时给本人发 `player_position` |
+| play | clientbound | 129 | `test_instance_block_status` | 会发 | 回应测试实例方块查询和操作结果 | `test_block_editor` |
+| play | clientbound | 130 | `ticking_state` | 会发 | 进服或刻速、冻结状态变化 | `command/tick`、`tick_rate` |
+| play | clientbound | 131 | `ticking_step` | 会发 | 进服时有剩余步数，或步进状态变化 | `command/tick`、`tick_rate` |
+| play | clientbound | 132 | `transfer` | 会发 | 转服命令指定目标地址和端口 | `command/admin`（`/transfer`）、`links` |
+| play | clientbound | 133 | `update_advancements` | 会发 | 初始化或刷新进度、完成状态及提示 | `advancements`。归进度命令分支 |
+| play | clientbound | 134 | `update_attributes` | 会发 | 实体配对或可同步属性改变 | `entity_tracking`、`player_attributes`、`region`（进服） |
+| play | clientbound | 135 | `update_mob_effect` | 会发 | 玩家进服、获得或刷新效果，以及向乘客同步坐骑效果 | `player_effects`、`riding` |
+| play | clientbound | 136 | `update_recipes` | 会发 | 进服或资源重载后同步配方属性和切石选项 | `recipe_book`。归数据包注册表分支 |
+| play | clientbound | 137 | `update_tags` | 会发 | 资源重载后重新同步标签 | `datapack/network`。归数据包注册表分支 |
+| play | clientbound | 138 | `projectile_power` | 会发 | 火球类射弹速度更新时与速度包成组发送，配对不单发 | `entity_tracking` 在火球类射弹的速度变化时与 `set_entity_motion` 同组发送 |
+| play | clientbound | 139 | `custom_report_details` | 从不发 | 不适用，没有发送点 | 没有发送点 |
+| play | clientbound | 140 | `server_links` | 从不发 | 不适用，链接表只在配置时发送 | 只在配置阶段发送链接 |
+| play | clientbound | 141 | `waypoint` | 会发 | 新增、更新或移除玩家定位栏的目标 | `command/waypoint`、`waypoints` |
+| play | clientbound | 142 | `clear_dialog` | 会发 | 命令清除对话框 | `command/dialog` |
+| play | clientbound | 143 | `show_dialog` | 会发 | 打开玩家对话框 | `command/dialog` |
 
-| ID | 包 | Bamboo 在哪发 |
-|---|---|---|
-| 0 | `bundle_delimiter` | `entity_tracking`（配对时把实体的全部包包成一组） |
-| 1 | `add_entity` | `entity_sync`、`entity_tracking` |
-| 2 | `animate` | `player_attack`、`sleep` |
-| 3 | `award_stats` | `chat` |
-| 4 | `block_changed_ack` | `interaction`、`interaction/mining` |
-| 5 | `block_destruction` | `interaction/mining` |
-| 6 | `block_entity_data` | `block_items`、`chunk_broadcast`、`command_block`、`sign` |
-| 7 | `block_event` | 方块层效果经 `interaction::send_effects` |
-| 8 | `block_update` | `chunk_broadcast`、`interaction`、`interaction/mining`、`player_move`、`sign` |
-| 9 | `boss_event` | `dragon_fight`、`wither_boss`、`raid`、`scoreboard/boss` |
-| 10 | `change_difficulty` | `command/world_settings`、`global`、`player_respawn`、`world`、`world/island_inbound` |
-| 11 | `chunk_batch_finished` | `chunk_tracking`、`links`、`outgoing` |
-| 12 | `chunk_batch_start` | `chunk_tracking` |
-| 13 | `chunks_biomes` | `command/fillbiome` |
-| 14 | `clear_titles` | `command/title` |
-| 15 | `command_suggestions` | `command/mod` |
-| 16 | `commands` | `command`（进服、权限变化、数据包重载） |
-| 17 | `container_close` | `container`、`menu`、`lectern` 等（服务端关界面） |
-| 18 | `container_set_content` | `lectern`、`menu`、`menu/station`、`player_respawn` |
-| 19 | `container_set_data` | `lectern`、`menu/station` |
-| 20 | `container_set_slot` | `book`、`interaction/mining`、`inventory`、`lectern`、`menu` 等 |
-| 21 | `cookie_request` | 不发，见 3.3 |
-| 22 | `cooldown` | `cooldowns`（物品冷却） |
-| 23 | `custom_chat_completions` | 不发，见 3.3 |
-| 24 | `custom_payload` | `plugin`（插件通道） |
-| 25 | `damage_event` | `entity_tracking`（实体层受伤）、`player_hurt` |
-| 26 | `debug/block_value` | 不发，见 3.2 |
-| 27 | `debug/chunk_value` | 不发，见 3.2 |
-| 28 | `debug/entity_value` | 不发，见 3.2 |
-| 29 | `debug/event` | 不发，见 3.2 |
-| 30 | `debug_sample` | 不发，见 3.2 |
-| 31 | `delete_chat` | 不发，见 3.3 |
-| 32 | `disconnect` | `links`（踢出、关服、超时）、`movement`、`chunk_tracking` |
-| 33 | `disguised_chat` | `command/players` |
-| 34 | `entity_event` | 方块层效果经 `interaction::send_effects`，以及实体层和玩家模块 |
-| 35 | `entity_position_sync` | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
-| 36 | `explode` | 方块层效果经 `interaction::send_effects`（`entity/explosion`） |
-| 37 | `add_transient_block` | 不发，见 3.1 |
-| 38 | `forget_level_chunk` | `chunk_tracking` |
-| 39 | `game_event` | `region`（进服）、`player_respawn`、`world`（天气、开始等待区块）、方块层效果 |
-| 40 | `game_rule_values` | `gamerules` |
-| 41 | `game_test_highlight_pos` | `command/test` |
-| 42 | `mount_screen_open` | `menu/station/mount` |
-| 43 | `hurt_animation` | `player_hurt` |
-| 44 | `initialize_border` | `player_respawn`、`region` |
-| 45 | `keep_alive` | 连接任务（`connection/play`） |
-| 46 | `level_chunk_with_light` | `chunk_encoding`、`chunk_tracking`、`links` |
-| 47 | `level_event` | 方块层效果经 `interaction::send_effects` |
-| 48 | `level_particles` | `command/particle`、`entity_tracking`、`interaction` 等 |
-| 49 | `light_update` | `light_updates` |
-| 50 | `login` | `region`（进服） |
-| 51 | `low_disk_space_warning` | 不发，见 3.1 |
-| 52 | `map_item_data` | `map` |
-| 53 | `merchant_offers` | `merchant` |
-| 54 | `move_entity_pos` | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
-| 55 | `move_entity_pos_rot` | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
-| 56 | `move_minecart_along_track` | 不发，见 3.2 |
-| 57 | `move_entity_rot` | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
-| 58 | `move_vehicle` | `riding`（服务端拉回坐骑） |
-| 59 | `open_book` | `book` |
-| 60 | `open_screen` | `boat_facts`、`lectern`、`menu`、`menu/station`、`merchant` |
-| 61 | `open_sign_editor` | 方块层效果经 `interaction::send_effects`（告示牌） |
-| 62 | `ping` | 不发，见 3.3 |
-| 63 | `pong_response` | 连接任务 |
-| 64 | `place_ghost_recipe` | `menu/station/place` |
-| 65 | `player_abilities` | `command/players`、`region`、`world/island_inbound` |
-| 66 | `player_chat` | `chat`（签名聊天）、`plugin/chat_format` |
-| 67 | `player_combat_end` | `player_death` |
-| 68 | `player_combat_enter` | `player_hurt` |
-| 69 | `player_combat_kill` | `player_death` |
-| 70 | `player_info_remove` | `global` |
-| 71 | `player_info_update` | `global` |
-| 72 | `player_look_at` | `command/rotate` |
-| 73 | `player_position` | `movement`、`player_move` |
-| 74 | `player_rotation` | `command/rotate` |
-| 75 | `recipe_book_add` | `recipe_book` |
-| 76 | `recipe_book_remove` | `recipe_book` |
-| 77 | `recipe_book_settings` | `recipe_book` |
-| 78 | `remove_entities` | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
-| 79 | `remove_mob_effect` | `player_effects`、`riding` |
-| 80 | `reset_score` | `scoreboard`（含插件计分板接口） |
-| 81 | `resource_pack_pop` | 不发，见 3.2 |
-| 82 | `resource_pack_push` | Play 里不发。官方 Play 里只有开发环境的 `/serverpack` 会发；`server.properties` 的资源包在配置阶段推送（2.2） |
-| 83 | `post_effects` | `command/posteffect`、`player_effects` |
-| 84 | `respawn` | `player_respawn`、`dimension_change`、`world/transits` |
-| 85 | `rotate_head` | `entity_sync`、`entity_tracking`、`entity_tracking/reference` |
-| 86 | `section_blocks_update` | `chunk_broadcast` |
-| 87 | `select_advancements_tab` | `advancements` |
-| 88 | `server_data` | `world`（进服时、`/motd` 变化时） |
-| 89 | `set_action_bar_text` | `command/title`、`plugin/context` |
-| 90 | `set_border_center` | `command/world_border` |
-| 91 | `set_border_lerp_size` | `command/world_border` |
-| 92 | `set_border_size` | `command/world_border` |
-| 93 | `set_border_warning_delay` | `command/world_border` |
-| 94 | `set_border_warning_distance` | `command/world_border` |
-| 95 | `set_camera` | `camera` |
-| 96 | `set_chunk_cache_center` | `chunk_tracking` |
-| 97 | `set_chunk_cache_radius` | `management`（管理协议改视距时广播原值，`PlayerList.setViewDistance`；各维度夹到 2..=32 后改票、重算玩家视野） |
-| 98 | `set_cursor_item` | `menu`、`menu/station` |
-| 99 | `set_default_spawn_position` | `command/world_settings`、`global`、`player_respawn`、`region` |
-| 100 | `set_display_objective` | `scoreboard/mod` |
-| 101 | `set_entity_data` | `entity_tracking`（配对和脏数据）、`region`（进服）、`player_respawn` |
-| 102 | `set_entity_link` | `entity_tracking` |
-| 103 | `set_entity_motion` | `entity_sync`、`entity_tracking`、`entity_tracking/reference`、`player_attack`、`player_hurt` |
-| 104 | `set_equipment` | `entity_tracking`、`interaction/mining`、`player_respawn` |
-| 105 | `set_experience` | `experience`、`player_respawn` |
-| 106 | `set_health` | `player_hurt`、玩家刻 |
-| 107 | `set_held_slot` | `inventory`、`region`（进服）、`player_respawn` |
-| 108 | `set_objective` | `scoreboard/mod` |
-| 109 | `set_passengers` | `entity_tracking`、`entity_tracking/reference`、`riding` |
-| 110 | `set_player_inventory` | `command/enchant`、`menu` |
-| 111 | `set_player_team` | `scoreboard/mod` |
-| 112 | `set_score` | `scoreboard`（含插件计分板接口） |
-| 113 | `set_simulation_distance` | `management`（管理协议改模拟距离时广播，`PlayerList.setSimulationDistance`） |
-| 114 | `set_subtitle_text` | `command/title`、`plugin/context` |
-| 115 | `set_time` | `player_respawn`、`region`、`world` |
-| 116 | `set_title_text` | `command/title`、`plugin/context` |
-| 117 | `set_titles_animation` | `command/title` |
-| 118 | `sound_entity` | `entity_tracking`、`interaction`、`player_horn` |
-| 119 | `sound` | 方块层效果经 `interaction::send_effects`，以及实体层和玩家模块 |
-| 120 | `start_configuration` | 不发，见 3.2 |
-| 121 | `stop_sound` | `command/stopsound` |
-| 122 | `store_cookie` | 不发，见 3.3 |
-| 123 | `swing_animation` | `entity_sync`、`command/swing` |
-| 124 | `system_chat` | `chat`、`command/*`、`advancements` 等 |
-| 125 | `tab_list` | `global_port` |
-| 126 | `tag_query` | `entity_pick` |
-| 127 | `take_item_entity` | 实体层（拾取）经 `entity_tracking` |
-| 128 | `teleport_entity` | `command/teleport` 的 `send_teleport_entity`：官方只在 `Entity.teleportSameDimension` 里发（`sendTeleportTransitionToPlayers`），收件人是玩家乘客（控制者收传送本身，其余收绝对状态），以及没有同步间隔或两边都模拟移动的实体的观察者。Bamboo 的同维度非玩家传送都走这里：`/tp`、`/spreadplayers`、末地折跃门（实体、玩家骑着的载具、珍珠）和珍珠命中后传送非玩家主人。`randomTeleport`（紫颂果、末影人）走 `teleportTo(x, y, z)`，不发。珍珠传送玩家主人时给本人发 `player_position` |
-| 129 | `test_instance_block_status` | `test_block_editor` |
-| 130 | `ticking_state` | `command/tick`、`tick_rate` |
-| 131 | `ticking_step` | `command/tick`、`tick_rate` |
-| 132 | `transfer` | `command/admin`（`/transfer`）、`links` |
-| 133 | `update_advancements` | `advancements` |
-| 134 | `update_attributes` | `entity_tracking`、`player_attributes`、`region`（进服） |
-| 135 | `update_mob_effect` | `player_effects`、`riding` |
-| 136 | `update_recipes` | `recipe_book` |
-| 137 | `update_tags` | `datapack/network` |
-| 138 | `projectile_power` | `entity_tracking` 在火球类射弹的速度变化时与 `set_entity_motion` 同组发送 |
-| 139 | `custom_report_details` | 不发，见 3.3 |
-| 140 | `server_links` | Play 里不发。官方也只在配置阶段发（`ServerConfigurationPacketListenerImpl.startConfiguration`，2.2） |
-| 141 | `waypoint` | `command/waypoint`、`waypoints` |
-| 142 | `clear_dialog` | `command/dialog` |
-| 143 | `show_dialog` | `command/dialog` |
+## 3. 未收发的范围和扩展
 
----
-
-## 3. Bamboo 不发的包
-
-### 3.1 官方专用服在原版玩法里会发的
-
-| 包 | 官方什么时候发 | Bamboo |
-|---|---|---|
-| `add_transient_block` | 下落方块落地放成方块时（`FallingBlockEntity.tick`），先给跟踪这个实体的玩家发 `block_update`，再发这个包，然后实体才消失 | 不发。方块变化在这一刻末尾随区块广播发出（`block_update`），先于实体消失 |
-| `low_disk_space_warning` | 存档时发现磁盘空间不足（`DedicatedServer.sendLowDiskSpaceWarning`），只发给 OP | 不发。Bamboo 不查磁盘剩余空间 |
-
-### 3.2 只影响调试界面或开发环境
-
-| 包 | 官方什么时候发 |
-|---|---|
-| `debug/block_value`、`debug/chunk_value`、`debug/entity_value`、`debug/event` | 只发给发了 `debug_subscription_request` 的 OP（`ServerDebugSubscribers.hasRequiredPermissions`），给 F3 的调试渲染器用 |
-| `debug_sample` | 发给订阅了 `dedicated_server_tick_time` 的 OP，画 F3 里的服务端刻耗时图（`RemoteSampleLogger`） |
-| `start_configuration` | 只有开发环境的 `/debugconfig` 会让玩家回到配置阶段 |
-| `resource_pack_pop` | 只有开发环境的 `/serverpack` 会发 |
-| `move_minecart_along_track` | 只在实验性的新矿车行为（`minecart_improvements`）下由 `ServerEntity` 发，Bamboo 不支持这个实验 |
-
-### 3.3 官方服务端也不发
-
-`cookie_request`（login、configuration、play）、`store_cookie`、`custom_chat_completions`、`delete_chat`、`ping`（configuration、play）、`reset_chat`、`custom_report_details`。官方服务端 jar 里这些包没有构造点，只给模组和代理用。
+- **正常游戏**中，四阶段没有进不了连接任务的注册包。配置阶段的 `custom_payload`、配置和游戏的 `pong` 共三项，官方监听器也直接返回。游戏的 `debug_subscription_request` 是额外忽略的一项。
+- **独立服调试界面**有实际发送路径。`ServerDebugSubscribers.hasRequiredPermissions` 在独立服调用 `PlayerList.isOp`。按订阅及跟踪范围同步方块、区块、实体值和事件，`RemoteSampleLogger` 为订阅 `dedicated_server_tick_time` 的玩家提供刻耗时。Bamboo 不提供这五项 F3 输出。
+- **开发环境**的 `/debugconfig` 可以切回配置或向配置中的玩家显示对话框，`/serverpack` 可以推送、撤回资源包。两个命令的注册都受开发环境条件限制。发行版独立服不适用。
+- **实验矿车**的 `move_minecart_along_track` 只在 `ServerEntity.handleMinecartPosRot` 处理 `NewMinecartBehavior` 时发送，依赖 `minecart_improvements`。默认世界不走这条路径。
+- **扩展**包括登录代理查询、游戏插件通道和名单页眉页脚。官方没有对应的主动发送点。品牌、服务器链接和常规资源包推送在配置阶段发送。
+- **环境显示**使用 `registry_data`、`update_tags`、区块群系、时钟和天气。测试时间线只覆盖所在维度的服务端属性，没有临时改写客户端注册表的包。详见 [注册表同步](datapack-registry-sync.md)。
 
 ---
 

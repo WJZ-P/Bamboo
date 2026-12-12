@@ -11,9 +11,9 @@ use crate::extract::{
     BedRuleFact, BiomeClimateFact, Block, BlockField, BlockPredicate, CompostLayers,
     DamageConditionJson, DimensionFact, ExtractedIngredient, ExtractedPotionIngredient,
     ExtractedRecipe, ExtractedRecipeKind, ExtractedShape, ExtractedStack, FieldValue, GameRuleFact,
-    HeightmapType, Item, LevelValueJson, LootConditionJson, PostAttackEffectJson, Property,
-    PropertyKind, SlotRangeFact, StateProvider, TagGroup, TypedLevelJson, ValueEffectJson,
-    VersionData,
+    HeightmapType, Item, LevelValueJson, LootConditionJson, PacketReport, PostAttackEffectJson,
+    Property, PropertyKind, SlotRangeFact, StateProvider, TagGroup, TypedLevelJson,
+    ValueEffectJson, VersionData,
 };
 
 const HEADER: &str = "// 这个文件由 mc-bamboo-vanilla 生成，不要手动修改。\n\n";
@@ -63,7 +63,7 @@ pub fn write_all(data: &VersionData, output_dir: &Path) -> Result<(), String> {
     write_file(output_dir, "biomes.rs", &biomes_file(&data.biomes))?;
     write_file(output_dir, "mob_spawns.rs", &mob_spawns_file(data)?)?;
     write_file(output_dir, "version.rs", &version_file(data))?;
-    write_file(output_dir, "packets.rs", &packets_file(data))?;
+    write_file(output_dir, "packets.rs", &packets_file(&data.packets))?;
     write_file(output_dir, "blocks.rs", &blocks)?;
     write_file(output_dir, "poi.rs", &poi)?;
     write_file(
@@ -2434,9 +2434,9 @@ fn constant_name(identifier: &str) -> String {
     path.replace(['/', '.', '-', ':'], "_").to_uppercase()
 }
 
-fn packets_file(data: &VersionData) -> String {
+fn packets_file(packets: &BTreeMap<String, PacketReport>) -> String {
     let mut out = String::new();
-    for (state, directions) in &data.packets {
+    for (state, directions) in packets {
         let _ = writeln!(out, "pub mod {state} {{");
         for (direction, packets) in directions {
             let _ = writeln!(out, "    pub mod {direction} {{");
@@ -5910,6 +5910,35 @@ fn structure_map_tags_file(data: &VersionData) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_coverage_matches_the_generated_registry_in_both_directions() {
+        let mut packets = BTreeMap::<String, PacketReport>::new();
+        for line in include_str!("../../../docs/coverage.md").lines() {
+            let mut columns = line.split('|').map(str::trim).skip(1);
+            let (Some(state), Some(direction @ ("serverbound" | "clientbound"))) =
+                (columns.next(), columns.next())
+            else {
+                continue;
+            };
+            let protocol_id = columns.next().unwrap().parse().unwrap();
+            let name = columns.next().unwrap().trim_matches('`');
+            for _ in 0..3 {
+                assert!(!columns.next().unwrap().is_empty(), "{line}");
+            }
+            let entries = packets
+                .entry(state.to_owned())
+                .or_default()
+                .entry(direction.to_owned())
+                .or_default();
+            let entry = crate::extract::PacketEntry { protocol_id };
+            assert!(entries.insert(name.to_owned(), entry).is_none(), "{line}");
+        }
+        assert_eq!(
+            format!("{HEADER}{}", packets_file(&packets)),
+            include_str!("../../../crates/mc-bamboo-data/src/generated/packets.rs")
+        );
+    }
 
     /// 官方 26.3 运行时 `NormalNoise.Parameters.baseAmplitude` 的位模式，
     /// 由 `Double.doubleToRawLongBits` 读出。这几条是 17 位有效数字的十进制串，
