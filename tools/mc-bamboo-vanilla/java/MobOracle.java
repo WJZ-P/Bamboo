@@ -30912,6 +30912,7 @@ public final class MobOracle {
      */
     private static int playHappyGhastAi(Official official, Writer out, String only) throws Exception {
         String[] names = {"happy_ghast_ai_adult", "happy_ghast_ai_baby",
+                "happy_ghast_ai_tempt", "happy_ghast_ai_tempt_harnessed",
                 "happy_ghast_ai_grow", "happy_ghast_ai_still", "happy_ghast_ai_ride"};
         int cases = 0;
         int snowball = BuiltInRegistries.ITEM.getId(Items.SNOWBALL);
@@ -30985,21 +30986,31 @@ public final class MobOracle {
             if (tempt) {
                 player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SNOWBALL));
             }
-            if (name.equals("happy_ghast_ai_ride")) {
+            boolean follow = name.startsWith("happy_ghast_ai_tempt");
+            boolean harnessed = name.equals("happy_ghast_ai_tempt_harnessed");
+            if (name.equals("happy_ghast_ai_ride") || harnessed) {
                 ghast.setItemSlot(net.minecraft.world.entity.EquipmentSlot.BODY,
                         new ItemStack(Items.HARNESS.red()));
             }
 
             int ticks = switch (name) {
+                case "happy_ghast_ai_tempt", "happy_ghast_ai_tempt_harnessed" -> 156;
                 case "happy_ghast_ai_grow" -> 80;
                 case "happy_ghast_ai_still" -> 30;
                 case "happy_ghast_ai_ride" -> 30;
                 default -> 120;
             };
+            boolean followsHarness = false, followsSnowball = false;
             StringBuilder frames = new StringBuilder("[");
             for (int tick = 0; tick <= ticks; tick++) {
                 if (tick > 0) {
                     world.gameTime = START_TIME + tick;
+                    if (follow) {
+                        player.setPos(ghast.getX() + (tick < 12 ? 4.0 : 11.0), 72.0, ghast.getZ());
+                        if (tick == 1) player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.HARNESS.red()));
+                        if (tick == 30) player.setItemInHand(InteractionHand.MAIN_HAND, ItemStack.EMPTY);
+                        if (tick == 38) player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.SNOWBALL));
+                    }
                     if (name.equals("happy_ghast_ai_ride") && tick == 2) {
                         // 玩家上车：服务端 `startRiding` 会发一个传送包，夹具接住。
                         player.startRiding(ghast);
@@ -31019,8 +31030,15 @@ public final class MobOracle {
                         }
                     }
                 }
+                if (follow && runningGoals(ghast.getGoalSelector()).contains("ForNonPathfinders")) {
+                    followsHarness |= tick > 0 && tick < 30;
+                    followsSnowball |= tick >= 38;
+                }
                 if (tick > 0) frames.append(',');
                 frames.append(happyGhastAiFrame(ghast, player, name, tick));
+            }
+            if (follow && (followsHarness == harnessed || !followsSnowball)) {
+                throw new IllegalStateException(name + " unexpected harness or snowball response");
             }
             frames.append(']');
             out.write("{\"type\":\"happyGhastAi\",\"name\":" + jsonString(name)

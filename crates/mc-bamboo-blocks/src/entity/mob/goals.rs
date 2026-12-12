@@ -2311,11 +2311,12 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
                 return false;
             }
             let harnessed = super::happy_ghast::is_wearing_harness(mob);
-            if harnessed {
-                *player = super::goals::nearest_happy_ghast_tempting_player(me, mob, ctx);
-            } else {
-                *player = super::goals::nearest_tempting_player(me, mob, ctx, false);
-            }
+            *player = nearest_player_holding_tag(
+                me,
+                mob,
+                ctx,
+                super::happy_ghast::tempt_item_tag(harnessed),
+            );
             player.is_some()
         }
         Goal::HappyGhastFloatAround { .. } => {
@@ -3088,10 +3089,13 @@ fn can_use(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
             }
             // `SulfurCubeTemptGoal` 的 predicate：幼年认 `#sulfur_cube_food`
             // (slime_ball)，成年认 `#sulfur_cube_swallowable`。
-            let baby = mob.age < 0;
-            let found = nearest_sulfur_cube_tempting_player(me, mob, ctx, baby);
-            *player = found;
-            found.is_some()
+            let tag = if mob.age < 0 {
+                mc_bamboo_data::tags::item_tags::SULFUR_CUBE_FOOD
+            } else {
+                mc_bamboo_data::tags::item_tags::SULFUR_CUBE_SWALLOWABLE
+            };
+            *player = nearest_player_holding_tag(me, mob, ctx, tag);
+            player.is_some()
         }
         Goal::SulfurCubeSearchForItems { target } => {
             let state = &mob.sulfur_cube;
@@ -4325,9 +4329,7 @@ fn stop_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
         Goal::HappyGhastTempt {
             player, calm_down, ..
         } => {
-            // `TemptGoal.stop`：10 刻冷静期、清玩家、`setWait()`。
-            // `TemptGoal.stop`: a 10-tick calm-down, clear the player, `setWait()`.
-            *calm_down = 10;
+            *calm_down = reduced_tick_delay(100);
             *player = None;
             super::happy_ghast::tempt_stop(mob);
         }
@@ -4684,8 +4686,12 @@ fn tick_goal(goal: &mut Goal, me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Enti
                 return;
             };
             let eye = found.eye_position();
-            mob.look.set_look_at(eye.x, eye.y, eye.z, 10.0, 10.0);
-            super::happy_ghast::tempt_navigate(me, mob, eye, 1.0);
+            mob.look.set_look_at(eye.x, eye.y, eye.z, (super::control::MAX_HEAD_Y_ROT + 20) as f32, max_head_x_rot(mob));
+            if me.position.distance_to_sqr(found.position) < 7.0 * 7.0 {
+                super::happy_ghast::tempt_stop(mob);
+            } else {
+                super::happy_ghast::tempt_navigate(me, mob, eye, 1.0);
+            }
         }
         Goal::HappyGhastFloatAround { .. } => {}
         // 没有每刻逻辑的目标（`tick()` 是空方法）。
@@ -5800,26 +5806,19 @@ fn nearest_guardian_target_impl(
     found
 }
 
-/// `SulfurCubeTemptGoal` 的 `canUse`：按 `TEMPT_RANGE` 找拿着目标物品的最近玩家，
-/// 和平难度不参与（`TargetingConditions.forNonCombat` 不排除创造玩家，这里沿用）。
+/// 诱惑目标忽略视线，也允许创造玩家。
 ///
-/// `SulfurCubeTemptGoal.canUse`: nearest player holding the predicate item within
-/// `TEMPT_RANGE`. Creative players are not excluded.
-fn nearest_sulfur_cube_tempting_player(
+/// Temptation ignores line of sight and includes creative players.
+fn nearest_player_holding_tag(
     me: &Entity,
     mob: &mut Mob,
     ctx: &dyn EntityCtx,
-    baby: bool,
+    tag: mc_bamboo_data::ItemTag,
 ) -> Option<EntityUid> {
     let view = ctx.blocks();
     let range = mob
         .attributes
         .value(mc_bamboo_data::registries::attribute::TEMPT_RANGE);
-    let tag = if baby {
-        mc_bamboo_data::tags::item_tags::SULFUR_CUBE_FOOD
-    } else {
-        mc_bamboo_data::tags::item_tags::SULFUR_CUBE_SWALLOWABLE
-    };
     let mut best = f64::INFINITY;
     let mut found = None;
     view.for_each_player(&mut |player| {
@@ -5890,47 +5889,6 @@ pub(super) fn nearest_tempting_player(
         }
         let distance = player.position.distance_to_sqr(me.position);
         if best == -1.0 || distance < best {
-            best = distance;
-            found = Some(player.uid);
-        }
-    }
-    found
-}
-
-/// `HappyGhast.registerGoals` 的 `TemptGoal.ForNonPathfinders` predicate：
-/// 穿了挽具的成年认 `#happy_ghast_tempt_items`（雪球不认）。
-///
-/// The predicate of `TemptGoal.ForNonPathfinders` in `HappyGhast.registerGoals`:
-/// a harnessed adult follows `#happy_ghast_tempt_items` instead of snowballs.
-pub(super) fn nearest_happy_ghast_tempting_player(
-    me: &Entity,
-    mob: &mut Mob,
-    ctx: &dyn EntityCtx,
-) -> Option<EntityUid> {
-    let view = ctx.blocks();
-    let range = mob
-        .attributes
-        .value(mc_bamboo_data::registries::attribute::TEMPT_RANGE);
-    let tag = super::happy_ghast::tempt_item_tag(true);
-    let mut players = Vec::new();
-    view.for_each_player(&mut |player| players.push(*player));
-    let mut best = f64::INFINITY;
-    let mut found = None;
-    for player in players {
-        if player.spectator || !player.alive {
-            continue;
-        }
-        if ![player.main_hand, player.off_hand]
-            .into_iter()
-            .any(|item| crate::state::item_is_tagged(item, tag))
-        {
-            continue;
-        }
-        if !targeting_test(me, mob, view, &player, range, false, false) {
-            continue;
-        }
-        let distance = player.position.distance_to_sqr(me.position);
-        if distance < best {
             best = distance;
             found = Some(player.uid);
         }

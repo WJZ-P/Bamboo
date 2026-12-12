@@ -1165,14 +1165,14 @@ pub fn is_food(item: i32) -> bool {
     item_is_tagged(item, item_tags::HAPPY_GHAST_FOOD)
 }
 
-/// `HappyGhast` 的成年诱惑物品（`#happy_ghast_tempt_items`）和幼年雪球的区分。
+/// 未穿挽具的成年快乐恶魂也会跟随手持挽具的玩家。
 ///
-/// Adult temptation items (`#happy_ghast_tempt_items`) vs baby snowballs.
+/// Adults without a harness also follow a player holding one.
 pub const fn tempt_item_tag(harnessed: bool) -> mc_bamboo_data::ItemTag {
     if harnessed {
-        item_tags::HAPPY_GHAST_TEMPT_ITEMS
-    } else {
         item_tags::HAPPY_GHAST_FOOD
+    } else {
+        item_tags::HAPPY_GHAST_TEMPT_ITEMS
     }
 }
 
