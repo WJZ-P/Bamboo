@@ -1102,6 +1102,11 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
+    /// 是否有玩家正跟踪这个实体。 / Is any player tracking this entity?
+    fn has_tracking_players(&self, _uid: EntityUid) -> bool {
+        false
+    }
+
     /// 实体离表时解除配对，排在已经产生的事件之后。
     /// End pairing on departure, after any effects already emitted.
     fn on_tracking_end(&mut self, _uid: EntityUid, _effects: &mut Vec<Effect>) {}
@@ -3757,6 +3762,13 @@ pub enum Effect {
     /// the game layer sends it to the end platform, or from the end back to
     /// the world spawn (`EndPortalBlock.getPortalDestination`).
     EndPortalTransit { entity: crate::entity::EntityUid },
+    /// 落地成功，先给原观察者发放置结果、临时方块和移除包，再处理落地回调。
+    /// Send placement, transient block and removal to the old viewers before onLand.
+    FallingBlockLanded {
+        entity: EntityUid,
+        pos: BlockPos,
+        state: BlockState,
+    },
     /// 带 `TileEntityData` 的下落方块落地放好了方块：游戏层把这一格方块实体
     /// `saveWithoutMetadata` 的结果按顶层键用 `data` 覆盖，再整条 `loadWithComponents`，
     /// 最后 `setChanged`。

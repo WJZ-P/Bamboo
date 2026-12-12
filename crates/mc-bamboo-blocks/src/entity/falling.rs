@@ -127,7 +127,7 @@ pub(crate) fn land_falling_block(
         let center = bounding_box_center(me);
         let state = data.state;
         me.discard();
-        crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+        broken_after_discard(world, me.id, pos, state, center);
     } else if me.can_land(
         &data,
         current_state,
@@ -147,6 +147,15 @@ pub(crate) fn land_falling_block(
             }
         }
         if world.set_block_and_update(pos, placed) {
+            // 两个包都读放置后的世界，onLand 还可能把混凝土粉末变成混凝土。
+            // Both packets read back the placement before onLand can harden concrete powder.
+            if world.level().has_tracking_players(me.id) {
+                world.push_effect(crate::Effect::FallingBlockLanded {
+                    entity: me.id,
+                    pos,
+                    state: world.block_state(pos),
+                });
+            }
             data.state = placed;
             let block_data = data.block_data.clone();
             me.kind = EntityKind::FallingBlock(data);
@@ -169,7 +178,7 @@ pub(crate) fn land_falling_block(
             let center = bounding_box_center(me);
             let state = data.state;
             me.discard();
-            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+            broken_after_discard(world, me.id, pos, state, center);
             spawn_falling_drop(me, world, state);
         }
     } else {
@@ -178,10 +187,25 @@ pub(crate) fn land_falling_block(
         let drop_item = data.drop_item && entity_drops;
         me.discard();
         if drop_item {
-            crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
+            broken_after_discard(world, me.id, pos, state, center);
             spawn_falling_drop(me, world, state);
         }
     }
+}
+
+/// `callOnBrokenAfterFall` 的事件（如铁砧摔碎）发生在移除包之后。
+/// Events from callOnBrokenAfterFall, such as a broken anvil, follow removal.
+fn broken_after_discard(
+    world: &mut World,
+    id: i32,
+    pos: BlockPos,
+    state: BlockState,
+    center: Vec3,
+) {
+    if world.level().has_tracking_players(id) {
+        world.end_tracking(id);
+    }
+    crate::behaviour::misc::falling::on_broken_after_fall(world, pos, state, center);
 }
 
 /// `Entity.spawnAtLocation(level, block)`：用方块对应的物品，空气不生成也不取实体随机数。

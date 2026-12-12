@@ -1,4 +1,4 @@
-//! 合并时分别采集实体阶段和紧随其后的跟踪同步发给同一观察者的全部包。
+//! 合并及下落方块落地时分别采集实体阶段和紧随其后的跟踪同步发给同一观察者的全部包。
 //! Capture the entity phase and the following tracking pass separately for one viewer.
 
 use std::sync::{Arc, Mutex};
@@ -116,9 +116,98 @@ pub fn replay(orb: bool, threads: usize) -> Vec<MergeStep> {
     steps
 }
 
+/// 沙子恰好落在地面上，收集本刻及随后同步发给原跟踪者的全部包。
+/// Collect the original viewer's entire tick and following sync as sand lands.
+pub fn replay_landing(threads: usize) -> Vec<Vec<u8>> {
+    let (mut region, capture) = scene();
+    let block = Entity::falling_block(
+        BlockPos::new(2, -60, 0),
+        BlockState(mc_bamboo_data::blocks::SAND),
+    );
+    region.entities.spawn_row(block.split());
+    sync(&mut region);
+    capture.take(&mut region);
+    interaction::run_entity_ticks(threads, &mut region, None);
+    let packets = capture.take(&mut region);
+    sync(&mut region);
+    assert!(capture.take(&mut region).is_empty());
+    if threads != 0 {
+        interaction::release_local_entity_pool();
+    }
+    packets
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn landing_updates_only_viewers_before_discard_and_anvil_event() {
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_protocol::packet::play::LevelEvent;
+
+        let pos = BlockPos::new(2, -60, 0);
+        let removal = packet_body(&RemoveEntities {
+            entity_ids: &[FIRST_ENTITY_ID],
+        });
+        for threads in [0, 2] {
+            for (state, paired, cancelled) in [
+                (blocks::ANVIL, true, false),
+                (blocks::ANVIL, true, true),
+                (blocks::SAND, false, false),
+                (blocks::SAND, true, true),
+                (blocks::WHITE_CONCRETE_POWDER, true, false),
+            ] {
+                let (mut region, capture) = scene();
+                let mut entity = Entity::falling_block(pos, BlockState(state));
+                if let EntityKind::FallingBlock(data) = &mut entity.kind {
+                    data.cancel_drop = cancelled;
+                }
+                if state == blocks::WHITE_CONCRETE_POWDER {
+                    region.chunks.set_block(pos, blocks::WATER);
+                }
+                region.entities.spawn_row(entity.split());
+                if paired {
+                    sync(&mut region);
+                    assert!(!capture.take(&mut region).is_empty());
+                }
+                interaction::run_entity_ticks(threads, &mut region, None);
+                let mut expected = Vec::new();
+                if paired && !cancelled {
+                    let update = BlockUpdate {
+                        pos,
+                        state: state as i32,
+                    };
+                    expected.push(packet_body(&update));
+                    expected.push(packet_body(&AddTransientBlock(update)));
+                }
+                if paired {
+                    expected.push(removal.clone());
+                }
+                if state == blocks::ANVIL {
+                    expected.push(packet_body(&LevelEvent {
+                        event: if cancelled { 1029 } else { 1031 },
+                        pos,
+                        data: 0,
+                        global: false,
+                    }));
+                }
+                assert_eq!(
+                    capture.take(&mut region),
+                    expected,
+                    "threads={threads} state={state}"
+                );
+                sync(&mut region);
+                assert!(capture.take(&mut region).is_empty());
+                if state == blocks::WHITE_CONCRETE_POWDER {
+                    assert_eq!(region.chunks.block(pos), Some(blocks::WHITE_CONCRETE));
+                }
+            }
+            if threads != 0 {
+                interaction::release_local_entity_pool();
+            }
+        }
+    }
 
     #[test]
     fn merge_removes_an_already_ticked_item_before_sync_in_both_drivers() {

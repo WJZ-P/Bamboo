@@ -919,6 +919,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
         Effect::EndTracking(_) => 72,
+        Effect::FallingBlockLanded { .. } => 73,
         Effect::TakeItemEntity { .. } => 60,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
@@ -940,6 +941,11 @@ fn hash_effect(effect: &Effect) -> u64 {
     tag.hash(&mut hasher);
     match *effect {
         Effect::EndTracking(uid) => uid.hash(&mut hasher),
+        Effect::FallingBlockLanded { entity, pos, state } => {
+            entity.hash(&mut hasher);
+            pos.hash(&mut hasher);
+            state.0.hash(&mut hasher);
+        }
         Effect::RidingEvents(ref batch) => {
             format!("{batch:?}").hash(&mut hasher);
         }
@@ -2197,6 +2203,10 @@ impl Level for Recording<'_> {
     fn sting_player_now(&mut self, target: EntityUid) {
         self.note_entities(51);
         self.level.sting_player_now(target);
+    }
+
+    fn has_tracking_players(&self, uid: EntityUid) -> bool {
+        self.level.has_tracking_players(uid)
     }
 
     fn on_tracking_end(&mut self, uid: EntityUid, effects: &mut Vec<Effect>) {

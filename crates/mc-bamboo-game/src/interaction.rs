@@ -1016,6 +1016,13 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockLanded { entity, pos, state } => {
+                region.entity_tracking.remove_with_landing(
+                    entity,
+                    &mut region.links,
+                    Some(block_update(pos, state.0)),
+                );
+            }
             Effect::FallingBlockData { pos, ref data } => {
                 crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
             }

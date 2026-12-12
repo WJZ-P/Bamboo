@@ -26,10 +26,11 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::ClientboundPacket,
     packet::play::{
-        AddEntity, AttributeModifier, AttributeOperation, AttributeSnapshot, BundleDelimiter,
-        ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
-        MoveEntityRot, PositionDelta, PositionPath, RemoveEntities, RotateHead, SetEntityData,
-        SetEntityMotion, SetPassengers, TakeItemEntity, UpdateAttributes, VecDelta, pack_degrees,
+        AddEntity, AddTransientBlock, AttributeModifier, AttributeOperation, AttributeSnapshot,
+        BlockUpdate, BundleDelimiter, ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync,
+        MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PositionDelta, PositionPath,
+        RemoveEntities, RotateHead, SetEntityData, SetEntityMotion, SetPassengers, TakeItemEntity,
+        UpdateAttributes, VecDelta, pack_degrees,
     },
 };
 use uuid::Uuid;
@@ -267,6 +268,12 @@ impl EntityTracking {
         if let Some(tracked) = self.tracked.get_mut(&id) {
             tracked.force_reload_dirty(data);
         }
+    }
+
+    pub(crate) fn has_viewers(&self, id: i32) -> bool {
+        self.tracked
+            .get(&id)
+            .is_some_and(|entry| !entry.seen_by.is_empty())
     }
 
     pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
@@ -4505,10 +4512,25 @@ pub(crate) fn remove_tracked(region: &mut Region, id: i32) {
 
 impl EntityTracking {
     pub(crate) fn remove(&mut self, id: i32, links: &mut Links) {
+        self.remove_with_landing(id, links, None);
+    }
+
+    /// 落地的移除早于 onLand 的事件。离表时再来解除配对，记录已经取走。
+    /// Remove before onLand events. The later departure finds no pairing left to remove.
+    pub(crate) fn remove_with_landing(
+        &mut self,
+        id: i32,
+        links: &mut Links,
+        landing: Option<BlockUpdate>,
+    ) {
         if let Some(tracked) = self.tracked.remove(&id)
             && !tracked.seen_by.is_empty()
         {
             self.frames.clear();
+            if let Some(update) = landing {
+                append_frames(&mut self.frames, &update);
+                append_frames(&mut self.frames, &AddTransientBlock(update));
+            }
             append_frames(&mut self.frames, &RemoveEntities { entity_ids: &[id] });
             tracked.send_to_viewers(links, &self.frames);
         }

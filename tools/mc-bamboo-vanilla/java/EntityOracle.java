@@ -201,6 +201,7 @@ public final class EntityOracle {
             cases += itemMergeIntoLater(official, out);
             cases += mergeTracking(official, out, false);
             cases += mergeTracking(official, out, true);
+            cases += fallingBlockTracking(official, out);
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
             cases += bundleDestroyed(official, out);
@@ -1770,6 +1771,47 @@ public final class EntityOracle {
         public void send(net.minecraft.network.protocol.Packet<?> packet) {
             packets.add((net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener>) packet);
         }
+    }
+
+    /** 真实的下落方块和跟踪者走同一条连接，按发送顺序收下落地包和移除包。 */
+    @SuppressWarnings("unchecked")
+    private static int fallingBlockTracking(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var pos = new BlockPos(2, -60, 0);
+        level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+        var sand = FallingBlockEntity.fall(level, pos, Blocks.SAND.defaultBlockState());
+        sand.setId(FIRST_ITEM_ID);
+        var packets = new DecorPackets(official.registries);
+        var connection = allocate(MergeListener.class);
+        connection.packets = packets;
+        var viewer = allocate(ServerPlayer.class);
+        viewer.connection = connection;
+        var type = Class.forName("net.minecraft.server.level.ChunkMap$TrackedEntity");
+        var tracked = allocate(type);
+        set(type, tracked, "seenBy", java.util.Set.of(connection));
+        var map = (Int2ObjectOpenHashMap<Object>) getField(ChunkMap.class,
+                level.getChunkSource().chunkMap, "entityMap");
+        map.put(sand.getId(), tracked);
+        var tracker = new net.minecraft.server.level.ServerEntity(level, sand,
+                net.minecraft.world.entity.UpdateInterval.periodic(sand.getType().updateInterval()),
+                sand.getType().trackDeltas(), packets);
+        tracker.sendPairingData(viewer, packets::add);
+        packets.take();
+        sand.setLevelCallback(new net.minecraft.world.level.entity.EntityInLevelCallback() {
+            public void onMove() {}
+            public void onRemove(Entity.RemovalReason reason) {
+                map.remove(sand.getId());
+                tracker.removePairing(viewer);
+            }
+        });
+        sand.commonTick();
+        sand.tick();
+        var sent = packets.take();
+        if (!sand.isRemoved() || !level.getBlockState(pos).is(Blocks.SAND) || sent.size() != 3) {
+            throw new AssertionError("expected landing and removal " + sent);
+        }
+        out.write("{\"type\":\"fallingBlockTracking\",\"packets\":" + jsonStrings(sent) + "}\n");
+        return 1;
     }
 
     /** 从一次跟踪同步结束到下一次结束。分开收集 tick 内的移除包和下一次常规同步。 */

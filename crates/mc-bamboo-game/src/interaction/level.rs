@@ -365,6 +365,13 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn has_tracking_players(&self, uid: i32) -> bool {
+        self.player_side
+            .as_ref()
+            .or(self.melee_player_side.as_ref())
+            .is_some_and(|side| side.tracking.has_viewers(uid))
+    }
+
     fn on_tracking_end(&mut self, uid: i32, effects: &mut Vec<mc_bamboo_blocks::Effect>) {
         // 不提前取走离场事件。只有发包时才消费它们，未交付的效果仍可在同步时补发。
         // Leave events in the store until delivery so sync can still flush an unconsumed batch.

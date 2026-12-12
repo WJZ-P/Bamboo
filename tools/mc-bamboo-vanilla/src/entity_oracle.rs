@@ -59,6 +59,9 @@ enum Line {
     FallingBlockData(Box<FallingBlockData>),
     SaveRoundTrip(Box<SaveRoundTrip>),
     Decor(Box<decor::DecorCase>),
+    FallingBlockTracking {
+        packets: Vec<String>,
+    },
     MergeTracking {
         orb: bool,
         steps: Vec<MergeStep>,
@@ -781,6 +784,21 @@ impl Report {
                 Line::SaveRoundTrip(case) => {
                     self.cases += 1;
                     self.replay_save_round_trip(&case);
+                }
+                Line::FallingBlockTracking { packets } => {
+                    self.cases += 1;
+                    for threads in [0, 2] {
+                        let ours = mc_bamboo_game::entity_tracking::merge::replay_landing(threads);
+                        self.compare_packets(
+                            &format!("falling_block_tracking threads={threads}"),
+                            &packets,
+                            &ours,
+                        );
+                    }
+                    println!(
+                        "falling_block_tracking: {} packets, both drivers compared",
+                        packets.len()
+                    );
                 }
                 Line::MergeTracking { orb, steps } => {
                     self.cases += 1;
