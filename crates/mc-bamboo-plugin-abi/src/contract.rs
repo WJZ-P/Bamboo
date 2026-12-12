@@ -2916,6 +2916,27 @@ macro_rules! records {
                 /// 挥空包只用主手 0 / Punch uses main hand 0.
                 hand: u8,
             });
+        number!(/// 附魔台确认附魔 / Enchanting table selection.
+            ENCHANT_ITEM: u16 = 118);
+        record!(/// 抽出非空附魔列表后、消耗等级和青金石前 / After a nonempty roll and before spending levels or lapis.
+            EnchantItem {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 玩家 / Player.
+                player: Handle,
+                /// 维度 / Dimension.
+                dimension: Handle,
+                /// 附魔台 / Enchanting table.
+                pos: BlockPos,
+                /// 附魔前的物品编号 / Item id before enchanting.
+                item: i32,
+                /// 选项 0、1 或 2 / Selected option 0, 1 or 2.
+                button: i32,
+                /// 选项显示的等级门槛 / Level requirement shown for the offer.
+                required_level: i32,
+                /// 抽中的附魔数量 / Number of rolled enchantments.
+                enchantments: i32,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

@@ -32,6 +32,37 @@ pub(crate) fn container_close(r: &mut Region, id: PlayerId, container: i32) {
 }
 #[cold]
 #[inline(never)]
+pub(crate) fn enchant_item(
+    r: &mut Region,
+    id: PlayerId,
+    pos: BlockPos,
+    item: i32,
+    button: i32,
+    required_level: i32,
+    enchantments: usize,
+) -> bool {
+    let Some(p) = r.players.get(&id) else {
+        return false;
+    };
+    subject_event(
+        &mut r.plugins,
+        r.global.time.0,
+        p,
+        abi::EnchantItem {
+            header: header::<abi::EnchantItem>(),
+            player: handle(id),
+            dimension: r.dim.index() as u64,
+            pos: position(pos),
+            item,
+            button,
+            required_level,
+            enchantments: enchantments as i32,
+        },
+    )
+}
+
+#[cold]
+#[inline(never)]
 pub(crate) fn inventory_creative(
     local: &mut Option<Box<IslandPlugins>>,
     now: i64,

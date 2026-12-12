@@ -15,6 +15,7 @@ struct Listener(Api);
 impl Plugin for Listener {
     fn on_load(reg: &Registrar) -> Result<Self, Status> {
         for kind in [
+            abi::ENCHANT_ITEM,
             abi::INVENTORY_DRAG,
             abi::CRAFT_RESULT,
             abi::HELD_SLOT_CHANGE,
@@ -56,6 +57,11 @@ impl Plugin for Listener {
                 v.slot,
                 v.slot == 36 && v.input == ContainerInput::Pickup as i32,
             ),
+            EventData::EnchantItem(v) => {
+                assert!(v.required_level > 0 && v.required_level <= 20);
+                assert!(v.enchantments > 0);
+                (v.item, v.button, v.button == 1)
+            }
             EventData::ExperienceChange(v) => (v.old_level, v.level, true),
             EventData::ItemDrop(v) => {
                 assert_eq!(
@@ -337,6 +343,37 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
         h.tick();
         h.request(&c, click(mid, 37, ContainerInput::QuickMove));
         h.tick();
+        EVENTS.lock().unwrap().clear();
+        for button_id in [3, 1] {
+            h.request(
+                &c,
+                PlayRequest::ContainerButtonClick {
+                    container_id: mid,
+                    button_id,
+                },
+            );
+            h.tick();
+        }
+        let decisions = || {
+            EVENTS
+                .lock()
+                .unwrap()
+                .iter()
+                .copied()
+                .filter(|(event, _, _)| {
+                    matches!(*event, abi::ENCHANT_ITEM | abi::EXPERIENCE_CHANGE)
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(decisions(), [(abi::ENCHANT_ITEM, items::DIAMOND_SWORD, 1)]);
+        let station = h.player_region(&c).menus[&c.id].station.as_ref().unwrap();
+        assert_eq!(
+            station.slot_item(0),
+            ItemStack::new(items::DIAMOND_SWORD, 1)
+        );
+        assert_eq!(station.slot_item(1), ItemStack::new(items::LAPIS_LAZULI, 3));
+        assert_eq!(h.player(&c).enchantment_seed, 42);
+        assert_eq!(h.player(&c).experience.level, 20);
         let button = 0;
         EVENTS.lock().unwrap().clear();
         h.request(
@@ -352,6 +389,13 @@ fn inventory_events_preserve_the_cursor_slots_and_ground_stack_on_refusal() {
                 .lock()
                 .unwrap()
                 .contains(&(abi::EXPERIENCE_CHANGE, 20, 19 - button))
+        );
+        assert_eq!(
+            decisions(),
+            [
+                (abi::ENCHANT_ITEM, items::DIAMOND_SWORD, 0),
+                (abi::EXPERIENCE_CHANGE, 20, 19),
+            ]
         );
         assert_eq!(h.player(&c).enchantment_seed, 42);
         assert_eq!(h.player(&c).experience.level, 20);

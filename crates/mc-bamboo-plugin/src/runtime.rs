@@ -694,6 +694,7 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "PlayerItemMend",
     "InventoryCreative",
     "PlayerAnimation",
+    "EnchantItem",
     "command",
     "suggestion",
     "task",
@@ -1208,7 +1209,8 @@ ItemMerge:ITEM_MERGE,
 EntityResurrect:ENTITY_RESURRECT,
 PlayerItemMend:PLAYER_ITEM_MEND,
 InventoryCreative:INVENTORY_CREATIVE,
-PlayerAnimation:PLAYER_ANIMATION);
+PlayerAnimation:PLAYER_ANIMATION,
+EnchantItem:ENCHANT_ITEM);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {

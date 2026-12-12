@@ -798,6 +798,8 @@ pub enum EventData<'a> {
     InventoryCreative(abi::InventoryCreative),
     /// 玩家挥空 / Player punches the air.
     PlayerAnimation(abi::PlayerAnimation),
+    /// 附魔台确认附魔 / Before applying a table enchantment.
+    EnchantItem(abi::EnchantItem),
 }
 /// 普通监听器可修改取消位，观察监听器只有共享引用。 / Only mutable listeners can change cancellation.
 pub struct Event<'a> {
@@ -1268,6 +1270,10 @@ pub(super) unsafe fn event<'a>(ptr: *mut abi::EventHeader) -> Result<Event<'a>, 
         abi::PLAYER_ANIMATION => {
             let e = record!(abi::PlayerAnimation);
             (e.player, EventData::PlayerAnimation(e))
+        }
+        abi::ENCHANT_ITEM => {
+            let e = record!(abi::EnchantItem);
+            (e.player, EventData::EnchantItem(e))
         }
         abi::PLAYER_ATTACK_ENTITY => {
             let e = record!(abi::PlayerAttackEntity);

@@ -211,3 +211,4 @@ record_layout!(EntityResurrect; header: EventHeader, subject: EntitySubject, pla
 record_layout!(PlayerItemMend; header: EventHeader, player: Handle, orb: Handle, item: i32, experience: i32, original: i32, slot: u8);
 record_layout!(InventoryCreative; header: EventHeader, player: Handle, slot: i32, item: i32, count: i32);
 record_layout!(PlayerAnimation; header: EventHeader, player: Handle, item: i32, hand: u8);
+record_layout!(EnchantItem; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, item: i32, button: i32, required_level: i32, enchantments: i32);

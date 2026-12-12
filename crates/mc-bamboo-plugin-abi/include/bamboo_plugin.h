@@ -1544,6 +1544,17 @@ typedef struct BambooPlayerAnimation {
     int32_t item;
     uint8_t hand;
 } BambooPlayerAnimation;
+#define BAMBOO_ENCHANT_ITEM ((uint16_t)118)
+typedef struct BambooEnchantItem {
+    BambooEventHeader header;
+    BambooHandle player;
+    BambooHandle dimension;
+    BambooBlockPos pos;
+    int32_t item;
+    int32_t button;
+    int32_t required_level;
+    int32_t enchantments;
+} BambooEnchantItem;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);

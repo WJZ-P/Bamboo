@@ -4218,6 +4218,21 @@ pub(crate) fn on_button(region: &mut Region, id: PlayerId, container_id: i32, bu
             if station.can_click_enchantment(button) {
                 let list = station.enchantment_selection(button);
                 if !list.is_empty() {
+                    if region.hook_mask & (1 << mc_bamboo_plugin::abi::ENCHANT_ITEM) != 0
+                        && crate::plugin::enchant_item(
+                            region,
+                            id,
+                            station.pos,
+                            station.slots[0].item,
+                            button,
+                            station.data[button as usize],
+                            list.len(),
+                        )
+                    {
+                        resend(region, id, station);
+                        region.menus.insert(id, menu);
+                        return;
+                    }
                     if region.hook_mask & (1 << mc_bamboo_plugin::abi::EXPERIENCE_CHANGE) != 0
                         && let Some(p) = region.players.get(&id)
                     {
