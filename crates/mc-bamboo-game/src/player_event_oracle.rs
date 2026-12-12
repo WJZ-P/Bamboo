@@ -707,6 +707,11 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             crate::WorldConfig {
                 islands: false,
                 island_threads: 0,
+                entity_threads: if scene.get("parallel").and_then(Value::as_bool) == Some(true) {
+                    2
+                } else {
+                    0
+                },
                 ..Default::default()
             },
             receiver,

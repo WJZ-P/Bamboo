@@ -434,6 +434,37 @@ impl Level for RegionLevel<'_> {
         true
     }
 
+    fn teleport_player_now(&mut self, target: i32, position: Vec3) -> bool {
+        // 有下车或插件回调时需要完整区域，留给原来的落地入口。
+        // Dismounts and plugin callbacks need the full region at the existing landing entry.
+        let id = PlayerId(target);
+        let Some(side) = self.player_side.as_mut() else {
+            return false;
+        };
+        if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || !self
+                .chunks
+                .is_loaded(ChunkPos::containing(position.x, position.z))
+            || !side.links.is_open(id)
+        {
+            return false;
+        }
+        let Some(player) = self.players.players_mut().get_mut(&id) else {
+            return false;
+        };
+        if player.riding.is_passenger()
+            || player.dead
+            || player.health.health <= 0.0
+            || player.sleep.is_some()
+        {
+            return false;
+        }
+        crate::ender_pearl::teleport_unmounted(player, side.links, side.grid, side.tick, position);
+        player.carried_save.reset_impulse_context();
+        player.motion.travel_active = true;
+        true
+    }
+
     fn routes_pearl_impacts(&self) -> bool {
         true
     }

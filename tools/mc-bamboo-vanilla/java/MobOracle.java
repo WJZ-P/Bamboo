@@ -38226,9 +38226,10 @@ public final class MobOracle {
 
         // 构造器没有种子入口。保留正常使用流程，只在第一次实体刻前重放一次带种子的发射。
         // Constructors take no seed. Keep the normal use path and repeat the launch with a seed before the first tick.
-        private static void seedShot(String name, ServerPlayer player,
+        private static void seedShot(String name, RandomSource seeds,
                 net.minecraft.world.entity.projectile.Projectile shot) throws Exception {
-            setRandom(shot, RandomSource.create(ENTITY_RANDOM_SEED).nextLong());
+            if (!(shot.getOwner() instanceof ServerPlayer player)) throw new IllegalStateException(name);
+            setRandom(shot, seeds.nextLong());
             shot.setUUID(Mth.createInsecureUUID(shot.getRandom()));
             if (name.endsWith("_crossbow")) {
                 var shoot = CrossbowItem.class.getDeclaredMethod("shootProjectile", LivingEntity.class,
@@ -38237,13 +38238,30 @@ public final class MobOracle {
                 shoot.setAccessible(true);
                 shoot.invoke(Items.CROSSBOW, player, shot, 0, 3.15F, 1.0F, 0.0F, null);
             } else {
-                float power = name.endsWith("_bow") || name.endsWith("_projectile_protection") ? BowItem.getPowerForTime(17) * 3.0F
+                float power = shot.getType() == EntityTypes.ARROW ? BowItem.getPowerForTime(17) * 3.0F
                         : name.endsWith("_trident") ? 2.5F : 1.5F;
                 shot.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0F, power, 1.0F);
             }
         }
 
         private static void rangedAttacks(List<Sc> all) {
+            // 两条射线垂直相交。先落地的珍珠会让投掷者离开另一支箭的轨迹。
+            // The two paths cross at right angles. Landing first moves the thrower out of the arrow's path.
+            for (boolean first : new boolean[] {true, false}) {
+                Sc sc = new Sc("pearl_order_" + (first ? "pearl_first" : "arrow_first"), 25);
+                sc.trace = sc.meleeTrace = true;
+                give(sc.player(2.5, 64.0, 4.5, -90.0F, 0.0F), "main", Items.ENDER_PEARL, 1);
+                JsonObject shooter = sc.player(2.5, 64.0, 0.5, 0.0F, 0.0F);
+                give(shooter, "main", Items.BOW, 1);
+                give(shooter, "off", Items.ARROW, 1);
+                sc.block(5, 65, 4, Blocks.STONE.defaultBlockState());
+                sc.block(2, 65, 8, Blocks.STONE.defaultBlockState());
+                sc.useItem(1, 1, MAIN);
+                if (first) sc.useItem(18, 0, MAIN);
+                sc.release(18, 1);
+                if (!first) sc.useItem(18, 0, MAIN);
+                all.add(sc);
+            }
             Sc jump = new Sc("hurt_pvp_shot_wind_jump", 45);
             jump.meleeTrace = true;
             jump.trace = true;
@@ -39020,6 +39038,7 @@ public final class MobOracle {
             entities.forEach(tickList::add);
             put(ServerLevel.class, world, "entityTickList", tickList);
 
+            RandomSource shotSeeds = RandomSource.create(ENTITY_RANDOM_SEED);
             PlayerTrackers trackers = scene.freezeTrace || scene.meleeTrace ? new PlayerTrackers(world, players, connections) : null;
             JsonArray meleeStates = new JsonArray();
             JsonArray motionPackets = new JsonArray();
@@ -39258,11 +39277,11 @@ public final class MobOracle {
                 // `ServerChunkCache.tick` tracks entities before entity and connection ticks. The
                 // players share a chunk and start tracking one another on tick 2, after the first batch.
                 if (trackers != null) trackers.sync(tick);
-                if (scene.name.startsWith("player_event_hurt_pvp_shot_")
+                if (scene.name.startsWith("player_event_hurt_pvp_shot_") || scene.name.startsWith("player_event_pearl_order_")
                         || scene.name.endsWith("_projectile_protection") || scene.name.endsWith("_blast_protection")) {
                     for (Entity entity : world.tracked) {
                         if (entity.tickCount == 0 && entity instanceof net.minecraft.world.entity.projectile.Projectile shot) {
-                            seedShot(scene.name, players.get(0), shot);
+                            seedShot(scene.name, shotSeeds, shot);
                         }
                     }
                 }
@@ -39455,6 +39474,10 @@ public final class MobOracle {
                                 buf.release();
                             }
                         }
+                    }
+                    if (scene.name.startsWith("player_event_pearl_order_") && tick == 19
+                            && (players.get(0).getX() < 3.9 || players.get(0).getHealth() != 15.0F)) {
+                        throw new IllegalStateException(scene.name);
                     }
                     if (scene.name.equals("player_event_hurt_pvp_modifier_thorns_return") && tick == 20
                             && players.get(0).hurtTime == 0) throw new IllegalStateException(scene.name);

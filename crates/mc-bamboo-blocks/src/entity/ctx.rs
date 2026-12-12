@@ -2271,6 +2271,8 @@ pub enum Command {
     MeleeHit(super::mob::living::MeleeHit),
     /// 保留刻初行，在岛线程完整运行这只攻击玩家的生物。 / Tick this player attacker from its starting row on the island.
     PlayerMeleeTick(ThrottlePlan),
+    /// 珍珠在飞行时按实体顺序求投射物碰撞。 / Resolve projectile collisions in entity order while a pearl is in flight.
+    ProjectileTick(ThrottlePlan),
     /// 监守者的命中前动画和声音。 / The warden's pre-hit animation and sound.
     WardenAttack {
         at: Vec3,
@@ -3794,7 +3796,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::MeleeHit(hit) => {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
-        Command::PlayerMeleeTick(plan) => {
+        Command::PlayerMeleeTick(plan) | Command::ProjectileTick(plan) => {
             if world.level().entity_hooks().mask
                 & (super::hooks::HURT | super::hooks::DEATH | super::hooks::TARGET)
                 != 0

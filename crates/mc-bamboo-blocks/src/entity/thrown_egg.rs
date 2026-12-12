@@ -767,6 +767,30 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
                 && rules.spawn_monsters
                 && world.difficulty_id() != 0,
         };
+        // 后一枚投射物的碰撞查询要看到传送后的位置。跨岛、过门和需要完整区域的命中仍交回。
+        // Later projectiles must query the new position. Remote and portal landings still use the router.
+        if !landing.portal_cooldown
+            && let Some(player) = pearl.owner.and_then(|uid| world.level().player_view(uid))
+            && player.uuid == Some(owner)
+            && world
+                .level_mut()
+                .teleport_player_now(player.uid, landing.position)
+        {
+            if landing.endermite {
+                spawn_endermite(world, player.position, player.yaw, player.pitch);
+            }
+            world.hurt_player_from_mob(
+                player.uid,
+                DamageSource::environment(DamageKind::EnderPearl),
+                5.0,
+                None,
+            );
+            world.level_mut().pearl_event(PearlEvent::Landed {
+                owner: player.uid,
+                position: landing.position,
+            });
+            return;
+        }
         world
             .level_mut()
             .pearl_event(PearlEvent::Impact { owner, landing });

@@ -235,6 +235,25 @@ impl Report {
             ));
             return;
         }
+        if name.starts_with("player_event_pearl_order_") {
+            let mut parallel = case.scene.clone();
+            parallel["parallel"] = true.into();
+            match mc_bamboo_game::player_event_oracle::replay_player_events(&parallel) {
+                Ok(other) if other == ticks => {}
+                Ok(other) => {
+                    let at = ticks
+                        .iter()
+                        .zip(&other)
+                        .position(|(a, b)| a != b)
+                        .unwrap_or(other.len().min(ticks.len()));
+                    self.mismatch(format!(
+                        "{name}: parallel player results differ at tick {}",
+                        at + 1
+                    ));
+                }
+                Err(error) => self.mismatch(format!("{name}: parallel replay: {error}")),
+            }
+        }
         if name.contains("hurt_pvp_move_") {
             let has_motion = |tick: usize, recipient: u8| {
                 case.motion_packets.get(tick - 1).is_some_and(|packets| {
