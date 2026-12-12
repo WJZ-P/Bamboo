@@ -874,11 +874,12 @@ IO 线程 ↔ 岛 / 计算池 ↔ 世界线程之间，不落盘（`disk_upper_b
 `cargo run --release -p mc-bamboo-vanilla -- poi-oracle java`
 在临时目录构造官方 `PoiManager`，按同一组方块变化（13 个工作站 + home +
 meeting + beehive + lightning_rod，跨 3 个高度段 / 多个区块，含拆除、换类型、
-扣票 / 还票）逐步执行，逐步比 11127 项：查询族逐项（含顺序、票数）、
+扣票 / 还票）逐步执行。床和工作站都验证重复认领失败、还票后能再次认领。
+共 14295 项检查，覆盖查询族（含顺序、票数）、
 `take()` 的选择、`poi/r.0.0.mca` 根标签逐键逐值、codec 读回再编码、
 `sectionsToVillage` 一片 12×6×6 网格。**0 不一致**。
-`--break-self-test tickets|meeting|remove` 三处改坏（`free_tickets` 初值写 0、
-漏登记 `meeting`、拆方块只 add 不 remove）分别被抓到 2788 / 478 / 22 项差异。
+`--break-self-test tickets|meeting|remove|counts` 分别把初始票数写成 0、
+漏登记钟、拆方块时保留旧记录、停止维护村庄计数，检出 3728 / 782 / 54 / 288 项差异。
 
 > **偏差 / 已知限制**
 > 1. `byType` 的键是官方 `Holder.Reference`（identity hash），多类型段的键序

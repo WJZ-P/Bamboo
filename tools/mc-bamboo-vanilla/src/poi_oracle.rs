@@ -177,9 +177,16 @@ fn build_scenario() -> Scenario {
     let bell = placed[14].0;
     ops.push(json!({"take": pos(bell.x, bell.y, bell.z), "radius": 8, "poi": "minecraft:meeting"}));
     ops.push(json!({"release": pos(bell.x, bell.y, bell.z)}));
-    // 一个 bed 的 HAS_SPACE 查询：take 之后再 release。
-    let bed = placed[13].0;
-    ops.push(json!({"take": pos(bed.x, bed.y, bed.z), "radius": 8, "poi": "minecraft:home"}));
+    // 单票 POI 再次认领应失败，还票后能重新认领。存档仍保留一张已占用的床。
+    // A second claim must fail until the single ticket returns. Save with the bed occupied.
+    for (at, name, radius) in [(placed[13].0, "home", 8), (placed[0].0, "armorer", 1)] {
+        let take = json!({"take": pos(at.x, at.y, at.z), "radius": radius, "poi": format!("minecraft:{name}")});
+        let release = json!({"release": pos(at.x, at.y, at.z)});
+        ops.extend([take.clone(), take.clone(), release.clone(), take]);
+        if name == "armorer" {
+            ops.push(release);
+        }
+    }
 
     let center = pos(8, -60, 8);
     let mut queries = Vec::new();
@@ -329,7 +336,7 @@ fn apply_op(store: &mut PoiStore, op: &Value, sabotage: Option<&str>) -> Value {
         if before == after {
             return Value::Null;
         }
-        if sabotage != Some("remove") {
+        if before.is_some() && sabotage != Some("remove") {
             store.remove(at);
         }
         if let Some(kind) = after {

@@ -231,7 +231,7 @@ public final class PoiOracle {
             Holder<?> before = PoiTypes.forState(state(op.get("old").getAsInt())).orElse(null);
             Holder<?> after = PoiTypes.forState(state(op.get("new").getAsInt())).orElse(null);
             if (before != after) {
-                poi.remove(pos);
+                if (before != null) poi.remove(pos);
                 if (after != null) {
                     @SuppressWarnings("unchecked")
                     Holder<net.minecraft.world.entity.ai.village.poi.PoiType> typed =
