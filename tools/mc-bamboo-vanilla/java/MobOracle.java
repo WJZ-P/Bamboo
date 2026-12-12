@@ -503,7 +503,7 @@ public final class MobOracle {
             if (only == null || "conversion_link".startsWith(only) || only.startsWith("conversion_link")) {
                 cases += playConversionLinks(official, out, only);
             }
-            if (only == null || "thunder_villager".startsWith(only) || only.startsWith("thunder_villager")) {
+            if (behaviorGroup(only, "thunder_villager")) {
                 cases += playThunderVillager(official, out, only);
             }
             if (only == null || "mob_visibility".startsWith(only) || only.startsWith("mob_visibility")) {
@@ -28753,6 +28753,10 @@ public final class MobOracle {
     private static int playVillagerLife(Official official, Writer out, String only) throws Exception {
         String[] scenes = {
                 "villager_life_breed",
+                "villager_life_breed_full",
+                "villager_life_gossip_golem",
+                "villager_life_gossip_four",
+                "villager_life_gossip_decay",
                 "villager_life_golem",
                 "villager_life_gossip",
                 "villager_life_meet_walk",
@@ -28904,12 +28908,16 @@ public final class MobOracle {
                 }
             }
 
-            boolean breed = name.equals("villager_life_breed");
+            boolean full = name.equals("villager_life_breed_full");
+            boolean breed = full || name.equals("villager_life_breed");
             boolean golem = name.equals("villager_life_golem");
             boolean square = name.equals("villager_life_meet_square");
             boolean meet = square || name.equals("villager_life_meet_walk");
             BlockPos bell = new BlockPos(0, 64, 1);
-            boolean gossip = name.equals("villager_life_gossip");
+            boolean four = name.equals("villager_life_gossip_four");
+            boolean social = four || name.equals("villager_life_gossip_golem");
+            boolean decay = name.equals("villager_life_gossip_decay");
+            boolean gossip = social || name.equals("villager_life_gossip");
             boolean door = name.equals("villager_life_door");
             boolean defend = name.equals("villager_life_defend");
             boolean showTrades = name.equals("villager_life_show_trades");
@@ -28923,8 +28931,8 @@ public final class MobOracle {
             long clockStart = meet ? 8910L : kids ? 3500L : 2000L;
             // 召唤场景从 980 开始：第 20 刻（1000）正好落在恐慌中的 `gameTime % 100 == 0`。
             // The golem scene starts at 980 so tick 20 (1000) hits `gameTime % 100 == 0` mid-panic.
-            long baseTime = gossip || meet ? 10000L : golem ? 980L : 1000L;
-            int totalTicks = meet ? 900 : breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : showTrades ? 120
+            long baseTime = decay ? 24996L : gossip || meet ? 10000L : golem ? 980L : 1000L;
+            int totalTicks = decay ? 8 : meet ? 900 : breed ? 340 : golem ? 125 : gossip ? 70 : door ? 90 : showTrades ? 120
                     : piglinDoor ? 90 : golemDoor ? 160 : kids ? 200 : 40;
             List<BlockPos> watchPois = new ArrayList<>();
             List<BlockPos> watchBlocks = new ArrayList<>();
@@ -28942,9 +28950,9 @@ public final class MobOracle {
                 watchPois.add(bell);
             }
             if (breed) {
-                // 三张床：双亲各占一张后还剩一张给孩子。
-                // Three beds: one left for the child after each parent claims one.
-                for (int bx : new int[] {0, 3, -3}) {
+                // 双亲各占一张，只有第三张可以给孩子。
+                // Both parents claim a bed. Only a third bed can go to the child.
+                for (int bx : full ? new int[]{0, 3} : new int[]{0, 3, -3}) {
                     BlockPos bed = new BlockPos(bx, 64, 5);
                     world.placeBed(bed, Direction.NORTH);
                     watchPois.add(bed);
@@ -29057,6 +29065,16 @@ public final class MobOracle {
                     }
                     sceneEntities.add(v);
                 }
+            } else if (decay) {
+                Villager v = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
+                put(Villager.class, v, "lastGossipDecayTime", 1000L);
+                var g = v.getGossips();
+                g.add(new UUID(0, 1), net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_POSITIVE, 20);
+                g.add(new UUID(0, 2), net.minecraft.world.entity.ai.gossip.GossipType.MINOR_POSITIVE, 2);
+                g.add(new UUID(0, 3), net.minecraft.world.entity.ai.gossip.GossipType.TRADING, 4);
+                g.add(new UUID(0, 4), net.minecraft.world.entity.ai.gossip.GossipType.MAJOR_NEGATIVE, 11);
+                g.add(new UUID(0, 5), net.minecraft.world.entity.ai.gossip.GossipType.MINOR_NEGATIVE, 8);
+                sceneEntities.add(v);
             } else if (gossip) {
                 Villager a = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
                 Villager b = lifeVillager(world, FIRST_ID + 1, 1.5, 0.5, 73L);
@@ -29075,6 +29093,14 @@ public final class MobOracle {
                 b.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.INTERACTION_TARGET, a);
                 sceneEntities.add(a);
                 sceneEntities.add(b);
+                if (social) {
+                    for (int i = 2; i < (four ? 4 : 5); i++) {
+                        sceneEntities.add(lifeVillager(world, FIRST_ID + i, -4.5 + i * 2, 4.5, 71L + i * 2L));
+                    }
+                    for (var villager : sceneEntities) {
+                        ((Villager) villager).getBrain().setMemory(MemoryModuleType.LAST_SLEPT, baseTime - 100L);
+                    }
+                }
             } else if (door) {
                 Villager v = lifeVillager(world, FIRST_ID, 0.5, 0.5, 71L);
                 v.getBrain().setMemory(net.minecraft.world.entity.ai.memory.MemoryModuleType.WALK_TARGET,
@@ -29288,6 +29314,18 @@ public final class MobOracle {
             }
             frames.append(']');
 
+            if (breed) {
+                long children = sceneEntities.stream().filter(e -> e instanceof Villager v && v.isBaby()).count();
+                if (children != (full ? 0 : 1) || watchPois.stream().anyMatch(pos -> world.poiFreeTickets(pos) != 0)) {
+                    throw new AssertionError(name + " children=" + children);
+                }
+            }
+            if (social && sceneEntities.stream().filter(e -> e.is(EntityTypes.IRON_GOLEM)).count() != (four ? 0 : 1)) {
+                throw new AssertionError(name + " unexpected golem count");
+            }
+            if (decay && (long) get(Villager.class, sceneEntities.getFirst(), "lastGossipDecayTime") != 25000L) {
+                throw new AssertionError(name + " expected gossip decay on tick 4");
+            }
             if (square) {
                 Villager a = (Villager) sceneEntities.get(0);
                 Villager b = (Villager) sceneEntities.get(1);
@@ -46277,7 +46315,7 @@ public final class MobOracle {
         int written = 0;
         for (Difficulty difficulty : List.of(Difficulty.EASY, Difficulty.PEACEFUL)) {
             String name = "thunder_villager_" + difficulty.getSerializedName();
-            if (only != null && !name.startsWith(only)) continue;
+            if (!selected(out, only, name)) continue;
             FakeLevel world = FakeLevel.create(official);
             ((TickingLevelData) world.levelData).difficulty = difficulty;
             var previousLevels = official.server.levels;

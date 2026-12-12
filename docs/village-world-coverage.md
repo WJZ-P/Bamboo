@@ -21,18 +21,18 @@
 | 刷怪 | 流浪商人计时 | 逐事件 | `wandering_trader_spawner`、`wandering_trader_spawner_off` | 无玩家时延迟与概率 |
 | 刷怪 | 有玩家时流浪商人生成 | 逐事件 | `wandering_trader_spawner_player`、`wandering_trader_spawner_bell`、`wandering_trader_spawner_two_bells`、`wandering_trader_spawner_no_ground` | 两口钟的遍历顺序、无地面对照、目标、坐标、年龄和拴绳 |
 | 村民 | 有床繁殖 | 逐刻 | `villager_life_breed` | 食物、床票、幼崽 |
-| 村民 | 无空床繁殖失败 | 缺 | | 食物与幼崽数 |
+| 村民 | 无空床繁殖失败 | 逐刻 | `villager_life_breed_full` | 食物与幼崽数 |
 | 村民 | 床、工作站、钟的认领与释放 | 逐事件 | `villager_poi_acquire`、`poi-oracle` | 三类票数、床脚、村庄距离与存档 |
 | 村民 | 大脑选择和丢失 POI | 逐刻 | `villager_p4_sleep_wake`、`villager_p4_compete`、`villager_p4_unemploy`、`villager_life_meet_square` | 床、工作站和集合点 |
 | 村民 | 八卦传播 | 逐刻 | `villager_life_gossip` | 各玩家的八卦条目 |
-| 村民 | 每日衰减 | 缺 | | 日期边界和消失阈值 |
+| 村民 | 每日衰减 | 逐刻 | `villager_life_gossip_decay` | 日期边界和消失阈值 |
 | 村民 | 声望和英雄价格 | 逐事件 | `trade-oracle` | 正负声望、玩家隔离和调价 |
 | 村民 | 补货 | 逐刻 | `villager_trade_restock` | 使用次数和需求 |
 | 村民 | 需求改变实付价格 | 缺 | | 每笔实付数量 |
 | 村民 | 治愈折扣 | 逐事件 | `zombie_villager_cure_plain`、`trade-oracle` | 转化及单次、重复治愈事件的报价分段验证 |
 | 村民 | 恐慌召唤铁傀儡 | 逐刻 | `villager_life_golem` | 召唤位置和记忆 |
-| 村民 | 八卦召唤铁傀儡 | 缺 | | 五人聚会与冷却 |
-| 村民 | 被闪电转化 | 缺 | | 女巫及和平难度对照 |
+| 村民 | 八卦召唤铁傀儡 | 逐刻 | `villager_life_gossip_golem`、`villager_life_gossip_four` | 五人召唤、四人对照与冷却 |
+| 村民 | 被闪电转化 | 逐事件 | `thunder_villager_easy`、`thunder_villager_peaceful` | 女巫、持久化、钟票及和平难度对照 |
 
 
 ## 袭击流程的边界

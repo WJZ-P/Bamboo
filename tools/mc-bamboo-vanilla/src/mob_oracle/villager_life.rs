@@ -389,9 +389,12 @@ impl Report {
         let break_test = self.break_test.clone();
         villager_ai::set_life_tamper(break_test.as_deref().unwrap_or(""));
         let name = case.name.as_str();
-        let breed = name == "villager_life_breed";
+        let full = name == "villager_life_breed_full";
+        let breed = full || name == "villager_life_breed";
         let golem = name == "villager_life_golem";
-        let gossip = name == "villager_life_gossip";
+        let four = name == "villager_life_gossip_four";
+        let social = four || name == "villager_life_gossip_golem";
+        let gossip = social || name == "villager_life_gossip";
         let square = name == "villager_life_meet_square";
         let meet = square || name == "villager_life_meet_walk";
         let door = name == "villager_life_door";
@@ -429,11 +432,9 @@ impl Report {
             }
         }
         if breed {
-            // 三张床：双亲各占一张后还剩一张给孩子。
-            // Three beds: one left for the child after each parent claims one.
             let bed = BlockState(blocks::RED_BED)
                 .with(mc_bamboo_blocks::state::HORIZONTAL_FACING, Direction::North);
-            for x in [0, 3, -3] {
+            for &x in if full { &[0, 3][..] } else { &[0, 3, -3][..] } {
                 let head = BlockPos::new(x, 64, 5);
                 blocks_map.insert(head, bed.with(BED_PART, BedPart::Head));
                 blocks_map.insert(BlockPos::new(x, 64, 6), bed.with(BED_PART, BedPart::Foot));
@@ -604,6 +605,23 @@ impl Report {
                     },
                 ));
             }
+        } else if name == "villager_life_gossip_decay" {
+            scene.push(place_villager(
+                &mut level,
+                &mut ticks,
+                first_id,
+                Vec3::new(0.5, 64.0, 0.5),
+                71,
+                &mut |mob| {
+                    mob.villager.last_gossip_decay = 1000;
+                    let g = mob.villager.gossips_mut();
+                    g.add(uuid(0, 1), GossipType::MajorPositive, 20);
+                    g.add(uuid(0, 2), GossipType::MinorPositive, 2);
+                    g.add(uuid(0, 3), GossipType::Trading, 4);
+                    g.add(uuid(0, 4), GossipType::MajorNegative, 11);
+                    g.add(uuid(0, 5), GossipType::MinorNegative, 8);
+                },
+            ));
         } else if gossip {
             let a_id = first_id;
             let b_id = first_id + 1;
@@ -624,6 +642,12 @@ impl Report {
                         .inventory
                         .add_item(ItemStack::new(items::BREAD, 30));
                     if let Some(brain) = mob.brain.as_mut() {
+                        if social {
+                            brain.memories.set(
+                                MemoryType::LastSlept,
+                                MemoryValue::Long(case.base_time - 100),
+                            );
+                        }
                         brain
                             .memories
                             .set(MemoryType::InteractionTarget, MemoryValue::Entity(b_id));
@@ -641,6 +665,12 @@ impl Report {
                         .gossips_mut()
                         .add(uuid(0, 1033), GossipType::MinorNegative, 100);
                     if let Some(brain) = mob.brain.as_mut() {
+                        if social {
+                            brain.memories.set(
+                                MemoryType::LastSlept,
+                                MemoryValue::Long(case.base_time - 100),
+                            );
+                        }
                         brain
                             .memories
                             .set(MemoryType::InteractionTarget, MemoryValue::Entity(a_id));
@@ -648,6 +678,25 @@ impl Report {
                 },
             );
             scene.extend([a, b]);
+            if social {
+                for i in 2..if four { 4 } else { 5 } {
+                    scene.push(place_villager(
+                        &mut level,
+                        &mut ticks,
+                        first_id,
+                        Vec3::new(-4.5 + (i * 2) as f64, 64.0, 4.5),
+                        71 + i * 2,
+                        &mut |mob| {
+                            if let Some(brain) = mob.brain.as_mut() {
+                                brain.memories.set(
+                                    MemoryType::LastSlept,
+                                    MemoryValue::Long(case.base_time - 100),
+                                );
+                            }
+                        },
+                    ));
+                }
+            }
         } else if door {
             let v = place_villager(
                 &mut level,
