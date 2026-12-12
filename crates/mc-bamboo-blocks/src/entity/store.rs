@@ -4311,6 +4311,22 @@ impl EntityStore {
         out
     }
 
+    /// 精确驱动只需要按 uid 升序的名单，顺手收集跳过的装饰实体要存盘的区块。
+    /// The exact driver needs only the ordered uids. Collect chunks to save for skipped
+    /// decor in the same pass.
+    pub(crate) fn exact_tick_list(&self) -> (Vec<EntityUid>, BTreeSet<ChunkPos>) {
+        let mut uids = Vec::with_capacity(self.len());
+        let mut chunks = BTreeSet::new();
+        for public in self.iter_public() {
+            if public.is_idle_decor() {
+                chunks.insert(public.chunk_position());
+            } else {
+                uids.push(public.uid);
+            }
+        }
+        (uids, chunks)
+    }
+
     /// 并行算阶段的只读名单：uid 升序的 ID 和对应的槽位行号。
     /// 公开数据和空间索引直接引用表本身，不再复制一份。
     pub fn tick_rows(&self) -> (Vec<EntityUid>, Vec<usize>) {
@@ -5352,6 +5368,33 @@ mod tests {
         assert_eq!(store.ids(), [old, uid]);
         assert!(store.ready_to_move_chunks());
         assert!(store.sub_index_matches());
+    }
+
+    #[test]
+    fn exact_tick_list_matches_rows_and_idle_decor_chunks() {
+        use mc_bamboo_data::registries::entity_type;
+
+        let mut store = EntityStore::new();
+        let at = Vec3::new(17.0, 64.0, 0.0);
+        let cow = store.spawn(Entity::cow(at));
+        for x in [17.0, -1.0, 17.5] {
+            store.spawn(Entity::decor(entity_type::MARKER, Vec3::new(x, 64.0, 0.0)).unwrap());
+        }
+        let rider = store.spawn(Entity::decor(entity_type::TEXT_DISPLAY, at).unwrap());
+        store.with_mut(rider, |entity| entity.vehicle = Some(cow));
+        store.begin_tick();
+        let (uids, chunks) = store.exact_tick_list();
+        assert_eq!(uids, [cow, rider]);
+        assert_eq!(uids, store.tick_rows().0);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks.into_iter().collect::<Vec<_>>(),
+            store.idle_decor_chunks()
+        );
+        let taken = store.take(cow).unwrap();
+        assert_eq!(store.exact_tick_list().0, [rider]);
+        store.put(taken);
+        store.end_tick();
     }
 
     #[test]

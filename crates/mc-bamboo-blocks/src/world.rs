@@ -6772,8 +6772,10 @@ impl<'a> World<'a> {
         // 和并行驱动、降频计划用同一份名单（静止的装饰实体不在里面）。
         // The same list the parallel driver and the throttle plans use (idle decor
         // entities are not on it).
-        let uids = self.level.entities_table().tick_rows().0;
-        self.mark_idle_decor_chunks();
+        let (uids, chunks) = self.level.entities_table().exact_tick_list();
+        for chunk in chunks {
+            self.level.mark_entity_chunk_dirty(chunk);
+        }
         self.tick_entity_rows(uids, &plans);
     }
 
