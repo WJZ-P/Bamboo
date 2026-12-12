@@ -1763,3 +1763,28 @@ fn block_transformer_packs_drive_item_defaults_overrides_and_drops() {
             .contains("item_damage_per_use")
     );
 }
+
+#[test]
+fn weighted_states_use_the_compact_block_state_codec() {
+    let registry = "minecraft:worldgen/block_state_provider";
+    let key = "minecraft:cave_vines_body";
+    let (_, value) = core_values(registry)
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .unwrap();
+    let (_, expected) = frame_entries(core_frame(registry, true))
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .unwrap();
+    let check = |value: Value| {
+        let (_, tag) = transformer::provider(&value).unwrap();
+        let mut bytes = Vec::new();
+        tag.write_network(&mut bytes);
+        assert_eq!(bytes, expected);
+    };
+    check(value.clone());
+    let mut explicit = value;
+    explicit["entries"][0]["data"] =
+        serde_json::json!({"id":"cave_vines_plant","properties":{"berries":"false"}});
+    check(explicit);
+}

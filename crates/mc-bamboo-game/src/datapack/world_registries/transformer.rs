@@ -100,7 +100,25 @@ fn predicate(tag: &Tag) -> R<Predicate> {
     Ok(Predicate::At(offset, test))
 }
 
-fn provider(value: &Value) -> R<(Provider, Tag)> {
+// 加权列表用 BlockState.CODEC，默认状态总写成键。裸提供器用 FULL_CODEC。
+// Weighted entries use BlockState.CODEC, which emits a key for defaults. Bare providers use FULL_CODEC.
+fn compact_state(value: &Value) -> R<(u32, Tag)> {
+    if value.is_string() {
+        let key = identifier(Some(value), "data")?;
+        let block =
+            mc_bamboo_data::block_by_name(&key).ok_or_else(|| format!("Unknown block {key}"))?;
+        return Ok((block.default_state, Tag::String(key)));
+    }
+    let (state, tag) = decoded_state(value)?;
+    let block = mc_bamboo_blocks::BlockState(state).block();
+    if block.default_state == state {
+        Ok((state, Tag::String(block.name.to_owned())))
+    } else {
+        Ok((state, tag))
+    }
+}
+
+pub(super) fn provider(value: &Value) -> R<(Provider, Tag)> {
     let fields = object(value, "block_state_provider")?;
     let required = |key: &str| fields.get(key).ok_or_else(|| format!("No key {key}"));
     if !fields.contains_key("type") {
@@ -143,7 +161,7 @@ fn provider(value: &Value) -> R<(Provider, Tag)> {
             let mut tags = Vec::new();
             let mut total = 0i32;
             for entry in required("entries")?.as_array().ok_or("Expected entries")? {
-                let (state, tag) = decoded_state(entry.get("data").ok_or("No key data")?)?;
+                let (state, tag) = compact_state(entry.get("data").ok_or("No key data")?)?;
                 let weight = int(entry.get("weight"), "weight")?;
                 if weight < 0 {
                     return Err("Negative weight".into());
