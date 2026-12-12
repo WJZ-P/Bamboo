@@ -106,6 +106,11 @@ impl World<'_> {
         owner: Option<EntityUid>,
         preserve_rails: bool,
     ) {
+        // 世界方块事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时整个爆炸不发生。
+        // The world block event: a refusal cancels the whole blast.
+        if self.vetoes_explosion_prime(&source, center, radius, false) {
+            return;
+        }
         // 对拍的改坏确认钩子，正式构建里恒为 0（`Level::explosion_break`）。
         let brk = explosion_break(self);
         // 位 1：丢掉 `PrimedTnt.getY(0.0625)` 的抬升（TNT 高 0.98）。
@@ -591,6 +596,9 @@ impl World<'_> {
         fire: bool,
         tnt_decay: bool,
     ) {
+        if self.vetoes_explosion_prime(source, center, radius, fire) {
+            return;
+        }
         let rules = self.block_game_rules();
         self.game_event_with_entity(
             crate::game_event::GameEvent::Explode,
@@ -761,6 +769,9 @@ impl World<'_> {
         mut damage: DamageSource,
     ) {
         let radius = crate::entity::end_crystal::EXPLOSION_POWER;
+        if self.vetoes_explosion_prime(source, center, radius, false) {
+            return;
+        }
         let rules = self.block_game_rules();
         self.game_event_with_entity(
             crate::game_event::GameEvent::Explode,
@@ -2359,6 +2370,50 @@ mod tnt_tests {
         assert_eq!(owned.direct, Some(7));
         assert_eq!(owned.attacker, Some(3));
         assert!(owned.attacker_is_player);
+    }
+
+    /// 爆炸开始事件：拒绝时 TNT 什么都不做（牛不掉血、泥土还在、没有爆炸包），只听别的
+    /// 事件时照常炸。
+    ///
+    /// The explosion prime event: refused, the TNT does nothing (the cow keeps its health, the
+    /// dirt stays, no blast packet); other subscriptions leave it alone.
+    #[test]
+    fn a_refused_prime_cancels_the_whole_blast() {
+        use crate::block_hooks::{EXPLOSION_PRIME, FLOW, tests::listen};
+        let blast = |bits| {
+            let mut level = TestLevel::new();
+            level.set(BlockPos::new(1, 64, 0), BlockState(blocks::DIRT));
+            let sink = listen(&mut level, bits, None);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let id =
+                world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.0)));
+            let before = world
+                .entity(id)
+                .and_then(|e| e.kind.mob().map(|m| m.health));
+            world.explode_tnt(Vec3::new(0.0, 64.0, 0.0), 4.0, Box::new(tnt_source()), None);
+            let after = world
+                .entity(id)
+                .and_then(|e| e.kind.mob().map(|m| m.health));
+            let packets = world
+                .drain_effects()
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Explode { .. }))
+                .count();
+            drop(world);
+            (
+                before == after,
+                level.get(BlockPos::new(1, 64, 0)).is_air(),
+                packets,
+                crate::block_hooks::tests::seen(&sink),
+            )
+        };
+        assert_eq!(blast(0), (false, true, 1, vec![]));
+        assert_eq!(
+            blast(EXPLOSION_PRIME),
+            (true, false, 0, vec![EXPLOSION_PRIME])
+        );
+        assert_eq!(blast(FLOW), (false, true, 1, vec![]));
     }
 
     /// TNT 也伤生物：爆炸范围内的牛掉血，并被推开（速度变了）。

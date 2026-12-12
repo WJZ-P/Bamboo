@@ -255,6 +255,7 @@ pub(crate) fn bind_borrowed_entities(
         (abi::PLAYER_FISH, block_hooks::FISH),
         (abi::PLAYER_BED_ENTER, block_hooks::BED_ENTER),
         (abi::PLAYER_BED_LEAVE, block_hooks::BED_LEAVE),
+        (abi::EXPLOSION_PRIME, block_hooks::EXPLOSION_PRIME),
     ] {
         if r.hook_mask & (1 << kind) != 0 {
             blocks |= bit;

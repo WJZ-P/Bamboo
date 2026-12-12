@@ -876,6 +876,30 @@ impl EntityBridge {
                     primary: u8::from(primary),
                 },
             ),
+            BlockChange::ExplosionPrime {
+                source,
+                source_type,
+                center,
+                power,
+                fire,
+            } => self.event(
+                owner,
+                world,
+                dim,
+                abi::ExplosionPrime {
+                    header: header::<abi::ExplosionPrime>(),
+                    source: entity_handle(source),
+                    source_type,
+                    location: abi::Location {
+                        dimension: d,
+                        x: center.x,
+                        y: center.y,
+                        z: center.z,
+                    },
+                    power,
+                    fire: u8::from(fire),
+                },
+            ),
             BlockChange::BedEnter {
                 player,
                 pos,

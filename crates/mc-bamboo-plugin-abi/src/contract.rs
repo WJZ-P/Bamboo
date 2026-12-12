@@ -2645,6 +2645,23 @@ macro_rules! records {
                 /// 官方 wakeImmediately：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 / Vanilla wakeImmediately: 1 when hurt, teleported, changing dimension or quitting, 0 on getting up or morning.
                 forced: u8,
             });
+        number!(/// 实体引发的爆炸开始前 / Entity explosion about to start.
+            EXPLOSION_PRIME: u16 = 103);
+        record!(/// TNT、TNT 矿车、苦力怕、硫磺方块怪、凋灵之首、恶魂火球或末影水晶的爆炸开始之前，发爆炸游戏事件、算射线和伤实体之前（Paper 的 ExplosionPrimeEvent） / Before an explosion of TNT, a TNT minecart, a creeper, a sulfur cube, a wither skull, a ghast fireball or an end crystal starts, ahead of its game event, rays and damage.
+            ExplosionPrime {
+                /// 事件前缀 / Event prefix.
+                header: EventHeader,
+                /// 爆炸的实体 / Exploding entity.
+                source: Handle,
+                /// 实体类型编号 / Entity type id.
+                source_type: i32,
+                /// 爆炸中心 / Explosion centre.
+                location: Location,
+                /// 爆炸强度 / Explosion power.
+                power: f32,
+                /// 是否放火 / Whether it sets fire.
+                fire: u8,
+            });
         callback!(/// 动态库导出的唯一入口 / Exported library entry point.
             EntryFn() -> *const PluginDescriptor);
     };

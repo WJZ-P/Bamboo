@@ -185,6 +185,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 100 | `PlayerFish` | 玩家拿钓鱼竿抛出浮漂之前（`state` 为 `FISH_CAST`，`hook` 为零），或收竿结算之前按 Paper 的先后只问一次：钩住实体 `FISH_CAUGHT_ENTITY`（`caught` 是那只实体）、咬钩时钓到东西 `FISH_CAUGHT_FISH`、浮漂在地上 `FISH_IN_GROUND`、空收 `FISH_REEL_IN`（Paper 的 `PlayerFishEvent`）。钓到东西时战利品已经算好，普通监听器用 `Api::event_items` 读、`Api::set_event_items` 改写或清空，规则和 `BlockDropItem` 一样；清空时不生成物品也不生成经验球。Paper 的 `BITE`、`FAILED_ATTEMPT`、`LURED` 是浮漂自己的刻，在实体并行段里，不做 | 抛竿：不出声、不生成浮漂、不记统计。收竿：浮漂放回、仍挂在玩家身上，不拉实体、不掉东西、钓竿不掉耐久，收竿声照放，和 Paper 一样 |
 | 101 | `PlayerBedEnter` | 玩家右键床、官方算完能不能睡（`result` 是 `BED_*`：能睡、不是时候、不安全、太远、被挡住、已经睡着或不在人世）之后，躺下、占床和设重生点之前（Paper 的 `PlayerBedEnterEvent`）。普通监听器用 `Api::event_amount` 读能不能睡（0 或 1），用 `Api::set_event_amount` 改：「不是时候」「不安全」改成 1 就照样睡下（Paper 的 `ALLOW`），能睡改成 0 就不睡也不提示（`DENY`），其余结果改了不起作用。床被别人占着、床在下界和末地爆炸都在问之前就结束，不触发 | 什么都不发生：不躺下、不占床、不设重生点、没有提示 |
 | 102 | `PlayerBedLeave` | 睡着的玩家离开床、床的占用解除之前（Paper 的 `PlayerBedLeaveEvent`）。`forced` 是官方的 `wakeImmediately`：受伤、传送、换维度、退出为 1，自己起床和天亮为 0 | 只通知，不能取消 |
+| 103 | `ExplosionPrime` | 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`）：TNT、TNT 矿车、苦力怕、硫磺方块怪、凋灵出生和凋灵之首、恶魂火球、末影水晶。在发爆炸游戏事件、算射线、伤实体和毁方块之前，所以拒绝时这次爆炸什么都不发生；事件在串行落地阶段分发，爆炸源自己的结局已经定了：TNT 和苦力怕照样消失（Paper 里取消苦力怕会让它留下并重新计时，这里做不到，因为苦力怕在按岛并行的实体刻里决定爆炸）。`source_type` 是实体类型编号，`power` 是爆炸强度，`fire` 是会不会放火。风弹、重生锚、床和龙重生柱的爆炸不经过本事件（没有爆炸实体，或者不毁方块） | 整个爆炸不发生：不伤实体、不毁方块、不放火、不发爆炸包 |
 
 除 `PortalCreate` 的对面建门和末地平台两条路径（见上表）外，这些事件全部在持岛线程上、方块真正写入的串行位置同步分发，事件所属岛由变化所在的格（爆炸取中心格）决定。按岛并行的实体刻只读方块，爆炸、生物改方块等写方块的效果在串行落地阶段执行，所以登记这些事件不会让实体阶段退回精确驱动。玩家放置和破坏方块走玩家事件，不再触发这里的事件；玩家开始挖、放弃挖（95、96）、收获（98）、剪实体（99）、钓鱼（100）、上床下床（101、102）以及后面的玩家事件由游戏层在持岛线程上经同一个边界分发，属于玩家动作，不涉及实体阶段。
 
@@ -208,7 +209,7 @@ C 等其它语言的插件可以照这个文件约定自己实现：`on_disable`
 | 61–70 | `EntityChangeBlock`、`BlockFertilize`、`MoistureChange`、`SpongeAbsorb`、`CauldronLevelChange`、`BlockTeleport`、`BlockIgnite`、`TntPrime`、`StructureGrow`、`FluidLevelChange` |
 | 71–80 | `BlockDispense`、`FurnaceBurn`、`BlockCook`、`Brew`、`InventoryMoveItem`、`NotePlay`、`BellRing`、`BlockReceiveGameEvent`、`BlockExp`、`PortalCreate` |
 | 81–90 | `BlockDropItem`、`CookStart`、`FurnaceExtract`、`BrewingFuel`、`InventoryPickupItem`、`BlockDispenseArmor`、`BlockShearEntity`、`CrafterCraft`、`CompostItem`、`SpawnerSpawn` |
-| 91–102 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave` |
+| 91–103 | `BeaconEffect`、`BlockDispenseLoot`、`VaultChangeState`、`EntityReceiveGameEvent`、`BlockDamage`、`BlockDamageAbort`、`BlockCanBuild`、`PlayerHarvestBlock`、`PlayerShearEntity`、`PlayerFish`、`PlayerBedEnter`、`PlayerBedLeave`、`ExplosionPrime` |
 
 不可取消、只能改数值或列表的是 79 `BlockExp`、81 `BlockDropItem`、82 `CookStart`、83 `FurnaceExtract`、97 `BlockCanBuild`；只通知的是 96 `BlockDamageAbort`、102 `PlayerBedLeave`；其余方块事件都可取消。
 

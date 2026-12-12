@@ -196,3 +196,4 @@ record_layout!(PlayerShearEntity; header: EventHeader, player: Handle, entity: H
 record_layout!(PlayerFish; header: EventHeader, player: Handle, hook: Handle, caught: Handle, dimension: Handle, state: u8, hand: u8);
 record_layout!(PlayerBedEnter; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, result: u8);
 record_layout!(PlayerBedLeave; header: EventHeader, player: Handle, dimension: Handle, pos: BlockPos, forced: u8);
+record_layout!(ExplosionPrime; header: EventHeader, source: Handle, source_type: i32, location: Location, power: f32, fire: u8);

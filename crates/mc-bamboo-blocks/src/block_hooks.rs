@@ -124,6 +124,8 @@ pub const PLAYER_ONLY: u64 =
 pub const BED_ENTER: u64 = 1 << 50;
 /// 玩家下床。 / Players leaving bed.
 pub const BED_LEAVE: u64 = 1 << 51;
+/// 实体爆炸开始。 / Entity explosions starting.
+pub const EXPLOSION_PRIME: u64 = 1 << 52;
 
 /// 炼药锅变化的原因，编号和 ABI 的 `CAULDRON_*` 一致。
 /// Why a cauldron changes; values match the ABI's `CAULDRON_*`.
@@ -710,6 +712,20 @@ pub enum BlockChange<'a> {
         /// 钓到的东西 / Caught items.
         items: &'a mut Vec<mc_bamboo_protocol::item::ItemStack>,
     },
+    /// 实体引发的爆炸开始之前（Paper 的 `ExplosionPrimeEvent`）。
+    /// Before an entity's explosion starts.
+    ExplosionPrime {
+        /// 爆炸的实体 / Exploding entity.
+        source: EntityUid,
+        /// 实体类型 / Entity type.
+        source_type: i32,
+        /// 爆炸中心 / Centre.
+        center: Vec3,
+        /// 爆炸强度 / Power.
+        power: f32,
+        /// 是否放火 / Whether it sets fire.
+        fire: bool,
+    },
     /// 玩家右键床、官方算完能不能睡之后（Paper 的 `PlayerBedEnterEvent`）。`sleeps` 是 0 或 1，
     /// 监听方可以改；`problem` 是官方的失败原因。
     ///
@@ -970,6 +986,7 @@ impl BlockChange<'_> {
             Self::PlayerShear { .. } => PLAYER_SHEAR,
             Self::Fish { .. } => FISH,
             Self::BedEnter { .. } => BED_ENTER,
+            Self::ExplosionPrime { .. } => EXPLOSION_PRIME,
             Self::BedLeave { .. } => BED_LEAVE,
             Self::Portal { .. } => PORTAL,
         }
@@ -1029,6 +1046,7 @@ impl BlockChange<'_> {
             Self::Move(moved) => moved.from,
             Self::EntityGameEvent { source, .. } => BlockPos::containing(*source),
             Self::PlayerShear { at, .. } | Self::Fish { at, .. } => BlockPos::containing(*at),
+            Self::ExplosionPrime { center, .. } => BlockPos::containing(*center),
         }
     }
 }
@@ -1269,6 +1287,25 @@ impl crate::world::World<'_> {
             (Some(BedProblem::NotPossibleNow | BedProblem::NotSafe), true) => Some(None),
             _ => Some(problem),
         }
+    }
+
+    /// 实体爆炸开始前问监听方，返回真表示拒绝：这次爆炸整个不发生。没人听时只测一位。
+    /// Ask before an entity's explosion starts; true refuses the whole blast.
+    pub(crate) fn vetoes_explosion_prime(
+        &self,
+        source: &crate::entity::EntityPublic,
+        center: Vec3,
+        power: f32,
+        fire: bool,
+    ) -> bool {
+        self.watches(EXPLOSION_PRIME)
+            && self.vetoes(BlockChange::ExplosionPrime {
+                source: source.uid,
+                source_type: source.kind.entity_type(),
+                center,
+                power,
+                fire,
+            })
     }
 
     /// 玩家下床前通知监听方。游戏层先测 [`BED_LEAVE`] 位再调。

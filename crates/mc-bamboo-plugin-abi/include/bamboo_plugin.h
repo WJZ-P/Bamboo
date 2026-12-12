@@ -1401,6 +1401,15 @@ typedef struct BambooPlayerBedLeave {
     BambooBlockPos pos;
     uint8_t forced;
 } BambooPlayerBedLeave;
+#define BAMBOO_EXPLOSION_PRIME ((uint16_t)103)
+typedef struct BambooExplosionPrime {
+    BambooEventHeader header;
+    BambooHandle source;
+    int32_t source_type;
+    BambooLocation location;
+    float power;
+    uint8_t fire;
+} BambooExplosionPrime;
 typedef const BambooPluginDescriptor * (*BambooEntryFn)(void);
 
 const BambooPluginDescriptor *bamboo_plugin_v1(void);
