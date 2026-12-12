@@ -1353,14 +1353,41 @@ fn a_ridden_boat_goes_through_an_end_gateway_with_its_player() {
         crate::riding::mount(region, client.id, boat);
         boat
     };
+    let mut teleports = Vec::new();
     for _ in 0..80 {
         server.tick();
+        teleports.extend(
+            frames_with_id(&client.take_frames(), clientbound::TELEPORT_ENTITY)
+                .into_iter()
+                .cloned(),
+        );
         let region = region_of(&mut server, client.id);
         let player = &region.players[&client.id];
         assert_eq!(player.riding.vehicle, Some(boat));
         if player.chunk_pos() == exit.chunk() && region.chunks.is_loaded(exit.chunk()) {
-            let boat = region.entities.public_at(boat).expect("乘客和船在同一个岛");
-            assert_eq!(boat.chunk_position(), exit.chunk());
+            let public = region.entities.public_at(boat).expect("乘客和船在同一个岛");
+            assert_eq!(public.chunk_position(), exit.chunk());
+            // 官方 `teleportSameDimension` 的 `sendTeleportTransitionToPlayers`：乘客收到这条
+            // 船的一份 `teleport_entity`，位置是出口（绝对），`Relative.DELTA ∪ ROTATION`，
+            // 速度和朝向的增量都是零。
+            // Vanilla `sendTeleportTransitionToPlayers`: the passenger gets one
+            // `teleport_entity` for the boat at the exit (absolute) with
+            // `Relative.DELTA ∪ ROTATION` and zero motion and rotation deltas.
+            let mut expected = Vec::new();
+            mc_bamboo_protocol::packet::ClientboundPacket::write_body(
+                &mc_bamboo_protocol::packet::play::TeleportEntity {
+                    entity_id: boat,
+                    position: public.position,
+                    delta: Vec3::default(),
+                    y_rot: 0.0,
+                    x_rot: 0.0,
+                    relatives: 0xf8,
+                    on_ground: false,
+                },
+                &mut expected,
+            );
+            let bodies: Vec<_> = teleports.iter().map(|frame| &frame.body).collect();
+            assert_eq!(bodies, [&expected]);
             return;
         }
     }

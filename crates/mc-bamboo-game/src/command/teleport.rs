@@ -446,6 +446,56 @@ fn send_teleport_transition(
     on_ground: bool,
     turn: Turn,
 ) {
+    let Some(to) = region.entities.public_at(uid).map(|public| public.position) else {
+        return;
+    };
+    let offset = |bit: i32, to: f64, from: f64| {
+        if turn.position_bits & bit != 0 {
+            to - from
+        } else {
+            to
+        }
+    };
+    let transition = PlacedTransition {
+        position: Vec3::new(
+            offset(relative::X, to.x, from.x),
+            offset(relative::Y, to.y, from.y),
+            offset(relative::Z, to.z, from.z),
+        ),
+        delta: Vec3::default(),
+        y_rot: turn.y_rot,
+        x_rot: turn.x_rot,
+        relatives: turn.bits(),
+    };
+    send_teleport_entity(region, uid, on_ground, transition);
+}
+
+/// 官方 `PositionMoveRotation.of(transition)` 加上 `transition.relatives()`：控制载具的玩家
+/// 收到的那一份 `teleport_entity` 的内容。标了相对的分量是增量。
+///
+/// Vanilla `PositionMoveRotation.of(transition)` with `transition.relatives()`: what the
+/// player controlling the vehicle gets in `teleport_entity`. Relative components are deltas.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacedTransition {
+    pub(crate) position: Vec3,
+    pub(crate) delta: Vec3,
+    pub(crate) y_rot: f32,
+    pub(crate) x_rot: f32,
+    pub(crate) relatives: i32,
+}
+
+/// `sendTeleportTransitionToPlayers` 的分发：根实体已经放好，`on_ground` 是它的着地标志
+/// （官方 `teleportSetPosition` 不碰这个字段，所以是传送前的值）。
+///
+/// The fan-out of `sendTeleportTransitionToPlayers`: the root entity is already placed and
+/// `on_ground` is its ground flag (vanilla `teleportSetPosition` leaves the field alone, so it
+/// is the value from before the teleport).
+pub(crate) fn send_teleport_entity(
+    region: &mut Region,
+    uid: i32,
+    on_ground: bool,
+    transition: PlacedTransition,
+) {
     use mc_bamboo_blocks::entity::KindPublic;
     use mc_bamboo_protocol::packet::play::TeleportEntity;
     let Some(public) = region.entities.public_at(uid) else {
@@ -461,24 +511,12 @@ fn send_teleport_transition(
         relatives: 0,
         on_ground,
     };
-    let to = public.position;
-    let offset = |bit: i32, to: f64, from: f64| {
-        if turn.position_bits & bit != 0 {
-            to - from
-        } else {
-            to
-        }
-    };
     let transition = TeleportEntity {
-        position: Vec3::new(
-            offset(relative::X, to.x, from.x),
-            offset(relative::Y, to.y, from.y),
-            offset(relative::Z, to.z, from.z),
-        ),
-        delta: Vec3::default(),
-        y_rot: turn.y_rot,
-        x_rot: turn.x_rot,
-        relatives: turn.bits(),
+        position: transition.position,
+        delta: transition.delta,
+        y_rot: transition.y_rot,
+        x_rot: transition.x_rot,
+        relatives: transition.relatives,
         ..current
     };
     let interval = mc_bamboo_data::entity_types::FACTS

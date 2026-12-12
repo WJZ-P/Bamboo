@@ -1183,6 +1183,7 @@ impl World {
                 });
                 if let Some(pearl) = pearl {
                     let uid = pearl.public.uid;
+                    let on_ground = pearl.public.on_ground;
                     crate::dimension_change::arrive_entities(
                         region,
                         departure.rows,
@@ -1197,6 +1198,21 @@ impl World {
                             pearl.x_rot = 0.0;
                         }
                     });
+                    // 官方给珍珠的 `TeleportTransition` 全是绝对的：位置、零速度、零朝向。
+                    // Vanilla's `TeleportTransition` for a pearl is all absolute: position,
+                    // zero motion, zero rotation.
+                    crate::command::send_teleport_entity(
+                        region,
+                        uid,
+                        on_ground,
+                        crate::command::PlacedTransition {
+                            position: pos,
+                            delta: Vec3::default(),
+                            y_rot: 0.0,
+                            x_rot: 0.0,
+                            relatives: 0,
+                        },
+                    );
                 } else {
                     let root = departure.rows.first().map(|row| row.public.uid);
                     let mut data = departure.persistent_data;

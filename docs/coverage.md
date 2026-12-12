@@ -311,7 +311,7 @@
 | 125 | `tab_list` | `global_port` |
 | 126 | `tag_query` | `entity_pick` |
 | 127 | `take_item_entity` | 实体层（拾取）经 `entity_tracking` |
-| 128 | `teleport_entity` | `command/teleport`（`/tp` 非玩家实体：玩家乘客，以及没有同步间隔或两边都模拟移动的实体的观察者，`sendTeleportTransitionToPlayers`） |
+| 128 | `teleport_entity` | `command/teleport` 的 `send_teleport_entity`：官方只在 `Entity.teleportSameDimension` 里发（`sendTeleportTransitionToPlayers`），收件人是玩家乘客（控制者收传送本身，其余收绝对状态），以及没有同步间隔或两边都模拟移动的实体的观察者。Bamboo 的同维度非玩家传送都走这里：`/tp`、`/spreadplayers`、末地折跃门（实体、玩家骑着的载具、珍珠）。`randomTeleport`（紫颂果、末影人）和珍珠落地传送主人官方走 `teleportTo(x, y, z)`，不发 |
 | 129 | `test_instance_block_status` | `test_block_editor` |
 | 130 | `ticking_state` | `command/tick`、`tick_rate` |
 | 131 | `ticking_step` | `command/tick`、`tick_rate` |
