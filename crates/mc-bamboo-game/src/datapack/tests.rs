@@ -1456,12 +1456,9 @@ fn a_steady_tick_of_functions_does_not_allocate() {
     assert_eq!(world.count("commands.function.result"), 1);
 }
 
-/// 还会分配的两类命令现在每刻各分配几次：记下来当上限，变多了这条测试会失败。数字是
-/// 在这棵树上量出来的，不是目标——目标是 0，见 README 的已知限制。
+/// 守住单来源条件和加分命令每刻的分配上限。
 ///
-/// How often the two kinds of commands that still allocate do so per tick today, pinned
-/// as upper bounds so a regression fails this test. The numbers were measured on this
-/// tree and are not the goal, which is 0; see the README's known limitations.
+/// Bound allocations per tick for single-source conditions and score updates.
 #[test]
 fn the_commands_that_still_allocate_are_pinned() {
     let per_tick = |body: &str| {
@@ -1491,7 +1488,7 @@ fn the_commands_that_still_allocate_are_pinned() {
 /// 见 [`the_commands_that_still_allocate_are_pinned`]。
 ///
 /// See [`the_commands_that_still_allocate_are_pinned`].
-const EXECUTE_ALLOCATIONS: f64 = 4.0;
+const EXECUTE_ALLOCATIONS: f64 = 0.0;
 const SCOREBOARD_ALLOCATIONS: f64 = 53.0;
 
 /// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了

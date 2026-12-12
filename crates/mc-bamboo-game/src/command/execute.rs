@@ -3,6 +3,8 @@
 //! `/execute`: change the execution context like official `ExecuteCommand`,
 //! then run the chained command.
 
+use std::borrow::Cow;
+
 use mc_bamboo_command::{ChainStep, EntityAnchor, ParsedCommand, Value, wrap_degrees};
 use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_nbt::{NbtPath, Tag};
@@ -414,14 +416,15 @@ fn run_chain(
     start: Branch,
     forked: bool,
 ) -> Result<(), CommandFail> {
-    let mut branches = vec![start];
+    let mut branches = Cow::Borrowed(std::slice::from_ref(&start));
     let run_line = parsed.run_command.as_deref();
     let command_text = parsed.input.as_str();
-    let steps = parsed
+    let end = parsed
         .chain
         .iter()
-        .take_while(|step| step.kind != "run")
-        .collect::<Vec<_>>();
+        .position(|step| step.kind == "run")
+        .unwrap_or(parsed.chain.len());
+    let steps = &parsed.chain[..end];
     // 条件写在链尾、后面没有 `run`：官方走条件节点自己的 `executes`，对每个来源报一次。
     // A condition at the tail with no `run`: vanilla runs the node's own `executes`,
     // once per source.
@@ -431,7 +434,6 @@ fn run_chain(
             .rev()
             .find(|step| is_layer_head(parsed, step))
             .filter(|step| matches!(step.kind.as_str(), "if" | "unless"))
-            .copied()
     } else {
         None
     };
@@ -501,7 +503,7 @@ fn run_chain(
             // `store` is a plain redirect: each source gets its own callback, with targets
             // resolved against that source.
             let mut next = Vec::new();
-            for mut branch in branches {
+            for mut branch in branches.into_owned() {
                 match region.with_dim(branch.context.dim, |region| {
                     bind_store(port, region, parsed, step, branch.context)
                 }) {
@@ -513,7 +515,7 @@ fn run_chain(
                     Err(failure) => return Err(failure),
                 }
             }
-            branches = next;
+            branches = Cow::Owned(next);
             continue;
         }
         forked |= is_fork(parsed, step);
@@ -525,10 +527,11 @@ fn run_chain(
             // 没有函数可跑（函数不存在、标签为空）：官方什么都不排，这条链到此为止。
             // No function to run (missing function, empty tag): the official code queues
             // nothing and the chain ends here.
-            let Some(kept) = function_condition(port, region, parsed, step, branches) else {
+            let Some(kept) = function_condition(port, region, parsed, step, branches.into_owned())
+            else {
                 return Ok(());
             };
-            branches = kept;
+            branches = Cow::Owned(kept);
             if branches.is_empty() {
                 // 官方的 `Continuation` 拿着空的来源表：`return run` 后面排 `FallthroughTask`。
                 // The official `Continuation` holds no sources: after `return run` it
@@ -542,8 +545,26 @@ fn run_chain(
             continue;
         }
         exec::increment_cost();
+        // 单来源的普通条件只能保留或丢弃这一条来源。分叉上限为 1 时仍走通用检查。
+        // A condition only keeps or discards a single source. Leave a limit of
+        // one to the general fork check.
+        if fork_limit > 1
+            && matches!(step.kind.as_str(), "if" | "unless")
+            && let [branch] = branches.as_ref()
+        {
+            let context = branch.context;
+            if region
+                .with_dim(context.dim, |region| {
+                    condition_holds(region, parsed, step, context)
+                })
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            branches = Cow::Borrowed(&[]);
+        }
         let mut next = Vec::new();
-        for branch in branches {
+        for branch in branches.iter() {
             match region.with_dim(branch.context.dim, |region| {
                 apply_step(region, parsed, step, branch.context, command_text)
             }) {
@@ -571,7 +592,7 @@ fn run_chain(
                 Err(failure) => return Err(failure),
             }
         }
-        branches = next;
+        branches = Cow::Owned(next);
         if branches.is_empty() {
             // 官方 `command.execute.conditions.not_met`：条件失败不执行链尾命令。
             // Bamboo 的 `send_command_feedback` 关着时不发系统消息。
@@ -595,17 +616,21 @@ fn run_chain(
     let reparsed;
     let tail: &ParsedCommand = match &parsed.run_parsed {
         Some(tail) => tail,
-        None => match super::region_commands(region)
-            .graph
-            .parse(line, branches[0].context.permission)
-        {
+        None => match super::region_commands(region).graph.parse(
+            line,
+            branches
+                .first()
+                .ok_or_else(|| fail("command.failed"))?
+                .context
+                .permission,
+        ) {
             Ok(tail) => {
                 reparsed = tail;
                 &reparsed
             }
             Err(failure) => {
                 let failure = feedback::fail_parse(line, &failure.error, failure.cursor);
-                for _ in &branches {
+                for _ in branches.iter() {
                     feedback::report(region, source_id, line, &failure);
                 }
                 return Ok(());
@@ -1110,7 +1135,11 @@ fn apply_step(
                 ..context
             }]))
         }
-        "if" | "unless" => conditional(region, parsed, step, context),
+        "if" | "unless" => Ok(Some(if condition_holds(region, parsed, step, context)? {
+            vec![context]
+        } else {
+            Vec::new()
+        })),
         "on" => relation(region, context, layer_branch(parsed, step)),
         // 官方 `spawnEntityAndRedirect`：按实体类型造一个实体，设为来源实体。
         // Official `spawnEntityAndRedirect`: spawn one entity of the type and make
@@ -1168,19 +1197,14 @@ fn relation(
     ))
 }
 
-fn conditional(
+fn condition_holds(
     region: &mut CommandWorld<'_>,
     parsed: &ParsedCommand,
     step: &ChainStep,
     context: Context,
-) -> Result<Option<Vec<Context>>, CommandFail> {
+) -> Result<bool, CommandFail> {
     let verdict = evaluate(region, parsed, step, context)?;
-    if verdict.holds() != (step.kind == "if") {
-        return Ok(Some(Vec::new()));
-    }
-    // 官方 `expect(..., ...)`：`if/unless entity` 用 `getOptionalEntities` 判真假，
-    // 命中与否只保留原上下文一次，不为每个实体分叉。
-    Ok(Some(vec![context]))
+    Ok(verdict.holds() == (step.kind == "if"))
 }
 
 /// `if biome <pos> <biome>`：`ResourceOrTagArgument.Result.test(level.getBiome(pos))`。
