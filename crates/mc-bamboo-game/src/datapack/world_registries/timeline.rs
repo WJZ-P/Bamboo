@@ -33,8 +33,7 @@ enum Kind {
     AmbientParticles,
     Music,
     AmbientSounds,
-    /// 还没接的复杂类型。 / A complex type not wired yet.
-    Complex,
+    Spawns,
 }
 
 /// `AttributeRange`：`None` 是 `any()`。 / `AttributeRange`; `None` is `any()`.
@@ -148,7 +147,7 @@ const ATTRIBUTES: [(&str, Kind, Range, bool); 51] = [
         None,
         false,
     ),
-    ("gameplay/natural_mob_spawns", Kind::Complex, None, false),
+    ("gameplay/natural_mob_spawns", Kind::Spawns, None, false),
     (
         "gameplay/creature_world_gen_spawn_probability",
         Kind::Float,
@@ -224,6 +223,7 @@ pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decod
     };
     let mut tracks = Vec::new();
     let mut beds = Vec::new();
+    let mut spawns = Vec::new();
     let mut network_tracks = Vec::new();
     let mut unwired = None;
     if let Some(value) = fields.get("tracks") {
@@ -244,12 +244,12 @@ pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decod
                     "Unknown registry key in ResourceKey[minecraft:root / minecraft:environment_attribute]: {name}"
                 ));
             };
-            if kind == Kind::Complex {
+            let (server, network) =
+                track_of(&name, kind, range, period, track, &mut beds, &mut spawns)
+                    .map_err(|error| format!("tracks: {name}: {error}"))?;
+            if kind == Kind::Spawns && server.is_none() {
                 unwired.get_or_insert_with(|| name.clone());
-                continue;
             }
-            let (server, network) = track_of(&name, kind, range, period, track, &mut beds)
-                .map_err(|error| format!("tracks: {name}: {error}"))?;
             if let (Some(attribute), Some(server)) = (Attribute::by_name(&name), server) {
                 tracks.push(Track {
                     attribute,
@@ -323,6 +323,7 @@ pub(super) fn decode(key: &str, value: &Json, clocks: &[String]) -> Result<Decod
             period,
             tracks,
             beds,
+            spawns,
             markers,
         },
         network: hash_order(Tag::Compound(network)),
@@ -373,6 +374,7 @@ fn modifier_for(
         Some(other) => return Err(format!("modifier: Not a string: {other}")),
     };
     let valid = match (kind, modifier) {
+        (Kind::Spawns, Modifier::Other) => modifier_name == "overlay",
         (Kind::AmbientParticles, Modifier::Other) => modifier_name == "append",
         (Kind::Rgb | Kind::Argb, Modifier::Other) => modifier_name == "blend_to_gray",
         _ => allowed(kind, modifier),
@@ -396,7 +398,7 @@ pub(super) fn network_attributes(value: &Json) -> Result<Option<Tag>, String> {
         else {
             return Err(format!("unknown environment attribute {name}"));
         };
-        if kind == Kind::Complex {
+        if kind == Kind::Spawns {
             continue;
         }
         let (modifier, modifier_name, argument_value) = match value.as_object() {
@@ -410,7 +412,14 @@ pub(super) fn network_attributes(value: &Json) -> Result<Option<Tag>, String> {
             }
             _ => (Modifier::Override, String::new(), value),
         };
-        let (_, mut tag) = argument(kind, range, modifier, argument_value, &mut Vec::new())?;
+        let (_, mut tag) = argument(
+            kind,
+            range,
+            modifier,
+            argument_value,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )?;
         if !sync {
             continue;
         }
@@ -437,6 +446,7 @@ fn track_of(
     period: Option<i32>,
     value: &Json,
     beds: &mut Vec<mc_bamboo_data::timeline::BedFrame>,
+    spawns: &mut Vec<mc_bamboo_data::timeline::SpawnFrame>,
 ) -> Result<(Option<Track>, Tag), String> {
     let Json::Object(fields) = value else {
         return Err(format!("Not a JSON object: {value}"));
@@ -460,7 +470,7 @@ fn track_of(
         };
         let ticks = non_negative(frame.get("ticks").ok_or("No key ticks")?)?;
         let raw = frame.get("value").ok_or("No key value")?;
-        let (value, tag) = argument(kind, range, modifier, raw, beds)?;
+        let (value, tag) = argument(kind, range, modifier, raw, beds, spawns)?;
         keyframes.push((ticks, value));
         network_frames.push(Tag::Compound(vec![
             ("ticks".to_owned(), Tag::Int(ticks)),
@@ -612,6 +622,7 @@ fn argument(
     modifier: Modifier,
     value: &Json,
     beds: &mut Vec<mc_bamboo_data::timeline::BedFrame>,
+    spawns: &mut Vec<mc_bamboo_data::timeline::SpawnFrame>,
 ) -> Result<(Option<Value>, Tag), String> {
     match (kind, modifier) {
         (Kind::Boolean, _) => match value {
@@ -718,7 +729,14 @@ fn argument(
         (Kind::AmbientParticles, _) => ambient::particles(value).map(|tag| (None, tag)),
         (Kind::Music, _) => ambient::music(value).map(|tag| (None, tag)),
         (Kind::AmbientSounds, _) => ambient::sounds(value).map(|tag| (None, tag)),
-        (Kind::Complex, _) => Err("unwired attribute type".to_owned()),
+        (Kind::Spawns, _) => {
+            let Some(frame) = super::generation::spawns::spawn_frame(value)? else {
+                return Ok((None, Tag::Byte(0)));
+            };
+            let index = u32::try_from(spawns.len()).map_err(|_| "Too many spawn tables")?;
+            spawns.push(frame);
+            Ok((Some(Value::Spawns(index)), Tag::Byte(0)))
+        }
     }
 }
 

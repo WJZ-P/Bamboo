@@ -312,6 +312,44 @@ impl RegionLevel<'_> {
         self.break_tool = tool;
     }
 
+    // 官方 overlay 按分类和实体键覆盖。只取调用方要的那一项，避免合并整张表。
+    // Overlay replaces categories and cost keys. Resolve just the requested entry.
+    fn spawn_track<'a, T: Copy>(
+        &'a self,
+        empty: T,
+        read: impl Fn(&'a mc_bamboo_data::timeline::SpawnFrame) -> Option<T>,
+    ) -> Option<T> {
+        use mc_bamboo_data::timeline::{Attribute, Modifier, Value};
+        let set = self
+            .loot_global
+            .data
+            .bound
+            .registries
+            .as_ref()?
+            .timelines
+            .as_deref()?;
+        let mut result = None;
+        for timeline in set.for_dimension(self.dimension().type_key) {
+            let Some(track) = timeline.track(Attribute::NaturalMobSpawns) else {
+                continue;
+            };
+            let ticks = set.ticks(&timeline.clock, self.clock_ticks);
+            let Value::Spawns(id) =
+                mc_bamboo_blocks::timeline::sample(track, timeline.period, ticks)
+            else {
+                continue;
+            };
+            let Some(frame) = timeline.spawns.get(id as usize) else {
+                continue;
+            };
+            if track.modifier == Modifier::Override {
+                result = Some(empty);
+            }
+            result = read(frame).or(result);
+        }
+        result
+    }
+
     /// 这一维度的群系查询（`Level.getBiome` / `getNoiseBiome`），读的是同一份区块表。
     ///
     /// This dimension's biome queries (`Level.getBiome` / `getNoiseBiome`) over the same
@@ -1360,6 +1398,11 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
     ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
+        if let Some(rows) =
+            self.spawn_track(&[][..], |frame| frame.spawns[category.index()].as_deref())
+        {
+            return rows;
+        }
         let id = self.biome_id(pos);
         if let Some(table) = self.world_gen.biomes() {
             return table
@@ -1374,6 +1417,16 @@ impl Level for RegionLevel<'_> {
         pos: BlockPos,
         entity_type: i32,
     ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        if let Some(cost) = self.spawn_track(None, |frame| {
+            frame
+                .costs
+                .iter()
+                .find(|cost| cost.entity_type == entity_type)
+                .copied()
+                .map(Some)
+        }) {
+            return cost;
+        }
         let id = self.biome_id(pos);
         if let Some(table) = self.world_gen.biomes() {
             return table

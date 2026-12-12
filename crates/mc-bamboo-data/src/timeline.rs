@@ -151,6 +151,7 @@ pub enum Attribute {
     RespawnAnchorWorks,
     WaterEvaporates,
     IncreasedFireBurnout,
+    NaturalMobSpawns,
 }
 
 impl Attribute {
@@ -159,6 +160,7 @@ impl Attribute {
     /// Look up by `EnvironmentAttributes` name; `None` for attributes the server does not read.
     pub fn by_name(name: &str) -> Option<Self> {
         Some(match name {
+            "minecraft:gameplay/natural_mob_spawns" => Self::NaturalMobSpawns,
             "minecraft:gameplay/bed_rule" => Self::BedRule,
             "minecraft:gameplay/straw_bed_rule" => Self::StrawBedRule,
             "minecraft:gameplay/respawn_anchor_works" => Self::RespawnAnchorWorks,
@@ -197,6 +199,8 @@ pub enum Value {
     Index(u8),
     /// 本条时间线中的床规则下标。 / Bed rule index within this timeline.
     Bed(u32),
+    /// 本条时间线的刷怪帧下标。 / Spawn frame index in this timeline.
+    Spawns(u32),
 }
 
 /// `MoonPhase` 的序列化名，按 `index()` 排。
@@ -259,8 +263,7 @@ pub enum Modifier {
     Multiply,
     Minimum,
     Maximum,
-    /// `blend_to_gray`、`overlay`、`append` 等服务端读的属性用不上的修饰。
-    /// Modifiers the server-read attributes cannot carry (`blend_to_gray`, `overlay`, `append`).
+    /// 按属性处理的修饰。 / Type-specific modifiers such as spawn overlays.
     Other,
 }
 
@@ -361,6 +364,16 @@ pub struct BedFrame {
     pub message: Option<Arc<[u8]>>,
 }
 
+/// 自然刷怪的一帧。叠加时未指定的类别继承下层，指定的空表清空该类别。
+/// A spawn overlay inherits absent categories and clears explicitly empty ones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SpawnFrame {
+    /// 按生物分类下标排列。 / Indexed by mob category.
+    pub spawns: [Option<Box<[crate::spawning::MobSpawnerDef]>>; 8],
+    /// 按实体类型覆盖的代价。 / Costs replaced by entity type.
+    pub costs: Vec<crate::spawning::MobSpawnCostDef>,
+}
+
 /// 一条时间线里服务端读的部分。
 /// The part of one timeline the server reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -371,6 +384,8 @@ pub struct Timeline {
     pub period: Option<i32>,
     pub tracks: Vec<Track>,
     pub beds: Vec<BedFrame>,
+    /// 关键帧借用的刷怪表。 / Spawn tables referenced by keyframes.
+    pub spawns: Vec<SpawnFrame>,
     pub markers: Vec<Marker>,
 }
 

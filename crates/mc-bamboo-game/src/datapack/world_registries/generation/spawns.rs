@@ -129,7 +129,6 @@ pub(super) fn replace(
 pub(in crate::datapack::world_registries) fn gameplay(
     attributes: &Value,
 ) -> Result<Option<mc_bamboo_worldgen::biome_registry::BiomeGameplay>, String> {
-    use mc_bamboo_data::spawning::MobSpawnCostDef;
     use mc_bamboo_worldgen::biome_registry::BiomeGameplay;
     let mut settings = BiomeGameplay {
         spawns: Default::default(),
@@ -165,35 +164,49 @@ pub(in crate::datapack::world_registries) fn gameplay(
                 settings.creature_spawn_probability = probability.clamp(0.0, 0.9999999);
             }
             "natural_mob_spawns" => {
-                for (category, entries) in value["spawns_by_category"]
-                    .as_object()
-                    .ok_or("missing spawns_by_category")?
-                {
-                    let category = MobCategory::ALL
-                        .into_iter()
-                        .find(|c| c.facts().name == category)
-                        .ok_or_else(|| format!("unknown spawn category {category}"))?;
-                    let Some(rows) = list(entries)? else {
-                        return Ok(None);
-                    };
-                    settings.spawns[category.index()] = rows;
-                }
-                for (entity, cost) in value["spawn_costs"]
-                    .as_object()
-                    .ok_or("missing spawn_costs")?
-                {
-                    settings.costs.push(MobSpawnCostDef {
-                        entity_type: entity_type::by_name(entity)
-                            .ok_or_else(|| format!("unknown entity {entity}"))?,
-                        charge: cost["charge"].as_f64().ok_or("missing charge")?,
-                        energy_budget: cost["energy_budget"]
-                            .as_f64()
-                            .ok_or("missing energy_budget")?,
-                    });
-                }
+                let Some(frame) = spawn_frame(value)? else {
+                    return Ok(None);
+                };
+                settings.spawns = frame.spawns.map(Option::unwrap_or_default);
+                settings.costs = frame.costs;
             }
             _ => return Ok(None),
         }
     }
+    Ok(Some(settings))
+}
+
+pub(in crate::datapack::world_registries) fn spawn_frame(
+    value: &Value,
+) -> Result<Option<mc_bamboo_data::timeline::SpawnFrame>, String> {
+    use mc_bamboo_data::spawning::MobSpawnCostDef;
+    let mut settings = mc_bamboo_data::timeline::SpawnFrame::default();
+    for (category, entries) in value["spawns_by_category"]
+        .as_object()
+        .ok_or("missing spawns_by_category")?
+    {
+        let category = MobCategory::ALL
+            .into_iter()
+            .find(|c| c.facts().name == category)
+            .ok_or_else(|| format!("unknown spawn category {category}"))?;
+        let Some(rows) = list(entries)? else {
+            return Ok(None);
+        };
+        settings.spawns[category.index()] = Some(rows);
+    }
+    for (entity, cost) in value["spawn_costs"]
+        .as_object()
+        .ok_or("missing spawn_costs")?
+    {
+        settings.costs.push(MobSpawnCostDef {
+            entity_type: entity_type::by_name(entity)
+                .ok_or_else(|| format!("unknown entity {entity}"))?,
+            charge: cost["charge"].as_f64().ok_or("missing charge")?,
+            energy_budget: cost["energy_budget"]
+                .as_f64()
+                .ok_or("missing energy_budget")?,
+        });
+    }
+
     Ok(Some(settings))
 }

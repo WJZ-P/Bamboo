@@ -588,6 +588,7 @@ mod tests {
                 keyframes: vec![(0, Value::Bool(value))],
             }],
             beds: Vec::new(),
+            spawns: Vec::new(),
             markers: Vec::new(),
         };
         let set = TimelineSet::new(

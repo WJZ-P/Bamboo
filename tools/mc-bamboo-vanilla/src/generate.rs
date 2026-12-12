@@ -1774,7 +1774,7 @@ fn mob_spawns_file(data: &VersionData) -> Result<String, String> {
         out,
         "/// 加权刷怪表里的一项（`MobSpawnSettings.SpawnerData` 加权重）。"
     );
-    let _ = writeln!(out, "#[derive(Debug, Clone, Copy)]");
+    let _ = writeln!(out, "#[derive(Debug, Clone, Copy, PartialEq)]");
     let _ = writeln!(out, "pub struct MobSpawnerDef {{");
     let _ = writeln!(out, "    /// `minecraft:entity_type` 的注册表 ID。");
     let _ = writeln!(out, "    pub entity_type: i32,");
@@ -1797,7 +1797,7 @@ fn mob_spawns_file(data: &VersionData) -> Result<String, String> {
         out,
         "/// 一个实体的刷怪代价（`MobSpawnSettings.MobSpawnCost`）。"
     );
-    let _ = writeln!(out, "#[derive(Debug, Clone, Copy)]");
+    let _ = writeln!(out, "#[derive(Debug, Clone, Copy, PartialEq)]");
     let _ = writeln!(out, "pub struct MobSpawnCostDef {{");
     let _ = writeln!(out, "    pub entity_type: i32,");
     let _ = writeln!(out, "    pub charge: f64,");

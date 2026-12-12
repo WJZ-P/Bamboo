@@ -2985,3 +2985,71 @@ fn a_coat_can_select_a_biome_introduced_in_the_same_pack() {
     assert_eq!(pick(0), Some("probe:water"));
     assert_ne!(pick(1), Some("probe:water"));
 }
+
+#[test]
+fn natural_spawn_tracks_replace_categories_and_costs_at_the_frame_tick() {
+    use mc_bamboo_blocks::Level;
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{registries::entity_type, spawning::MobCategory};
+
+    let packs = Packs::new("spawn-tracks");
+    packs.pack("days");
+    packs.write(
+        "days/data/minecraft/timeline/day.json",
+        r#"{"clock":"minecraft:overworld","period_ticks":20,
+            "tracks":{"gameplay/natural_mob_spawns":{"keyframes":[
+                {"ticks":0,"value":{"spawns_by_category":{"creature":[
+                    {"type":"minecraft:fox","weight":3,"count":2}
+                ]},"spawn_costs":{"minecraft:fox":{"charge":2.5,"energy_budget":5.0}}}},
+                {"ticks":10,"value":{"spawns_by_category":{},"spawn_costs":{}}}
+            ]}}}"#,
+    );
+    let moon = "days/data/minecraft/timeline/moon.json";
+    let overlay = r#"{"clock":"minecraft:overworld","period_ticks":20,
+        "tracks":{"gameplay/natural_mob_spawns":{"modifier":"overlay","keyframes":[
+            {"ticks":0,"value":{"spawns_by_category":{},"spawn_costs":{}}},
+            {"ticks":5,"value":{"spawns_by_category":{"creature":[]},"spawn_costs":{
+                "minecraft:fox":{"charge":1.0,"energy_budget":9.0}
+            }}}
+        ]}}}"#;
+    packs.write(moon, overlay);
+    let data = crate::datapack::PackState::open(Some(packs.0.clone()), &Default::default(), 2)
+        .unwrap()
+        .data;
+    let _bound = data.bind();
+    let mut region = crate::region::Region::new(2, 20, false);
+    region.global.data = data.clone();
+    let pos = BlockPos::new(8, 64, 8);
+    for (tick, fox, charge) in [
+        (0, true, 2.5),
+        (4, true, 2.5),
+        (5, false, 1.0),
+        (9, false, 1.0),
+        (10, false, 1.0),
+        (20, true, 2.5),
+    ] {
+        region.global.clock.total_ticks = tick;
+        let (level, _) = region.block_level();
+        assert!(
+            level
+                .natural_spawn_table(pos, MobCategory::Monster)
+                .is_empty()
+        );
+        let rows = level.natural_spawn_table(pos, MobCategory::Creature);
+        assert_eq!(rows.len(), usize::from(fox), "tick {tick}");
+        if fox {
+            assert_eq!(rows[0].entity_type, entity_type::FOX);
+            assert_eq!((rows[0].weight, rows[0].min, rows[0].max), (3, 2, 2));
+        }
+        assert_eq!(
+            level
+                .natural_spawn_cost(pos, entity_type::FOX)
+                .unwrap()
+                .charge,
+            charge,
+            "tick {tick}"
+        );
+    }
+    packs.write(moon, &overlay.replace("overlay", "append"));
+    assert!(load(&packs.resources(&["vanilla", "file/days"])).is_err());
+}
