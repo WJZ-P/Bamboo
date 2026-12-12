@@ -2470,6 +2470,7 @@ public final class MobOracle {
             return StriderChecks.state(strider);
         }
         if (mob instanceof Sheep || mob instanceof Chicken
+                || mob instanceof net.minecraft.world.entity.animal.cow.MushroomCow
                 || mob instanceof net.minecraft.world.entity.animal.feline.Ocelot
                 || mob instanceof net.minecraft.world.entity.animal.feline.Cat) {
             return farmVariant((Animal) mob);
@@ -2517,7 +2518,8 @@ public final class MobOracle {
     }
 
     static String caseSound(Mob mob) throws Exception {
-        if (mob instanceof Sheep
+        if (mob instanceof net.minecraft.world.entity.animal.cow.MushroomCow
+                || mob instanceof Sheep
                 || mob instanceof net.minecraft.world.entity.animal.feline.Ocelot) return "";
         if (mob instanceof Chicken
                 || mob instanceof net.minecraft.world.entity.animal.feline.Cat) {
@@ -8577,6 +8579,53 @@ public final class MobOracle {
                 hurt.player(8.5, 64.0, 0.5, Items.AIR);
                 hurt.hurts.add(new double[] {2, 0, 1.0, 0});
             }
+            record FarmAnimal(String name, int kind, Item food, boolean followsParent) {}
+            for (FarmAnimal animal : List.of(
+                    new FarmAnimal("cow", 0, Items.WHEAT, true),
+                    new FarmAnimal("sheep", 4, Items.WHEAT, true),
+                    new FarmAnimal("pig", 3, Items.CARROT, true),
+                    new FarmAnimal("chicken", 5, Items.WHEAT_SEEDS, true),
+                    new FarmAnimal("mooshroom", 17, Items.WHEAT, true),
+                    new FarmAnimal("horse", 9, Items.GOLDEN_CARROT, true),
+                    new FarmAnimal("donkey", 10, Items.GOLDEN_CARROT, true),
+                    new FarmAnimal("mule", 11, Items.GOLDEN_CARROT, true),
+                    new FarmAnimal("llama", 12, Items.HAY_BLOCK, true),
+                    new FarmAnimal("trader_llama", 95, Items.HAY_BLOCK, true),
+                    new FarmAnimal("rabbit", 6, Items.CARROT, false),
+                    new FarmAnimal("turtle", 60, Items.SEAGRASS, false),
+                    new FarmAnimal("cat", 22, Items.COD, false))) {
+                String name = "farm_" + animal.name;
+                Scene panic = activity(scenes, name + "_panic", animal.kind, 0, 57L, 120,
+                        m -> running(m, net.minecraft.world.entity.ai.goal.PanicGoal.class));
+                panic.player(3.5, 64.0, 0.5, Items.AIR);
+                // 羊驼会优先向攻击者吐口水，用无主箭单独触发逃跑。
+                // An ownerless arrow avoids triggering the llama's higher priority retaliation.
+                boolean llama = animal.kind == 12 || animal.kind == 95;
+                panic.hurts.add(new double[] {20, 0, 1.0, llama ? -1 : 0});
+                Scene tempt = activity(scenes, name + "_tempt", animal.kind, 0, 11L, 100,
+                        m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class));
+                tempt.player(6.5, 64.0, 0.5, animal.food);
+                if (animal.followsParent) {
+                    Scene follow = activity(scenes, name + "_parent", animal.kind, -24000, 11L, 140,
+                            m -> running(m, net.minecraft.world.entity.ai.goal.FollowParentGoal.class));
+                    follow.mob(animal.kind, 6.5, 64.0, 0.5, 0.0F, 31L, 0);
+                    follow.player(20.5, 64.0, 0.5, Items.AIR);
+                }
+            }
+            for (Species pet : List.of(new Species("parrot", 23), new Species("wolf", 8), new Species("cat", 22))) {
+                Scene panic = activity(scenes, "farm_" + pet.name + "_fire", pet.kind, 0, 57L, 120,
+                        m -> running(m, net.minecraft.world.entity.ai.goal.PanicGoal.class));
+                panic.player(3.5, 64.0, 0.5, Items.AIR);
+                panic.fireTicks = 80;
+                panic.fill(2, 63, -2, 4, 63, 2, WATER);
+                Scene owner = activity(scenes, "farm_" + pet.name + "_owner", pet.kind, 0, 11L, 120,
+                        m -> running(m, net.minecraft.world.entity.ai.goal.FollowOwnerGoal.class));
+                owner.player(11.5, 64.0, 0.5, Items.AIR);
+                owner.tamedWolves.put(0, 0);
+            }
+            Scene ocelot = activity(scenes, "farm_ocelot_tempt", 21, 0, 11L, 100,
+                    m -> running(m, net.minecraft.world.entity.ai.goal.TemptGoal.class));
+            ocelot.player(6.5, 64.0, 0.5, Items.COD);
         }
 
         /**
@@ -40234,10 +40283,10 @@ public final class MobOracle {
             // 观察 `checkDespawn` 的和平清除，所以直接调构造函数。
             Mob mob = switch (kind[0]) {
                 // 编号两套合并：13 犰狳、14 山羊、16 北极熊、18 青蛙、19 蝌蚪、20 骆驼、
-                // 24 嗅探兽、25 骷髅马（15 熊猫、17 哞菇走按名字的动物路径），敌对生物
+                // 24 嗅探兽、25 骷髅马（15 熊猫走按名字的动物路径，17 哞菇），敌对生物
                 // 用 40 起避开它们；其余 1..12 是僵尸 / 动物 / 马科。
                 // Merged id sets: 13 armadillo, 14 goat, 16 polar bear, 18 frog, 19 tadpole,
-                // 20 camel, 24 sniffer, 25 skeleton horse (15 panda and 17 mooshroom use
+                // 20 camel, 24 sniffer, 25 skeleton horse, 17 mooshroom (15 panda uses
                 // the name-based animal path); hostiles start at 40 to stay clear, and
                 // 1..12 are the zombies, animals and equines.
                 case 40 -> new net.minecraft.world.entity.monster.Creeper(EntityTypes.CREEPER, level);
@@ -40257,6 +40306,7 @@ public final class MobOracle {
                 case 3 -> EntityTypes.PIG.create(level, EntitySpawnReason.COMMAND);
                 case 2 -> new Husk(EntityTypes.HUSK, level);
                 case 1 -> new Zombie(EntityTypes.ZOMBIE, level);
+                case 17 -> EntityTypes.MOOSHROOM.create(level, EntitySpawnReason.COMMAND);
                 case 16 -> new PolarBear(EntityTypes.POLAR_BEAR, level);
                 // 131 潜影贝：山羊长跳场景里挡在起跳弧线上的硬碰撞实体。
                 // 131 shulker: the hard-collision entity on the goat's long-jump arc.

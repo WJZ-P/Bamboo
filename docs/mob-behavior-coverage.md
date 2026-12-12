@@ -24,16 +24,16 @@
 
 | 类型 | 目标或大脑 | 繁殖 | 驯服 | 骑乘 | 交易或工作 | 受伤或逃跑 | 睡觉 | 跟随 | 攻击 | 特殊能力 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `cow` | `flat_` | `interact_breed` | — | — | — | `panic_` | — | `tempt_wheat` | — | `interact_milk` |
-| `sheep` | `sheep_eat` | `sheep_breed_` | — | — | — | 缺 | — | 缺 | — | `sheep_shear` |
-| `pig` | `pig_rod_tempt` | `pig_breed` | — | `pig_ride` | — | 缺 | — | `pig_rod_tempt` | — | `pig_saddle` |
-| `chicken` | `chicken_flap` | `chicken_breed` | — | `zombie_ride_chicken` | — | 缺 | — | 缺 | — | `chicken_lay` |
-| `horse` | `zombie_equine_graze_6_` | 缺 | `zombie_equine_tame_6` | `zombie_equine_buck_6` | — | `zombie_equine_hurt_6` | — | 缺 | — | `zombie_equine_graze_6_` |
-| `donkey` | `zombie_equine_graze_7_` | 缺 | `zombie_equine_tame_7` | `zombie_equine_buck_7` | — | 缺 | — | 缺 | — | 单 `equine` |
-| `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | 缺 | — | 单 `equine` |
-| `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `wolf_angry` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
-| `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `cat_relax_follow` | `cat_hunt_rabbit` | `cat_sit_furnace` |
-| `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | 缺 | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
+| `cow` | `flat_` | `interact_breed` | — | — | — | `panic_` | — | `activity_farm_cow_parent` | — | `interact_milk` |
+| `sheep` | `sheep_eat` | `sheep_breed_` | — | — | — | `activity_farm_sheep_panic` | — | `activity_farm_sheep_parent` | — | `sheep_shear` |
+| `pig` | `pig_rod_tempt` | `pig_breed` | — | `pig_ride` | — | `activity_farm_pig_panic` | — | `activity_farm_pig_parent` | — | `pig_saddle` |
+| `chicken` | `chicken_flap` | `chicken_breed` | — | `zombie_ride_chicken` | — | `activity_farm_chicken_panic` | — | `activity_farm_chicken_parent` | — | `chicken_lay` |
+| `horse` | `zombie_equine_graze_6_` | 缺 | `zombie_equine_tame_6` | `zombie_equine_buck_6` | — | `zombie_equine_hurt_6` | — | `activity_farm_horse_parent` | — | `zombie_equine_graze_6_` |
+| `donkey` | `zombie_equine_graze_7_` | 缺 | `zombie_equine_tame_7` | `zombie_equine_buck_7` | — | `activity_farm_donkey_panic` | — | `activity_farm_donkey_parent` | — | 单 `equine` |
+| `mule` | `zombie_equine_graze_8_` | — | `zombie_equine_tame_8` | `zombie_equine_buck_8` | — | `zombie_equine_hurt_8` | — | `activity_farm_mule_parent` | — | 单 `equine` |
+| `wolf` | `wolf_wander_` | `wolf_breed` | `wolf_tame_` | — | — | `activity_farm_wolf_fire` | — | `wolf_follow_` | `wolf_hunt_sheep` | `wolf_wet` |
+| `cat` | `cat_idle` | `cat_breed` | `cat_tempt_tame` | — | — | `cat_avoid_player` | `cat_lie_bed` | `activity_farm_cat_owner` | `cat_hunt_rabbit` | `cat_sit_furnace` |
+| `parrot` | `parrot_idle` | — | `parrot_tame` | `parrot_shoulder_jump` | — | `activity_farm_parrot_fire` | — | `zombie_parrot_follow_` | — | `parrot_imitate` |
 | `villager` | `villager_brain_sched_9000` | `villager_life_breed` | — | — | `villager_trade_restock` | `villager_brain_panic_hurt` | `villager_p4_sleep_wake` | `villager_trade_follow` | — | `villager_life_gossip` |
 | `iron_golem` | `golem_iron_idle` | — | — | — | — | `activity_hostile_iron_golem_hurt` | — | — | `golem_iron_attack` | `golem_offer_flower_` |
 | `bee` | `bee_full_hive_cycle` | 缺 | — | — | `bee_full_pollinate_crop` | `bee_full_anger_swarm` | `bee_full_night` | 缺 | `bee_full_anger_swarm` | `bee_full_switch_hive` |
@@ -46,16 +46,16 @@
 | `camel` | `camel_wander_` | 缺 | — | `ride_camel_two_players` | — | `camel_hurt` | — | `camel_tempt` | — | `camel_sit_stand` |
 | `fox` | `fox_day_` | 缺 | — | — | — | `fox_flee_player` | `fox_sleep_roof` | 缺 | `fox_hunt_chicken` | `fox_berries` |
 | `goat` | `goat_wander_` | `goat_breed` | — | — | — | 缺 | — | `goat_tempt` | `goat_ram_cow` | `goat_long_jump` |
-| `llama` | `zombie_equine_graze_9_` | 缺 | `zombie_equine_tame_9` | `zombie_equine_buck_9` | — | 缺 | — | `zombie_caravan_leashed` | `zombie_equine_llama_wolf_near` | `llama_spit` |
-| `mooshroom` | `mooshroom_baby` | `mooshroom_breed_red` | — | — | — | 缺 | — | 缺 | — | `mooshroom_stew` |
-| `ocelot` | `ocelot_idle` | `ocelot_breed` | `ocelot_tempt_trust` | — | — | `ocelot_avoid_player` | — | 缺 | `ocelot_hunt_chicken` | `ocelot_tempt_trust` |
+| `llama` | `zombie_equine_graze_9_` | 缺 | `zombie_equine_tame_9` | `zombie_equine_buck_9` | — | `activity_farm_llama_panic` | — | `zombie_caravan_leashed` | `zombie_equine_llama_wolf_near` | `llama_spit` |
+| `mooshroom` | `mooshroom_baby` | `mooshroom_breed_red` | — | — | — | `activity_farm_mooshroom_panic` | — | `activity_farm_mooshroom_parent` | — | `mooshroom_stew` |
+| `ocelot` | `ocelot_idle` | `ocelot_breed` | `ocelot_tempt_trust` | — | — | `ocelot_avoid_player` | — | `activity_farm_ocelot_tempt` | `ocelot_hunt_chicken` | `ocelot_tempt_trust` |
 | `panda` | `panda_idle` | `panda_breed` | — | — | — | 缺 | — | 缺 | 缺 | `panda_sneeze` |
 | `polar_bear` | `polar_bear_warn` | — | — | — | — | `polar_bear_panic_fire` | — | 缺 | `polar_bear_fight_cub` | `polar_bear_fight_fox` |
-| `rabbit` | `rabbit_hop_` | 缺 | — | — | — | `rabbit_flee_player` | — | 缺 | `rabbit_killer_hunts` | `rabbit_raid` |
+| `rabbit` | `rabbit_hop_` | 缺 | — | — | — | `rabbit_flee_player` | — | `activity_farm_rabbit_tempt` | `rabbit_killer_hunts` | `rabbit_raid` |
 | `sniffer` | `sniffer_wander_11` | `sniffer_breed` | — | — | `sniffer_dig_` | `sniffer_interrupted` | — | 缺 | — | `sniffer_leashed` |
 | `strider` | `strider_lava_stroll_` | `lava_strider_breed` | — | `strider_jockey_` | — | `strider_hurt` | — | `strider_tempt` | — | `strider_shiver_` |
-| `trader_llama` | `zombie_caravan_leashed` | 缺 | 缺 | — | — | 缺 | — | `zombie_caravan_leashed` | `wt_defend` | `wt_releash` |
-| `turtle` | `zombie_turtle_ai_beach_` | `zombie_turtle_egg_lay_` | — | — | — | 缺 | — | 缺 | — | `zombie_turtle_egg_go_home` |
+| `trader_llama` | `zombie_caravan_leashed` | 缺 | 缺 | — | — | `activity_farm_trader_llama_panic` | — | `zombie_caravan_leashed` | `wt_defend` | `wt_releash` |
+| `turtle` | `zombie_turtle_ai_beach_` | `zombie_turtle_egg_lay_` | — | — | — | `activity_farm_turtle_panic` | — | `activity_farm_turtle_tempt` | — | `zombie_turtle_egg_go_home` |
 
 ## 水生、两栖和飞行生物
 
