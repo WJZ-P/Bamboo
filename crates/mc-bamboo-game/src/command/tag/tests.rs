@@ -262,6 +262,40 @@ fn deleting_tags_keeps_the_expanded_buckets_until_reload() {
 }
 
 #[test]
+fn colliding_tags_move_the_root_and_keep_their_order_after_removal() {
+    let mut scene = Scene::new(&[("Kitten", 2)]);
+    let cow = scene
+        .region
+        .entities
+        .spawn(Entity::cow(Vec3::new(9.5, -60.0, 9.5)));
+    let keys: Vec<String> = (0..16)
+        .map(|i| {
+            (0..4)
+                .rev()
+                .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                .collect()
+        })
+        .collect();
+    for key in &keys {
+        scene.run(&format!("tag @e add {key}"));
+    }
+    assert_eq!(tags(&scene, 0)[0], keys[3]);
+    scene.run(&format!("tag @e remove {}", keys[3]));
+    let store = &scene.region.entities;
+    let row = store.row_at(store.row_of(cow).unwrap()).unwrap();
+    assert_eq!(row.tags(), tags(&scene, 0));
+    assert_eq!(row.tags()[0], keys[4]);
+    assert_eq!(row.tags().len(), 15);
+    let saved = mc_bamboo_blocks::archive::write_entity(row).unwrap();
+    let restored = mc_bamboo_blocks::archive::read_entity(&saved, cow)
+        .unwrap()
+        .unwrap();
+    let data = crate::player_save::runtime_player_data(&scene.region.players[&scene.id(0)]);
+    let player = mc_bamboo_storage::player_data::PlayerData::decode(&data.encode()).unwrap();
+    assert_eq!(restored.tags(), player.tags);
+}
+
+#[test]
 fn an_entity_holds_at_most_1024_tags() {
     let mut capacity = Default::default();
     let mut tags: Vec<String> = Vec::new();

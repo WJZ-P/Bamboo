@@ -88,7 +88,7 @@ fn edit(
         }
         Target::World(uid) => {
             region.entities.with_mut(uid, |entity| {
-                let mut capacity = entity.tag_capacity;
+                let mut capacity = std::mem::take(&mut entity.tag_capacity);
                 change(entity.tags_mut(), &mut capacity);
                 entity.tag_capacity = capacity;
             });
@@ -97,11 +97,10 @@ fn edit(
 }
 
 /// 官方 `Entity.addTag`：已有 1024 个或已经有这个标签时返回假，否则加进集合。新标签按
-/// `HashSet` 的遍历顺序插到该在的位置（同一个桶里的按加入先后）。
+/// `HashSet` 的遍历顺序插到该在的位置。
 ///
 /// Official `Entity.addTag`: false when there are already 1024 tags or the tag is present;
-/// otherwise it joins the set, placed where `HashSet` iteration would put it (insertion
-/// order within a bucket).
+/// otherwise it joins the set, placed where `HashSet` iteration would put it.
 pub(crate) fn would_add(tags: &[String], name: &str) -> bool {
     tags.len() < MAX_TAGS && !tags.iter().any(|tag| tag == name)
 }
@@ -110,8 +109,7 @@ pub(crate) fn would_add(tags: &[String], name: &str) -> bool {
 ///
 /// Add `name` to a tag list kept in `HashSet` order; the caller checked [`would_add`].
 pub(crate) fn insert(tags: &mut Vec<String>, capacity: &mut TagCapacity, name: &str) {
-    tags.push(name.to_owned());
-    capacity.order(tags);
+    capacity.insert(tags, name);
 }
 
 fn add_or_remove(
@@ -138,8 +136,7 @@ fn add_or_remove(
                 if adding {
                     insert(tags, capacity, &name);
                 } else {
-                    capacity.observe(tags);
-                    tags.retain(|tag| *tag != name);
+                    capacity.remove(tags, &name);
                 }
             });
         }

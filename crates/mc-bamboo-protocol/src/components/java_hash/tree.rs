@@ -136,4 +136,102 @@ impl Tree {
         }
         self.links[self.root].red = false;
     }
+
+    // 删除前按根附近的形状判断是否退回链表，和扩容时按长度判断不同。
+    // On removal the shape near the root decides whether the bin reverts to a list.
+    pub(super) fn remove(&mut self, index: usize) -> bool {
+        let node = index + 1;
+        let [left, right] = self.links[self.root].child;
+        let keep = right != 0 && left != 0 && self.links[left].child[0] != 0;
+        if keep {
+            self.unlink(node);
+            self.root_first();
+        }
+        self.order.retain(|&i| i != node);
+        let shift = |i: &mut usize| *i -= usize::from(*i > node);
+        self.order.iter_mut().for_each(shift);
+        if keep {
+            self.links.remove(node);
+            shift(&mut self.root);
+            for links in &mut self.links {
+                shift(&mut links.parent);
+                links.child.iter_mut().for_each(shift);
+            }
+        }
+        keep
+    }
+
+    fn unlink(&mut self, node: usize) {
+        let [left, right] = self.links[node].child;
+        let mut removed_red = self.links[node].red;
+        let child;
+        if left == 0 || right == 0 {
+            child = left.max(right);
+            self.replace(node, child);
+        } else {
+            let mut successor = right;
+            while self.links[successor].child[0] != 0 {
+                successor = self.links[successor].child[0];
+            }
+            child = self.links[successor].child[1];
+            removed_red = self.links[successor].red;
+            if successor == right {
+                self.links[child].parent = successor;
+            } else {
+                self.replace(successor, child);
+                self.links[successor].child[1] = right;
+                self.links[right].parent = successor;
+            }
+            self.replace(node, successor);
+            self.links[successor].child[0] = left;
+            self.links[left].parent = successor;
+            self.links[successor].red = self.links[node].red;
+        }
+        if !removed_red {
+            self.balance_remove(child);
+        }
+        self.links[0].parent = 0;
+    }
+
+    fn balance_remove(&mut self, mut node: usize) {
+        while node != self.root && !self.links[node].red {
+            let parent = self.links[node].parent;
+            let side = self.side(node);
+            let mut sibling = self.links[parent].child[1 - side];
+            if self.links[sibling].red {
+                self.links[sibling].red = false;
+                self.links[parent].red = true;
+                self.promote(sibling);
+                sibling = self.links[parent].child[1 - side];
+            }
+            let near = self.links[sibling].child[side];
+            let far = self.links[sibling].child[1 - side];
+            if !self.links[near].red && !self.links[far].red {
+                self.links[sibling].red = sibling != 0;
+                node = parent;
+                continue;
+            }
+            if !self.links[far].red {
+                self.links[near].red = false;
+                self.links[sibling].red = true;
+                self.promote(near);
+                sibling = near;
+            }
+            self.links[sibling].red = self.links[parent].red;
+            self.links[parent].red = false;
+            let far = self.links[sibling].child[1 - side];
+            self.links[far].red = false;
+            self.promote(sibling);
+            break;
+        }
+        self.links[node].red = false;
+    }
+
+    pub(super) fn into_list(self, nodes: Vec<Node>) -> Vec<Node> {
+        let mut values: Vec<_> = nodes.into_iter().map(Some).collect();
+        self.order
+            .into_iter()
+            .filter_map(|i| values[i - 1].take())
+            .collect()
+    }
 }

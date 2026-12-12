@@ -50,52 +50,143 @@ pub fn iteration_order(keys: &[String]) -> Vec<usize> {
 /// The iteration order of a fresh Java `HashSet<String>` after `add`ing `values` in order;
 /// duplicates collapse to one (the `addAll` of `Entity.tags` on load).
 pub fn hash_set_order(values: Vec<String>) -> Vec<String> {
-    let order = iteration_order(&values);
-    let mut taken: Vec<Option<String>> = values.into_iter().map(Some).collect();
-    order
-        .into_iter()
-        .filter_map(|index| taken.get_mut(index).and_then(Option::take))
-        .collect()
+    TagCapacity::default().reload(values)
 }
 
-/// 实体标签集合的桶数只增不减，和存档里的字符串列表分开保存。
-/// Entity tag buckets survive removals and are separate from the saved strings.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub struct TagCapacity(u16);
+/// 普通标签只记扩容后的桶数。只有树化后才保留可供后续增删使用的树和链。
+/// Ordinary sets keep just the table size. Retain tree and traversal state only
+/// for sets with tree bins.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TagCapacity {
+    size: usize,
+    tree_map: Option<std::sync::Arc<StringMap>>,
+}
 
 impl TagCapacity {
-    /// 记录从存档或另一份集合接手的标签。最多 1024 个标签。
-    /// Account for tags loaded from a save or another set. Entities hold up to 1024.
-    pub fn observe(&mut self, tags: &[String]) {
-        if tags.is_empty() {
-            return;
-        }
-        let mut size = usize::from(self.0).max(INITIAL_CAPACITY);
-        while size < 2048 && tags.len() > size * LOAD_NUMERATOR / LOAD_DENOMINATOR {
-            size *= 2;
-        }
-        // 桶满时先扩容，达到 64 个桶后才会树化。
-        // A crowded bucket grows the table first, up to 64 buckets.
-        while size < MIN_TREEIFY_CAPACITY && tags.len() > TREEIFY_THRESHOLD {
-            let mut counts = [0u8; MIN_TREEIFY_CAPACITY / 2];
-            if !tags.iter().any(|tag| {
-                let bin = &mut counts[spread(tag) as usize & (size - 1)];
-                *bin += 1;
-                usize::from(*bin) > TREEIFY_THRESHOLD
-            }) {
-                break;
-            }
-            size *= 2;
-        }
-        self.0 = size as u16;
+    /// 读取 `Entity.load` 的 `Tags`，跳过非字符串元素。
+    /// Read `Tags` as in `Entity.load`, skipping non-string entries.
+    pub fn read(&mut self, tag: Option<&Tag>) -> Vec<String> {
+        let Some(Tag::List(values)) = tag else {
+            self.tree_map = None;
+            return Vec::new();
+        };
+        self.reload(
+            values
+                .iter()
+                .filter_map(|value| match value {
+                    Tag::String(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect(),
+        )
     }
 
-    /// 将已去重的标签按当前桶序排列，同桶保留原顺序。
-    /// Place unique tags in bucket order, preserving order within each bucket.
-    pub fn order(&mut self, tags: &mut [String]) {
+    /// 原地清空后按提供的顺序加回标签，保留已有桶数。
+    /// Clear and repopulate a set in input order without shrinking its table.
+    pub fn reload(&mut self, values: Vec<String>) -> Vec<String> {
+        self.tree_map = None;
+        if values.is_empty() {
+            return values;
+        }
+        let mut map = StringMap::default();
+        map.buckets.resize_with(self.size, Vec::new);
+        for (i, value) in values.iter().enumerate() {
+            map.put(value, i);
+        }
+        let mut taken: Vec<_> = values.into_iter().map(Some).collect();
+        let tags = map.iter().filter_map(|index| taken[index].take()).collect();
+        self.size = map.buckets.len();
+        if !map.trees.is_empty() {
+            self.tree_map = Some(std::sync::Arc::new(map));
+        }
+        tags
+    }
+
+    /// 记下已经排过序的标签的桶数。
+    /// Observe the bucket count for tags already in iteration order.
+    pub fn observe(&mut self, tags: &[String]) {
+        if self.size == 0 && !tags.is_empty() {
+            self.size = INITIAL_CAPACITY;
+            while tags.len() > self.size * LOAD_NUMERATOR / LOAD_DENOMINATOR {
+                self.size *= 2;
+            }
+        }
+    }
+
+    /// 加入一个新标签。调用方已经排除重复值。
+    /// Add a new tag after the caller has ruled out duplicates.
+    pub fn insert(&mut self, tags: &mut Vec<String>, name: &str) {
         self.observe(tags);
-        let mask = usize::from(self.0).saturating_sub(1);
-        tags.sort_by_key(|tag| spread(tag) as usize & mask);
+        self.size = self.size.max(INITIAL_CAPACITY);
+        if let Some(table) = &mut self.tree_map {
+            std::sync::Arc::make_mut(table).put(name, tags.len());
+            tags.push(name.to_owned());
+            self.sync(tags);
+            return;
+        }
+        let mask = self.size - 1;
+        let bin = spread(name) as usize & mask;
+        let crowded = tags.len() >= TREEIFY_THRESHOLD
+            && tags
+                .iter()
+                .filter(|tag| spread(tag) as usize & mask == bin)
+                .nth(TREEIFY_THRESHOLD - 1)
+                .is_some();
+        if !crowded && tags.len() < self.size * LOAD_NUMERATOR / LOAD_DENOMINATOR {
+            let at = tags.partition_point(|tag| (spread(tag) as usize & mask) <= bin);
+            tags.insert(at, name.to_owned());
+            return;
+        }
+        tags.push(name.to_owned());
+        if crowded && self.size >= MIN_TREEIFY_CAPACITY {
+            // 扩到 64 桶时旧链可能已经有十个元素。只有这次插入才触发树化。
+            // A list may already hold ten entries on reaching 64 bins. Treeify only now.
+            let mut map = StringMap::default();
+            map.buckets.resize_with(self.size, Vec::new);
+            for (index, key) in tags.iter().enumerate() {
+                let hash = spread(key);
+                map.buckets[hash as usize & mask].push(Node {
+                    hash,
+                    key: key.clone(),
+                    index,
+                });
+            }
+            map.len = tags.len();
+            map.trees.insert(bin, Tree::build(&map.buckets[bin]));
+            if tags.len() > self.size * LOAD_NUMERATOR / LOAD_DENOMINATOR {
+                map.resize();
+            }
+            self.tree_map = Some(std::sync::Arc::new(map));
+            self.sync(tags);
+            return;
+        }
+        if crowded || tags.len() > self.size * LOAD_NUMERATOR / LOAD_DENOMINATOR {
+            self.size *= 2;
+        }
+        tags.sort_by_key(|tag| spread(tag) as usize & (self.size - 1));
+    }
+
+    /// 删除时桶数不缩。树形变化会把新的根移到桶首。
+    /// Removal retains capacity and may move a new root to the front of the bin.
+    pub fn remove(&mut self, tags: &mut Vec<String>, name: &str) {
+        self.observe(tags);
+        tags.retain(|tag| tag != name);
+        if let Some(table) = &mut self.tree_map {
+            std::sync::Arc::make_mut(table).remove(name);
+            self.sync(tags);
+        }
+    }
+
+    fn sync(&mut self, tags: &mut [String]) {
+        if let Some(table) = &self.tree_map {
+            self.size = table.buckets.len();
+            for (tag, node) in tags.iter_mut().zip(table.nodes()) {
+                tag.clone_from(&node.key);
+            }
+            if table.trees.is_empty() {
+                self.tree_map = None;
+            }
+        }
     }
 }
 
@@ -168,13 +259,14 @@ pub fn hash_order(tag: Tag) -> Tag {
     results.pop().expect("hash order produces one tag")
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct StringMap {
     buckets: Vec<Vec<Node>>,
     trees: std::collections::BTreeMap<usize, Tree>,
     len: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Node {
     hash: u32,
     key: String,
@@ -219,9 +311,29 @@ impl StringMap {
     }
 
     fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.nodes().map(|node| node.index)
+    }
+
+    fn remove(&mut self, key: &str) {
+        let bin = spread(key) as usize & (self.buckets.len() - 1);
+        let bucket = &mut self.buckets[bin];
+        if let Some(i) = bucket.iter().position(|n| n.key == key) {
+            bucket.remove(i);
+            self.len -= 1;
+            if let Some(mut tree) = self.trees.remove(&bin) {
+                if tree.remove(i) {
+                    self.trees.insert(bin, tree);
+                } else {
+                    *bucket = tree.into_list(std::mem::take(bucket));
+                }
+            }
+        }
+    }
+
+    fn nodes(&self) -> impl Iterator<Item = &Node> {
         self.buckets.iter().enumerate().flat_map(|(bin, bucket)| {
             let tree = self.trees.get(&bin);
-            (0..bucket.len()).map(move |at| bucket[tree.map_or(at, |t| t.index(at))].index)
+            (0..bucket.len()).map(move |at| &bucket[tree.map_or(at, |t| t.index(at))])
         })
     }
 
@@ -237,10 +349,12 @@ impl StringMap {
             let upper = |node: &Node| (node.hash as usize & old_capacity) != 0;
             if bucket.iter().all(|node| upper(node) == upper(&bucket[0])) {
                 let to = if upper(&bucket[0]) { high } else { low };
-                if let Some(tree) = self.trees.remove(&low)
-                    && bucket.len() > 6
-                {
-                    self.trees.insert(to, tree);
+                if let Some(tree) = self.trees.remove(&low) {
+                    if bucket.len() > 6 {
+                        self.trees.insert(to, tree);
+                    } else {
+                        *bucket = tree.into_list(std::mem::take(bucket));
+                    }
                 }
                 self.buckets.swap(low, to);
                 continue;
@@ -250,11 +364,8 @@ impl StringMap {
             let tree = self.trees.remove(&low);
             let old = std::mem::take(bucket);
             if let Some(tree) = tree {
-                let mut nodes: Vec<_> = old.into_iter().map(Some).collect();
-                for pos in 0..nodes.len() {
-                    if let Some(node) = nodes[tree.index(pos)].take() {
-                        self.buckets[if upper(&node) { high } else { low }].push(node);
-                    }
+                for node in tree.into_list(old) {
+                    self.buckets[if upper(&node) { high } else { low }].push(node);
                 }
                 for bin in [low, high] {
                     if self.buckets[bin].len() > 6 {
@@ -300,6 +411,29 @@ mod tests {
             iteration_order(&keys),
             [3, 0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
         );
+    }
+
+    #[test]
+    fn deleting_a_tree_root_keeps_the_successor_at_the_front() {
+        let keys: Vec<String> = (0..16)
+            .map(|i| {
+                (0..4)
+                    .rev()
+                    .map(|bit| if i & (1 << bit) == 0 { "Aa" } else { "BB" })
+                    .collect()
+            })
+            .collect();
+        let mut capacity = super::TagCapacity::default();
+        let mut tags = capacity.reload(keys.clone());
+        capacity.remove(&mut tags, &keys[3]);
+        assert_eq!(tags[0], keys[4]);
+        assert!(!tags.contains(&keys[3]));
+        for tag in &keys {
+            capacity.remove(&mut tags, tag);
+        }
+        assert!(tags.is_empty());
+        assert!(capacity.tree_map.is_none());
+        assert_eq!(capacity.size, 64);
     }
 
     #[test]

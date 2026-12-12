@@ -356,6 +356,7 @@ pub fn restore_inventory(player: &mut Player, data: &PlayerData) {
     };
     player.score = data.score;
     player.tags.clone_from(&data.tags);
+    player.tag_capacity.clone_from(&data.tag_capacity);
     player.recipe_book = crate::recipe_book::RecipeBook::read(
         data.recipe_book.as_ref(),
         player.recipe_book.source.clone(),

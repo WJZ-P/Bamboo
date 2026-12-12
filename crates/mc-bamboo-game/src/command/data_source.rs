@@ -310,9 +310,10 @@ pub(crate) fn write(
                     }
                     // 原地加载先清空标签，保留已经扩大的桶表。
                     // Loading in place clears the tags but retains the enlarged table.
-                    let mut capacity = live.tag_capacity;
+                    let mut capacity = std::mem::take(&mut live.tag_capacity);
                     capacity.observe(live.tags());
-                    capacity.order(rebuilt.tags_mut());
+                    *rebuilt.tags_mut() =
+                        capacity.read(mc_bamboo_blocks::archive::field(&tag, "Tags"));
                     rebuilt.tag_capacity = capacity;
                     *live = rebuilt;
                     live.vehicle = vehicle;

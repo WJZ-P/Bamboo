@@ -697,6 +697,9 @@ pub fn run(
         .map_err(|error| format!("oracle stdout is not UTF-8: {error}"))?;
     let mut stats = Stats::default();
     let mut seen_compounds = 0;
+    let mut seen_tags = 0;
+    let mut tags = Vec::new();
+    let mut capacity = mc_bamboo_protocol::components::java_hash::TagCapacity::default();
     let mut seen_arguments = Vec::new();
     let mut seen_selectors = Vec::new();
     let mut seen_advancements = Vec::new();
@@ -713,6 +716,30 @@ pub fn run(
                 {
                     return Err("oracle version does not match the generated data".to_owned());
                 }
+            }
+            Some("tags") => {
+                let operation = line_string(&value, "input")?;
+                let expected = line_string(&value, "result")?;
+                if operation == "reload" {
+                    capacity = Default::default();
+                    tags = capacity.reload(tags);
+                } else if let Some(key) = operation.strip_prefix('+') {
+                    if tags.is_empty() {
+                        capacity = Default::default();
+                    }
+                    capacity.insert(&mut tags, key);
+                } else if let Some(key) = operation.strip_prefix('-') {
+                    capacity.remove(&mut tags, key);
+                } else {
+                    return Err(format!("unexpected tag operation: {operation}"));
+                }
+                let ours = tags.join(",");
+                if ours != expected {
+                    stats.mismatches.push(format!(
+                        "tags {seen_tags} {operation}: java {expected}, rust {ours}"
+                    ));
+                }
+                seen_tags += 1;
             }
             Some("compound") => {
                 let input = line_string(&value, "input")?;
@@ -808,6 +835,9 @@ pub fn run(
             Some("end") => {}
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
+    }
+    if seen_tags != 3 * 193 {
+        return Err(format!("expected 579 entity tag orders, got {seen_tags}"));
     }
     if seen_compounds != 3 * 96 {
         return Err(format!(

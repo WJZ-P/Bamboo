@@ -444,11 +444,10 @@ impl Context for Call<'_, '_> {
             return Err(Status::INVALID);
         }
         self.mutate_entity(entity, |e| {
-            let mut capacity = e.tag_capacity;
+            let mut capacity = e.tag_capacity.clone();
             let tags = e.tags_mut();
             if present == 0 {
-                capacity.observe(tags);
-                tags.retain(|s| s != name);
+                capacity.remove(tags, name);
             } else if !tags.iter().any(|s| s == name) {
                 if !crate::command::tag::would_add(tags, name) {
                     return Err(Status::REFUSED);

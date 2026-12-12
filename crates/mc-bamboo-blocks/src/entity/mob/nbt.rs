@@ -891,7 +891,7 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         // `Entity.load`：`Tags` 逐个加进 `HashSet`，按它的遍历顺序、去重。
         // `Entity.load`: `Tags` go into a `HashSet` one by one, in its iteration order and
         // deduplicated.
-        mob.tags = crate::archive::entity::read_tags(tag);
+        mob.tags = me.tag_capacity.read(tag::field(tag, "Tags"));
         // `AbstractCubeMob.readAdditionalSaveData`：`setSize(Size + 1, false)` 在
         // `super.readAdditionalSaveData` 之前，后面读到的 `attributes` 和 `Health` 盖在它上面。
         // `AbstractCubeMob.readAdditionalSaveData`: `setSize(Size + 1, false)` runs ahead of

@@ -83,6 +83,9 @@ pub struct PlayerData {
     /// `Entity.tags`: the `/tag` tags in official `HashSet` iteration order. Vanilla
     /// omits the key when the set is empty.
     pub tags: Vec<String>,
+    /// 读档时重建的桶和树，不单独写入存档。
+    /// Buckets and trees rebuilt on load, never saved separately.
+    pub tag_capacity: mc_bamboo_protocol::components::java_hash::TagCapacity,
     pub health: f32,
     pub hurt_time: i16,
     pub death_time: i16,
@@ -440,6 +443,7 @@ impl Default for PlayerData {
             invulnerable: false,
             portal_cooldown: 0,
             tags: Vec::new(),
+            tag_capacity: Default::default(),
             health: DEFAULT_HEALTH,
             hurt_time: 0,
             death_time: 0,
@@ -777,7 +781,7 @@ impl PlayerData {
         data.on_ground = opt_bool(entries, "OnGround", false)?;
         data.invulnerable = opt_bool(entries, "Invulnerable", false)?;
         data.portal_cooldown = opt_int(entries, "PortalCooldown", 0)?;
-        data.tags = decode_tags(field_of(entries, "Tags"));
+        data.tags = data.tag_capacity.read(field_of(entries, "Tags"));
         data.health = opt_f32(entries, "Health", DEFAULT_HEALTH)?;
         data.hurt_time = opt_short(entries, "HurtTime", 0)?;
         data.death_time = opt_short(entries, "DeathTime", 0)?;
@@ -941,26 +945,6 @@ fn shoulder_tag(entries: &[(String, Tag)], key: &str) -> Option<Tag> {
         Some(tag @ Tag::Compound(inner)) if !inner.is_empty() => Some(tag.clone()),
         _ => None,
     }
-}
-
-/// `Entity.load` 的 `Tags`：`Codec.STRING.listOf()` 读出来逐个加进 `HashSet`（按它的遍历顺序
-/// 排、去重）；不是列表时按空，列表里不是字符串的元素丢掉（`resultOrPartial`）。
-///
-/// `Tags` in `Entity.load`: `Codec.STRING.listOf()` added to the `HashSet` one by one (in
-/// its iteration order, deduplicated); a non-list reads as empty and non-string elements
-/// are dropped (`resultOrPartial`).
-fn decode_tags(tag: Option<&Tag>) -> Vec<String> {
-    let Some(Tag::List(values)) = tag else {
-        return Vec::new();
-    };
-    let strings = values
-        .iter()
-        .filter_map(|value| match value {
-            Tag::String(text) => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
 }
 
 fn decode_abilities(tag: &Tag) -> Result<Abilities, PlayerDataError> {

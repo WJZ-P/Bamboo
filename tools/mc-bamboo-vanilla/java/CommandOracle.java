@@ -97,6 +97,7 @@ public final class CommandOracle {
     private static void emitCollisions(Writer out) throws Exception {
         for (int pattern = 0; pattern < 3; pattern++) {
             var compound = new net.minecraft.nbt.CompoundTag();
+            FakeEntity entity = new FakeEntity(IDS[0]);
             var keys = new ArrayList<String>();
             int serial = 0;
             for (int step = 0; step < 96; step++) {
@@ -111,12 +112,30 @@ public final class CommandOracle {
                         key = "bin" + serial++;
                     } while (((key.hashCode() ^ (key.hashCode() >>> 16)) & 63) != 3);
                 }
+                entity.addTag(key);
+                emitTags(out, entity, "+" + key);
                 compound.putInt(key, step);
                 keys.add(key);
                 out.write("{\"type\":\"compound\",\"input\":" + quote(String.join(",", keys))
                         + ",\"result\":" + quote(String.join(",", compound.keySet())) + "}\n");
             }
+            for (int i = 0; i < keys.size(); i++) {
+                String key = keys.get(i * 37 % keys.size());
+                entity.removeTag(key);
+                emitTags(out, entity, "-" + key);
+                if (i == 47) {
+                    FakeEntity restored = new FakeEntity(IDS[0]);
+                    entity.entityTags().forEach(restored::addTag);
+                    entity = restored;
+                    emitTags(out, entity, "reload");
+                }
+            }
         }
+    }
+
+    private static void emitTags(Writer out, Entity entity, String operation) throws Exception {
+        out.write("{\"type\":\"tags\",\"input\":" + quote(operation)
+                + ",\"result\":" + quote(String.join(",", entity.entityTags())) + "}\n");
     }
 
     private static void run(String[] args, PrintStream log) throws Exception {

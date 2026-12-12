@@ -862,6 +862,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
     // 船按注册表实体类型 ID 认：`id` 名映射成注册表 ID 后判断是不是船。
     let boat_type =
         kinds::by_name(id).filter(|&kind| crate::entity::boat::is_boat_entity_type(kind));
+    let mut tag_capacity = mc_bamboo_protocol::components::java_hash::TagCapacity::default();
     let mut entity = Entity {
         id: uid,
         uuid: [0; 16],
@@ -1248,8 +1249,8 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         remaining_fire_ticks: i32::from(tag::short_or(tag, "Fire", 0)),
         vehicle: None,
         boarding_cooldown: 0,
-        tags: read_tags(tag),
-        tag_capacity: Default::default(),
+        tags: tag_capacity.read(tag::field(tag, "Tags")),
+        tag_capacity,
         portal_cooldown: tag::int_or(tag, "PortalCooldown", 0),
         portal_process: None,
     };
@@ -1313,25 +1314,6 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         entity.set_custom_name(Some(n.clone()));
     }
     Ok(Some(entity.split()))
-}
-
-/// `Entity.load` 的 `Tags`：清空后逐个加进 `HashSet`（按它的遍历顺序排、去重），不是字符串的
-/// 元素跳过。
-///
-/// `Tags` in `Entity.load`: cleared, then each string added to the `HashSet` (in its
-/// iteration order, deduplicated); non-string elements are skipped.
-pub(crate) fn read_tags(tag: &Tag) -> Vec<String> {
-    let Some(Tag::List(values)) = tag::field(tag, "Tags") else {
-        return Vec::new();
-    };
-    let strings = values
-        .iter()
-        .filter_map(|value| match value {
-            Tag::String(text) => Some(text.clone()),
-            _ => None,
-        })
-        .collect();
-    mc_bamboo_protocol::components::java_hash::hash_set_order(strings)
 }
 
 /// `BlockAttachedEntity.readAdditionalSaveData`：读 `block_pos`，且必须满足
