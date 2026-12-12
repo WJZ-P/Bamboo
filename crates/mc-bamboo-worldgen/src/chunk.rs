@@ -123,6 +123,8 @@ pub struct Generator {
     /// `RandomState.random`，`MaterialSystem` 用同一个 positional factory 造噪声。
     positional: crate::random::PositionalFactory,
     seed: i64,
+    // 换群系源时沿用同一份扰动种子。 / Keep the zoom seed across biome source changes.
+    zoom_seed: i64,
     default_block: u32,
     default_fluid: u32,
     disable_mob_generation: bool,
@@ -312,6 +314,7 @@ impl Generator {
             carvers,
             positional,
             seed,
+            zoom_seed: crate::biome_manager::obfuscate_seed(seed),
             default_block,
             default_fluid,
             disable_mob_generation: raw
@@ -342,7 +345,7 @@ impl Generator {
     /// 本生成器使用的群系源和编号。
     /// The source and registry ids used by this generator.
     pub fn biome_manager(&self) -> BiomeManager<'_> {
-        BiomeManager::new(self.biome_source(), self.seed)
+        BiomeManager::from_zoom_seed(self.biome_source(), self.zoom_seed)
             .with_registry(self.features.biomes.as_deref())
             .with_leaf_ids(self.biome_leaf_ids.get().map_or(&[], Vec::as_slice))
     }
@@ -429,11 +432,7 @@ impl Generator {
                 neighbors.push(self.chunk_biomes(chunk_x + dx, chunk_z + dz)?);
             }
         }
-        Ok(RegionBiomes::new(
-            crate::biome_manager::obfuscate_seed(self.seed),
-            center,
-            neighbors,
-        ))
+        Ok(RegionBiomes::new(self.zoom_seed, center, neighbors))
     }
 
     /// `ChunkStatus.BIOMES`：`ChunkGenerator.doCreateBiomes` 加 `fillBiomesFromNoise`。
@@ -1202,7 +1201,7 @@ impl Generator {
     /// then clamp its quart y into the chunk height as `ChunkAccess.getNoiseBiome` does.
     /// Used by world-generation spawning.
     pub fn region_biome(&self, x: i32, y: i32, z: i32) -> u32 {
-        let zoom = crate::biome_manager::obfuscate_seed(self.seed);
+        let zoom = self.zoom_seed;
         let (quart_x, quart_y, quart_z) = crate::biome_manager::fiddled_corner(zoom, x, y, z);
         self.region_noise_biome(quart_x, quart_y, quart_z)
     }
@@ -1247,7 +1246,7 @@ impl Generator {
         quart_z: i32,
     ) -> u32 {
         let mut context = Context::new(self.cache_count);
-        BiomeManager::new(source, self.seed)
+        BiomeManager::from_zoom_seed(source, self.zoom_seed)
             .with_registry(self.features.biomes.as_deref())
             .noise_biome(&self.router, &mut context, quart_x, quart_y, quart_z)
     }
@@ -1536,6 +1535,21 @@ mod tests {
                 .and_then(Value::as_object)
                 .expect("settings in the document");
             assert_eq!(&fast, fresh, "{id} 的 noise_settings 不一致");
+        }
+    }
+
+    #[test]
+    fn generator_reuses_the_world_zoom_seed_for_region_lookups() {
+        let data = Worldgen::shared().unwrap();
+        let generator = Generator::new(data, 0).unwrap();
+        let zoom = 0x7A_0B_81_A1_F5_70_55_AF_i64;
+        assert_eq!(generator.zoom_seed, zoom);
+        for (x, y, z) in [(0, 64, 0), (-65, -12, 134), (114, 198, -97)] {
+            let (qx, qy, qz) = crate::biome_manager::fiddled_corner(zoom, x, y, z);
+            assert_eq!(
+                generator.region_biome(x, y, z),
+                generator.region_noise_biome(qx, qy, qz)
+            );
         }
     }
 

@@ -17,7 +17,7 @@ use crate::{
     sampler::{Context, Sampler as DensitySampler},
 };
 
-/// `BiomeManager.obfuscateSeed(seed)`：SHA-256 摘要的前八字节按大端读成 long。
+/// `BiomeManager.obfuscateSeed(seed)`：SHA-256 摘要的前八字节按小端读成 long。
 ///
 /// Guava 的 `hashLong` 用小端写八个 byte，`asLong` 再按小端读回来，所以结果是
 /// `digest[0] | digest[1]<<8 | ...`，和这里一致。
@@ -111,11 +111,15 @@ impl<'a> BiomeManager<'a> {
     /// `source` may be a `&MultiNoiseBiomeSource`, a `&TheEndBiomeSource` or a
     /// [`BiomeSource`].
     pub fn new(source: impl Into<BiomeSource<'a>>, world_seed: i64) -> Self {
+        Self::from_zoom_seed(source, obfuscate_seed(world_seed))
+    }
+
+    pub(crate) fn from_zoom_seed(source: impl Into<BiomeSource<'a>>, seed: i64) -> Self {
         Self {
             source: source.into(),
             registry: None,
             leaf_ids: &[],
-            seed: obfuscate_seed(world_seed),
+            seed,
         }
     }
 
