@@ -261,6 +261,32 @@ impl LootStack {
         }
     }
 
+    /// 读改写用物品的有效值，输出仍只保存补丁。
+    ///
+    /// Read the effective value for updates, keeping the output a patch.
+    pub(crate) fn effective(&self, name: &str) -> Option<Cow<'_, Value>> {
+        if let Some(value) = self.component(name) {
+            return (!value.is_null()).then_some(Cow::Borrowed(value));
+        }
+        let value = self.resolve_component(crate::item_parts::component_kind(name)?)?;
+        let encoded = components::encode_value(&value, 0).ok()?;
+        Some(Cow::Owned(dyn_to_json(&encoded)))
+    }
+
+    pub(crate) fn effective_components(&self) -> Components {
+        let mut entries = self.all_components().into_owned();
+        for &(kind, _) in defaults::of_item(self.item).entries() {
+            if let Some(name) = crate::item_parts::component_name(kind)
+                && !entries.contains_key(name.as_ref())
+                && let Some(value) = self.effective(&name)
+            {
+                entries.insert(name.into_owned(), value.into_owned());
+            }
+        }
+        entries.retain(|name, value| !name.starts_with('!') && !value.is_null());
+        entries
+    }
+
     /// 全部组件的 JSON 形式：战利品函数写过的，盖在游戏物品堆带来的那些上面。
     /// 没有游戏物品堆时就是函数写过的那张表，不花代价。
     ///
@@ -273,6 +299,11 @@ impl LootStack {
             Some(opaque) => {
                 let mut out = opaque.to_json();
                 for (name, value) in &self.components {
+                    if !name.starts_with('!') {
+                        out.remove(&format!("!{name}"));
+                    } else {
+                        out.remove(&name[1..]);
+                    }
                     out.insert(name.clone(), value.clone());
                 }
                 Cow::Owned(out)
@@ -281,7 +312,24 @@ impl LootStack {
     }
 
     pub fn set_component(&mut self, name: &str, value: Value) {
+        if self
+            .components
+            .first_key_value()
+            .is_some_and(|(key, _)| key.starts_with('!'))
+        {
+            self.components.remove(&format!("!{name}"));
+        }
         self.components.insert(name.to_owned(), value);
+    }
+
+    pub(crate) fn clear_component(&mut self, name: &str) {
+        self.components.remove(name);
+        if let Some(kind) = crate::item_parts::component_kind(name)
+            && (defaults::default_in_world(self.item, kind).is_some()
+                || self.opaque_component(kind).is_some())
+        {
+            self.components.insert(format!("!{name}"), Value::Null);
+        }
     }
 
     pub fn remove_component(&mut self, name: &str) {

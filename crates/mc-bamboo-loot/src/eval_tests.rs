@@ -2013,3 +2013,48 @@ fn bundle_loot_inserts_in_order_and_rebuilds_with_capacity() {
         ]))
     );
 }
+
+#[test]
+fn loot_updates_and_tool_copies_include_the_item_prototype() {
+    let sword = LootStack::new(items::DIAMOND_SWORD, 1);
+    let result = apply(
+        json!({"type":"minecraft:set_attributes","replace":false,"modifiers":[
+            {"id":"example:extra","attribute":"minecraft:max_health","operation":"add_value","amount":2,"slot":"mainhand"}
+        ]}),
+        sword.clone(),
+        &level_params(),
+    ).unwrap();
+    let attrs = result
+        .component("minecraft:attribute_modifiers")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(attrs.len(), 3);
+    assert_eq!(attrs[0]["id"], "minecraft:base_attack_damage");
+    assert_eq!(attrs[1]["id"], "minecraft:base_attack_speed");
+    assert_eq!(attrs[2]["id"], "example:extra");
+
+    let mut params = level_params();
+    params.tool = Some(sword);
+    let mut copy =
+        json!({"type":"minecraft:copy_components","source":"tool","exclude":["minecraft:damage"]});
+    for include in [false, true] {
+        if include {
+            copy["include"] = json!(["minecraft:max_damage", "minecraft:damage"]);
+        }
+        let item = apply(copy.clone(), LootStack::new(items::STONE, 1), &params).unwrap();
+        assert_eq!(item.component("minecraft:max_damage"), Some(&json!(1561)));
+        assert_eq!(item.component("minecraft:damage"), None);
+    }
+
+    params.tool = Some(
+        apply(
+            json!({"type":"minecraft:set_components","components":{"!minecraft:max_damage":{}}}),
+            LootStack::new(items::DIAMOND_SWORD, 1),
+            &level_params(),
+        )
+        .unwrap(),
+    );
+    let item = apply(copy, LootStack::new(items::STONE, 1), &params).unwrap();
+    assert_eq!(item.component("minecraft:max_damage"), None);
+}

@@ -8,8 +8,7 @@
 //! [`LootError::Unsupported`]，不会悄悄按「什么都不做」处理。
 
 use mc_bamboo_blocks::random::RandomSource;
-use mc_bamboo_data::{items, loot, registries::data_component_type as kinds};
-use mc_bamboo_protocol::components::{ComponentValue, defaults};
+use mc_bamboo_data::{items, loot};
 use serde_json::{Map, Value, json};
 
 use crate::condition::LootCondition;
@@ -492,7 +491,7 @@ impl LootFunction {
                 for (name, value) in patch {
                     match value {
                         Some(value) => stack.set_component(name, value.clone()),
-                        None => stack.remove_component(name),
+                        None => stack.clear_component(name),
                     }
                 }
                 Ok(stack)
@@ -704,7 +703,8 @@ impl LootFunction {
                     return Ok(stack);
                 };
                 let mut contents = stack
-                    .component(POTION_CONTENTS)
+                    .effective(POTION_CONTENTS)
+                    .as_deref()
                     .and_then(Value::as_object)
                     .cloned()
                     .unwrap_or_default();
@@ -724,7 +724,8 @@ impl LootFunction {
                         duration *= 20;
                     }
                     let mut list = stack
-                        .component(SUSPICIOUS_STEW_EFFECTS)
+                        .effective(SUSPICIOUS_STEW_EFFECTS)
+                        .as_deref()
                         .and_then(Value::as_array)
                         .cloned()
                         .unwrap_or_default();
@@ -822,7 +823,8 @@ fn exploration_map(
     // absolute block coordinates of the structure; `withDecoration` overwrites
     // an existing entry with the same key.
     let mut decorations = stack
-        .component(MAP_DECORATIONS)
+        .effective(MAP_DECORATIONS)
+        .as_deref()
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
@@ -961,7 +963,19 @@ fn copy_components(
         // The tool is a real game stack whose components are still opaque bytes, which
         // this is the place that encodes to JSON.
         ComponentSource::Tool => match context.params.tool.as_ref() {
-            Some(tool) => tool.all_components(),
+            Some(tool) => {
+                if let Some(include) = include {
+                    for name in include {
+                        if !exclude.contains(name)
+                            && let Some(value) = tool.effective(name)
+                        {
+                            stack.set_component(name, value.into_owned());
+                        }
+                    }
+                    return Ok(());
+                }
+                std::borrow::Cow::Owned(tool.effective_components())
+            }
             None => return Ok(()),
         },
     };
@@ -983,7 +997,8 @@ fn copy_state(stack: &mut LootStack, properties: &[String], context: &LootContex
         return;
     };
     let mut values = stack
-        .component(BLOCK_STATE)
+        .effective(BLOCK_STATE)
+        .as_deref()
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();
@@ -1234,19 +1249,9 @@ fn set_random_dyes(
     let mut totals = [0_i32; 4];
     let mut parts = 0_i32;
     let existing = stack
-        .component("minecraft:dyed_color")
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            // `ItemStack.get(DYED_COLOR)` 会读到物品的默认组件。
-            match defaults::resolve(
-                stack.item,
-                &mc_bamboo_protocol::components::ComponentPatch::new(),
-                kinds::DYED_COLOR,
-            ) {
-                Some(ComponentValue::DyedColor(rgb)) => Some(i64::from(*rgb)),
-                _ => None,
-            }
-        });
+        .effective("minecraft:dyed_color")
+        .as_deref()
+        .and_then(Value::as_i64);
     if let Some(existing) = existing {
         let rgb = existing as i32;
         let parts_of = |rgb: i32| [(rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff];
@@ -1311,7 +1316,8 @@ fn set_random_potion(
         return stack;
     };
     let mut contents = stack
-        .component(POTION_CONTENTS)
+        .effective(POTION_CONTENTS)
+        .as_deref()
         .and_then(Value::as_object)
         .cloned()
         .unwrap_or_default();

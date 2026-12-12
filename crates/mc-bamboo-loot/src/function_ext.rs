@@ -1,15 +1,15 @@
 //! 会改物品组件的战利品函数，对应官方 `loot/functions/` 里的那些类。
 //!
 //! 和 crate 里其它函数一样，这里只记下「要往哪个组件写什么」的 JSON：组件值原样
-//! 保存成 JSON，真正的组件字节由协议层负责。`update` 类的函数先读已经写在补丁里
-//! 的组件（没有就用官方 codec 的缺省值），再按官方逻辑算新值写回去，这样多个函数
+//! 保存成 JSON，真正的组件字节由协议层负责。`update` 类的函数先读物品的有效组件
+//! （依次查战利品补丁、输入物品补丁和原型），再按官方逻辑算新值写回去，这样多个函数
 //! 串起来时行为也一致。需要世界或实体数据的来源在取不到数据时按官方的 no-op 处理，
 //! 实在要不到的数据报 [`LootError::Unsupported`]，见 README 的已知限制。
 //!
 //! Loot functions that write item components, mirroring the classes under
 //! `loot/functions/`. Like the rest of this crate, each function only records the
-//! component patch as JSON. `update`-style functions read the component already on the
-//! patch (or the vanilla codec default) before applying the official transformation,
+//! component patch as JSON. `update`-style functions read the effective component from the
+//! loot patch, input stack or item prototype before applying the official transformation,
 //! so chaining functions behaves the same way. Sources that need world or entity data
 //! follow vanilla's no-op when the data is absent; data we cannot obtain at all raises
 //! [`LootError::Unsupported`], see the README known limitations.
@@ -329,7 +329,7 @@ pub fn run(
     }
     match extended {
         Extended::SetCustomData(tag) => {
-            let mut merged = json_to_compound(stack.component(CUSTOM_DATA));
+            let mut merged = json_to_compound(stack.effective(CUSTOM_DATA).as_deref());
             if let Tag::Compound(entries) = tag {
                 merge_compound(&mut merged, entries);
             }
@@ -339,7 +339,7 @@ pub fn run(
             let mut list = if *replace {
                 Vec::new()
             } else {
-                array_field(stack.component(ATTRIBUTE_MODIFIERS))
+                array_field(stack.effective(ATTRIBUTE_MODIFIERS).as_deref())
             };
             for spec in modifiers {
                 // `Util.getRandom(modifier.slots, random)` 先取一次，再算 amount。
@@ -401,11 +401,11 @@ pub fn run(
             component,
             modifier,
         } => {
-            let Some(contents) = stack.component(component) else {
+            let Some(contents) = stack.effective(component) else {
                 return Ok(stack);
             };
             let mut changed = Vec::new();
-            for (index, value) in array(contents, "container contents")?.iter().enumerate() {
+            for (index, value) in array(&contents, "container contents")?.iter().enumerate() {
                 let (slot, value) = if component == CONTAINER {
                     let entry = object(value, "container slot")?;
                     let slot = required(entry, "slot", "container slot")?
@@ -441,7 +441,7 @@ pub fn run(
                     "set_lore with an entity resolver needs command text resolution".to_owned(),
                 ));
             }
-            let existing = array_field(stack.component(LORE));
+            let existing = array_field(stack.effective(LORE).as_deref());
             let lines = mode.apply(&existing, lore, 256);
             stack.set_component(LORE, Value::Array(lines));
         }
@@ -459,14 +459,14 @@ pub fn run(
             let Some(source) = source else {
                 return Ok(stack);
             };
-            let mut target = json_to_compound(stack.component(CUSTOM_DATA));
+            let mut target = json_to_compound(stack.effective(CUSTOM_DATA).as_deref());
             for op in &spec.ops {
                 apply_copy_op(&mut target, &source, op)?;
             }
             stack.set_component(CUSTOM_DATA, tag_to_json(&Tag::Compound(target)));
         }
         Extended::SetBannerPattern { patterns, append } => {
-            let base = array_field(stack.component(BANNER_PATTERNS));
+            let base = array_field(stack.effective(BANNER_PATTERNS).as_deref());
             let added = array_field(Some(patterns));
             let layers = if *append {
                 let mut combined = base;
@@ -481,7 +481,7 @@ pub fn run(
             explosions,
             flight_duration,
         } => {
-            let existing = fireworks(stack.component(FIREWORKS));
+            let existing = fireworks(stack.effective(FIREWORKS).as_deref());
             let duration = flight_duration.unwrap_or(existing.0);
             let list = match explosions {
                 Some(stand) => {
@@ -509,7 +509,7 @@ pub fn run(
             // `FireworkExplosion` 的缺省值打底，函数里给的可选字段覆盖上去。
             // Start from the `FireworkExplosion` default and overlay the optional fields.
             let mut result = firework_explosion_default();
-            result.extend(object_field(stack.component(FIREWORK_EXPLOSION)));
+            result.extend(object_field(stack.effective(FIREWORK_EXPLOSION).as_deref()));
             result = merge_optional(result, fields);
             for (input, output) in [("trail", "has_trail"), ("twinkle", "has_twinkle")] {
                 if let Some(value) = result.remove(input) {
@@ -530,7 +530,7 @@ pub fn run(
             );
         }
         Extended::SetBookCover(fields) => {
-            let mut book = book_content(stack.component(WRITTEN_BOOK_CONTENT));
+            let mut book = book_content(stack.effective(WRITTEN_BOOK_CONTENT).as_deref());
             if let Some(title) = fields.get("title") {
                 book.insert("title".to_owned(), filterable(title));
             }
@@ -554,7 +554,7 @@ pub fn run(
             );
         }
         Extended::SetWrittenBookPages { pages, mode } => {
-            let mut book = book_content(stack.component(WRITTEN_BOOK_CONTENT));
+            let mut book = book_content(stack.effective(WRITTEN_BOOK_CONTENT).as_deref());
             let existing = array_field(book.get("pages"));
             let list = mode.apply(
                 &existing,
@@ -578,7 +578,8 @@ pub fn run(
         Extended::SetWritableBookPages { pages, mode } => {
             let existing = array_field(
                 stack
-                    .component(WRITABLE_BOOK_CONTENT)
+                    .effective(WRITABLE_BOOK_CONTENT)
+                    .as_deref()
                     .and_then(|v| v.get("pages")),
             );
             let list = mode.apply(
@@ -591,7 +592,8 @@ pub fn run(
         Extended::ToggleTooltips(toggles) => {
             let mut hidden: Vec<String> = string_array(
                 stack
-                    .component(TOOLTIP_DISPLAY)
+                    .effective(TOOLTIP_DISPLAY)
+                    .as_deref()
                     .and_then(|v| v.get("hidden_components")),
             );
             for (name, shown) in toggles {
@@ -605,7 +607,7 @@ pub fn run(
             stack.set_component(TOOLTIP_DISPLAY, json!({"hidden_components": hidden}));
         }
         Extended::SetCustomModelData(fields) => {
-            let mut data = custom_model_data(stack.component(CUSTOM_MODEL_DATA));
+            let mut data = custom_model_data(stack.effective(CUSTOM_MODEL_DATA).as_deref());
             for key in ["floats", "flags", "strings", "colors"] {
                 if let Some(value) = fields.get(key) {
                     let current = data
