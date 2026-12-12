@@ -122,6 +122,15 @@ impl<'a> SharedBatch<'a> {
         }
     }
 
+    // 只剩一份时派活线程自己就能领。这里只决定要不要多叫醒一条线程，
+    // 读到旧游标至多多叫醒一条，实际认领仍走同一个原子游标。
+    // The dispatcher can take the last job itself. A stale hint can only wake
+    // an extra worker. Claims still go through the same atomic cursor.
+    fn has_parallel_work(&self) -> bool {
+        let claimed = self.next.load(std::sync::atomic::Ordering::Relaxed);
+        self.jobs.len().saturating_sub(claimed) > 1
+    }
+
     /// 在当前线程上领任务跑，直到没有可领的。`background` 为真（后台线程）时这一批期间
     /// 绑上派活线程的那个世界，跑完就放；派活线程自己本来就绑着。醒得晚、已经没有可领的
     /// 后台线程连世界都不绑，直接返回。
@@ -364,6 +373,9 @@ impl Executor for WorkerPool {
         let active = self.workers.len().min(count - 1);
         let batch = std::sync::Arc::new(SharedBatch::new(erased));
         for worker in &self.workers[..active] {
+            if !batch.has_parallel_work() {
+                break;
+            }
             let mut guard = worker.slot.lock();
             *guard = Some(std::sync::Arc::clone(&batch));
             worker.slot.ready.notify_all();

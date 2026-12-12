@@ -935,6 +935,43 @@ fn the_push_cap_does_not_change_cramming_damage() {
     assert_eq!(off_hurt, on_hurt, "上限不该改伤害判定的结果");
 }
 
+#[test]
+fn only_unclaimed_jobs_need_another_worker() {
+    use std::sync::atomic::Ordering;
+
+    let jobs = (0..3)
+        .map(|_| Box::new(|| {}) as Box<dyn FnOnce() + Send>)
+        .collect();
+    let batch = super::SharedBatch::new(jobs);
+    // 已领未完成的任务不能再分。领空时游标还可能越过末尾。
+    // In-flight jobs cannot be shared again. The cursor can overshoot the end.
+    for claimed in 0..=4 {
+        batch.next.store(claimed, Ordering::Relaxed);
+        assert_eq!(batch.has_parallel_work(), claimed < 2);
+    }
+}
+
+/// 短批派活的固定工作量。检查派活线程和后台线程合起来恰好处理每一份。
+/// Fixed work for short batches. Check every job ran exactly once across all threads.
+#[test]
+#[ignore = "压力基准，手工跑"]
+fn short_batch_dispatch_cost() {
+    let pool = WorkerPool::new("short-batch", 8).expect("起实体线程池");
+    let mut counts = [0_u32; 14];
+    let started = std::time::Instant::now();
+    for round in 0..20000 {
+        let len = if round % 2 == 0 { 8 } else { 14 };
+        let jobs = counts[..len]
+            .iter_mut()
+            .map(|count| Box::new(move || *count += 1) as Box<dyn FnOnce() + Send + '_>)
+            .collect();
+        pool.run(jobs);
+    }
+    println!("batches=20000 jobs=220000 elapsed={:?}", started.elapsed());
+    assert_eq!(&counts[..8], &[20000; 8]);
+    assert_eq!(&counts[8..], &[10000; 6]);
+}
+
 /// 一条后台线程拿到了这一批却迟迟排不上（CPU 被占满）：别的线程把全部任务领走做完，
 /// 派活线程不等它就返回；它后来醒了看到没有可领的，下一批照常参加。改前每条后台线程
 /// 预分一份首块、派活线程要等每条线程跑完，这里会一直等到那条线程排上。
