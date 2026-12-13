@@ -2642,6 +2642,9 @@ impl EntityStore {
         });
         rows.sort_unstable();
         rows.dedup();
+        if !self.taken.is_empty() {
+            rows.retain(|&row| self.slots[row].is_some());
+        }
         rows
     }
 
@@ -3066,7 +3069,7 @@ impl EntityStore {
         debug_assert_eq!(rows.len(), public.len());
         debug_assert_eq!(rows.len(), state.len());
         for ((row, public), state) in rows.iter().copied().zip(public).zip(state) {
-            self.replace_row(row, EntityRow { public, state }, true);
+            self.replace_row(row, EntityRow { public, state });
         }
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
@@ -3892,7 +3895,9 @@ impl EntityStore {
         let row = self.index.remove(&uid)?;
         self.hard_colliding.remove(&uid);
         let entry = self.slots[row].take()?;
-        self.grid_remove(row, &entry.public);
+        // 借出时留着段登记，范围查询到访问前还要核实槽位。归还时才比较覆盖的段。
+        // Keep the section keys while checked out. Queries check the slot before
+        // visiting and the return path compares the old and new section ranges.
         if !self.watched_sections.is_empty() {
             // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
             self.taken_snapshots
@@ -3968,11 +3973,12 @@ impl EntityStore {
             self.index_sub(uid, &split.public);
             self.chunk_index_add(uid, chunk);
         }
-        self.replace_row(row, split, false);
+        let previous_bounds = previous.map(|_| self.boxes[row].bounds);
+        self.install_row(row, split, previous_bounds);
         self.index.insert(uid, row);
     }
 
-    fn replace_row(&mut self, row: usize, new: EntityRow, note: bool) {
+    fn replace_row(&mut self, row: usize, new: EntityRow) {
         let old = self.slots[row].take();
         // 这一行在主索引里（uid 指向的就是这一行）。行和 uid 一一对应，所以和「有没有哪个
         // uid 指向这一行」是一回事，只是不用扫整张索引。
@@ -4003,17 +4009,20 @@ impl EntityStore {
                 self.index_sub(uid, &new.public);
             }
         }
-        if note && !self.watched_sections.is_empty() {
+        if !self.watched_sections.is_empty() {
             let now = Self::watch_facts(&new.public);
             let before = old.as_ref().map(|old| Self::watch_facts(&old.public));
             if before.as_ref() != Some(&now) {
                 self.note_entity_change(now.0);
             }
         }
+        let previous_bounds = old.as_ref().map(|old| self.cached_box(row, &old.public));
+        self.install_row(row, new, previous_bounds);
+    }
+
+    fn install_row(&mut self, row: usize, new: EntityRow, previous_bounds: Option<Aabb>) {
         let new_box = new.public.bounding_box();
-        let old_sections = old
-            .as_ref()
-            .map(|old| section_range(&self.cached_box(row, &old.public)));
+        let old_sections = previous_bounds.as_ref().map(section_range);
         let new_sections = section_range(&new_box);
         if old_sections != Some(new_sections) {
             if let Some(old_sections) = old_sections {
@@ -4062,6 +4071,7 @@ impl EntityStore {
         self.chunk_index_remove(uid, slot.chunk);
         self.type_index_remove(uid, slot.type_index);
         self.release_uuid(slot.uuid, uid);
+        self.grid_remove_range(slot.row, section_range(&self.boxes[slot.row].bounds));
         self.free.push(slot.row);
     }
 
@@ -4443,6 +4453,8 @@ impl EntityStore {
     }
 
     /// 只读的一个空间索引格子。算阶段的范围查询只访问覆盖到的那几个格子。
+    /// 原始候选包含借出的行，访问前按行号核实槽位。
+    /// Raw candidates include checked-out rows. Check the slot before visiting.
     pub fn grid_section(&self, key: (i32, i32, i32)) -> Option<&[usize]> {
         self.grid.get(&key).map(SectionRows::as_slice)
     }
@@ -5381,6 +5393,36 @@ mod tests {
         for &uid in &ids[2..] {
             assert_eq!(store.public_at(uid).unwrap().uid, uid);
         }
+    }
+
+    #[test]
+    fn checked_out_grid_rows_do_not_consume_limits_or_survive_departure() {
+        let mut store = EntityStore::new();
+        let at = Vec3::new(15.9, 65.0, 0.5);
+        let first = store.spawn(Entity::cow(at));
+        let next = store.spawn(Entity::cow(at));
+        let area = Aabb::new(15.0, 64.0, 0.0, 17.0, 68.0, 1.0);
+        store.begin_tick();
+        let mut moved = store.take(first).unwrap();
+        let mut found = Vec::new();
+        store.for_each_in_limited(area, 1, &mut |e| {
+            found.push(e.uid);
+            true
+        });
+        assert_eq!(found, [next]);
+        assert_eq!(store.grid_rows_in(area).len(), 1);
+        moved.position.x = -33.0;
+        store.put(moved);
+        let away = store.public_at(first).unwrap().bounding_box();
+        assert_eq!(store.grid_rows_in(away).len(), 1);
+        let departed = store.take(next).unwrap();
+        store.depart_taken(&departed);
+        assert!(store.grid_rows_in(area).is_empty());
+        store.take(first).unwrap();
+        store.end_tick();
+        store.spawn(Entity::cow(Vec3::new(80.0, 64.0, 0.0)));
+        assert!(store.grid_rows_in(area).is_empty());
+        assert!(store.grid_rows_in(away).is_empty());
     }
 
     #[test]
