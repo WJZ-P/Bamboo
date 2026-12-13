@@ -465,12 +465,12 @@ const fn stretched(bounds: Aabb, axis: Axis) -> Aabb {
 fn intersects_box(shape: &[Aabb], query: Aabb) -> bool {
     let mut candidates = u16::MAX;
     for axis in [Axis::X, Axis::Y, Axis::Z] {
-        let mut coords = [0.0; 2 * (u16::BITS as usize + 1)];
-        let coords = &mut coords[..2 * (shape.len() + 1)];
-        for (pair, bounds) in coords.chunks_exact_mut(2).zip(shape.iter().chain([&query])) {
-            pair[0] = bounds.min(axis);
-            pair[1] = bounds.max(axis);
+        let mut pairs = [[0.0; 2]; u16::BITS as usize + 1];
+        let pairs = &mut pairs[..=shape.len()];
+        for (pair, bounds) in pairs.iter_mut().zip(shape.iter().chain([&query])) {
+            *pair = [bounds.min(axis), bounds.max(axis)];
         }
+        let coords = pairs.as_flattened_mut();
         coords.sort_unstable_by(f64::total_cmp);
         let mut kept = coords[0];
         let mut hits = 0;
