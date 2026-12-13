@@ -1906,14 +1906,16 @@ pub struct EntityStore {
     /// 每一行的碰撞箱（`EntityPublic::bounding_box`）、uid 和注册表实体类型，和 `slots`
     /// 同长同下标。活行的这一项总是等于那一行现在的值：行只在登记空间索引的那几处换内容，
     /// 那几处本来就要算碰撞箱，顺手记下。范围查询只按它筛，不必去碰那一大行、重算尺寸。
-    /// 空槽位和 tick 中被拿出去的槽位上的值没有意义，查询到访问时再看行在不在。
+    /// 借出时保留之前的范围，查询到访问时再看行在不在。
     ///
     /// Each row's collision box (`EntityPublic::bounding_box`), uid and registry entity
     /// type, parallel to `slots`. For a live row it always equals that row's current
     /// values: rows only change where the spatial index is updated, which computes the
     /// box anyway. Range queries filter on it alone instead of touching the large row.
-    /// Values on empty or taken slots mean nothing; queries check the row when visiting.
+    /// Keep the old range during checkout. Queries check the slot when visiting.
     boxes: Vec<RowBox>,
+    /// 包含借出行的预留位置。仅槽位有值的行对查询可见。
+    /// Includes reserved positions. Only occupied slots are visible to queries.
     index: BTreeMap<EntityUid, usize>,
     // uid 的低位只给出行号提示。碰撞、取出、复用时以活行的 uid 为准，
     // 找不到仍查有序索引。提示不参与枚举，也不随每次取出和放回改写。
@@ -2242,11 +2244,11 @@ impl EntityStore {
     }
 
     pub fn len(&self) -> usize {
-        self.index.len()
+        self.index.len() - self.taken.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.index.is_empty()
+        self.len() == 0
     }
 
     /// 读盘时不认识的实体类型，按区块原样保留。给每刻的内容指纹用（补 9）。
@@ -2258,7 +2260,11 @@ impl EntityStore {
     /// 按 uid 升序的所有 ID，也就是生成的先后。
     pub fn ids(&self) -> Vec<EntityUid> {
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
-        self.index.keys().copied().collect()
+        self.index
+            .keys()
+            .copied()
+            .filter(|uid| !self.taken.contains_key(uid))
+            .collect()
     }
 
     /// 已经在 tick 列表里的实体，组装成完整快照。正在 tick 的那一个不在里面。
@@ -2269,15 +2275,18 @@ impl EntityStore {
 
     /// 只读公开数据。正在 tick 的那一个读不到。
     pub fn public_at(&self, uid: EntityUid) -> Option<&EntityPublic> {
-        let key = uid as usize & self.row_hints.len().wrapping_sub(1);
-        if let Some(&hint) = self.row_hints.get(key)
-            && let Some(entry) = self.row_at(hint as usize)
-            && entry.public.uid == uid
-        {
-            return Some(&entry.public);
+        if let Some(row) = self.hinted_row(uid) {
+            return Some(&self.slots[row].as_ref()?.public);
         }
         let row = *self.index.get(&uid)?;
         Some(&self.slots[row].as_ref()?.public)
+    }
+
+    #[inline]
+    fn hinted_row(&self, uid: EntityUid) -> Option<usize> {
+        let key = uid as usize & self.row_hints.len().wrapping_sub(1);
+        let row = *self.row_hints.get(key)? as usize;
+        (self.row_at(row)?.public.uid == uid).then_some(row)
     }
 
     pub(crate) fn spawn_was_accepted(&self, uid: EntityUid) -> bool {
@@ -2466,7 +2475,8 @@ impl EntityStore {
 
     /// uid 到行号。`ids()` 已经按 uid 升序，所以这个映射也是升序。
     pub fn row_of(&self, uid: EntityUid) -> Option<usize> {
-        self.index.get(&uid).copied()
+        let row = *self.index.get(&uid)?;
+        self.slots[row].as_ref().map(|_| row)
     }
     /// 一个类型里全部实体的 uid，按 uid 升序；遍历顺序和 `ids()` 一致。
     ///
@@ -2567,7 +2577,7 @@ impl EntityStore {
             }
         }
         for (&uid, slot) in &self.taken {
-            if self.index.contains_key(&uid)
+            if self.index.get(&uid) != Some(&slot.row)
                 || !self.slots.get(slot.row).is_some_and(Option::is_none)
                 || !self
                     .by_type
@@ -2584,7 +2594,10 @@ impl EntityStore {
         let indexed = live + self.taken.len();
         let type_total: usize = self.by_type.values().map(BTreeSet::len).sum();
         let chunk_total: usize = self.by_chunk.values().map(BTreeSet::len).sum();
-        type_total == indexed && chunk_total == indexed && self.hard_colliding.len() == hard
+        self.index.len() == indexed
+            && type_total == indexed
+            && chunk_total == indexed
+            && self.hard_colliding.len() == hard
     }
 
     /// 只给改坏确认用：从按区块的子索引里漏掉一个实体。
@@ -3537,12 +3550,13 @@ impl EntityStore {
             );
         }
         self.persistent_data.remove(&uid);
+        if self.taken.contains_key(&uid) {
+            return;
+        }
         let Some(row) = self.index.remove(&uid) else {
             return;
         };
         self.unindex_sub(uid, row);
-        self.taken.remove(&uid);
-        self.taken_snapshots.remove(&uid);
         // 就地读出要用的几个字段、就地析构：整行有五百多字节，大量掉落物和经验球
         // 被移除时，把行搬出来再层层返回比登记表本身贵得多。
         // Read the few needed fields and drop the row where it lies: a row is over five
@@ -3804,10 +3818,11 @@ impl EntityStore {
     /// keeping its uid and both halves. Unlike [`Self::remove`] this does not
     /// touch any riding links, since the whole tree is inserted together.
     pub fn take_row(&mut self, uid: EntityUid) -> Option<super::EntityRow> {
+        if self.taken.contains_key(&uid) {
+            return None;
+        }
         let row = self.index.remove(&uid)?;
         self.unindex_sub(uid, row);
-        self.taken.remove(&uid);
-        self.taken_snapshots.remove(&uid);
         let entry = self.slots[row].take()?;
         self.chunk_index_remove(uid, entry.public.chunk_position());
         self.grid_remove(row, &entry.public);
@@ -3892,9 +3907,11 @@ impl EntityStore {
     }
 
     fn take_tick_row(&mut self, uid: EntityUid) -> Option<(usize, EntityRow)> {
-        let row = self.index.remove(&uid)?;
-        self.hard_colliding.remove(&uid);
+        let row = self
+            .hinted_row(uid)
+            .or_else(|| self.index.get(&uid).copied())?;
         let entry = self.slots[row].take()?;
+        self.hard_colliding.remove(&uid);
         // 借出时留着段登记，范围查询到访问前还要核实槽位。归还时才比较覆盖的段。
         // Keep the section keys while checked out. Queries check the slot before
         // visiting and the return path compares the old and new section ranges.
@@ -3972,10 +3989,10 @@ impl EntityStore {
         } else {
             self.index_sub(uid, &split.public);
             self.chunk_index_add(uid, chunk);
+            self.index.insert(uid, row);
         }
         let previous_bounds = previous.map(|_| self.boxes[row].bounds);
         self.install_row(row, split, previous_bounds);
-        self.index.insert(uid, row);
     }
 
     fn replace_row(&mut self, row: usize, new: EntityRow) {
@@ -4068,6 +4085,7 @@ impl EntityStore {
     }
 
     fn release_taken(&mut self, uid: EntityUid, slot: TakenSlot) {
+        self.index.remove(&uid);
         self.chunk_index_remove(uid, slot.chunk);
         self.type_index_remove(uid, slot.type_index);
         self.release_uuid(slot.uuid, uid);
@@ -4331,14 +4349,14 @@ impl EntityStore {
     }
 
     /// tick 结束时回收还借在外面的槽位。精确模式 `World::tick_entities` 把实体 `take`
-    /// 出去，tick 中自己丢弃的实体不再 `put` 回来（`take` 已经把它从 `index` 摘掉），
+    /// 出去，tick 中自己丢弃的实体不再 `put` 回来，
     /// 不收回的话 `taken` 里会永久留着一行、`slots[row]` 也一直是空的，让
     /// `ready_to_move_chunks` 永远为假、区块收回全卡在 "not ready"。这里统一把这些行从
     /// `taken` 摘掉并放回 `free`。新生成的实体当场就入表了，这里不用再并。
     ///
     /// Release the slots still checked out at the end of the tick. The precise
     /// driver takes an entity out; one that discarded itself is never put back
-    /// (take already dropped it from `index`), so its `taken` entry and empty slot
+    /// so its reserved index entry and empty slot
     /// would leak forever, leaving `ready_to_move_chunks` permanently false and
     /// stalling every chunk reclaim. Return those rows to `free` so they can be
     /// reused. Fresh entities entered the table when they spawned; nothing to merge.
@@ -4426,7 +4444,7 @@ impl EntityStore {
                 .slots
                 .get(row)
                 .and_then(Option::as_ref)
-                .is_some_and(|slot| slot.public.is_idle_decor())
+                .is_none_or(|slot| slot.public.is_idle_decor())
             {
                 continue;
             }
@@ -5393,6 +5411,33 @@ mod tests {
         for &uid in &ids[2..] {
             assert_eq!(store.public_at(uid).unwrap().uid, uid);
         }
+    }
+
+    #[test]
+    fn borrowed_ids_are_hidden_from_every_tick_list_and_second_removal() {
+        let mut store = EntityStore::new();
+        let ids: Vec<_> = (0..40)
+            .map(|_| store.spawn(Entity::cow(Vec3::default())))
+            .collect();
+        store.begin_tick();
+        let mut borrowed = Vec::new();
+        for &uid in &ids {
+            borrowed.push(store.take(uid).unwrap());
+            assert!(store.take(uid).is_none());
+            assert!(store.row_of(uid).is_none());
+            assert!(store.take_row(uid).is_none());
+            store.remove(uid);
+            assert_eq!(store.len(), ids.len() - borrowed.len());
+            assert_eq!(store.ids(), ids[borrowed.len()..]);
+            assert_eq!(store.tick_rows().0, ids[borrowed.len()..]);
+        }
+        assert!(store.is_empty());
+        for entity in borrowed.into_iter().rev().skip(1) {
+            store.put(entity);
+        }
+        store.end_tick();
+        assert_eq!(store.ids(), ids[..39]);
+        assert!(store.row_of(ids[39]).is_none());
     }
 
     #[test]
