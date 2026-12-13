@@ -1483,13 +1483,27 @@ fn center_writes(
     let after = &result.blocks[CENTER];
     let mut out = Vec::new();
     for (y, layer) in after.iter().enumerate() {
-        let world_y = terrain.level_height().min_y() + y as i32;
         let before = &terrain.blocks[y];
-        for column in 0..256 {
-            if layer[column] != before[column] {
-                let x = cx * 16 + (column / 16) as i32;
-                let z = cz * 16 + (column % 16) as i32;
-                out.push((x, world_y, z, layer[column]));
+        if layer == before {
+            continue;
+        }
+        let world_y = terrain.level_height().min_y() + y as i32;
+        // 只展开改动行，仍按 y、x、z 的顺序输出增量。
+        // Expand changed rows only, preserving y, x, z order.
+        for (x, (old, new)) in before
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .zip(layer.as_chunks::<16>().0)
+            .enumerate()
+        {
+            if old == new {
+                continue;
+            }
+            for (z, (&old, &state)) in old.iter().zip(new).enumerate() {
+                if old != state {
+                    out.push((cx * 16 + x as i32, world_y, cz * 16 + z as i32, state));
+                }
             }
         }
     }
@@ -2292,6 +2306,35 @@ mod tests {
             "ores should change some center blocks (unsupported={})",
             result.unsupported
         );
+    }
+
+    #[test]
+    fn center_deltas_preserve_sparse_and_dense_layer_order() {
+        let config = normal(2026);
+        let (cx, cz) = (-2, 5);
+        let view = build_view(&config, cx, cz).unwrap();
+        let terrain = Arc::clone(&view[CENTER]);
+        let mut result = run_features(&config, cx, cz, view).unwrap();
+        result.blocks[CENTER].clone_from(&terrain.blocks);
+        assert!(center_writes(cx, cz, &terrain, &result).is_empty());
+        let top = terrain.blocks.len() - 1;
+        let mut expected = Vec::new();
+        for y in [0, 3, top] {
+            for column in 0..256 {
+                if y != 3 && ![0, 15, 16, 247, 255].contains(&column) {
+                    continue;
+                }
+                let state = terrain.blocks[y][column] ^ 1;
+                result.blocks[CENTER][y][column] = state;
+                expected.push((
+                    cx * 16 + (column / 16) as i32,
+                    terrain.level_height().min_y() + y as i32,
+                    cz * 16 + (column % 16) as i32,
+                    state,
+                ));
+            }
+        }
+        assert_eq!(center_writes(cx, cz, &terrain, &result), expected);
     }
 
     /// 同一格多次写按来源中心的固定先后、先写的赢：中心自己最先，邻居按
