@@ -940,7 +940,8 @@ public final class MobOracle {
                 cases += playNaturalSpawns(official, out, only);
             }
             if ("gen_spawn".equals(only) || "gen_spawn_misc".equals(only) || "gen_spawn_panda".equals(only)
-                    || "gen_spawn_turtle".equals(only)) {
+                    || "gen_spawn_turtle".equals(only) || "gen_spawn_parrot".equals(only)
+                    || "gen_spawn_camel".equals(only)) {
                 cases += playGenSpawns(official, out, only);
             }
             if (only == null || "patrol_spawn".equals(only) || "patrol".equals(only)) {
@@ -11410,6 +11411,14 @@ public final class MobOracle {
 
     private static int playGenSpawns(Official official, Writer out, String suite) throws Exception {
         List<GenScene> scenes = switch (suite) {
+            case "gen_spawn_parrot" -> List.of(
+                new GenScene("gen_bamboo", 15, 0, false, "bamboo_jungle", 1000),
+                new GenScene("gen_bamboo_terrain", 15, 0, true, "bamboo_jungle", 1000),
+                new GenScene("gen_bamboo_dim", 8, 0, false, "bamboo_jungle", 300));
+            case "gen_spawn_camel" -> List.of(
+                new GenScene("gen_desert", 15, 0, false, "desert", 1200),
+                new GenScene("gen_desert_terrain", 15, 0, true, "desert", 1200),
+                new GenScene("gen_desert_dim", 8, 0, false, "desert", 300));
             case "gen_spawn_panda" -> List.of(new GenScene("gen_panda", 15, 0, false, "bamboo_jungle", 128));
             // 沙滩的 CREATURE 表只有海龟（权重 5，2–5 只）。平地、台阶地形（带水、树叶、草丛）、
             // 亮度不够、以及海平面高度规则边界两侧各一组。
@@ -11470,7 +11479,10 @@ public final class MobOracle {
         level.naturalAttributes = EnvironmentAttributeSystem.builder().addStaticLayers(level).build();
         ((TickingLevelData) level.levelData).difficulty = Difficulty.NORMAL;
         level.spawnDifficulty = new DifficultyInstance(Difficulty.NORMAL, 0L, 0L, 0.0F);
-        BlockState floor = spawnFloor(scene.biome());
+        if (scene.biome().equals("desert")) {
+            level.gameTime = 12345L;
+        }
+        BlockState floor = scene.biome().equals("desert") ? Blocks.SAND.defaultBlockState() : spawnFloor(scene.biome());
         for (int x = -16; x < 32; x++) {
             for (int z = -16; z < 32; z++) {
                 genColumn(level, x, z, scene.terrain(), floor);
@@ -11524,6 +11536,7 @@ public final class MobOracle {
         result.addProperty("terrain", scene.terrain());
         result.addProperty("biome", "minecraft:" + scene.biome());
         result.addProperty("seaLevel", level.getSeaLevel());
+        result.addProperty("gameTime", level.getGameTime());
         result.add("spawned", spawned);
         result.add("details", details);
         result.addProperty("random", random.nextLong());
@@ -11536,6 +11549,12 @@ public final class MobOracle {
      * Variants, fox held items, wolf sounds and both panda genes set by `finalizeSpawn`.
      */
     private static String genSpawnDetail(Mob mob) {
+        if (mob instanceof net.minecraft.world.entity.animal.parrot.Parrot parrot) {
+            return "parrot|" + parrot.getVariant().getId();
+        }
+        if (mob instanceof net.minecraft.world.entity.animal.camel.Camel camel) {
+            return "camel|" + camel.getEntityData().get(net.minecraft.world.entity.animal.camel.Camel.LAST_POSE_CHANGE_TICK);
+        }
         if (mob instanceof net.minecraft.world.entity.animal.rabbit.Rabbit rabbit) {
             return "rabbit|" + rabbit.getVariant().id();
         }

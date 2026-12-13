@@ -6211,6 +6211,7 @@ impl Master {
         let generation_time = crate::worldgen_finalize::GenerationTime {
             difficulty: self.global.state().difficulty as i32,
             clock: self.global.clocks()[0].1.total_ticks,
+            game_time: self.global.time().0,
         };
         self.host
             .set_generation_spawning(spawn_mobs, spawn_monsters, generation_time);

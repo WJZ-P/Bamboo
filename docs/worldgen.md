@@ -1115,9 +1115,9 @@ cargo run --release -q -p mc-bamboo-vanilla -- gen-world java \
   区分已知输入裁剪与实际光值差异（见上及 `performance-optimizations.md` §33）。
 * 生成期刷怪已接入：官方 `ChunkStatusTasks.generateSpawn` →
   `ChunkGenerator.spawnOriginalMobs` → `NaturalSpawner.spawnMobsForChunkGeneration`
-  用群系 `CREATURE` 加权表、环境属性和 `SpawnPlacements` 放动物；Bamboo 在世界线程
-  组装好最终方块和光照后跑同一判定，生成的实体随区块交付。具体对拍和未建模物种的
-  限制见 README「生成期刷怪」。
+  用群系 `CREATURE` 加权表、环境属性和 `SpawnPlacements` 放动物。组装好最终方块和光照后跑同一判定，
+  主世界内置表里的 19 种动物都随区块交付。骆驼的站姿时刻取派发时的游戏刻，
+  调整昼夜时钟不改变它。对拍和边界限制见 README「生成期刷怪」。
 * 下界和末地：三套 `noise_settings`、下界多噪声预设、五群系末地源、无 `aquifers` 的
   `Aquifer.createDisabled` 已导出 / 对拍；`chunkgen --settings nether|end --through carvers`
   0 不一致，但 Java 侧末地 `preset` 仍是 `minecraft:overworld`，不是真正的

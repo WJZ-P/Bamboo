@@ -1819,8 +1819,8 @@ mod tests {
                 ChunkPos::new(0, 0),
                 CENTER,
                 GenerationTime {
-                    difficulty: 2,
                     clock,
+                    ..Default::default()
                 },
             )
             .entity_tags

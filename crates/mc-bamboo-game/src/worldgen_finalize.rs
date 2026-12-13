@@ -49,12 +49,15 @@ use mc_bamboo_worldgen::{
 
 use crate::{world_options::WorldGenConfig, worldgen::with_generator};
 
-/// 派发生成任务时的世界难度和主世界时钟，不参与地形缓存。
-/// Difficulty and overworld clock at dispatch, outside the terrain cache.
+/// 派发生成任务时的世界难度、主世界时钟和游戏刻，不参与地形缓存。
+/// Difficulty, overworld clock and game time at dispatch, outside the terrain cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GenerationTime {
     pub(crate) difficulty: i32,
     pub(crate) clock: i64,
+    /// 骆驼的站姿起点读游戏刻，调昼夜时间不改变它。
+    /// Camels date their standing pose by game time, independent of daylight changes.
+    pub(crate) game_time: i64,
 }
 
 impl Default for GenerationTime {
@@ -62,6 +65,7 @@ impl Default for GenerationTime {
         Self {
             difficulty: 2,
             clock: 0,
+            game_time: 0,
         }
     }
 }
@@ -375,6 +379,7 @@ pub(crate) fn structure_entries_at(
             time,
         );
         let mut ticks = BlockTicks::new();
+        ticks.set_time(time.game_time);
         let mut out = Vec::with_capacity(mobs.len() + templates.len());
         let mut kept = Vec::new();
         let mut pending = templates.iter().peekable();
@@ -662,6 +667,30 @@ mod tests {
     }
 
     #[test]
+    fn structure_camel_pose_uses_elapsed_ticks_independently_of_daylight() {
+        let camel = GeneratedEntity {
+            entity_type: mc_bamboo_data::registries::entity_type::CAMEL,
+            pos: (2, 64, 3),
+            persistence_required: true,
+            full_health: true,
+        };
+        let (_, entries) = structure_entries_at(
+            &overworld(101),
+            0,
+            0,
+            &[camel],
+            &[],
+            GenerationTime {
+                game_time: 12345,
+                clock: 96000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(field(&entries[0], "LastPoseTick"), Some(&Tag::Long(12292)));
+    }
+
+    #[test]
     fn mixed_structure_pieces_keep_their_placement_and_random_order() {
         use mc_bamboo_data::registries::entity_type;
         let config = overworld(101);
@@ -745,7 +774,8 @@ mod tests {
         assert!(
             enchanted(GenerationTime {
                 difficulty: 3,
-                clock: 1_920_000
+                clock: 1_920_000,
+                ..Default::default()
             }) > 0
         );
     }
@@ -767,7 +797,11 @@ mod tests {
                     ChunkPos::new(0, 0),
                     FIRST_ENTITY_ID,
                     SPAWN_SALT,
-                    GenerationTime { difficulty, clock },
+                    GenerationTime {
+                        difficulty,
+                        clock,
+                        ..Default::default()
+                    },
                 );
                 let mut ticks = BlockTicks::new();
                 let world = World::new(&mut level, &mut ticks);

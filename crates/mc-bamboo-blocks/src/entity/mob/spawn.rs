@@ -1148,6 +1148,9 @@ pub(super) fn finalize_generated(
     } else if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {
         super::wild_spawn::finalize(kind, entity, biome, region_random, group);
     } else if kind.is_equine() {
+        if kind.is_camel() {
+            super::camel::finalize_pose(entity, world.game_time());
+        }
         super::equine::finalize_spawn(entity, region_random, group);
     } else if super::turtle::is_turtle(kind) {
         // `Turtle.finalizeSpawn`：记下家的位置，再走 `AgeableMob` / `Mob` 两层，取区域随机源。

@@ -3,22 +3,18 @@
 //! 新区块走到 `spawn` 阶段时，按查询点群系的 `CREATURE` 加权表和
 //! `CREATURE_WORLD_GEN_SPAWN_PROBABILITY` 刷一批动物。两个随机源分开：循环、选表、
 //! 组大小、起点、漂移和朝向取装饰种子的 `WorldgenRandom`；`finalizeSpawn` 取
-//! `WorldGenRegion.random`。所以还没建模的动物只要照官方规则模拟放置，装饰随机源的
-//! 取数就不会错开，后面真正生成的牛、猪、羊、鸡落点和官方一致。
+//! `WorldGenRegion.random`。每次成功放置都要创建实体，下一组才能接着取数。
 //!
 //! World-generation spawning (vanilla `NaturalSpawner.spawnMobsForChunkGeneration`).
-//! The loop, table pick, group size, start, drift and facing draw from the
-//! decoration-seeded `WorldgenRandom`; `finalizeSpawn` draws from
-//! `WorldGenRegion.random`. Simulating the placement of unmodelled animals therefore
-//! keeps the decoration random in step, so the cows, pigs, sheep and chickens that do
-//! spawn land where vanilla puts them.
+//! The loop, table pick, group size, start, drift and facing use the decoration seed.
+//! Every successful placement calls `finalizeSpawn` on the region random before the next group.
 
 use mc_bamboo_core::{BlockPos, ChunkPos, Vec3};
 use mc_bamboo_data::{
-    entity_types::FACTS, facts, registries::entity_type, spawning::MobSpawnerDef, tags::block_tags,
+    entity_types::FACTS, facts, registries::entity_type, spawning::MobSpawnerDef,
 };
 
-use super::{MobType, goals, natural, spawn};
+use super::{MobType, natural, spawn};
 use crate::{entity::Entity, random::RandomSource, shape::Aabb, world::World};
 
 /// 一次生成期刷怪的输入。
@@ -52,52 +48,37 @@ struct Placement {
     entity_type: i32,
     width: f32,
     height: f32,
-    /// `ON_GROUND` 为真；狐狸的 `NO_RESTRICTIONS` 为假，位置恒可用。
-    ///
-    /// True for `ON_GROUND`; false for the fox's `NO_RESTRICTIONS`.
     on_ground: bool,
     heightmap_mask: u64,
-    /// Bamboo 建模了的种类；`None` 时只模拟放置、推进随机数，不生成实体。
-    kind: Option<MobType>,
+    kind: MobType,
 }
 
-/// 查已翻译的生成期放置规则：用 `Animal.checkAnimalSpawnRules` 的动物，加上兔子、狼、
-/// 狐狸、犰狳、山羊、哞菇、熊猫、北极熊、海龟各自的规则；鹦鹉只模拟放置、不生成实体。
-/// 具体的脚下方块标签在 [`natural::check_spawn_rules`] 里按 `MobType` 分派。
+/// 主世界的 `CREATURE` 表里，狐狸和熊猫跳过地面检查，只有鹦鹉的高度图算树叶。
+/// 骡不在内置群系表中，但沿用马的放置规则。
 ///
-/// Look up translated world-generation placement rules: the animals registered with
-/// `Animal.checkAnimalSpawnRules`, plus the rabbit, wolf, fox, armadillo, goat, mooshroom,
-/// panda, polar bear and turtle rules. Parrots are simulated, not spawned. The block-below tag is
-/// dispatched by `MobType` in [`natural::check_spawn_rules`].
+/// Foxes and pandas skip the ground check. Only parrots count leaves in the
+/// heightmap. Mules share horse placement outside the built-in biome tables.
 fn placement(entity: i32) -> Option<Placement> {
-    let animal = [
-        entity_type::CHICKEN,
-        entity_type::COW,
-        entity_type::DONKEY,
-        entity_type::HORSE,
-        entity_type::LLAMA,
-        entity_type::MULE,
-        // 哞菇的放置方式和高度图一样，规则换成 `checkMushroomSpawnRules`（见 [`spawn_rules`]）。
-        // Mooshrooms share the placement and heightmap; [`spawn_rules`] swaps the rule.
-        entity_type::MOOSHROOM,
-        // 熊猫用普通动物规则，放置方式和高度图一样。
-        // Pandas use the plain animal rule and the same placement and heightmap.
-        entity_type::PANDA,
-        entity_type::PIG,
-        // 北极熊同样的放置方式和高度图，规则是 `checkPolarBearSpawnRules`。
-        // Polar bears share the placement and heightmap; the rule is `checkPolarBearSpawnRules`.
-        entity_type::POLAR_BEAR,
-        entity_type::SHEEP,
-    ]
-    .contains(&entity);
     let on_ground = match entity {
-        _ if animal => true,
-        entity_type::RABBIT | entity_type::WOLF | entity_type::PARROT => true,
-        entity_type::ARMADILLO | entity_type::GOAT | entity_type::FROG => true,
-        // 海龟：`ON_GROUND` + `MOTION_BLOCKING_NO_LEAVES`，规则是 `checkTurtleSpawnRules`。
-        // Turtles: `ON_GROUND` + `MOTION_BLOCKING_NO_LEAVES` with `checkTurtleSpawnRules`.
-        entity_type::TURTLE => true,
-        entity_type::FOX => false,
+        entity_type::FOX | entity_type::PANDA => false,
+        entity_type::ARMADILLO
+        | entity_type::CAMEL
+        | entity_type::CHICKEN
+        | entity_type::COW
+        | entity_type::DONKEY
+        | entity_type::FROG
+        | entity_type::GOAT
+        | entity_type::HORSE
+        | entity_type::LLAMA
+        | entity_type::MOOSHROOM
+        | entity_type::MULE
+        | entity_type::PARROT
+        | entity_type::PIG
+        | entity_type::POLAR_BEAR
+        | entity_type::RABBIT
+        | entity_type::SHEEP
+        | entity_type::TURTLE
+        | entity_type::WOLF => true,
         _ => return None,
     };
     let facts = &FACTS[entity as usize];
@@ -111,9 +92,10 @@ fn placement(entity: i32) -> Option<Placement> {
         } else {
             facts::MOTION_BLOCKING_NO_LEAVES
         },
-        kind: MobType::by_entity_type(entity),
+        kind: MobType::by_entity_type(entity)?,
     })
 }
+
 /// `NaturalSpawner.spawnMobsForChunkGeneration`（`SPAWN_MOBS` 由调用方查）。返回生成的生物，
 /// 调用方把它们放进区块的实体盒。遇到规则没翻译的种类就停止这个区块，后面的取数无法对齐。
 ///
@@ -178,11 +160,7 @@ fn spawn_one(
     while !success && attempts < 4 {
         attempts += 1;
         let (x, z) = *cursor;
-        let pos = BlockPos::new(
-            x,
-            top_non_colliding_y(world, x, z, placement.heightmap_mask),
-            z,
-        );
+        let pos = BlockPos::new(x, top_non_colliding_y(world, x, z, placement), z);
         if !placement.on_ground
             || natural::on_ground_position_ok(world, placement.entity_type, false, pos)
         {
@@ -200,40 +178,22 @@ fn spawn_one(
             let at = Vec3::new(fx, f64::from(pos.y), fz);
             let area = body(placement, at);
             if !natural::no_collision(world, area)
-                || !spawn_rules(world, placement, BlockPos::containing(at), input.sea_level)
+                || !natural::check_spawn_rules(
+                    world,
+                    placement.kind,
+                    BlockPos::containing(at),
+                    input.sea_level,
+                )
             {
                 continue;
             }
             let yaw = random.next_float() * 360.0;
-            success = match placement.kind {
-                Some(kind) => match place_mob(world, input, kind, at, yaw, group) {
-                    Some(entity) => {
-                        spawned.push(entity);
-                        true
-                    }
-                    None => false,
-                },
-                None => simulated_mob_fits(world, area, BlockPos::containing(at)),
-            };
+            if let Some(entity) = place_mob(world, input, placement.kind, at, yaw, group) {
+                spawned.push(entity);
+                success = true;
+            }
         }
         *cursor = drift(random, *cursor, start, xo, zo);
-    }
-}
-
-/// `SpawnPlacements.checkSpawnRules`：已建模的动物用各自的规则。
-///
-/// `SpawnPlacements.checkSpawnRules`: use each modelled animal's own rule.
-fn spawn_rules(world: &World, placement: Placement, pos: BlockPos, sea_level: i32) -> bool {
-    match placement.kind {
-        // `sea_level` 是 `WorldGenRegion.getSeaLevel()`；生成期 `CREATURE` 表里只有海龟的
-        // `checkTurtleSpawnRules` 读它（`y < seaLevel + 4`）。
-        // `sea_level` is `WorldGenRegion.getSeaLevel()`; among world-gen `CREATURE`
-        // entries only the turtle's `checkTurtleSpawnRules` reads it (`y < seaLevel + 4`).
-        Some(kind) => natural::check_spawn_rules(world, kind, pos, sea_level),
-        None if placement.entity_type == entity_type::PARROT => {
-            natural::bright_spawn_rules(world, pos, block_tags::PARROTS_SPAWNABLE_ON)
-        }
-        None => natural::animal_spawn_rules(world, pos),
     }
 }
 
@@ -279,13 +239,19 @@ fn body(placement: Placement, at: Vec3) -> Aabb {
 /// `getTopNonCollidingPos`：主世界没有天花板，按该生物注册的高度图查找。
 ///
 /// `getTopNonCollidingPos`: use the registered heightmap; the overworld has no ceiling.
-fn top_non_colliding_y(world: &World, x: i32, z: i32, heightmap_mask: u64) -> i32 {
+fn top_non_colliding_y(world: &World, x: i32, z: i32, placement: Placement) -> i32 {
     for y in (world.min_y()..=world.max_y()).rev() {
         let pos = BlockPos::new(x, y, z);
         let state = world.block_state(pos);
-        let blocks = mc_bamboo_data::state_facts(state.0) & heightmap_mask != 0;
+        let blocks = mc_bamboo_data::state_facts(state.0) & placement.heightmap_mask != 0;
         if blocks || !world.fluid_state(pos).is_empty() {
-            return y + 1;
+            // ON_GROUND.adjustSpawnPosition 允许落进脚下可步行穿过的方块。
+            // ON_GROUND.adjustSpawnPosition steps down into a land-pathfindable block.
+            return if placement.on_ground && state.is_pathfindable_land() {
+                y
+            } else {
+                y + 1
+            };
         }
     }
     world.min_y()
@@ -318,13 +284,41 @@ fn place_mob(
     Some(entity)
 }
 
-/// 没建模的动物：`PathfinderMob.checkSpawnRules`（`Animal` 的走路代价）加
-/// `checkSpawnObstruction`。生成期区域里查不到实体，所以只看液体。
-///
-/// An unmodelled animal: `PathfinderMob.checkSpawnRules` with the `Animal` walk target
-/// value, plus `checkSpawnObstruction`. A generation region sees no entities, so only
-/// liquid matters.
-fn simulated_mob_fits(world: &World, area: Aabb, feet: BlockPos) -> bool {
-    goals::animal_walk_target_value(world, feet) >= 0.0
-        && !natural::contains_any_liquid(world, area)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_data::{
+        registries::biome,
+        spawning::{MobCategory, for_biome_id},
+    };
+
+    #[test]
+    fn all_overworld_generation_entries_have_a_real_placement() {
+        let mut species = std::collections::BTreeSet::new();
+        let mut tables = 0;
+        for (id, name) in biome::NAMES.iter().enumerate() {
+            let mut counted = false;
+            for entry in for_biome_id(id as i32).mobs_to_spawn(MobCategory::Creature) {
+                let ty = entry.entity_type;
+                if ty == entity_type::STRIDER {
+                    continue;
+                }
+                let data =
+                    placement(ty).unwrap_or_else(|| panic!("missing placement for {ty} in {name}"));
+                assert_eq!(data.kind.entity_type(), ty);
+                assert_eq!(
+                    data.on_ground,
+                    !matches!(ty, entity_type::FOX | entity_type::PANDA)
+                );
+                assert_eq!(
+                    data.heightmap_mask == facts::MOTION_BLOCKING,
+                    ty == entity_type::PARROT
+                );
+                species.insert(ty);
+                counted = true;
+            }
+            tables += usize::from(counted);
+        }
+        assert_eq!((tables, species.len()), (39, 19));
+    }
 }
