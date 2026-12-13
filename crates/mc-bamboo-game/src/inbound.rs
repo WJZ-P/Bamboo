@@ -179,6 +179,14 @@ pub enum Inbound {
     ///
     /// Run an authenticated command at the tick boundary; the callback delivers its output.
     RconCommand(String, Box<dyn FnOnce(String) + Send>),
+    /// 管理服务器（JSON-RPC）的一次方法调用，在刻边界执行，回调交付结果。
+    ///
+    /// One management-server (JSON-RPC) method call, run at the tick boundary; the
+    /// callback delivers the result.
+    Management(
+        crate::management::ManagementCall,
+        Box<dyn FnOnce(crate::management::ManagementReply) + Send>,
+    ),
     /// 踢出所有玩家并结束世界线程。
     Shutdown,
 }

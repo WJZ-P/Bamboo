@@ -129,6 +129,9 @@ fn core_definitions_encode_to_the_official_frames() {
             assert_eq!(decoded.translation_key, core.translation_key);
             assert_eq!(decoded.parameters, core.parameters);
         }
+        let (frame, dialogs) = frame_of("minecraft:dialog", dialog, full);
+        assert_eq!(frame, core_frame("minecraft:dialog", full));
+        assert_eq!(dialogs.len(), 3);
     }
 }
 
@@ -452,4 +455,285 @@ fn unsupported_tables_keep_core_definitions() {
         chat[7].1.parameters,
         [ChatParameter::Content, ChatParameter::Sender]
     );
+}
+
+/// `test_instance` / `test_environment` 的核心定义经本端解码器写出的帧，和官方导出的核心帧逐字节
+/// 相同；包加的测试和环境进入本世界的两张表，引用不存在的环境整批失败。
+///
+/// The core `test_instance` / `test_environment` definitions written by the local decoders equal the
+/// official core frames byte for byte; tests and environments added by packs enter this world's
+/// tables, and a reference to a missing environment fails the batch.
+#[test]
+fn game_test_tables_encode_like_vanilla_and_bind_their_environments() {
+    use crate::gametest::registry::{decode_environment, decode_instance};
+    for full in [false, true] {
+        for (registry, decode) in [
+            (
+                "minecraft:test_environment",
+                (|value: &Value| decode_environment(value).map(|(_, tag)| tag))
+                    as fn(&Value) -> Result<Tag, String>,
+            ),
+            ("minecraft:test_instance", |value: &Value| {
+                decode_instance(value).map(|(_, tag)| tag)
+            }),
+        ] {
+            let entries: Vec<Entry> = core_values(registry)
+                .into_iter()
+                .map(|(key, value)| {
+                    let mut nbt = Vec::new();
+                    decode(&value).unwrap().write_network(&mut nbt);
+                    Entry {
+                        key,
+                        core: true,
+                        nbt,
+                    }
+                })
+                .collect();
+            let mut out = Vec::new();
+            append_frame(
+                &mut out,
+                &RegistryFrame {
+                    name: registry,
+                    entries: &entries,
+                    full,
+                },
+            )
+            .unwrap();
+            assert_eq!(out, core_frame(registry, full), "{registry} full={full}");
+        }
+    }
+
+    let packs = Packs::new("game_tests");
+    packs.pack("tests");
+    packs.write(
+        "tests/data/probe/test_environment/rainy.json",
+        r#"{"type":"minecraft:weather","weather":"rain"}"#,
+    );
+    packs.write(
+        "tests/data/probe/test_instance/lever.json",
+        r#"{"type":"minecraft:block_based","environment":"probe:rainy","structure":"probe:lever","max_ticks":20}"#,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/tests"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let tests = world.game_tests.as_ref().unwrap();
+    assert_eq!(
+        tests
+            .instances
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect::<Vec<_>>(),
+        ["minecraft:always_pass", "probe:lever"]
+    );
+    assert_eq!(tests.environments.len(), 2);
+
+    packs.write(
+        "tests/data/probe/test_instance/lever.json",
+        r#"{"type":"minecraft:block_based","environment":"probe:missing","structure":"probe:lever","max_ticks":20}"#,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/tests"])).unwrap_err();
+    assert!(error.to_string().contains("Unbound values"), "{error}");
+}
+
+/// 包里的对话框进同步表（官方 `Dialog.DIRECT_CODEC`）：同一张表里可以互相引用，编号先比路径再比
+/// 命名空间；配置帧在确认核心包时只给新条目带内容；世界绑上以后 `/dialog`、告示牌和组件里的
+/// `show_dialog` 按键查到本世界的编号。引用不存在的对话框时整批失败。
+///
+/// A pack's dialogs join the synchronized table (vanilla `Dialog.DIRECT_CODEC`): entries of the
+/// table may refer to each other, ids order by path then namespace, the confirmed frames carry
+/// content only for the new entries, and once the world is bound `/dialog`, signs and
+/// `show_dialog` in components find this world's id by key. A reference to a missing dialog fails
+/// the batch.
+#[test]
+fn pack_dialogs_join_the_synchronized_table_and_resolve_by_key() {
+    let packs = Packs::new("dialogs");
+    packs.pack("talk");
+    packs.write(
+        "talk/data/probe/dialog/hello.json",
+        r#"{"type":"minecraft:notice","title":"Hello","action":{"label":"Menu","action":{"type":"show_dialog","dialog":"probe:menu"}}}"#,
+    );
+    packs.write(
+        "talk/data/probe/dialog/menu.json",
+        r#"{"type":"minecraft:dialog_list","title":"Menu","dialogs":["probe:hello","minecraft:server_links"],"button_width":200}"#,
+    );
+    // 标签引用：包里定义了的才认。
+    // A tag reference counts only when a pack defines the tag.
+    packs.write(
+        "talk/data/probe/tags/dialog/extras.json",
+        r#"{"values":["probe:hello"]}"#,
+    );
+    packs.write(
+        "talk/data/probe/dialog/more.json",
+        r##"{"type":"minecraft:dialog_list","title":"More","dialogs":"#probe:extras"}"##,
+    );
+    let world = load(&packs.resources(&["vanilla", "file/talk"]))
+        .unwrap()
+        .world
+        .unwrap();
+    let dialogs = world.tables.dialogs.as_ref().unwrap();
+    assert_eq!(
+        dialogs,
+        &[
+            "minecraft:custom_options",
+            "probe:hello",
+            "probe:menu",
+            "probe:more",
+            "minecraft:quick_actions",
+            "minecraft:server_links",
+        ]
+    );
+
+    let frames = world.frames.frames(true);
+    let mut rest = frames;
+    let mut found = None;
+    while !rest.is_empty() {
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(rest);
+        let length = reader.varint().unwrap() as usize;
+        let header = rest.len() - reader.rest().len();
+        let mut body =
+            mc_bamboo_protocol::components::cursor::Cursor::new(&rest[header..header + length]);
+        body.varint().unwrap();
+        let name = body.identifier().unwrap();
+        let mut entries = Vec::new();
+        for _ in 0..body.varint().unwrap() {
+            let key = body.identifier().unwrap();
+            let content = body.bool().unwrap().then(|| body.nbt_tag().unwrap());
+            entries.push((key, content));
+        }
+        if name == "minecraft:dialog" {
+            found = Some(entries);
+        }
+        rest = &rest[header + length..];
+    }
+    let entries = found.unwrap();
+    let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(keys, *dialogs);
+    let carried: Vec<bool> = entries
+        .iter()
+        .map(|(_, content)| content.is_some())
+        .collect();
+    assert_eq!(carried, [false, true, true, true, false, false]);
+    let Some(Tag::Compound(menu)) = &entries[2].1 else {
+        panic!("probe:menu carries content");
+    };
+    let field = |name: &str| menu.iter().find(|(key, _)| key == name).map(|(_, v)| v);
+    assert_eq!(field("button_width"), Some(&Tag::Int(200)));
+    assert_eq!(
+        field("dialogs"),
+        Some(&Tag::List(vec![
+            Tag::String("probe:hello".to_owned()),
+            Tag::String("minecraft:server_links".to_owned()),
+        ]))
+    );
+
+    // 没绑这个世界时只认核心的三个。
+    // Without this world bound only the three core dialogs are known.
+    assert_eq!(
+        mc_bamboo_protocol::packet::dialog::registered_id("probe:hello"),
+        None
+    );
+    let data = mc_bamboo_data::world_data::WorldData {
+        tags: std::sync::Arc::clone(mc_bamboo_data::tag_set::TagSet::built_in()),
+        registries: mc_bamboo_data::world_registries::WorldRegistries::new(&world.tables)
+            .unwrap()
+            .map(std::sync::Arc::new),
+    };
+    {
+        let _bound = data.bind();
+        let registered = mc_bamboo_protocol::packet::dialog::registered_id;
+        assert_eq!(registered("probe:hello"), Some(1));
+        assert_eq!(registered("minecraft:server_links"), Some(5));
+        assert!(
+            mc_bamboo_protocol::packet::dialog::inline_definition(&Tag::Compound(vec![
+                (
+                    "type".to_owned(),
+                    Tag::String("minecraft:dialog_list".to_owned())
+                ),
+                ("title".to_owned(), Tag::String("x".to_owned())),
+                ("dialogs".to_owned(), Tag::String("probe:menu".to_owned())),
+            ]))
+            .is_ok()
+        );
+    }
+
+    packs.write(
+        "talk/data/probe/dialog/broken.json",
+        r#"{"type":"minecraft:dialog_list","title":"Broken","dialogs":"probe:missing"}"#,
+    );
+    packs.write(
+        "talk/data/probe/dialog/untagged.json",
+        r##"{"type":"minecraft:dialog_list","title":"Untagged","dialogs":"#probe:nothing"}"##,
+    );
+    let error = load(&packs.resources(&["vanilla", "file/talk"]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("due to 2 error(s)"), "{error}");
+    assert!(error.contains("minecraft:dialog probe:broken"), "{error}");
+    assert!(error.contains("minecraft:dialog probe:untagged"), "{error}");
+}
+
+/// `EnvironmentAttributes` 的同步标志同时控制维度、群系和时间线，客户端自行采样昼夜和天气。
+/// Sync flags apply to dimensions, biomes and timelines. The client samples the clock and weather.
+#[test]
+fn timeline_and_environment_frames_include_only_syncable_attributes() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let syncable = |key: &str| {
+        key.starts_with("minecraft:visual/")
+            || key.starts_with("minecraft:audio/")
+            || matches!(
+                key,
+                "minecraft:gameplay/sky_light_level"
+                    | "minecraft:gameplay/water_evaporates"
+                    | "minecraft:gameplay/fast_lava"
+                    | "minecraft:gameplay/piglins_zombify"
+                    | "minecraft:gameplay/creaking_active"
+            )
+    };
+    for (registry, field) in [
+        ("minecraft:worldgen/biome", "attributes"),
+        ("minecraft:dimension_type", "attributes"),
+        ("minecraft:timeline", "tracks"),
+    ] {
+        let definitions: BTreeMap<_, _> = core_values(registry).into_iter().collect();
+        assert!(!definitions.is_empty());
+        for full in [true, false] {
+            let mut body =
+                mc_bamboo_protocol::components::cursor::Cursor::new(core_frame(registry, full));
+            body.varint().unwrap();
+            assert_eq!(
+                body.varint(),
+                Ok(packets::configuration::clientbound::REGISTRY_DATA)
+            );
+            assert_eq!(body.identifier().unwrap(), registry);
+            assert_eq!(body.varint().unwrap() as usize, definitions.len());
+            for _ in 0..definitions.len() {
+                let key = body.identifier().unwrap();
+                assert_eq!(body.bool().unwrap(), full, "{registry} {key}");
+                if !full {
+                    continue;
+                }
+                let Tag::Compound(fields) = body.nbt_tag().unwrap() else {
+                    panic!("{key}")
+                };
+                let expected: BTreeSet<_> = definitions[&key][field]
+                    .as_object()
+                    .into_iter()
+                    .flat_map(|values| values.keys())
+                    .filter(|name| syncable(name))
+                    .collect();
+                let actual: BTreeSet<_> = fields
+                    .iter()
+                    .filter(|(name, _)| name == field)
+                    .flat_map(|(_, value)| {
+                        let Tag::Compound(map) = value else {
+                            panic!("{key} {field}")
+                        };
+                        map.iter().map(|(name, _)| name)
+                    })
+                    .collect();
+                assert_eq!(actual, expected, "{registry} {key}");
+            }
+        }
+    }
 }

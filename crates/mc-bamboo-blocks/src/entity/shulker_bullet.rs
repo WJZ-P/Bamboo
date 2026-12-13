@@ -429,7 +429,7 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 bullet.needs_sync = true;
                 me.delta = me.delta.scale(-0.5);
                 me.y_rot += 170.0 + me.random.next_float() * 20.0;
-                ctx.emit(Command::BreezeDeflectSound(other.position), me);
+                ctx.emit(Command::BreezeDeflectSound(other.uid), me);
             }
         } else {
             ctx.emit(Command::ShulkerBulletHit(hit), me);

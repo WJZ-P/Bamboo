@@ -4,7 +4,7 @@
 
 use mc_bamboo_command::{ParsedCommand, Value};
 use mc_bamboo_protocol::{
-    packet::dialog::{ClearDialog, ShowDialog, builtin_id},
+    packet::dialog::{ClearDialog, ShowDialog, registered_id},
     text::Component,
 };
 
@@ -28,9 +28,9 @@ pub(super) fn run(
     let targets = select::players(region, id, source::level(region, id), selector)?;
     let (frames, action) = match parsed.get("dialog") {
         Some(Value::String(name)) => {
-            let index =
-                builtin_id(name).ok_or_else(|| fail("argument.resource_or_id.no_such_element"))?;
-            (encode_frames(&ShowDialog::Builtin(index)), "show")
+            let index = registered_id(name)
+                .ok_or_else(|| fail("argument.resource_or_id.no_such_element"))?;
+            (encode_frames(&ShowDialog::Registered(index)), "show")
         }
         Some(Value::Nbt(tag)) => (encode_frames(&ShowDialog::Inline(tag)), "show"),
         None => (encode_frames(&ClearDialog), "clear"),

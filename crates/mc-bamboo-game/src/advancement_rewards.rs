@@ -149,13 +149,17 @@ pub(crate) struct Reward {
     generation: Arc<DataGeneration>,
     owner: uuid::Uuid,
     sender: Bound,
+    /// 规范的函数名，追踪时用。 / The canonical function id, for tracing.
+    function: Box<str>,
     body: Arc<[Entry]>,
 }
 
 impl Reward {
     fn capture(world: &impl Dims, id: PlayerId, key: &str) -> Option<Self> {
         let generation = &world.here().global.data;
-        let body = generation.functions.function(key)?.instantiate(None).ok()?;
+        let function = generation.functions.function(key)?;
+        let body = function.instantiate(None).ok()?;
+        let function = function.id.clone();
         let owner = world.holder(Entity::Player(id)).players.get(&id)?.uuid;
         let source = source::Source {
             dim: Some(world.player_dim(id)),
@@ -164,11 +168,13 @@ impl Reward {
         Some(Self {
             generation: Arc::clone(generation),
             owner,
+            function,
             body,
             sender: Bound {
                 id,
                 source,
                 silent: true,
+                traced: false,
                 permission: Some(datapack::DEFAULT_FUNCTION_PERMISSION),
             },
         })
@@ -210,7 +216,13 @@ impl Reward {
     }
 
     fn queue(self) {
-        exec::queue_call(self.body, self.sender, Callback::EMPTY, false);
+        exec::queue_call(
+            &self.function,
+            self.body,
+            self.sender,
+            Callback::EMPTY,
+            false,
+        );
     }
 
     fn run(self, port: &mut GlobalPort<'_>, world: &mut CommandWorld<'_>) {

@@ -154,7 +154,7 @@ fn a_whole_section_goes_out_as_one_packet() {
 /// 一面写着 `text` 的告示牌。
 fn place_sign(server: &mut Harness, pos: BlockPos, text: &str) -> SignContent {
     let mut content = SignContent::BLANK;
-    content.front.messages[0] = text.to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String(text.to_owned());
     change(server, pos, blocks::OAK_SIGN);
     assert!(server.region().chunks.set_sign(pos, content.clone()));
     content

@@ -782,8 +782,8 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         }
     }
     if !options.command_blocks_only {
-        if dialog_cases != 8 {
-            return Err(format!("expected 8 dialog cases, got {dialog_cases}"));
+        if dialog_cases != 10 {
+            return Err(format!("expected 10 dialog cases, got {dialog_cases}"));
         }
         println!("dialog commands and packet bytes: {dialog_cases} cases");
     }

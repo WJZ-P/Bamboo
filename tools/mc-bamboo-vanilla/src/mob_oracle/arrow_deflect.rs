@@ -149,6 +149,23 @@ impl Report {
                         i64::from(pitch.to_bits()),
                     ])
                 }));
+                // 反弹音挂在旋风人身上（`sound_entity`），是旋风人的生物事件；按实体当时的位置记。
+                // The deflection sound is attached to the breeze (`sound_entity`), a breeze mob
+                // event; record it at the entity's position.
+                for (_, events) in level.entities.take_mob_events() {
+                    sounds.extend(events.iter().filter_map(|event| {
+                        let (sound, source, position, volume, pitch) = event.heard()?;
+                        Some([
+                            i64::from(mc_bamboo_data::sounds::sound_event(sound)),
+                            i64::from(source.id()),
+                            position.x.to_bits() as i64,
+                            position.y.to_bits() as i64,
+                            position.z.to_bits() as i64,
+                            i64::from(volume.to_bits()),
+                            i64::from(pitch.to_bits()),
+                        ])
+                    }));
+                }
             }
             let entity = level.entities.get(arrow_id).or(last_arrow.clone());
             let (position, delta, yaw, pitch, removed, arrow_seed) = match &entity {

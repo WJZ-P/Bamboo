@@ -9,15 +9,15 @@ use crate::{
     components::cursor::parse_identifier,
 };
 
-/// 按内置对话框注册表的同步顺序查网络编号。
+/// 按当前世界同步的对话框表查网络编号：核心的三个，加上世界启用的包里的。
 ///
-/// Find a built-in dialog's index in the synchronized registry.
-pub fn builtin_id(name: &str) -> Option<i32> {
-    crate::components::dialog::dialog_names()
-        .iter()
-        .position(|entry| *entry == name)
-        .map(|index| index as i32)
+/// Find a dialog's index in the bound world's synchronized table: the three core dialogs plus
+/// those of the world's packs.
+pub fn registered_id(name: &str) -> Option<i32> {
+    crate::components::dialog::registered_id(name)
 }
+
+pub use crate::components::dialog::with_loading_table;
 
 /// 按官方直接 codec 校验和整理内联对话框的字段。
 ///
@@ -35,7 +35,10 @@ pub fn inline_definition(tag: &Tag) -> Result<Tag, DecodeError> {
 ///
 /// A registry reference or an inline dialog in play.
 pub enum ShowDialog<'a> {
-    Builtin(i32),
+    /// 注册表里的对话框，值是线上编号。
+    ///
+    /// A registered dialog by wire id.
+    Registered(i32),
     Inline(&'a Tag),
 }
 
@@ -44,7 +47,7 @@ impl super::ClientboundPacket for ShowDialog<'_> {
 
     fn write_body(&self, out: &mut Vec<u8>) {
         match self {
-            Self::Builtin(id) => crate::codec::write_varint(out, id + 1),
+            Self::Registered(id) => crate::codec::write_varint(out, id + 1),
             Self::Inline(tag) => {
                 crate::codec::write_varint(out, 0);
                 tag.write_network(out);

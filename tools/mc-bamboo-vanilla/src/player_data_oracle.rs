@@ -1144,6 +1144,20 @@ fn check_player_fields(report: &mut Report, name: &str, data: &PlayerData, field
             )),
         format!("{name}: Rotation"),
     );
+    let (login, base) = mc_bamboo_game::replay_saved_abilities(data);
+    report.check(
+        get("login_abilities")
+            == json!([
+                login.invulnerable,
+                login.flying,
+                login.can_fly,
+                login.instant_build,
+                login.flying_speed.to_bits() as i32,
+                login.walking_speed.to_bits() as i32,
+                base.to_bits() as i64
+            ]),
+        format!("{name}: restored abilities and movement speed"),
+    );
     let abilities = canonical_tag(&Tag::Compound(vec![
         (
             "invulnerable".into(),

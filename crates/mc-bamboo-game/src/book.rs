@@ -146,17 +146,23 @@ pub(crate) fn placed_book(stack: &ItemStack) -> PlacedBook {
     }
 }
 
-/// `WrittenBookContent.resolveForItem`。
+/// `WrittenBookContent.resolveForItem`：上下文是这名玩家自己的命令来源
+/// （`ResolutionContext.create(player.createCommandSourceStack())`）。
 ///
-/// 没有命令和记分板，选择器、计分板、NBT 都走官方 `resolvePage` 的异常分支：留下原文。
-/// 页面解析之后 JSON 超过 32767 的失败路径这里做不到，所以未解析的书一律写成 `resolved`。
+/// 每页（原文和过滤后的文本）照 `resolvePage` 展开选择器、计分板和 NBT：展开时抛异常（权限
+/// 不够的选择器、选中多个实体的分数）就保留这一页的原文；展开后的 JSON 超过 32767 字符时整本
+/// 解析失败，只把 `resolved` 标上、页面不变，返回 `false`。成功时换上展开的页面并返回 `true`。
 /// 已经解析过的不改物品，返回 `false`（调用方仍然可以发 `open_book`）。
 ///
-/// Selectors, scores, and NBT take the `resolvePage` catch path and keep the original
-/// component. The failure path where the resolved JSON exceeds 32767 characters is not
-/// implemented, so an unresolved book is always stored with `resolved` set.
-/// An already resolved book is left untouched and this returns `false`.
-pub(crate) fn resolve_for_item(stack: &mut ItemStack) -> bool {
+/// Context is the player's own command source
+/// (`ResolutionContext.create(player.createCommandSourceStack())`). Each page (raw and
+/// filtered) resolves selectors, scores and NBT like `resolvePage`: a page whose resolution
+/// throws (a selector lacking permission, a score selecting several entities) keeps its
+/// original text; a resolved page whose JSON exceeds 32767 characters fails the whole book,
+/// which is only marked `resolved` with its pages unchanged and returns `false`. On success the
+/// resolved pages are stored and this returns `true`. An already resolved book is left
+/// untouched and returns `false` (the caller may still send `open_book`).
+pub(crate) fn resolve_for_item(region: &Region, id: PlayerId, stack: &mut ItemStack) -> bool {
     let Some(ComponentValue::WrittenBookContent {
         title,
         author,
@@ -167,6 +173,19 @@ pub(crate) fn resolve_for_item(stack: &mut ItemStack) -> bool {
     else {
         return false;
     };
+    let resolved_pages = pages
+        .iter()
+        .map(|page| {
+            Some(Filterable {
+                raw: resolve_page(region, id, &page.raw)?,
+                filtered: match &page.filtered {
+                    Some(filtered) => Some(resolve_page(region, id, filtered)?),
+                    None => None,
+                },
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    let changed = resolved_pages.is_some();
     set_component(
         stack,
         kinds::WRITTEN_BOOK_CONTENT,
@@ -174,21 +193,51 @@ pub(crate) fn resolve_for_item(stack: &mut ItemStack) -> bool {
             title,
             author,
             generation,
-            pages,
+            pages: resolved_pages.unwrap_or(pages),
             resolved: true,
         },
     );
-    true
+    changed
 }
+
+/// `WrittenBookContent.lambda$resolvePage$0`：`ComponentUtils.resolve` 抛异常时原样返回这一页；
+/// 展开后 `isPageTooLarge`（JSON 超过 32767 字符）时返回 `None`。
+///
+/// `WrittenBookContent.lambda$resolvePage$0`: the page itself when `ComponentUtils.resolve`
+/// throws; `None` when the resolved page `isPageTooLarge` (JSON over 32767 characters).
+fn resolve_page(region: &Region, id: PlayerId, page: &Component) -> Option<Component> {
+    if crate::command::text::resolve_throws(region, id, page.tag()) {
+        return Some(page.clone());
+    }
+    let uuid = region
+        .players
+        .get(&id)
+        .map(|player| player.uuid)
+        .unwrap_or_default();
+    let resolved = crate::command::text::resolve(
+        &region.global.scoreboard,
+        region,
+        id,
+        id,
+        uuid,
+        page.tag(),
+        0,
+    );
+    let json = mc_bamboo_nbt::json::tag_to_json(resolved.tag()).to_string();
+    (json.encode_utf16().count() <= MAX_PAGE_JSON).then_some(resolved)
+}
+
+/// 官方 `isPageTooLarge` 的 `GsonHelper.encodesLongerThan(json, 32767)`。
+const MAX_PAGE_JSON: usize = 32767;
 
 /// `WrittenBookItem.use` 和 `WritableBookItem.use`：都返回 `SUCCESS`。
 ///
-/// 只有成书带 `written_book_content` 时才发 `open_book`。`resolveForItem` 改了物品才广播格子。
-/// 不记 `Stats.ITEM_USED`。
+/// 先 `ServerPlayer.openItemGui`：只有带 `written_book_content` 时才解析并发 `open_book`，
+/// `resolveForItem` 改了物品才广播格子；再记一次 `Stats.ITEM_USED`。
 ///
-/// Both items return `SUCCESS`. `open_book` is sent only when the stack has
-/// `written_book_content`. The slot is broadcast only when `resolveForItem` changes it.
-/// `Stats.ITEM_USED` is not awarded.
+/// Both items return `SUCCESS`. First `ServerPlayer.openItemGui`: only a stack with
+/// `written_book_content` is resolved and gets `open_book`, and the slot is broadcast only when
+/// `resolveForItem` changes it; then `Stats.ITEM_USED` is awarded once.
 pub(crate) fn use_in_hand(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let Some(index) = held_index(region, id, hand) else {
         return false;
@@ -197,13 +246,16 @@ pub(crate) fn use_in_hand(region: &mut Region, id: PlayerId, hand: Hand) -> bool
         .players
         .get(&id)
         .map(|player| player.inventory.slots[index].item);
-    if item != Some(items::WRITTEN_BOOK) && item != Some(items::WRITABLE_BOOK) {
+    let Some(item) =
+        item.filter(|&item| item == items::WRITTEN_BOOK || item == items::WRITABLE_BOOK)
+    else {
         return false;
+    };
+    let mut stack = region.players[&id].inventory.slots[index].clone();
+    let changed = resolve_for_item(region, id, &mut stack);
+    if let Some(player) = region.players.get_mut(&id) {
+        player.inventory.slots[index] = stack;
     }
-    let changed = region
-        .players
-        .get_mut(&id)
-        .is_some_and(|player| resolve_for_item(&mut player.inventory.slots[index]));
     let open = region.players.get(&id).is_some_and(|player| {
         let stack = &player.inventory.slots[index];
         defaults::resolve(stack.item, &stack.patch(), kinds::WRITTEN_BOOK_CONTENT)
@@ -215,6 +267,7 @@ pub(crate) fn use_in_hand(region: &mut Region, id: PlayerId, hand: Hand) -> bool
     if open {
         region.links.send(id, &OpenBook { hand });
     }
+    crate::item_use_stats::award(region, id, item);
     true
 }
 
@@ -667,5 +720,158 @@ mod tests {
             items::WRITTEN_BOOK
         );
         assert!(slot_echoes(&client).is_empty());
+    }
+}
+
+/// `WrittenBookContent.resolveForItem` 的三条路：正常展开、抛异常时保留原文、展开后过长时整本
+/// 不变只标 `resolved`。上下文是读书的玩家自己（权限等级照他的）。
+///
+/// The three paths of `WrittenBookContent.resolveForItem`: normal resolution, keeping the
+/// original page when resolution throws, and leaving the pages unchanged (only marked
+/// `resolved`) when a resolved page is too long. The context is the reading player at their
+/// own permission level.
+#[cfg(test)]
+mod resolve_tests {
+    use mc_bamboo_data::{items, registries::data_component_type as kinds};
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::{
+        components::{ComponentValue, value::Filterable},
+        item::ItemStack,
+        text::Component,
+    };
+
+    use super::{resolve_for_item, set_component};
+    use crate::command::test_support::Scene;
+
+    fn unresolved(pages: Vec<Component>) -> ItemStack {
+        let mut stack = ItemStack::new(items::WRITTEN_BOOK, 1);
+        set_component(
+            &mut stack,
+            kinds::WRITTEN_BOOK_CONTENT,
+            &ComponentValue::WrittenBookContent {
+                title: Filterable {
+                    raw: "t".to_owned(),
+                    filtered: None,
+                },
+                author: "a".to_owned(),
+                generation: 0,
+                pages: pages
+                    .into_iter()
+                    .map(|raw| Filterable {
+                        raw,
+                        filtered: None,
+                    })
+                    .collect(),
+                resolved: false,
+            },
+        );
+        stack
+    }
+
+    fn pages(stack: &ItemStack) -> (Vec<Component>, bool) {
+        match stack.patch().get(kinds::WRITTEN_BOOK_CONTENT) {
+            Some(ComponentValue::WrittenBookContent {
+                pages, resolved, ..
+            }) => (
+                pages.iter().map(|page| page.raw.clone()).collect(),
+                *resolved,
+            ),
+            other => panic!("不是成书内容：{other:?}"),
+        }
+    }
+
+    fn compound(entries: &[(&str, Tag)]) -> Component {
+        Component::trusted(Tag::Compound(
+            entries
+                .iter()
+                .map(|(key, value)| ((*key).to_owned(), value.clone()))
+                .collect(),
+        ))
+    }
+
+    fn selector(pattern: &str) -> Component {
+        compound(&[("selector", Tag::String(pattern.to_owned()))])
+    }
+
+    #[test]
+    fn selectors_and_scores_resolve_against_the_reader() {
+        let mut scene = Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        let id = scene.id(0);
+        scene.run("scoreboard objectives add points dummy");
+        scene.run("scoreboard players set Kitten points 7");
+        let score = compound(&[(
+            "score",
+            Tag::Compound(vec![
+                ("name".to_owned(), Tag::String("@s".to_owned())),
+                ("objective".to_owned(), Tag::String("points".to_owned())),
+            ]),
+        )]);
+        let mut stack = unresolved(vec![selector("@s"), score, Component::text("plain")]);
+
+        assert!(resolve_for_item(&scene.region, id, &mut stack));
+        let (resolved, marked) = pages(&stack);
+        assert!(marked);
+        assert!(
+            resolved[0].tag().to_snbt().contains("Kitten"),
+            "{resolved:?}"
+        );
+        assert!(resolved[1].tag().to_snbt().contains('7'), "{resolved:?}");
+        assert_eq!(resolved[2], Component::text("plain"));
+
+        // 已经解析过：不改物品。 / Already resolved: the stack stays as is.
+        let before = stack.clone();
+        assert!(!resolve_for_item(&scene.region, id, &mut stack));
+        assert_eq!(stack, before);
+    }
+
+    #[test]
+    fn a_page_whose_resolution_throws_keeps_its_original_text() {
+        let mut scene = Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        let mochi = scene.id(1);
+        // 等级 0 的玩家用不了 `@a`（`checkPermissions` 抛异常）：这一页留原文，别的页照样展开。
+        // A level 0 player cannot use `@a` (`checkPermissions` throws): that page keeps its
+        // original text while the others still resolve.
+        let mut stack = unresolved(vec![selector("@a"), selector("Mochi")]);
+        assert!(resolve_for_item(&scene.region, mochi, &mut stack));
+        let (resolved, marked) = pages(&stack);
+        assert!(marked);
+        assert_eq!(resolved[0], selector("@a"));
+        assert!(
+            resolved[1].tag().to_snbt().contains("Mochi"),
+            "{resolved:?}"
+        );
+
+        // 分数的名字选中了两个玩家：`ERROR_NOT_SINGLE_ENTITY`，同样留原文。
+        // A score name selecting two players: `ERROR_NOT_SINGLE_ENTITY`, also kept.
+        let kitten = scene.id(0);
+        scene.run("scoreboard objectives add points dummy");
+        let score = compound(&[(
+            "score",
+            Tag::Compound(vec![
+                ("name".to_owned(), Tag::String("@a".to_owned())),
+                ("objective".to_owned(), Tag::String("points".to_owned())),
+            ]),
+        )]);
+        let mut stack = unresolved(vec![score.clone()]);
+        assert!(resolve_for_item(&scene.region, kitten, &mut stack));
+        assert_eq!(pages(&stack).0, [score]);
+    }
+
+    #[test]
+    fn a_page_too_long_after_resolution_fails_the_whole_book() {
+        let scene = Scene::new(&[("Kitten", 2)]);
+        let id = scene.id(0);
+        // 一个选择器，后面接一大段文字：展开后 JSON 超过 32767（官方只查展开后的）。
+        // One selector followed by a long literal: the resolved JSON exceeds 32767 (vanilla
+        // only checks the resolved page).
+        let long = "x".repeat(33_000);
+        let page = selector("@s").extra(Component::text(long));
+        let mut stack = unresolved(vec![selector("@s"), page]);
+        let (before, _) = pages(&stack);
+        assert!(!resolve_for_item(&scene.region, id, &mut stack));
+        let (kept, marked) = pages(&stack);
+        assert!(marked);
+        // 页面很长，失败时不打印内容。 / The page is long; do not print it on failure.
+        assert!(kept == before, "页面被改了");
     }
 }

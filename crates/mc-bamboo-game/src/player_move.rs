@@ -603,7 +603,14 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
         } else {
             &player.motion.pending_inside
         };
-        let visits = inside.then(|| inside_visits(&region.chunks, player, pending));
+        let visits = inside.then(|| {
+            inside_visits(
+                &region.chunks,
+                player,
+                pending,
+                region.game_event_listeners.debug.as_deref_mut(),
+            )
+        });
         player.motion.pending_inside.clear();
         if let Some(visits) = visits {
             apply_inside_cells(region, id, visits);
@@ -1158,6 +1165,7 @@ fn inside_visits(
     chunks: &ChunkStore,
     player: &Player,
     pending: &[TravelSegment],
+    debug: Option<&mut mc_bamboo_blocks::game_event::registry::DebugEvents>,
 ) -> Vec<entity::InsideVisit> {
     let template = movement_box(player);
     let origin = player.position();
@@ -1180,6 +1188,24 @@ fn inside_visits(
         powder_snow_walkable: wears_leather_boots(player),
         stands_on_lava: false,
     };
+    if let Some(debug) = debug.filter(|d| d.intersections) {
+        return entity::inside_visits_observed(
+            pending,
+            |feet| {
+                let delta = feet.subtract(origin);
+                template.moved(delta.x, delta.y, delta.z)
+            },
+            context,
+            |pos| block_state(chunks, pos),
+            |pos, block, fluid| {
+                debug.pending.push(
+                    mc_bamboo_blocks::game_event::registry::DebugEvent::intersection(
+                        pos, block, fluid,
+                    ),
+                );
+            },
+        );
+    }
     entity::inside_visits(
         pending,
         |feet| {
@@ -1331,7 +1357,7 @@ pub(crate) fn apply_standing_block_effects(region: &mut Region, id: PlayerId) {
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    let visits = inside_visits(&region.chunks, player, &[]);
+    let visits = inside_visits(&region.chunks, player, &[], None);
     apply_inside_cells(region, id, visits);
     player_environment::settle_freeze(region, id);
 }

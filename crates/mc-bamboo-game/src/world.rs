@@ -902,9 +902,17 @@ impl World {
         global.packs.adopt_shared(inbox.world_data());
         let _bound = global.packs.data.bound.ensure();
         let authoritative_admin = admin.is_some();
+        // `/debug function` 和 `/perf` 的文件写在服务器目录（世界目录的上一级）。
+        // `/debug function` and `/perf` write under the server directory (the world's parent).
+        global.profilers.server_dir = config
+            .world_dir
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(std::path::Path::to_path_buf);
         if let Some(init) = admin {
             global.admin = init.snapshot.into_state();
             global.admin_messages = init.messages;
+            global.management_events = init.management;
         }
         let mut region = Region::with_keys(
             view_distance,
@@ -1773,12 +1781,21 @@ impl World {
         // The hybrid drive (plan 5.5): each tick waits for islands only until
         // its scheduled start + 50 ms, and the master does not catch up.
         let hybrid = self.hybrid();
+        let mut last_start = schedule.expected_start();
+        let mut last_end = last_start;
         loop {
             let expected = schedule.expected_start();
             schedule.interval = self.master.global.tick_rate.interval;
             let sprint = self.master.global.tick_rate.sprinting();
             self.master.hybrid.deadline = (hybrid && !sprint).then(|| expected + schedule.interval);
             let actual = self.profiler().now();
+            if !self.master.global.tick_requests.is_empty() {
+                self.master.global.tick_sample = crate::debug_subscriptions::TickTimes {
+                    full: actual.saturating_duration_since(last_start),
+                    busy: last_end.saturating_duration_since(last_start),
+                };
+            }
+            last_start = actual;
             if let Some(watchdog) = &self.master.watchdog {
                 watchdog.publish(if sprint {
                     actual
@@ -1795,6 +1812,7 @@ impl World {
             }
             tick_connections();
             let now = self.profiler().now();
+            last_end = now;
             if self.master.sprinting_this_tick {
                 schedule.expected_start = now;
                 continue;
@@ -2125,6 +2143,7 @@ impl World {
         // Callers that tick without `run` (tests, tools) bind here; under `run` the binding
         // is already in place and nothing is stacked.
         let _bound = self.bind_data();
+        self.tick_profilers();
         // 官方 `MinecraftServer.tickServer` 在 `tickChildren` 之前 `++tickCount`；
         // 周期时间同步按这个开服以来的刻数计相位，和存档里的 `gameTime` 无关。
         //
@@ -2581,6 +2600,7 @@ impl World {
             self.advance_world_clock();
             self.profiler().lap(Phase::WeatherAndTime);
             self.run_hybrid_round()?;
+            self.tick_game_tests();
             let finish = scope("tick.finish");
             self.finish_tick()?;
             drop(finish);
@@ -2671,7 +2691,32 @@ impl World {
                 });
             }
         }
+        self.tick_game_tests();
         self.finish_tick()
+    }
+
+    /// 官方 `tickServer` 在 `tickChildren` 之后的 `GameTestTicker.tick`：有测试在跑时借整个
+    /// 世界推进一刻，没有时什么也不做。
+    ///
+    /// Vanilla `GameTestTicker.tick` after `tickChildren` in `tickServer`: with tests running
+    /// it borrows the whole world for one step, otherwise it does nothing.
+    fn tick_game_tests(&mut self) {
+        if !self.master.global.game_tests.active() {
+            return;
+        }
+        fn run(world: &mut World) {
+            let home = world.islands.template().unwrap_or(HOME_REGION);
+            world.on_master_world(
+                home,
+                Borrow::World(BorrowClass::Other),
+                crate::gametest::runner::tick,
+            );
+        }
+        if self.islands.all_parked() {
+            run(self);
+        } else if self.hybrid() {
+            self.run_or_hold(Box::new(run));
+        }
     }
 
     /// 第 1 段：收 IO 和计算池的结果、发 `/save-all` 的回执，处理这一刻的入站消息、
@@ -2740,7 +2785,9 @@ impl World {
         // Each `/save-all` waits for its own barrier, registered only after all
         // of its snapshots have been handed to IO (review 8/9).
         let mut flushed = Vec::new();
+        let mut warnings = 0;
         for host in self.master.host.iter_mut() {
+            warnings += host.take_low_disk_warnings();
             let dim = host.dim();
             for (seq, source) in host.take_ready_save_barriers() {
                 self.master.pending_save_success.push(SaveAllWait {
@@ -2754,6 +2801,9 @@ impl World {
                     .into_iter()
                     .map(|(seq, ok)| (dim, seq, ok)),
             );
+        }
+        for _ in 0..warnings {
+            self.send_low_disk_space_warning();
         }
         self.release_flushed_save_success(flushed);
         // IO 线程 panic 或通道断开是致命错误（设计稿 §14 / R12）：记日志，走关服流程，
@@ -3026,6 +3076,31 @@ impl World {
             .dim_transits
             .credits
             .publish_global(&self.master.global);
+    }
+
+    /// `DedicatedServer.sendLowDiskSpaceWarning` 按权限等级筛选，片尾和暂未交回的岛也要收到。
+    /// Filter by command level on each island, including players in the credits and away islands.
+    fn send_low_disk_space_warning(&mut self) {
+        fn send(region: &mut Region) {
+            for (&id, player) in &region.players {
+                if player.permission_level >= mc_bamboo_command::permission::ADMINS {
+                    region
+                        .links
+                        .send(id, &mc_bamboo_protocol::packet::play::LowDiskSpaceWarning);
+                }
+            }
+        }
+
+        warn!("Low disk space! Might not be able to save the world.");
+        for island in self.islands.parked_mut() {
+            send(&mut island.region);
+        }
+        let away = self.islands.away_ids();
+        if !away.is_empty() || !self.master.dim_transits.credits.is_empty() {
+            let items = vec![crate::links::FanOut::Run(std::sync::Arc::new(send))];
+            self.master.dim_transits.credits.apply_fan_out(&items);
+            self.post_fan_out(&away, items);
+        }
     }
 
     /// 主控的帧广播给所有岛和片尾表里的所有玩家（岛都停放着，等于各岛按顺序收下这封出站信）。
@@ -4333,9 +4408,46 @@ impl World {
     fn consume_ticket_requests(&mut self) {
         let ops = std::mem::take(&mut self.master.global.ticket_requests);
         if !ops.is_empty() {
+            self.apply_distance_changes(&ops);
             self.apply_ticket_ops(ops);
         }
         self.consume_dimension_ticket_requests();
+    }
+
+    /// 视距、模拟距离是全服的设置（官方 `PlayerList` 逐个维度改）：主世界的票随这批操作走，
+    /// 这里把同样的改动交给已经建好的下界、末地宿主；视距还要改每个岛跟踪区块和实体用的距离，
+    /// 以及以后懒建宿主用的参数。玩家的区块下一次跟踪阶段按新距离重算（官方
+    /// `updateChunkTracking`）。
+    ///
+    /// View and simulation distance are server-wide (vanilla `PlayerList` changes every
+    /// level): the overworld's tickets follow this batch, and this hands the same change to the
+    /// nether and end hosts already built; a view distance change also updates the distance
+    /// every island tracks chunks and entities with, and the setting for lazily built hosts.
+    /// Players' chunks are re-tracked with the new distance in the next tracking phase
+    /// (vanilla `updateChunkTracking`).
+    fn apply_distance_changes(&mut self, ops: &[TicketOp]) {
+        for op in ops {
+            let op = match *op {
+                TicketOp::ViewDistance(distance) => {
+                    self.master.host_setup.view_distance = distance;
+                    for island in self.islands.iter_mut() {
+                        island.region.view_distance = distance;
+                    }
+                    TicketOp::ViewDistance(distance)
+                }
+                TicketOp::SimulationDistance(distance) => TicketOp::SimulationDistance(distance),
+                _ => continue,
+            };
+            let others: Vec<DimId> = self
+                .master
+                .host
+                .dims()
+                .filter(|&dim| dim != DimId::Overworld)
+                .collect();
+            for dim in others {
+                self.apply_ticket_ops_in(dim, [op]);
+            }
+        }
     }
 
     /// 消费 `save-all` / `save-on` / `save-off` 压进来的请求（命令动作不碰 IO）。
@@ -4389,6 +4501,10 @@ impl World {
     /// thread only encodes, never blocks on IO. The island is parked here.
     fn save_all(&mut self, flush: bool, source: PlayerId) {
         debug_assert!(self.islands.all_parked());
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveStarted,
+        );
         crate::plugin::world_events::save(
             &mut self.master.global,
             mc_bamboo_plugin::abi::SAVE_COMMAND,
@@ -4414,6 +4530,7 @@ impl World {
             }
             None => true,
         };
+        self.master.host.check_disk_space();
         if !encoded {
             self.send_save_failure(source);
             return;
@@ -4453,6 +4570,10 @@ impl World {
     /// 发 `commands.save.success`（广播给 OP），和命令侧原来的一致。
     /// Send `commands.save.success` (broadcast to ops), as the command did.
     fn send_save_success(&mut self, source: PlayerId) {
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveCompleted,
+        );
         // 发起人和别的岛上的 OP 都要看得见：等全部岛停放（计划 5.5.2）。
         // The sender and ops on other islands must all be visible: wait for
         // every island (plan 5.5.2).
@@ -4511,6 +4632,10 @@ impl World {
     /// Send `commands.save.failed` (red system message) like official
     /// `SaveAllCommand` when `saveEverything` returns false.
     fn send_save_failure(&mut self, source: PlayerId) {
+        crate::management::notify(
+            &self.master.global,
+            crate::management::ManagementEvent::SaveCompleted,
+        );
         self.run_or_hold(Box::new(move |world: &mut Self| {
             let failure = crate::command::feedback::fail("commands.save.failed");
             let island = world.island_for_feedback(source);
@@ -4952,6 +5077,24 @@ impl World {
                     });
                 }
             }
+            PlayRequest::TestInstanceBlockAction(action) => {
+                if region
+                    .players
+                    .get(&player)
+                    .is_some_and(crate::command_block::player_can_use)
+                {
+                    self.on_master_world(
+                        island,
+                        Borrow::World(BorrowClass::Other),
+                        |global, region| {
+                            crate::test_block_editor::on_test_instance_edit(
+                                global, region, player, *action,
+                            );
+                        },
+                    );
+                    self.publish_global();
+                }
+            }
             PlayRequest::JigsawGenerate {
                 pos,
                 levels,
@@ -4980,6 +5123,39 @@ impl World {
                 }
             }
             PlayRequest::ChangeGameMode { mode } => self.on_change_game_mode(island, player, mode),
+            PlayRequest::DebugSubscriptionRequest(requested) => {
+                if let Some(owner) = region.players.get_mut(&player) {
+                    owner.debug_subscriptions = requested;
+                    let requests = &mut self.master.global.tick_requests;
+                    if requested
+                        .contains(mc_bamboo_protocol::packet::play::DebugSubscription::TickTime)
+                    {
+                        requests.insert(player);
+                    } else {
+                        requests.remove(&player);
+                    }
+                }
+            }
+            PlayRequest::ChangeDifficulty { difficulty } => {
+                let difficulty = crate::world_state::Difficulty::ALL
+                    .get(usize::from(difficulty))
+                    .copied()
+                    .unwrap_or(crate::world_state::Difficulty::Normal);
+                self.on_master(island, Borrow::All, |global, region| {
+                    command::world_settings::on_change_difficulty_packet(
+                        global, region, player, difficulty,
+                    );
+                });
+                self.publish_global();
+            }
+            PlayRequest::LockDifficulty { locked } => {
+                self.on_master(island, Borrow::All, |global, region| {
+                    command::world_settings::on_lock_difficulty_packet(
+                        global, region, player, locked,
+                    );
+                });
+                self.publish_global();
+            }
             PlayRequest::UseItemOn {
                 hand,
                 pos,
@@ -5944,9 +6120,16 @@ fn run_island_world(
 }
 
 fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
+    let mut debug = mc_bamboo_protocol::packet::play::DebugSubscriptions::default();
     for player in region.players.values_mut() {
+        if !player.debug_subscriptions.is_empty() && player.is_op {
+            debug.include(player.debug_subscriptions);
+        } else if player.debug_values.is_some() {
+            player.debug_values = None;
+        }
         player.in_block_state.take();
     }
+    crate::debug_subscriptions::activate(region, debug);
     // 玩家的 `handlePortal` 在 `ServerPlayer.doTick` → `Player.tick` → `Entity.baseTick`
     // 里，连接阶段、全部维度的方块实体都 tick 完以后才走：活塞在这一刻把玩家推进门里，
     // 计时当刻就开始。
@@ -6128,6 +6311,9 @@ fn run_island_players(
     region.profiler.lap(Phase::EntitySyncAndTracking);
     chunk_tracking::send_chunks_with_pool(region, entity_pool, entity_threads);
     movement::finish_tick(region);
+    if region.game_event_listeners.debug.is_some() {
+        crate::debug_subscriptions::synchronize(region);
+    }
     crate::player_hurt::finish_food_after_freeze(region, deferred_food);
     region.profiler.lap(Phase::ChunkSending);
 }
@@ -6378,6 +6564,9 @@ mod container_reload;
 #[path = "world/datapack_tests.rs"]
 mod datapack_tests;
 #[cfg(test)]
+#[path = "world/difficulty_tests.rs"]
+mod difficulty_tests;
+#[cfg(test)]
 #[path = "world/dimension_change_tests.rs"]
 mod dimension_change_tests;
 #[cfg(test)]
@@ -6406,6 +6595,9 @@ mod game_event_bench;
 #[cfg(test)]
 #[path = "world/game_event_listener_tests.rs"]
 mod game_event_listener_tests;
+#[cfg(test)]
+#[path = "world/gametest_tests.rs"]
+mod gametest_tests;
 #[path = "world/held_writes.rs"]
 mod held_writes;
 #[cfg(test)]
@@ -6489,6 +6681,8 @@ mod player_death_tests;
 #[cfg(feature = "plugin-test")]
 #[doc(hidden)]
 pub mod plugin_test;
+#[path = "world/profilers.rs"]
+mod profilers;
 #[cfg(test)]
 #[path = "world/tests/review_probe.rs"]
 mod review_probe;

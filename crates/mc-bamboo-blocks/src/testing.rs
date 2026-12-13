@@ -773,6 +773,7 @@ pub(crate) fn actor_holding(item: i32) -> Actor {
         may_build: true,
         prevents_block_drops: true,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     }
 }

@@ -68,13 +68,7 @@ pub(crate) fn apply_shear(
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
-            me.position,
-            "minecraft:entity.bogged.shear",
-            dispenser,
-        );
+        super::interact::shear_sound(me, mob, "minecraft:entity.bogged.shear", dispenser);
         EntityLootRequest::new("minecraft:shearing/bogged", me, mob, Some(tool.clone()))
     }) else {
         return;

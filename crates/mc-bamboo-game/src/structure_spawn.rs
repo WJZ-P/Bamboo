@@ -653,7 +653,7 @@ fn chunk_row(
 ///
 /// `Structure.adjustBoundingBox`: a structure whose `terrainAdaptation` is not
 /// `NONE` inflates the union by 12.
-fn whole_box(structure: &str, union: [i32; 6]) -> [i32; 6] {
+pub(crate) fn whole_box(structure: &str, union: [i32; 6]) -> [i32; 6] {
     if !crate::worldgen_structures::adapts_terrain(structure) {
         return union;
     }

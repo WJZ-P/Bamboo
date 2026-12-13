@@ -705,10 +705,7 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
     if held == items::SHEARS && ready_for_shearing(mob) {
         // `shear(level, PLAYERS, item)`：`level.playSound(null, this, ...)` 不看 `isSilent`。
         // `shear(level, PLAYERS, item)`: `level.playSound(null, this, ...)` ignores `isSilent`.
-        mob.events.push(super::MobEvent::PlayerSound {
-            sound: SHEAR_SOUND,
-            position: me.position,
-        });
+        super::interact::shear_sound(me, mob, SHEAR_SOUND, false);
         let antenna = take_antenna(mob);
         return MobInteraction {
             result: InteractionResult::Success,
@@ -746,7 +743,15 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
     let is_axe = item_is_tagged(held, item_tags::AXES);
     if is_axe && mob.copper_golem.next_weathering_tick == IGNORE_WEATHERING_TICK {
         mob.copper_golem.next_weathering_tick = UNSET_WEATHERING_TICK;
-        living::play_sound(me, mob, "minecraft:item.axe.scrape", 1.0, 1.0);
+        living::entity_sound(
+            me,
+            mob,
+            "minecraft:item.axe.scrape",
+            mc_bamboo_data::sounds::NEUTRAL,
+            1.0,
+            1.0,
+            None,
+        );
         return MobInteraction {
             result: InteractionResult::SuccessServer,
             damage_held: true,
@@ -758,7 +763,15 @@ pub(super) fn interact(me: &Entity, mob: &mut Mob, req: &MobInteractRequest) -> 
     if is_axe && mob.copper_golem.weather_state != WeatherState::Unaffected {
         mob.copper_golem.next_weathering_tick = UNSET_WEATHERING_TICK;
         mob.copper_golem.weather_state = mob.copper_golem.weather_state.previous();
-        living::play_sound(me, mob, "minecraft:item.axe.scrape", 1.0, 1.0);
+        living::entity_sound(
+            me,
+            mob,
+            "minecraft:item.axe.scrape",
+            mc_bamboo_data::sounds::NEUTRAL,
+            1.0,
+            1.0,
+            None,
+        );
         return MobInteraction {
             result: InteractionResult::SuccessServer,
             damage_held: true,
@@ -806,7 +819,7 @@ fn take_antenna(mob: &mut Mob) -> ItemStack {
 /// emits the `SHEAR` game event at the block centre afterwards.
 pub(crate) fn dispense_shear(world: &mut crate::world::World, entity: &mut Entity) {
     let Some((antenna, first_tick)) = entity.with_mob(|me, mob| {
-        super::interact::shear_sound(world, mob, me.position, SHEAR_SOUND, true);
+        super::interact::shear_sound(me, mob, SHEAR_SOUND, true);
         (take_antenna(mob), me.first_tick)
     }) else {
         return;
@@ -1294,9 +1307,7 @@ mod shear_tests {
     use mc_bamboo_core::Hand;
 
     use super::*;
-    use crate::{
-        Effect, entity::mob::MobEvent, testing::TestLevel, ticks::BlockTicks, world::World,
-    };
+    use crate::{entity::mob::MobEvent, testing::TestLevel, ticks::BlockTicks, world::World};
 
     fn with_poppy() -> Entity {
         let mut entity = Entity::by_mob_type(MobType::CopperGolem, Vec3::new(1.5, 64.0, 0.5));
@@ -1335,10 +1346,15 @@ mod shear_tests {
         assert!(mob.equipment.get(EquipmentSlot::Saddle).is_empty());
         assert!(matches!(
             mob.events.as_slice(),
-            [MobEvent::PlayerSound {
+            [MobEvent::EntitySound {
                 sound: SHEAR_SOUND,
-                ..
-            }]
+                source: mc_bamboo_data::sounds::PLAYERS,
+                volume: 1.0,
+                pitch: 1.0,
+                position,
+                except: None,
+                emitter: None,
+            }] if *position == me.position
         ));
         // 天线没了就不能再剪。
         assert_eq!(
@@ -1365,14 +1381,20 @@ mod shear_tests {
         world.drain_effects();
         let front = BlockPos::new(1, 64, 0);
         assert!(world.shear_for_dispenser(front, &ItemStack::new(items::SHEARS, 1)));
-        let effects = world.drain_effects();
-        assert!(effects.iter().any(|effect| matches!(
-            effect,
-            Effect::Sound { sound, source, .. }
-                if *sound == i32::from(sound_event(SHEAR_SOUND)) && *source == sounds::BLOCKS
-        )));
         let entity = world.entity(golem).expect("铜傀儡还在");
         let mob = entity.kind.mob().expect("铜傀儡");
+        assert!(matches!(
+            mob.events.as_slice(),
+            [MobEvent::EntitySound {
+                sound: SHEAR_SOUND,
+                source: sounds::BLOCKS,
+                position,
+                volume: 1.0,
+                pitch: 1.0,
+                except: None,
+                emitter: None,
+            }] if *position == entity.position
+        ));
         assert!(mob.equipment.get(EquipmentSlot::Saddle).is_empty());
         let drops: Vec<_> = world
             .entity_ids()

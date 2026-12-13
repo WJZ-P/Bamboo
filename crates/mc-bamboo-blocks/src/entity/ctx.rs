@@ -34,6 +34,16 @@ use super::{
 ///
 /// 方法名和 [`World`] 的只读方法一致，实体逻辑改参数类型时函数体不用改。
 pub trait BlockView {
+    /// 是否记录实体检查过的格子。 / Whether to report cells checked by entities.
+    fn debug_intersections(&self) -> bool {
+        false
+    }
+
+    /// 只在有订阅时保留寻路现场。 / Keep search data only while subscribed.
+    fn debug_paths(&self) -> bool {
+        false
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState;
     /// 玩家作为推挤候选时的 onClimbable。
     /// Player climbing state for push selection.
@@ -362,6 +372,11 @@ pub trait BlockView {
         &mc_bamboo_data::dimension::OVERWORLD
     }
 
+    /// 维度默认时间线及当前测试追加的层。 / Dimension timelines including active test layers.
+    fn timelines(&self) -> crate::sky::Timelines {
+        crate::sky::Timelines::of(self.dimension())
+    }
+
     /// `canSeeSky(pos)`：天空光是 15 就看得见天。
     fn can_see_sky(&self, _pos: BlockPos) -> bool {
         false
@@ -414,13 +429,13 @@ pub trait BlockView {
         false
     }
 
-    /// `EnvironmentAttributes.CLOUD_HEIGHT`：主世界缺省 192。没有环境属性表的
+    /// `EnvironmentAttributes.CLOUD_HEIGHT`：主世界缺省 192.33。没有环境属性表的
     /// 视图按主世界算；别的维度可以覆盖。
     ///
-    /// `EnvironmentAttributes.CLOUD_HEIGHT`: the overworld default is 192. Views
+    /// `EnvironmentAttributes.CLOUD_HEIGHT`: the overworld default is 192.33. Views
     /// without the attribute table use the overworld value; other dimensions override.
     fn cloud_height(&self) -> f32 {
-        192.0
+        192.33
     }
 
     /// `Entity.isInClouds()`：云的颜色 alpha 不为 0（只有主世界），且实体从脚底到头顶跨过
@@ -434,8 +449,8 @@ pub trait BlockView {
         if self.dimension().dim != mc_bamboo_data::dimension::DimId::Overworld {
             return false;
         }
-        let cloud = f64::from(self.cloud_height());
-        y + f64::from(height) >= cloud && y <= cloud + 4.0
+        let cloud = self.cloud_height();
+        y + f64::from(height) >= f64::from(cloud) && y <= f64::from(cloud + 4.0)
     }
 
     /// `Level.isThundering()`：担心基因的熊猫在雷雨天会坐下。
@@ -497,7 +512,7 @@ pub trait BlockView {
     ///
     /// `EnvironmentAttributes.MONSTERS_BURN`: only the overworld `day` timeline sets it.
     fn monsters_burn(&self) -> bool {
-        crate::sky::monsters_burn_in(self.dimension(), self.clock_ticks())
+        self.timelines().has_day() && crate::sky::monsters_burn(self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：成年村民当前日程活动。
@@ -597,7 +612,7 @@ pub trait BlockView {
             self.difficulty(),
             clock,
             0,
-            crate::sky::moon_brightness_in(self.dimension(), clock),
+            self.timelines().moon_brightness(clock),
         )
     }
 
@@ -851,6 +866,20 @@ impl PlayerView {
 }
 
 impl BlockView for World<'_> {
+    fn debug_intersections(&self) -> bool {
+        self.level()
+            .game_event_listeners()
+            .and_then(|t| t.debug.as_ref())
+            .is_some_and(|d| d.intersections)
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.level()
+            .game_event_listeners()
+            .and_then(|t| t.debug.as_ref())
+            .is_some_and(|d| d.paths)
+    }
+
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
         self.level().player_on_climbable(player)
     }
@@ -935,6 +964,10 @@ impl BlockView for World<'_> {
 
     fn sea_level(&self) -> i32 {
         World::sea_level(self)
+    }
+
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.level().timelines()
     }
 
     fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {
@@ -1184,7 +1217,7 @@ impl BlockView for World<'_> {
             clock,
             self.level()
                 .inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            crate::sky::moon_brightness_in(self.level().dimension(), clock),
+            self.level().timelines().moon_brightness(clock),
         )
     }
 
@@ -1541,6 +1574,8 @@ pub struct LandFacts {
 /// `Spawn`、`Remove`、`ScheduleTick`、`Depart`。这次不实现。
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// 按实体顺序汇入本岛的观察记录。 / Merge debug observations in entity order.
+    DebugIntersection(crate::game_event::registry::DebugEvent),
     /// 骑乘移动中本实体刚产生的事件。 / Events produced by this entity during mounted movement.
     RidingEvents(Vec<super::mob::MobEvent>),
     /// 乘客按自身的摔落规则结算。 / Apply each passenger's own fall rules.
@@ -1877,9 +1912,9 @@ pub enum Command {
     /// A shulker bullet hit this tick: the damage / levitation of `onHitEntity` or
     /// the particles and sound of `onHitBlock`.
     ShulkerBulletHit(super::shulker_bullet::BulletHit),
-    /// 命中旋风人时在其位置播反弹音效。
-    /// Play the deflection sound at the breeze.
-    BreezeDeflectSound(Vec3),
+    /// 命中旋风人时在它身上播反弹音效。
+    /// Play the deflection sound on the breeze.
+    BreezeDeflectSound(EntityUid),
     /// 浮漂挂住可转向投射物前命中它。
     /// A fishing hook strikes a redirectable projectile before attaching.
     RedirectProjectile(EntityUid),
@@ -1983,6 +2018,7 @@ pub enum Command {
     },
     /// TNT 引信归零：整段爆炸，包括射线、洗牌、逐格破坏、连锁点燃、掉落和伤害物品。
     Explode {
+        used_portal: bool,
         center: Vec3,
         radius: f32,
         /// 发出者（点燃的 TNT）这一刻的公开数据：它已经被 `discard` 出表，
@@ -3195,6 +3231,15 @@ pub(crate) fn lava_hurt_sound(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 /// 改发出者，没有任何回写补丁。
 pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
     match command {
+        Command::DebugIntersection(event) => {
+            if let Some(debug) = world
+                .level_mut()
+                .game_event_listeners_mut()
+                .and_then(|t| t.debug.as_mut())
+            {
+                debug.pending.push(event);
+            }
+        }
         Command::RidingEvents(events) => {
             world.push_effect(crate::Effect::RidingEvents((me.id, events)))
         }
@@ -3256,11 +3301,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             context,
         } => world.game_event_for_entity(event, position, context, Some(me)),
         Command::Explode {
+            used_portal,
             center,
             radius,
             source,
             owner,
-        } => world.explode_tnt(center, radius, source, owner),
+        } => world.explode_tnt_inner(center, radius, source, owner, false, used_portal),
         Command::ExplodeMob {
             center,
             radius,

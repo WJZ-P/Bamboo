@@ -1142,6 +1142,7 @@ fn actor_of(action: &Action, names: &Names) -> Result<Actor, String> {
         //
         // The fake player is creative and has no permissions, so `canUseGameMasterBlocks` is false.
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     })
 }
@@ -1512,27 +1513,14 @@ fn contents_of(level: &OracleLevel) -> Vec<ContainerStack> {
 ///
 /// Translate this step's mob-row sounds into `Effect::Sound`, in uid and event order.
 fn append_mob_sounds(level: &mut OracleLevel, outcome: &mut Outcome) {
-    use mc_bamboo_blocks::entity::mob::MobEvent;
     use mc_bamboo_data::sounds;
 
     for (_, events) in level.world_entities.take_mob_events() {
         for event in events {
-            if let MobEvent::Sound {
-                sound,
-                volume,
-                pitch,
-                position,
-                hostile,
-                ..
-            } = event
-            {
+            if let Some((sound, source, position, volume, pitch)) = event.heard() {
                 outcome.effects.push(Effect::Sound {
                     sound: i32::from(sounds::sound_event(sound)),
-                    source: if hostile {
-                        sounds::HOSTILE
-                    } else {
-                        sounds::NEUTRAL
-                    },
+                    source,
                     x: position.x,
                     y: position.y,
                     z: position.z,
@@ -1572,6 +1560,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::SignChanged { .. }
             | Effect::SignWaxed { .. }
             | Effect::OpenSignEditor { .. }
+            | Effect::SignClickCommands { .. }
             | Effect::Sound { .. }
             | Effect::LevelEvent { .. }
             | Effect::GlobalLevelEvent { .. }
@@ -1639,6 +1628,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             Effect::SpearDismountPlayer { .. } | Effect::BoatBubbleEvent { .. }
             | Effect::StructureBlockPlaced { .. }
             | Effect::StructureBlockSignal { .. }
+            | Effect::TestBlockLog { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
@@ -1649,6 +1639,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::EndGatewayTransit { .. }
             | Effect::EntityEvent { .. }
             | Effect::TakeItemEntity { .. }
+            | Effect::FallingBlockLanded { .. }
             | Effect::FallingBlockData { .. } => None,
             Effect::ConduitChanged { .. }
             | Effect::ShelfChanged { .. }
@@ -1793,6 +1784,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EmptiedBucket { .. }
             | Effect::SignChanged { .. }
             | Effect::OpenSignEditor { .. }
+            | Effect::SignClickCommands { .. }
             | Effect::BlockEvent { .. }
             // 讲台翻页是菜单里的 `levelEvent(1043)`，方块题不比较。游戏层会把它发出去。
             // A lectern page turn is menu `levelEvent(1043)`. Block cases do not compare it.
@@ -1845,6 +1837,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::SpearDismountPlayer { .. } | Effect::BoatBubbleEvent { .. }
             | Effect::StructureBlockPlaced { .. }
             | Effect::StructureBlockSignal { .. }
+            | Effect::TestBlockLog { .. }
             | Effect::RunMinecartCommand(_)
             | Effect::EndCrystalDestroyed { .. }
             | Effect::EnderDragonKilled { .. }
@@ -1853,6 +1846,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::NetherPortalTransit { .. }
             | Effect::EndPortalTransit { .. }
             | Effect::EndGatewayTransit { .. }
+            | Effect::FallingBlockLanded { .. }
             | Effect::FallingBlockData { .. }
             | Effect::EntityEvent { .. }
             | Effect::TakeItemEntity { .. }

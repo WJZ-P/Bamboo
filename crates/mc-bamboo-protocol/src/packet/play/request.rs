@@ -69,6 +69,8 @@ pub const MODEL_PART_HAT: u8 = 0x40;
 /// 不解码的包内容是什么都不算错误，调用方直接丢弃。
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayRequest {
+    /// 整体替换调试订阅。 / Replace all debug subscriptions.
+    DebugSubscriptionRequest(super::DebugSubscriptions),
     /// 转发给岛的自定义通道和原始字节。 / A custom channel and raw bytes forwarded to an island.
     CustomPayload {
         channel: String,
@@ -286,6 +288,21 @@ pub enum PlayRequest {
         /// 有标题就是署名，没有就是只保存页面。
         title: Option<String>,
     },
+    /// 选项界面的难度按钮：官方 `ServerboundChangeDifficultyPacket`。难度是 `Difficulty` 的
+    /// id（VarInt，越界照 `ByIdMap.continuous` 的 `WRAP` 取正模）。
+    ///
+    /// The options screen's difficulty button: vanilla `ServerboundChangeDifficultyPacket`. The
+    /// difficulty is the `Difficulty` id (a VarInt; out-of-range ids wrap with a positive
+    /// modulo like `ByIdMap.continuous` with `WRAP`).
+    ChangeDifficulty {
+        difficulty: u8,
+    },
+    /// 选项界面的锁定难度按钮：官方 `ServerboundLockDifficultyPacket`。
+    ///
+    /// The options screen's lock difficulty button: vanilla `ServerboundLockDifficultyPacket`.
+    LockDifficulty {
+        locked: bool,
+    },
     /// F3+N / F3+F4。模式是 `GameType` 的序号。
     ///
     /// F3+N / F3+F4. The mode is the `GameType` ordinal.
@@ -327,6 +344,18 @@ pub enum PlayRequest {
         levels: i32,
         keep_jigsaws: bool,
     },
+    /// `ServerboundSetTestBlockPacket`：测试方块界面的保存。
+    ///
+    /// `ServerboundSetTestBlockPacket`: a save from the test block screen.
+    SetTestBlock {
+        pos: BlockPos,
+        mode: TestBlockMode,
+        message: String,
+    },
+    /// `ServerboundTestInstanceBlockActionPacket`：测试实例方块界面的按钮。
+    ///
+    /// `ServerboundTestInstanceBlockActionPacket`: a button of the test instance block screen.
+    TestInstanceBlockAction(Box<TestInstanceBlockAction>),
     /// 命令方块矿车界面的保存。 / A save from the command minecart screen.
     SetCommandMinecart {
         entity_id: i32,
@@ -377,6 +406,14 @@ pub enum PlayRequest {
     RecipeBookSeenRecipe {
         recipe: i32,
     },
+    /// `ServerboundSpectatorActionPacket`：旁观者要附身的实体。官方 `OPTIONAL_VAR_INT`：
+    /// VarInt 0 是没有，其余减一是实体 ID。
+    ///
+    /// `ServerboundSpectatorActionPacket`: the entity a spectator wants to possess. Vanilla
+    /// `OPTIONAL_VAR_INT`: VarInt 0 is none, anything else minus one is the entity id.
+    SpectatorAction {
+        entity_id: Option<i32>,
+    },
     /// `ServerboundTeleportToEntityPacket`：旁观者在菜单里选了一个实体（按 UUID）传送过去。
     ///
     /// `ServerboundTeleportToEntityPacket`: a spectator picked an entity (by UUID) in the
@@ -412,7 +449,7 @@ pub enum PlayRequest {
         id: uuid::Uuid,
         action: crate::packet::configuration::ResourcePackAction,
     },
-    /// 服务端不解码的包，内容是包 ID。
+    /// 只保留 ID 的包。 / Packet retained by ID only.
     Other(i32),
     /// 对话框发来的自定义点击动作。 Custom dialog click action.
     CustomClickAction(crate::packet::dialog::CustomClickAction),
@@ -454,6 +491,9 @@ impl PlayRequest {
     ) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         let request = match reader.varint()? {
+            serverbound::DEBUG_SUBSCRIPTION_REQUEST => {
+                Self::DebugSubscriptionRequest(super::DebugSubscriptions::read(&mut reader)?)
+            }
             serverbound::CUSTOM_PAYLOAD => {
                 return match super::IncomingPayload::read(reader)? {
                     Some(p) if subscribed(p.namespace, p.path) => Ok(Self::CustomPayload {
@@ -604,6 +644,14 @@ impl PlayRequest {
             },
             serverbound::SIGN_UPDATE => read_sign_update(&mut reader)?,
             serverbound::EDIT_BOOK => read_edit_book(&mut reader)?,
+            serverbound::CHANGE_DIFFICULTY => Self::ChangeDifficulty {
+                // `rem_euclid(4)` 落在 0..4，转 `u8` 不会截断。
+                // `rem_euclid(4)` lies in 0..4, so the `u8` cast cannot truncate.
+                difficulty: reader.varint()?.rem_euclid(4) as u8,
+            },
+            serverbound::LOCK_DIFFICULTY => Self::LockDifficulty {
+                locked: reader.bool()?,
+            },
             serverbound::CHANGE_GAME_MODE => Self::ChangeGameMode {
                 mode: game_mode(reader.varint()?)?,
             },
@@ -618,6 +666,14 @@ impl PlayRequest {
                 levels: reader.varint()?,
                 keep_jigsaws: reader.bool()?,
             },
+            serverbound::SET_TEST_BLOCK => Self::SetTestBlock {
+                pos: reader.block_pos()?,
+                mode: TestBlockMode::by_id(reader.varint()?),
+                message: reader.string(MAX_UTF)?.to_owned(),
+            },
+            serverbound::TEST_INSTANCE_BLOCK_ACTION => {
+                Self::TestInstanceBlockAction(Box::new(read_test_instance_action(&mut reader)?))
+            }
             serverbound::SET_COMMAND_MINECART => Self::SetCommandMinecart {
                 entity_id: reader.varint()?,
                 command: reader.string(MAX_UTF)?.to_owned(),
@@ -643,6 +699,14 @@ impl PlayRequest {
                 id: reader.uuid()?,
                 action: crate::packet::configuration::ResourcePackAction::read(&mut reader)?,
             },
+            serverbound::SPECTATOR_ACTION => {
+                let raw = reader.varint()?;
+                // `OptionalInt.of(value - 1)`：Java 的 int 减法回绕。
+                // `OptionalInt.of(value - 1)`: Java int subtraction wraps.
+                Self::SpectatorAction {
+                    entity_id: (raw != 0).then(|| raw.wrapping_sub(1)),
+                }
+            }
             serverbound::TELEPORT_TO_ENTITY => Self::TeleportToEntity {
                 uuid: reader.uuid()?,
             },
@@ -667,6 +731,13 @@ impl PlayRequest {
             serverbound::CUSTOM_CLICK_ACTION => Self::CustomClickAction(
                 crate::packet::dialog::CustomClickAction::read(&mut reader)?,
             ),
+            serverbound::COOKIE_RESPONSE => {
+                crate::packet::read_cookie_response(&mut reader)?;
+                Self::Other(serverbound::COOKIE_RESPONSE)
+            }
+            serverbound::CONFIGURATION_ACKNOWLEDGED => {
+                Self::Other(serverbound::CONFIGURATION_ACKNOWLEDGED)
+            }
             other => return Ok(Self::Other(other)),
         };
         reader.finish()?;
@@ -1077,6 +1148,151 @@ pub struct JigsawBlockUpdate {
     pub placement_priority: i32,
 }
 
+/// `TestBlockMode`：测试方块的四种模式。线上是 `ByIdMap` 的 `ZERO`：越界当成第 0 个。
+///
+/// `TestBlockMode`: the test block's four modes. On the wire it is a `ByIdMap` with `ZERO`:
+/// an out-of-range id becomes the first one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestBlockMode {
+    Start = 0,
+    Log = 1,
+    Fail = 2,
+    Accept = 3,
+}
+
+impl TestBlockMode {
+    /// `ByIdMap.continuous(.., ZERO)`。
+    pub const fn by_id(id: i32) -> Self {
+        match id {
+            1 => Self::Log,
+            2 => Self::Fail,
+            3 => Self::Accept,
+            _ => Self::Start,
+        }
+    }
+
+    /// `TestBlockMode.getSerializedName`，方块状态 `mode` 和存档 `mode` 的值。
+    ///
+    /// `TestBlockMode.getSerializedName`, the value of the `mode` state and saved key.
+    pub const fn serialized_name(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::Log => "log",
+            Self::Fail => "fail",
+            Self::Accept => "accept",
+        }
+    }
+}
+
+/// `ServerboundTestInstanceBlockActionPacket.Action`。线上是 `ByIdMap` 的 `ZERO`。
+///
+/// `ServerboundTestInstanceBlockActionPacket.Action`. On the wire a `ByIdMap` with `ZERO`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestInstanceAction {
+    Init = 0,
+    Query = 1,
+    Set = 2,
+    Reset = 3,
+    Save = 4,
+    Export = 5,
+    Run = 6,
+}
+
+impl TestInstanceAction {
+    /// `ByIdMap.continuous(.., ZERO)`。
+    pub const fn by_id(id: i32) -> Self {
+        match id {
+            1 => Self::Query,
+            2 => Self::Set,
+            3 => Self::Reset,
+            4 => Self::Save,
+            5 => Self::Export,
+            6 => Self::Run,
+            _ => Self::Init,
+        }
+    }
+}
+
+/// `TestInstanceBlockEntity.Data` 的网络形态。
+///
+/// The network form of `TestInstanceBlockEntity.Data`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestInstanceData {
+    /// `test_instance` 注册表里的键，已经规范成 `命名空间:路径`。
+    ///
+    /// The `test_instance` registry key in canonical `namespace:path` form.
+    pub test: Option<String>,
+    pub size: [i32; 3],
+    /// `Rotation` 的序号（`WRAP`，已经取模）。
+    ///
+    /// The `Rotation` ordinal (`WRAP`, already wrapped).
+    pub rotation: u8,
+    pub ignore_entities: bool,
+    /// `Status` 的序号：0 cleared、1 running、2 finished（`ZERO`）。
+    ///
+    /// The `Status` ordinal: 0 cleared, 1 running, 2 finished (`ZERO`).
+    pub status: u8,
+    /// 按官方文本编解码规范过的组件。
+    ///
+    /// The component, canonicalised by the official text codec.
+    pub error_message: Option<crate::text::Component>,
+}
+
+/// `ServerboundTestInstanceBlockActionPacket` 解码后的字段。
+///
+/// The decoded fields of `ServerboundTestInstanceBlockActionPacket`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TestInstanceBlockAction {
+    pub pos: BlockPos,
+    pub action: TestInstanceAction,
+    pub data: TestInstanceData,
+}
+
+fn read_test_instance_action(
+    reader: &mut Reader<'_>,
+) -> Result<TestInstanceBlockAction, DecodeError> {
+    use crate::components::cursor::parse_identifier;
+    let pos = reader.block_pos()?;
+    let action = TestInstanceAction::by_id(reader.varint()?);
+    let test = if reader.bool()? {
+        Some(parse_identifier(reader.string(MAX_UTF)?)?)
+    } else {
+        None
+    };
+    let size = [reader.varint()?, reader.varint()?, reader.varint()?];
+    let rotation = reader.varint()?.rem_euclid(4) as u8;
+    let ignore_entities = reader.bool()?;
+    let status = match reader.varint()? {
+        id @ 1..=2 => id as u8,
+        _ => 0,
+    };
+    let error_message = if reader.bool()? {
+        let mut nbt = mc_bamboo_nbt::Reader::new(
+            reader.remaining(),
+            mc_bamboo_nbt::Accounter::default_quota(),
+        );
+        let tag = nbt.tag()?;
+        reader.bytes(nbt.read())?;
+        let checked = crate::components::text::checked_component(&tag);
+        tag.release();
+        Some(checked.ok_or(DecodeError::InvalidTextComponent("test instance error"))?)
+    } else {
+        None
+    };
+    Ok(TestInstanceBlockAction {
+        pos,
+        action,
+        data: TestInstanceData {
+            test,
+            size,
+            rotation,
+            ignore_entities,
+            status,
+            error_message,
+        },
+    })
+}
+
 /// 结构方块包的 flags 字节。 / The structure block packet's flags byte.
 const STRUCTURE_IGNORE_ENTITIES: u8 = 1;
 const STRUCTURE_SHOW_AIR: u8 = 2;
@@ -1399,6 +1615,57 @@ mod tests {
     }
 
     #[test]
+    fn difficulty_buttons_decode_and_wrap_like_by_id_map() {
+        let decode = |body| decode_body(serverbound::CHANGE_DIFFICULTY, body);
+        assert!(matches!(
+            decode("03"),
+            Ok(PlayRequest::ChangeDifficulty { difficulty: 3 })
+        ));
+        // 4 绕回 0，-1（VarInt `ff ff ff ff 0f`）绕到 3。
+        // 4 wraps to 0 and -1 (VarInt `ff ff ff ff 0f`) wraps to 3.
+        assert!(matches!(
+            decode("04"),
+            Ok(PlayRequest::ChangeDifficulty { difficulty: 0 })
+        ));
+        assert!(matches!(
+            decode("ff ff ff ff 0f"),
+            Ok(PlayRequest::ChangeDifficulty { difficulty: 3 })
+        ));
+        assert!(matches!(
+            decode_body(serverbound::LOCK_DIFFICULTY, "01"),
+            Ok(PlayRequest::LockDifficulty { locked: true })
+        ));
+        assert!(decode_body(serverbound::LOCK_DIFFICULTY, "").is_err());
+    }
+
+    /// `OPTIONAL_VAR_INT`：0 是没有，其余减一；`i32::MIN` 减一照 Java 回绕。
+    ///
+    /// `OPTIONAL_VAR_INT`: 0 is none, anything else minus one; `i32::MIN` minus one wraps
+    /// like Java.
+    #[test]
+    fn spectator_actions_read_an_optional_var_int() {
+        let decode = |body| decode_body(serverbound::SPECTATOR_ACTION, body);
+        assert!(matches!(
+            decode("00"),
+            Ok(PlayRequest::SpectatorAction { entity_id: None })
+        ));
+        assert!(matches!(
+            decode("2b"),
+            Ok(PlayRequest::SpectatorAction {
+                entity_id: Some(42)
+            })
+        ));
+        assert!(matches!(
+            decode("80 80 80 80 08"),
+            Ok(PlayRequest::SpectatorAction {
+                entity_id: Some(i32::MAX)
+            })
+        ));
+        assert!(decode("").is_err());
+        assert!(decode("00 00").is_err());
+    }
+
+    #[test]
     fn structure_editor_clamps_coordinates_and_wraps_rotation() {
         let Ok(PlayRequest::SetStructureBlock(update)) = decode_body(
             serverbound::SET_STRUCTURE_BLOCK,
@@ -1448,6 +1715,76 @@ mod tests {
                 levels: 7,
                 keep_jigsaws: true
             })
+        );
+    }
+
+    #[test]
+    fn test_block_editors_decode_like_the_stream_codecs() {
+        // 方块坐标 0 0 0，模式 3（accept），消息 "hi"。
+        // Block pos 0 0 0, mode 3 (accept), message "hi".
+        assert_eq!(
+            decode_body(
+                serverbound::SET_TEST_BLOCK,
+                "00 00 00 00 00 00 00 00 03 02 68 69"
+            ),
+            Ok(PlayRequest::SetTestBlock {
+                pos: BlockPos::new(0, 0, 0),
+                mode: TestBlockMode::Accept,
+                message: "hi".into()
+            })
+        );
+        // `ByIdMap` 的 `ZERO`：越界的模式当成 start。
+        // `ByIdMap` `ZERO`: an out-of-range mode is start.
+        let Ok(PlayRequest::SetTestBlock { mode, .. }) =
+            decode_body(serverbound::SET_TEST_BLOCK, "00 00 00 00 00 00 00 00 09 00")
+        else {
+            panic!("测试方块包解码失败")
+        };
+        assert_eq!(mode, TestBlockMode::Start);
+
+        // 动作 1（query），有测试 `always_pass`，尺寸 1 2 3，旋转 5（取模成 1），
+        // 忽略实体，状态 7（越界成 cleared），错误信息是字符串 "x"。
+        // Action 1 (query), test `always_pass`, size 1 2 3, rotation 5 (wraps to 1),
+        // ignore entities, status 7 (out of range, cleared), error message string "x".
+        let Ok(PlayRequest::TestInstanceBlockAction(action)) = decode_body(
+            serverbound::TEST_INSTANCE_BLOCK_ACTION,
+            "00 00 00 00 00 00 00 00 01 01 0b 61 6c 77 61 79 73 5f 70 61 73 73 \
+             01 02 03 05 01 07 01 08 00 01 78",
+        ) else {
+            panic!("测试实例方块包解码失败")
+        };
+        assert_eq!(action.action, TestInstanceAction::Query);
+        assert_eq!(action.data.test.as_deref(), Some("minecraft:always_pass"));
+        assert_eq!(action.data.size, [1, 2, 3]);
+        assert_eq!(action.data.rotation, 1);
+        assert!(action.data.ignore_entities);
+        assert_eq!(action.data.status, 0);
+        assert_eq!(
+            action.data.error_message,
+            Some(crate::text::Component::text("x"))
+        );
+        // 动作越界当成 init；错误信息不是组件时整包解码失败。
+        // An out-of-range action is init; a non-component error message fails the packet.
+        let Ok(PlayRequest::TestInstanceBlockAction(action)) = decode_body(
+            serverbound::TEST_INSTANCE_BLOCK_ACTION,
+            "00 00 00 00 00 00 00 00 63 00 00 00 00 00 00 00 00",
+        ) else {
+            panic!("测试实例方块包解码失败")
+        };
+        assert_eq!(action.action, TestInstanceAction::Init);
+        assert!(
+            decode_body(
+                serverbound::TEST_INSTANCE_BLOCK_ACTION,
+                "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 03 00 00 00 01",
+            )
+            .is_err()
+        );
+        assert!(
+            decode_body(
+                serverbound::TEST_INSTANCE_BLOCK_ACTION,
+                "00 00 00 00 00 00 00 00 00 01 02 41 21",
+            )
+            .is_err()
         );
     }
 

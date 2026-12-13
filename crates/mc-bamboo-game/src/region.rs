@@ -308,11 +308,11 @@ pub(crate) struct Region {
     /// whole riding tree, root first), collected by the master at the tick tail.
     pub(crate) dimension_departures: Vec<crate::dimension_change::EntityDeparture>,
     /// 这一刻发出去的音效效果，对拍回放逐刻取走比较。只在单测和 `oracle-samples`
-    /// 构建里由 `send_effects` 累加、由回放清空；正式构建一直是空的。
+    /// 构建里记录位置音效和实体音效，由回放清空；正式构建一直是空的。
     ///
     /// Sound effects emitted this tick; the oracle replay drains them for
     /// per-tick comparison. Only unit tests and `oracle-samples` builds fill it
-    /// in `send_effects`; in production builds it stays empty.
+    /// with positional and entity sounds. In production builds it stays empty.
     #[cfg_attr(
         not(any(test, feature = "oracle-samples")),
         allow(dead_code, reason = "only unit tests and oracle replays read it")
@@ -1132,6 +1132,7 @@ impl Region {
             loot_global: &self.global,
             block_rules: entity_rules,
             block_weather: self.global.block_weather,
+            timelines: self.global.timelines,
             sky_darken: self.global.sky_darken,
             villager_activity: self.global.villager_activity,
             baby_villager_activity: self.global.baby_villager_activity,
@@ -1245,7 +1246,11 @@ impl Region {
                 .rules
                 .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
-        let abilities = abilities_for_player(game_mode, flying);
+        let mut abilities = abilities_for_player(game_mode, flying);
+        if let Some(data) = restored {
+            abilities.flying_speed = data.abilities.fly_speed;
+            abilities.walking_speed = data.abilities.walk_speed;
+        }
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);
@@ -1282,31 +1287,25 @@ impl Region {
         // delivers the candidate chunk.
         let (position, pending_finder) = if let Some(exit) = bed_exit {
             (exit, None)
-        } else if restored.is_none() {
+        } else if let Some(data) = restored {
+            // 预加载按方块选区块，入场时仍用存档的完整坐标。
+            // Only chunk selection uses a block position. Joining uses the exact saved coordinates.
+            let [x, y, z] = data.position;
+            let position = if data.position.iter().all(|value| value.is_finite()) {
+                Vec3::new(x, y, z)
+            } else {
+                Vec3::new(
+                    f64::from(spawn.pos.x) + 0.5,
+                    f64::from(spawn.pos.y),
+                    f64::from(spawn.pos.z) + 0.5,
+                )
+            };
+            (position, None)
+        } else {
             match crate::spawn_landing::start_world_spawn(self, true) {
                 Ok(landing) => (landing.position, None),
                 Err(finder) => (temporary_position(self), Some(finder)),
             }
-        } else {
-            // `PrepareSpawnTask.start` 把 `SavedPosition.position()`（存档的 `Pos`）原样交给
-            // `Ready.spawn` 的 `snapTo`：不取整、不挪到方块中心。坐标不是有限数时退回所在方块
-            // 的中心，免得把 NaN 带进玩家位置。
-            // `PrepareSpawnTask.start` hands `SavedPosition.position()` (the saved `Pos`)
-            // unchanged to `snapTo` in `Ready.spawn`: no flooring, no block centre. A
-            // non-finite coordinate falls back to the block centre to keep NaN out of the
-            // player position.
-            let saved = restored
-                .map(|data| data.position)
-                .filter(|position| position.iter().all(|value| value.is_finite()));
-            let position = match saved {
-                Some([x, y, z]) => Vec3::new(x, y, z),
-                None => Vec3::new(
-                    f64::from(spawn.pos.x) + 0.5,
-                    f64::from(spawn.pos.y),
-                    f64::from(spawn.pos.z) + 0.5,
-                ),
-            };
-            (position, None)
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
         player.sync.flying = abilities.flying;

@@ -28,6 +28,36 @@ use crate::{
 use super::{reference::sync_reference, *};
 
 #[test]
+fn projectile_power_accompanies_regular_velocity_only() {
+    use mc_bamboo_blocks::entity::{
+        Entity, EntityKind,
+        wind_charge::{WindCharge, WindChargeVariant},
+    };
+    let mut charge = WindCharge::new(WindChargeVariant::Breeze);
+    charge.acceleration_power = 0.25;
+    let mut row = Entity::new(EntityKind::WindCharge(Box::new(charge)), Vec3::default()).split();
+    row.public.uid = 300;
+    let snapshot = Snapshot::of(&row.public);
+    let mut tracked = TrackedEntity::new(&snapshot);
+    let power = vec![0x8a, 0x01, 0xac, 0x02, 0x3f, 0xd0, 0, 0, 0, 0, 0, 0];
+    assert!(
+        tracked
+            .pairing_packets(&snapshot)
+            .iter()
+            .all(|p| !p.starts_with(&[0x8a, 1]))
+    );
+    row.public.delta = Vec3::new(0.0, 0.5, 0.0);
+    let snapshot = Snapshot::of(&row.public);
+    let motion = packet_body(&SetEntityMotion {
+        entity_id: 300,
+        movement: snapshot.delta,
+    });
+    let bundle = [vec![0], motion.clone(), power, vec![0]];
+    assert!(tracked.step(&snapshot, true, false).starts_with(&bundle));
+    assert_eq!(tracked.step(&snapshot, true, true), vec![motion]);
+}
+
+#[test]
 fn generic_custom_name_is_paired_and_cleared_in_slot_two() {
     use mc_bamboo_blocks::entity::Entity;
     use mc_bamboo_nbt::Tag;
@@ -54,6 +84,7 @@ fn generic_custom_name_is_paired_and_cleared_in_slot_two() {
 fn dangerous_wither_skull_syncs_metadata() {
     use mc_bamboo_blocks::entity::wither_skull::WitherSkullPublic;
     let skull = |dangerous| WitherSkullPublic {
+        acceleration_power: 0.1,
         owner: None,
         dangerous,
         pitch: 0.0,
@@ -364,6 +395,7 @@ fn entity(kind: u32, x: f64, z: f64) -> EntityRow {
                 fuse: (kind % 90) as i32,
             },
             KindState::Tnt {
+                used_portal: false,
                 owner: None,
                 owner_uuid: None,
                 invulnerable: false,
@@ -1404,6 +1436,71 @@ fn mob_events_reach_trackers_and_sounds_reach_listeners_in_range() {
     assert!(received(4).is_empty(), "远处的人什么都收不到");
 }
 
+/// 挂在实体身上的音效（官方 `Level.playSound(except, entity, ..)` → `playSeededSound` 的实体
+/// 版本）发 `sound_entity`：实体 ID、音源、音量、音高和种子照官方 `ClientboundSoundEntityPacket`
+/// 写，收件人按实体位置和音效范围（音量 2 时 32 格、严格小于），`except` 那名玩家不发。
+///
+/// A sound attached to an entity (vanilla `Level.playSound(except, entity, ..)` → the entity
+/// overload of `playSeededSound`) goes out as `sound_entity`: entity id, source, volume, pitch
+/// and seed as vanilla `ClientboundSoundEntityPacket` writes them, to the players within the
+/// sound's range of the entity (32 blocks at volume 2, strict), leaving out `except`.
+#[test]
+fn entity_sounds_follow_the_entity_and_skip_the_excepted_player() {
+    use mc_bamboo_blocks::entity::mob::MobEvent;
+    use mc_bamboo_protocol::packet::play::SoundEntity;
+
+    let mut region = Region::new(2, 20, false);
+    let mut sinks = BTreeMap::new();
+    // 1：发起交互的玩家（被排除）；2：离 31.9 格；3：离 32 格整。
+    // 1 interacted (excluded); 2 is 31.9 blocks away; 3 exactly 32.
+    for (id, x) in [(1, 1.5), (2, 32.4), (3, 32.5)] {
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        region
+            .links
+            .add(PlayerId(id), Box::new(RecordingSink(sink.clone())));
+        let mut player = player(id, x, 0.5, 2);
+        player.set_position(&mut region.player_grid, Vec3::new(x, -60.0, 0.5));
+        region.insert_player(player);
+        sinks.insert(id, sink);
+    }
+    let uid = region.entities.spawn_row(entity(0, 0.5, 0.5));
+    let events = vec![(
+        uid,
+        vec![MobEvent::EntitySound {
+            sound: "minecraft:entity.allay.item_given",
+            source: mc_bamboo_data::sounds::NEUTRAL,
+            volume: 2.0,
+            pitch: 1.0,
+            position: Vec3::new(0.5, -60.0, 0.5),
+            except: Some(1),
+            emitter: None,
+        }],
+    )];
+    let seed = region.sound_seed_generator.clone().source().next_long();
+    let mut global = crate::global::Global::default();
+    send_mob_events(
+        &mut crate::global_port::GlobalPort::Direct(&mut global),
+        &mut region,
+        &events,
+    );
+    region.links.flush();
+    let expected = encode_frames(&SoundEntity {
+        sound: i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:entity.allay.item_given",
+        )),
+        inline: None,
+        source: mc_bamboo_data::sounds::NEUTRAL,
+        entity_id: uid,
+        volume: 2.0,
+        pitch: 1.0,
+        seed,
+    });
+    let received = |id: i32| sinks[&id].lock().expect("没有别人写").clone();
+    assert!(received(1).is_empty(), "发起交互的玩家不收");
+    assert_eq!(received(2), expected);
+    assert!(received(3).is_empty(), "正好 32 格听不到（严格小于）");
+}
+
 /// 从致死伤害到两个玩家连接的完整聊天帧。
 /// Follow lethal damage through to the complete chat frame on both connections.
 #[test]
@@ -2410,6 +2507,7 @@ fn non_mob_metadata_resets_use_matching_serializers() {
         Some(EntityData::ExperienceValue(0))
     );
     let skull = WitherSkullPublic {
+        acceleration_power: 0.1,
         owner: None,
         dangerous: false,
         pitch: 0.0,

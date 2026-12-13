@@ -110,6 +110,12 @@ impl EntityIds {
         }
     }
 
+    /// 按维度查找已登记的编号，包括暂未交回的岛和移交中的实体。
+    /// Look up a dimension claim, including away islands and entities in transit.
+    pub fn registered_uid(&self, dim: DimId, uuid: &[u8; 16]) -> Option<EntityUid> {
+        self.dimensions[dim.index()].get()?.get(uuid)
+    }
+
     /// 为进维度的玩家占用身份；返回须先在其归属岛移除的非玩家实体。
     /// Reserve an arriving player's identity, or return the non-player to discard on its island first.
     pub fn claim_player(
@@ -499,6 +505,7 @@ pub fn can_be_collided_with(public: &EntityPublic, mover_is_happy_ghast: bool) -
 impl Default for KindState {
     fn default() -> Self {
         Self::Tnt {
+            used_portal: false,
             owner: None,
             owner_uuid: None,
             invulnerable: false,
@@ -511,6 +518,7 @@ impl Default for KindState {
 pub enum KindState {
     FallingBlock(FallingBlockState),
     Tnt {
+        used_portal: bool,
         owner: Option<EntityUid>,
         owner_uuid: Option<[u8; 16]>,
         /// `Entity.invulnerable`，见 [`super::PrimedTnt::invulnerable`]。
@@ -873,11 +881,13 @@ impl EntityRow {
             (
                 KindPublic::Tnt { fuse },
                 KindState::Tnt {
+                    used_portal,
                     owner,
                     owner_uuid,
                     invulnerable,
                 },
             ) => EntityKind::Tnt(PrimedTnt {
+                used_portal,
                 fuse,
                 owner,
                 owner_uuid,
@@ -1059,11 +1069,13 @@ impl Entity {
             (
                 KindPublic::Tnt { fuse },
                 KindState::Tnt {
+                    used_portal,
                     owner,
                     owner_uuid,
                     invulnerable,
                 },
             ) => EntityKind::Tnt(PrimedTnt {
+                used_portal,
                 fuse: *fuse,
                 owner,
                 owner_uuid,
@@ -1247,6 +1259,7 @@ impl Entity {
             EntityKind::Tnt(data) => (
                 KindPublic::Tnt { fuse: data.fuse },
                 KindState::Tnt {
+                    used_portal: data.used_portal,
                     owner: data.owner,
                     owner_uuid: data.owner_uuid,
                     invulnerable: data.invulnerable,
@@ -3208,7 +3221,7 @@ impl EntityStore {
     /// 此维度占用身份的编号，包含玩家、本刻取出的和移交中的实体。调用方须检查本岛可见性。
     /// Dimension claim, including players, taken entities and live transfers. Check local visibility before use.
     pub fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
-        self.ids.identities(self.dimension).get(uuid)
+        self.ids.registered_uid(self.dimension, uuid)
     }
 
     /// 为加入此维度的实体登记 UUID。
@@ -3251,7 +3264,7 @@ impl EntityStore {
     /// 包含本刻取出的行的 UUID 占用检查。
     /// Test for an occupied UUID, including rows taken out this tick.
     pub fn has_mob_uuid(&self, uuid: &[u8; 16]) -> bool {
-        self.ids.identities(self.dimension).get(uuid).is_some()
+        self.ids.registered_uid(self.dimension, uuid).is_some()
     }
 
     /// 命令借岛时判断本岛是否持有召唤树中已登记的成员。

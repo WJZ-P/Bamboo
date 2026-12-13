@@ -1016,6 +1016,36 @@ fn a_creative_player_who_left_flying_rejoins_flying() {
 }
 
 #[test]
+fn old_player_spawn_preserves_fractional_position_across_chunk_boundaries() {
+    let mut server = Harness::new(2);
+    let saved = mc_bamboo_storage::player_data::PlayerData {
+        position: [-16.125, -59.5, 31.9375],
+        ..Default::default()
+    };
+    let client = server.join_uuid_with_data(
+        "OldTimer",
+        Uuid::from_u128(0xface),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+    assert_eq!(positions.len(), 1);
+    let mut r = Reader::new(&positions[0].body);
+    r.varint().unwrap();
+    let expect = Vec3::new(-16.125, -59.5, 31.9375);
+    assert_eq!(
+        Vec3::new(r.f64().unwrap(), r.f64().unwrap(), r.f64().unwrap()),
+        expect
+    );
+    assert_eq!(server.player(&client).position(), expect);
+    let centers = frames_with_id(&frames, clientbound::SET_CHUNK_CACHE_CENTER);
+    assert_eq!(centers.len(), 1);
+    let mut r = Reader::new(&centers[0].body);
+    assert_eq!((r.varint().unwrap(), r.varint().unwrap()), (-2, 1));
+}
+
+#[test]
 fn second_player_gets_the_roster_first_and_the_others_get_the_new_player() {
     let mut server = Harness::new(8);
     let first = server.join_and_settle("Alice");
@@ -2975,6 +3005,33 @@ fn d6_saves_a_chunk_with_only_a_container_edit() {
     );
 }
 
+#[test]
+fn low_disk_space_warning_is_empty_and_only_reaches_admins_below_64_mib() {
+    let mut server = Harness::new(2);
+    let admin = server.join_and_settle("Admin");
+    let builder = server.join_and_settle("Builder");
+    for (client, level) in [(&admin, 3), (&builder, 2)] {
+        server
+            .world
+            .islands
+            .region
+            .players
+            .get_mut(&client.id)
+            .unwrap()
+            .permission_level = level;
+        client.take_frames();
+    }
+    for (bytes, expected) in [(67_108_864, 0), (67_108_863, 1), (0, 1)] {
+        server.world.master.host.record_disk_space(bytes);
+        server.tick();
+        let frames = admin.take_frames();
+        let warnings = frames_with_id(&frames, 51);
+        assert_eq!(warnings.len(), expected);
+        assert!(warnings.iter().all(|frame| frame.body.is_empty()));
+        assert!(frames_with_id(&builder.take_frames(), 51).is_empty());
+    }
+}
+
 /// 没 `flush`：`save-all` 成功消息在快照都交给 IO 之后这一刻就发。
 #[test]
 fn save_all_sends_success_after_handoff() {
@@ -4149,6 +4206,47 @@ fn entity_bytes(threads: usize) -> Vec<u8> {
         }
     }
     bytes
+}
+
+#[test]
+fn transient_block_follows_the_landing_update_before_entity_removal() {
+    use mc_bamboo_blocks::{BlockState, entity::Entity};
+    for threads in [0, 4] {
+        let mut server = Harness::new(2);
+        let client = server.join_and_settle("Tester");
+        client.take_frames();
+        server.set_entity_threads(threads);
+        let pos = BlockPos::new(8, -60, 8);
+        server.set_block(pos.below(), blocks::STONE);
+        server.spawn_entity(Entity::falling_block(
+            pos.above().offset(0, 5, 0),
+            BlockState(blocks::SAND),
+        ));
+        let mut frames = Vec::new();
+        for _ in 0..30 {
+            server.tick();
+            frames.extend(client.take_frames());
+        }
+        let transient = frames
+            .iter()
+            .position(|f| f.id == clientbound::ADD_TRANSIENT_BLOCK)
+            .expect("落沙临时方块");
+        assert_eq!(
+            frames_with_id(&frames, clientbound::ADD_TRANSIENT_BLOCK).len(),
+            1
+        );
+        assert_eq!(frames[transient - 1].id, clientbound::BLOCK_UPDATE);
+        assert_eq!(frames[transient - 1].body, frames[transient].body);
+        let mut reader = Reader::new(&frames[transient].body);
+        assert_eq!(reader.block_pos().unwrap(), pos);
+        assert_eq!(reader.varint().unwrap(), blocks::SAND as i32);
+        reader.finish().unwrap();
+        assert!(
+            frames[transient + 1..]
+                .iter()
+                .any(|f| f.id == clientbound::REMOVE_ENTITIES)
+        );
+    }
 }
 
 #[test]
@@ -6283,4 +6381,48 @@ fn elytra_ground_jump_start_in_survival_and_creative() {
             "high ledge drop starts fall_flying in {mode:?}"
         );
     }
+}
+
+#[test]
+fn join_abilities_restore_speeds_and_override_the_movement_base() {
+    use mc_bamboo_data::registries::attribute;
+    use mc_bamboo_protocol::packet::play::GameMode;
+    use mc_bamboo_storage::player_data::PlayerData;
+    let mut server = Harness::new(2);
+    let mut saved = PlayerData {
+        position: [0.25, -60.0, 0.125],
+        game_type: GameMode::Creative as i32,
+        ..Default::default()
+    };
+    saved.abilities.flying = true;
+    saved.abilities.fly_speed = 0.25;
+    saved.abilities.walk_speed = 0.375;
+    let mut attrs = mc_bamboo_blocks::entity::mob::attributes::Attributes::player();
+    attrs.set_base(attribute::MOVEMENT_SPEED, 0.625);
+    saved.attributes = Some(mc_bamboo_blocks::entity::mob::nbt::attributes_tag(&attrs));
+    let client = server.join_uuid_with_data(
+        "Aviator",
+        Uuid::from_u128(0x100),
+        Some(saved.to_gzip().unwrap()),
+    );
+    server.tick();
+    let frames = client.take_frames();
+    let packets = frames_with_id(&frames, clientbound::PLAYER_ABILITIES);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0].body, [15, 62, 128, 0, 0, 62, 192, 0, 0]);
+    let player = server.player(&client);
+    assert_eq!(player.attributes.base(attribute::MOVEMENT_SPEED), 0.375);
+    let data = crate::player_save::runtime_player_data(player);
+    assert!(data.abilities.flying);
+    assert_eq!(data.abilities.fly_speed, 0.25);
+    assert_eq!(data.abilities.walk_speed, 0.375);
+    assert!(crate::command::set_mode(
+        server.region(),
+        client.id,
+        GameMode::Survival
+    ));
+    let updated = crate::player_save::runtime_player_data(server.player(&client));
+    assert!(!updated.abilities.flying);
+    assert_eq!(updated.abilities.fly_speed, 0.25);
+    assert_eq!(updated.abilities.walk_speed, 0.375);
 }

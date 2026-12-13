@@ -262,13 +262,7 @@ pub(crate) fn apply_shear(
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
-            me.position,
-            "minecraft:entity.snow_golem.shear",
-            dispenser,
-        );
+        super::interact::shear_sound(me, mob, "minecraft:entity.snow_golem.shear", dispenser);
         super::EntityLootRequest::new("minecraft:shearing/snow_golem", me, mob, Some(tool.clone()))
     }) else {
         return;

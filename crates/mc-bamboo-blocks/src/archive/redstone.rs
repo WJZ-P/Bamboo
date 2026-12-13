@@ -50,6 +50,10 @@ pub fn write_redstone(
             .map_or(-1, |(_, slot)| i32::try_from(*slot).unwrap_or(-1));
         put(&mut out, "last_interacted_slot", Tag::Int(slot));
     }
+    if id == "minecraft:test_block" {
+        let powered = memory.test_blocks_powered.contains(&pos);
+        put(&mut out, "powered", Tag::Byte(i8::from(powered)));
+    }
     // `saveAdditional` 只在 `getSong() != null`（还在放）时写计时：放完了的唱片留在里面也不写。
     // `saveAdditional` writes the timer only while `getSong() != null` (still playing); a disc
     // left in after its song ended writes none.
@@ -114,6 +118,11 @@ pub fn read_redstone(pos: BlockPos, id: &str, tag: &Tag) -> Vec<RedstoneEntry> {
                 && playable
             {
                 out.push(RedstoneEntry::Jukebox { pos, ticks });
+            }
+        }
+        "minecraft:test_block" => {
+            if matches!(tag::field(tag, "powered"), Some(Tag::Byte(value)) if *value != 0) {
+                out.push(RedstoneEntry::TestBlockPowered { pos });
             }
         }
         "minecraft:crafter" => {

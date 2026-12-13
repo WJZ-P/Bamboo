@@ -28,8 +28,9 @@ use mc_bamboo_protocol::{
     packet::play::{
         AddEntity, AttributeModifier, AttributeOperation, AttributeSnapshot, BundleDelimiter,
         ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
-        MoveEntityRot, PositionDelta, PositionPath, RemoveEntities, RotateHead, SetEntityData,
-        SetEntityMotion, SetPassengers, TakeItemEntity, UpdateAttributes, VecDelta, pack_degrees,
+        MoveEntityRot, PositionDelta, PositionPath, ProjectilePower, RemoveEntities, RotateHead,
+        SetEntityData, SetEntityMotion, SetPassengers, TakeItemEntity, UpdateAttributes, VecDelta,
+        pack_degrees,
     },
 };
 use uuid::Uuid;
@@ -269,11 +270,17 @@ impl EntityTracking {
         }
     }
 
-    pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
+    /// 当前跟踪实体的玩家。 / Players currently tracking this entity.
+    pub(crate) fn tracking_players(&self, id: i32) -> impl Iterator<Item = PlayerId> + '_ {
         self.tracked
             .get(&id)
-            .map(|entry| entry.seen_by.iter().copied().collect())
-            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|entry| entry.seen_by.iter().copied())
+    }
+
+    /// 需要改动跟踪表时用的玩家名单。 / Snapshot for callers that mutate tracking.
+    pub(crate) fn viewers(&self, id: i32) -> Vec<PlayerId> {
+        self.tracking_players(id).collect()
     }
 
     /// 这名玩家还看着哪个实体（跨岛搬玩家之前要等它为假）。
@@ -796,10 +803,21 @@ impl TrackedEntity {
                 let diff = snapshot.delta.distance_to_sqr(self.last_movement);
                 if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0) {
                     self.last_movement = snapshot.delta;
-                    out.put(&SetEntityMotion {
+                    let motion = SetEntityMotion {
                         entity_id: snapshot.id,
                         movement: snapshot.delta,
-                    });
+                    };
+                    if let Some(acceleration_power) = snapshot.data.acceleration_power() {
+                        out.put(&BundleDelimiter);
+                        out.put(&motion);
+                        out.put(&ProjectilePower {
+                            entity_id: snapshot.id,
+                            acceleration_power,
+                        });
+                        out.put(&BundleDelimiter);
+                    } else {
+                        out.put(&motion);
+                    }
                 }
             }
             if let Some(movement) = movement {
@@ -1313,6 +1331,8 @@ impl<'a> Snapshot<'a> {
                     fireball.needs_sync
                 }
                 KindPublic::WindCharge(charge) => charge.needs_sync,
+                KindPublic::DragonFireball(ball) => ball.needs_sync,
+                KindPublic::WitherSkull(skull) => skull.needs_sync,
                 KindPublic::FireworkRocket(firework) => firework.needs_sync,
                 KindPublic::FishingHook(hook) => hook.needs_sync,
                 KindPublic::Painting(painting) => painting.needs_sync,
@@ -1328,6 +1348,8 @@ impl<'a> Snapshot<'a> {
                     fireball.sync_velocity
                 }
                 KindPublic::WindCharge(charge) => charge.sync_velocity,
+                KindPublic::DragonFireball(ball) => ball.sync_velocity,
+                KindPublic::WitherSkull(skull) => skull.sync_velocity,
                 KindPublic::FireworkRocket(firework) => firework.sync_velocity,
                 KindPublic::FishingHook(hook) => hook.sync_velocity,
                 _ => false,
@@ -1384,6 +1406,15 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+/// 传送包与跟踪包使用相同的朝向。
+/// Use the tracked rotation for teleport packets too.
+pub(crate) fn entity_rotation(public: &EntityPublic) -> (f32, f32) {
+    (
+        public.yaw,
+        KindData::of(&public.kind).mob_x_rot().unwrap_or(0.0),
+    )
+}
+
 impl<'a> KindData<'a> {
     fn of(kind: &'a KindPublic) -> Self {
         match kind {
@@ -1433,6 +1464,16 @@ impl<'a> KindData<'a> {
         match self {
             Self::Painting(painting) => Some(painting.pos.corner()),
             Self::ItemFrame(frame) => Some(frame.pos.corner()),
+            _ => None,
+        }
+    }
+
+    fn acceleration_power(&self) -> Option<f64> {
+        match self {
+            Self::SmallFireball(ball) | Self::LargeFireball(ball) => Some(ball.acceleration_power),
+            Self::WindCharge(charge) => Some(charge.acceleration_power),
+            Self::WitherSkull(skull) => Some(skull.acceleration_power),
+            Self::DragonFireball(ball) => Some(ball.acceleration_power),
             _ => None,
         }
     }
@@ -3799,6 +3840,16 @@ enum EventPacket {
     Sound(mc_bamboo_protocol::packet::play::Sound),
     /// 同上，内联音效带着自己的固定范围。 / As above; an inline sound with its fixed range.
     InlineSound(mc_bamboo_protocol::packet::play::Sound, Option<f32>),
+    /// `playSeededSound` 的实体版本：同样按 `PlayerList.broadcast` 发给音效范围内的玩家，
+    /// 范围从实体当时的位置算，`except` 那名玩家不发。
+    ///
+    /// The entity overload of `playSeededSound`: sent through `PlayerList.broadcast` to the
+    /// players within the sound's range of the entity's position, leaving out `except`.
+    EntitySound {
+        packet: mc_bamboo_protocol::packet::play::SoundEntity,
+        position: mc_bamboo_core::Vec3,
+        except: Option<i32>,
+    },
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
     /// `ServerLevel.sendParticles`: sent to the players whose block centre is within 32
@@ -3816,6 +3867,7 @@ impl EventPacket {
         match self {
             Self::Tracking(body) => Some(body.clone()),
             Self::Sound(sound) | Self::InlineSound(sound, _) => Some(packet_body(sound)),
+            Self::EntitySound { packet, .. } => Some(packet_body(packet)),
             Self::Particles { body, .. } => Some(body.clone()),
             Self::Nothing => None,
         }
@@ -3990,6 +4042,27 @@ fn event_packet(
             },
             *fixed_range,
         ),
+        MobEvent::EntitySound {
+            sound,
+            source,
+            volume,
+            pitch,
+            position,
+            except,
+            emitter,
+        } => EventPacket::EntitySound {
+            packet: mc_bamboo_protocol::packet::play::SoundEntity {
+                sound: i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+                inline: None,
+                source: *source,
+                entity_id: emitter.unwrap_or(id),
+                volume: *volume,
+                pitch: *pitch,
+                seed: sound_seed(),
+            },
+            position: *position,
+            except: *except,
+        },
     }
 }
 
@@ -4115,6 +4188,16 @@ pub(crate) fn send_mob_events(
                     None,
                     &sound,
                     range,
+                ),
+                EventPacket::EntitySound {
+                    packet,
+                    position,
+                    except,
+                } => crate::interaction::send_entity_sound(
+                    region,
+                    except.map(crate::inbound::PlayerId),
+                    position,
+                    &packet,
                 ),
                 EventPacket::Particles { body, position } => {
                     send_particles(region, &body, position)

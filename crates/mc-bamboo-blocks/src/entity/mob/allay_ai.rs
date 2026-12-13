@@ -488,12 +488,16 @@ fn throw_item(cx: &mut Cx, at: Vec3) {
     if time % 7 == 0 && cx.ctx.blocks().level_random_double() < 0.9 {
         let pitch =
             THROW_SOUND_PITCHES[cx.level_next_int(THROW_SOUND_PITCHES.len() as i32) as usize];
-        super::living::play_sound(
+        // `level.playSound(null, allay, ALLAY_THROW, NEUTRAL, 1, pitch)`：挂在悦灵身上。
+        // Attached to the allay.
+        super::living::entity_sound(
             cx.me,
             cx.mob,
             "minecraft:entity.allay.item_thrown",
+            mc_bamboo_data::sounds::NEUTRAL,
             1.0,
             pitch,
+            None,
         );
     }
 }

@@ -241,18 +241,28 @@ pub(crate) fn apply_shear(
         },
     );
     conversion::transfer_single_links(world, entity, &mut cow);
-    // 剪毛声（玩家音源）挂在新牛的事件上：哞菇这一刻就丢弃了，事件跟着活下来的实体走。
-    // The shear sound (player category) rides on the new cow's events, because the
-    // mooshroom is discarded this very tick.
+    // `shear(level, source, ..)` 的 `playSound(null, this, MOOSHROOM_SHEAR, source, 1, 1)`：声音挂在
+    // 哞菇身上（`sound_entity` 带哞菇的 ID）。哞菇这一刻就丢弃了，事件跟着活下来的新牛走；
+    // 包排在移除哞菇之前，客户端那时还认得它。
+    // The sound is attached to the mooshroom (`sound_entity` with its id). The mooshroom is
+    // discarded this very tick, so the event rides on the new cow; the packet precedes the
+    // mooshroom's removal, so the client still knows it.
     let position = entity.position;
+    let mooshroom = entity.id;
     cow.with_mob(|_, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
+        mob.events.push(super::MobEvent::EntitySound {
+            sound: "minecraft:entity.mooshroom.shear",
+            source: if dispenser {
+                mc_bamboo_data::sounds::BLOCKS
+            } else {
+                mc_bamboo_data::sounds::PLAYERS
+            },
+            volume: 1.0,
+            pitch: 1.0,
             position,
-            "minecraft:entity.mooshroom.shear",
-            dispenser,
-        );
+            except: None,
+            emitter: Some(mooshroom),
+        });
     });
     world.push_effect(crate::level::Effect::Particles {
         particle: mc_bamboo_data::registries::particle_type::EXPLOSION,

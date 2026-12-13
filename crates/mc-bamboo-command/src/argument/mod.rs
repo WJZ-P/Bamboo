@@ -224,6 +224,83 @@ pub enum ArgumentType {
     ///
     /// Official `ColumnPosArgument`: two integer horizontal coordinates, a [`Value::Vec2`].
     ColumnPos,
+    /// 官方 `UuidArgument`：开头连续的 `[-A-Fa-f0-9]` 按 Java `UUID.fromString` 读，结果是
+    /// 带连字符的小写 UUID 文本（[`Value::String`]）。
+    ///
+    /// Official `UuidArgument`: the leading run of `[-A-Fa-f0-9]` read with Java
+    /// `UUID.fromString`; the value is the hyphenated lower-case UUID text ([`Value::String`]).
+    Uuid,
+    /// 官方 `ResourceSelectorArgument`：读标识符字符加 `*`、`?` 组成的通配模式，没有冒号时补
+    /// `minecraft:`，结果是模式文本（[`Value::String`]）。注册表可以由数据包改，按模式选条目
+    /// 留到执行时。
+    ///
+    /// Official `ResourceSelectorArgument`: reads a wildcard pattern of identifier characters
+    /// plus `*` and `?`, prefixing `minecraft:` when it has no colon; the value is the pattern
+    /// text ([`Value::String`]). The registry may come from data packs, so matching entries
+    /// happens when the command runs.
+    ResourceSelector {
+        registry: &'static str,
+    },
+}
+
+/// `ResourceSelectorArgument.readPattern` + `ensureNamespaced`.
+fn parse_resource_selector(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    while reader.can_read() && {
+        let c = reader.peek();
+        crate::identifier::is_allowed_in_identifier(c) || c == '*' || c == '?'
+    } {
+        reader.skip();
+    }
+    let pattern = reader.slice(start, reader.cursor());
+    Ok(Value::String(if pattern.contains(':') {
+        pattern.to_owned()
+    } else {
+        format!("minecraft:{pattern}")
+    }))
+}
+
+/// 官方 `UuidArgument.parse`：没有匹配或 `UUID.fromString` 抛 `IllegalArgumentException` 时
+/// 报 `argument.uuid.invalid`，游标留在参数开头。
+///
+/// Official `UuidArgument.parse`: no match, or an `IllegalArgumentException` from
+/// `UUID.fromString`, reports `argument.uuid.invalid` with the cursor left at the start.
+fn parse_uuid(reader: &mut StringReader) -> Result<Value, ParseError> {
+    let start = reader.cursor();
+    let mut text = String::new();
+    while reader.can_read() && (reader.peek().is_ascii_hexdigit() || reader.peek() == '-') {
+        text.push(reader.peek());
+        reader.skip();
+    }
+    reader.set_cursor(start);
+    let uuid = (!text.is_empty())
+        .then(|| java_uuid_from_string(&text))
+        .flatten()
+        .ok_or_else(|| ParseError::new("argument.uuid.invalid"))?;
+    reader.set_cursor(start + text.chars().count());
+    Ok(Value::String(uuid.hyphenated().to_string()))
+}
+
+/// Java `UUID.fromString`：最长 36 个字符，五段用 `-` 分开，每段按 `Long.parseLong(.., 16)`
+/// 读再截到各自的位宽。
+///
+/// Java `UUID.fromString`: at most 36 characters, five groups split by `-`, each read with
+/// `Long.parseLong(.., 16)` and masked to its width.
+fn java_uuid_from_string(text: &str) -> Option<uuid::Uuid> {
+    if text.len() > 36 {
+        return None;
+    }
+    let mut parts = text.split('-');
+    let mut group = |bits: u32| -> Option<u64> {
+        let value = i64::from_str_radix(parts.next()?, 16).ok()? as u64;
+        Some(value & (u64::MAX >> (64 - bits)))
+    };
+    let most = (group(32)? << 32) | (group(16)? << 16) | group(16)?;
+    let least = (group(16)? << 48) | group(48)?;
+    parts
+        .next()
+        .is_none()
+        .then(|| uuid::Uuid::from_u64_pair(most, least))
 }
 
 /// 官方 `SwingAnimationType` 的三个名字，按枚举顺序（补全也按这个顺序）。
@@ -294,6 +371,8 @@ impl ArgumentType {
             Self::ItemSlots => "minecraft:item_slots",
             Self::SwingAnimation => "minecraft:swing_animation",
             Self::ColumnPos => "minecraft:column_pos",
+            Self::Uuid => "minecraft:uuid",
+            Self::ResourceSelector { .. } => "minecraft:resource_selector",
         }
     }
 
@@ -360,6 +439,8 @@ impl ArgumentType {
             Self::ItemSlots => registry::ITEM_SLOTS,
             Self::SwingAnimation => registry::SWING_ANIMATION,
             Self::ColumnPos => registry::COLUMN_POS,
+            Self::Uuid => registry::UUID,
+            Self::ResourceSelector { .. } => registry::RESOURCE_SELECTOR,
         }
     }
 
@@ -479,6 +560,8 @@ impl ArgumentType {
             }
             Self::ItemSlots => Ok(Value::String(reader.read_unquoted_string())),
             Self::ColumnPos => coordinates::parse_column_pos(reader),
+            Self::Uuid => parse_uuid(reader),
+            Self::ResourceSelector { .. } => parse_resource_selector(reader),
             Self::SwingAnimation => {
                 // 官方 `SwingAnimationArgument.parse`：读不带引号的词，认不出时
                 // `createWithContext`，游标停在词尾。
@@ -821,7 +904,7 @@ fn parse_resource_or_inline(
     if let Ok(id) = Identifier::read_non_empty(reader) {
         let name = id.to_registry_name();
         if registry == "minecraft:dialog"
-            && mc_bamboo_protocol::packet::dialog::builtin_id(&name).is_some()
+            && mc_bamboo_protocol::packet::dialog::registered_id(&name).is_some()
         {
             return Ok(Value::String(name));
         }
@@ -1421,6 +1504,66 @@ mod tests {
         let mut out = Vec::new();
         ArgumentType::SwingAnimation.suggest("", &[], &mut out);
         assert_eq!(out, SWING_ANIMATIONS);
+    }
+
+    #[test]
+    fn resource_selectors_read_a_wildcard_pattern_and_namespace_it() {
+        let selector = ArgumentType::ResourceSelector {
+            registry: "minecraft:test_instance",
+        };
+        assert_eq!(selector.parser_id(), 48);
+        // `readPattern` 读标识符字符和 `*`、`?`，遇到空格停；没有冒号时补 `minecraft:`。
+        // `readPattern` takes identifier characters, `*` and `?`, stopping at a space; without
+        // a colon `minecraft:` is prepended.
+        let mut reader = StringReader::new("probe:*pass? 3");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("probe:*pass?".to_owned())
+        );
+        assert_eq!(reader.remaining(), " 3");
+        let mut reader = StringReader::new("always_*");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("minecraft:always_*".to_owned())
+        );
+        // 空模式也照读（官方不拦），执行时没有匹配再报错。
+        // An empty pattern is read too (vanilla does not stop it); execution reports no match.
+        let mut reader = StringReader::new("!x");
+        assert_eq!(
+            selector.parse(&mut reader).unwrap(),
+            Value::String("minecraft:".to_owned())
+        );
+        assert_eq!(reader.cursor(), 0);
+    }
+
+    #[test]
+    fn uuids_parse_like_java_from_string_and_keep_the_cursor_on_failure() {
+        assert_eq!(ArgumentType::Uuid.parser_id(), 61);
+        let mut reader = StringReader::new("dd12be42-52a9-4a91-a8a1-11c01849e498 x");
+        assert_eq!(
+            ArgumentType::Uuid.parse(&mut reader).unwrap(),
+            Value::String("dd12be42-52a9-4a91-a8a1-11c01849e498".to_owned())
+        );
+        assert_eq!(reader.remaining(), " x");
+        // `UUID.fromString` 不要求每段的长度。
+        // `UUID.fromString` does not require group lengths.
+        let mut reader = StringReader::new("1-2-3-4-5");
+        assert_eq!(
+            ArgumentType::Uuid.parse(&mut reader).unwrap(),
+            Value::String("00000001-0002-0003-0004-000000000005".to_owned())
+        );
+        for bad in [
+            "1-2-3-4",
+            "1-2-3-4-5-6",
+            "-1-2-3-4",
+            "zz",
+            "1-2-3-4-12345678901234567",
+        ] {
+            let mut reader = StringReader::new(bad);
+            let error = ArgumentType::Uuid.parse(&mut reader).unwrap_err();
+            assert_eq!(error.key, "argument.uuid.invalid", "{bad}");
+            assert_eq!(reader.cursor(), 0, "{bad}");
+        }
     }
 
     #[test]

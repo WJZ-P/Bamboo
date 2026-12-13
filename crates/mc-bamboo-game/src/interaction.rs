@@ -454,6 +454,7 @@ fn with_entity_view<R>(
         block_change_stamp,
         raids,
         facts: dimension,
+        game_event_listeners,
         dragon_fight,
         ..
     } = &mut *region;
@@ -493,6 +494,11 @@ fn with_entity_view<R>(
             .is_some_and(|public| !public.removed)
     });
     let facts = ViewFacts {
+        debug_paths: game_event_listeners.debug.as_ref().is_some_and(|d| d.paths),
+        debug_intersections: game_event_listeners
+            .debug
+            .as_ref()
+            .is_some_and(|d| d.intersections),
         min_y: chunks.height().min_y(),
         max_y: chunks.height().max_y(),
         rules: entity_rules,
@@ -503,7 +509,9 @@ fn with_entity_view<R>(
         game_time,
         weather: global.block_weather,
         clock_ticks: global.clock.total_ticks,
-        monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(dimension, global.clock.total_ticks),
+        timelines: global.timelines,
+        monsters_burn: global.timelines.has_day()
+            && mc_bamboo_blocks::sky::monsters_burn(global.clock.total_ticks),
         sea_level: crate::natural_spawn::sea_level_of(global),
         ..ViewFacts::default()
     };
@@ -722,6 +730,7 @@ pub(crate) fn actor_of(player: &Player, id: PlayerId) -> Actor {
         // or command blocks either.
         can_use_game_master_blocks: matches!(player.game_mode, GameMode::Creative)
             && player.permission_level >= permission::GAMEMASTERS,
+        text_filtering: player.client.text_filtering_enabled,
         respawn: player.respawn.map(|spawn| (spawn.dim, spawn.pos)),
     }
 }
@@ -996,6 +1005,14 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockLanded { entity, pos, state } => {
+                let update = block_update(pos, state.0);
+                let transient = mc_bamboo_protocol::packet::play::AddTransientBlock(update);
+                for id in region.entity_tracking.tracking_players(entity) {
+                    region.links.send(id, &update);
+                    region.links.send(id, &transient);
+                }
+            }
             Effect::FallingBlockData { pos, ref data } => {
                 crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
             }
@@ -1027,6 +1044,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::OpenSignEditor { pos, slot } => {
                 if let Some(id) = initiator {
                     region.links.send(id, &OpenSignEditor { pos, slot });
+                }
+            }
+            Effect::SignClickCommands {
+                pos,
+                slot,
+                filtering,
+            } => {
+                if let Some(id) = initiator {
+                    crate::sign::run_click_commands(region, id, pos, slot, filtering);
                 }
             }
             Effect::Sound {
@@ -1314,6 +1340,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StructureBlockSignal { pos, powered } => {
                 crate::structure_editor::signal(region, pos, powered)
             }
+            Effect::TestBlockLog { pos } => crate::test_block_editor::log(region, pos),
             Effect::OpenCommandBlock { pos } => {
                 if let Some(id) = initiator {
                     crate::command_block::open(region, id, pos);
@@ -1862,6 +1889,93 @@ pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &
             range,
         );
     }
+}
+
+/// `playSeededSound` 的实体版本（`ClientboundSoundEntityPacket`）的广播：范围和 [`send_sound`]
+/// 一样，从发声实体当时的位置 `origin` 算。
+///
+/// The broadcast of the entity overload of `playSeededSound` (`ClientboundSoundEntityPacket`):
+/// the same range as [`send_sound`], measured from the entity's position `origin`.
+pub(crate) fn send_entity_sound(
+    region: &mut Region,
+    except: Option<PlayerId>,
+    origin: Vec3,
+    packet: &mc_bamboo_protocol::packet::play::SoundEntity,
+) {
+    // 对拍的声音日志和官方一样按发声时的实体坐标记，发包仍用实体号。
+    // Log the emitter's position at sound time for replay. The packet still carries its id.
+    #[cfg(any(test, feature = "oracle-samples"))]
+    region.sound_effects.push(Effect::Sound {
+        sound: packet.sound,
+        source: packet.source,
+        x: origin.x,
+        y: origin.y,
+        z: origin.z,
+        volume: packet.volume,
+        pitch: packet.pitch,
+        except_initiator: except.is_some(),
+        seed: Some(packet.seed),
+    });
+    let fixed_range = if packet.inline.is_some() {
+        packet.inline.as_ref().and_then(|(_, range)| *range)
+    } else {
+        SOUND_EVENTS
+            .get(packet.sound as usize)
+            .and_then(|event| event.fixed_range)
+    };
+    let range = f64::from(fixed_range.unwrap_or(16.0 * packet.volume.max(1.0)));
+    let mut frames = None;
+    let Region {
+        players,
+        player_grid,
+        links,
+        ..
+    } = region;
+    let mut send = |player: &Player| {
+        if Some(player.id) != except && player.position().distance_to_sqr(origin) < range * range {
+            links.send_frames(
+                player.id,
+                frames.get_or_insert_with(|| encode_frames(packet)),
+            );
+        }
+    };
+    if range <= LEVEL_EVENT_RADIUS {
+        for id in player_grid.near(origin.x, origin.z, range) {
+            if let Some(player) = players.get(&id) {
+                send(player);
+            }
+        }
+    } else {
+        players.values().for_each(send);
+    }
+}
+
+/// `Level.playSound(null, player, sound, source, volume, pitch)`：挂在玩家身上的音效
+/// （`sound_entity`，实体 ID 是玩家的），玩家自己也收。
+///
+/// `Level.playSound(null, player, sound, source, volume, pitch)`: a sound attached to the
+/// player (`sound_entity` with the player's entity id), heard by the player too.
+pub(crate) fn play_player_entity_sound(
+    region: &mut Region,
+    id: PlayerId,
+    sound: &str,
+    source: mc_bamboo_data::sounds::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(origin) = region.players.get(&id).map(Player::position) else {
+        return;
+    };
+    let packet = mc_bamboo_protocol::packet::play::SoundEntity {
+        sound: i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+        inline: None,
+        source,
+        entity_id: id.0,
+        volume,
+        pitch,
+        seed: region.sound_seed_generator.source().next_long(),
+    };
+    send_entity_sound(region, None, origin, &packet);
 }
 
 /// [`send_sound`] 只用玩家表和连接的那一半。
@@ -2699,6 +2813,7 @@ pub(crate) fn on_use_item_with_maps(
         if !fall_flying {
             return;
         }
+        let mut lead_broke = false;
         let effects = {
             let (mut level, ticks) = region.block_level();
             let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
@@ -2711,18 +2826,15 @@ pub(crate) fn on_use_item_with_maps(
             //
             // 字节码里 `dropAllLeashConnections(null)` 仍发 SHEAR（`Context(null, null)`），
             // 和任务书「传 null 就不发」不同；按字节码，这里发一条空源的 SHEAR。
+            // `LEAD_BREAK` 挂在玩家身上（`playSound(null, player, ..)` → `sound_entity`），
+            // 世界借出结束后再发。
+            // `LEAD_BREAK` is attached to the player (`playSound(null, player, ..)` →
+            // `sound_entity`) and goes out once the world borrow ends.
             if mc_bamboo_blocks::entity::leash_knot::drop_all_leashed_to(&mut world, id.0) {
                 mc_bamboo_blocks::entity::leash_knot::shear_game_event(
                     &mut world, position, None, false,
                 );
-                world.play_sound(
-                    position,
-                    mc_bamboo_data::sound_event("minecraft:item.lead.break"),
-                    mc_bamboo_data::sounds::NEUTRAL,
-                    1.0,
-                    1.0,
-                    false,
-                );
+                lead_broke = true;
             }
             world.spawn_firework(&mc_bamboo_blocks::entity::firework_rocket::FireworkShot {
                 position,
@@ -2735,6 +2847,16 @@ pub(crate) fn on_use_item_with_maps(
             });
             world.drain_effects()
         };
+        if lead_broke {
+            play_player_entity_sound(
+                region,
+                id,
+                "minecraft:item.lead.break",
+                mc_bamboo_data::sounds::NEUTRAL,
+                1.0,
+                1.0,
+            );
+        }
         send_effects(region, Some(id), &effects);
         crate::item_use_stats::award(region, id, held.item);
         crate::inventory::shrink_held(region, id, hand);
@@ -2937,9 +3059,7 @@ pub(crate) fn on_interact_entity_at(
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if player.game_mode == GameMode::Spectator {
-        return;
-    }
+    let spectator = player.game_mode == GameMode::Spectator;
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
@@ -2960,6 +3080,14 @@ pub(crate) fn on_interact_entity_at(
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
     let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
     if !within_reach {
+        return;
+    }
+    // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）
+    // 有反应，打开它的菜单；其余 `PASS`。
+    // The spectator branch of vanilla `Player.interactOn`: only `MenuProvider` entities (chest
+    // boats, chest and hopper minecarts) react, by opening their menu; anything else is `PASS`.
+    if spectator {
+        crate::menu::open_entity_container_as_spectator(region, id, entity_id);
         return;
     }
     let (player, target) = if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0 {

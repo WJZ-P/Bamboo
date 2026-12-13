@@ -819,23 +819,38 @@ pub(crate) fn add_block_data(region: &Region, pos: BlockPos, stack: &mut ItemSta
 }
 
 fn apply_sign(region: &mut Region, pos: BlockPos, patch: &ComponentPatch) {
-    let mut fields = Vec::new();
-    for (key, id) in [
-        ("front_text", kinds::SIGN_TEXT_FRONT),
-        ("back_text", kinds::SIGN_TEXT_BACK),
-    ] {
-        if let Some(value) = patch.get(id)
-            && let Ok(text) = components::encode_value(value, 0)
-        {
-            fields.push((key.into(), text.to_tag()));
+    use mc_bamboo_core::sign::{LINES, SignText};
+
+    let side = |id| {
+        let Some(ComponentValue::SignTextFront(text) | ComponentValue::SignTextBack(text)) =
+            patch.get(id)
+        else {
+            return SignText::EMPTY;
+        };
+        let lines = |values: &[Component]| {
+            let array: &[Component; LINES] = values.try_into().ok()?;
+            Some(array.each_ref().map(|line| line.tag().clone()))
+        };
+        let Some(messages) = lines(&text.messages) else {
+            return SignText::EMPTY;
+        };
+        let raw = SignText {
+            messages,
+            filtered: None,
+            color: DyeColor::from_id(text.color),
+            glowing: text.has_glowing_text,
+        };
+        match text.filtered_messages.as_deref().and_then(lines) {
+            Some(filtered) => raw.with_filtered(filtered),
+            None => raw,
         }
-    }
-    if patch.get(kinds::WAXED).is_some() {
-        fields.push(("is_waxed".into(), Tag::Byte(1)));
-    }
-    if !fields.is_empty() {
-        let mut content = mc_bamboo_storage::chunk_nbt::decode_sign_content(&Tag::Compound(fields));
-        content.editor = region.chunks.sign(pos).and_then(|old| old.editor);
+    };
+    // 自定义数据已经按权限加载。组件只替换两面文字和蜡封，保留权限和编辑者。
+    // Custom data has passed the permission check. Components replace only the two faces and wax.
+    if let Some(mut content) = region.chunks.sign(pos) {
+        content.front = side(kinds::SIGN_TEXT_FRONT);
+        content.back = side(kinds::SIGN_TEXT_BACK);
+        content.waxed = patch.get(kinds::WAXED).is_some();
         region.chunks.set_sign(pos, content);
     }
 }

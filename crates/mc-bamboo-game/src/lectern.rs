@@ -366,7 +366,7 @@ pub(crate) fn complete_use(
         return;
     }
     copy.count = 1;
-    book::resolve_for_item(&mut copy);
+    book::resolve_for_item(region, id, &mut copy);
     let creative = player.game_mode == GameMode::Creative;
     let PlacedBook {
         page_count,

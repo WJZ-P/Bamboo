@@ -80,7 +80,7 @@ impl World<'_> {
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
     ) {
-        self.explode_tnt_inner(center, radius, source, owner, false);
+        self.explode_tnt_inner(center, radius, source, owner, false, false);
     }
 
     /// `MinecartTNT.explode`：已点燃的 TNT 矿车不破坏铁轨和上方是铁轨的方块
@@ -95,16 +95,17 @@ impl World<'_> {
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
     ) {
-        self.explode_tnt_inner(center, radius, source, owner, true);
+        self.explode_tnt_inner(center, radius, source, owner, true, false);
     }
 
-    fn explode_tnt_inner(
+    pub(super) fn explode_tnt_inner(
         &mut self,
         center: Vec3,
         radius: f32,
         source: Box<EntityPublic>,
         owner: Option<EntityUid>,
         preserve_rails: bool,
+        used_portal: bool,
     ) {
         // 对拍的改坏确认钩子，正式构建里恒为 0（`Level::explosion_break`）。
         let brk = explosion_break(self);
@@ -120,7 +121,7 @@ impl World<'_> {
             Some(source.uid),
             None,
         );
-        let mut broken = self.calculate_exploded_positions(center, radius, None, None);
+        let mut broken = self.calculate_exploded_positions(center, radius, None, None, used_portal);
         if preserve_rails {
             broken.retain(|pos| {
                 let here = self.block_state(*pos);
@@ -597,7 +598,8 @@ impl World<'_> {
             Some(source.uid),
             None,
         );
-        let mut broken = self.calculate_exploded_positions(center, radius, None, resistance_cap);
+        let mut broken =
+            self.calculate_exploded_positions(center, radius, None, resistance_cap, false);
         let block_count = broken.len() as i32;
         let source_in_water = match &source.kind {
             KindPublic::Mob(mob) => mob.in_water,
@@ -689,7 +691,8 @@ impl World<'_> {
     ) {
         let rules = self.block_game_rules();
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
-        let mut broken = self.calculate_exploded_positions(center, 5.0, water_resistance, None);
+        let mut broken =
+            self.calculate_exploded_positions(center, 5.0, water_resistance, None, false);
         let block_count = broken.len() as i32;
         let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
         damage.position = Some(center);
@@ -730,7 +733,7 @@ impl World<'_> {
             Some(source.uid),
             None,
         );
-        let mut broken = self.calculate_exploded_positions(center, radius, None, None);
+        let mut broken = self.calculate_exploded_positions(center, radius, None, None, false);
         let block_count = broken.len() as i32;
         damage.position = Some(center);
         let hit_players = hurt_entities(
@@ -771,7 +774,7 @@ impl World<'_> {
         const RADIUS: f32 = 5.0;
         let rules = self.block_game_rules();
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
-        let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None);
+        let mut broken = self.calculate_exploded_positions(center, RADIUS, None, None, false);
         let block_count = broken.len() as i32;
         let damage = DamageSource::environment(DamageKind::Explosion);
         let hit_players =
@@ -804,7 +807,7 @@ impl World<'_> {
         let radius = crate::entity::end_crystal::EXPLOSION_POWER;
         let rules = self.block_game_rules();
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, source, None);
-        let broken = self.calculate_exploded_positions(center, radius, None, None);
+        let broken = self.calculate_exploded_positions(center, radius, None, None, false);
         let block_count = broken.len() as i32;
         // `explosion(crystal, null)`：`getEntity()` 为空。`NONE` 是 `KEEP`，方块类实体只在
         // `mobGriefing` 开着时挨炸。
@@ -1017,6 +1020,7 @@ impl World<'_> {
         radius: f32,
         water_resistance: Option<(BlockPos, f32)>,
         resistance_cap: Option<f32>,
+        ignore_portals: bool,
     ) -> Vec<BlockPos> {
         let mut blown = PositionSet::default();
         for xx in 0..RAY_GRID {
@@ -1049,7 +1053,10 @@ impl World<'_> {
                         let overridden = water_resistance
                             .filter(|(anchor, _)| *anchor == pos)
                             .map(|(_, resistance)| resistance);
-                        if overridden.is_some() || !(state.is_air() && fluid.is_empty()) {
+                        let ignored = ignore_portals && state.is(blocks::NETHER_PORTAL);
+                        if !ignored
+                            && (overridden.is_some() || !(state.is_air() && fluid.is_empty()))
+                        {
                             let mut resistance = overridden.unwrap_or_else(|| {
                                 let resistance = state.block().explosion_resistance;
                                 resistance.max(fluid_resistance(fluid))
@@ -1066,8 +1073,7 @@ impl World<'_> {
                             }
                             remaining -= (resistance + RESISTANCE_BONUS) * RESISTANCE_COST;
                         }
-                        // `ExplosionDamageCalculator.shouldBlockExplode` 恒为真。
-                        if remaining > 0.0 {
+                        if !ignored && remaining > 0.0 {
                             blown.insert(pos);
                         }
                         let step = f64::from(STEP);
@@ -2238,6 +2244,30 @@ mod tnt_tests {
         assert_eq!(owned.direct, Some(7));
         assert_eq!(owned.attacker, Some(3));
         assert!(owned.attacker_is_player);
+    }
+
+    #[test]
+    fn portal_tnt_ignores_portals_for_both_resistance_and_destruction() {
+        let pos = BlockPos::new(0, 64, 0);
+        let rays = |block, ignore| {
+            let mut level = TestLevel::new();
+            level.set(pos, BlockState(block));
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut hits = world.calculate_exploded_positions(
+                Vec3::new(0.5, 64.5, 0.5),
+                4.0,
+                None,
+                None,
+                ignore,
+            );
+            hits.sort_unstable_by_key(|p| p.pack());
+            hits
+        };
+        let mut air = rays(blocks::AIR, false);
+        air.retain(|p| *p != pos);
+        assert_eq!(rays(blocks::NETHER_PORTAL, true), air);
+        assert!(rays(blocks::NETHER_PORTAL, false).contains(&pos));
     }
 
     /// TNT 也伤生物：爆炸范围内的牛掉血，并被推开（速度变了）。

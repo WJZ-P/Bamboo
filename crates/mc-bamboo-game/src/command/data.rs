@@ -1415,7 +1415,10 @@ mod block_entity_tests {
             None,
         );
         let sign = region.chunks.sign(at).expect("告示牌文字存在");
-        assert_eq!(sign.front.messages[0], "hello");
+        assert_eq!(
+            sign.front.messages[0],
+            mc_bamboo_nbt::Tag::String("hello".to_owned())
+        );
         assert!(sign.waxed);
     }
 

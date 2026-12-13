@@ -8,7 +8,7 @@ use mc_bamboo_protocol::{
     frame::append_frame,
     packet::{
         configuration::{
-            ConfigurationDisconnect, ConfigurationKeepAlive, ConfigurationRequest,
+            CodeOfConduct, ConfigurationDisconnect, ConfigurationKeepAlive, ConfigurationRequest,
             ResourcePackAction,
         },
         play::ClientInformation,
@@ -32,6 +32,11 @@ enum Stage {
     ///
     /// `SynchronizeRegistriesTask`: waiting for the client's known packs.
     KnownPacks,
+    /// `ServerCodeOfConductConfigurationTask`：等玩家同意行为准则。
+    ///
+    /// `ServerCodeOfConductConfigurationTask`: waiting for the player to accept the code of
+    /// conduct.
+    CodeOfConduct,
     /// `ServerResourcePackConfigurationTask`：等资源包的最终回应。
     ///
     /// `ServerResourcePackConfigurationTask`: waiting for the final pack answer.
@@ -63,14 +68,14 @@ pub(super) async fn serve(
     let mut client = ClientInformation::default();
     let mut stage = Stage::KnownPacks;
     let mut keep_alive = KeepAliveState::default();
+    let mut waiting_on_heartbeat = false;
     let period = shared.config.keep_alive_interval;
     let mut ticks = interval_at(Instant::now() + period, period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        // 只有等资源包时才发心跳：别的步骤都很快，进服总时限兜底。
-        // Keep-alives only while waiting for the pack: the other steps are quick and the
-        // overall limit covers them.
-        let event = if stage == Stage::ResourcePack {
+        // 发出终止包后，客户端已换到下一套协议，不能再发配置心跳。
+        // The terminal packet switches the client protocol. Stop sending configuration heartbeats.
+        let event = if stage != Stage::Finishing {
             tokio::select! {
                 _ = ticks.tick() => Event::Tick,
                 frame = connection.next_frame() => Event::Frame(frame?),
@@ -89,6 +94,10 @@ pub(super) async fn serve(
                 let mut frame = Vec::new();
                 append_frame(&mut frame, &ConfigurationKeepAlive { id })?;
                 connection.write(&frame).await?;
+                if stage == Stage::KnownPacks && !waiting_on_heartbeat {
+                    clock.pause();
+                    waiting_on_heartbeat = true;
+                }
                 continue;
             }
             Event::Frame(Some(payload)) => payload,
@@ -99,6 +108,9 @@ pub(super) async fn serve(
                 return Err(ConnectionError::UnexpectedPacket);
             }
             ConfigurationRequest::SelectKnownPacks(packs) => {
+                if waiting_on_heartbeat {
+                    clock.resume();
+                }
                 // 注册表在打开世界时才冻结：等世界宣布就绪，再取它的帧。
                 // Registries freeze when the world opens: wait for the world before taking its frames.
                 if let Some(ready) = shared.configuration_ready.get() {
@@ -120,14 +132,27 @@ pub(super) async fn serve(
                 let tags = shared.inbox.configuration_tags();
                 connection.write(tags.configuration()).await?;
                 connection.configuration_tags = Some(tags);
-                connection.write(&shared.responses.after_tags).await?;
-                if shared.config.resource_pack.is_some() {
-                    stage = Stage::ResourcePack;
+                // `addOptionalTasks`：先行为准则，再资源包。
+                // `addOptionalTasks`: the code of conduct first, then the resource pack.
+                if let Some(text) = shared.code_of_conduct.text_for(&client.language) {
+                    let mut frame = Vec::new();
+                    append_frame(&mut frame, &CodeOfConduct { text })?;
+                    connection.write(&frame).await?;
+                    stage = Stage::CodeOfConduct;
                     clock.pause();
-                    ticks.reset();
                 } else {
-                    stage = Stage::Finishing;
+                    stage = after_tags(connection, shared, clock).await?;
                 }
+            }
+            // 官方 `handleAcceptCodeOfConduct` 结束行为准则任务，不在这一步时就是非法的。
+            // Vanilla `handleAcceptCodeOfConduct` finishes the code of conduct task, which is
+            // illegal at any other step.
+            ConfigurationRequest::AcceptCodeOfConduct => {
+                if stage != Stage::CodeOfConduct {
+                    return Err(ConnectionError::UnexpectedPacket);
+                }
+                clock.resume();
+                stage = after_tags(connection, shared, clock).await?;
             }
             ConfigurationRequest::ClientInformation(information) => client = information,
             // 官方 `ServerCommonPacketListenerImpl.handleResourcePackResponse`：拒绝了必需的
@@ -173,10 +198,28 @@ pub(super) async fn serve(
             ConfigurationRequest::FinishConfiguration => {
                 return Err(ConnectionError::UnexpectedPacket);
             }
-            // 自定义通道之类的包，现在都用不上。
+            ConfigurationRequest::CookieResponse => return Err(ConnectionError::UnexpectedQuery),
             ConfigurationRequest::Other(_) => {}
             ConfigurationRequest::CustomClickAction(action) => super::custom_click_action(action),
         }
+    }
+}
+
+/// 标签之后（有行为准则时是同意之后）：推资源包并开始等它，或者直接结束配置。
+///
+/// After the tags (after accepting the code of conduct when there is one): push the
+/// resource pack and wait for it, or finish configuration straight away.
+async fn after_tags(
+    connection: &mut Connection,
+    shared: &Shared,
+    clock: &PrePlayClock,
+) -> Result<Stage, ConnectionError> {
+    connection.write(&shared.responses.after_tags).await?;
+    if shared.config.resource_pack.is_some() {
+        clock.pause();
+        Ok(Stage::ResourcePack)
+    } else {
+        Ok(Stage::Finishing)
     }
 }
 

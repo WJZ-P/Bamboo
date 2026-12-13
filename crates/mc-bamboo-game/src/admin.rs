@@ -453,6 +453,10 @@ pub enum AdminMessage {
         key: &'static str,
         value: String,
     },
+    /// 给管理服务器的通知；只在开了管理服务器时发。
+    ///
+    /// A notification for the management server, sent only when it is enabled.
+    Notify(crate::management::ManagementEvent),
 }
 
 /// `/whitelist reload` 读回来的白名单。
@@ -467,6 +471,11 @@ pub struct WhitelistReload {
 pub struct AdminInit {
     pub snapshot: AdminSnapshot,
     pub messages: Option<mpsc::Sender<AdminMessage>>,
+    /// 开了管理服务器：世界线程经 `messages` 发 [`AdminMessage::Notify`]。
+    ///
+    /// The management server is on: the world thread sends [`AdminMessage::Notify`]
+    /// through `messages`.
+    pub management: bool,
 }
 
 impl AdminInit {
@@ -475,6 +484,7 @@ impl AdminInit {
         Self {
             snapshot: std::mem::take(&mut self.snapshot),
             messages: self.messages.take(),
+            management: self.management,
         }
     }
 }
@@ -590,7 +600,9 @@ pub mod tests {
                 "type": if players_only { "players" } else { "entities" },
                 "amount": if single { "single" } else { "multiple" },
             }),
-            ArgumentType::Resource { registry } => serde_json::json!({ "registry": registry }),
+            ArgumentType::Resource { registry } | ArgumentType::ResourceSelector { registry } => {
+                serde_json::json!({ "registry": registry })
+            }
             _ => return None,
         })
     }

@@ -523,7 +523,7 @@ mod tests {
         let mut cache = ChunkCache::default();
         let pos = BlockPos::new(19, -60, -11);
         let mut content = SignContent::default();
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
 
         store.set_block(pos, blocks::OAK_SIGN);
         store.set_sign(pos, content);
@@ -595,7 +595,7 @@ mod tests {
         let written_sign = BlockPos::new(base_x + 9, -60, base_z + 8);
         store.set_block(written_sign, blocks::OAK_SIGN);
         let mut content = SignContent::default();
-        content.front.messages[0] = "preencode".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("preencode".to_owned());
         store.set_sign(written_sign, content);
         store.finish_light_updates();
 

@@ -116,12 +116,13 @@ async fn serve(socket: UdpSocket, game: SocketAddr, shared: &Shared) {
                 } else {
                     reply.push(0);
                     reply.extend_from_slice(&original_id);
+                    let motd = shared.live.motd();
                     for field in [
-                        &shared.config.motd,
+                        &*motd,
                         "SMP",
                         map,
                         &shared.query_count().to_string(),
-                        &shared.config.max_players.to_string(),
+                        &shared.live.max_players().to_string(),
                     ] {
                         string(&mut reply, field);
                     }
@@ -143,15 +144,16 @@ fn string(out: &mut Vec<u8>, value: &str) {
 
 fn full(shared: &Shared, names: &[String], map: &str, port: u16, host: &str) -> Vec<u8> {
     let mut out = b"\0\0\0\0\0splitnum\0\x80\0".to_vec();
+    let motd = shared.live.motd();
     for (key, value) in [
-        ("hostname", shared.config.motd.as_str()),
+        ("hostname", &*motd),
         ("gametype", "SMP"),
         ("game_id", "MINECRAFT"),
         ("version", GAME_VERSION),
         ("plugins", ""),
         ("map", map),
         ("numplayers", &names.len().to_string()),
-        ("maxplayers", &shared.config.max_players.to_string()),
+        ("maxplayers", &shared.live.max_players().to_string()),
         ("hostport", &port.to_string()),
         ("hostip", host),
     ] {

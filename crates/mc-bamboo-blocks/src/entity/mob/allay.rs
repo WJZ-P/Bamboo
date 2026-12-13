@@ -354,7 +354,19 @@ pub(super) fn interact(
         && mob.allay.can_duplicate
     {
         set_duplication_cooldown(mob, DUPLICATION_COOLDOWN);
-        super::living::play_sound(me, mob, "minecraft:block.amethyst_block.chime", 2.0, 1.0);
+        // `level().playSound(player, this, AMETHYST_BLOCK_CHIME, NEUTRAL, 2, 1)`：挂在悦灵身上，
+        // 不发给这名玩家，不看 `isSilent`。下面两处同理。
+        // Attached to the allay, not sent to this player and regardless of `isSilent`; the
+        // two below likewise.
+        super::living::entity_sound(
+            me,
+            mob,
+            "minecraft:block.amethyst_block.chime",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            Some(req.player_uid),
+        );
         entity_event_18(mob);
         return Some(MobInteraction {
             result: InteractionResult::Success,
@@ -372,7 +384,15 @@ pub(super) fn interact(
             .map(|event| vec![(event, false)])
             .unwrap_or_default();
         mob.equipment.set(EquipmentSlot::MainHand, one);
-        super::living::play_sound(me, mob, "minecraft:entity.allay.item_given", 2.0, 1.0);
+        super::living::entity_sound(
+            me,
+            mob,
+            "minecraft:entity.allay.item_given",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            Some(req.player_uid),
+        );
         if let Some(brain) = mob.brain.as_mut() {
             brain.memories.set(
                 super::brain::memory::MemoryType::LikedPlayer,
@@ -396,7 +416,15 @@ pub(super) fn interact(
         let game_events = super::living::equip_event_kind(me, &held, &ItemStack::empty())
             .map(|event| vec![(event, false)])
             .unwrap_or_default();
-        super::living::play_sound(me, mob, "minecraft:entity.allay.item_taken", 2.0, 1.0);
+        super::living::entity_sound(
+            me,
+            mob,
+            "minecraft:entity.allay.item_taken",
+            mc_bamboo_data::sounds::NEUTRAL,
+            2.0,
+            1.0,
+            Some(req.player_uid),
+        );
         let thrown = mob.allay.remove_all();
         if let Some(brain) = mob.brain.as_mut() {
             brain

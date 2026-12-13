@@ -49,6 +49,10 @@ pub(crate) struct Bound {
     pub id: PlayerId,
     pub source: Source,
     pub silent: bool,
+    /// 输出换成了 `/debug function` 的追踪器（官方 `withSource(tracer)`）。
+    ///
+    /// The output is the `/debug function` tracer (vanilla `withSource(tracer)`).
+    pub traced: bool,
     pub permission: Option<u8>,
 }
 
@@ -61,6 +65,7 @@ impl Bound {
             id,
             source: source::of(region, id),
             silent: feedback::is_silent(),
+            traced: feedback::is_traced(),
             permission: source::bound_permission(id),
         }
     }
@@ -81,7 +86,7 @@ impl Bound {
     pub(crate) fn enter<T>(self, f: impl FnOnce() -> T) -> T {
         source::with_override(self.id, self.source, || {
             source::with_permission(self.id, self.permission, || {
-                feedback::with_silence(self.silent, f)
+                feedback::with_output(self.silent, self.traced, f)
             })
         })
     }
@@ -137,14 +142,27 @@ const TOP_FRAME: Frame = Frame {
     discard: 0,
 };
 
+/// 追踪时一次函数调用要记的东西：函数名，以及要不要先单独打一行函数名（`/debug function`
+/// 直接排的那几个）。
+///
+/// What a traced function call records: the function id, and whether the id is printed on
+/// a line of its own first (the calls `/debug function` queues itself).
+struct TracedCall {
+    id: Box<str>,
+    header: bool,
+}
+
 enum Task {
-    /// 官方 `CallFunction`。
+    /// 官方 `CallFunction`。没在追踪时 `trace` 是 `None`。
+    ///
+    /// Official `CallFunction`. `trace` is `None` unless tracing.
     Call {
         frame: Frame,
         body: Arc<[Entry]>,
         bound: Bound,
         on_return: Callback,
         return_parent: bool,
+        trace: Option<Box<TracedCall>>,
     },
     /// 函数体从 `index` 起剩下的命令（官方 `ContinuationTask` 加它排出来的那一条）。
     ///
@@ -166,6 +184,15 @@ enum Task {
         sum: u32,
         callback: Callback,
     },
+    /// 给来源发一条成功反馈并通知 OP（`/debug function` 最后排的那个）。
+    ///
+    /// Send a success message to a source and inform operators (queued last by
+    /// `/debug function`).
+    Message {
+        frame: Frame,
+        to: Bound,
+        message: Box<Component>,
+    },
 }
 
 impl Task {
@@ -174,7 +201,8 @@ impl Task {
             Self::Call { frame, .. }
             | Self::Body { frame, .. }
             | Self::Fallthrough { frame }
-            | Self::Total { frame, .. } => *frame,
+            | Self::Total { frame, .. }
+            | Self::Message { frame, .. } => *frame,
         }
     }
 }
@@ -212,6 +240,15 @@ struct Context {
     /// The function command being run (recorded under the queued port only): a queued
     /// global command shares its parse through this instead of cloning it.
     entry: Option<(Arc<[Entry]>, u32)>,
+    /// 官方 `ExecutionContext.tracer`：`/debug function` 装上以后这个上下文里的命令都记下来。
+    ///
+    /// Official `ExecutionContext.tracer`: once `/debug function` installs it, every
+    /// command of this context is recorded.
+    tracer: Option<Box<super::trace::Tracer>>,
+    /// 追踪时正在执行的那条函数命令（官方 `BuildContexts.commandInput`）。
+    ///
+    /// While tracing, the function command being run (official `BuildContexts.commandInput`).
+    traced_input: String,
 }
 
 impl Context {
@@ -231,6 +268,8 @@ impl Context {
             publish_due: false,
             stopped: false,
             entry: None,
+            tracer: None,
+            traced_input: String::new(),
         }
     }
 
@@ -246,6 +285,12 @@ impl Context {
         self.publish_due = false;
         self.stopped = false;
         self.entry = None;
+        // 官方 `ExecutionContext.close` → `Tracer.close`。
+        // Official `ExecutionContext.close` → `Tracer.close`.
+        if let Some(tracer) = self.tracer.take() {
+            tracer.close();
+            self.traced_input = String::new();
+        }
     }
 
     /// 官方 `pushNewCommands`。
@@ -626,6 +671,7 @@ pub(crate) fn publish_result(slot: u32) {
 ///
 /// Queue one function call in the current frame (official `CallFunction.bind(sender)`).
 pub(crate) fn queue_call(
+    id: &str,
     body: Arc<[Entry]>,
     bound: Bound,
     on_return: Callback,
@@ -633,14 +679,119 @@ pub(crate) fn queue_call(
 ) {
     context(|context| {
         let frame = context.current;
+        // 只有追踪时才为函数名分配。 / The id is only allocated while tracing.
+        let trace = context.tracer.as_ref().map(|_| {
+            Box::new(TracedCall {
+                id: id.into(),
+                header: false,
+            })
+        });
         context.pending.push(Task::Call {
             frame,
             body,
             bound,
             on_return,
             return_parent,
+            trace,
         });
     });
+}
+
+/// 这个上下文是不是已经在追踪（官方 `ExecutionControl.tracer() != null`）。
+///
+/// Whether this context is already traced (official `ExecutionControl.tracer() != null`).
+pub(crate) fn tracing() -> bool {
+    CONTEXT.with(|cell| {
+        cell.try_borrow()
+            .is_ok_and(|context| context.tracer.is_some())
+    })
+}
+
+/// 给当前上下文装上追踪器（官方 `ExecutionControl.tracer(tracer)`）。
+///
+/// Install a tracer on the current context (official `ExecutionControl.tracer(tracer)`).
+pub(crate) fn start_trace(tracer: super::trace::Tracer) {
+    context(|context| context.tracer = Some(Box::new(tracer)));
+}
+
+/// `/debug function` 排的一次调用：`TraceCustomExecutor` 里那个先打函数名的 `CallFunction`，
+/// 不返回父帧、回调为空。
+///
+/// One call queued by `/debug function`: the `CallFunction` inside `TraceCustomExecutor` that
+/// prints the function id first, not returning the parent frame, with an empty callback.
+pub(crate) fn queue_traced_call(id: &str, body: Arc<[Entry]>, bound: Bound) {
+    context(|context| {
+        let frame = context.current;
+        context.pending.push(Task::Call {
+            frame,
+            body,
+            bound,
+            on_return: Callback::EMPTY,
+            return_parent: false,
+            trace: Some(Box::new(TracedCall {
+                id: id.into(),
+                header: true,
+            })),
+        });
+    });
+}
+
+/// 在当前帧里排一条给 `to` 的成功反馈（通知 OP）。
+///
+/// Queue a success message to `to` (informing operators) in the current frame.
+pub(crate) fn queue_message(to: Bound, message: Component) {
+    context(|context| {
+        let frame = context.current;
+        context.pending.push(Task::Message {
+            frame,
+            to,
+            message: Box::new(message),
+        });
+    });
+}
+
+/// 官方 `Tracer.sendSystemMessage`：来源的输出是追踪器时把消息记进去。没在追踪时返回假。
+///
+/// Vanilla `Tracer.sendSystemMessage`: record a message sent to a source whose output is
+/// the tracer. Returns false when not tracing.
+pub(crate) fn trace_message(message: &Component) -> bool {
+    with_tracer(|tracer, _| tracer.system_message(message))
+}
+
+/// 官方 `TraceCallbacks.onError`（`CommandSourceStack.handleError` 先调它，分叉时也调）。
+///
+/// Official `TraceCallbacks.onError` (`CommandSourceStack.handleError` calls it first, even
+/// when forked).
+pub(crate) fn trace_error(message: &Component) {
+    with_tracer(|tracer, _| tracer.on_error(message));
+}
+
+/// 官方 `ExecuteCommand.execute` 成功后的 `onReturn`：深度是当前帧的，命令是这一条函数命令。
+///
+/// The `onReturn` after a successful official `ExecuteCommand.execute`: the depth is the
+/// current frame's and the command is this function command.
+pub(crate) fn trace_return(result: i32) {
+    with_tracer(|tracer, context| {
+        tracer.on_return(context.0, context.1, result);
+    });
+}
+
+/// 追踪时把追踪器、当前帧深度和当前命令交给 `f`。没在追踪（或上下文正被借着）时返回假。
+///
+/// While tracing, hand the tracer, the current frame depth and the current command to `f`.
+/// Returns false when not tracing (or while the context is borrowed).
+fn with_tracer(f: impl FnOnce(&mut super::trace::Tracer, (u32, &str))) -> bool {
+    CONTEXT.with(|cell| {
+        let Ok(mut context) = cell.try_borrow_mut() else {
+            return false;
+        };
+        let context = &mut *context;
+        let Some(tracer) = context.tracer.as_deref_mut() else {
+            return false;
+        };
+        f(tracer, (context.current.depth, &context.traced_input));
+        true
+    })
 }
 
 /// 在当前帧里排一个 `FallthroughTask`。
@@ -802,8 +953,17 @@ fn run_task(port: &mut GlobalPort<'_>, region: &mut CommandWorld<'_>, task: Task
             bound,
             on_return,
             return_parent,
+            trace,
         } => context(|context| {
             context.quota -= 1;
+            // 官方 `CallFunction.execute`：调用方那一帧的深度。
+            // Official `CallFunction.execute`: the depth of the caller's frame.
+            if let (Some(trace), Some(tracer)) = (trace, context.tracer.as_deref_mut()) {
+                if trace.header {
+                    tracer.header(&trace.id);
+                }
+                tracer.on_call(frame.depth, &trace.id, body.len());
+            }
             let depth = frame.depth + 1;
             let discard = if return_parent { frame.discard } else { depth };
             if !body.is_empty() {
@@ -836,6 +996,13 @@ fn run_task(port: &mut GlobalPort<'_>, region: &mut CommandWorld<'_>, task: Task
                     });
                 }
                 context.current = frame;
+                // 官方 `BuildContexts.traceCommandStart`。
+                // Official `BuildContexts.traceCommandStart`.
+                if let Some(tracer) = context.tracer.as_deref_mut() {
+                    let input = &body[index].parsed.input;
+                    tracer.on_command(frame.depth, input);
+                    context.traced_input.clone_from(input);
+                }
                 // 只有排队实现要共享解析结果；直接实现下省掉这次引用计数。
                 // Only the queued port shares parses; the direct port skips the count.
                 if queued {
@@ -858,6 +1025,11 @@ fn run_task(port: &mut GlobalPort<'_>, region: &mut CommandWorld<'_>, task: Task
                 fire(region, callback, true, value);
             }
         }
+        Task::Message {
+            to,
+            message,
+            frame: _,
+        } => to.enter(|| feedback::success(region, to.id, *message, true)),
     }
 }
 
@@ -889,7 +1061,16 @@ fn run_entry(
             })
         })
     });
-    if let Err(failure) = outcome {
-        bound.enter(|| feedback::report(region, bound.id, &entry.parsed.input, &failure));
+    match outcome {
+        Err(failure) => {
+            bound.enter(|| feedback::report(region, bound.id, &entry.parsed.input, &failure));
+        }
+        // 官方 `ExecuteCommand.execute` 成功后的 `onReturn`；没在追踪时不碰结果。
+        // The `onReturn` after a successful official `ExecuteCommand.execute`; the result
+        // is left alone unless tracing.
+        Ok(()) if entry.kind == EntryKind::Plain && tracing() => {
+            trace_return(feedback::take_result().unwrap_or(1));
+        }
+        Ok(()) => {}
     }
 }

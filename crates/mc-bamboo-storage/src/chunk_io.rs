@@ -180,6 +180,7 @@ enum Request {
         seq: u64,
         text: Arc<str>,
     },
+    CheckDiskSpace,
     /// 栅栏：确认此前所有请求都处理完，并对所有打开的区域文件 `sync_all`。
     /// 回执带上刷盘结果，写失败不当成功。
     /// Barrier: wait for all earlier requests and `sync_all` open region files;
@@ -288,6 +289,9 @@ pub enum Reply {
         path: String,
         error: String,
     },
+    /// 存档目录所在文件系统对本进程可用的字节数。
+    /// Bytes available to this process on the filesystem containing the world.
+    DiskSpace { available: u64 },
     /// 一道异步栅栏之前的所有写都已处理完并 `sync_all`。`seq` 对应提交时的序号；
     /// `ok` 是这段窗口里有没有写/刷盘失败（`save-all` 据此报成功或失败）。
     /// All writes before an async barrier have been processed and synced; `seq`
@@ -889,6 +893,12 @@ impl ChunkIo {
         (ready, release)
     }
 
+    /// 在本线程先前排队的写入之后检查世界目录可用空间。查询失败时没有回执。
+    /// Check the world directory after previously queued writes. No reply on query failure.
+    pub fn check_disk_space(&self) {
+        self.send_request(Request::CheckDiskSpace);
+    }
+
     /// 排一道不阻塞的栅栏并返回它的序号。IO 线程按 FIFO 处理到它时，此前提交的所有
     /// 写都已落盘且区域文件已 `sync_all`，随后往 `results` 信箱回一条 `Flushed { seq }`。
     /// 世界线程不等待，在 tick 开头收信箱时据此发 `save-all flush` 的成功消息。
@@ -917,6 +927,42 @@ impl Drop for ChunkIo {
     fn drop(&mut self) {
         self.close();
     }
+}
+
+// FileStore.getUsableSpace 只算当前用户能用的字节，查不到时不发告警。
+// Count only bytes available to the current user. A failed query does not trigger a warning.
+#[cfg(unix)]
+fn available_space(root: &Path) -> Option<u64> {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
+    let path = CString::new(root.as_os_str().as_bytes()).ok()?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // 路径以零结尾，结果缓冲区可写，只有成功时才读取。
+    // The path is terminated and the output is writable. Read it only on success.
+    let stat = unsafe {
+        if libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stat.assume_init()
+    };
+    let bytes = u128::from(stat.f_bavail) * u128::from(stat.f_frsize);
+    Some(u64::try_from(bytes).unwrap_or(u64::MAX))
+}
+
+#[cfg(windows)]
+fn available_space(root: &Path) -> Option<u64> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let path: Vec<_> = root.as_os_str().encode_wide().chain([0]).collect();
+    let mut available = 0;
+    // 目录字符串在调用期间有效，只请求调用者可用的字节数。
+    // The terminated path lives through the call. Only the caller's available bytes are requested.
+    let ok = unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) };
+    (ok != 0).then_some(available)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn available_space(_root: &Path) -> Option<u64> {
+    None
 }
 
 fn unix_seconds() -> i32 {
@@ -1547,6 +1593,11 @@ impl Worker {
                     seq,
                     failure,
                 });
+            }
+            Request::CheckDiskSpace => {
+                if let Some(available) = available_space(self.dir.root()) {
+                    outbox.push(Reply::DiskSpace { available });
+                }
             }
             Request::Flush { done } => {
                 let failures = self.cache.sync_all(&self.dir);
@@ -2662,6 +2713,20 @@ mod tests {
         // 两份存档都真的落盘了。
         assert_eq!(fs::read(dir.player_dat("aaaa-bbbb")).unwrap(), b"save one");
         assert_eq!(fs::read(dir.player_dat("cccc-dddd")).unwrap(), b"save two");
+        io.close();
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn disk_space_is_checked_on_the_world_volume_and_query_errors_are_silent() {
+        let tmp = TempDir::new("disk-space");
+        let dir = WorldDir::new(&tmp.0);
+        dir.create_layout().unwrap();
+        let mut io = ChunkIo::open(&dir).unwrap();
+        io.check_disk_space();
+        io.flush().unwrap();
+        assert!(matches!(collect(&io).as_slice(), [Reply::DiskSpace { .. }]));
+        assert_eq!(available_space(&tmp.0.join("no-such-world")), None);
         io.close();
     }
 

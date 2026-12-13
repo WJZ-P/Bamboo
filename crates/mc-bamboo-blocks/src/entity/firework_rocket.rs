@@ -389,18 +389,18 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         if let Some(uid) = hit.target {
             ctx.with_other(uid, &mut |other| {
                 if matches!(&other.kind, KindPublic::Mob(mob) if mob.mob_type.deflects_projectiles()) {
-                    deflector = Some((uid, other.position));
+                    deflector = Some(uid);
                 }
             });
         }
-        if let Some((uid, position)) = deflector {
+        if let Some(uid) = deflector {
             if let EntityKind::FireworkRocket(firework) = &mut me.kind
                 && firework.last_deflected_by != Some(uid)
             {
                 firework.last_deflected_by = Some(uid);
                 me.delta = me.delta.scale(-0.5);
                 me.y_rot += 170.0 + me.random.next_float() * 20.0;
-                ctx.emit(Command::BreezeDeflectSound(position), me);
+                ctx.emit(Command::BreezeDeflectSound(uid), me);
             }
         } else {
             ctx.emit(Command::FireworkRocketExplode { hit: Some(hit) }, me);
@@ -986,12 +986,23 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let mut breeze = Entity::by_mob_type(MobType::Breeze, Vec3::new(2.0, 64.0, 0.5));
         breeze.with_mob(|_, mob| mob.no_ai = true);
-        world.spawn_entity(breeze);
+        let deflector = world.spawn_entity(breeze);
         let start = Vec3::new(0.5, 64.5, 0.5);
         let mut shot = rocket(start);
         shot.delta = Vec3::new(2.0, 0.0, 0.0);
         let uid = world.spawn_entity(shot);
         world.tick_entities();
+        let deflector = world.entity(deflector).unwrap();
+        let mob = deflector.kind.mob().unwrap();
+        assert!(mob.events.iter().any(|event| matches!(
+            event,
+            super::super::mob::MobEvent::EntitySound {
+                sound: "minecraft:entity.breeze.deflect",
+                source: mc_bamboo_data::sounds::HOSTILE,
+                emitter: None,
+                ..
+            }
+        )));
         let bounced = world.entity(uid).expect("deflected rocket");
         assert_eq!(bounced.delta, Vec3::new(-1.0, 0.0, 0.0));
         world.with_entity_mut(uid, &mut |shot| {

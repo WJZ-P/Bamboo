@@ -276,7 +276,7 @@ Bamboo 在 `World::tick` 增加 `server_ticks` 之后、各阶段之前加「函
 这是全仓库的改动，范围要拍板（第 10 节第 4 条）。
 
 世界生成的数据（`worldgen/`、`dimension_type/`、群系、结构）和其余启动表官方只在开服时读、
-不随 `/reload` 变。Bamboo 在打开世界时读一次并冻结，目前画和聊天类型两张表按包生效，其余表
+不随 `/reload` 变。Bamboo 在打开世界时读一次并冻结，目前画、聊天类型和对话框三张表按包生效，其余表
 有改动时告警并沿用生成器导出的核心定义。加载、编号、配置帧和读者见
 `docs/datapack-registry-sync.md`。
 

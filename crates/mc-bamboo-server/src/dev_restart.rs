@@ -89,10 +89,7 @@ impl DevRestart {
     ///
     /// Restart in this process: rediscover plugins, copying every library to a fresh path
     /// so changed code takes effect. Old images stay mapped (a leak); development only.
-    pub fn into_server(
-        self,
-        config: ServerConfig,
-    ) -> Result<Server, mc_bamboo_protocol::frame::FrameError> {
+    pub fn into_server(self, config: ServerConfig) -> Result<Server, crate::StartError> {
         Server::build(self.listener, config, true)
     }
 

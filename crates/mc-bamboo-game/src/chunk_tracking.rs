@@ -97,7 +97,7 @@ impl ChunkView {
     }
 
     /// `T(vd)` 里的全部区块，x 在外层，都是升序。
-    fn chunks(self) -> impl Iterator<Item = ChunkPos> {
+    pub(crate) fn chunks(self) -> impl Iterator<Item = ChunkPos> {
         self.x_range()
             .flat_map(move |x| self.z_range().map(move |z| ChunkPos::new(x, z)))
             .filter(move |&pos| self.contains(pos))

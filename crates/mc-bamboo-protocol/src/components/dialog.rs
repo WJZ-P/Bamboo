@@ -1,12 +1,13 @@
-//! 官方 `Dialog.CODEC`：注册表里的三个对话框，或者一份内联定义。
+//! 官方 `Dialog.CODEC`：注册表里的对话框（核心的三个，加上世界启用的包里的），或者一份内联定义。
 //!
 //! 内联定义按 `DialogTypes` 分派。暂停游戏时 `after_action` 必须会解除暂停。
 //!
-//! `Dialog.CODEC`: one of the three synced dialogs, or an inline definition.
-//! Inline dialogs dispatch through `DialogTypes`. A dialog that pauses the game
-//! needs an `after_action` that unpauses it.
+//! `Dialog.CODEC`: a registered dialog (the three core ones plus those of the world's
+//! packs), or an inline definition. Inline dialogs dispatch through `DialogTypes`. A dialog
+//! that pauses the game needs an `after_action` that unpauses it.
 
-use mc_bamboo_data::registries::SYNCED_REGISTRIES;
+use std::cell::RefCell;
+
 use mc_bamboo_nbt::Tag;
 
 use super::{
@@ -31,7 +32,7 @@ pub(crate) fn rewrite(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
     match tag {
         Tag::String(name) => {
             let name = parse_identifier(name).map_err(|_| bad("dialog name is invalid"))?;
-            if dialog_names().contains(&name.as_str()) {
+            if is_registered(&name) {
                 Ok(Tag::String(name))
             } else {
                 Err(bad("unknown dialog"))
@@ -59,12 +60,12 @@ fn inline(entries: &[(String, Tag)], depth: u32) -> Result<Tag, DecodeError> {
                 fields.push(("action".to_owned(), button(action, depth)?));
             }
         }
-        "minecraft:server_links" => fields.extend(button_list(entries, depth, false)?),
+        "minecraft:server_links" => fields.extend(button_list(entries, depth)?),
         "minecraft:dialog_list" => {
             let dialogs =
                 field(entries, "dialogs").ok_or_else(|| bad("dialog list needs dialogs"))?;
             fields.push(("dialogs".to_owned(), holder_set(dialogs, depth)?));
-            fields.extend(button_list(entries, depth, true)?);
+            fields.extend(button_list(entries, depth)?);
         }
         "minecraft:multi_action" => {
             let actions = field(entries, "actions").ok_or_else(|| bad("dialog needs actions"))?;
@@ -138,16 +139,15 @@ fn common(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, D
     Ok(fields)
 }
 
-fn button_list(
-    entries: &[(String, Tag)],
-    depth: u32,
-    width: bool,
-) -> Result<Vec<(String, Tag)>, DecodeError> {
+/// `ServerLinksDialog` 和 `DialogListDialog` 共有的三个字段：`exit_action`、`columns`（缺省 2）
+/// 和 `button_width`（缺省 150）。
+///
+/// The three fields `ServerLinksDialog` and `DialogListDialog` share: `exit_action`, `columns`
+/// (default 2) and `button_width` (default 150).
+fn button_list(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, DecodeError> {
     let mut fields = optional_button(entries, "exit_action", depth)?;
     fields.extend(positive(entries, "columns", 2)?);
-    if width {
-        fields.extend(ranged(entries, "button_width", 150, 1, 1024)?);
-    }
+    fields.extend(ranged(entries, "button_width", 150, 1, 1024)?);
     Ok(fields)
 }
 
@@ -499,25 +499,75 @@ fn holder_name(name: &str) -> Result<String, DecodeError> {
         return Err(bad("unknown dialog tag"));
     }
     let name = parse_identifier(name).map_err(|_| bad("dialog name is invalid"))?;
-    if dialog_names().contains(&name.as_str()) {
+    if is_registered(&name) {
         Ok(name)
     } else {
         Err(bad("unknown dialog"))
     }
 }
 
-pub(crate) fn dialog_names() -> &'static [&'static str] {
-    SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:dialog")
-        .map(|registry| registry.entries)
-        .unwrap_or(&[])
+/// 正在加载的对话框表：键和选中的包里定义的对话框标签。
+///
+/// The dialog table being loaded: its keys and the dialog tags the selected packs define.
+struct Loading {
+    keys: Vec<String>,
+    tags: Vec<String>,
+}
+
+thread_local! {
+    /// 官方 `RegistryDataLoader` 里同一张表的条目可以互相引用，标签引用先登记、读完标签再绑定
+    /// （绑不上的冻结时报错）。加载期间按这一份查，不看线程绑定的世界。
+    ///
+    /// In vanilla `RegistryDataLoader` entries of one table may refer to each other, and tag
+    /// references are registered first and bound once tags are read (unbound ones fail the
+    /// freeze). While loading, lookups use this instead of the thread's bound world.
+    static LOADING: RefCell<Option<Loading>> = const { RefCell::new(None) };
+}
+
+/// 以 `keys` 为对话框表、`tags` 为对话框标签跑 `run`：加载数据包里的对话框时用。
+///
+/// Run `run` with `keys` as the dialog table and `tags` as the dialog tags, for loading a pack's
+/// dialogs.
+pub fn with_loading_table<T>(keys: Vec<String>, tags: Vec<String>, run: impl FnOnce() -> T) -> T {
+    let previous = LOADING.replace(Some(Loading { keys, tags }));
+    let result = run();
+    LOADING.set(previous);
+    result
+}
+
+/// 这个键在对话框表里：正在加载的表，否则是当前世界的表（没有包改动时是核心表）。
+///
+/// Whether the key is in the dialog table: the one being loaded, otherwise the bound world's
+/// (the core table when no pack changed it).
+fn is_registered(name: &str) -> bool {
+    LOADING
+        .with_borrow(|loading| {
+            loading
+                .as_ref()
+                .map(|loading| loading.keys.iter().any(|key| key == name))
+        })
+        .unwrap_or_else(|| registered_id(name).is_some())
+}
+
+/// 对话框在当前世界同步表里的线上编号。
+///
+/// A dialog's wire id in the bound world's synchronized table.
+pub(crate) fn registered_id(name: &str) -> Option<i32> {
+    mc_bamboo_data::world_registries::id_of("minecraft:dialog", name).map(|id| id as i32)
 }
 
 fn has_dialog_tag(name: &str) -> bool {
-    mc_bamboo_data::active_tags()
-        .find("minecraft:dialog", name)
-        .is_some()
+    LOADING
+        .with_borrow(|loading| {
+            loading
+                .as_ref()
+                .map(|loading| loading.tags.iter().any(|tag| tag == name))
+        })
+        .unwrap_or_else(|| {
+            mc_bamboo_data::active_tags()
+                .find("minecraft:dialog", name)
+                .is_some()
+        })
 }
 
 fn action_name(tag: &Tag) -> Result<&'static str, DecodeError> {

@@ -36,6 +36,16 @@
 
 导出时，键全是环境属性 ID 的复合标签按键排序，再依次放进新的 `CompoundTag`。写出仍按桶序，同桶的键按键的顺序排列。其余复合标签都是记录 codec 按字段声明顺序放入的，本身确定，导出保持官方原样。客户端把复合标签读进 `HashMap` 再按键解码，条目顺序不影响结果；官方服务端每次启动本来也会发出不同的顺序。本端以后编码这三张表时，把这些映射的键排好序再用 `java_hash::iteration_order`，就和核心帧逐字节相同。`core_attribute_maps_follow_sorted_put_order` 核对核心帧符合这个顺序。
 
+### 环境属性与时间线
+
+`EnvironmentAttributeSystem` 从属性默认值出发，依次叠加维度类型、生物群系、维度标签中的时间线和天气。位置无关的属性跳过群系层。按位置读取时，`natural_mob_spawns` 查方块所在群系，其他属性通常查噪声群系。带空间插值器的采样只对标记为可插值的属性混合邻近群系。时间线按绑定的世界时钟采样，雨和雷只在允许天气的维度生效。
+
+核心包的三个维度都使用村民日程。主世界还使用 `day`、`moon`、`early_game`。服务端用这些轨道计算天光、日光探测器的太阳角、月相与区域难度、地表史莱姆、巡逻队、村民日程、怪物日晒、蜜蜂归巢、猫的礼物、嘎枝、眼眸花和海龟蛋孵化。快乐恶魂检查云色的透明度和云层高度。核心维度中只有主世界有可见的云，云底高 192.33、厚 4 格。
+
+配置阶段的 `registry_data` 通过 `EnvironmentAttributeMap.filterSyncable` 和 `Timeline.filterSyncableTracks` 保留全部 24 个 `visual`、4 个 `audio` 属性，以及 `gameplay` 下的 `sky_light_level`、`water_evaporates`、`fast_lava`、`piglins_zombify` 和 `creaking_active`。客户端确认了核心包时复用本地定义，否则读网络数据。游戏中客户端按同步的区块群系、时钟和天气计算天空、雾、云、光照颜色、粒子、背景音乐和环境音。
+
+GameTest 的 `timeline_attributes` 只替换测试所在维度的服务端属性系统。每个定义从默认层重新构造，在天气之后按列表追加时间线。重复的 `day` 会再次将天光等级乘以昼夜系数。结束和中止时按相反顺序还原，客户端不会收到临时注册表或额外的天空包。这里支持核心的四条时间线，自定义注册表的加载和同步仍按本页的接入表范围处理。
+
 ## 通过实际连接核对核心包
 
 在只启用 vanilla 的存档上，分别发送完整回执和空回执。捕获实际连接收到的帧，在独立进程中以相同的包选择重新编码并回读。下列原始差异是同一轮实测。
@@ -53,12 +63,15 @@
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有两张表按包的内容生效，称为接入表。
+目前有三张玩家看得见的表按包的内容生效，称为接入表（另有 GameTest 的 `test_instance` 和 `test_environment` 两张）。
 
 | 表 | 服务端读者 |
 |---|---|
 | `painting_variant` | 画的尺寸和面积、放置时的候选、存档里的 `variant` 键、实体元数据和物品组件里的 ID、`#painting_variant/*` 的成员 ID |
 | `chat_type` | 玩家聊天、`/say`、`/me`、`/msg`、`/teammsg` 包里的类型 ID；服务端日志和 RCON 文本所用的装饰 |
+| `dialog` | `/dialog show`、告示牌和文本组件里 `show_dialog` 发的编号；内联对话框、`dialog_list` 里对注册对话框的引用；`#dialog/*` 的成员 ID |
+
+对话框按官方 `Dialog.DIRECT_CODEC`（加载和网络同步用的都是它）校验和整理，服务端只记键。同一张表的条目可以互相引用；`#` 标签引用要是内置标签或选中的包里定义了的标签，否则这条定义报错（官方在冻结时报 `Unbound tags`）。用 `RegistryConfigurationOracle check` 核对过加了三个对话框（`notice`、引用同表条目的 `dialog_list`、`confirmation`）的包：确认回执 435 条、3 条带 NBT，对话框表的原始帧和官方逐字节相同。
 
 接入表的定义按官方直接 codec 的形状校验。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
 
@@ -123,7 +136,7 @@
 
 ## 复现
 
-在包含 26.3 内层归档与所需依赖的类路径中运行 `tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java`。工作目录用本工作树的临时目录。参数依次是 `record|check`、世界的 datapacks 目录、帧目录、从低到高的选中包 ID。例如第一次传 `record datapacks plain-a vanilla`，另开进程传 `check datapacks plain-a vanilla`；也可另录 `plain-b` 保留两次的原始字节。目录包选择 `vanilla file/paint`，zip 选择 `vanilla file/paint.zip`。`confirmed.frames` 和 `unconfirmed.frames` 分别保存两种回执的原始未压缩帧。
+在包含 26.3 内层归档与所需依赖的类路径中运行 `tools/mc-bamboo-vanilla/java/RegistryConfigurationOracle.java`。工作目录用本工作树的临时目录。参数依次是 `record|check`、世界的 datapacks 目录、帧目录、从低到高的选中包 ID。例如第一次传 `record datapacks plain-a vanilla`，另开进程传 `check datapacks plain-a vanilla`；也可另录 `plain-b` 保留两次的原始字节。目录包选择 `vanilla file/paint`，zip 选择 `vanilla file/paint.zip`。`confirmed.frames` 和 `unconfirmed.frames` 分别保存两种回执的原始未压缩帧，`play_tags.frame` 是 Play 阶段 `/reload` 之后的 `update_tags`（官方用 `GameProtocols` 的客户端编码器编 `PlayerList.reloadResources` 发的那个包）。
 
 本端的帧由一个默认不跑的测试抓取。`REGISTRY_CAPTURE_WORLD` 指向已经放好 `datapacks/` 的世界目录，`REGISTRY_CAPTURE_OUT` 是输出目录，`REGISTRY_CAPTURE_PORT` 缺省 34782。
 
@@ -132,4 +145,4 @@ REGISTRY_CAPTURE_WORLD=<世界目录> REGISTRY_CAPTURE_OUT=<帧目录> \
   cargo test -p mc-bamboo-server --test registry_packs capture_configuration_frames -- --ignored
 ```
 
-随后对同一个帧目录运行 `check`，包选择与世界启用的一致。
+抓取测试在两次配置之后让一名玩家进服，再从控制台 `/reload`，把这名玩家收到的 Play 阶段 `update_tags` 写进 `play_tags.frame`。随后对同一个帧目录运行 `check`，包选择与世界启用的一致；`check` 对 `play_tags.frame` 也只把两层标签映射按键排序后逐字节比较。

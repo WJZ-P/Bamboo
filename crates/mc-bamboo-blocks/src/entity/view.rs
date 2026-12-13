@@ -19,6 +19,10 @@ use super::ctx::{BlockView, PlayerView};
 /// 算阶段要用的只读事实。所有字段按值传入，视图不借用世界。
 #[derive(Debug, Clone, Copy)]
 pub struct ViewFacts {
+    /// 记录实体相交。 / Record inside checks.
+    pub debug_intersections: bool,
+    /// 记录寻路现场。 / Capture path search data.
+    pub debug_paths: bool,
     pub min_y: i32,
     pub max_y: i32,
     pub rules: BlockGameRules,
@@ -46,6 +50,8 @@ pub struct ViewFacts {
     pub baby_villager_activity: crate::entity::mob::brain::Activity,
     /// 主世界时钟的整数刻（`getOverworldClockTime()`），区域难度和月相读它。
     pub clock_ticks: i64,
+    /// 当前维度的时间线快照。 / Timeline snapshot for the current dimension.
+    pub timelines: crate::sky::Timelines,
     /// `getSeaLevel()`：噪声主世界 63，超平坦 -63。
     ///
     /// `getSeaLevel()`: 63 for the noise overworld, -63 for superflat.
@@ -55,6 +61,8 @@ pub struct ViewFacts {
 impl Default for ViewFacts {
     fn default() -> Self {
         Self {
+            debug_paths: false,
+            debug_intersections: false,
             min_y: -64,
             max_y: 319,
             rules: BlockGameRules::vanilla(),
@@ -68,6 +76,7 @@ impl Default for ViewFacts {
             villager_activity: crate::sky::villager_activity(0),
             baby_villager_activity: crate::sky::baby_villager_activity(0),
             clock_ticks: 0,
+            timelines: crate::sky::Timelines::of(&mc_bamboo_data::dimension::OVERWORLD),
             sea_level: 63,
         }
     }
@@ -489,6 +498,14 @@ impl<T: BlockSource> SourceView<T> {
 }
 
 impl<T: BlockSource> BlockView for SourceView<T> {
+    fn debug_intersections(&self) -> bool {
+        self.0.facts().debug_intersections
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.0.facts().debug_paths
+    }
+
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
         self.0.player_on_climbable(player)
     }
@@ -776,6 +793,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.poi_is_close_to_village(pos, sections)
     }
 
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.0.facts().timelines
+    }
+
     fn sky_darken(&self) -> i32 {
         self.0.facts().sky_darken
     }
@@ -823,7 +844,7 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn bees_stay_in_hive(&self, _pos: BlockPos) -> bool {
         let facts = self.0.facts();
-        crate::sky::bees_stay_in_hive_in(self.0.dimension(), facts.clock_ticks)
+        (facts.timelines.has_day() && crate::sky::bees_stay_in_hive(facts.clock_ticks))
             || facts.weather.rain_level > 0.0
             || facts.weather.thunder_level > 0.0
     }
@@ -909,7 +930,7 @@ impl<T: BlockSource> BlockView for SourceView<T> {
             self.difficulty(),
             clock,
             self.0.inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            crate::sky::moon_brightness_in(self.0.dimension(), clock),
+            self.timelines().moon_brightness(clock),
         )
     }
 }
@@ -976,6 +997,24 @@ impl BlockSource for FlatSource {
 mod precipitation_tests {
     use super::*;
     use crate::{World, entity::ctx::BlockView, testing::TestLevel, ticks::BlockTicks};
+
+    #[test]
+    fn timeline_cloud_intersection_uses_the_dimension_height_and_alpha() {
+        use mc_bamboo_data::dimension::{END, NETHER, OVERWORLD};
+        let bottom = f64::from(192.33_f32);
+        let top = f64::from(192.33_f32 + 4.0);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        for dimension in [&OVERWORLD, &NETHER, &END] {
+            level.dimension = dimension;
+            let world = World::new(&mut level, &mut ticks);
+            let visible = dimension.dim == OVERWORLD.dim;
+            assert!(!world.is_in_clouds(bottom - 4.001, 4.0));
+            assert_eq!(world.is_in_clouds(bottom - 4.0, 4.0), visible);
+            assert_eq!(world.is_in_clouds(top, 4.0), visible);
+            assert!(!world.is_in_clouds(top + 0.001, 4.0));
+        }
+    }
 
     /// `Level.precipitationAt(pos) != NONE`：要下雨、看得见天、不低于 `MOTION_BLOCKING`
     /// 高度图，群系还得降水。精确世界和算阶段的只读视图答案一样；晴天和压在方块下面都不算。

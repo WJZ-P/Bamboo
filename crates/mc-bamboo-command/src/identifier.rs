@@ -72,7 +72,7 @@ fn read_greedy(reader: &mut StringReader) -> String {
 }
 
 /// 官方 `Identifier.isAllowedInIdentifier`。
-fn is_allowed_in_identifier(character: char) -> bool {
+pub(crate) fn is_allowed_in_identifier(character: char) -> bool {
     character.is_ascii_lowercase()
         || character.is_ascii_digit()
         || matches!(character, '_' | ':' | '/' | '.' | '-')

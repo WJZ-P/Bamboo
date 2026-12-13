@@ -7493,24 +7493,11 @@ fn hurt_sounds(
     let mut out = Vec::new();
     for (_, mob_events) in events {
         for event in mob_events {
-            if let mc_bamboo_blocks::entity::mob::MobEvent::Sound {
-                sound,
-                volume,
-                pitch,
-                position,
-                hostile,
-                ..
-            } = event
-            {
+            if let Some((sound, source, position, volume, pitch)) = event.heard() {
                 let id = i32::from(mc_bamboo_data::sounds::sound_event(sound));
-                let source = if *hostile {
-                    mc_bamboo_data::sounds::HOSTILE
-                } else {
-                    mc_bamboo_data::sounds::NEUTRAL
-                }
-                .id();
+                let source = source.id();
                 if wanted(id, source) {
-                    out.push(row(id, source, *position, *volume, *pitch));
+                    out.push(row(id, source, position, volume, pitch));
                 }
             }
         }
@@ -7681,6 +7668,7 @@ fn try_sleep(level: &mut MobLevel, ticks: &mut BlockTicks, case: &Case, head: Bl
         may_build: true,
         prevents_block_drops: creative,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     };
     let hit = BlockHit {

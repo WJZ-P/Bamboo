@@ -869,6 +869,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::SignChanged { .. } => 6,
         Effect::SignWaxed { .. } => 7,
         Effect::OpenSignEditor { .. } => 8,
+        Effect::SignClickCommands { .. } => 73,
         Effect::Sound { .. } => 9,
         Effect::LevelEvent { .. } => 10,
         Effect::GlobalLevelEvent { .. } => 39,
@@ -887,6 +888,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::UpdateSleepingPlayerList => 63,
         Effect::StructureBlockPlaced { .. } => 64,
         Effect::StructureBlockSignal { .. } => 65,
+        Effect::TestBlockLog { .. } => 72,
         Effect::HurtPlayer { .. } => 20,
         Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
@@ -922,6 +924,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::TakeItemEntity { .. } => 60,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
+        Effect::FallingBlockLanded { .. } => 71,
         Effect::FallingBlockData { .. } => 46,
         Effect::AwardCustomStat { .. } => 47,
         Effect::ExtinguishPlayer { .. } => 48,
@@ -957,6 +960,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
         }
+        Effect::FallingBlockLanded { entity, pos, state } => {
+            (entity, pos, state.0).hash(&mut hasher);
+        }
         Effect::FallingBlockData { pos, ref data } => {
             pos.hash(&mut hasher);
             format!("{data:?}").hash(&mut hasher);
@@ -979,7 +985,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::ConduitChanged { pos }
         | Effect::ShelfChanged { pos }
         | Effect::OpenCommandBlock { pos }
-        | Effect::StructureBlockPlaced { pos } => pos.hash(&mut hasher),
+        | Effect::StructureBlockPlaced { pos }
+        | Effect::TestBlockLog { pos } => pos.hash(&mut hasher),
         Effect::StructureBlockSignal { pos, powered } => {
             pos.hash(&mut hasher);
             powered.hash(&mut hasher);
@@ -992,6 +999,15 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::OpenSignEditor { pos, slot } => {
             pos.hash(&mut hasher);
             (slot as u8).hash(&mut hasher);
+        }
+        Effect::SignClickCommands {
+            pos,
+            slot,
+            filtering,
+        } => {
+            pos.hash(&mut hasher);
+            (slot as u8).hash(&mut hasher);
+            filtering.hash(&mut hasher);
         }
         Effect::Sound {
             sound,
@@ -1540,8 +1556,17 @@ pub fn entity_time_facts(entity: &dyn BlockEntity, _now: i64) -> u64 {
 
 fn hash_sign(content: &SignContent) -> u64 {
     let mut hasher = StableHasher::new();
-    content.front.messages.hash(&mut hasher);
-    content.back.messages.hash(&mut hasher);
+    // 行是 NBT，按网络字节算。 / Lines are NBT; hash their network bytes.
+    let mut bytes = Vec::new();
+    for text in [&content.front, &content.back] {
+        for filtered in [false, true] {
+            for line in text.messages(filtered) {
+                line.write_network(&mut bytes);
+            }
+        }
+    }
+    bytes.hash(&mut hasher);
+    content.allow_op_features.hash(&mut hasher);
     (content.front.color as u8).hash(&mut hasher);
     (content.back.color as u8).hash(&mut hasher);
     content.front.glowing.hash(&mut hasher);
@@ -1641,6 +1666,38 @@ impl LevelSideState for Recording<'_> {
     fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
         self.redstone_write(Some(pos), 13, (13_u8, ticks));
         self.level.set_jukebox_ticks(pos, ticks);
+    }
+
+    fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_test_block_powered(pos);
+        self.read(Some(pos), K_REDSTONE, (14_u8, value));
+        self.guarded_read(
+            ReadMethod::Redstone(Some(pos), 14),
+            Some(pos),
+            (14_u8, value),
+        );
+        value
+    }
+
+    fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.redstone_write(Some(pos), 14, (14_u8, powered));
+        self.level.set_test_block_powered(pos, powered);
+    }
+
+    fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        let value = self.level.is_test_block_triggered(pos);
+        self.read(Some(pos), K_REDSTONE, (15_u8, value));
+        self.guarded_read(
+            ReadMethod::Redstone(Some(pos), 15),
+            Some(pos),
+            (15_u8, value),
+        );
+        value
+    }
+
+    fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.redstone_write(Some(pos), 15, (15_u8, triggered));
+        self.level.set_test_block_triggered(pos, triggered);
     }
 
     fn crafter_disabled(&self, pos: BlockPos) -> u16 {
@@ -3548,6 +3605,12 @@ impl Level for Recording<'_> {
     fn snow_golem_melts(&self, pos: BlockPos) -> bool {
         let value = self.level.snow_golem_melts(pos);
         self.fact(Some(pos), 31, value);
+        value
+    }
+
+    fn timelines(&self) -> crate::sky::Timelines {
+        let value = self.level.timelines();
+        self.time(48, value);
         value
     }
 

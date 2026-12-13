@@ -571,18 +571,26 @@ impl Behavior {
     }
 }
 
-/// `level.playSound(null, body, sound, NEUTRAL, volume, pitch)`：不看 `isSilent`。
+/// `level.playSound(null, body, sound, NEUTRAL, volume, pitch)`：挂在实体身上的音效
+/// （`sound_entity`），不看 `isSilent`。
 ///
-/// `level.playSound(null, body, sound, NEUTRAL, volume, pitch)`, which ignores `isSilent`.
+/// `level.playSound(null, body, sound, NEUTRAL, volume, pitch)`: a sound attached to the
+/// entity (`sound_entity`), which ignores `isSilent`.
 pub(super) fn level_sound(cx: &mut Cx, sound: &'static str, volume: f32, pitch: f32) {
-    cx.mob.events.push(MobEvent::Sound {
-        sound,
-        volume,
-        pitch,
-        position: cx.me.position,
-        hostile: false,
-        seed: None,
-    });
+    level_sound_from(cx, sound, mc_bamboo_data::sounds::NEUTRAL, volume, pitch);
+}
+
+/// [`level_sound`]，音源另给（青蛙产卵是 `BLOCKS`）。
+///
+/// [`level_sound`] with an explicit source (laying frogspawn uses `BLOCKS`).
+pub(super) fn level_sound_from(
+    cx: &mut Cx,
+    sound: &'static str,
+    source: mc_bamboo_data::sounds::SoundSource,
+    volume: f32,
+    pitch: f32,
+) {
+    super::living::entity_sound(cx.me, cx.mob, sound, source, volume, pitch, None);
 }
 
 // ---- LongJumpMidJump ----
@@ -1626,14 +1634,15 @@ pub(crate) fn play_eating_sound(me: &Entity, mob: &mut Mob, level_float: f32) {
     } else {
         "minecraft:entity.goat.eat"
     };
-    mob.events.push(MobEvent::Sound {
+    super::living::entity_sound(
+        me,
+        mob,
         sound,
-        volume: 1.0,
-        pitch: 0.8 + level_float * (1.2 - 0.8),
-        position: me.position,
-        hostile: false,
-        seed: None,
-    });
+        mc_bamboo_data::sounds::NEUTRAL,
+        1.0,
+        0.8 + level_float * (1.2 - 0.8),
+        None,
+    );
 }
 
 /// 山羊的叫声：尖叫山羊各有一套。

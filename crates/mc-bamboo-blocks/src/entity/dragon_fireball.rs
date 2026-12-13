@@ -60,6 +60,7 @@ pub struct DragonFireball {
 impl DragonFireball {
     pub(crate) fn public(&self) -> DragonFireballPublic {
         DragonFireballPublic {
+            acceleration_power: self.acceleration_power,
             owner: self.owner,
             pitch: self.pitch,
             needs_sync: self.needs_sync,
@@ -73,6 +74,8 @@ impl DragonFireball {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DragonFireballPublic {
+    /// 随速度一起同步的加速度。 / Acceleration sent with velocity updates.
+    pub acceleration_power: f64,
     pub owner: Option<EntityUid>,
     pub pitch: f32,
     pub needs_sync: bool,

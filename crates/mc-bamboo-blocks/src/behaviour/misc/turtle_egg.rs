@@ -57,8 +57,12 @@ impl Behaviour for TurtleEgg {
     /// `randomTick`: one `nextFloat` for the hatch chance, then advance `HATCH` on sand;
     /// the third stage hatches `EGGS` baby turtles.
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
-        let chance =
-            crate::sky::turtle_egg_hatch_chance_in(world.dimension(), world.level().clock_ticks());
+        // 环境属性 `TURTLE_EGG_HATCH_CHANCE` 白天是 0.002；`Timelines` 在夜里把它顶到 1.0。
+        // The environment attribute is 0.002 by day; `Timelines` raises it to 1.0 at night.
+        let chance = world
+            .level()
+            .timelines()
+            .turtle_egg_hatch_chance(world.level().clock_ticks());
         if !(chance > 0.0 && world.random().next_float() < chance) {
             return;
         }
@@ -273,11 +277,14 @@ mod tests {
 
     #[test]
     fn turtle_egg_uses_the_day_clock_even_when_game_time_is_in_the_hatch_window() {
-        let (mut level, mut ticks, egg) = night_egg(1, 0);
-        level.clock_ticks = 6_000;
-        ticks.set_time(21_500);
-        egg.random_tick(&mut World::new(&mut level, &mut ticks), EGG_POS);
-        assert_eq!(level.get(EGG_POS), egg);
+        for (eggs, clock) in [(1, 6_000), (2, 0)] {
+            let (mut level, mut ticks, egg) = night_egg(eggs, 0);
+            level.clock_ticks = clock;
+            ticks.set_time(21_500);
+            egg.random_tick(&mut World::new(&mut level, &mut ticks), EGG_POS);
+            assert_eq!(level.get(EGG_POS), egg);
+            assert!(level.entities().is_empty());
+        }
     }
 
     #[test]

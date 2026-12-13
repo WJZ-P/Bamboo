@@ -133,7 +133,8 @@ if [ -z "$PROBE_CONFIG" ]; then
     fi
 fi
 
-TMP=$(mktemp -d "${TMPDIR:-/tmp}/bamboo-probe.XXXXXX")
+mkdir -p "$TREE/target" || exit 1
+TMP=$(mktemp -d "$TREE/target/bamboo-probe.XXXXXX") || exit 1
 WORLD="$TMP/world"
 REGION="$WORLD/dimensions/minecraft/overworld/region"
 PRISTINE="$TMP/pristine-region"
@@ -156,7 +157,18 @@ JSON
 # ops.json, so vanilla `DedicatedServer.isUnderSpawnProtection` would refuse its right click
 # on the crafting table at spawn (only `build.spawn_protection`). The probe is calibrated
 # without spawn protection, so pin 0.
-cat > "$TMP/server.properties" <<'PROPS'
+mkdir "$TMP/codeofconduct" || exit 1
+printf 'Play fair.\nRespect others.\n' > "$TMP/codeofconduct/en_us.txt"
+export BAMBOO_PROBE_PROPERTIES="$TMP/server.properties"
+# 管理监听只绑定本机，避开两次游戏监听。 / Keep management on loopback and off both game ports.
+MANAGEMENT_PORT=$((PORT + 2))
+if [ "$MANAGEMENT_PORT" -gt 65535 ]; then MANAGEMENT_PORT=$((PORT - 2)); fi
+cat > "$TMP/server.properties" <<PROPS
+enable-code-of-conduct=true
+management-server-enabled=true
+management-server-host=127.0.0.1
+management-server-port=$MANAGEMENT_PORT
+management-server-tls-enabled=false
 online-mode=false
 motd=A Bamboo Server
 bug-report-link=https://example.invalid/bugs
@@ -380,5 +392,4 @@ if [ -n "${KEEP:-}" ]; then
 else
     rm -rf "$TMP"
 fi
-rm -rf "$TREE/crates/mc-bamboo-protocol/logs"
 exit "$status"

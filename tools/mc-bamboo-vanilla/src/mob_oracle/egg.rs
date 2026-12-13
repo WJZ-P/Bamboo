@@ -438,6 +438,7 @@ impl SpawnEggDataCase {
                 may_build: true,
                 prevents_block_drops: false,
                 can_use_game_master_blocks: false,
+                text_filtering: false,
                 respawn: None,
             };
             let outcome = mc_bamboo_blocks::use_item_with_stack(
@@ -488,6 +489,7 @@ impl SpawnEggDataCase {
                 may_build: true,
                 prevents_block_drops: false,
                 can_use_game_master_blocks: false,
+                text_filtering: false,
                 respawn: None,
             };
             let hit = BlockHit {

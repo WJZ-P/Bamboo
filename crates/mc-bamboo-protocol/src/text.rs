@@ -15,7 +15,7 @@ impl Component {
     /// 取出内部标签。深标签接着要 [`Tag::release`]，不能靠自动 `Drop`。
     ///
     /// Take the inner tag. A deep tag must then be [`Tag::release`]d.
-    pub(crate) fn into_tag(self) -> Tag {
+    pub fn into_tag(self) -> Tag {
         self.0
     }
 
@@ -368,6 +368,88 @@ fn with_decimal_point(text: String) -> String {
     } else {
         format!("{text}.0")
     }
+}
+
+/// 专用服务端的语言表，第一次用到时解开。 / The dedicated server language, parsed on first use.
+static LANGUAGE: std::sync::LazyLock<std::collections::HashMap<String, String>> =
+    std::sync::LazyLock::new(|| {
+        serde_json::from_str(mc_bamboo_data::SERVER_LANGUAGE).expect("内置语言表应为字符串映射")
+    });
+
+/// 官方 `Component.getString()`：按专用服务端的语言表（`en_us`）展开翻译，拼出纯文本。
+/// 计分板、选择器和 NBT 这些没展开的内容是空的。
+///
+/// Vanilla `Component.getString()`: translations resolved with the dedicated server language
+/// (`en_us`), flattened to plain text. Unresolved score, selector and NBT contents are empty.
+pub fn append_string(tag: &Tag, out: &mut String) {
+    match tag {
+        Tag::String(s) => out.push_str(s),
+        Tag::Byte(v) => out.push_str(&v.to_string()),
+        Tag::Short(v) => out.push_str(&v.to_string()),
+        Tag::Int(v) => out.push_str(&v.to_string()),
+        Tag::Long(v) => out.push_str(&v.to_string()),
+        Tag::Float(v) => out.push_str(&v.to_string()),
+        Tag::Double(v) => out.push_str(&v.to_string()),
+        Tag::List(rows) => rows.iter().for_each(|row| append_string(row, out)),
+        Tag::Compound(rows) => {
+            let field = |key| rows.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+            if let Some(Tag::String(key)) = field("translate") {
+                let fallback = match field("fallback") {
+                    Some(Tag::String(s)) => s,
+                    _ => key,
+                };
+                let format = LANGUAGE.get(key).unwrap_or(fallback);
+                let args = match field("with") {
+                    Some(Tag::List(args)) => args.as_slice(),
+                    _ => &[],
+                };
+                let start = out.len();
+                if format_into(format, args, out).is_none() {
+                    out.truncate(start);
+                    out.push_str(format);
+                }
+            } else if let Some(text) = field("text").or_else(|| field("keybind")) {
+                append_string(text, out);
+            }
+            if let Some(extra) = field("extra") {
+                append_string(extra, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn format_into(mut pattern: &str, args: &[Tag], out: &mut String) -> Option<()> {
+    let mut sequential = 0;
+    while let Some((prefix, mut tail)) = pattern.split_once('%') {
+        out.push_str(prefix);
+        if let Some(rest) = tail.strip_prefix('%') {
+            out.push('%');
+            pattern = rest;
+            continue;
+        }
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        let index = if digits != 0 && tail[digits..].starts_with('$') {
+            let index = tail[..digits].parse::<usize>().ok()?.checked_sub(1)?;
+            tail = &tail[digits + 1..];
+            index
+        } else {
+            sequential += 1;
+            sequential - 1
+        };
+        let width = tail
+            .bytes()
+            .take_while(|b| b.is_ascii_digit() || *b == b'.')
+            .count();
+        let (specifier, rest) = tail[width..].split_at_checked(1)?;
+        if !matches!(specifier, "d" | "f") && !(width == 0 && specifier == "s") {
+            return None;
+        }
+        append_string(args.get(index)?, out);
+        pattern = rest;
+    }
+    out.push_str(pattern);
+    Some(())
 }
 
 #[cfg(test)]

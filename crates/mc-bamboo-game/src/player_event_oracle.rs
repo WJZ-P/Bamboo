@@ -1074,7 +1074,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     )));
             } else if block.is_a(mc_bamboo_data::BlockAncestor::SignBlock) {
                 let mut sign = mc_bamboo_core::sign::SignContent::default();
-                sign.front.messages[0] = "A".to_owned();
+                sign.front.messages[0] = mc_bamboo_nbt::Tag::String("A".to_owned());
                 sign.front.glowing = flag(scene, "glowingSign")?;
                 region.chunks.set_sign(pos, sign);
             }

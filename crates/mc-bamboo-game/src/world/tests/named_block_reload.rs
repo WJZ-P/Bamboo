@@ -245,6 +245,7 @@ fn break_and_collect(server: &mut Harness) -> Vec<ItemStack> {
         may_build: true,
         prevents_block_drops: false,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     };
     let region = server.region();
@@ -435,31 +436,39 @@ fn op_only_block_entity_data_needs_a_game_master() {
     assert!(record.automatic, "auto came from block_entity_data");
     server.shut_down();
 
-    let sign = || {
-        stack(
-            items::OAK_SIGN,
-            block_entity_type::SIGN,
-            vec![("is_waxed".to_owned(), Tag::Byte(1))],
-        )
-    };
-    let waxed = |server: &mut Harness| {
-        let Ok(Tag::Compound(entries)) =
-            crate::region::block_entity_cell::read(server.region(), AT)
-        else {
-            panic!("the sign has a block entity");
-        };
-        entries
-            .iter()
-            .any(|(key, value)| key == "is_waxed" && *value == Tag::Byte(1))
-    };
-    let mut server = Harness::new(2);
-    place(&mut server, sign(), false);
-    assert!(!waxed(&mut server), "a plain player's sign skips the tag");
-    server.shut_down();
-    let mut server = Harness::new(2);
-    place(&mut server, sign(), true);
-    assert!(waxed(&mut server), "an operator's sign takes the tag");
-    server.shut_down();
+    // 告示牌先按权限读自定义数据，再由 WAXED 组件覆盖 is_waxed。
+    // Sign data is permission-gated, then the WAXED component overwrites is_waxed.
+    for op in [false, true] {
+        for waxed in [false, true] {
+            let mut sign = stack(
+                items::OAK_SIGN,
+                block_entity_type::SIGN,
+                vec![
+                    ("allow_op_features".to_owned(), Tag::Byte(1)),
+                    ("is_waxed".to_owned(), Tag::Byte(1)),
+                ],
+            );
+            if waxed {
+                let mut patch = sign.patch();
+                patch.put(
+                    mc_bamboo_data::registries::data_component_type::WAXED,
+                    PatchEntry::Set(ComponentValue::Waxed),
+                );
+                (sign.added, sign.removed) = patch.to_opaque();
+            }
+            let mut server = Harness::new(2);
+            place(&mut server, sign, op);
+            let Ok(Tag::Compound(entries)) =
+                crate::region::block_entity_cell::read(server.region(), AT)
+            else {
+                panic!("the sign has a block entity");
+            };
+            let field = |key: &str| entries.iter().find(|(name, _)| name == key).map(|(_, v)| v);
+            assert_eq!(field("allow_op_features"), op.then_some(&Tag::Byte(1)));
+            assert_eq!(field("is_waxed"), Some(&Tag::Byte(i8::from(waxed))));
+            server.shut_down();
+        }
+    }
 }
 
 /// 熔炉一类和酿造台放下时把物品 `container` 组件里的东西抄进格子（官方

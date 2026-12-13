@@ -387,6 +387,10 @@ fn install(
     region.redstone.insert_chunk(memory, now);
     if matches!(name, "minecraft:sign" | "minecraft:hanging_sign") {
         region.chunks.set_sign(pos, decode_sign_content(incoming));
+        // 这一格已经在世界里，官方 `loadAdditional` 这时会展开 `allow_op_features` 告示牌的行。
+        // The cell is in the world, so vanilla `loadAdditional` resolves an
+        // `allow_op_features` sign's lines now.
+        crate::sign::resolve_op_lines(region, pos);
     }
 }
 

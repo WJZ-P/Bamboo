@@ -49,7 +49,10 @@ mod pack_create_replay;
 pub use pack_create_replay::{CreationObservation, replay_pack_commands, replay_pack_create};
 pub(crate) mod datapack_suggestions;
 mod dialog;
+mod fetchprofile;
 mod posteffect;
+pub(crate) mod profiling;
+pub(crate) mod test;
 mod waypoint;
 #[cfg(feature = "oracle-samples")]
 pub use dialog::replay_dialog_command;
@@ -77,7 +80,7 @@ pub(crate) mod looking_at;
 mod loot;
 mod particle;
 pub(crate) mod place;
-mod players;
+pub(crate) mod players;
 mod playsound;
 mod plugin_tree;
 pub(crate) mod predicate_view;
@@ -105,8 +108,8 @@ mod teleport;
 
 pub(crate) use command_world::CommandWorld;
 pub(crate) use teleport::{
-    place_player, place_player_at_respawn, snap_player, spectator_teleport,
-    teleport_keeping_rotation_into,
+    PlacedTransition, place_player, place_player_at_respawn, send_teleport_entity, snap_player,
+    spectator_teleport, teleport_keeping_rotation, teleport_keeping_rotation_into,
 };
 pub(crate) use world_border::format_fixed as java_fixed;
 #[cfg(feature = "oracle-samples")]
@@ -118,7 +121,7 @@ pub(crate) mod tick;
 mod tick_replay;
 #[cfg(feature = "oracle-samples")]
 pub use tick_replay::{replay_tick_commands, replay_tick_world};
-mod time;
+pub(crate) mod time;
 mod title;
 mod trigger;
 mod weather;
@@ -127,7 +130,7 @@ mod world_border;
 mod worldgen_replay;
 #[cfg(feature = "oracle-samples")]
 pub use worldgen_replay::replay_worldgen_command;
-mod world_settings;
+pub(crate) mod world_settings;
 
 #[cfg(test)]
 mod parse_fuzz;
@@ -1244,12 +1247,14 @@ fn argument_properties(kind: &ArgumentType) -> ArgumentProperties {
         | ArgumentType::ItemSlots
         | ArgumentType::SwingAnimation
         | ArgumentType::ColumnPos
+        | ArgumentType::Uuid
         | ArgumentType::TemplateRotation
         | ArgumentType::TemplateMirror
         | ArgumentType::Feature => ArgumentProperties::None,
         ArgumentType::ResourceOrTag { registry }
         | ArgumentType::ResourceOrTagKey { registry }
-        | ArgumentType::ResourceKey { registry } => ArgumentProperties::Registry(registry),
+        | ArgumentType::ResourceKey { registry }
+        | ArgumentType::ResourceSelector { registry } => ArgumentProperties::Registry(registry),
     }
 }
 
@@ -2256,6 +2261,8 @@ mod official_tree {
         "setidletimeout",
         "transfer",
         "version",
+        "fetchprofile",
+        "test",
     ];
 
     /// `/data` 整棵树（751 个节点）逐节点和官方报告一致。

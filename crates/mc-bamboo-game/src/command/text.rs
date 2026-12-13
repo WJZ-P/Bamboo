@@ -31,10 +31,11 @@ use crate::{
     scoreboard::Scoreboard,
 };
 
-/// 官方 `ComponentUtils.DEFAULT_SEPARATOR`：灰色、文本是 `","`。
+/// 官方 `ComponentUtils.DEFAULT_SEPARATOR`：灰色、文本是 `DEFAULT_SEPARATOR_TEXT`（`", "`，逗号后有空格）。
 ///
-/// Official `ComponentUtils.DEFAULT_SEPARATOR`: `","`, styled gray.
-const DEFAULT_SEPARATOR: &str = ",";
+/// Official `ComponentUtils.DEFAULT_SEPARATOR`: `DEFAULT_SEPARATOR_TEXT` (`", "`, a comma and a
+/// space), styled gray.
+const DEFAULT_SEPARATOR: &str = ", ";
 
 /// 按官方组件 `Codec` 校验命令里的 SNBT 标签。失败时 `argument.component.invalid`。
 ///
@@ -160,6 +161,92 @@ pub(crate) fn resolve(
         // 校验过的组件树不会走到这里。
         _ => Component::text(""),
     }
+}
+
+/// 官方 `ComponentUtils.resolve` 会抛 `CommandSyntaxException` 的时候：选择器（`selector`
+/// 内容、`nbt` 的 `entity` 来源、`score` 的名字）因为权限不够被拒（`checkPermissions`），或者
+/// `score` 的名字选中了不止一个实体（`ERROR_NOT_SINGLE_ENTITY`）。选择器写错的也算，Bamboo
+/// 的 [`resolve`] 会把这些地方换成空文本，需要「失败就保留原文」的调用方先用这个判断。
+///
+/// When vanilla `ComponentUtils.resolve` throws `CommandSyntaxException`: a selector (the
+/// `selector` content, the `entity` source of `nbt`, the `score` name) refused for lack of
+/// permission (`checkPermissions`), or a `score` name selecting more than one entity
+/// (`ERROR_NOT_SINGLE_ENTITY`). A malformed selector counts too. [`resolve`] turns these into
+/// empty text, so callers that keep the original on failure check this first.
+pub(crate) fn resolve_throws(
+    region: &impl crate::command::command_world::Dims,
+    source: PlayerId,
+    component: &Tag,
+) -> bool {
+    throws(region, source, level_of(region, source), component, 0)
+}
+
+fn throws(
+    region: &impl crate::command::command_world::Dims,
+    source: PlayerId,
+    level: u8,
+    component: &Tag,
+    depth: u32,
+) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    let select = |pattern: &str| {
+        let mut reader = mc_bamboo_command::StringReader::new(pattern);
+        match parse_entity(&mut reader, false, false) {
+            Ok(Value::Entity(selector)) if !reader.can_read() => {
+                select::targets_with(region, source::of(region.here(), source), level, &selector)
+                    .ok()
+            }
+            _ => None,
+        }
+    };
+    let entries = match component {
+        Tag::List(items) => {
+            return items
+                .iter()
+                .any(|item| throws(region, source, level, item, depth + 1));
+        }
+        Tag::Compound(entries) => entries,
+        _ => return false,
+    };
+    if let Some(Tag::String(pattern)) = field(entries, "selector")
+        && select(pattern).is_none()
+    {
+        return true;
+    }
+    if let Some(Tag::Compound(score)) = field(entries, "score")
+        && let Some(name) = string_field(score, "name")
+        && name != "*"
+    {
+        let mut reader = mc_bamboo_command::StringReader::new(&name);
+        // 名字解析不成选择器时按纯名字查分，不抛。
+        // A name that does not parse as a selector is looked up as a plain name.
+        if matches!(
+            parse_entity(&mut reader, false, false),
+            Ok(Value::Entity(_))
+        ) && !reader.can_read()
+            && select(&name).is_none_or(|found| found.len() > 1)
+        {
+            return true;
+        }
+    }
+    if field(entries, "nbt").is_some()
+        && let Some(Tag::String(pattern)) = field(entries, "entity")
+        && select(pattern).is_none()
+    {
+        return true;
+    }
+    let nested = ["extra", "with", "separator", "fallback"]
+        .into_iter()
+        .filter_map(|key| field(entries, key))
+        .chain(field(entries, "hover_event").and_then(hover_text));
+    for child in nested {
+        if throws(region, source, level, child, depth + 1) {
+            return true;
+        }
+    }
+    false
 }
 
 fn hover_text(tag: &Tag) -> Option<&Tag> {
@@ -911,24 +998,37 @@ mod tests {
         );
     }
 
+    /// 官方 `ComponentUtils.DEFAULT_SEPARATOR` 是灰色的 `", "`（`DEFAULT_SEPARATOR_TEXT`）。
+    ///
+    /// Vanilla `ComponentUtils.DEFAULT_SEPARATOR` is a gray `", "` (`DEFAULT_SEPARATOR_TEXT`).
     #[test]
     fn selectors_are_joined_with_the_official_separator() {
-        let (global, region, id) = crate::command::tests::world_with("Kitten", 2);
+        let scene = crate::command::test_support::Scene::new(&[("Kitten", 2), ("Mochi", 0)]);
+        let id = scene.id(0);
         let selector = Tag::Compound(vec![("selector".into(), Tag::String("@a".into()))]);
         let resolved = resolve(
-            global.scoreboard(),
-            &region,
+            &scene.region.global.scoreboard,
+            &scene.region,
             id,
             id,
             Uuid::nil(),
             &selector,
             0,
         );
-        let mut out = Vec::new();
-        resolved.write(&mut out);
-        // 一个目标时不写分隔符；转成标签后检查名字在里面。
-        let text = String::from_utf8_lossy(&out);
-        assert!(text.contains("Kitten"), "{text:?}");
+        assert_eq!(plain_text(&resolved), "Kitten, Mochi");
+        let Tag::Compound(entries) = resolved.tag() else {
+            panic!("选择器展开成复合标签");
+        };
+        let Some((_, Tag::List(extra))) = entries.iter().find(|(key, _)| key == "extra") else {
+            panic!("名字在 extra 里");
+        };
+        assert_eq!(
+            extra[1],
+            Tag::Compound(vec![
+                ("text".into(), Tag::String(", ".into())),
+                ("color".into(), Tag::String("gray".into())),
+            ])
+        );
     }
 
     #[test]

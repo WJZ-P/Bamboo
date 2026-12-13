@@ -141,6 +141,7 @@ impl WitherPattern {
             may_build: true,
             prevents_block_drops: false,
             can_use_game_master_blocks: false,
+            text_filtering: false,
             respawn: None,
         };
         let mut world = World::new(level, ticks);

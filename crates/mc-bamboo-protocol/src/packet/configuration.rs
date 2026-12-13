@@ -20,6 +20,8 @@ const MAX_STRING_CHARS: usize = 32767;
 /// 这里只解码服务端关心的包。其他合法的包归入 `Other`，由调用方忽略。
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConfigurationRequest<'a> {
+    /// 未请求的 Cookie 回应。 / Unsolicited cookie response.
+    CookieResponse,
     /// 客户端确认了哪些内容包，内容是 (命名空间, ID, 版本)。
     SelectKnownPacks(Vec<(&'a str, &'a str, &'a str)>),
     /// 客户端的设置，进入 Play 状态后要用。
@@ -40,6 +42,11 @@ pub enum ConfigurationRequest<'a> {
     Other(i32),
     /// 对话框发来的自定义点击动作。 Custom dialog click action.
     CustomClickAction(crate::packet::dialog::CustomClickAction),
+    /// `ServerboundAcceptCodeOfConductPacket`：玩家同意了行为准则，没有包体。
+    ///
+    /// `ServerboundAcceptCodeOfConductPacket`: the player accepted the code of conduct; no
+    /// body.
+    AcceptCodeOfConduct,
 }
 
 /// `ServerboundResourcePackPacket.Action`，按枚举序号编码。
@@ -93,6 +100,11 @@ impl<'a> ConfigurationRequest<'a> {
     pub fn decode(payload: &'a [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(payload);
         match reader.varint()? {
+            serverbound::COOKIE_RESPONSE => {
+                super::read_cookie_response(&mut reader)?;
+                reader.finish()?;
+                Ok(Self::CookieResponse)
+            }
             serverbound::SELECT_KNOWN_PACKS => {
                 let count = reader.count(MAX_KNOWN_PACKS)?;
                 let mut packs = Vec::with_capacity(count);
@@ -130,6 +142,10 @@ impl<'a> ConfigurationRequest<'a> {
                 let action = super::dialog::CustomClickAction::read(&mut reader)?;
                 reader.finish()?;
                 Ok(Self::CustomClickAction(action))
+            }
+            serverbound::ACCEPT_CODE_OF_CONDUCT => {
+                reader.finish()?;
+                Ok(Self::AcceptCodeOfConduct)
             }
             other => Ok(Self::Other(other)),
         }
@@ -195,6 +211,23 @@ impl ClientboundPacket for ResourcePackPush<'_> {
         if let Some(prompt) = self.prompt {
             prompt.write(out);
         }
+    }
+}
+
+/// `ClientboundCodeOfConductPacket`：配置阶段给玩家看的行为准则，`STRING_UTF8`。
+///
+/// `ClientboundCodeOfConductPacket`: the code of conduct shown during configuration, a
+/// `STRING_UTF8`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CodeOfConduct<'a> {
+    pub text: &'a str,
+}
+
+impl ClientboundPacket for CodeOfConduct<'_> {
+    const ID: i32 = clientbound::CODE_OF_CONDUCT;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_string(out, self.text);
     }
 }
 
@@ -416,6 +449,26 @@ mod tests {
         assert_eq!(
             ConfigurationRequest::decode(&payload),
             Ok(ConfigurationRequest::Other(serverbound::PONG))
+        );
+    }
+
+    /// 行为准则：下行一个 UTF-8 字符串；同意包没有包体，多出的字节是非法包。
+    ///
+    /// Code of conduct: one UTF-8 string down; the accept packet has no body and extra bytes
+    /// are malformed.
+    #[test]
+    fn code_of_conduct_text_and_acceptance_match_the_codecs() {
+        assert_eq!(
+            body(&CodeOfConduct { text: "Be nice" }),
+            [7, b'B', b'e', b' ', b'n', b'i', b'c', b'e']
+        );
+        assert_eq!(CodeOfConduct::ID, 20);
+        assert_eq!(
+            ConfigurationRequest::decode(&[serverbound::ACCEPT_CODE_OF_CONDUCT as u8]),
+            Ok(ConfigurationRequest::AcceptCodeOfConduct)
+        );
+        assert!(
+            ConfigurationRequest::decode(&[serverbound::ACCEPT_CODE_OF_CONDUCT as u8, 0]).is_err()
         );
     }
 

@@ -972,9 +972,9 @@ fn picking_a_sign_with_data_keeps_the_text() {
     let (mut server, client) = settled();
     set_block(&mut server, ABOVE, blocks::OAK_SIGN);
     let mut content = mc_bamboo_core::sign::SignContent::BLANK;
-    content.front.messages[0] = "hello".to_owned();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
     content.front.color = mc_bamboo_core::sign::DyeColor::Red;
-    content.back.messages[3] = "back".to_owned();
+    content.back.messages[3] = mc_bamboo_nbt::Tag::String("back".to_owned());
     content.back.glowing = true;
     content.waxed = true;
     assert!(server.region().chunks.set_sign(ABOVE, content.clone()));
@@ -1040,6 +1040,55 @@ fn picking_a_sign_with_data_retains_only_the_non_component_fields() {
     };
     assert_eq!(data.kind, block_entity_type::SIGN);
     assert_eq!(data.tag, remaining);
+}
+
+#[test]
+fn picked_sign_components_do_not_grant_or_erase_op_features() {
+    use mc_bamboo_core::sign::SignContent;
+    use mc_bamboo_nbt::Tag;
+    let (mut server, client) = settled();
+    set_block(&mut server, ABOVE, blocks::OAK_SIGN);
+    let mut sign = SignContent::BLANK;
+    sign.allow_op_features = true;
+    sign.waxed = true;
+    sign.front.messages[0] = Tag::Compound(vec![
+        (
+            "click_event".into(),
+            Tag::Compound(vec![
+                ("action".into(), Tag::String("run_command".into())),
+                ("command".into(), Tag::String("/say hello".into())),
+            ]),
+        ),
+        ("text".into(), Tag::String("Run".into())),
+        ("bold".into(), Tag::Byte(1)),
+    ]);
+    sign.back.messages[3] = Tag::String("Back".into());
+    assert!(server.region().chunks.set_sign(ABOVE, sign.clone()));
+    let mut picked = ItemStack::new(items::OAK_SIGN, 1);
+    crate::block_items::add_block_data(server.region(), ABOVE, &mut picked);
+    for (mode, level, allowed) in [
+        (GameMode::Creative, 0, false),
+        (
+            GameMode::Survival,
+            mc_bamboo_command::permission::GAMEMASTERS,
+            false,
+        ),
+        (
+            GameMode::Creative,
+            mc_bamboo_command::permission::GAMEMASTERS,
+            true,
+        ),
+    ] {
+        let player = player_mut(&mut server, &client);
+        player.game_mode = mode;
+        player.permission_level = level;
+        server.region().chunks.set_sign(ABOVE, SignContent::BLANK);
+        crate::block_items::apply(server.region(), ABOVE, client.id, &picked);
+        sign.allow_op_features = allowed;
+        let placed = server.region().chunks.sign(ABOVE).unwrap();
+        assert_eq!(placed.allow_op_features, allowed);
+        assert_eq!(placed, sign);
+    }
 }
 
 #[test]

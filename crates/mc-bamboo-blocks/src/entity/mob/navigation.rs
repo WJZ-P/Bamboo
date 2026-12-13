@@ -910,7 +910,7 @@ fn should_target_next_node_in_direction(
     temp: Vec3,
     direct: bool,
 ) -> bool {
-    if path.next_node_index + 1 >= path.node_count() {
+    if path.next_index() + 1 >= path.node_count() {
         return false;
     }
     let bottom_centre = |pos: BlockPos| {
@@ -927,7 +927,7 @@ fn should_target_next_node_in_direction(
     if direct && clear_for_movement(view, mob, temp, path.next_entity_pos(mob.path.width)) {
         return true;
     }
-    let after = bottom_centre(path.nodes[path.next_node_index + 1].pos());
+    let after = bottom_centre(path.nodes[path.next_index() + 1].pos());
     let to_next = next.subtract(temp);
     let to_after = after.subtract(temp);
     let next_length = to_next.length_sqr();

@@ -8,6 +8,7 @@ mod border;
 mod chat;
 mod command;
 mod custom_payload;
+mod debug;
 mod entity;
 mod explosion;
 mod gamerule;
@@ -31,6 +32,7 @@ pub use border::*;
 pub use chat::*;
 pub use command::*;
 pub use custom_payload::*;
+pub use debug::*;
 pub use entity::*;
 pub use explosion::*;
 pub use gamerule::*;
@@ -195,6 +197,17 @@ impl ClientboundPacket for HurtAnimation {
         write_varint(out, self.entity_id);
         write_f32(out, self.yaw);
     }
+}
+
+/// 存档卷剩余空间不足时给管理员的空包。
+/// Empty notification to administrators when the world volume is low on space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowDiskSpaceWarning;
+
+impl ClientboundPacket for LowDiskSpaceWarning {
+    const ID: i32 = clientbound::LOW_DISK_SPACE_WARNING;
+
+    fn write_body(&self, _out: &mut Vec<u8>) {}
 }
 
 /// 进入战斗，官方 `ClientboundPlayerCombatEnterPacket`。没有包体，只发给玩家自己。
@@ -683,6 +696,40 @@ impl ClientboundPacket for GameEvent {
     }
 }
 
+/// 运行中改了模拟距离：官方 `ClientboundSetSimulationDistancePacket`，一个 VarInt。
+///
+/// The simulation distance changed while running: vanilla
+/// `ClientboundSetSimulationDistancePacket`, one VarInt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetSimulationDistance {
+    pub distance: i32,
+}
+
+impl ClientboundPacket for SetSimulationDistance {
+    const ID: i32 = clientbound::SET_SIMULATION_DISTANCE;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.distance);
+    }
+}
+
+/// 运行中改了视距：官方 `ClientboundSetChunkCacheRadiusPacket`，一个 VarInt。
+///
+/// The view distance changed while running: vanilla `ClientboundSetChunkCacheRadiusPacket`,
+/// one VarInt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetChunkCacheRadius {
+    pub radius: i32,
+}
+
+impl ClientboundPacket for SetChunkCacheRadius {
+    const ID: i32 = clientbound::SET_CHUNK_CACHE_RADIUS;
+
+    fn write_body(&self, out: &mut Vec<u8>) {
+        write_varint(out, self.radius);
+    }
+}
+
 /// 告诉客户端以哪个区块为中心加载。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetChunkCacheCenter {
@@ -977,6 +1024,7 @@ mod tests {
             (BlockEntityData::ID, 6),
             (BlockEvent::ID, 7),
             (BlockUpdate::ID, 8),
+            (AddTransientBlock::ID, 37),
             (CommandSuggestions::ID, 15),
             (CommandTree::ID, 16),
             (ContainerClose::ID, 17),
@@ -994,6 +1042,8 @@ mod tests {
             (OpenBook::ID, 59),
             (OpenScreen::ID, 60),
             (OpenSignEditor::ID, 61),
+            (SetSimulationDistance::ID, 113),
+            (GameTestHighlightPos::ID, 41),
             (PongResponse::ID, 63),
             (PlayerInfoRemove::ID, 70),
             (PlayerInfoUpdate::ID, 71),

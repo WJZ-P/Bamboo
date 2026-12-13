@@ -20,5 +20,8 @@ thiserror.workspace = true
 tracing.workspace = true
 
 # 苹果系统上一批区域文件先逐个 `fsync`、再整盘 `F_FULLFSYNC` 一次，见 `anvil::sync_batch`。
-[target.'cfg(target_vendor = "apple")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

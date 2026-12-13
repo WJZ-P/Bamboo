@@ -809,10 +809,10 @@ pub(super) fn check_spawn_rules(world: &World, pos: BlockPos) -> bool {
     let random = world.random();
     let surface_biome = super::spawn::biome_tag_contains(SURFACE_SLIME_BIOMES, world.biome_id(pos));
     if surface_biome && pos.y > 50 && pos.y < 70 {
-        let chance = crate::sky::surface_slime_spawn_chance_in(
-            world.dimension(),
-            world.level().clock_ticks(),
-        );
+        let chance = world
+            .level()
+            .timelines()
+            .surface_slime_spawn_chance(world.level().clock_ticks());
         if random.next_float() < chance && world.max_local_raw_brightness(pos) <= random.next_int(8)
         {
             return valid_spawn_block(world, pos);

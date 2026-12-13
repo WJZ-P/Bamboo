@@ -18,6 +18,7 @@ use crate::{
         select::{self, Target},
         source,
     },
+    entity_tracking::entity_rotation,
     global_port::GlobalPort,
     inbound::PlayerId,
     movement::{self, CommandTeleport},
@@ -376,11 +377,11 @@ fn move_to(world: &mut CommandWorld<'_>, target: Target, absolute: Vec3, plan: R
 /// first (`Player.removeVehicle` for players, `stopRiding` for entities),
 /// then, as `teleportSameDimension` does, carry each passenger over before
 /// placing the entity itself.
-fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) {
+fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: RotationPlan) -> bool {
     match target {
         Target::Player(id) => {
             if crate::plugin::refuses_teleport(region, id, region.dim, absolute) {
-                return;
+                return false;
             }
 
             // `ServerPlayer.teleportTo(..., setCamera = true)`：被传送的旁观者先回到自己的镜头。
@@ -405,17 +406,177 @@ fn move_target(region: &mut Region, target: Target, absolute: Vec3, plan: Rotati
                     0,
                 )
             {
-                return;
+                return false;
             }
             crate::riding::entity_remove_vehicle(
                 region,
                 uid,
                 mc_bamboo_blocks::entity::hooks::RideReason::Other,
             );
-            if let Some(turn) = Turn::of_root(region, uid, &plan) {
+            let before = region
+                .entities
+                .public_at(uid)
+                .map(|public| (public.position, public.on_ground));
+            let turn = Turn::of_root(region, uid, &plan);
+            if let Some(turn) = turn {
                 move_passengers(region, uid, absolute, turn, 0);
             }
             move_entity(region, uid, absolute, plan);
+            if let (Some((from, on_ground)), Some(turn)) = (before, turn) {
+                send_teleport_transition(region, uid, from, on_ground, turn);
+            }
+        }
+    }
+    true
+}
+
+/// 官方 `Entity.sendTeleportTransitionToPlayers`：根实体放好以后，每个（含间接）玩家乘客收到
+/// 一份这个实体的 `teleport_entity`：控制它的那位收到传送本身（位置按相对位是增量、速度为零、
+/// 转向和相对位照命令），其余收到它现在的绝对状态。实体类型没有同步间隔、或者服务端和客户端
+/// 都模拟它的移动（掉落物、经验球、TNT、下落方块、投射物）时，其余看得见它的玩家也收到绝对状态。
+///
+/// Vanilla `Entity.sendTeleportTransitionToPlayers`: once the root entity is placed, every
+/// (direct or indirect) player passenger gets a `teleport_entity` for it: the controlling one
+/// gets the transition itself (positions are deltas on relative bits, zero velocity, the
+/// command's rotation and bits), the others its current absolute state. When the type has no
+/// update interval, or both sides simulate its movement (items, orbs, TNT, falling blocks,
+/// projectiles), the other players seeing it get the absolute state too.
+fn send_teleport_transition(
+    region: &mut Region,
+    uid: i32,
+    from: Vec3,
+    on_ground: bool,
+    turn: Turn,
+) {
+    let Some(to) = region.entities.public_at(uid).map(|public| public.position) else {
+        return;
+    };
+    let offset = |bit: i32, to: f64, from: f64| {
+        if turn.position_bits & bit != 0 {
+            to - from
+        } else {
+            to
+        }
+    };
+    let transition = PlacedTransition {
+        position: Vec3::new(
+            offset(relative::X, to.x, from.x),
+            offset(relative::Y, to.y, from.y),
+            offset(relative::Z, to.z, from.z),
+        ),
+        delta: Vec3::default(),
+        y_rot: turn.y_rot,
+        x_rot: turn.x_rot,
+        relatives: turn.bits(),
+    };
+    send_teleport_entity(region, uid, on_ground, transition);
+}
+
+/// 官方 `PositionMoveRotation.of(transition)` 加上 `transition.relatives()`：控制载具的玩家
+/// 收到的那一份 `teleport_entity` 的内容。标了相对的分量是增量。
+///
+/// Vanilla `PositionMoveRotation.of(transition)` with `transition.relatives()`: what the
+/// player controlling the vehicle gets in `teleport_entity`. Relative components are deltas.
+#[derive(Clone, Copy)]
+pub(crate) struct PlacedTransition {
+    pub(crate) position: Vec3,
+    pub(crate) delta: Vec3,
+    pub(crate) y_rot: f32,
+    pub(crate) x_rot: f32,
+    pub(crate) relatives: i32,
+}
+
+/// `sendTeleportTransitionToPlayers` 的分发：根实体已经放好，`on_ground` 是它的着地标志
+/// （官方 `teleportSetPosition` 不碰这个字段，所以是传送前的值）。
+///
+/// The fan-out of `sendTeleportTransitionToPlayers`: the root entity is already placed and
+/// `on_ground` is its ground flag (vanilla `teleportSetPosition` leaves the field alone, so it
+/// is the value from before the teleport).
+pub(crate) fn send_teleport_entity(
+    region: &mut Region,
+    uid: i32,
+    on_ground: bool,
+    transition: PlacedTransition,
+) {
+    use mc_bamboo_blocks::entity::KindPublic;
+    use mc_bamboo_protocol::packet::play::TeleportEntity;
+    let Some(public) = region.entities.public_at(uid) else {
+        return;
+    };
+    let (y_rot, x_rot) = entity_rotation(public);
+    let current = TeleportEntity {
+        entity_id: uid,
+        position: public.position,
+        delta: public.delta,
+        y_rot,
+        x_rot,
+        relatives: 0,
+        on_ground,
+    };
+    let transition = TeleportEntity {
+        position: transition.position,
+        delta: transition.delta,
+        y_rot: transition.y_rot,
+        x_rot: transition.x_rot,
+        relatives: transition.relatives,
+        ..current
+    };
+    let interval = mc_bamboo_data::entity_types::FACTS
+        .get(usize::try_from(public.kind.entity_type()).unwrap_or(usize::MAX))
+        .map_or(0, |facts| facts.update_interval);
+    let both_sides = matches!(
+        public.kind,
+        KindPublic::FallingBlock { .. }
+            | KindPublic::Tnt { .. }
+            | KindPublic::Item { .. }
+            | KindPublic::ExperienceOrb { .. }
+            | KindPublic::WindCharge(_)
+            | KindPublic::WitherSkull(_)
+            | KindPublic::DragonFireball(_)
+            | KindPublic::ShulkerBullet(_)
+            | KindPublic::FireworkRocket(_)
+            | KindPublic::FishingHook(_)
+            | KindPublic::Arrow(_)
+            | KindPublic::LlamaSpit(_)
+            | KindPublic::Egg(_)
+            | KindPublic::SplashPotion(_)
+            | KindPublic::SmallFireball(_)
+            | KindPublic::LargeFireball(_)
+    );
+    let mut riders = Vec::new();
+    indirect_player_passengers(region, uid, 0, &mut riders);
+    for &rider in &riders {
+        let packet = if crate::riding::controls_vehicle(region, rider, uid) {
+            transition
+        } else {
+            current
+        };
+        region.links.send(rider, &packet);
+    }
+    // `hasUpdateInterval()` 为假就是间隔是 `Integer.MAX_VALUE`（生成表里记成 -1）。
+    // `hasUpdateInterval()` is false for `Integer.MAX_VALUE` (recorded as -1 in the table).
+    if interval == -1 || both_sides {
+        for viewer in region.entity_tracking.seen_by(uid) {
+            if !riders.contains(&viewer) {
+                region.links.send(viewer, &current);
+            }
+        }
+    }
+}
+
+/// 官方 `getIndirectPassengersStream` 里的玩家：每个乘客，接着是它自己的间接乘客。
+///
+/// The players of vanilla `getIndirectPassengersStream`: each passenger, then its own
+/// indirect passengers.
+fn indirect_player_passengers(region: &Region, vehicle: i32, depth: u32, out: &mut Vec<PlayerId>) {
+    if depth >= 64 {
+        return;
+    }
+    for passenger in crate::riding::passengers(region, vehicle) {
+        if passenger < mc_bamboo_blocks::entity::FIRST_ENTITY_ID {
+            out.push(PlayerId(passenger));
+        } else {
+            indirect_player_passengers(region, passenger, depth + 1, out);
         }
     }
 }
@@ -607,16 +768,6 @@ impl Turn {
     }
 }
 
-/// 非玩家实体的（偏航, 俯仰）；没有俯仰的实体按 0。
-///
-/// A non-player entity's (yaw, pitch); entities without a pitch use 0.
-fn entity_rotation(public: &mc_bamboo_blocks::entity::EntityPublic) -> (f32, f32) {
-    match &public.kind {
-        mc_bamboo_blocks::entity::KindPublic::Mob(mob) => (public.yaw, mob.x_rot),
-        _ => (public.yaw, 0.0),
-    }
-}
-
 /// 官方 `teleportSameDimension` 的前半段：载具 `vehicle` 要落到 `destination`，它的每个乘客
 /// （按名单顺序）作为乘客传送到「目的地 + 乘客相对载具的偏移」，乘客自己的乘客同样递归；
 /// 不下车。玩家乘客收到一次 `player_position`（`ServerPlayer.teleport` 的同维度分支）。
@@ -762,7 +913,11 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, absolute: Vec3) {
 /// Official `Entity.teleportTo(level, x, y, z, Set.of(), getYRot(), getXRot(), true)`:
 /// absolute coordinates keeping the target's own rotation (a player first gets its own
 /// camera back and dismounts). `/spreadplayers` uses it.
-pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, absolute: Vec3) {
+pub(crate) fn teleport_keeping_rotation(
+    region: &mut Region,
+    target: Target,
+    absolute: Vec3,
+) -> bool {
     let plan = match target {
         Target::Player(id) => match region.players.get(&id) {
             Some(player) => RotationPlan::Exact {
@@ -772,7 +927,7 @@ pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, abs
                 stored_yaw: player.yaw,
                 stored_pitch: player.pitch,
             },
-            None => return,
+            None => return false,
         },
         // 实体走绝对朝向那条路，乘客照 `teleportSameDimension` 一起带过去。
         // Entities take the absolute-rotation path so passengers come along as
@@ -782,10 +937,10 @@ pub(crate) fn teleport_keeping_rotation(region: &mut Region, target: Target, abs
                 let (yaw, pitch) = entity_rotation(public);
                 RotationPlan::Absolute { yaw, pitch }
             }
-            None => return,
+            None => return false,
         },
     };
-    move_target(region, target, absolute, plan);
+    move_target(region, target, absolute, plan)
 }
 
 /// 同 [`teleport_keeping_rotation`]，送到当前维度：目标在别的维度时走跨维度那一支（官方
@@ -1213,6 +1368,42 @@ mod tests {
             "玩家乘客收到了传送包"
         );
         assert!(crate::riding::check_consistency(&region).is_empty());
+    }
+
+    /// 官方 `sendTeleportTransitionToPlayers`：载具放好以后，玩家乘客马上收到这匹马的
+    /// `teleport_entity`；没上鞍的马不归他控制，所以是马现在的绝对状态、没有相对位。
+    ///
+    /// Vanilla `sendTeleportTransitionToPlayers`: once the vehicle is placed, the player
+    /// passenger gets the horse's `teleport_entity` at once; an unsaddled horse is not under
+    /// their control, so it is the horse's absolute state with no relative bits.
+    #[test]
+    fn a_player_passenger_learns_where_the_vehicle_went() {
+        use mc_bamboo_data::packets::play::clientbound;
+        let (mut global, mut region, id, horse, _) = riding();
+        let sink = crate::command::test_support::Sink::default();
+        region.links.add(id, Box::new(sink.clone()));
+        on_command(
+            &mut global,
+            &mut region,
+            id,
+            "tp @e[type=horse,limit=1] 40 -60 40",
+            None,
+        );
+        region.links.flush();
+        let frames = sink.take_frames();
+        let bodies: Vec<&Vec<u8>> = frames
+            .iter()
+            .filter(|(packet, _)| *packet == clientbound::TELEPORT_ENTITY)
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(bodies.len(), 1, "只发一次");
+        let mut reader = mc_bamboo_protocol::codec::Reader::new(bodies[0]);
+        assert_eq!(reader.varint(), Ok(horse));
+        assert_eq!(reader.f64(), Ok(40.5));
+        assert_eq!(reader.f64(), Ok(-60.0));
+        assert_eq!(reader.f64(), Ok(40.5));
+        let _delta_and_rotation = reader.bytes(32).unwrap();
+        assert_eq!(reader.i32(), Ok(0), "不是控制者：没有相对位");
     }
 
     /// 生物乘客也跟着走；被传送的实体自己骑着东西时先下车（`Entity.teleport → stopRiding`）。

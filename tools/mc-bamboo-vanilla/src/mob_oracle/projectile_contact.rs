@@ -275,7 +275,7 @@ impl Report {
                 i64::from(world.has_scheduled_tick(cell, BlockState(blocks::TARGET).block())),
             ];
             let effects = world.drain_effects();
-            let sounds: Vec<_> = effects
+            let mut sounds: Vec<_> = effects
                 .iter()
                 .filter_map(|e| {
                     if let Effect::Sound { sound, .. } = e {
@@ -285,6 +285,16 @@ impl Report {
                     }
                 })
                 .collect();
+            if let Some(id) = target {
+                world.with_entity_mut(id, &mut |entity| {
+                    if let Some(mob) = entity.kind.mob_mut() {
+                        sounds.extend(mob.events.drain(..).filter_map(|event| {
+                            let (sound, ..) = event.heard()?;
+                            Some(i64::from(mc_bamboo_data::sounds::sound_event(sound)))
+                        }));
+                    }
+                });
+            }
             row.push(sounds.len() as i64);
             row.extend(sounds);
             row.extend(effects.iter().filter_map(|e| {

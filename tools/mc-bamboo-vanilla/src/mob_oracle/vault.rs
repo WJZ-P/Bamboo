@@ -233,6 +233,7 @@ impl Report {
             may_build: true,
             prevents_block_drops: case.creative,
             can_use_game_master_blocks: false,
+            text_filtering: false,
             respawn: None,
         };
         let mut hands = ActiveHands {

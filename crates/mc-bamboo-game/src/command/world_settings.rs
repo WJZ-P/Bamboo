@@ -78,6 +78,61 @@ pub(crate) fn set_difficulty(
     Ok(())
 }
 
+/// 官方 `handleChangeDifficulty`：选项界面的难度按钮。要 `COMMANDS_GAMEMASTER`（专用服没有
+/// 单人房主），否则只记一行警告。有权限时照 `setDifficulty(difficulty, false)`：难度已锁定时
+/// 什么也不做；否则写入（极限模式一律 HARD），再无条件给所有人发难度包。
+///
+/// Vanilla `handleChangeDifficulty`: the options screen's difficulty button. It needs
+/// `COMMANDS_GAMEMASTER` (a dedicated server has no singleplayer owner), otherwise it only logs
+/// a warning. With permission it follows `setDifficulty(difficulty, false)`: nothing happens
+/// while the difficulty is locked; otherwise it is stored (always HARD in hardcore) and the
+/// difficulty packet goes to everyone unconditionally.
+pub(crate) fn on_change_difficulty_packet(
+    global: &mut Global,
+    region: &mut Region,
+    id: PlayerId,
+    difficulty: Difficulty,
+) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.permission_level < mc_bamboo_command::permission::GAMEMASTERS {
+        tracing::warn!(
+            player = %player.name,
+            difficulty = difficulty.name(),
+            "tried to change difficulty without required permissions"
+        );
+        return;
+    }
+    if global.state().difficulty_locked {
+        return;
+    }
+    global.set_difficulty(difficulty);
+    region.links.broadcast(&global.difficulty_frames());
+}
+
+/// 官方 `handleLockDifficulty`：锁定难度的按钮。没有 `COMMANDS_GAMEMASTER` 时不做事也不记日志；
+/// 有权限时照 `setDifficultyLocked` 写下标志（包里是假也照写），再给所有人发难度包。
+///
+/// Vanilla `handleLockDifficulty`: the lock difficulty button. Without `COMMANDS_GAMEMASTER` it
+/// does nothing and logs nothing; with it, `setDifficultyLocked` stores the flag (false is
+/// stored too) and the difficulty packet goes to everyone.
+pub(crate) fn on_lock_difficulty_packet(
+    global: &mut Global,
+    region: &mut Region,
+    id: PlayerId,
+    locked: bool,
+) {
+    let allowed = region.players.get(&id).is_some_and(|player| {
+        player.permission_level >= mc_bamboo_command::permission::GAMEMASTERS
+    });
+    if !allowed {
+        return;
+    }
+    global.state_mut().difficulty_locked = locked;
+    region.links.broadcast(&global.difficulty_frames());
+}
+
 /// 反馈世界种子。官方 `SeedCommand` 把 `String.valueOf(seed)` 做成可点击复制的
 /// 组件，不广播给其他 OP。
 pub(crate) fn seed(

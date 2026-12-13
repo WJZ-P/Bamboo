@@ -16,7 +16,7 @@ use mc_bamboo_protocol::{
 };
 
 use super::{
-    CowVariant, Mob, MobEvent, MobType,
+    CowVariant, Mob, MobType,
     attributes::Attributes,
     goals::{Goal, GoalSelector, WrappedGoal},
     interact::{MobInteractRequest, MobInteraction},
@@ -217,10 +217,15 @@ pub(super) fn interact_dye(me: &Entity, mob: &mut Mob, req: &MobInteractRequest)
     if mob.is_dead_or_dying() || is_sheared(mob) || color(mob) == dye {
         return MobInteraction::pass();
     }
-    mob.events.push(MobEvent::PlayerSound {
-        sound: "minecraft:item.dye.use",
-        position: me.position,
-    });
+    super::living::entity_sound(
+        me,
+        mob,
+        "minecraft:item.dye.use",
+        mc_bamboo_data::sounds::PLAYERS,
+        1.0,
+        1.0,
+        Some(req.player_uid),
+    );
     set_color(mob, dye);
     MobInteraction {
         result: InteractionResult::Success,
@@ -241,13 +246,7 @@ pub(crate) fn apply_shear(
     tool: &ItemStack,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
-        super::interact::shear_sound(
-            world,
-            mob,
-            me.position,
-            "minecraft:entity.sheep.shear",
-            dispenser,
-        );
+        super::interact::shear_sound(me, mob, "minecraft:entity.sheep.shear", dispenser);
         super::EntityLootRequest::new("minecraft:shearing/sheep", me, mob, Some(tool.clone()))
     }) else {
         return;
@@ -384,6 +383,70 @@ mod tests {
         assert!(is_sheared(&mob));
         set_sheared(&mut mob, false);
         assert_eq!(mob.wool, 5);
+    }
+
+    /// 染色和剪毛的音效挂在羊身上（官方 `Level.playSound(except, sheep, ..)` →
+    /// `sound_entity`）：染色音源 `PLAYERS`、不发给染色的玩家；玩家剪是 `PLAYERS`，
+    /// 发射器剪是 `BLOCKS`，都不排除谁。
+    ///
+    /// The dye and shear sounds are attached to the sheep (vanilla
+    /// `Level.playSound(except, sheep, ..)` → `sound_entity`): dyeing uses `PLAYERS` and
+    /// skips the dyeing player; a player's shear uses `PLAYERS`, a dispenser's `BLOCKS`, and
+    /// neither skips anyone.
+    #[test]
+    fn dye_and_shear_sounds_are_attached_to_the_sheep() {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::sounds;
+
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let entity_sound = |sound, source, except| super::super::MobEvent::EntitySound {
+            sound,
+            source,
+            volume: 1.0,
+            pitch: 1.0,
+            position: at,
+            except,
+            emitter: None,
+        };
+        let me = crate::entity::Entity::by_mob_type(MobType::Sheep, at);
+        let mut mob = Mob::new(MobType::Sheep);
+        let request = MobInteractRequest {
+            player_uid: 7,
+            player_uuid: [7; 16],
+            hand: mc_bamboo_core::Hand::Main,
+            held: ItemStack::new(items::RED_DYE, 1),
+            other_item: items::AIR,
+            creative: false,
+            position: at,
+            player_height: 1.8,
+            sneaking: false,
+            difficulty: 2,
+            hit_pos: None,
+            spectator: false,
+        };
+        interact_dye(&me, &mut mob, &request);
+        assert_eq!(
+            mob.events,
+            [entity_sound(
+                "minecraft:item.dye.use",
+                sounds::PLAYERS,
+                Some(7)
+            )]
+        );
+
+        for (dispenser, source) in [(false, sounds::PLAYERS), (true, sounds::BLOCKS)] {
+            let mut mob = Mob::new(MobType::Sheep);
+            super::super::interact::shear_sound(
+                &me,
+                &mut mob,
+                "minecraft:entity.sheep.shear",
+                dispenser,
+            );
+            assert_eq!(
+                mob.events,
+                [entity_sound("minecraft:entity.sheep.shear", source, None)]
+            );
+        }
     }
 
     #[test]

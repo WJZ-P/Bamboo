@@ -98,18 +98,41 @@ fn first_player_rider(region: &Region, root: EntityUid) -> Option<PlayerId> {
     None
 }
 
-/// 同维度传送保留乘客相对位置、骑乘关系、速度和朝向。
+/// 同维度传送保留乘客相对位置、骑乘关系、速度和朝向。根实体放好以后照官方
+/// `teleportSameDimension` 发 `teleport_entity`：折跃门给非珍珠实体的 `TeleportTransition`
+/// 是绝对位置、速度和朝向都相对（`Relative.DELTA ∪ ROTATION`，增量为零）。
 ///
 /// Same-dimension teleport preserves passenger offsets, riding links, motion and rotation.
+/// Once the root is placed, `teleport_entity` goes out as vanilla `teleportSameDimension`
+/// sends it: the gateway's `TeleportTransition` for anything but a pearl is an absolute
+/// position with relative motion and rotation (`Relative.DELTA ∪ ROTATION`, zero deltas).
 pub(crate) fn teleport_riding_tree(region: &mut Region, root: EntityUid, destination: Vec3) {
+    use mc_bamboo_protocol::packet::play::relative;
     if let Some(public) = region.entities.public_at(root) {
         let shift = destination.subtract(public.position);
+        let on_ground = public.on_ground;
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
             && crate::plugin::refuses_passenger_teleport(region, root, shift, 0)
         {
             return;
         }
         teleport_passengers(region, root, shift, 0);
+        crate::command::send_teleport_entity(
+            region,
+            root,
+            on_ground,
+            crate::command::PlacedTransition {
+                position: destination,
+                delta: Vec3::default(),
+                y_rot: 0.0,
+                x_rot: 0.0,
+                relatives: relative::DELTA_X
+                    | relative::DELTA_Y
+                    | relative::DELTA_Z
+                    | relative::Y_ROT
+                    | relative::X_ROT,
+            },
+        );
     }
 }
 
