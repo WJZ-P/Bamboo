@@ -150,7 +150,7 @@ enum Frame {
     },
     Compound {
         entries: Vec<(String, Tag)>,
-        pending_key: Option<String>,
+        pending_key: String,
     },
 }
 
@@ -263,39 +263,6 @@ impl<'a> Reader<'a> {
 
     fn begin_payload(&mut self, kind: u8, stack: &mut Vec<Frame>) -> Result<Step, DecodeError> {
         match kind {
-            1 => {
-                self.accounter.account(9)?;
-                Ok(Step::Value(Tag::Byte(self.i8()?)))
-            }
-            2 => {
-                self.accounter.account(10)?;
-                Ok(Step::Value(Tag::Short(i16::from_be_bytes(self.array()?))))
-            }
-            3 => {
-                self.accounter.account(12)?;
-                Ok(Step::Value(Tag::Int(i32::from_be_bytes(self.array()?))))
-            }
-            4 => {
-                self.accounter.account(16)?;
-                Ok(Step::Value(Tag::Long(i64::from_be_bytes(self.array()?))))
-            }
-            5 => {
-                self.accounter.account(12)?;
-                Ok(Step::Value(Tag::Float(f32::from_be_bytes(self.array()?))))
-            }
-            6 => {
-                self.accounter.account(16)?;
-                Ok(Step::Value(Tag::Double(f64::from_be_bytes(self.array()?))))
-            }
-            7 => {
-                self.accounter.account(24)?;
-                let len = self.array_len(1)?;
-                let bytes = self.bytes(len)?;
-                Ok(Step::Value(Tag::ByteArray(
-                    bytes.iter().map(|&byte| byte as i8).collect(),
-                )))
-            }
-            8 => Ok(Step::Value(Tag::String(self.string()?))),
             9 => {
                 self.accounter.push_depth()?;
                 match self.list_header() {
@@ -307,7 +274,9 @@ impl<'a> Reader<'a> {
                         stack.push(Frame::List {
                             elem_kind,
                             remaining: count,
-                            values: Vec::new(),
+                            // 长度来自输入，只预留一小段。
+                            // Bound the reservation for an untrusted count.
+                            values: Vec::with_capacity(count.min(64)),
                         });
                         Ok(Step::Child(elem_kind))
                     }
@@ -323,27 +292,62 @@ impl<'a> Reader<'a> {
                     self.accounter.pop_depth();
                     return Err(error);
                 }
-                stack.push(Frame::Compound {
-                    entries: Vec::new(),
-                    pending_key: None,
-                });
-                self.next_compound_field(stack)
+                self.compound_fields(Vec::new(), stack)
             }
+            _ => self.leaf(kind).map(Step::Value),
+        }
+    }
+
+    fn leaf(&mut self, kind: u8) -> Result<Tag, DecodeError> {
+        match kind {
+            1 => {
+                self.accounter.account(9)?;
+                Ok(Tag::Byte(self.i8()?))
+            }
+            2 => {
+                self.accounter.account(10)?;
+                Ok(Tag::Short(i16::from_be_bytes(self.array()?)))
+            }
+            3 => {
+                self.accounter.account(12)?;
+                Ok(Tag::Int(i32::from_be_bytes(self.array()?)))
+            }
+            4 => {
+                self.accounter.account(16)?;
+                Ok(Tag::Long(i64::from_be_bytes(self.array()?)))
+            }
+            5 => {
+                self.accounter.account(12)?;
+                Ok(Tag::Float(f32::from_be_bytes(self.array()?)))
+            }
+            6 => {
+                self.accounter.account(16)?;
+                Ok(Tag::Double(f64::from_be_bytes(self.array()?)))
+            }
+            7 => {
+                self.accounter.account(24)?;
+                let len = self.array_len(1)?;
+                let bytes = self.bytes(len)?;
+                Ok(Tag::ByteArray(
+                    bytes.iter().map(|&byte| byte as i8).collect(),
+                ))
+            }
+            8 => Ok(Tag::String(self.string()?)),
             11 => {
                 self.accounter.account(24)?;
                 let len = self.array_len(4)?;
                 let (words, _) = self.bytes(len * 4)?.as_chunks::<4>();
-                Ok(Step::Value(Tag::IntArray(
+                Ok(Tag::IntArray(
                     words.iter().map(|&word| i32::from_be_bytes(word)).collect(),
-                )))
+                ))
             }
             12 => {
                 self.accounter.account(24)?;
                 let len = self.array_len(8)?;
                 let (words, _) = self.bytes(len * 8)?.as_chunks::<8>();
-                Ok(Step::Value(Tag::LongArray(
+                Ok(Tag::LongArray(
                     words.iter().map(|&word| i64::from_be_bytes(word)).collect(),
-                )))
+                ))
             }
             other => Err(DecodeError::UnknownTagType(other)),
         }
@@ -355,77 +359,80 @@ impl<'a> Reader<'a> {
     /// this value is the whole tree.
     fn store_payload(&mut self, mut tag: Tag, stack: &mut Vec<Frame>) -> Result<Step, DecodeError> {
         loop {
-            let kind = match stack.last() {
+            match stack.last_mut() {
                 None => return Ok(Step::Value(tag)),
-                Some(Frame::List { .. }) => 0u8,
-                Some(Frame::Compound { .. }) => 1,
-            };
-            if kind == 0 {
-                let (finished, elem_kind) = {
-                    let Frame::List {
-                        elem_kind,
-                        remaining,
-                        values,
-                    } = stack.last_mut().expect("列表帧")
-                    else {
-                        unreachable!("列表帧");
-                    };
+                Some(Frame::List {
+                    elem_kind,
+                    remaining,
+                    values,
+                }) => {
                     values.push(unwrap_list_element(tag));
                     *remaining -= 1;
-                    (*remaining == 0, *elem_kind)
-                };
-                if finished {
-                    let Frame::List { values, .. } = stack.pop().expect("列表帧") else {
-                        unreachable!("列表帧");
-                    };
+                    if *remaining != 0 {
+                        return Ok(Step::Child(*elem_kind));
+                    }
+                    tag = Tag::List(std::mem::take(values));
+                    stack.pop();
                     self.accounter.pop_depth();
-                    tag = Tag::List(values);
-                    continue;
                 }
-                return Ok(Step::Child(elem_kind));
-            }
-
-            let key = {
-                let Frame::Compound { pending_key, .. } = stack.last_mut().expect("复合标签帧")
-                else {
-                    unreachable!("复合标签帧");
-                };
-                pending_key.take().expect("复合标签的键")
-            };
-            {
-                let Frame::Compound { entries, .. } = stack.last_mut().expect("复合标签帧")
-                else {
-                    unreachable!("复合标签帧");
-                };
-                if let Some(entry) = entries.iter_mut().find(|(name, _)| *name == key) {
-                    entry.1 = tag;
-                } else {
-                    self.accounter.account(36)?;
-                    entries.push((key, tag));
+                Some(Frame::Compound { .. }) => {
+                    let Some(Frame::Compound {
+                        mut entries,
+                        pending_key,
+                    }) = stack.pop()
+                    else {
+                        unreachable!("复合标签帧");
+                    };
+                    self.put_field(&mut entries, pending_key, tag)?;
+                    return self.compound_fields(entries, stack);
                 }
             }
-            return self.next_compound_field(stack);
         }
     }
 
-    fn next_compound_field(&mut self, stack: &mut Vec<Frame>) -> Result<Step, DecodeError> {
-        let kind = self.u8()?;
-        if kind == 0 {
-            let Some(Frame::Compound { entries, .. }) = stack.pop() else {
-                unreachable!("复合标签帧");
-            };
-            self.accounter.pop_depth();
-            return Ok(Step::Value(Tag::Compound(entries)));
+    // 只在进入子容器时保存父帧。区块调色板的条目往往只有几个连续的叶子字段。
+    // Suspend a compound only for a nested container. Palette entries often consist
+    // entirely of consecutive leaf fields.
+    fn compound_fields(
+        &mut self,
+        mut entries: Vec<(String, Tag)>,
+        stack: &mut Vec<Frame>,
+    ) -> Result<Step, DecodeError> {
+        loop {
+            let kind = self.u8()?;
+            if kind == 0 {
+                self.accounter.pop_depth();
+                return Ok(Step::Value(Tag::Compound(entries)));
+            }
+            let key = self.key()?;
+            if matches!(kind, 9 | 10) {
+                stack.push(Frame::Compound {
+                    entries,
+                    pending_key: key,
+                });
+                return Ok(Step::Child(kind));
+            }
+            let value = self.leaf(kind)?;
+            self.put_field(&mut entries, key, value)?;
         }
-        let key = self.key()?;
-        let Some(Frame::Compound { pending_key, .. }) = stack.last_mut() else {
-            unreachable!("复合标签帧");
-        };
-        *pending_key = Some(key);
-        Ok(Step::Child(kind))
     }
 
-    /// 数组的长度前缀。官方的 `accountBytes(每项字节数, 长度)` 遇到负数会抛异常。
+    fn put_field(
+        &mut self,
+        entries: &mut Vec<(String, Tag)>,
+        key: String,
+        value: Tag,
+    ) -> Result<(), DecodeError> {
+        if let Some(entry) = entries.iter_mut().find(|(name, _)| *name == key) {
+            entry.1 = value;
+        } else {
+            self.accounter.account(36)?;
+            entries.push((key, value));
+        }
+        Ok(())
+    }
+
+    /// 数组的长度前缀：官方的 `accountBytes(每项字节数, 长度)` 遇到负数会抛异常。
     fn array_len(&mut self, per_entry: u64) -> Result<usize, DecodeError> {
         let len = i32::from_be_bytes(self.array()?);
         let len = usize::try_from(len).map_err(|_| DecodeError::NegativeLength(len))?;
@@ -633,6 +640,40 @@ mod tests {
             "a".to_owned(),
             Tag::String("x".to_owned()),
         )])]));
+    }
+
+    #[test]
+    fn compound_leaf_runs_resume_after_children_without_double_charging() {
+        let bytes = [
+            10, 1, 0, 1, b'a', 7, 9, 0, 1, b'b', 1, 0, 0, 0, 1, 5, 8, 0, 1, b'b', 0, 1, b'x', 10,
+            0, 1, b'a', 0, 0,
+        ];
+        // 四次键，两项存储。两个重名键都跨越了叶子与容器的边界。
+        // Four keys but only two entries. Both replacements cross a container boundary.
+        let quota = 48 + 4 * 30 + 2 * 36 + 9 + (36 + 4 + 9) + (36 + 2) + 48;
+        let mut reader = Reader::new(&bytes, Accounter::with_depth(quota, 2));
+        assert_eq!(
+            reader.compound().unwrap(),
+            vec![
+                ("a".into(), Tag::Compound(Vec::new())),
+                ("b".into(), Tag::String("x".into()))
+            ]
+        );
+        assert_eq!(reader.accounter.usage(), quota);
+        assert_eq!(reader.accounter.depth, 0);
+        assert_eq!(reader.read(), bytes.len());
+        let mut short = Reader::new(&bytes, Accounter::new(quota - 1));
+        assert_eq!(
+            short.compound(),
+            Err(DecodeError::QuotaExceeded { quota: quota - 1 })
+        );
+        for len in 0..bytes.len() {
+            assert!(
+                Reader::new(&bytes[..len], Accounter::default_quota())
+                    .compound()
+                    .is_err()
+            );
+        }
     }
 
     #[test]
