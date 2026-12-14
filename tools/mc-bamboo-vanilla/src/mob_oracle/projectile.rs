@@ -1269,7 +1269,7 @@ impl Report {
                     })
                 }));
                 if case.thorns() {
-                    sounds.extend(super::hurt_sounds(&[], &effects));
+                    sounds.extend(super::hurt_sounds(&[], &effects, false));
                 } else {
                     sounds.extend(effects.iter().filter_map(|effect| {
                         let mc_bamboo_blocks::Effect::Sound {
@@ -1369,7 +1369,7 @@ impl Report {
                 // Thorns scene: only hurt, death and thorns sounds (like the official
                 // `hurtSoundFilter`); the skeleton's own sounds are mob events. Compared as
                 // multisets.
-                sounds.extend(super::hurt_sounds(&mob_events, &[]));
+                sounds.extend(super::hurt_sounds(&mob_events, &[], false));
                 sounds.sort_unstable();
             }
             let arrow_events: Vec<_> = mob_events

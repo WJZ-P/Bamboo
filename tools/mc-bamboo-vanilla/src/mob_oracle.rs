@@ -3678,6 +3678,8 @@ impl Report {
                 ("tempt_hold", "tempt_last_"),
                 ("enderman_drop", "enderman_carried_death"),
                 ("slime_drop", "slime_loot"),
+                ("camel_voice", "camel_husk_sound_"),
+                ("camel_voice", "camel_sound_"),
                 ("slime_splash", "slime_resize_"),
                 ("brain_sensors", ""),
                 ("brain_shuffle", ""),
@@ -5204,6 +5206,23 @@ impl Report {
                         );
                     });
                 }
+                if index == 15
+                    && matches!(
+                        case.name.as_str(),
+                        "camel_husk_sound_dash" | "camel_sound_dash"
+                    )
+                {
+                    world.with_entity_mut(ids[0], &mut |entity| {
+                        entity.with_mob(|me, mob| {
+                            mc_bamboo_blocks::entity::mob::start_riding_jump(
+                                me,
+                                mob,
+                                90,
+                                1000 + index as i64,
+                            );
+                        });
+                    });
+                }
                 if index == 2 && case.name.starts_with("slime_resize_") {
                     use mc_bamboo_blocks::archive::{read_entity, write_entity};
                     use mc_bamboo_nbt::Tag;
@@ -5509,7 +5528,12 @@ impl Report {
                     }
                 }
                 if let Some(expected) = case.hurt_sounds.as_ref().and_then(|all| all.get(index)) {
-                    let mut ours = hurt_sounds(&events, &tick_effects);
+                    let camel = case.name.starts_with("camel_husk_sound_")
+                        || case.name.starts_with("camel_sound_");
+                    let mut ours = hurt_sounds(&events, &tick_effects, camel);
+                    if camel && self.break_test.as_deref() == Some("camel_voice") {
+                        ours.clear();
+                    }
                     let mut expected = expected.clone();
                     // 官方按发生先后，Bamboo 的生物事件按生物分组：排序后按多重集比。
                     // Vanilla logs in call order while Bamboo groups mob events per mob, so
@@ -7891,6 +7915,7 @@ fn compare_spawns(
 fn hurt_sounds(
     events: &[(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>)],
     effects: &[mc_bamboo_blocks::Effect],
+    all: bool,
 ) -> Vec<[i64; 7]> {
     fn wanted(sound: i32, source: u8) -> bool {
         let name = mc_bamboo_data::sounds::SOUND_EVENTS
@@ -7935,7 +7960,7 @@ fn hurt_sounds(
                     mc_bamboo_data::sounds::NEUTRAL
                 }
                 .id();
-                if wanted(id, source) {
+                if all || wanted(id, source) {
                     out.push(row(id, source, *position, *volume, *pitch));
                 }
             }
@@ -7952,7 +7977,7 @@ fn hurt_sounds(
             pitch,
             ..
         } = effect
-            && wanted(*sound, source.id())
+            && (all || wanted(*sound, source.id()))
         {
             out.push(row(
                 *sound,

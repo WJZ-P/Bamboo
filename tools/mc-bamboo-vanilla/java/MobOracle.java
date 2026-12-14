@@ -3677,6 +3677,24 @@ public final class MobOracle {
             Scenes.ground(sit, 15);
             sit.mob(20, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
             scenes.add(sit);
+            for (int kind : new int[] {62, 20}) {
+                String prefix = kind == 62 ? "camel_husk_sound_" : "camel_sound_";
+                for (boolean sand : new boolean[] {false, true}) {
+                    Scene walk = new Scene(prefix + (sand ? "sand" : "stone")).ticks(900).gameEvents();
+                    walk.fill(-15, 63, -15, 15, 63, 15,
+                            sand ? Blocks.SAND.defaultBlockState() : Scenes.STONE);
+                    walk.mob(kind, 0.5, 64.0, 0.5, 0.0F, 31L, 0);
+                    scenes.add(walk);
+                }
+                Scene dash = new Scene(prefix + "dash").ticks(80).noAi();
+                Scenes.ground(dash, 5);
+                dash.mob(kind, 0.2, 64.0, 0.7, 0.0F, 47L, 0);
+                dash.player(2.5, 64.0, 0.5, Items.AIR);
+                dash.hurts.add(new double[] {3, 0, 2.0, 0});
+                dash.interact(10, 0, 0, BuiltInRegistries.ITEM.getId(kind == 62 ? Items.RABBIT_FOOT : Items.CACTUS), 0);
+                dash.interact(12, 0, 0, BuiltInRegistries.ITEM.getId(Items.SADDLE), 0);
+                scenes.add(dash);
+            }
             // 同样的仙人掌诱惑，只有露天的骆驼有空间站起来。
             // With the same cactus lure, only the camel outdoors has room to stand.
             for (boolean roof : new boolean[] {true, false}) {
@@ -41638,13 +41656,15 @@ public final class MobOracle {
         // is empty.
         StringBuilder hurtSoundsJson = new StringBuilder("[[");
         boolean frogBreed = scene.name.startsWith("frog_breed");
-        boolean recordSounds = scene.hurtSounds || frogBreed;
+        boolean camelSounds = scene.name.startsWith("camel_husk_sound_") || scene.name.startsWith("camel_sound_");
+        boolean recordSounds = scene.hurtSounds || frogBreed || camelSounds;
+        var camelVoices = new java.util.HashSet<String>();
         int laySounds = 0;
         int thornsHits = 0;
         int thornsSound = BuiltInRegistries.SOUND_EVENT.getId(net.minecraft.sounds.SoundEvents.THORNS_HIT);
         if (recordSounds) {
             level.soundLog = new ArrayList<>();
-            level.hurtSoundFilter = true;
+            level.hurtSoundFilter = !camelSounds;
         }
         java.util.List<int[]> worldEvents = new java.util.ArrayList<>();
         level.zombieLevelEvents = worldEvents::add;
@@ -42336,6 +42356,9 @@ public final class MobOracle {
                 official.attributes.invalidateTickCache();
                 level.updateSkyBrightness();
             }
+            if (camelSounds && tick == 15 && scene.name.endsWith("_dash")) {
+                ((net.minecraft.world.entity.animal.camel.Camel) mobs.get(0)).handleStartJump(90);
+            }
             if (tick == 2 && scene.name.startsWith("slime_resize_")) {
                 Mob mob = mobs.get(0);
                 setRandom(mob, scene.name.endsWith("_miss") ? 1L : 0L);
@@ -42720,6 +42743,7 @@ public final class MobOracle {
                 hurtSoundsJson.append("],[");
                 for (int i = 0; i < level.soundLog.size(); i++) {
                     long[] sound = level.soundLog.get(i);
+                    if (camelSounds) camelVoices.add(BuiltInRegistries.SOUND_EVENT.byId((int) sound[0]).location().getPath());
                     if (sound[0] == thornsSound) thornsHits++;
                     if (frogBreed && sound[0] == BuiltInRegistries.SOUND_EVENT.getId(
                             net.minecraft.sounds.SoundEvents.FROG_LAY_SPAWN)) laySounds++;
@@ -42873,6 +42897,14 @@ public final class MobOracle {
         if (scene.name.equals("armadillo_still")
                 && mobs.getFirst().getBrain().hasMemoryValue(MemoryModuleType.DANGER_DETECTED_RECENTLY)) {
             throw new IllegalStateException(scene.name + " feared a stationary player");
+        }
+        if (camelSounds) {
+            String prefix = scene.name.startsWith("camel_husk_") ? "entity.camel_husk." : "entity.camel.";
+            var required = scene.name.endsWith("_dash") ? List.of("eat", "saddle", "dash", "dash_ready")
+                    : List.of("sit", "stand", scene.name.endsWith("_sand") ? "step_sand" : "step");
+            for (String sound : required) {
+                if (!camelVoices.contains(prefix + sound)) throw new AssertionError(scene.name + " " + camelVoices);
+            }
         }
         if (scene.name.startsWith("camel_seated_")
                 && (mobs.getFirst().getPose() == net.minecraft.world.entity.Pose.SITTING) != scene.name.endsWith("_roof")) {

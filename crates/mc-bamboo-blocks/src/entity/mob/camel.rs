@@ -381,6 +381,16 @@ pub(super) fn before_move_control(
     }
 }
 
+/// `Camel.onSyncedDataUpdated` 在首刻之后才响应 DASH 变化，已有的倒计时不会重新开始。
+///
+/// A DASH change after the first tick starts the cooldown only if it is idle.
+pub(super) fn set_dashing(me: &Entity, mob: &mut Mob, dashing: bool) {
+    if mob.camel.dashing != dashing && !me.first_tick && mob.camel.dash_cooldown == 0 {
+        mob.camel.dash_cooldown = DASH_COOLDOWN_TICKS;
+    }
+    mob.camel.dashing = dashing;
+}
+
 /// `Camel.tick` 在 `super.tick()` 之后：冲刺标志复位、冷却倒数、`refuseToMove` 夹头、
 /// 坐在水里立刻站起。
 ///
@@ -389,14 +399,32 @@ pub(super) fn before_move_control(
 pub(super) fn tick_after(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if mob.camel.dashing
         && mob.camel.dash_cooldown < 50
-        && (me.on_ground || me.in_water || !me.passengers.is_empty())
+        && (me.on_ground || living::is_in_liquid(me, mob) || me.vehicle.is_some())
     {
-        mob.camel.dashing = false;
+        set_dashing(me, mob, false);
     }
     if mob.camel.dash_cooldown > 0 {
         mob.camel.dash_cooldown -= 1;
         if mob.camel.dash_cooldown == 0 {
-            living::play_sound(me, mob, "minecraft:entity.camel.dash_ready", 1.0, 1.0);
+            // 直接由世界在方块中心播放，不走实体的静音判断。
+            // The level plays this at the block center even for a silent camel.
+            let pos = me.block_position();
+            mob.events.push(super::MobEvent::Sound {
+                sound: if mob.mob_type == MobType::CamelHusk {
+                    "minecraft:entity.camel_husk.dash_ready"
+                } else {
+                    "minecraft:entity.camel.dash_ready"
+                },
+                volume: 1.0,
+                pitch: 1.0,
+                position: mc_bamboo_core::Vec3::new(
+                    f64::from(pos.x) + 0.5,
+                    f64::from(pos.y) + 0.5,
+                    f64::from(pos.z) + 0.5,
+                ),
+                hostile: false,
+                seed: None,
+            });
         }
     }
     let time = ctx.blocks().game_time();

@@ -217,7 +217,7 @@ pub fn start_riding_jump(
             "minecraft:entity.camel.dash"
         };
         living::make_sound(entity, mob, sound);
-        mob.camel.dashing = true;
+        camel::set_dashing(entity, mob, true);
         return RidingJump::Dashed;
     }
     if nautilus::is_nautilus(mob.mob_type) {
