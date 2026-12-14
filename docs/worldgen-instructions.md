@@ -1517,3 +1517,49 @@ A 为 `ac912ea12`，B 为 `124724b75`。单元格依次列 A1/B1/A2/B2，墙钟�
 | 三项合计线程 CPU ns/交付柱 | 151324.5 | 147576.7 | 143595.7 | 156422.3 |
 
 同一份工作量下三项合计指令 B 比 A 低 0.7%，线程 CPU 互有高低。B 的 `run_light_updates` 多、`finish_light_updates` 少（两项合计 -3.3%）：B 没有积压，邻柱来得早，边缘传播更多地落在每刻的光照更新里，而不是交付收尾里。运行期光照和交付收尾的代码本轮没有改（`mc-bamboo-world` 里只有生成期叠写和光照段打包两处，以及写入调色板时顺手返回旧值），没有回退。
+
+### 第七轮验收
+
+总验收时全部目标静态检查报出本轮引入的两处警告（矿石测试的种子字面量分组、`LeafSlot` 的大变体），`19e5b4dd5` 改成借用调用方栈上的格子并改写字面量，值不变；前后 A/B/A/B 飞行任务指令 125854587722/125873631897/125767618519/125846606395（+0.04%，同一版本两轮之间差 0.07%），六批 16256910717/16252178352/16244110414/16249445596。
+
+在 `19e5b4dd5` 上：全工作区格式检查通过；全工作区全部目标静态检查、`mc-bamboo-game` 带基准特性的全部目标静态检查均零警告；`mc-bamboo-world`、`mc-bamboo-worldgen`、`mc-bamboo-game`、`mc-bamboo-loadtest` 四个包的 release 测试 3290 通过、0 失败、52 忽略。官方对拍 54 组全部零差异，规模沿用第六轮参数，`worldgen` 照旧跳过 612 个含插值的体积检查：
+
+| 对拍组 | 检查规模 | 差异 |
+| --- | --- | --- |
+| `light` | 运行期光照 | 0 |
+| `worldgen` | 噪声、密度、群系、温度 | 0 |
+| `chunkgen` | 10672128 次检查 | 0 |
+| `gen-world` | 36 柱、3538944 方块 | 0 |
+| `gen-light` | 4 场、786432 格 | 0 |
+| `beard` | 12 例、5912076 项比较 | 0 |
+| `jigsaw` | 1511 个模板 | 0 |
+| `spawn` | 8 个种子 | 0 |
+| `transform` | 坐标变换 | 0 |
+| `flat-world` | 11 例、54 柱、6389760 方块 | 0 |
+| `structures`、`structure-validity`、`structure-generation` | 结构判定 | 0 |
+| `structure-rings` | 6 个种子、768 个环位 | 0 |
+| `structure-single` | 384 次查询 | 0 |
+| `structure-pieces` | 336 次查询、77960 个结构件 | 0 |
+| `structure-save`、`structure-load` | 存档往返、8874 项比较 | 0 |
+| `structure-templated` | 480 次查询、1685 个结构件 | 0 |
+| `structure-templates` | 1511 个模板 | 0 |
+| `structure-ruined-portal` | 648 次查询、110 个结构件 | 0 |
+| `structure-place` | 林地府邸 17068 个结构件、3795165 个写入位置 | 0 |
+| `structure-single-place`、`structure-post-process` | 64 次查询、75062 格 | 0 |
+| `structure-templated-place` | 模板结构放置 | 0 |
+| `structure-pipeline` | 2482 个结构件、2752512 方块 | 0 |
+| `structure-e2e` | 62 柱、54853632 方块、135 个方块实体 | 0 |
+| `worldgen-command` | 429 例 | 0 |
+| `feature-merge` | 294912 格 | 0 |
+| `feature-merge-struct` | 1081344 格、36 个方块实体 | 0 |
+| `genworld` | 216 柱、191102976 方块、114353 条后处理 | 0 |
+| `genworld-large` | 216 柱、191102976 方块、108231 条后处理 | 0 |
+| `genworld-amplified` | 216 柱、191102976 方块、121332 条后处理 | 0 |
+| `chunkgen-salt1` | 159528978 次检查 | 0 |
+| `light-pipeline` | 5308416 全量方块、1179648 流水线格 | 0 |
+| `light-pipeline-struct` | 2654208 全量方块、589824 流水线格 | 0 |
+| `resume-world`、`resume-world-struct` | 各 40 例 | 0 |
+| 下界 `chunkgen`、`gen-world`、`gen-light`、`light-pipeline` | 21270528 次检查、36 柱、524288 格、524288 流水线格 | 0 |
+| 下界 `feature-merge`、`structure-pieces`、`structure-pipeline`、带结构 `gen-world` | 262144 格、23195 个、1314 个结构件、36 柱 | 0 |
+| 末地 `chunkgen`、`gen-world`、`gen-light`、`light-pipeline` | 21270528 次检查、36 柱、524288 格、524288 流水线格 | 0 |
+| 末地 `feature-merge`、`structure-pieces`、`structure-pipeline`、带结构 `gen-world` | 262144 格、8073 个、716 个结构件、36 柱 | 0 |
