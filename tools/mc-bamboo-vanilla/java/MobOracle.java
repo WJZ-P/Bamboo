@@ -737,7 +737,8 @@ public final class MobOracle {
                 cases++;
             }
             for (String name : List.of("axolotl_brain_idle", "axolotl_brain_baby", "axolotl_brain_fight",
-                    "axolotl_brain_cooldown", "axolotl_brain_hostile", "axolotl_brain_recover")) {
+                    "axolotl_brain_cooldown", "axolotl_brain_hostile", "axolotl_brain_recover",
+                    "axolotl_brain_edge", "axolotl_brain_far")) {
                 if (!selected(out, only, name)) continue;
                 playAxolotlBrain(official, out, name);
                 cases++;
@@ -16914,6 +16915,12 @@ public final class MobOracle {
         for (BlockPos pos : BlockPos.betweenClosed(-8, 60, -8, 8, 65, 8)) {
             level.blocks.put(pos.asLong(), (pos.getY() == 60 ? Blocks.STONE : Blocks.WATER).defaultBlockState());
         }
+        boolean edge = name.endsWith("_edge");
+        if (edge) {
+            // 鱿鱼中心在空气里，碰撞箱一侧仍浸在水中。
+            // The squid's centre is in air, but one side of its box is still wet.
+            for (int y = 61; y <= 65; y++) level.blocks.remove(BlockPos.asLong(5, y, 0));
+        }
         var mob = EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
         mob.snapTo(0.5, 62, 0.5, 0, 0);
         setRandom(mob, 0x5EED_5EEDL);
@@ -16936,13 +16943,15 @@ public final class MobOracle {
             other = EntityTypes.AXOLOTL.create(level, EntitySpawnReason.COMMAND);
         } else if (hostile) {
             other = EntityTypes.GUARDIAN.create(level, EntitySpawnReason.COMMAND);
-        } else if (fight || cooldown || dead) {
+        } else if (fight || cooldown || dead || name.endsWith("_edge") || name.endsWith("_far")) {
             other = EntityTypes.SQUID.create(level, EntitySpawnReason.COMMAND);
         }
         if (other != null) {
-            other.snapTo(dead ? 9.5 : 5.5, 62, 0.5, 0, 0);
+            double x = dead ? 9.5 : edge ? 5.125 : name.endsWith("_far") ? 8.625 : 5.5;
+            other.snapTo(x, 62, 0.5, 0, 0);
             level.tracked.add(other);
             fluid.invoke(other);
+            if (edge && !other.isInWater()) throw new AssertionError("dry squid");
         }
         if (cooldown || hostile) {
             mob.getBrain().setMemoryWithExpiry(

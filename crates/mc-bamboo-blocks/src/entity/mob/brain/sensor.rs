@@ -340,6 +340,9 @@ pub struct LivingView {
     ///
     /// `isAlive()`: not removed and health above 0.
     pub alive: bool,
+    /// 目标上次流体更新时的水接触，包含只浸到碰撞箱边缘的情形。
+    /// Water contact at the last fluid update, including partial immersion.
+    pub in_water: bool,
     /// `LivingEntity.isInvulnerable()`：NBT 的 `Invulnerable` 标志。
     ///
     /// `LivingEntity.isInvulnerable()`: the NBT `Invulnerable` flag.
@@ -455,6 +458,7 @@ pub(crate) fn player_view(player: &crate::entity::ctx::PlayerView) -> LivingView
             player.position.z + half,
         ),
         alive: player.alive,
+        in_water: player.combat.in_water,
         spectator: player.spectator,
         invulnerable: false,
         creative: player.creative,
@@ -504,6 +508,7 @@ fn mob_view(
             position.z + half,
         ),
         alive: !removed && mob.is_alive(),
+        in_water: mob.in_water,
         spectator: false,
         invulnerable: mob.invulnerable,
         creative: false,

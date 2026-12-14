@@ -82,13 +82,19 @@ impl Report {
             "idle" => None,
             "baby" => Some(MobType::Axolotl),
             "hostile" => Some(MobType::Guardian),
-            "cooldown" | "fight" | "recover" => Some(MobType::Squid),
+            "cooldown" | "fight" | "recover" | "edge" | "far" => Some(MobType::Squid),
             _ => unreachable!(),
         }
         .map(|kind| {
-            let x = if scene == "recover" { 9.5 } else { 5.5 };
+            let x = match scene {
+                "recover" => 9.5,
+                "edge" => 5.125,
+                "far" => 8.625,
+                _ => 5.5,
+            };
             let mut other = Entity::by_mob_type(kind, Vec3::new(x, 62.0, 0.5));
-            other.in_water = scene != "recover";
+            other.in_water = scene != "recover"
+                && !(scene == "edge" && self.break_test.as_deref() == Some("axolotl_water"));
             level.entities.spawn(other)
         });
         if case.frames.len() != 241 {
@@ -97,6 +103,16 @@ impl Report {
                 case.name,
                 case.frames.len()
             ));
+        }
+        let before = self.mismatches.len();
+        if matches!(scene, "edge" | "far")
+            && case
+                .frames
+                .iter()
+                .any(|f| f.brain.contains("nearest_attackable="))
+                != (scene == "edge")
+        {
+            self.mismatch(format!("{}: unexpected prey memory", case.name));
         }
         for (tick, expected) in case.frames.iter().enumerate() {
             ticks.set_time(1000 + tick as i64);
@@ -140,5 +156,10 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[("axolotl_water", "axolotl_brain_edge")],
+            &case.name,
+        );
     }
 }

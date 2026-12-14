@@ -476,38 +476,15 @@ fn validate_play_dead(cx: &mut Cx) -> bool {
 /// `#axolotl_hunt_targets`, and attackable; it becomes `NEAREST_ATTACKABLE`.
 pub(in crate::entity::mob) fn sense_attackables(cx: &mut Cx) {
     let hunting = cx.memories.has(MemoryType::HuntingCooldown);
-    // 先把符合条件的候选挑出来，搜索时只比 uid：`find_closest_visible` 要可变借用。
-    // Collect the qualifying candidates first and match on uid inside the search, which
-    // needs a mutable borrow.
-    let mut candidates: Vec<EntityUid> = Vec::new();
-    if let Some(MemoryValue::Visible(visible)) = cx.memories.get(NearestVisibleLivingEntities) {
-        for &uid in visible.entities.iter() {
-            let Some(other) = cx.ctx.other(uid) else {
-                continue;
-            };
-            // `Mob.isInWater()`：公开快照没有这个字段，按脚下那格是不是水判断。
-            // `Mob.isInWater()`: the public snapshot has no such field, so read the block
-            // at its feet.
-            if !cx
-                .ctx
-                .blocks()
-                .block_state(BlockPos::containing(other.position))
-                .fluid()
-                .is_water()
-            {
-                continue;
-            }
-            let crate::entity::KindPublic::Mob(mob) = &other.kind else {
-                continue;
-            };
-            let hostile = mob.mob_type.in_entity_tag(ALWAYS_HOSTILES_TAG);
-            let hunt = !hunting && mob.mob_type.in_entity_tag(HUNT_TARGETS_TAG);
-            if hostile || hunt {
-                candidates.push(uid);
-            }
-        }
-    }
-    let found = sensor::find_closest_visible(cx, &mut |view| candidates.contains(&view.uid));
+    let position = cx.me.position;
+    let found = sensor::find_closest_visible(cx, &mut |view| {
+        view.in_water
+            && position.distance_to_sqr(view.position) <= 64.0
+            && view.mob_type.is_some_and(|kind| {
+                kind.in_entity_tag(ALWAYS_HOSTILES_TAG)
+                    || (!hunting && kind.in_entity_tag(HUNT_TARGETS_TAG))
+            })
+    });
     cx.memories.set_or_erase(
         MemoryType::NearestAttackable,
         found.map(MemoryValue::Entity),
