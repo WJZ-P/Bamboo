@@ -183,7 +183,7 @@ pub(crate) struct PlayerSide<'a> {
     ///
     /// Totem random teleports queue on the region
     /// ([`crate::region::Region::pending_totem_teleports`]).
-    pub(crate) totem_teleports: &'a mut Vec<(PlayerId, f32, bool)>,
+    pub(crate) totem_teleports: &'a mut Vec<crate::player_totem::PendingTeleport>,
     /// 活塞正在推的那名玩家的 `applyEffectsFromBlocks`，推完由 `finish_contacts` 收尾。
     ///
     /// The `applyEffectsFromBlocks` of the player a piston is pushing, closed by

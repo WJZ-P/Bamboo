@@ -20,6 +20,15 @@ use crate::{
     stats::{Stat, StatKind},
 };
 
+/// 从第一次随机传送开始，原列表剩下的效果和图腾动画一起等到能读区块时再执行。
+/// Resume the original list at its first teleport once chunks are accessible, then send the animation.
+#[derive(Debug, PartialEq)]
+pub(crate) struct PendingTeleport {
+    id: PlayerId,
+    slot: usize,
+    effects: Vec<ConsumeEffect>,
+}
+
 /// `checkTotemDeathProtection`：救下来返回真。`random` 是受伤链路正在用的玩家实体
 /// 随机源副本（有的话），`ApplyStatusEffectsConsumeEffect` 从它取数。
 ///
@@ -55,7 +64,7 @@ pub(crate) fn check(
             break;
         }
     }
-    let Some((slot, used, effects)) = found else {
+    let Some((slot, used, mut effects)) = found else {
         return false;
     };
     // `ServerPlayer`：`ITEM_USED`、`USED_TOTEM`，再对扣之前的那一份
@@ -98,12 +107,27 @@ pub(crate) fn check(
     if let (Some(state), Some(player)) = (random.as_ref(), parts.players.get_mut(&id)) {
         player.random = *state;
     }
-    for effect in &effects {
+    for (index, effect) in effects.iter().enumerate() {
+        if matches!(effect, ConsumeEffect::TeleportRandomly { .. })
+            && let Some(queue) = parts.totem_teleports.as_deref_mut()
+        {
+            if let (Some(state), Some(player)) = (random.as_mut(), parts.players.get(&id)) {
+                *state = player.random;
+            }
+            effects.drain(..index);
+            queue.push(PendingTeleport { id, slot, effects });
+            return true;
+        }
         apply_effect(parts, id, effect);
     }
     if let (Some(state), Some(player)) = (random.as_mut(), parts.players.get(&id)) {
         *state = player.random;
     }
+    finish(parts, id, slot);
+    true
+}
+
+fn finish(parts: &mut HurtParts<'_>, id: PlayerId, slot: usize) {
     let frames = crate::links::encode_frames(&EntityEvent {
         entity_id: id.0,
         event: 35,
@@ -112,7 +136,6 @@ pub(crate) fn check(
     if let Some(player) = parts.players.get_mut(&id) {
         crate::inventory::send_slot(player, parts.links, slot);
     }
-    true
 }
 
 /// `ConsumeEffect.apply` 落到玩家身上（不借整张 `Region`）：清空效果、按概率挂效果。
@@ -180,17 +203,9 @@ fn apply_effect(parts: &mut HurtParts<'_>, id: PlayerId, effect: &ConsumeEffect)
                 sound,
             );
         }
-        // 受伤借用拿不到区块：排进区域队列，借用交回后再找落点（[`land_teleports`]）。
-        // The hurt borrow has no chunks: queue on the region and find the landing once the
-        // borrow is back ([`land_teleports`]).
-        ConsumeEffect::TeleportRandomly {
-            diameter,
-            directional_particles,
-        } => {
-            if let Some(queue) = parts.totem_teleports.as_deref_mut() {
-                queue.push((id, *diameter, *directional_particles));
-            }
-        }
+        // 需要区块的效果由 land_teleports 执行。
+        // Effects requiring chunks run in land_teleports.
+        ConsumeEffect::TeleportRandomly { .. } => {}
     }
 }
 
@@ -209,7 +224,8 @@ pub(crate) fn land_teleports(
     if region.pending_totem_teleports.is_empty() {
         return;
     }
-    for (id, diameter, directional) in std::mem::take(&mut region.pending_totem_teleports) {
+    for PendingTeleport { id, slot, effects } in std::mem::take(&mut region.pending_totem_teleports)
+    {
         let copy = random
             .as_mut()
             .filter(|(owner, _)| *owner == id)
@@ -217,7 +233,23 @@ pub(crate) fn land_teleports(
         if let (Some(state), Some(player)) = (copy.as_deref(), region.players.get_mut(&id)) {
             player.random = *state;
         }
-        crate::player_consume::teleport_randomly(region, id, diameter, directional);
+        for effect in &effects {
+            if let ConsumeEffect::TeleportRandomly {
+                diameter,
+                directional_particles,
+            } = effect
+            {
+                crate::player_consume::teleport_randomly(
+                    region,
+                    id,
+                    *diameter,
+                    *directional_particles,
+                );
+            } else {
+                apply_effect(&mut region.hurt_parts(), id, effect);
+            }
+        }
+        finish(&mut region.hurt_parts(), id, slot);
         if let (Some(state), Some(player)) = (copy, region.players.get(&id)) {
             *state = player.random;
         }
@@ -456,7 +488,17 @@ mod tests {
             directional_particles: false,
         }]));
         assert!(hit(&mut region, id, zombie_hit(), 5.0));
-        assert_eq!(region.pending_totem_teleports, vec![(id, 16.0, false)]);
+        assert_eq!(
+            region.pending_totem_teleports,
+            vec![super::PendingTeleport {
+                id,
+                slot: crate::inventory::OFF_HAND,
+                effects: vec![ConsumeEffect::TeleportRandomly {
+                    diameter: 16.0,
+                    directional_particles: false
+                }],
+            }]
+        );
         crate::interaction::send_effects(&mut region, None, &[]);
         assert!(region.pending_totem_teleports.is_empty());
         let player = &region.players[&id];
@@ -474,6 +516,63 @@ mod tests {
         assert_eq!((landed.x, landed.z), (wanted.x, wanted.z));
         assert!((64.0..65.0).contains(&landed.y), "{landed:?}");
         assert_eq!(player.random.state(), expected.state());
+    }
+
+    #[test]
+    fn custom_death_protection_rolls_after_teleport_and_then_broadcasts_35() {
+        use mc_bamboo_data::packets::play::clientbound;
+        use mc_bamboo_protocol::components::value::{
+            ConsumeEffect, EffectDetails, MobEffectInstance,
+        };
+        let (mut region, id) = on_floor(charm(vec![
+            ConsumeEffect::TeleportRandomly {
+                diameter: 16.0,
+                directional_particles: false,
+            },
+            ConsumeEffect::ApplyEffects {
+                probability: 0.5,
+                effects: vec![MobEffectInstance {
+                    effect: mob_effect::REGENERATION,
+                    details: EffectDetails {
+                        amplifier: 0,
+                        duration: 60,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        hidden_effect: None,
+                    },
+                }],
+            },
+        ]));
+        let sink = crate::command::test_support::Sink::default();
+        region.links.add(id, Box::new(sink.clone()));
+        sink.take_frames();
+        let mut expected = mc_bamboo_blocks::entity::JavaRandom::new(42);
+        let x = 0.5 + (expected.next_double() - 0.5) * 16.0;
+        expected.next_double();
+        let z = 0.5 + (expected.next_double() - 0.5) * 16.0;
+        let applied = expected.next_float() < 0.5;
+        assert!(hit(&mut region, id, zombie_hit(), 5.0));
+        crate::interaction::send_effects(&mut region, None, &[]);
+        let player = &region.players[&id];
+        assert_eq!((player.position().x, player.position().z), (x, z));
+        assert_eq!(player.effects.has(mob_effect::REGENERATION), applied);
+        assert_eq!(player.random.state(), expected.state());
+        region.links.flush();
+        let frames = sink.take_frames();
+        let position = frames
+            .iter()
+            .position(|(packet, _)| *packet == clientbound::PLAYER_POSITION)
+            .unwrap();
+        let events = frames
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (packet, body))| {
+                (*packet == clientbound::ENTITY_EVENT && body.last() == Some(&35)).then_some(i)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(events.len(), 1);
+        assert!(position < events[0]);
     }
 
     /// 命令打死（`/damage`、`/kill` 那条带随机源副本的路）：传送当场在受伤链路收尾时落地，
