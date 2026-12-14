@@ -1188,6 +1188,12 @@ pub trait Level: LevelSideState + LevelEntities {
         run(&|pos| self.block_state(pos));
     }
 
+    /// 扫描范围（含两端）可能有超出本格的碰撞形状或移动活塞。不确定时保留外圈。
+    /// Whether the inclusive scan may contain an oversized shape or a moving piston.
+    fn needs_collision_margin(&self, _min: BlockPos, _max: BlockPos) -> bool {
+        true
+    }
+
     /// 玩家脚下的攀爬状态。 / Climbing at the player's feet.
     fn player_on_climbable(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         crate::entity::mob::living::player_climbing(player, |pos| self.block_state(pos))

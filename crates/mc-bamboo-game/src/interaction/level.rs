@@ -1083,6 +1083,40 @@ impl Level for RegionLevel<'_> {
         run(&|pos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR)));
     }
 
+    fn needs_collision_margin(&self, min: BlockPos, max: BlockPos) -> bool {
+        use mc_bamboo_data::{CollisionShapeKind, collision_shape_kind};
+
+        let first = min.chunk();
+        let last = max.chunk();
+        let bottom = min.y >> 4;
+        let top = max.y >> 4;
+        if last.x - first.x > 1 || last.z - first.z > 1 || top - bottom > 1 {
+            return true;
+        }
+        for z in first.z..=last.z {
+            for x in first.x..=last.x {
+                let chunk = self.chunks.chunk(ChunkPos::new(x, z));
+                for y in bottom..=top {
+                    let Some(index) = chunk.height().section_index(y) else {
+                        continue;
+                    };
+                    if chunk.sections()[index].maybe_has(|state| {
+                        match collision_shape_kind(state) {
+                            CollisionShapeKind::Empty | CollisionShapeKind::FullBlock => false,
+                            _ => {
+                                shape::has_large_collision_shape(BlockState(state))
+                                    || BlockState(state).is(blocks::MOVING_PISTON)
+                            }
+                        }
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
         // 没加载的位置写不进去（`/fill` 的范围可以穿过没加载的区块）：不留待存标记、不叫醒
         // 关注者。那里的标记本来就是无效的（取走时按「已加载」滤掉），多岛时它还不属于
@@ -2753,6 +2787,46 @@ mod tests {
 
     use crate::region::Region;
     use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn collision_margin_keeps_fences_across_section_boundaries() {
+        use mc_bamboo_blocks::{Level, shape::CollisionContext};
+        use mc_bamboo_core::{Aabb, BlockPos};
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let min = BlockPos::new(-2, 63, -2);
+        let max = BlockPos::new(0, 65, 0);
+        let fence = BlockPos::new(-1, 63, -1);
+        region
+            .chunks
+            .load(fence.chunk(), Box::new(ChunkColumn::from_template()));
+        let query = Aabb::new(-0.6, 64.2, -0.6, -0.4, 64.4, -0.4);
+        for (state, margin) in [(blocks::STONE, false), (blocks::OAK_FENCE, true)] {
+            assert!(region.chunks.set_block(fence, state));
+            let (mut level, ticks) = region.block_level();
+            assert_eq!(level.needs_collision_margin(min, max), margin);
+            let world = World::new(&mut level, ticks);
+            let center = Vec3::new(-0.5, 64.2, -0.5);
+            assert_eq!(
+                world.find_supporting_block(
+                    center,
+                    query.moved(0.0, -0.5, 0.0),
+                    CollisionContext::Empty
+                ),
+                Some(fence),
+            );
+            assert_eq!(
+                world.find_supporting_block(
+                    Vec3::new(-0.5, 64.2, -0.5),
+                    query,
+                    CollisionContext::Empty,
+                ),
+                margin.then_some(fence),
+            );
+        }
+    }
 
     #[test]
     fn collision_reader_matches_live_blocks_across_chunk_and_height_edges() {

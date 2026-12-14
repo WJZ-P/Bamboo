@@ -680,6 +680,7 @@ where
         blocks,
         has_collision,
         kind_of,
+        |_, _| true,
         &mut |pos, boxes| {
             collisions.push((pos, boxes.into_owned()));
         },
@@ -707,6 +708,7 @@ pub(crate) fn visit_block_collisions<B, P, S>(
         blocks,
         |_, _, _| true,
         mc_bamboo_data::collision_shape_kind,
+        |_, _| true,
         &mut |pos, boxes| visit(pos, &boxes),
     );
 }
@@ -717,18 +719,19 @@ fn visit_block_collisions_impl<B, P, S>(
     mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
     mut has_collision: impl FnMut(i32, i32, i32) -> bool,
     kind_of: impl Fn(u32) -> CollisionShapeKind,
+    needs_margin: impl FnOnce(BlockPos, BlockPos) -> bool,
     visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
 ) where
     B: FnMut(BlockPos) -> BlockState,
     P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
     S: FnMut(BlockPos) -> Option<shape::Aabb>,
 {
-    let x_min = mth::floor(box_.min_x - shape::EPSILON) - 1;
-    let x_max = mth::floor(box_.max_x + shape::EPSILON) + 1;
-    let y_min = mth::floor(box_.min_y - shape::EPSILON) - 1;
-    let y_max = mth::floor(box_.max_y + shape::EPSILON) + 1;
-    let z_min = mth::floor(box_.min_z - shape::EPSILON) - 1;
-    let z_max = mth::floor(box_.max_z + shape::EPSILON) + 1;
+    let x_min = mth::floor(box_.min_x - shape::EPSILON).saturating_sub(1);
+    let x_max = mth::floor(box_.max_x + shape::EPSILON).saturating_add(1);
+    let y_min = mth::floor(box_.min_y - shape::EPSILON).saturating_sub(1);
+    let y_max = mth::floor(box_.max_y + shape::EPSILON).saturating_add(1);
+    let z_min = mth::floor(box_.min_z - shape::EPSILON).saturating_sub(1);
+    let z_max = mth::floor(box_.max_z + shape::EPSILON).saturating_add(1);
     let blocks = blocks.borrow_mut();
     // 能站在岩浆上的实体（炽足兽）：岩浆源在空上下文里没有形状，按实体另算；
     // 整段跳过也要关掉，岩浆段在段表里是「没有碰撞」。
@@ -739,14 +742,21 @@ fn visit_block_collisions_impl<B, P, S>(
         CollisionContext::Entity(entity) if entity.stands_on_lava => Some(entity),
         _ => None,
     };
-    for z in z_min..=z_max {
-        for y in y_min..=y_max {
+    // 只有超大形状和移动活塞能从外圈伸进来。保留原边界计算角数和 1e-7 的内圈。
+    // Only oversized shapes and moving pistons can reach in from the margin.
+    // Keep the original bounds for corner counts and the epsilon-expanded interior.
+    let inset = i32::from(!needs_margin(
+        BlockPos::new(x_min, y_min, z_min),
+        BlockPos::new(x_max, y_max, z_max),
+    ));
+    for z in z_min + inset..=z_max - inset {
+        for y in y_min + inset..=y_max - inset {
             // 扫描盒覆盖一整段 16³ 时，问一次段里有没有可能产生碰撞形状。
             // 只在这个段完全被覆盖时跳过，逐格访问的顺序不变。
             // When the scan box covers a whole 16³ section, ask once whether
             // any state there can produce a collision shape.
-            let section_x_start = x_min.div_euclid(16);
-            let section_x_end = x_max.div_euclid(16);
+            let section_x_start = (x_min + inset).div_euclid(16);
+            let section_x_end = (x_max - inset).div_euclid(16);
             for section_x in section_x_start..=section_x_end {
                 // 只在扫描盒把这一整段 16³ 都盖住时问一次段表；省掉逐格读。
                 // Only ask once when the scan box covers the whole 16³ section.
@@ -766,7 +776,7 @@ fn visit_block_collisions_impl<B, P, S>(
                 {
                     continue;
                 }
-                for x in from_x.max(x_min)..=(from_x + 15).min(x_max) {
+                for x in from_x.max(x_min + inset)..=(from_x + 15).min(x_max - inset) {
                     let corner = u8::from(x == x_min || x == x_max)
                         + u8::from(y == y_min || y == y_max)
                         + u8::from(z == z_min || z == z_max);
@@ -7427,18 +7437,33 @@ impl<'a> World<'a> {
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<shape::Aabb>)> {
         let mut collisions = Vec::new();
+        self.visit_collisions(box_, context, &mut |pos, boxes| {
+            collisions.push((pos, boxes.into_owned()));
+        });
+        collisions
+    }
+
+    fn visit_collisions(
+        &self,
+        bounds: shape::Aabb,
+        context: CollisionContext,
+        visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
+    ) {
         self.with_block_reader(&mut |block_at| {
-            collisions = collect_block_collisions(
-                box_,
+            visit_block_collisions_impl(
+                bounds,
                 context,
                 CollisionBlocks {
                     block_at,
                     piston_at: |pos| self.moving_piston_shape(pos),
                     shulker_at: |pos| self.shulker_box_shape(pos),
                 },
+                |_, _, _| true,
+                mc_bamboo_data::collision_shape_kind,
+                |min, max| self.partition_enabled || self.level.needs_collision_margin(min, max),
+                visit,
             );
         });
-        collisions
     }
 
     /// `MovingPistonBlock.getCollisionShape`：这一格有移动中的活塞方块实体时用它算出的
@@ -7467,20 +7492,9 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Option<BlockPos> {
-        let mut support = None;
-        self.with_block_reader(&mut |block_at| {
-            support = crate::entity::find_supporting_block(
-                position,
-                box_,
-                context,
-                CollisionBlocks {
-                    block_at,
-                    piston_at: |pos| self.moving_piston_shape(pos),
-                    shulker_at: |pos| self.shulker_box_shape(pos),
-                },
-            );
-        });
-        support
+        select_support(position, |visit| {
+            self.visit_collisions(box_, context, &mut |pos, _| visit(pos));
+        })
     }
 
     /// `ClipContext.Block.FALLDAMAGE_RESETTING` 加 `ClipContext.Fluid.WATER` 的射线。
