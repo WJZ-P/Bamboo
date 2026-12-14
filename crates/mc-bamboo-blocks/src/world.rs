@@ -587,28 +587,13 @@ pub struct World<'a> {
     /// operation. A creeper is removed right after exploding, so this only has to outlive
     /// the explosion.
     dropped_skull_creepers: Vec<EntityUid>,
-    /// 本次实体阶段已经繁殖过的双亲，[`World::begin_entity_tick`] 清空。并行驱动里一对
-    /// 互为伴侣的动物或村民可能按刻初快照各生一次；落地按 uid 升序，先落地的那次算数。
+    /// 本次实体阶段落地复核用的名单（[`TickClaims`]），第一次记录时才分配，
+    /// [`World::begin_entity_tick`] 清空。`World::new` 只写一个空指针。
     ///
-    /// Parents that already bred in this entity phase, cleared by
-    /// [`World::begin_entity_tick`]. On the parallel driver two animals or villagers courting
-    /// each other may both breed from the tick-start snapshot; landing goes by ascending uid
-    /// and the first landing counts.
-    bred_this_tick: Vec<EntityUid>,
-    /// 本次实体阶段被召唤铁傀儡的落地记上 `GOLEM_DETECTED_RECENTLY` 的村民（含召唤者），
-    /// [`World::begin_entity_tick`] 清空。并行驱动落地按 uid 升序，靠它复核后落地的召唤。
-    ///
-    /// Villagers marked `GOLEM_DETECTED_RECENTLY` by a golem summon landing in this entity
-    /// phase, summoners included; cleared by [`World::begin_entity_tick`]. Landing goes by
-    /// ascending uid on the parallel driver, and later summons are rechecked against it.
-    golem_told_this_tick: Vec<EntityUid>,
-    /// 本次实体阶段已经有鹦鹉落地上肩的玩家，一只一条，[`World::begin_entity_tick`] 清空。
-    /// 玩家视图到实体阶段之后才刷新肩膀，同一刻的后几只靠它复核还剩不剩空肩。
-    ///
-    /// Players a parrot perched on in this entity phase, one entry per parrot, cleared by
-    /// [`World::begin_entity_tick`]. Player views refresh their shoulders only after the
-    /// entity phase, so later parrots in the same tick recheck free shoulders against it.
-    perched_this_tick: Vec<EntityUid>,
+    /// The lists landing rechecks use in this entity phase ([`TickClaims`]), allocated on the
+    /// first record and cleared by [`World::begin_entity_tick`]. `World::new` writes one null
+    /// pointer.
+    tick_claims: Option<Box<TickClaims>>,
     /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
     ///
     /// World block change bits, copied from the island's listeners once in `World::new`.
@@ -892,6 +877,33 @@ enum WakeMode {
     OnlyUnpack,
 }
 
+/// 本次实体阶段落地复核用的名单。并行驱动按刻初快照算、按 uid 升序落地，后落地的命令靠这些
+/// 名单知道同一刻先落地的命令已经做了什么，和精确驱动里后 tick 的实体看到的一致。
+///
+/// The lists landing rechecks use in one entity phase. The parallel driver computes from the
+/// tick-start snapshot and lands by ascending uid; later commands learn from these lists what
+/// earlier landings in the same tick did, as later-ticking entities see on the precise driver.
+#[derive(Default)]
+struct TickClaims {
+    /// 已经繁殖过的双亲：一对互为伴侣的动物或村民可能按刻初快照各生一次，先落地的那次算数。
+    ///
+    /// Parents that already bred: two animals or villagers courting each other may both breed
+    /// from the tick-start snapshot, and the first landing counts.
+    bred: Vec<EntityUid>,
+    /// 被召唤铁傀儡的落地记上 `GOLEM_DETECTED_RECENTLY` 的村民（含召唤者），复核后落地的召唤。
+    ///
+    /// Villagers a golem summon landing marked `GOLEM_DETECTED_RECENTLY`, summoners included;
+    /// later summons are rechecked against it.
+    golem_told: Vec<EntityUid>,
+    /// 已经有鹦鹉落地上肩的玩家，一只一条。玩家视图到实体阶段之后才刷新肩膀，同一刻的后几只
+    /// 靠它复核还剩不剩空肩。
+    ///
+    /// Players a parrot perched on, one entry per parrot. Player views refresh their shoulders
+    /// only after the entity phase, so later parrots in the same tick recheck free shoulders
+    /// against it.
+    perched: Vec<EntityUid>,
+}
+
 impl<'a> World<'a> {
     /// 一次通过 `Level` 读或写这一格。第 2 步的越界统计靠它知道一次触发
     /// 实际碰到了哪些区块；开关关着时只有一次布尔判断，连虚调用都没有。
@@ -935,9 +947,7 @@ impl<'a> World<'a> {
             husk_jockey: false,
             push_source: None,
             dropped_skull_creepers: Vec::new(),
-            bred_this_tick: Vec::new(),
-            golem_told_this_tick: Vec::new(),
-            perched_this_tick: Vec::new(),
+            tick_claims: None,
         }
     }
 
@@ -1926,9 +1936,7 @@ impl<'a> World<'a> {
 
     /// 两段式并行驱动的算阶段之前调用：把实体表切进「这一刻正在 tick」的状态。
     pub fn begin_entity_tick(&mut self) {
-        self.bred_this_tick.clear();
-        self.golem_told_this_tick.clear();
-        self.perched_this_tick.clear();
+        self.tick_claims = None;
         self.level.begin_entity_tick();
     }
 
@@ -1936,21 +1944,25 @@ impl<'a> World<'a> {
     ///
     /// Whether `parent` or `partner` already bred this tick.
     pub(crate) fn bred_this_tick(&self, parent: EntityUid, partner: EntityUid) -> bool {
-        self.bred_this_tick.contains(&parent) || self.bred_this_tick.contains(&partner)
+        self.tick_claims
+            .as_ref()
+            .is_some_and(|claims| claims.bred.contains(&parent) || claims.bred.contains(&partner))
     }
 
     /// 记下 `parent` 和 `partner` 这一刻繁殖了。
     ///
     /// Record that `parent` and `partner` bred this tick.
     pub(crate) fn note_breeding(&mut self, parent: EntityUid, partner: EntityUid) {
-        self.bred_this_tick.extend([parent, partner]);
+        self.claims().bred.extend([parent, partner]);
     }
 
     /// 这一刻已有召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。
     ///
     /// A golem summon landing already marked `GOLEM_DETECTED_RECENTLY` on `villager` this tick.
     pub(crate) fn golem_told(&self, villager: EntityUid) -> bool {
-        self.golem_told_this_tick.contains(&villager)
+        self.tick_claims
+            .as_ref()
+            .is_some_and(|claims| claims.golem_told.contains(&villager))
     }
 
     /// `ServerPlayer.setEntityOnShoulder` 的空肩判断：刻初视图里的空肩数减去这一刻已经落地
@@ -1965,15 +1977,13 @@ impl<'a> World<'a> {
         };
         let free =
             usize::from(view.shoulder_left.is_none()) + usize::from(view.shoulder_right.is_none());
-        let taken = self
-            .perched_this_tick
-            .iter()
-            .filter(|&&uid| uid == player)
-            .count();
+        let taken = self.tick_claims.as_ref().map_or(0, |claims| {
+            claims.perched.iter().filter(|&&uid| uid == player).count()
+        });
         if taken >= free {
             return false;
         }
-        self.perched_this_tick.push(player);
+        self.claims().perched.push(player);
         true
     }
 
@@ -1981,7 +1991,12 @@ impl<'a> World<'a> {
     ///
     /// Record that a golem summon landing marked `GOLEM_DETECTED_RECENTLY` on `villager`.
     pub(crate) fn tell_golem(&mut self, villager: EntityUid) {
-        self.golem_told_this_tick.push(villager);
+        self.claims().golem_told.push(villager);
+    }
+
+    #[cold]
+    fn claims(&mut self) -> &mut TickClaims {
+        self.tick_claims.get_or_insert_with(Box::default)
     }
 
     /// `getMinY`。
