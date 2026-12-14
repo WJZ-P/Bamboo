@@ -38,6 +38,10 @@ pub(crate) enum ChunkWork {
     /// and whether it has sky light).
     Decode {
         bytes: Vec<u8>,
+        /// 要不要顺手预热这个区块引用的结构起点（生成结构、会刷怪的噪声世界才带）。
+        /// Whether to warm the structure starts this chunk references (only for
+        /// noise worlds that generate structures and spawn mobs).
+        warmup: Option<crate::structure_spawn::SpawnStartWarmup>,
         facts: &'static DimensionFacts,
     },
     /// 把中心推进到 `stage`。`center_snapshot` 和 `neighbors` 是只读的
@@ -141,7 +145,11 @@ impl PoolJob for ChunkJob {
     fn run(&mut self) -> ChunkOutput {
         let pos = self.pos;
         match &mut self.work {
-            ChunkWork::Decode { bytes, facts } => {
+            ChunkWork::Decode {
+                bytes,
+                facts,
+                warmup,
+            } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.decode");
                 ChunkOutput::Decoded(decode_packed(pos, bytes, facts).map(|mut decoded| {
                     // 已完工区块在计算池里顺手预编码网络包体，交付后直接进缓存。
@@ -149,6 +157,15 @@ impl PoolJob for ChunkJob {
                     // decoded chunks so delivery can populate the cache directly.
                     if decoded.persisted_status == ChunkStatus::Full {
                         decoded.column.preencode_body();
+                        // 它引用的外部结构起点也趁现在算好，免得自然刷怪在岛线程上重算。
+                        // Generate the external structure starts it references now, so
+                        // natural spawning does not recompute them on the island thread.
+                        if let Some(warmup) = warmup
+                            && let Some(tag) =
+                                &decoded.column.chunk_column().chunk().archive().structures
+                        {
+                            warmup.run(pos, tag);
+                        }
                     }
                     (decoded, std::mem::take(bytes))
                 }))
@@ -344,6 +361,7 @@ mod bench_tests {
             pos,
             generation: 5,
             work: ChunkWork::Decode {
+                warmup: None,
                 bytes,
                 facts: DimensionFacts::of(mc_bamboo_core::DimId::Overworld),
             },
@@ -470,6 +488,7 @@ mod bench_tests {
                     pos: ChunkPos::new(i as i32, 0),
                     generation: 1,
                     work: ChunkWork::Decode {
+                        warmup: None,
                         bytes: bytes.clone(),
                         facts: &mc_bamboo_data::dimension::OVERWORLD,
                     },

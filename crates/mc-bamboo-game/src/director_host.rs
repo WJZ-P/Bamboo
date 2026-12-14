@@ -302,7 +302,7 @@ pub(crate) struct DirectorHost {
     /// 生成阶段函数。内联执行器和计算池共用这一个。
     generator: Arc<dyn ChunkGenerator>,
     /// 生成器的世界配置，读盘恢复结构起点时要用同一个种子。
-    world_gen_config: crate::world_options::WorldGenConfig,
+    world_gen_config: Arc<crate::world_options::WorldGenConfig>,
     /// 生成期每个区块的半成品 ProtoChunk（CARVERS 地形 + 已按 `TaskId` 顺序合并的
     /// 地物写增量），存成不可变 `Arc`：任务发出后世界线程不再改这份快照，要改就
     /// `Arc::make_mut` 写时复制出新的 `Arc`（设计稿 5.3.1）。只在世界线程读写，
@@ -593,7 +593,7 @@ impl DirectorHost {
             io: None,
             portal_index: crate::portal_index::PortalIndex::default(),
             generator: Arc::new(FlatGenerator::from_env()),
-            world_gen_config: crate::world_options::WorldGenConfig::default(),
+            world_gen_config: Arc::default(),
             partials: BTreeMap::new(),
             feature_deltas: BTreeMap::new(),
             generated_light: BTreeMap::new(),
@@ -1002,7 +1002,7 @@ impl DirectorHost {
     /// 接上世界生成配置（`World::build` 在读档、选好种子后调用一次）。
     pub(crate) fn set_world_gen_config(&mut self, config: crate::world_options::WorldGenConfig) {
         self.assert_real_host();
-        self.world_gen_config = config;
+        self.world_gen_config = Arc::new(config);
     }
 
     /// 读盘解码用的维度事实表（这个宿主的维度）。
@@ -3261,7 +3261,7 @@ impl DirectorHost {
             disk_upper_bytes,
             generated_light,
             generated_structures,
-            world_gen_config: self.world_gen_config.clone(),
+            world_gen_config: self.generator_config().clone(),
             spawn_mobs: self.spawn_mobs,
             spawn_monsters: self.spawn_monsters,
         }
@@ -3345,7 +3345,25 @@ impl DirectorHost {
                 if self.io.is_some() {
                     if self.pool.is_some() {
                         let facts = self.decode_facts();
-                        self.queue_compute(id, pos, generation, ChunkWork::Decode { bytes, facts });
+                        // 平坦世界的结构生成器每条线程各建一份，不为预热去建。
+                        // A flat world builds one structure generator per thread;
+                        // a warm-up must not be what builds them.
+                        let warmup = (self.spawn_mobs
+                            && self.world_gen_config.generate_structures
+                            && !self.world_gen_config.is_flat())
+                        .then(|| crate::structure_spawn::SpawnStartWarmup {
+                            config: Arc::clone(&self.world_gen_config),
+                        });
+                        self.queue_compute(
+                            id,
+                            pos,
+                            generation,
+                            ChunkWork::Decode {
+                                bytes,
+                                facts,
+                                warmup,
+                            },
+                        );
                         return None;
                     }
                     match decode_packed(pos, &bytes, self.decode_facts()) {
@@ -5642,6 +5660,7 @@ mod tests {
                 1,
                 ChunkWork::Decode {
                     bytes: vec![1, 2, 3],
+                    warmup: None,
                     facts: &mc_bamboo_data::dimension::OVERWORLD,
                 },
             );
@@ -5695,6 +5714,7 @@ mod tests {
             1,
             ChunkWork::Decode {
                 bytes: vec![1, 2, 3],
+                warmup: None,
                 facts: &mc_bamboo_data::dimension::OVERWORLD,
             },
         );

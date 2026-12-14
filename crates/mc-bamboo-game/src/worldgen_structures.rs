@@ -18,7 +18,10 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use mc_bamboo_nbt::Tag;
@@ -129,7 +132,31 @@ type SharedStartsKey = (ThreadKey, i32, i32);
 /// 一个区块生成出来的起点，或正在算它的线程占位。
 ///
 /// A chunk's generated starts, or the placeholder of the thread computing them.
-type SharedStartsSlot = Arc<OnceLock<Result<Arc<WorldStructureStarts>, String>>>;
+type SharedStartsSlot = Arc<SharedStarts>;
+
+#[derive(Default)]
+struct SharedStarts {
+    cell: OnceLock<Result<Arc<WorldStructureStarts>, String>>,
+    /// 有一条计算线程正在替别人预热这一格（见 [`warm_structure_starts`]）。tick 线程
+    /// 看到它就不等，别的预热请求看到它就跳过。
+    ///
+    /// A compute thread is warming this slot for someone else (see
+    /// [`warm_structure_starts`]). Tick threads seeing it do not wait and other
+    /// warm-up requests skip it.
+    warming: AtomicBool,
+}
+
+/// 预热占位的守卫：不管算完、失败还是 panic，都把占位放开。
+///
+/// Guard of a warm-up claim: released whether the computation finished, failed
+/// or panicked.
+struct WarmingClaim(SharedStartsSlot);
+
+impl Drop for WarmingClaim {
+    fn drop(&mut self) {
+        self.0.warming.store(false, Ordering::Release);
+    }
+}
 
 /// 全进程共享的起点表的一片：按插入顺序封顶。淘汰只影响速度，结果是纯函数。
 ///
@@ -171,7 +198,7 @@ fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
         // 锁被毒化时不影响正确性：给一个不进表的占位，这次自己算。
         // A poisoned lock must not change results: an unshared placeholder makes
         // this call compute on its own.
-        return Arc::new(OnceLock::new());
+        return Arc::default();
     };
     if let Some(slot) = shard.slots.get(key) {
         return Arc::clone(slot);
@@ -182,10 +209,24 @@ fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
         };
         shard.slots.remove(&oldest);
     }
-    let slot: SharedStartsSlot = Arc::new(OnceLock::new());
+    let slot = SharedStartsSlot::default();
     shard.order.push_back(key.clone());
     shard.slots.insert(key.clone(), Arc::clone(&slot));
     slot
+}
+
+/// 这个键现在是不是正由一条计算线程预热着、还没出结果。只查表，不建占位、不等。
+///
+/// Whether a compute thread is warming this key right now with no result yet.
+/// Only a lookup: no placeholder is created and nothing waits.
+fn shared_starts_warming(key: &SharedStartsKey) -> bool {
+    let Ok(shard) = shared_starts_shard(key).lock() else {
+        return false;
+    };
+    shard
+        .slots
+        .get(key)
+        .is_some_and(|slot| slot.cell.get().is_none() && slot.warming.load(Ordering::Acquire))
 }
 
 /// 移除一个失败的占位；只移除指向同一个 `Arc` 的那个，别误删后来者新建的。
@@ -1403,7 +1444,7 @@ pub fn structure_starts(
             // thread-local, take the branch above and never enter this table.
             let shared_key = (thread_key(config), x, z);
             let slot = shared_starts_slot(&shared_key);
-            let result = slot.get_or_init(|| {
+            let result = slot.cell.get_or_init(|| {
                 let dims = structure_dimensions(config, thread);
                 let empty = WorldStructureStarts::default();
                 #[cfg(test)]
@@ -1446,6 +1487,13 @@ pub fn structure_starts(
 /// Like [`structure_starts`], but `None` while the shared structure state is not
 /// built yet instead of waiting. For tick threads, which must not stall a tick on
 /// one-off process-wide initialisation.
+///
+/// 这个区块的起点正由计算线程预热（[`warm_structure_starts`]）时同样返回 `None`：
+/// 计算线程优先级低，tick 线程在它的占位上等可能比自己算还久。
+///
+/// Also `None` while a compute thread is warming this chunk's starts
+/// ([`warm_structure_starts`]): compute threads run at a lower priority, so a
+/// tick thread waiting on their placeholder could take longer than computing.
 pub fn structure_starts_if_ready(
     config: &WorldGenConfig,
     x: i32,
@@ -1453,8 +1501,90 @@ pub fn structure_starts_if_ready(
 ) -> Option<Arc<WorldStructureStarts>> {
     if config.generate_structures {
         shared_structure_if_ready(config)?;
+        if shared_starts_warming(&(thread_key(config), x, z)) {
+            return None;
+        }
     }
     structure_starts(config, x, z).ok()
+}
+
+/// 在计算线程上提前把一个区块的起点算进全进程共享的表，tick 线程之后问到时直接拿。
+/// 从不等：共享结构状态还没建好、这一格已经有结果、或者别的线程正在预热它，都直接
+/// 返回。返回这一次有没有真的去算。
+///
+/// Generate a chunk's starts into the process-wide table ahead of time on a
+/// compute thread, so a tick thread asking later just takes them. Never waits:
+/// returns at once when the shared structure state is not built, the slot
+/// already has a result or another thread is warming it. Returns whether this
+/// call did the work.
+pub(crate) fn warm_structure_starts(config: &WorldGenConfig, x: i32, z: i32) -> bool {
+    if !config.generate_structures || shared_structure_if_ready(config).is_none() {
+        return false;
+    }
+    let slot = shared_starts_slot(&(thread_key(config), x, z));
+    if slot.cell.get().is_some() || slot.warming.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    let _claim = WarmingClaim(slot);
+    #[cfg(test)]
+    warm_gate::pass();
+    structure_starts(config, x, z).is_ok()
+}
+
+/// 测试用：把预热线程拦在「已占位、还没算」的地方，模拟预热正在进行。
+///
+/// For tests: hold a warming thread between claiming its slot and generating,
+/// standing in for a warm-up in progress.
+#[cfg(test)]
+pub(crate) mod warm_gate {
+    use std::sync::{Condvar, Mutex};
+
+    /// （闸门关着，停在闸门前的线程数）。
+    ///
+    /// (Whether the gate is held, threads waiting at it.)
+    static GATE: Mutex<(bool, usize)> = Mutex::new((false, 0));
+    static CHANGED: Condvar = Condvar::new();
+
+    fn gate() -> std::sync::MutexGuard<'static, (bool, usize)> {
+        GATE.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn hold() {
+        gate().0 = true;
+    }
+
+    pub(crate) fn release() {
+        gate().0 = false;
+        CHANGED.notify_all();
+    }
+
+    /// 等到有 `count` 条线程停在闸门前。
+    ///
+    /// Wait until `count` threads are held at the gate.
+    pub(crate) fn wait_for(count: usize) {
+        let mut gate = gate();
+        while gate.1 < count {
+            gate = CHANGED
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    pub(super) fn pass() {
+        let mut gate = gate();
+        if !gate.0 {
+            return;
+        }
+        gate.1 += 1;
+        CHANGED.notify_all();
+        while gate.0 {
+            gate = CHANGED
+                .wait(gate)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        gate.1 -= 1;
+    }
 }
 
 /// 从一个已加载区块的 `structures` 标签里读结构 `structure` 的起点盒子（官方
