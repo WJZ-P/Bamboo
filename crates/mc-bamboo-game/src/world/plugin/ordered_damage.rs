@@ -348,12 +348,12 @@ fn ordered_damage_fallback_mask() {
     for kind in 128..256 {
         assert_eq!(
             abi::ORDERED_EXTENDED_EVENTS & (1 << (kind - 128)) != 0,
-            matches!(kind, 144..=146),
+            matches!(kind, 144..=146 | 160 | 161 | 165),
             "ordered event {kind}"
         );
         assert_eq!(
             abi::PRECISE_EXTENDED_EVENTS & (1 << (kind - 128)) != 0,
-            matches!(kind,143|147..=148|157..=161|163..=173|176),
+            matches!(kind, 143 | 147..=148 | 157..=159 | 163 | 164 | 166..=173 | 176),
             "event {kind}"
         );
     }

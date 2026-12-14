@@ -317,6 +317,7 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                     subject,
                     EntityEvent::Combust(hooks::CombustCause::Arrow, Some(id), 100)
                 ));
+                assert!(hooks::detached(subject, EntityEvent::Split(4, 3)));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -328,5 +329,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 7);
+    assert_eq!(count.0.load(Relaxed), 514 * 8);
 }

@@ -21,8 +21,8 @@ use std::{
 };
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
-static EVENTS: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
-const KINDS: [u16; 9] = [
+static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
+const KINDS: [u16; 12] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -32,6 +32,9 @@ const KINDS: [u16; 9] = [
     abi::ENTITY_COMBUST,
     abi::ENTITY_SPAWN,
     abi::ENTITY_REMOVE,
+    abi::EXP_BOTTLE,
+    abi::FIREWORK_EXPLODE,
+    abi::SLIME_SPLIT,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -41,6 +44,7 @@ impl Plugin for Listen {
             4 => 0..4,
             5 => 4..7,
             6 => 7..9,
+            7 => 9..12,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -127,9 +131,55 @@ fn setup(h: &mut Harness, client: &Client) {
     }
 }
 
+pub(super) fn harvest(at: Vec3) -> [Entity; 3] {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        firework_rocket::FireworkShot,
+        thrown_egg::{EggShot, ThrowableKind},
+    };
+    let down = Vec3::new(0., -1., 0.);
+    let mut bottle = Entity::thrown_egg(&EggShot {
+        position: at.add(Vec3::new(0., 0.25, 0.)),
+        direction: down,
+        power: 1.,
+        uncertainty: 0.,
+        projectile: ThrowableKind::ExperienceBottle,
+        source_movement: None,
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(items::EXPERIENCE_BOTTLE, 1),
+    });
+    bottle.delta = down;
+    let mut rocket = Entity::firework_rocket(&FireworkShot {
+        position: at.add(Vec3::new(3., 5., 0.)),
+        owner: None,
+        owner_uuid: None,
+        item: ItemStack::new(items::FIREWORK_ROCKET, 1),
+        shot_at_angle: false,
+        attached_to_target: None,
+        shoot: None,
+    });
+    if let EntityKind::FireworkRocket(f) = &mut rocket.kind {
+        f.life = f.lifetime;
+    }
+    let mut slime = still(MobType::Slime, at.add(Vec3::new(6., 0., 0.)));
+    slime.with_mob(|_, m| {
+        m.cube.size = 4;
+        m.health = 0.;
+        m.dead = true;
+        m.death_time = 19;
+    });
+    [bottle, rocket, slime]
+}
+
 fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
     let r = h.player_region(client);
     let p = r.players[&client.id].position();
+    if scene == "harvest" && t.is_multiple_of(5) {
+        for e in harvest(p.add(Vec3::new(15., 0., -8.))) {
+            r.entities.spawn(e);
+        }
+    }
     // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
     for j in 0..4 {
         let mut e = Entity::by_mob_type(
@@ -221,8 +271,8 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
 fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Snapshot {
     let mut snapshot = Snapshot::default();
     let islands = if scene == "four" { 4 } else { 1 };
-    let mix = matches!(scene, "combat" | "survival" | "blast" | "drops");
-    assert!((1..=6).contains(&mode));
+    let mix = matches!(scene, "combat" | "survival" | "blast" | "drops" | "harvest");
+    assert!((1..=7).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -409,6 +459,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 4 if scene == "drops" => 0..4,
                 5 if scene == "blast" => 4..7,
                 6 => 7..9,
+                7 if scene == "harvest" => 9..12,
                 _ => 0..0,
             };
             for i in required {
@@ -485,6 +536,9 @@ fn ordered_damage_world_exports() {
     let mut scenes = vec!["single", "combat", "four", "survival"];
     if group >= 4 {
         scenes.extend(["blast", "drops"]);
+    }
+    if group == 7 {
+        scenes.push("harvest");
     }
     for scene in scenes {
         let baseline = sample(scene, 1, 80, 300, true);

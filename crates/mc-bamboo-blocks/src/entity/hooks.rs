@@ -399,7 +399,7 @@ pub const VELOCITY: u64 = 1 << 43;
 
 /// 在实体私有行内可能同步询问的并行事件。 / Parallel decisions possible inside private rows.
 pub const ORDERED_COMPUTE: u64 =
-    HURT | DEATH | RESURRECT | POTION | KNOCKBACK | HIT | PRIME | COMBUST;
+    HURT | DEATH | RESURRECT | POTION | KNOCKBACK | HIT | PRIME | COMBUST | SPLIT;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;

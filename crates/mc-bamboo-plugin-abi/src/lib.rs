@@ -190,7 +190,10 @@ pub const ORDERED_ENTITY_EVENTS: u128 = ORDERED_DAMAGE_EVENTS
 /// 并行驱动中需绑定的高区监听。 / High listeners bound during parallel ticks.
 pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_POTION_EFFECT - 128))
     | (1 << (ENTITY_KNOCKBACK - 128))
-    | (1 << (ENTITY_DROP_ITEM - 128));
+    | (1 << (ENTITY_DROP_ITEM - 128))
+    | (1 << (EXP_BOTTLE - 128))
+    | (1 << (FIREWORK_EXPLODE - 128))
+    | (1 << (SLIME_SPLIT - 128));
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
 pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_TAME)
@@ -210,11 +213,8 @@ pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
     | (1 << (POTION_SPLASH - 128))
     | (1 << (LINGERING_POTION_SPLASH - 128))
     | (1 << (AREA_EFFECT_CLOUD_APPLY - 128))
-    | (1 << (EXP_BOTTLE - 128))
-    | (1 << (FIREWORK_EXPLODE - 128))
     | (1 << (SHEEP_DYE_WOOL - 128))
     | (1 << (SHEEP_REGROW_WOOL - 128))
-    | (1 << (SLIME_SPLIT - 128))
     | (1 << (CREEPER_POWER - 128))
     | (1 << (PIG_ZAP - 128))
     | (1 << (STRIDER_TEMPERATURE_CHANGE - 128))

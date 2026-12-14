@@ -24,6 +24,7 @@ enum Decision {
     Resurrect(Option<(Hand, i32)>),
     Knockback(f64, Vec3),
     Hit(Option<EntityUid>, BlockPos, Option<Direction>),
+    Split(i32, i32),
     Prime(f32, bool),
     Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
@@ -46,6 +47,7 @@ impl Decision {
             EntityEvent::Resurrect(item) => Self::Resurrect(item),
             EntityEvent::Knockback(n, v) => Self::Knockback(n, v),
             EntityEvent::ProjectileHit(target, pos, face) => Self::Hit(target, pos, face),
+            EntityEvent::Split(size, count) => Self::Split(size, count),
             EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
             EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
@@ -66,6 +68,7 @@ impl Decision {
             Self::Resurrect(item) => EntityEvent::Resurrect(*item),
             Self::Knockback(n, v) => EntityEvent::Knockback(*n, *v),
             Self::Hit(target, pos, face) => EntityEvent::ProjectileHit(*target, *pos, *face),
+            Self::Split(size, count) => EntityEvent::Split(*size, *count),
             Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
             Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),

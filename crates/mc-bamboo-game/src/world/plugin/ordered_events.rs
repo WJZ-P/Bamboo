@@ -564,3 +564,113 @@ mod lifecycle {
         );
     }
 }
+
+mod harvest {
+    use super::*;
+    use mc_bamboo_blocks::entity::EntityKind;
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    listener!(EXP_BOTTLE, FIREWORK_EXPLODE, SLIME_SPLIT);
+    pub(super) fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::ExpBottle(x) => {
+                assert!((3..=11).contains(&x.experience));
+                (x.subject, x.experience, true)
+            }
+            EventData::FireworkExplode(x) => {
+                assert_eq!(x.owner, 0);
+                (x.subject, 0, true)
+            }
+            EventData::SlimeSplit(x) => {
+                assert_eq!(x.size, 4);
+                assert!((2..=4).contains(&x.count));
+                (x.subject, x.count, true)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        run(h, workers, mode, trace, true);
+    }
+
+    pub(super) fn run(
+        h: &mut Harness,
+        workers: usize,
+        mode: Mode,
+        trace: &Mutex<Vec<Record>>,
+        split: bool,
+    ) {
+        let r = h.region();
+        let mut ids = Vec::new();
+        for i in 0..32 {
+            let y = -55 + 4 * (i / 8);
+            let z = 1 + 2 * (i % 8);
+            r.chunks
+                .set_block(BlockPos::new(2, y - 1, z), blocks::STONE);
+            let at = Vec3::new(2.5, f64::from(y), f64::from(z) + 0.5);
+            for e in super::super::super::damage_bench::harvest(at) {
+                ids.push(r.entities.spawn(e));
+            }
+        }
+        assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        for id in ids {
+            assert!(r.entities.get(id).is_none(), "surviving source {id}");
+        }
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let events = trace.lock().unwrap();
+        let total = |kind| {
+            events
+                .iter()
+                .filter(|e| e.0 == kind)
+                .map(|e| e.2)
+                .sum::<i32>()
+        };
+        for kind in [abi::EXP_BOTTLE, abi::FIREWORK_EXPLODE, abi::SLIME_SPLIT] {
+            let expected = if kind != abi::SLIME_SPLIT || split {
+                32
+            } else {
+                0
+            };
+            assert_eq!(events.iter().filter(|e| e.0 == kind).count(), expected);
+        }
+        let mut xp = 0;
+        let mut children = 0;
+        for e in r.entities.iter() {
+            match &e.kind {
+                EntityKind::ExperienceOrb(orb) => xp += orb.value * orb.count,
+                _ => {
+                    if let Some(m) = e.kind.mob() {
+                        assert_eq!(m.cube.size, 2);
+                        children += 1;
+                    }
+                }
+            }
+        }
+        if !split {
+            // 未登记分裂时子代照常生成。 / Children still spawn when splits are not observed.
+            assert!((64..=128).contains(&children));
+            assert_eq!(xp, total(abi::EXP_BOTTLE) * i32::from(mode != Mode::Veto));
+        } else if mode == Mode::Veto {
+            assert_eq!((xp, children), (0, 0));
+        } else {
+            assert_eq!(
+                (xp, children),
+                (total(abi::EXP_BOTTLE), total(abi::SLIME_SPLIT))
+            );
+        }
+    }
+}
+
+// 只登记提交期事件时沿用普通计算器。 / Commit-only listeners keep the plain compute path.
+mod harvest_commit {
+    use super::{harvest::inspect, *};
+    listener!(EXP_BOTTLE, FIREWORK_EXPLODE);
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        harvest::run(h, workers, mode, trace, false);
+    }
+}
