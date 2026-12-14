@@ -62,16 +62,15 @@ pub fn encode(out: &mut Vec<u8>, payload: &[u8], threshold: i32) -> Result<(), C
     write_varint(out, payload.len() as i32);
     ENCODER.with(|encoder| {
         let mut encoder = encoder.borrow_mut();
+        // 直接追加到已有帧和长度前缀之后。收尾时取回同一份缓冲区。
+        // Append after earlier frames and the prefix, then reclaim the buffer at reset.
+        *encoder.get_mut() = std::mem::take(out);
         encoder
             .write_all(payload)
             .expect("writing into a Vec cannot fail");
-        // `reset` 先把这一个流收尾，再把压缩器复位、换上空的输出，交回写好的这一份。
-        // `reset` finishes this stream, resets the compressor and swaps in an
-        // empty output, handing back the finished one.
-        let compressed = encoder
+        *out = encoder
             .reset(Vec::new())
             .expect("finishing a Vec cannot fail");
-        out.extend_from_slice(&compressed);
     });
     Ok(())
 }
@@ -260,6 +259,22 @@ mod tests {
         }
         out.truncate(len);
         out
+    }
+
+    #[test]
+    fn compression_appends_to_the_existing_batch_across_stream_resets() {
+        let mut out = Vec::with_capacity(1 << 20);
+        out.extend_from_slice(&[0x82, 1, 0, 42]);
+        let original = out.as_ptr();
+        let mut expected = out.clone();
+        for len in [300, 150_000, 14, 32_768] {
+            let bytes = payload(len, len as u64);
+            write_varint(&mut expected, len as i32);
+            expected.extend_from_slice(&fresh(&bytes));
+            encode(&mut out, &bytes, 0).unwrap();
+            assert_eq!(out.as_ptr(), original);
+            assert_eq!(out, expected);
+        }
     }
 
     /// 复用的压缩器和每次新建的压出一样的字节：各种大小交替着压，复位不留上一个包的状态。
