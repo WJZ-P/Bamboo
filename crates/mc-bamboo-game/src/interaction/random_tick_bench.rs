@@ -147,3 +147,83 @@ fn random_tick_phase_cost() {
         region.random.source().seed()
     );
 }
+
+/// 真噪声地形上的随机刻阶段（`#[ignore]`）：按种子生成 `BENCH_RADIUS` 圈区块（到 CARVERS 的
+/// 地形，草方块、岩浆、冰雪都在），光照算完，整片区块每刻跑一遍现在的随机刻阶段。
+/// 打印每刻耗时和签名（世界随机源、全部区块段的内容哈希），改前改后签名必须相同。
+///
+/// ```text
+/// cargo test -p mc-bamboo-game --release --lib random_tick_noise_cost -- --ignored --nocapture
+/// ```
+///
+/// The random-tick phase on real noise terrain (`#[ignore]`): `BENCH_RADIUS` rings of
+/// chunks generated from a seed (terrain up to CARVERS: grass, lava, ice and snow are
+/// there), light settled, the whole patch ticked once per tick. Prints the per-tick
+/// time and a signature (world random, content hash of every section), which must not
+/// change across a change.
+#[test]
+#[ignore = "基准，用 release 手动跑"]
+fn random_tick_noise_cost() {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    use crate::world_options::{LevelType, WorldGenConfig};
+
+    let seed = number_from_env("BENCH_SEED", 20_261_130) as i64;
+    let radius = number_from_env("BENCH_RADIUS", 12) as i32;
+    let ticks = number_from_env("BENCH_TICKS", 400);
+    let config = WorldGenConfig {
+        seed,
+        level_type: LevelType::Normal,
+        ..WorldGenConfig::default()
+    };
+    let started = Instant::now();
+    let mut region =
+        crate::natural_spawn::stage_bench::noise_region(&config, ChunkPos::new(0, 0), radius);
+    region.random = mc_bamboo_blocks::LevelRandom::new(seed);
+    let mut chunks = region.chunks.loaded_positions();
+    chunks.sort_unstable();
+    let sections: u32 = chunks
+        .iter()
+        .map(|&chunk| region.chunks.randomly_ticking_sections(chunk).count_ones())
+        .sum();
+    println!(
+        "seed {seed}: {} chunks, {sections} randomly ticking sections, built in {:.1?}",
+        chunks.len(),
+        started.elapsed()
+    );
+    let mut samples = Vec::with_capacity(ticks);
+    let counters = crate::world::entity_phase_bench::process_counters();
+    let phase = Instant::now();
+    for _ in 0..ticks {
+        let tick = Instant::now();
+        batched_phase(&mut region, &chunks);
+        samples.push(tick.elapsed());
+    }
+    let total = phase.elapsed();
+    let instructions = counters
+        .zip(crate::world::entity_phase_bench::process_counters())
+        .map_or(0, |(before, after)| after.0 - before.0);
+    let mut signature = DefaultHasher::new();
+    region.random.source().seed().hash(&mut signature);
+    let (first, last) = (
+        region.chunks.height().min_y() >> 4,
+        region.chunks.height().max_y() >> 4,
+    );
+    for &chunk in &chunks {
+        for section_y in first..=last {
+            region
+                .chunks
+                .section_hash(chunk, section_y)
+                .hash(&mut signature);
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "ticks={ticks}: total {:.1?}, {:.1} ns/chunk, median {:.3} ms p99 {:.3} ms, signature={:016x} instructions={instructions}",
+        total,
+        total.as_nanos() as f64 / (ticks * chunks.len()) as f64,
+        samples[samples.len() / 2].as_secs_f64() * 1000.0,
+        samples[(samples.len() * 99).div_ceil(100) - 1].as_secs_f64() * 1000.0,
+        signature.finish()
+    );
+}

@@ -368,7 +368,7 @@ mod reference;
 #[cfg(test)]
 mod runs_bench;
 #[cfg(test)]
-mod stage_bench;
+pub(crate) mod stage_bench;
 
 #[cfg(test)]
 mod tests {

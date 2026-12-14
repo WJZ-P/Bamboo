@@ -517,7 +517,7 @@ fn settle_loaded(scene: &mut Scene) {
 ///
 /// Instructions retired and cycles used by the whole process so far (macOS only).
 #[cfg(target_os = "macos")]
-pub(super) fn process_counters() -> Option<(u64, u64)> {
+pub(crate) fn process_counters() -> Option<(u64, u64)> {
     // SAFETY: `rusage_info_v4` 全是整数，全零合法；内核只写这个结构。
     // SAFETY: `rusage_info_v4` is all integers, so all-zero is valid; the kernel only writes it.
     let mut info: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
@@ -534,7 +534,7 @@ pub(super) fn process_counters() -> Option<(u64, u64)> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(super) fn process_counters() -> Option<(u64, u64)> {
+pub(crate) fn process_counters() -> Option<(u64, u64)> {
     None
 }
 

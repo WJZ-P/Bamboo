@@ -6405,7 +6405,7 @@ mod dragon_fight;
 mod dragon_fight_tests;
 #[cfg(test)]
 #[path = "world/entity_phase_bench.rs"]
-mod entity_phase_bench;
+pub(crate) mod entity_phase_bench;
 #[cfg(test)]
 #[path = "world/entity_player_tests.rs"]
 mod entity_player_tests;

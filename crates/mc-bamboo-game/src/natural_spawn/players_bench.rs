@@ -112,6 +112,10 @@ fn natural_spawn_against_players() {
         let mut samples = Vec::with_capacity(ticks);
         let mut spawned = 0_usize;
         let mut signature = DefaultHasher::new();
+        // 进程退休指令数，含每刻计时段外的签名和删生物（改前改后同样的活）。
+        // Retired instructions of the process, including the signature and the
+        // removals outside the timed part (the same work before and after a change).
+        let counters = crate::world::entity_phase_bench::process_counters();
         for tick in 0..ticks + 20 {
             region.tick = region.tick.plus(1);
             let started = Instant::now();
@@ -147,10 +151,13 @@ fn natural_spawn_against_players() {
                 samples.push(elapsed.as_nanos() as u64);
             }
         }
+        let instructions = counters
+            .zip(crate::world::entity_phase_bench::process_counters())
+            .map_or(0, |(before, after)| after.0 - before.0);
         samples.sort_unstable();
         let mean = samples.iter().sum::<u64>() as f64 / samples.len() as f64 / 1e6;
         println!(
-            "players={count} mobs={mobs} chunks={}: median {:.3} ms mean {mean:.3} ms p90 {:.3} ms p99 {:.3} ms, spawned {spawned} signature={:016x}",
+            "players={count} mobs={mobs} chunks={}: median {:.3} ms mean {mean:.3} ms p90 {:.3} ms p99 {:.3} ms, spawned {spawned} signature={:016x} instructions={instructions}",
             region.chunks.loaded_positions().len(),
             samples[samples.len() / 2] as f64 / 1e6,
             samples[samples.len() * 9 / 10] as f64 / 1e6,
