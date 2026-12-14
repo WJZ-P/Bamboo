@@ -121,9 +121,7 @@ pub(crate) fn decode_packed(
     facts: &'static DimensionFacts,
 ) -> Result<DecodedColumn, chunk_content::Error> {
     let started = Instant::now();
-    let result = PackedChunk::unpack(bytes)
-        .map_err(chunk_content::Error::Decode)
-        .and_then(|packed| DimensionCodec(facts).decode_for_load(pos, &packed));
+    let result = DimensionCodec(facts).decode_for_load(pos, bytes);
     crate::director_host::record_codec(started);
     result
 }
@@ -152,7 +150,7 @@ impl PoolJob for ChunkJob {
                     if decoded.persisted_status == ChunkStatus::Full {
                         decoded.column.preencode_body();
                     }
-                    (decoded, bytes.to_vec())
+                    (decoded, std::mem::take(bytes))
                 }))
             }
             ChunkWork::Generate {
@@ -335,6 +333,28 @@ mod bench_tests {
         compute_pool::ComputePool,
         region::{RegionColumn, RegionColumnParts},
     };
+
+    #[test]
+    fn decoded_reply_returns_the_original_container() {
+        let pos = ChunkPos::new(-2, 3);
+        let packed = encode_column(pos, &edited_column(7)).unwrap();
+        let bytes = packed.pack();
+        let original = bytes.as_ptr();
+        let mut job = ChunkJob {
+            pos,
+            generation: 5,
+            work: ChunkWork::Decode {
+                bytes,
+                facts: DimensionFacts::of(mc_bamboo_core::DimId::Overworld),
+            },
+        };
+        let output = job.run();
+        let ChunkOutcome::Decoded(Ok((_, bytes))) = job.finish(Ok(output)).outcome else {
+            panic!("区块解码失败");
+        };
+        assert_eq!(bytes.as_ptr(), original);
+        assert_eq!(PackedChunk::unpack(&bytes).unwrap(), packed);
+    }
 
     /// 一个改过方块的区块：几层石头里散着几种方块，让调色板和 NBT 都不是模板那份。
     fn edited_column(seed: i32) -> Box<RegionColumn> {
