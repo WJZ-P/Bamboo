@@ -1475,6 +1475,15 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `--only gen_spawn_turtle` 对拍沙滩（平地、台阶地形、暗光，以及 `y < seaLevel + 4` 边界两侧），
   另比海龟 `finalizeSpawn` 记下的家方块（3300 例、553 只海龟 0 不一致）。`checkTurtleSpawnRules`
   读的海平面是生成器的海平面（`WorldGenRegion.getSeaLevel()`），和运行时自然刷怪同一个值。
+  **进世界前的一趟存读**：官方 `WorldGenRegion.addFreshEntity` 把生物交给 `ProtoChunk.addEntity`
+  当场存成 NBT，区块升到 FULL 时 `ChunkStatusTasks.postLoadProtoChunk` 再按 `EntitySpawnReason.LOAD`
+  读回。主世界和下界生成期刷出的行在放进实体盒前照做一遍（`archive::reload_generated_rows`）：
+  马科构造时的 53 血夹到 `finalizeSpawn` 随机出的上限（官方新建的马要到第一刻
+  `refreshDirtyAttributes` 或读档才夹），野狼走 `setTame(false, true)` 建出 `max_health = 8` 的实例。
+  之前这些行直接进盒子，未跑过刻就存盘的区块里马的 `Health` 是 53、狼没有 `max_health`，
+  读一遍再存就变了。四组 `gen_spawn*` 对拍逐只比较存进原型区块的 NBT 和读回再存的 NBT
+  （除 `UUID`、`Brain`、鸡的 `EggLayTime` 外的全部键，`attributes` 按 `id` 排序），
+  `--break-self-test gen_reload` 跳过这趟存读，`gen_spawn` 检出 342 处、`gen_spawn_panda` 2 处。
   **已知差异**：
   - 真正生成的有牛、猪、羊、鸡、兔子、狐狸、狼、马、驴、骡、羊驼、犰狳、山羊、青蛙、哞菇、北极熊、熊猫、
     鹦鹉、海龟，它们的 `finalizeSpawn` 都取区域随机源（竹林的鹦鹉在 `gen_spawn_panda` 里一起比）。

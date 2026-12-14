@@ -549,6 +549,85 @@ fn riders_are_saved_inside_their_vehicle() {
     );
 }
 
+/// 生成期刷出的行进世界前过一趟存读（官方 `ProtoChunk.addEntity` 存、
+/// `postLoadProtoChunk` 读）：马构造时的 53 血夹到 `finalizeSpawn` 定的上限，野狼建出
+/// `max_health` 实例，骑手仍在坐骑上，占位号不出原来的号段；再存读一遍不再变化。
+///
+/// Generated rows pass through one save and load before joining the world (vanilla
+/// `ProtoChunk.addEntity` then `postLoadProtoChunk`): a horse's constructor health of
+/// 53 is clamped to the maximum `finalizeSpawn` drew, a wild wolf gains its
+/// `max_health` instance, riders stay mounted and placeholder ids stay in range. A
+/// second pass changes nothing.
+#[test]
+fn generated_rows_pass_through_one_save_and_load() {
+    use mc_bamboo_data::registries::attribute::MAX_HEALTH;
+
+    use super::entity::reload_generated_rows;
+    use crate::entity::{EntityRow, KindState, mob::MobType};
+
+    // 占位号要在玩家号段之上，低于它的乘客写条目时会被当成玩家跳过。
+    // Placeholder ids sit above the player range; a lower passenger would be skipped
+    // as a player when the entry is written.
+    let first = crate::entity::FIRST_ENTITY_ID;
+    let build = |kind, index: i32, x: f64| {
+        let mut entity = Entity::by_mob_type(kind, Vec3::new(x, 64.0, 2.5));
+        entity.id = first + index;
+        entity.set_uuid([index as u8 + 1; 16]);
+        entity
+    };
+    let mut horse = build(MobType::Horse, 0, 1.5);
+    horse.with_mob(|_, mob| {
+        assert_eq!(mob.health, 53.0);
+        mob.attributes.instance(MAX_HEALTH).unwrap().base = 19.0;
+    });
+    let wolf = build(MobType::Wolf, 1, 3.5);
+    let mut strider = build(MobType::Strider, 2, 5.5);
+    let mut rider = build(MobType::ZombifiedPiglin, 3, 5.5);
+    rider.vehicle = Some(strider.id);
+    crate::entity::riding::add_passenger(&mut strider.passengers, rider.id, false);
+    let fresh = vec![horse.split(), wolf.split(), strider.split(), rider.split()];
+    let mob = |row: &EntityRow| match &row.state.kind {
+        KindState::Mob(mob) => mob.clone(),
+        _ => panic!("generated rows are mobs"),
+    };
+    assert!(
+        !mob(&fresh[1])
+            .attributes
+            .get(MAX_HEALTH)
+            .unwrap()
+            .instantiated
+    );
+
+    let loaded = reload_generated_rows(fresh.clone());
+    assert_eq!(loaded.len(), 4);
+    let mut ids: Vec<i32> = loaded.iter().map(|row| row.public.uid).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [first, first + 1, first + 2, first + 3]);
+    for (before, after) in fresh.iter().zip(&loaded) {
+        assert_eq!(before.public.uuid, after.public.uuid);
+        assert_eq!(before.public.position, after.public.position);
+    }
+    assert_eq!(mob(&loaded[0]).health, 19.0);
+    let wolf_health = mob(&loaded[1]).attributes.get(MAX_HEALTH).cloned().unwrap();
+    assert!(wolf_health.instantiated);
+    assert_eq!(wolf_health.base, 8.0);
+    assert_eq!(
+        loaded[2].public.passengers.as_slice(),
+        [loaded[3].public.uid]
+    );
+    assert_eq!(loaded[3].public.vehicle, Some(loaded[2].public.uid));
+
+    let save = |rows: &[EntityRow]| -> Vec<Tag> {
+        let lookup = |uid: i32| rows.iter().find(|row| row.public.uid == uid).cloned();
+        rows.iter()
+            .filter(|row| row.public.vehicle.is_none())
+            .map(|row| write_entity_tree(row, &lookup).unwrap())
+            .collect()
+    };
+    assert_ne!(save(&fresh), save(&loaded));
+    assert_eq!(save(&loaded), save(&reload_generated_rows(loaded.clone())));
+}
+
 /// 虚弱 / 懒惰熊猫的两条属性要建出实例：存下来、读回去仍是 10 血上限和 0.07 移速。
 ///
 /// A weak or lazy panda's attributes are instantiated, so they are saved and a reload

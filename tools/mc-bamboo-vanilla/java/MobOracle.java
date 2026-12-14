@@ -12808,9 +12808,14 @@ public final class MobOracle {
         NaturalSpawner.spawnMobsForChunkGeneration(level, new BlockPos(0, level.getMaxY(), 0), new ChunkPos(0, 0), random);
         JsonArray spawned = new JsonArray();
         JsonArray details = new JsonArray();
+        JsonArray saved = new JsonArray();
+        JsonArray reloaded = new JsonArray();
         for (Entity entity : level.spawned) {
             Mob mob = (Mob) entity;
             details.add(genSpawnDetail(mob));
+            String[] stored = protoChunkRoundTrip(official, level, mob);
+            saved.add(stored[0]);
+            reloaded.add(stored[1]);
             var row = new JsonArray();
             row.add(BuiltInRegistries.ENTITY_TYPE.getId(mob.getType()));
             row.add(Double.doubleToRawLongBits(mob.getX()));
@@ -12843,9 +12848,42 @@ public final class MobOracle {
         result.addProperty("seaLevel", level.getSeaLevel());
         result.add("spawned", spawned);
         result.add("details", details);
+        result.add("saved", saved);
+        result.add("reloaded", reloaded);
         result.addProperty("random", random.nextLong());
         result.addProperty("region", region.nextLong());
         return result;
+    }
+
+    /**
+     * 生成期的实体不直接进世界：`WorldGenRegion.addFreshEntity` 交给 `ProtoChunk.addEntity`
+     * 当场 `save` 成 NBT，区块升到 FULL 时 `ChunkStatusTasks.postLoadProtoChunk` 再按
+     * `EntitySpawnReason.LOAD` 读回。返回存下的 SNBT 和读回的实体再存一次的 SNBT。
+     * Generation-time entities never enter the level directly: `ProtoChunk.addEntity`
+     * saves them to NBT and `postLoadProtoChunk` loads them back with
+     * `EntitySpawnReason.LOAD` on promotion. Returns the stored SNBT and the SNBT the
+     * loaded entity saves again.
+     */
+    private static String[] protoChunkRoundTrip(Official official, FakeLevel level, Mob mob) {
+        var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        if (!mob.save(output)) {
+            throw new IllegalStateException("generation spawn did not save: " + mob);
+        }
+        var stored = output.buildResult();
+        Entity copy = EntityType.loadEntityRecursive(
+                net.minecraft.world.level.storage.TagValueInput.create(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, stored),
+                level, EntitySpawnReason.LOAD, net.minecraft.world.entity.EntityProcessor.NOP);
+        if (copy == null) {
+            throw new IllegalStateException("generation spawn did not load: " + stored);
+        }
+        var again = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        if (!copy.save(again)) {
+            throw new IllegalStateException("loaded generation spawn did not save: " + copy);
+        }
+        return new String[] {stored.toString(), again.buildResult().toString()};
     }
 
     /**

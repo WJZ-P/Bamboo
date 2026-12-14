@@ -58,6 +58,16 @@ pub(super) struct Case {
     spawned: Vec<(Vec<i64>, Option<[String; 2]>)>,
     /// 和 `spawned` 一一对应：`MobOracle.genSpawnDetail`。
     details: Vec<String>,
+    /// 和 `spawned` 一一对应：`ProtoChunk.addEntity` 存下的 SNBT。
+    ///
+    /// Parallel to `spawned`: the SNBT `ProtoChunk.addEntity` stores.
+    #[serde(default)]
+    saved: Vec<String>,
+    /// 和 `spawned` 一一对应：`postLoadProtoChunk` 读回的实体再存一次的 SNBT。
+    ///
+    /// Parallel to `spawned`: the SNBT the entity `postLoadProtoChunk` loads saves again.
+    #[serde(default)]
+    reloaded: Vec<String>,
     random: i64,
     region: i64,
 }
@@ -103,6 +113,9 @@ pub(super) struct Coverage {
     wild: [usize; 3],
     wild_babies: usize,
     fox_items: usize,
+    /// 比过原型区块存读的生物数。
+    /// Mobs whose proto-chunk save and load were compared.
+    stored: usize,
 }
 
 impl Coverage {
@@ -193,6 +206,9 @@ impl Coverage {
         if self.equines == 0 || self.details == 0 {
             return Err("gen spawn fixtures did not exercise equines and finalize details".into());
         }
+        if self.stored == 0 {
+            return Err("gen spawn fixtures did not compare any proto-chunk save and load".into());
+        }
         if self.wild.contains(&0) || self.wild_babies == 0 || self.fox_items == 0 {
             return Err("gen spawn fixtures did not exercise rabbits, foxes and wolves".into());
         }
@@ -276,7 +292,8 @@ impl Report {
         }
         let mut in_sync = true;
         let mut ours = mobs.iter();
-        for ((row, variants), detail) in case.spawned.iter().zip(&case.details) {
+        for (index, ((row, variants), detail)) in case.spawned.iter().zip(&case.details).enumerate()
+        {
             let kind = i32::try_from(row[0]).ok().and_then(MobType::by_entity_type);
             let Some(kind) = kind else {
                 self.gen_spawns.simulated += 1;
@@ -321,6 +338,11 @@ impl Report {
                 } else if variants.is_some() {
                     self.gen_spawns.record_farm(kind);
                 }
+                if let (Some(saved), Some(reloaded)) =
+                    (case.saved.get(index), case.reloaded.get(index))
+                {
+                    self.compare_proto_chunk(&label, entity, saved, reloaded);
+                }
             }
         }
         if let Some(extra) = ours.next() {
@@ -339,6 +361,101 @@ impl Report {
         if in_sync && region.next_long() != case.region {
             self.mismatch(format!("{label}: region random drifted"));
         }
+    }
+}
+
+/// 取不到可比值的键：`UUID` 和鸡的 `EggLayTime` 取自官方不带种子的实体随机源，
+/// `Brain` 的记忆里有随机的冷却。
+///
+/// Keys with no comparable value: `UUID` and the chicken's `EggLayTime` come from
+/// vanilla's unseeded entity random, and `Brain` memories hold random cooldowns.
+const STORED_SKIP: &[&str] = &["UUID", "Brain", "EggLayTime"];
+
+impl Report {
+    /// 比较存进原型区块的 NBT，以及生产代码那趟存读之后再存的 NBT。
+    ///
+    /// Compare the NBT stored in the proto chunk and the NBT saved again after the
+    /// production save-and-load pass.
+    fn compare_proto_chunk(&mut self, label: &str, entity: &Entity, saved: &str, reloaded: &str) {
+        use mc_bamboo_blocks::archive::{reload_generated_rows, write_entity_tree};
+        let fresh = entity.clone().split();
+        let kind = entity.kind.mob().expect("generated mobs are mobs").mob_type;
+        // 改坏确认：跳过那趟存读，马的血量和狼的属性就会和官方读回后的不一样。
+        // Break check: without the pass the horse's health and the wolf's attributes
+        // differ from what vanilla holds after loading.
+        let loaded = if self.break_test.as_deref() == Some("gen_reload") {
+            vec![fresh.clone()]
+        } else {
+            reload_generated_rows(vec![fresh.clone()])
+        };
+        self.gen_spawns.stored += 1;
+        let before = self.mismatches.len();
+        for (stage, row, official) in [("stored", &fresh, saved), ("loaded", &loaded[0], reloaded)]
+        {
+            let (Ok(official), Ok(ours)) = (
+                mc_bamboo_nbt::parse_snbt(official),
+                write_entity_tree(row, &|_| None),
+            ) else {
+                self.mismatch(format!(
+                    "{label}: {kind:?} {stage} NBT does not parse or save"
+                ));
+                continue;
+            };
+            let (official, ours) = (canonical_stored(&official), canonical_stored(&ours));
+            let (mc_bamboo_nbt::Tag::Compound(official), mc_bamboo_nbt::Tag::Compound(ours)) =
+                (official, ours)
+            else {
+                continue;
+            };
+            let mut keys: Vec<&String> = official.iter().chain(&ours).map(|(key, _)| key).collect();
+            keys.sort_unstable();
+            keys.dedup();
+            for key in keys {
+                if STORED_SKIP.contains(&key.as_str()) {
+                    continue;
+                }
+                let find = |entries: &[(String, mc_bamboo_nbt::Tag)]| {
+                    entries
+                        .iter()
+                        .find(|(name, _)| name == key)
+                        .map(|(_, value)| value.clone())
+                };
+                let (expected, actual) = (find(&official), find(&ours));
+                if expected != actual {
+                    self.mismatch(format!(
+                        "{label}: {kind:?} {stage} {key}: official {expected:?}, Bamboo {actual:?}"
+                    ));
+                }
+            }
+        }
+        self.label_break(before, &[("gen_reload", "gen_")], label);
+    }
+}
+
+/// 复合标签按键名排序；`attributes` 官方按哈希序写，这里按 `id` 排。
+///
+/// Sort compounds by key; vanilla writes `attributes` in hash order, so sort it by `id`.
+fn canonical_stored(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
+    use mc_bamboo_nbt::Tag;
+    match tag {
+        Tag::Compound(entries) => {
+            let mut sorted: Vec<_> = entries
+                .iter()
+                .map(|(name, value)| {
+                    let mut value = canonical_stored(value);
+                    if name == "attributes"
+                        && let Tag::List(items) = &mut value
+                    {
+                        items.sort_by_key(|item| format!("{item:?}"));
+                    }
+                    (name.clone(), value)
+                })
+                .collect();
+            sorted.sort_by(|a, b| a.0.cmp(&b.0));
+            Tag::Compound(sorted)
+        }
+        Tag::List(items) => Tag::List(items.iter().map(canonical_stored).collect()),
+        other => other.clone(),
     }
 }
 
