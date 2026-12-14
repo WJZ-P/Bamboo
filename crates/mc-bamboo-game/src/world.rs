@@ -6515,6 +6515,9 @@ mod named_block_reload;
 #[path = "world/pearls.rs"]
 mod pearls;
 #[cfg(test)]
+#[path = "world/played_map_bench.rs"]
+mod played_map_bench;
+#[cfg(test)]
 #[path = "world/player_death_tests.rs"]
 mod player_death_tests;
 #[cfg(feature = "plugin-test")]
