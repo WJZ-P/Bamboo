@@ -1288,6 +1288,13 @@ impl<'a> World<'a> {
         false
     }
 
+    /// 当场从玩家自己的随机源取一次 `nextFloat()`；这一层做不到时 `None`。
+    ///
+    /// Draw one `nextFloat()` from the player's own random at once; `None` when this level cannot.
+    pub fn player_random_float_now(&mut self, target: crate::entity::EntityUid) -> Option<f32> {
+        self.level.player_random_float_now(target)
+    }
+
     /// 生物给玩家点火（`Entity.igniteForTicks`）：能当场就当场，否则记成延后的效果。
     pub fn ignite_player_from_mob(&mut self, target: crate::entity::EntityUid, ticks: i32) {
         if !self.level.ignite_player_now(target, ticks) {
@@ -1573,6 +1580,28 @@ impl<'a> World<'a> {
         self.play_sound(block_center(pos), sound, source, volume, pitch, true);
     }
 
+    /// 附魔 `spawn_particles` 的 `sendParticles(particle, x, y, z, 0, vx, vy, vz, speed)`。
+    ///
+    /// Enchantment `spawn_particles`' `sendParticles(particle, x, y, z, 0, vx, vy, vz, speed)`.
+    pub fn enchantment_particles(
+        &mut self,
+        particle: &mc_bamboo_data::enchantment::Particle,
+        position: Vec3,
+        velocity: Vec3,
+        speed: f32,
+    ) {
+        let mut options = Vec::with_capacity(particle.options.len() + 2);
+        mc_bamboo_protocol::codec::write_varint(&mut options, particle.kind);
+        options.extend_from_slice(&particle.options);
+        self.push_effect(Effect::OptionParticles {
+            options,
+            position,
+            offset: velocity,
+            speed,
+            count: 0,
+        });
+    }
+
     /// `playSound(except, x, y, z, sound, source, volume, pitch)`，允许任意坐标和声音来源。
     pub fn play_sound(
         &mut self,
@@ -1594,6 +1623,42 @@ impl<'a> World<'a> {
             except_initiator,
             seed: None,
         });
+    }
+
+    /// `playSound(null, x, y, z, holder, source, volume, pitch)`：注册过的音效走 [`Self::play_sound`]，
+    /// 内联的发 [`Effect::InlineSound`]。
+    ///
+    /// `playSound(null, x, y, z, holder, source, volume, pitch)`: a registered sound goes through
+    /// [`Self::play_sound`], an inline one becomes [`Effect::InlineSound`].
+    pub fn play_sound_ref(
+        &mut self,
+        position: Vec3,
+        sound: &mc_bamboo_data::variant::SoundRef,
+        source: sounds::SoundSource,
+        volume: f32,
+        pitch: f32,
+    ) {
+        match sound {
+            mc_bamboo_data::variant::SoundRef::Registered(name) => self.play_sound(
+                position,
+                sounds::sound_event(name),
+                source,
+                volume,
+                pitch,
+                false,
+            ),
+            mc_bamboo_data::variant::SoundRef::Inline { id, range } => {
+                self.push_effect(Effect::InlineSound {
+                    except_initiator: false,
+                    id: id.clone(),
+                    range: *range,
+                    source,
+                    position,
+                    volume,
+                    pitch,
+                });
+            }
+        }
     }
 
     /// `playSeededSound(null, x, y, z, sound, source, volume, pitch, seed)`，音符盒用。
@@ -1995,18 +2060,34 @@ impl<'a> World<'a> {
     /// `WATER_EVAPORATES` at `pos`: no biome changes it, so it is the dimension layer
     /// (true in the Nether). Read by buckets, ice, wet sponges and dripstone.
     pub fn water_evaporates(&self, _pos: BlockPos) -> bool {
-        self.dimension().attributes.water_evaporates
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::WaterEvaporates,
+            dim,
+            dim.attributes.water_evaporates,
+            || self.level().clock_ticks(),
+        )
     }
 
-    /// `environmentAttributes().getValue(INCREASED_FIRE_BURNOUT, pos)` 的维度层：三个原版维度都是假。
-    /// 群系层（丛林、沼泽、红树林沼泽、蘑菇岛、几种山峰把它设成真）没有建模，那些群系里火
-    /// 烧掉旁边方块的机会按平原算。
-    ///
-    /// The dimension layer of `INCREASED_FIRE_BURNOUT`, false in all three vanilla
-    /// dimensions. The biome layer (jungles, swamps, mushroom fields and some peaks set it)
-    /// is not modelled; fire there burns neighbours at the plains odds.
-    pub fn increased_fire_burnout(&self, _pos: BlockPos) -> bool {
-        self.dimension().attributes.increased_fire_burnout
+    /// 重生锚使用与重生时共用同一项属性。 / The anchor uses the same rule on click and respawn.
+    pub(crate) fn respawn_anchor_works(&self) -> bool {
+        let dim = self.dimension();
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::RespawnAnchorWorks,
+            dim,
+            dim.attributes.respawn_anchor_works,
+            || self.level().clock_ticks(),
+        )
+    }
+
+    /// 在维度和群系值之上叠加时间线。 / Apply timelines over dimension and biome values.
+    pub fn increased_fire_burnout(&self, pos: BlockPos) -> bool {
+        crate::timeline::boolean(
+            mc_bamboo_data::timeline::Attribute::IncreasedFireBurnout,
+            self.dimension(),
+            self.level().fire_burnout_base(pos),
+            || self.level().clock_ticks(),
+        )
     }
 
     /// `isInsideBuildHeight`。
@@ -3875,9 +3956,9 @@ impl<'a> World<'a> {
     pub(crate) fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
-        self.level.mob_loot_drops(loot, origin)
+        self.level.mob_loot_drops(loot, victim_entity)
     }
 
     /// `Block.getDrops`，见 [`Level::block_loot_drops`]。
@@ -5217,7 +5298,8 @@ impl<'a> World<'a> {
     /// Spawns one fired arrow: the id and random seed first (the UUID draw of the
     /// official constructor), then the spread of `Projectile.shoot`.
     pub fn spawn_arrow_shot(&mut self, shot: crate::entity::arrow::ArrowShot) -> i32 {
-        let mut entity = self.prepare_entity(Entity::configured_arrow(&shot));
+        let configured = Entity::configured_arrow(&shot, self.random());
+        let mut entity = self.prepare_entity(configured);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -5233,7 +5315,8 @@ impl<'a> World<'a> {
     /// `Projectile.spawnProjectileFromRotation(ThrownTrident::new, ...)`: like an
     /// arrow it goes through `prepare` (seed / UUID), then shoots by rotation.
     pub fn spawn_trident_shot(&mut self, shot: crate::entity::arrow::TridentShot) -> i32 {
-        let mut entity = self.prepare_entity(Entity::configured_trident(&shot));
+        let configured = Entity::configured_trident(&shot, self.random());
+        let mut entity = self.prepare_entity(configured);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -5592,10 +5675,11 @@ impl<'a> World<'a> {
     pub(crate) fn resolve_player_attacker(
         &self,
         source: crate::entity::mob::DamageSource,
+        victim: Option<&crate::enchantment::attack::Struck>,
     ) -> crate::entity::mob::DamageSource {
         if source.attacker_is_player
             && let Some(uid) = source.attacker
-            && let Some(player) = self.level.player_mob_attack(uid)
+            && let Some(player) = self.level.player_mob_attack(uid, &source, victim)
         {
             return source.with_player_mob_attack(player);
         }
@@ -5612,15 +5696,27 @@ impl<'a> World<'a> {
         source: crate::entity::mob::DamageSource,
         amount: f32,
     ) -> bool {
+        self.hurt_mob_with_actor(id, source, amount, None)
+    }
+
+    // 近战落地期间攻击者还没放回实体表，临时借用它的视线，不扩大每个伤害源。
+    // During melee commit the attacker is out of the store. Borrow its aim for this call only.
+    pub(crate) fn hurt_mob_with_actor(
+        &mut self,
+        id: i32,
+        source: crate::entity::mob::DamageSource,
+        amount: f32,
+        actor: Option<(&Entity, &crate::entity::mob::Mob)>,
+    ) -> bool {
         use crate::entity::hooks::{DEATH, HURT};
         if self.level.entity_hooks().mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
             return self
                 .level
                 .entity_hooks()
                 .clone()
-                .scope(|| self.hurt_mob_inner(id, source, amount));
+                .scope(|| self.hurt_mob_inner(id, source, amount, actor));
         }
-        self.hurt_mob_inner(id, source, amount)
+        self.hurt_mob_inner(id, source, amount, actor)
     }
 
     fn hurt_mob_inner(
@@ -5628,6 +5724,7 @@ impl<'a> World<'a> {
         id: i32,
         mut source: crate::entity::mob::DamageSource,
         amount: f32,
+        actor: Option<(&Entity, &crate::entity::mob::Mob)>,
     ) -> bool {
         let Some(mut entity) = self.level.take_entity(id) else {
             return self.hurt_dragon_part(id, source, amount);
@@ -5658,7 +5755,13 @@ impl<'a> World<'a> {
             self.level.put_entity(entity);
             return crate::entity::shulker_bullet::hurt(self, id);
         }
-        source = self.resolve_player_attacker(source);
+        source = self.resolve_player_attacker(
+            source,
+            Some(&crate::enchantment::attack::Struck::at(
+                entity.kind.entity_type(),
+                entity.position,
+            )),
+        );
         if matches!(entity.kind, crate::entity::EntityKind::Item(_)) {
             self.level.put_entity(entity);
             let griefing_blocked = !self.block_game_rules().mob_griefing
@@ -5704,7 +5807,9 @@ impl<'a> World<'a> {
             let mut ctx = crate::entity::ctx::PreciseCtx::new(self, id);
             entity
                 .with_mob(|me, mob| {
-                    crate::entity::mob::living::hurt_server(me, mob, &mut ctx, source, amount)
+                    crate::entity::mob::living::hurt_server_with_actor(
+                        me, mob, &mut ctx, source, amount, actor,
+                    )
                 })
                 .unwrap_or(false)
         };
@@ -6065,7 +6170,13 @@ impl<'a> World<'a> {
         let Some(mut entity) = self.level.take_entity(owner) else {
             return false;
         };
-        source = self.resolve_player_attacker(source);
+        source = self.resolve_player_attacker(
+            source,
+            Some(&crate::enchantment::attack::Struck::at(
+                entity.kind.entity_type(),
+                entity.position,
+            )),
+        );
         if crate::entity::hooks::rejects_damage(&entity, &source, amount) {
             self.level.put_entity(entity);
             return false;
@@ -6583,12 +6694,64 @@ impl<'a> World<'a> {
     /// mob target, with the attacker's direction and strength. This is the second
     /// knockback, on top of the default one inside `hurtServer`.
     pub fn knockback_mob(&mut self, id: i32, strength: f64, dx: f64, dz: f64) -> bool {
+        self.knockback_mob_from(id, strength, (dx, dz), None, 0.0, false)
+    }
+
+    /// 保留攻击者视线和伤害，供带方块的硫磺立方体计算受击方向和力度。
+    /// Retain the attacker's aim and damage for the impulse on a loaded sulfur cube.
+    pub fn knockback_mob_from(
+        &mut self,
+        id: i32,
+        strength: f64,
+        direction: (f64, f64),
+        attacker: Option<i32>,
+        damage: f32,
+        extra: bool,
+    ) -> bool {
+        self.knockback_mob_with(id, strength, direction, damage, extra, |world| {
+            crate::entity::mob::sulfur_cube::HitView::attacker(
+                &crate::entity::ctx::PreciseCtx::new(world, id),
+                attacker?,
+            )
+        })
+    }
+
+    pub(crate) fn knockback_mob_with(
+        &mut self,
+        id: i32,
+        strength: f64,
+        direction: (f64, f64),
+        damage: f32,
+        extra: bool,
+        aim: impl FnOnce(&mut Self) -> Option<crate::entity::mob::sulfur_cube::HitView>,
+    ) -> bool {
+        use crate::entity::mob::{MobType, sulfur_cube};
         let Some(mut entity) = self.level.take_entity(id) else {
             return false;
         };
         let found = entity
             .with_mob(|me, mob| {
-                crate::entity::mob::living::knockback(me, mob, strength, dx, dz);
+                if mob.mob_type == MobType::SulfurCube
+                    && sulfur_cube::has_body_item(mob)
+                    && let Some(view) = aim(self)
+                {
+                    sulfur_cube::knockback(
+                        me,
+                        mob,
+                        view,
+                        direction,
+                        damage,
+                        extra.then_some(strength),
+                    );
+                } else {
+                    crate::entity::mob::living::knockback(
+                        me,
+                        mob,
+                        strength,
+                        direction.0,
+                        direction.1,
+                    );
+                }
             })
             .is_some();
         self.level.put_entity(entity);
@@ -8465,6 +8628,8 @@ mod tests {
             .filter_map(|effect| match *effect {
                 Effect::Destroyed { pos, .. } => Some(pos),
                 Effect::BoneMealUsed { .. }
+                | Effect::OptionParticles { .. }
+                | Effect::InlineSound { .. }
                 | Effect::TorchBurnout { .. }
                 | Effect::FilledBucket { .. }
                 | Effect::EmptiedBucket { .. }
@@ -8485,6 +8650,7 @@ mod tests {
                 | Effect::ConduitChanged { .. }
                 | Effect::ShelfChanged { .. }
                 | Effect::Overlay { .. }
+                | Effect::OverlayText(_)
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)
                 | Effect::TransferPlayerRide { .. }

@@ -62,9 +62,9 @@ pub(crate) fn on_rule_changed(global: &crate::global::Global, region: &mut Regio
         return;
     }
     if index == gamerules::ADVANCE_TIME {
-        let clocks = global.clocks();
+        let clocks = global.registered_clocks().map(|(_, clock)| clock);
         let advance = global.rules().bool(gamerules::ADVANCE_TIME);
-        region.broadcast_all_clocks(global.time(), &clocks, advance);
+        region.broadcast_all_clocks(global.time(), clocks, advance);
         return;
     }
     let event = match index {

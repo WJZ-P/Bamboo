@@ -1,21 +1,22 @@
 //! 会改物品组件的战利品函数，对应官方 `loot/functions/` 里的那些类。
 //!
 //! 和 crate 里其它函数一样，这里只记下「要往哪个组件写什么」的 JSON：组件值原样
-//! 保存成 JSON，真正的组件字节由协议层负责。`update` 类的函数先读已经写在补丁里
-//! 的组件（没有就用官方 codec 的缺省值），再按官方逻辑算新值写回去，这样多个函数
+//! 保存成 JSON，真正的组件字节由协议层负责。`update` 类的函数先读物品的有效组件
+//! （依次查战利品补丁、输入物品补丁和原型），再按官方逻辑算新值写回去，这样多个函数
 //! 串起来时行为也一致。需要世界或实体数据的来源在取不到数据时按官方的 no-op 处理，
 //! 实在要不到的数据报 [`LootError::Unsupported`]，见 README 的已知限制。
 //!
 //! Loot functions that write item components, mirroring the classes under
 //! `loot/functions/`. Like the rest of this crate, each function only records the
-//! component patch as JSON. `update`-style functions read the component already on the
-//! patch (or the vanilla codec default) before applying the official transformation,
+//! component patch as JSON. `update`-style functions read the effective component from the
+//! loot patch, input stack or item prototype before applying the official transformation,
 //! so chaining functions behaves the same way. Sources that need world or entity data
 //! follow vanilla's no-op when the data is absent; data we cannot obtain at all raises
 //! [`LootError::Unsupported`], see the README known limitations.
 
-use mc_bamboo_data::items;
+use mc_bamboo_data::{items, registries::data_component_type};
 use mc_bamboo_nbt::{NbtPath, Tag};
+use mc_bamboo_protocol::components::{ComponentValue, bundle};
 use serde_json::{Map, Value, json};
 
 use crate::context::{EntityTarget, LootContext};
@@ -42,6 +43,7 @@ const TOOLTIP_DISPLAY: &str = "minecraft:tooltip_display";
 const CUSTOM_MODEL_DATA: &str = "minecraft:custom_model_data";
 const CONTAINER_LOOT: &str = "minecraft:container_loot";
 const PROFILE: &str = "minecraft:profile";
+const BUNDLE_CONTENTS: &str = "minecraft:bundle_contents";
 const CONTAINER: &str = "minecraft:container";
 
 /// 一个新做的函数体。`function.rs` 遇到这些 `type` 就交给这里解析和求值。
@@ -70,7 +72,7 @@ pub enum Extended {
     SetLore {
         lore: Vec<Value>,
         mode: ListOp,
-        entity: Option<String>,
+        entity: Option<EntityTarget>,
     },
     FillPlayerHead(String),
     CopyCustomData(CopyCustomDataSpec),
@@ -119,8 +121,8 @@ pub struct CopyCustomDataSpec {
 
 #[derive(Debug)]
 pub struct CopyOp {
-    source_path: String,
-    target_path: String,
+    source_path: NbtPath,
+    target_path: NbtPath,
     op: MergeStrategy,
 }
 
@@ -254,7 +256,7 @@ pub fn parse(kind: &str, map: &Map<String, Value>) -> Result<Option<Extended>> {
             entries: parse_entries(required(map, "entries", kind)?)?,
         },
         "minecraft:modify_contents" => Extended::ModifyContents {
-            component: string(required(map, "component", kind)?, "component")?.to_owned(),
+            component: parse_container_component(required(map, "component", kind)?)?,
             modifier: Box::new(
                 parse_modifier(Some(required(map, "modifier", kind)?))?
                     .ok_or_else(|| invalid("modify_contents has no modifier"))?,
@@ -267,7 +269,12 @@ pub fn parse(kind: &str, map: &Map<String, Value>) -> Result<Option<Extended>> {
         "minecraft:set_lore" => Extended::SetLore {
             lore: array(required(map, "lore", kind)?, "lore")?.to_vec(),
             mode: ListOp::parse(map)?,
-            entity: opt_string(map, "entity", "entity")?.map(str::to_owned),
+            entity: opt_string(map, "entity", "entity")?
+                .map(|name| {
+                    EntityTarget::from_name(name)
+                        .ok_or_else(|| invalid(format!("unknown set_lore entity {name}")))
+                })
+                .transpose()?,
         },
         "minecraft:fill_player_head" => {
             Extended::FillPlayerHead(string(required(map, "entity", kind)?, "entity")?.to_owned())
@@ -327,7 +334,7 @@ pub fn run(
     }
     match extended {
         Extended::SetCustomData(tag) => {
-            let mut merged = json_to_compound(stack.component(CUSTOM_DATA));
+            let mut merged = json_to_compound(stack.effective(CUSTOM_DATA).as_deref());
             if let Tag::Compound(entries) = tag {
                 merge_compound(&mut merged, entries);
             }
@@ -337,7 +344,7 @@ pub fn run(
             let mut list = if *replace {
                 Vec::new()
             } else {
-                array_field(stack.component(ATTRIBUTE_MODIFIERS))
+                array_field(stack.effective(ATTRIBUTE_MODIFIERS).as_deref())
             };
             for spec in modifiers {
                 // `Util.getRandom(modifier.slots, random)` 先取一次，再算 amount。
@@ -370,11 +377,13 @@ pub fn run(
             stack.set_component(ATTRIBUTE_MODIFIERS, Value::Array(list));
         }
         Extended::CopyName(source) => {
-            if let Some(name) = resolve_custom_name(source, context) {
-                stack.set_component(CUSTOM_NAME, name);
+            // 缺少来源与来源没有名字是两种结果。
+            // An absent source leaves the old name intact, an unnamed source clears it.
+            match resolve_custom_name(source, context) {
+                Some(Some(name)) => stack.set_component(CUSTOM_NAME, name),
+                Some(None) => stack.clear_component(CUSTOM_NAME),
+                None => {}
             }
-            // 官方 `instanceof Nameable` 不成立时原样退回，不报错。
-            // Vanilla returns unchanged when the source is not a Nameable.
         }
         Extended::SetContents { component, entries } => {
             let mut contents = Vec::new();
@@ -392,18 +401,18 @@ pub fn run(
             let split = crate::table::create_stack_splitter(contents);
             stack.set_component(
                 component,
-                encode_contents(component, split.into_iter().enumerate()),
+                encode_contents(component, split.into_iter().enumerate())?,
             );
         }
         Extended::ModifyContents {
             component,
             modifier,
         } => {
-            let Some(contents) = stack.component(component) else {
+            let Some(contents) = stack.effective(component) else {
                 return Ok(stack);
             };
             let mut changed = Vec::new();
-            for (index, value) in array(contents, "container contents")?.iter().enumerate() {
+            for (index, value) in array(&contents, "container contents")?.iter().enumerate() {
                 let (slot, value) = if component == CONTAINER {
                     let entry = object(value, "container slot")?;
                     let slot = required(entry, "slot", "container slot")?
@@ -424,7 +433,7 @@ pub fn run(
                 *item = modifier.apply(std::mem::replace(item, LootStack::empty()), context)?;
                 item.set_count(item.count.min(item.max_stack_size()));
             }
-            stack.set_component(component, encode_contents(component, changed));
+            stack.set_component(component, encode_contents(component, changed)?);
         }
         Extended::SetLootTable { table, seed } => {
             let mut value = json!({"loot_table": table});
@@ -434,12 +443,20 @@ pub fn run(
             stack.set_component(CONTAINER_LOOT, value);
         }
         Extended::SetLore { lore, mode, entity } => {
-            if entity.is_some() {
-                return Err(LootError::Unsupported(
-                    "set_lore with an entity resolver needs command text resolution".to_owned(),
-                ));
-            }
-            let existing = array_field(stack.component(LORE));
+            let resolved;
+            let lore = if let Some(target) = entity {
+                resolved = context
+                    .params
+                    .level
+                    .and_then(|level| level.resolve_text(target.get(context.params), lore))
+                    .ok_or_else(|| {
+                        LootError::Unsupported("set_lore needs command text resolution".to_owned())
+                    })?;
+                &resolved
+            } else {
+                lore
+            };
+            let existing = array_field(stack.effective(LORE).as_deref());
             let lines = mode.apply(&existing, lore, 256);
             stack.set_component(LORE, Value::Array(lines));
         }
@@ -457,14 +474,45 @@ pub fn run(
             let Some(source) = source else {
                 return Ok(stack);
             };
-            let mut target = json_to_compound(stack.component(CUSTOM_DATA));
+            let mut target = None;
             for op in &spec.ops {
-                apply_copy_op(&mut target, &source, op)?;
+                let values = op.source_path.get(&source);
+                if let Some(last) = values.last() {
+                    let root = target.get_or_insert_with(|| {
+                        Tag::Compound(json_to_compound(stack.effective(CUSTOM_DATA).as_deref()))
+                    });
+                    match op.op {
+                        MergeStrategy::Replace => op.target_path.replace(root, last),
+                        MergeStrategy::Append => {
+                            for dest in op.target_path.get_or_create(root, &Tag::List(Vec::new())) {
+                                if let Tag::List(items) = dest {
+                                    items.extend(values.iter().copied().cloned());
+                                }
+                            }
+                        }
+                        MergeStrategy::Merge => {
+                            for dest in op
+                                .target_path
+                                .get_or_create(root, &Tag::Compound(Vec::new()))
+                            {
+                                if let Tag::Compound(entries) = dest {
+                                    for source in &values {
+                                        if let Tag::Compound(data) = source {
+                                            merge_compound(entries, data);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            stack.set_component(CUSTOM_DATA, tag_to_json(&Tag::Compound(target)));
+            if let Some(target) = target {
+                stack.set_component(CUSTOM_DATA, tag_to_json(&target));
+            }
         }
         Extended::SetBannerPattern { patterns, append } => {
-            let base = array_field(stack.component(BANNER_PATTERNS));
+            let base = array_field(stack.effective(BANNER_PATTERNS).as_deref());
             let added = array_field(Some(patterns));
             let layers = if *append {
                 let mut combined = base;
@@ -479,7 +527,7 @@ pub fn run(
             explosions,
             flight_duration,
         } => {
-            let existing = fireworks(stack.component(FIREWORKS));
+            let existing = fireworks(stack.effective(FIREWORKS).as_deref());
             let duration = flight_duration.unwrap_or(existing.0);
             let list = match explosions {
                 Some(stand) => {
@@ -507,7 +555,7 @@ pub fn run(
             // `FireworkExplosion` 的缺省值打底，函数里给的可选字段覆盖上去。
             // Start from the `FireworkExplosion` default and overlay the optional fields.
             let mut result = firework_explosion_default();
-            result.extend(object_field(stack.component(FIREWORK_EXPLOSION)));
+            result.extend(object_field(stack.effective(FIREWORK_EXPLOSION).as_deref()));
             result = merge_optional(result, fields);
             for (input, output) in [("trail", "has_trail"), ("twinkle", "has_twinkle")] {
                 if let Some(value) = result.remove(input) {
@@ -528,7 +576,7 @@ pub fn run(
             );
         }
         Extended::SetBookCover(fields) => {
-            let mut book = book_content(stack.component(WRITTEN_BOOK_CONTENT));
+            let mut book = book_content(stack.effective(WRITTEN_BOOK_CONTENT).as_deref());
             if let Some(title) = fields.get("title") {
                 book.insert("title".to_owned(), filterable(title));
             }
@@ -552,7 +600,7 @@ pub fn run(
             );
         }
         Extended::SetWrittenBookPages { pages, mode } => {
-            let mut book = book_content(stack.component(WRITTEN_BOOK_CONTENT));
+            let mut book = book_content(stack.effective(WRITTEN_BOOK_CONTENT).as_deref());
             let existing = array_field(book.get("pages"));
             let list = mode.apply(
                 &existing,
@@ -576,7 +624,8 @@ pub fn run(
         Extended::SetWritableBookPages { pages, mode } => {
             let existing = array_field(
                 stack
-                    .component(WRITABLE_BOOK_CONTENT)
+                    .effective(WRITABLE_BOOK_CONTENT)
+                    .as_deref()
                     .and_then(|v| v.get("pages")),
             );
             let list = mode.apply(
@@ -589,7 +638,8 @@ pub fn run(
         Extended::ToggleTooltips(toggles) => {
             let mut hidden: Vec<String> = string_array(
                 stack
-                    .component(TOOLTIP_DISPLAY)
+                    .effective(TOOLTIP_DISPLAY)
+                    .as_deref()
                     .and_then(|v| v.get("hidden_components")),
             );
             for (name, shown) in toggles {
@@ -603,7 +653,7 @@ pub fn run(
             stack.set_component(TOOLTIP_DISPLAY, json!({"hidden_components": hidden}));
         }
         Extended::SetCustomModelData(fields) => {
-            let mut data = custom_model_data(stack.component(CUSTOM_MODEL_DATA));
+            let mut data = custom_model_data(stack.effective(CUSTOM_MODEL_DATA).as_deref());
             for key in ["floats", "flags", "strings", "colors"] {
                 if let Some(value) = fields.get(key) {
                     let current = data
@@ -714,8 +764,16 @@ fn parse_copy_custom_data(map: &Map<String, Value>) -> Result<CopyCustomDataSpec
             other => return Err(invalid(format!("unknown copy_custom_data op `{other}`"))),
         };
         ops.push(CopyOp {
-            source_path: string(required(entry, "source", "copy operation")?, "source")?.to_owned(),
-            target_path: string(required(entry, "target", "copy operation")?, "target")?.to_owned(),
+            source_path: NbtPath::parse(string(
+                required(entry, "source", "copy operation")?,
+                "source",
+            )?)
+            .map_err(|_| invalid("invalid copy_custom_data source path"))?,
+            target_path: NbtPath::parse(string(
+                required(entry, "target", "copy operation")?,
+                "target",
+            )?)
+            .map_err(|_| invalid("invalid copy_custom_data target path"))?,
             op: strategy,
         });
     }
@@ -869,16 +927,16 @@ fn parse_container_component(value: &Value) -> Result<String> {
         format!("minecraft:{name}")
     };
     match name.as_str() {
-        CONTAINER | "minecraft:charged_projectiles" => Ok(name),
-        "minecraft:bundle_contents" => Err(LootError::Unsupported(
-            "bundle loot contents need bundle insertion rules".to_owned(),
-        )),
+        CONTAINER | BUNDLE_CONTENTS | "minecraft:charged_projectiles" => Ok(name),
         _ => Err(invalid(format!("unknown loot container component {name}"))),
     }
 }
 
-fn encode_contents(component: &str, items: impl IntoIterator<Item = (usize, LootStack)>) -> Value {
-    Value::Array(
+fn encode_contents(
+    component: &str,
+    items: impl IntoIterator<Item = (usize, LootStack)>,
+) -> Result<Value> {
+    let encoded = Value::Array(
         items
             .into_iter()
             .filter_map(|(slot, stack)| {
@@ -893,7 +951,20 @@ fn encode_contents(component: &str, items: impl IntoIterator<Item = (usize, Loot
                 })
             })
             .collect(),
-    )
+    );
+    if component != BUNDLE_CONTENTS {
+        return Ok(encoded);
+    }
+    let Some(ComponentValue::BundleContents(inputs)) =
+        crate::item_parts::decode(data_component_type::BUNDLE_CONTENTS, &encoded)
+    else {
+        return Err(invalid("invalid bundle items"));
+    };
+    bundle::copy_with_contents(&inputs)
+        .iter()
+        .map(|template| LootStack::from_template(template).map(|stack| stack_to_json(&stack)))
+        .collect::<Result<Vec<_>>>()
+        .map(Value::Array)
 }
 
 fn stack_to_json(stack: &LootStack) -> Value {
@@ -958,24 +1029,44 @@ fn evaluate_custom_model_value(
 
 // ---- 世界 / 实体数据来源 ----
 
-/// `CopyNameFunction` / `FillPlayerHead` / `CopyCustomDataFunction` 的来源解析。
-/// 只认本实现拿得到的数据：方块实体的 `custom_name`，以及实体视图里存的组件。
-/// 拿不到时返回 `None`，官方对应的 `instanceof` / `getOptional` 也是这样 no-op。
-///
-/// Resolves sources the crate can actually see: a block entity's `custom_name` and
-/// components stored on entity views. `None` means vanilla would no-op too.
-fn resolve_custom_name(source: &str, context: &LootContext<'_, '_, '_>) -> Option<Value> {
-    let target = EntityTarget::from_name(source);
+fn resolve_custom_name(source: &str, context: &LootContext<'_, '_, '_>) -> Option<Option<Value>> {
+    use mc_bamboo_data::registries::block_entity_type as kind;
     if source == "block_entity" {
-        return context
-            .params
-            .block_entity
-            .as_ref()
-            .and_then(|block| block.components.get(CUSTOM_NAME))
-            .cloned();
+        let block = context.params.block_entity.as_ref()?;
+        if let Some(state) = context.params.block_state
+            && !matches!(
+                state.block().block_entity_type?,
+                kind::BANNER
+                    | kind::BEACON
+                    | kind::ENCHANTING_TABLE
+                    | kind::CHEST
+                    | kind::TRAPPED_CHEST
+                    | kind::BARREL
+                    | kind::SHULKER_BOX
+                    | kind::HOPPER
+                    | kind::DISPENSER
+                    | kind::DROPPER
+                    | kind::CRAFTER
+                    | kind::FURNACE
+                    | kind::SMOKER
+                    | kind::BLAST_FURNACE
+                    | kind::BREWING_STAND
+            )
+        {
+            return None;
+        }
+        return Some(block.components.get(CUSTOM_NAME).cloned());
     }
-    let entity = target?.get(context.params)?;
-    entity.components.get(CUSTOM_NAME).cloned()
+    let entity = EntityTarget::from_name(source)?.get(context.params)?;
+    Some(entity.components.get(CUSTOM_NAME).cloned().or_else(|| {
+        let Tag::Compound(fields) = entity.nbt.as_ref()? else {
+            return None;
+        };
+        fields
+            .iter()
+            .find(|(name, _)| name == "CustomName")
+            .map(|(_, tag)| tag_to_json(tag))
+    }))
 }
 
 fn resolve_profile(target: &str, context: &LootContext<'_, '_, '_>) -> Option<Value> {
@@ -992,19 +1083,30 @@ fn resolve_profile(target: &str, context: &LootContext<'_, '_, '_>) -> Option<Va
 /// `NbtProviders` sources: command storage from the level view, or NBT from an entity view.
 /// An absent entity source leaves the stack unchanged, as in vanilla.
 fn resolve_nbt_source(source: &Value, context: &LootContext<'_, '_, '_>) -> Result<Option<Tag>> {
+    let from_context = |name: &str| {
+        if name == "block_entity" {
+            return context
+                .params
+                .block_entity
+                .as_ref()?
+                .nbt
+                .as_deref()
+                .cloned();
+        }
+        EntityTarget::from_name(name)?
+            .get(context.params)?
+            .nbt
+            .clone()
+    };
     if let Some(target) = source.as_str() {
-        return Ok(EntityTarget::from_name(target)
-            .and_then(|target| target.get(context.params))
-            .and_then(|entity| entity.nbt.clone()));
+        return Ok(from_context(target));
     }
     let map = object(source, "nbt provider source")?;
     let kind = string(required(map, "type", "nbt provider source")?, "type")?;
     match kind {
         "minecraft:context" => {
             let target = string(required(map, "target", "nbt provider source")?, "target")?;
-            Ok(EntityTarget::from_name(target)
-                .and_then(|target| target.get(context.params))
-                .and_then(|entity| entity.nbt.clone()))
+            Ok(from_context(target))
         }
         "minecraft:storage" => {
             let storage = string(required(map, "source", "nbt provider source")?, "source")?;
@@ -1019,105 +1121,6 @@ fn resolve_nbt_source(source: &Value, context: &LootContext<'_, '_, '_>) -> Resu
         }
         other => Err(invalid(format!("unknown nbt provider source `{other}`"))),
     }
-}
-
-/// `CopyCustomDataFunction` 的一条 op。目标路径按复合标签键分层，来源用 `NbtPath.get`
-/// 取最后一个匹配值；`Replace` 覆盖、`Append` 往列表追加、`Merge` 并进复合标签。
-///
-/// One `CopyCustomDataFunction` op. The target is a compound-key path; the source is
-/// the last `NbtPath.get` match. `Replace` overwrites, `Append` extends a list, `Merge`
-/// merges a compound.
-fn apply_copy_op(target: &mut Vec<(String, Tag)>, source: &Tag, op: &CopyOp) -> Result<()> {
-    let path = NbtPath::parse(&op.source_path)
-        .map_err(|_| invalid("copy_custom_data source path is invalid"))?;
-    let found = path.get(source);
-    let Some(last) = found.last() else {
-        return Ok(());
-    };
-    let value = (**last).clone();
-    let keys = compound_keys(&op.target_path);
-    match op.op {
-        MergeStrategy::Replace => set_in_compound(target, &keys, value),
-        MergeStrategy::Append => append_in_compound(target, &keys, &value),
-        MergeStrategy::Merge => merge_in_compound(target, &keys, &value),
-    }
-    Ok(())
-}
-
-fn set_in_compound(entries: &mut Vec<(String, Tag)>, keys: &[String], value: Tag) {
-    let Some((first, rest)) = keys.split_first() else {
-        return;
-    };
-    let index = match entries.iter().position(|(name, _)| name == first) {
-        Some(index) => index,
-        None => {
-            entries.push((first.clone(), Tag::Compound(Vec::new())));
-            entries.len() - 1
-        }
-    };
-    if rest.is_empty() {
-        entries[index].1 = value;
-        return;
-    }
-    if !matches!(entries[index].1, Tag::Compound(_)) {
-        entries[index].1 = Tag::Compound(Vec::new());
-    }
-    if let Tag::Compound(child) = &mut entries[index].1 {
-        set_in_compound(child, rest, value);
-    }
-}
-
-fn append_in_compound(entries: &mut [(String, Tag)], keys: &[String], source: &Tag) {
-    let Some((first, rest)) = keys.split_first() else {
-        return;
-    };
-    let index = match entries.iter().position(|(name, _)| name == first) {
-        Some(index) => index,
-        None => return,
-    };
-    if rest.is_empty() {
-        if let Tag::List(list) = &mut entries[index].1
-            && let Tag::List(items) = source
-        {
-            list.extend(items.iter().cloned());
-        }
-        return;
-    }
-    if let Tag::Compound(child) = &mut entries[index].1 {
-        append_in_compound(child, rest, source);
-    }
-}
-
-fn merge_in_compound(entries: &mut Vec<(String, Tag)>, keys: &[String], source: &Tag) {
-    let Some((first, rest)) = keys.split_first() else {
-        return;
-    };
-    let index = match entries.iter().position(|(name, _)| name == first) {
-        Some(index) => index,
-        None => {
-            entries.push((first.clone(), Tag::Compound(Vec::new())));
-            entries.len() - 1
-        }
-    };
-    if !matches!(entries[index].1, Tag::Compound(_)) {
-        entries[index].1 = Tag::Compound(Vec::new());
-    }
-    if let Tag::Compound(child) = &mut entries[index].1 {
-        if rest.is_empty() {
-            if let Tag::Compound(source_entries) = source {
-                merge_compound(child, source_entries);
-            }
-        } else {
-            merge_in_compound(child, rest, source);
-        }
-    }
-}
-
-fn compound_keys(path: &str) -> Vec<String> {
-    path.split('.')
-        .filter(|key| !key.is_empty())
-        .map(str::to_owned)
-        .collect()
 }
 
 // ---- NBT <-> JSON ----

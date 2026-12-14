@@ -367,13 +367,10 @@ fn evaluate(
     mine: Option<MineInputs>,
 ) -> Result<(Vec<LootStack>, Option<String>), CommandFail> {
     let fallback = region.random.source();
-    let mut level =
-        crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
-    level.cells = Some(&**region);
-    level.players = Some(
+    let level = predicate_view::CommandLevel::new(region).with_source(
         command_source
             .entity
-            .map_or(&region.players, |entity| &region.holder(entity).players),
+            .map_or(&**region, |entity| region.holder(entity)),
     );
     // 三个来源都把来源实体放进 `THIS_ENTITY`（`withOptionalParameter`，没有实体就不放）。
     // All three sources put the source entity into `THIS_ENTITY` (optional, left out

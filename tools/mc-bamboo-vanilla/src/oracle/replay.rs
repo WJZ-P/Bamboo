@@ -375,6 +375,13 @@ impl OracleLevel {
             }
         }
 
+        // 题面自己的群系优先，否则是整批的 `--biome`。
+        // A case's own biome wins over the batch's `--biome`.
+        let biome = match &case.biome {
+            Some(name) => mc_bamboo_data::registries::biome::by_name(name)
+                .ok_or_else(|| format!("unknown biome {name}"))?,
+            None => header.biome()?,
+        };
         Ok(Self {
             maps: case.source_map.map(|(source, scale)| {
                 let mut maps = MapStore {
@@ -413,8 +420,8 @@ impl OracleLevel {
             clock_ticks: header.clock_ticks,
             block_brightness: header.block_brightness,
             dimension: header.dimension()?,
-            biome: header.biome()?,
-            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(header.biome()?),
+            biome,
+            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(biome),
             game_events: Vec::new(),
         })
     }
@@ -1581,6 +1588,7 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             //
             // Action-bar text and the command-block editor are not part of a block case.
             | Effect::Overlay { .. }
+            | Effect::OverlayText(_)
             | Effect::OpenCommandBlock { .. }
             // 生物对玩家的伤害意图不属于方块题，游戏层单独处理。
             | Effect::RidingEvents(_)
@@ -1626,6 +1634,8 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::VibrationParticle { .. }
             | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
+            | Effect::OptionParticles { .. }
+            | Effect::InlineSound { .. }
             | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. } => None,
             Effect::Firework { .. } => None,
@@ -1803,6 +1813,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             // The campfire food block-entity packet is not compared. The game layer still sends it.
             | Effect::CampfireChanged { .. }
             | Effect::Overlay { .. }
+            | Effect::OverlayText(_)
             | Effect::OpenCommandBlock { .. }
             | Effect::RidingEvents(_)
             | Effect::StartedRiding { .. }
@@ -1837,6 +1848,8 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::VibrationParticle { .. }
             | Effect::TrailParticle { .. }
             | Effect::Particles { .. }
+            | Effect::OptionParticles { .. }
+            | Effect::InlineSound { .. }
             | Effect::Snowflake(_)
                 | Effect::BlockParticles { .. }
             | Effect::RaiderDied { .. }

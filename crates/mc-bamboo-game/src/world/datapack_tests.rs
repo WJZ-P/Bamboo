@@ -905,3 +905,95 @@ fn bundled_function_is_listed_until_the_disabled_plugin_disappears_on_reload() {
     );
     h.shut_down();
 }
+
+#[test]
+fn generation_packs_freeze_across_reload_and_isolate_same_seed_worlds() {
+    use crate::{
+        WorldConfig,
+        world_options::{LevelType, WorldGenConfig},
+        worldgen,
+    };
+    use mc_bamboo_worldgen::settings::{RouterOutput, SeededRouter};
+    use std::sync::Arc;
+
+    let low = WorldDir::new("low-sea");
+    let high = WorldDir::new("high-sea");
+    let write = |dir: &WorldDir, level: i32| {
+        let raw: serde_json::Value =
+            serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+        let mut settings = raw["noise_settings"]["minecraft:overworld"].clone();
+        settings["sea_level"] = level.into();
+        settings["spawn_target"] = serde_json::json!([]);
+        settings["disable_mob_generation"] = true.into();
+        settings.as_object_mut().unwrap().remove("aquifers");
+        settings["noise_router"]["final_density"] = "probe:empty".into();
+        dir.write(
+            "datapacks/counter/data/minecraft/worldgen/noise_settings/overworld.json",
+            &settings.to_string(),
+        );
+        dir.write(
+            "datapacks/counter/data/probe/worldgen/density_function/empty.json",
+            r#"{"type":"minecraft:constant","value":-1}"#,
+        );
+        dir.write(
+            "datapacks/counter/data/minecraft/worldgen/noise/temperature.json",
+            r#"{"base_octave":-10,"octave_count":1,"amplitude_modifiers":[0]}"#,
+        );
+    };
+    let open = |dir: &WorldDir| {
+        Harness::from_config(
+            WorldConfig {
+                world_dir: Some(dir.root().to_owned()),
+                view_distance: 2,
+                warm_up_worldgen: false,
+                world_gen: WorldGenConfig {
+                    seed: 1234,
+                    level_type: LevelType::Normal,
+                    generate_structures: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            true,
+        )
+    };
+    let sample = |server: &Harness, level: i32| {
+        let config = &server.global().world_gen;
+        assert_eq!(config.seed, 1234);
+        assert_eq!(config.sea_level(), level);
+        worldgen::with_generator(config, |generator| {
+            assert!(generator.disable_mob_generation());
+            let mut router = SeededRouter::new(generator.settings(), config.seed);
+            assert_eq!(router.sample(RouterOutput::Temperature, 33, 80, -20), 0.0);
+            assert_eq!(router.sample(RouterOutput::FinalDensity, 33, 80, -20), -1.0);
+            let layers = generator.noise(0, 0)?;
+            let y = (level - generator.level_min_y()) as usize;
+            assert_eq!(layers[y - 1][0], blocks::WATER);
+            assert_eq!(layers[y][0], blocks::AIR);
+            Ok(())
+        })
+        .unwrap();
+        worldgen::cached_generate_chunk(config, 0, 0).unwrap()
+    };
+    write(&low, 63);
+    write(&high, 91);
+    let mut a = open(&low);
+    let mut b = open(&high);
+    let before = sample(&a, 63);
+    let after = sample(&b, 91);
+    assert_ne!(before.blocks, after.blocks);
+    let old = Arc::downgrade(a.global().world_gen.generation.as_ref().unwrap());
+    write(&low, 91);
+    console(&mut a, "reload");
+    tick_until_reloaded(&mut a);
+    assert!(Arc::ptr_eq(&before, &sample(&a, 63)));
+    assert!(Arc::ptr_eq(&after, &sample(&b, 91)));
+    a.shut_down();
+    drop(a);
+    assert!(old.upgrade().is_none());
+    let mut reopened = open(&low);
+    assert_eq!(sample(&reopened, 91).blocks, after.blocks);
+    assert!(!Arc::ptr_eq(&sample(&reopened, 91), &after));
+    reopened.shut_down();
+    b.shut_down();
+}

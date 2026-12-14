@@ -354,7 +354,7 @@ impl Level for StressLevel {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         let (config, index) = self.structure.as_ref()?;
         if super::stress_naive() {
             override_at_naive_for_bench(config, pos, category)
@@ -491,7 +491,7 @@ impl Level for StressLevel {
         &self,
         pos: BlockPos,
         category: spawning::MobCategory,
-    ) -> &'static [spawning::MobSpawnerDef] {
+    ) -> &[spawning::MobSpawnerDef] {
         spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
     }
     fn world_surface_y(&self, pos: BlockPos) -> i32 {
@@ -506,7 +506,7 @@ impl Level for StressLevel {
     fn mob_loot_drops(
         &mut self,
         _loot: crate::entity::mob::MobDeathLoot,
-        _origin: Vec3,
+        _victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
         Vec::new()
     }

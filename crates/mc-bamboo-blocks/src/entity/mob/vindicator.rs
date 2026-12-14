@@ -171,12 +171,27 @@ pub(super) fn save(mob: &Mob, out: &mut Vec<(String, Tag)>) {
 /// `Raid.getEnchantOdds()`; a hit enchants a fresh iron axe with Sharpness
 /// (`wave > 5` gives post-wave-5 II, otherwise I). The main hand is always
 /// replaced with this axe.
-pub(crate) fn apply_raid_buffs(me: &mut Entity, mob: &mut Mob, enchant_odds: f32, wave: i32) {
+pub(crate) fn apply_raid_buffs(
+    me: &mut Entity,
+    mob: &mut Mob,
+    enchant_odds: f32,
+    wave: i32,
+    providers: Option<(&dyn crate::enchantment::EnchantmentProviders, f32)>,
+) {
     let enchant = me.random.next_float() <= enchant_odds;
     let mut axe = ItemStack::new(items::IRON_AXE, 1);
     if enchant {
-        let level = if wave > 5 { 2 } else { 1 };
-        super::raider::add_enchantment(&mut axe, "minecraft:sharpness", level);
+        if let Some((providers, special)) = providers {
+            let key = if wave > 5 {
+                "minecraft:raid/vindicator_post_wave_5"
+            } else {
+                "minecraft:raid/vindicator"
+            };
+            crate::enchantment::apply_for_entity(providers, key, &mut axe, special, me);
+        } else {
+            let level = if wave > 5 { 2 } else { 1 };
+            super::raider::add_enchantment(&mut axe, "minecraft:sharpness", level);
+        }
     }
     mob.equipment.set(EquipmentSlot::MainHand, axe);
 }
@@ -250,7 +265,7 @@ mod tests {
         let mut entity = Entity::by_mob_type(super::super::MobType::Vindicator, Vec3::default());
         entity.with_mob(|me, mob| {
             // 命中率 1：wave 2 → 锋利 I。
-            super::apply_raid_buffs(me, mob, 1.0, 2);
+            super::apply_raid_buffs(me, mob, 1.0, 2, None);
             let axe = mob.equipment.get(EquipmentSlot::MainHand);
             assert_eq!(axe.item, items::IRON_AXE);
             assert_eq!(
@@ -258,14 +273,14 @@ mod tests {
                 1
             );
             // 命中率 1：wave 7 → 锋利 II。
-            super::apply_raid_buffs(me, mob, 1.0, 7);
+            super::apply_raid_buffs(me, mob, 1.0, 7, None);
             let axe = mob.equipment.get(EquipmentSlot::MainHand);
             assert_eq!(
                 crate::entity::arrow::enchantment_level(axe, "minecraft:sharpness"),
                 2
             );
             // 命中率 0：主手换成无附魔的新铁斧。
-            super::apply_raid_buffs(me, mob, 0.0, 7);
+            super::apply_raid_buffs(me, mob, 0.0, 7, None);
             let axe = mob.equipment.get(EquipmentSlot::MainHand);
             assert_eq!(
                 crate::entity::arrow::enchantment_level(axe, "minecraft:sharpness"),

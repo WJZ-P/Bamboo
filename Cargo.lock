@@ -902,6 +902,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.18.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e1e1dacd0d2082dfcf1351c4bdd566bbe89a2b263235a2b50058f1e130a47277"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2123,6 +2134,7 @@ version = "0.0.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
+ "fancy-regex",
  "flate2",
  "regex",
  "regex-syntax",
@@ -2179,6 +2191,7 @@ dependencies = [
  "sha1",
  "sha2",
  "thiserror 2.0.21",
+ "thread_local",
  "tracing",
  "uuid",
  "windows-sys 0.61.2",

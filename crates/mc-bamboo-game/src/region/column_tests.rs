@@ -1897,12 +1897,41 @@ fn a_parked_sleeping_furnace_encodes_identically_on_another_thread() {
         .expect("前提满足");
     let mut boxes = boxes;
     let column: Box<crate::region::RegionColumn> = boxes.remove(&CHUNK).expect("盒子存在");
-    let on_world_thread = InlineCodec.encode(CHUNK, &column).expect("编码成功");
-    let on_other_thread =
-        std::thread::spawn(move || InlineCodec.encode(CHUNK, &column).expect("编码成功"))
-            .join()
-            .expect("另一个线程没有 panic");
-    assert_eq!(on_world_thread, on_other_thread);
+    let compare = |column: Box<crate::region::RegionColumn>| {
+        let on_world_thread = InlineCodec.encode(CHUNK, &column).expect("编码成功");
+        let world = mc_bamboo_data::world_data::carry();
+        let (column, on_other_thread) = std::thread::spawn(move || {
+            let _bound = world.bind();
+            let packed = InlineCodec.encode(CHUNK, &column).expect("编码成功");
+            (column, packed)
+        })
+        .join()
+        .expect("另一个线程没有 panic");
+        assert_eq!(on_world_thread, on_other_thread);
+        (column, on_world_thread)
+    };
+    let (column, core) = compare(column);
+
+    // 同一盒子的数字群系在另一个世界指向不同的键，线程之间仍须逐字节一致。
+    // The same column ids name different biomes in another world. Both threads must still agree.
+    use mc_bamboo_data::{
+        keyed::{BIOME, KeyedData, KeyedTable},
+        registries::biome,
+        world_registries::{WorldRegistries, WorldTables},
+    };
+    let mut keys: Vec<_> = biome::NAMES.iter().map(|key| key.to_string()).collect();
+    keys.insert(0, "probe:aaa".into());
+    let tables = WorldTables {
+        keyed: vec![KeyedTable::new(BIOME, keys, KeyedData::Keys)],
+        ..Default::default()
+    };
+    let _bound = mc_bamboo_data::WorldData {
+        registries: WorldRegistries::new(&tables).unwrap().map(Into::into),
+        ..Default::default()
+    }
+    .into_bound();
+    let (_, shifted) = compare(column);
+    assert_ne!(core.chunk, shifted.chunk);
 }
 
 /// 闲置漏斗睡着时没有可见内容变化：官方 `tryMoveItems` 返回 false 也不发

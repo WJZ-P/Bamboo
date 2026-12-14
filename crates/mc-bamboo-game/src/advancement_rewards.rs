@@ -84,7 +84,7 @@ fn grant_items(region: &mut Region, player: PlayerId, index: usize) -> Option<St
             .with_origin(mc_bamboo_loot::Position::new(origin.x, origin.y, origin.z));
         params.this_entity =
             crate::command::predicate_view::advancement_player_view(region, player, true);
-        let level = crate::command::predicate_view::CommandLevel { region };
+        let level = crate::command::predicate_view::CommandLevel::new(region);
         params.level = Some(&level);
         let stacks = table.get_random_items_with_seed(
             &params,

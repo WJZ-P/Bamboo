@@ -16,9 +16,8 @@ use mc_bamboo_data::gamerules;
 use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::{
-        ChangeDifficulty, ClockState, ContainerSetContent, GameEvent, GameMode, InitializeBorder,
-        Respawn, SetDefaultSpawnPosition, SetEntityData, SetEquipment, SetExperience, SetHeldSlot,
-        SetTime,
+        ChangeDifficulty, ContainerSetContent, GameEvent, GameMode, InitializeBorder, Respawn,
+        SetDefaultSpawnPosition, SetEntityData, SetEquipment, SetExperience, SetHeldSlot,
     },
 };
 
@@ -114,18 +113,23 @@ pub(crate) fn reset_after_respawn(region: &mut Region, id: PlayerId, keep_invent
     }
     player.attributes = fresh_attributes;
     player.sync.sent_attributes.clear();
-    // 新实体没有上一刻的 location 效果；靴子快照也要和（可能清空的）物品栏一致。
-    // A fresh entity has no active location effects; the boots snapshot must
+    // 新实体没有上一刻的 location 效果；装备快照也要和（可能清空的）物品栏一致。
+    // A fresh entity has no active location effects; the equipment snapshot must
     // match the possibly cleared inventory.
     player.location_effects = Default::default();
-    player.soul_speed_level = 0;
+    player.location_modifiers.clear();
     player.last_location_pos = None;
     transfer_inventory_xp_and_score(player, keep);
-    player.last_location_boots = player
-        .inventory
-        .equipment(mc_bamboo_protocol::packet::play::EquipmentSlot::Feet)
-        .cloned()
-        .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+    for (index, slot) in mc_bamboo_blocks::entity::mob::equipment::SLOTS
+        .into_iter()
+        .enumerate()
+    {
+        player.last_location_equipment[index] = player
+            .inventory
+            .equipment(slot)
+            .cloned()
+            .unwrap_or_else(mc_bamboo_protocol::item::ItemStack::empty);
+    }
     crate::player_attributes::rebuild_player(player, false);
     let max_health = player
         .attributes
@@ -200,7 +204,7 @@ pub(crate) fn reset_after_credits(region: &mut Region, id: PlayerId) {
     player.stingers = Default::default();
     player.sync.sent_attributes.clear();
     player.location_effects = Default::default();
-    player.soul_speed_level = 0;
+    player.location_modifiers.clear();
     player.last_location_pos = None;
     player.health = PlayerHealth {
         health: player.health.health,
@@ -415,8 +419,6 @@ fn respawn_placed(
     let border = region.global.world_border.clone();
     let weather = region.global.weather;
     let time = region.global.time;
-    let clocks = region.global.clocks();
-    let advance_time = region.global.time_advances();
     // `PlayerList.respawn` 的出生点包和 `sendLevelInfo` 都发 `level.getRespawnData()`：
     // 按边界调整过的那份。
     // The spawn packets of `PlayerList.respawn` and `sendLevelInfo` both carry
@@ -575,30 +577,7 @@ fn respawn_placed(
             warning_time: border.warning_time(),
         },
     );
-    // `PlayerList.sendLevelInfo` 发的是整表：主世界和末地两份时钟。
-    let states: Vec<_> = clocks
-        .iter()
-        .map(|(name, clock)| {
-            let id = if *name == "minecraft:the_end" {
-                mc_bamboo_data::registries::world_clock::THE_END
-            } else {
-                mc_bamboo_data::registries::world_clock::OVERWORLD
-            };
-            ClockState {
-                clock: id,
-                ticks: clock.total_ticks,
-                partial: clock.partial_tick,
-                rate: clock.network_rate(advance_time),
-            }
-        })
-        .collect();
-    region.links.send(
-        id,
-        &SetTime {
-            game_time: time.0,
-            clocks: &states,
-        },
-    );
+    region.send_time(id, time);
     region.links.send(id, &spawn_packet);
     if weather.is_raining() {
         region.links.send(

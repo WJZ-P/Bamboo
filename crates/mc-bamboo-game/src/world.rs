@@ -312,6 +312,9 @@ pub struct WorldConfig {
     /// The data pack selection of a new world (`initial-enabled-packs` /
     /// `initial-disabled-packs`), unused when a `level.dat` exists. Defaults to `vanilla`.
     pub initial_data_packs: crate::server_properties::InitialDataPacks,
+    /// 新世界在启动表里选择的预设。嵌入用法缺省按 world_gen 选。
+    /// Preset to resolve at creation. Embedded worlds default to world_gen.
+    pub world_preset: Option<crate::world_options::PresetSelection>,
     /// 开服时在后台线程上把世界生成的一次性状态（要塞环位置等）先建好，见
     /// [`crate::worldgen_structures::warm_up_in_background`]。只对生成结构的噪声世界做。
     /// 正式服务端打开；缺省 `false`，嵌入式测试不为用不到的状态烧 CPU。
@@ -424,6 +427,7 @@ impl Default for WorldConfig {
             world_dir: None,
             world_gen: crate::world_options::WorldGenConfig::flat_template(),
             initial_data_packs: crate::server_properties::InitialDataPacks::default(),
+            world_preset: None,
             warm_up_worldgen: false,
             spawn_radius: None,
             broadcast_console_to_ops: true,
@@ -886,6 +890,7 @@ impl World {
                     config.properties.function_permission_level,
                     &config.world_gen,
                     &config.initial_data_packs,
+                    config.world_preset.as_ref(),
                     plugins.as_ref(),
                 )
             }) {
@@ -924,7 +929,8 @@ impl World {
         // channel; the compute and Director threads started below take the current
         // generation from the same cell.
         global.packs.adopt_shared(inbox.world_data());
-        let _bound = global.packs.data.bound.ensure();
+        global.init_clocks();
+        let _bound = global.bind_data();
         let authoritative_admin = admin.is_some();
         // `/debug function` 和 `/perf` 的文件写在服务器目录（世界目录的上一级）。
         // `/debug function` and `/perf` write under the server directory (the world's parent).
@@ -996,18 +1002,32 @@ impl World {
         // `level-seed` is written on first save, and a restart must reuse it
         // (vanilla behaviour) instead of rolling a new one. `level-type` from
         // `server.properties` only applies to a fresh world.
-        let world_gen = save
+        let saved = save.as_ref().and_then(|session| session.loaded_world_gen());
+        let mut world_gen = saved.unwrap_or(&config.world_gen).clone();
+        world_gen.bind_generation(global.packs.data.generation.as_ref(), saved.is_none());
+        let definitions = global
+            .packs
+            .data
+            .world
             .as_ref()
-            .and_then(|session| session.loaded_world_gen())
-            .cloned()
-            .unwrap_or_else(|| config.world_gen.clone());
+            .map(|world| &world.dimensions);
+        if saved.is_none()
+            && let Some(d) = definitions
+        {
+            d.preset(&mut world_gen, config.world_preset.as_ref());
+        }
+        // WorldGenSettings 保存 bake 前的维度；删掉 dimension 覆盖后仍能恢复原预设。
+        // WorldGenSettings stores unbaked stems so removing an override restores the preset.
+        if let Some(save) = save.as_mut() {
+            save.set_world_gen(world_gen.clone());
+        }
+        if let Some(d) = definitions {
+            d.bake(&mut world_gen);
+        }
         let staged = !infinite_flat
             && (!world_gen.level_type.is_flat()
                 || world_gen.generate_structures
                 || world_gen.flat != crate::world_options::FlatSettings::default());
-        if let Some(save) = save.as_mut() {
-            save.set_world_gen(world_gen.clone());
-        }
         // 种子进 `WorldState`（`hashed_seed` 进 login 包、天气），按名随机序列在主控上
         // （岛的实施计划 3.3「岛的随机源」第 2 条）。`level.dat` 里没有建模的 seed 字段，
         // `apply_level_data` 不动它。
@@ -1057,7 +1077,7 @@ impl World {
             // registries synchronously at start): the sea level and the landing
             // search read it, and left to the background the first tick thread to
             // read it would wait on its lock (3 to 6 s measured in a debug build).
-            if let Err(error) = mc_bamboo_worldgen::Worldgen::shared() {
+            if let Err(error) = world_gen.worldgen() {
                 tracing::error!(%error, "could not load the world generation data");
             }
             if world_gen.generate_structures {
@@ -1770,7 +1790,7 @@ impl World {
     /// it first, and so do tests and tools that reach into the world outside a tick.
     #[must_use = "the binding ends when the guard is dropped"]
     pub fn bind_data(&self) -> Option<mc_bamboo_data::world_data::Bound> {
-        self.master.global.packs.data.bound.ensure()
+        self.master.global.bind_data()
     }
 
     /// 按计划运行主控刻，直到关服。
@@ -2976,12 +2996,16 @@ impl World {
             if clock_moved {
                 // `ServerClockManager.modifyClock` 只发被改的那一个时钟。
                 let time = self.master.global.time();
-                let clock = self.master.global.clocks()[0].1;
+                let clock = self.master.global.clock();
                 let frames =
                     crate::links::encode_frames(&mc_bamboo_protocol::packet::play::SetTime {
                         game_time: time.0,
                         clocks: &[mc_bamboo_protocol::packet::play::ClockState {
-                            clock: mc_bamboo_data::registries::world_clock::OVERWORLD,
+                            clock: self
+                                .master
+                                .global
+                                .clock_id("minecraft:overworld")
+                                .expect("主世界时钟已绑定"),
                             ticks: clock.total_ticks,
                             partial: clock.partial_tick,
                             rate: clock.network_rate(advance_time),

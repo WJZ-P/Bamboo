@@ -6,8 +6,6 @@
 //! packs), or an inline definition. Inline dialogs dispatch through `DialogTypes`. A dialog
 //! that pauses the game needs an `after_action` that unpauses it.
 
-use std::cell::RefCell;
-
 use mc_bamboo_nbt::Tag;
 
 use super::{
@@ -32,7 +30,7 @@ pub(crate) fn rewrite(tag: &Tag, depth: u32) -> Result<Tag, DecodeError> {
     match tag {
         Tag::String(name) => {
             let name = parse_identifier(name).map_err(|_| bad("dialog name is invalid"))?;
-            if is_registered(&name) {
+            if dialog_known(&name) {
                 Ok(Tag::String(name))
             } else {
                 Err(bad("unknown dialog"))
@@ -139,11 +137,11 @@ fn common(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, D
     Ok(fields)
 }
 
-/// `ServerLinksDialog` 和 `DialogListDialog` 共有的三个字段：`exit_action`、`columns`（缺省 2）
-/// 和 `button_width`（缺省 150）。
+/// `ButtonListDialog` 的共同字段：服务器链接和对话框列表都有 `exit_action`、`columns`（缺省 2）
+/// 和 `button_width`（缺省 150，1 到 1024）。
 ///
-/// The three fields `ServerLinksDialog` and `DialogListDialog` share: `exit_action`, `columns`
-/// (default 2) and `button_width` (default 150).
+/// The fields shared by `ButtonListDialog`: server links and dialog lists both carry
+/// `exit_action`, `columns` (default 2) and `button_width` (default 150, 1 to 1024).
 fn button_list(entries: &[(String, Tag)], depth: u32) -> Result<Vec<(String, Tag)>, DecodeError> {
     let mut fields = optional_button(entries, "exit_action", depth)?;
     fields.extend(positive(entries, "columns", 2)?);
@@ -499,75 +497,73 @@ fn holder_name(name: &str) -> Result<String, DecodeError> {
         return Err(bad("unknown dialog tag"));
     }
     let name = parse_identifier(name).map_err(|_| bad("dialog name is invalid"))?;
-    if is_registered(&name) {
+    if dialog_known(&name) {
         Ok(name)
     } else {
         Err(bad("unknown dialog"))
     }
 }
 
-/// 正在加载的对话框表：键和选中的包里定义的对话框标签。
+/// 正在加载的对话框表能引用的键和标签（官方注册表加载时先登记全部键和标签，再解条目）。
 ///
-/// The dialog table being loaded: its keys and the dialog tags the selected packs define.
-struct Loading {
-    keys: Vec<String>,
-    tags: Vec<String>,
+/// The keys and tags a dialog table being loaded can refer to (official registry loading
+/// registers every key and tag before it decodes the entries).
+#[derive(Debug, Default)]
+pub struct LoadScope {
+    pub names: Vec<String>,
+    pub tags: Vec<String>,
 }
 
 thread_local! {
-    /// 官方 `RegistryDataLoader` 里同一张表的条目可以互相引用，标签引用先登记、读完标签再绑定
-    /// （绑不上的冻结时报错）。加载期间按这一份查，不看线程绑定的世界。
-    ///
-    /// In vanilla `RegistryDataLoader` entries of one table may refer to each other, and tag
-    /// references are registered first and bound once tags are read (unbound ones fail the
-    /// freeze). While loading, lookups use this instead of the thread's bound world.
-    static LOADING: RefCell<Option<Loading>> = const { RefCell::new(None) };
+    static LOAD_SCOPE: std::cell::RefCell<Option<LoadScope>> = const { std::cell::RefCell::new(None) };
 }
 
-/// 以 `keys` 为对话框表、`tags` 为对话框标签跑 `run`：加载数据包里的对话框时用。
+/// 在加载范围里解对话框：这期间引用按 `scope` 校验，不看当前世界。
 ///
-/// Run `run` with `keys` as the dialog table and `tags` as the dialog tags, for loading a pack's
-/// dialogs.
-pub fn with_loading_table<T>(keys: Vec<String>, tags: Vec<String>, run: impl FnOnce() -> T) -> T {
-    let previous = LOADING.replace(Some(Loading { keys, tags }));
-    let result = run();
-    LOADING.set(previous);
-    result
+/// Decode dialogs inside a load scope: references check against `scope` instead of the bound
+/// world.
+pub fn with_load_scope<R>(scope: LoadScope, run: impl FnOnce() -> R) -> R {
+    struct Restore(Option<LoadScope>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            LOAD_SCOPE.with(|slot| *slot.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(LOAD_SCOPE.with(|slot| slot.borrow_mut().replace(scope)));
+    run()
 }
 
-/// 这个键在对话框表里：正在加载的表，否则是当前世界的表（没有包改动时是核心表）。
-///
-/// Whether the key is in the dialog table: the one being loaded, otherwise the bound world's
-/// (the core table when no pack changed it).
-fn is_registered(name: &str) -> bool {
-    LOADING
-        .with_borrow(|loading| {
-            loading
-                .as_ref()
-                .map(|loading| loading.keys.iter().any(|key| key == name))
-        })
-        .unwrap_or_else(|| registered_id(name).is_some())
+/// 当前世界（或加载范围）里有没有这个对话框。
+/// Whether the bound world (or the load scope) has this dialog.
+pub(crate) fn dialog_known(name: &str) -> bool {
+    if let Some(known) = LOAD_SCOPE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|scope| scope.names.iter().any(|entry| entry == name))
+    }) {
+        return known;
+    }
+    dialog_id(name).is_some()
 }
 
-/// 对话框在当前世界同步表里的线上编号。
-///
-/// A dialog's wire id in the bound world's synchronized table.
-pub(crate) fn registered_id(name: &str) -> Option<i32> {
-    mc_bamboo_data::world_registries::id_of("minecraft:dialog", name).map(|id| id as i32)
+/// 当前世界里对话框的线上 ID。
+/// The wire id of a dialog in the bound world.
+pub(crate) fn dialog_id(name: &str) -> Option<i32> {
+    mc_bamboo_data::keyed::id(mc_bamboo_data::keyed::DIALOG, name)
 }
 
 fn has_dialog_tag(name: &str) -> bool {
-    LOADING
-        .with_borrow(|loading| {
-            loading
-                .as_ref()
-                .map(|loading| loading.tags.iter().any(|tag| tag == name))
-        })
-        .unwrap_or_else(|| {
-            mc_bamboo_data::active_tags()
-                .find("minecraft:dialog", name)
-                .is_some()
-        })
+    if let Some(known) = LOAD_SCOPE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .map(|scope| scope.tags.iter().any(|entry| entry == name))
+    }) {
+        return known;
+    }
+    mc_bamboo_data::active_tags()
+        .find("minecraft:dialog", name)
+        .is_some()
 }
 
 fn action_name(tag: &Tag) -> Result<&'static str, DecodeError> {

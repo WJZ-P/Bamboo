@@ -73,6 +73,7 @@ pub struct Registry {
     /// 每群系 11 个 step 的 placed feature 名字，群系按注册表 ID 索引。
     biome_features: Vec<Vec<Vec<String>>>,
     biome_ids: HashMap<String, usize>,
+    pub(crate) biomes: Option<std::sync::Arc<crate::biome_registry::BiomeRegistry>>,
     /// `FeatureSorter` 排好的每步全局顺序；每个元素是 `placed` 的下标，
     /// 下标本身即 `setFeatureSeed(decorationSeed, index, step)` 用的 index。
     steps: Vec<Vec<u32>>,
@@ -106,6 +107,13 @@ type StepTables = (Vec<Vec<u32>>, Vec<HashMap<u32, u32>>);
 impl Registry {
     /// 从 `worldgen.json` 的顶层对象解析。
     pub fn parse(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::parse_with_biomes(root, None)
+    }
+
+    pub(crate) fn parse_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        biomes: Option<std::sync::Arc<crate::biome_registry::BiomeRegistry>>,
+    ) -> Result<Self, String> {
         let feature_object = object_field(root, "feature")?;
         let placed_object = object_field(root, "placed_feature")?;
         let biome_object = object_field(root, "biome_features")?;
@@ -165,6 +173,12 @@ impl Registry {
 
         let mut biome_ids = HashMap::with_capacity(biome_object.len());
         let mut biome_features = Vec::with_capacity(biome_object.len());
+        if let Some(table) = &biomes {
+            if table.count() as usize != biome_object.len() {
+                return Err("biome features do not cover the registry".into());
+            }
+            biome_features.resize_with(biome_object.len(), Vec::new);
+        }
         for (name, value) in biome_object.iter() {
             let steps = value
                 .as_array()
@@ -199,8 +213,15 @@ impl Registry {
                 parsed_steps.push(names);
             }
             parsed_steps.resize_with(crate::feature::DECORATION_STEPS, Vec::new);
-            biome_ids.insert(name.clone(), biome_features.len());
-            biome_features.push(parsed_steps);
+            if let Some(table) = &biomes {
+                let id = table
+                    .id(name)
+                    .ok_or_else(|| format!("unknown biome {name}"))?;
+                biome_features[id as usize] = parsed_steps;
+            } else {
+                biome_ids.insert(name.clone(), biome_features.len());
+                biome_features.push(parsed_steps);
+            }
         }
 
         let steps = parse_steps(steps_value, &placed_ids, "features_per_step")?;
@@ -232,6 +253,7 @@ impl Registry {
             placed_ids,
             biome_features,
             biome_ids,
+            biomes,
             steps,
             step_indices,
             dimension_steps,
@@ -341,7 +363,10 @@ impl Registry {
     }
 
     pub fn biome_id(&self, name: &str) -> Option<u32> {
-        self.biome_ids.get(name).copied().map(|id| id as u32)
+        match &self.biomes {
+            Some(table) => table.id(name),
+            None => self.biome_ids.get(name).copied().map(|id| id as u32),
+        }
     }
 
     /// 一个群系是否包含某个 placed feature（任意 step），对应

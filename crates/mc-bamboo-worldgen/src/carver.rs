@@ -7,7 +7,7 @@
 //! `WorldgenRandom` 是旧随机源；隧道内部用 `SingleThreadedRandomSource`，和
 //! `LegacyRandomSource` 的取数序列完全一致，只是 `setSeed` 的常量不同。
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use mc_bamboo_blocks::LegacyRandom;
 use mc_bamboo_data::{block_by_name, block_id_of_state, block_tag, blocks};
@@ -44,9 +44,9 @@ pub(crate) fn mth_cos(value: f64) -> f32 {
 /// `generateCarvers` 用到的全部配置，按种子无关，可以放进 `Generator`。
 #[derive(Debug)]
 pub struct Carvers {
-    configs: HashMap<String, Carver>,
-    /// 群系注册表 ID → carver ID 列表。
-    per_biome: Vec<Vec<String>>,
+    // 各群系按声明顺序共享定义，下标决定随机种子。
+    // Biomes share definitions in declaration order. The index determines the seed.
+    per_biome: Vec<Vec<Arc<Carver>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +57,17 @@ enum FloatProvider {
 }
 
 impl FloatProvider {
+    fn bounded(self, lower: f32, upper: f32) -> Result<Self, String> {
+        let (min, max) = match self {
+            Self::Constant(n) => (n, n),
+            Self::Uniform { min, max } | Self::Trapezoid { min, max, .. } => (min, max),
+        };
+        if !(lower <= min && min <= max && max <= upper) {
+            return Err(format!("float provider outside [{lower},{upper}]"));
+        }
+        Ok(self)
+    }
+
     fn parse(value: Option<&Value>) -> Result<Self, String> {
         let value = value.ok_or("missing float provider")?;
         if let Some(number) = value.as_f64() {
@@ -160,6 +171,9 @@ impl Anchor {
         for (name, kind) in [("absolute", 0), ("above_bottom", 1), ("below_top", 2)] {
             if let Some(offset) = object.get(name).and_then(Value::as_i64) {
                 let offset = i32::try_from(offset).map_err(|_| "anchor out of range")?;
+                if !(-2032..=2031).contains(&offset) {
+                    return Err(format!("vertical anchor out of range: {offset}"));
+                }
                 return Ok(match kind {
                     0 => Self::Absolute(offset),
                     1 => Self::AboveBottom(offset),
@@ -184,7 +198,7 @@ impl Anchor {
 
 #[derive(Debug, Clone)]
 enum HeightProvider {
-    Constant(i32),
+    Constant(Anchor),
     Uniform { min: Anchor, max: Anchor },
 }
 
@@ -193,10 +207,13 @@ impl HeightProvider {
         let object = value
             .as_object()
             .ok_or("height provider must be an object")?;
+        if !object.contains_key("type") {
+            return Anchor::parse(value).map(Self::Constant);
+        }
         match string(object, "type")? {
-            "minecraft:constant" => Ok(Self::Constant(
-                Anchor::parse(object.get("value").ok_or("missing value")?)?.resolve(0, 0),
-            )),
+            "minecraft:constant" => Ok(Self::Constant(Anchor::parse(
+                object.get("value").ok_or("missing value")?,
+            )?)),
             "minecraft:uniform" => Ok(Self::Uniform {
                 min: Anchor::parse(object.get("min_inclusive").ok_or("missing min_inclusive")?)?,
                 max: Anchor::parse(object.get("max_inclusive").ok_or("missing max_inclusive")?)?,
@@ -207,7 +224,7 @@ impl HeightProvider {
 
     fn sample(&self, random: &Random, min_y: i32, height: i32) -> i32 {
         match *self {
-            Self::Constant(value) => value,
+            Self::Constant(value) => value.resolve(min_y, height),
             Self::Uniform { min, max } => {
                 let low = min.resolve(min_y, height);
                 let high = max.resolve(min_y, height);
@@ -258,13 +275,27 @@ impl Carver {
     fn parse(value: &Value) -> Result<Self, String> {
         let object = value.as_object().ok_or("carver must be an object")?;
         let probability = float(object, "probability")?;
+        if !(0.0..=1.0).contains(&probability) {
+            return Err("carver probability outside [0,1]".into());
+        }
         let y = HeightProvider::parse(object.get("y").ok_or("missing y")?)?;
         match string(object, "type")? {
             "minecraft:cave" => Ok(Self::Cave {
                 probability,
                 y,
-                count: IntProvider::parse(object.get("count").ok_or("missing count")?)?,
-                thickness: FloatProvider::parse(object.get("thickness"))?,
+                count: {
+                    let count = IntProvider::parse(object.get("count").ok_or("missing count")?)?;
+                    let (min, max) = match count {
+                        IntProvider::Constant(n) => (n, n),
+                        IntProvider::Uniform { min, max }
+                        | IntProvider::VeryBiasedToBottom { min, max } => (min, max),
+                    };
+                    if min < 0 || max < min || max - min == i32::MAX {
+                        return Err("invalid carver count range".into());
+                    }
+                    count
+                },
+                thickness: FloatProvider::parse(object.get("thickness"))?.bounded(0.0, f32::MAX)?,
                 weird_thickness_bias: object
                     .get("weird_thickness_bias")
                     .and_then(Value::as_bool)
@@ -284,7 +315,7 @@ impl Carver {
                     Some(value) => FloatProvider::parse(Some(value))?,
                     None => FloatProvider::Constant(1.0),
                 },
-                floor_level: FloatProvider::parse(object.get("floor_level"))?,
+                floor_level: FloatProvider::parse(object.get("floor_level"))?.bounded(-1.0, 1.0)?,
             }),
             "minecraft:canyon" => {
                 let shape = object
@@ -298,7 +329,13 @@ impl Carver {
                     shape: CanyonShape {
                         distance_factor: FloatProvider::parse(shape.get("distance_factor"))?,
                         thickness: FloatProvider::parse(shape.get("thickness"))?,
-                        width_smoothness: integer(shape, "width_smoothness")?,
+                        width_smoothness: {
+                            let n = integer(shape, "width_smoothness")?;
+                            if n < 1 {
+                                return Err("width_smoothness must be positive".into());
+                            }
+                            n
+                        },
                         horizontal_radius_factor: FloatProvider::parse(
                             shape.get("horizontal_radius_factor"),
                         )?,
@@ -421,6 +458,13 @@ impl TunnelRandom {
 impl Carvers {
     /// 从 `worldgen.json` 的 `carver` 和 `biome_carvers` 解析。
     pub fn compile(root: &serde_json::Map<String, Value>) -> Result<Self, String> {
+        Self::compile_with_biomes(root, None)
+    }
+
+    pub(crate) fn compile_with_biomes(
+        root: &serde_json::Map<String, Value>,
+        registry: Option<&crate::biome_registry::BiomeRegistry>,
+    ) -> Result<Self, String> {
         let configs = root
             .get("carver")
             .and_then(Value::as_object)
@@ -431,31 +475,32 @@ impl Carvers {
             .ok_or("missing worldgen field biome_carvers")?;
         let mut parsed = HashMap::with_capacity(configs.len());
         for (id, value) in configs {
-            parsed.insert(id.clone(), Carver::parse(value)?);
+            parsed.insert(
+                id.as_str(),
+                Arc::new(Carver::parse(value).map_err(|e| format!("carver {id}: {e}"))?),
+            );
         }
-        let names = mc_bamboo_data::registries::biome::NAMES;
-        let mut per_biome = vec![Vec::new(); names.len()];
+        let count = registry.map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
+            table.count()
+        });
+        let mut per_biome = vec![Vec::new(); count as usize];
         for (name, value) in biomes {
-            let id = names
-                .iter()
-                .position(|entry| *entry == name)
-                .ok_or_else(|| format!("unknown biome {name}"))?;
+            let id = crate::biome_registry::resolve(registry, name)? as usize;
             let list = value
                 .as_array()
                 .ok_or("biome carvers must be a list")?
                 .iter()
                 .map(|item| {
-                    item.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| "carver id must be a string".to_owned())
+                    let key = item.as_str().ok_or("carver id must be a string")?;
+                    parsed
+                        .get(key)
+                        .cloned()
+                        .ok_or_else(|| format!("unknown carver {key}"))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             per_biome[id] = list;
         }
-        Ok(Self {
-            configs: parsed,
-            per_biome,
-        })
+        Ok(Self { per_biome })
     }
 
     /// `generateCarvers` 加 `applyCarvingMask`。
@@ -514,11 +559,7 @@ impl Carvers {
                     .get(biome as usize)
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
-                for (index, id) in list.iter().enumerate() {
-                    let carver = self
-                        .configs
-                        .get(id)
-                        .ok_or_else(|| format!("unknown carver {id}"))?;
+                for (index, carver) in list.iter().enumerate() {
                     worldgen_random.set_large_feature_seed(
                         seed.wrapping_add(index as i64),
                         neighbor_x,
@@ -1143,4 +1184,37 @@ fn integer(object: &serde_json::Map<String, Value>, name: &str) -> Result<i32, S
         .and_then(Value::as_i64)
         .and_then(|value| i32::try_from(value).ok())
         .ok_or_else(|| format!("missing field {name}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mc_bamboo_data::registries::biome;
+
+    #[test]
+    fn biome_carvers_bind_shared_holders_in_seed_order() {
+        let data = crate::Worldgen::shared().unwrap();
+        let mut root = serde_json::Map::new();
+        root.insert("carver".into(), data.raw()["carver"].clone());
+        root.insert(
+            "biome_carvers".into(),
+            serde_json::json!({
+                "minecraft:plains": ["minecraft:canyon", "minecraft:cave"],
+                "minecraft:desert": ["minecraft:cave", "minecraft:canyon"]
+            }),
+        );
+        let bound = Carvers::compile(&root).unwrap();
+        let plains = &bound.per_biome[biome::PLAINS as usize];
+        let desert = &bound.per_biome[biome::DESERT as usize];
+        assert!(matches!(*plains[0], Carver::Canyon { .. }));
+        assert!(matches!(*plains[1], Carver::Cave { .. }));
+        assert!(Arc::ptr_eq(&plains[0], &desert[1]));
+        assert!(Arc::ptr_eq(&plains[1], &desert[0]));
+        root["biome_carvers"]["minecraft:desert"][0] = "probe:missing".into();
+        assert!(
+            Carvers::compile(&root)
+                .unwrap_err()
+                .contains("probe:missing")
+        );
+    }
 }

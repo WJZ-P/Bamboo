@@ -601,7 +601,7 @@ pub(super) fn fireball_source(
         source.position = Some(me.position);
         source.projectile_motion = Some(me.delta);
         source.attacker_type = Some(kind);
-        source.direct_type = Some(kind);
+        source.set_direct_type(kind);
         source.causing_living = false;
         return source;
     };
@@ -619,7 +619,7 @@ pub(super) fn fireball_source(
         position: Some(me.position),
         projectile_motion: Some(me.delta),
         attacker_uuid: core(&me.kind).and_then(|fireball| fireball.owner_uuid),
-        direct_type: Some(kind),
+        direct_type_plus_one: std::num::NonZeroI32::new(kind + 1),
         scale_when_non_player: owner_mob
             .as_ref()
             .is_some_and(|public| matches!(public.kind, KindPublic::Mob(_))),

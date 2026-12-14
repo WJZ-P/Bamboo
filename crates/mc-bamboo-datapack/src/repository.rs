@@ -172,8 +172,7 @@ pub struct Repository {
     plugin_folders: Vec<(String, PathBuf)>,
     available: BTreeMap<String, Pack>,
     selected: Vec<String>,
-    created: Vec<Pack>,
-    listed_creations: usize,
+    discovery: u64,
 }
 
 impl Repository {
@@ -183,8 +182,7 @@ impl Repository {
             plugin_folders: Vec::new(),
             available: BTreeMap::from([(VANILLA.to_owned(), Pack::vanilla())]),
             selected: Vec::new(),
-            created: Vec::new(),
-            listed_creations: 0,
+            discovery: 0,
         }
     }
 
@@ -200,49 +198,39 @@ impl Repository {
         name: &str,
         description: &serde_json::Value,
     ) -> Result<(), crate::create::CreateError> {
-        crate::create::write(self.folder.as_deref(), name, description)?;
-        self.created.push(Pack {
-            id: format!("file/{name}"),
-            title: name.to_owned(),
-            source: PackSource::World,
-            meta: PackMeta {
-                description: description.clone(),
-                compatibility: Compatibility::Compatible,
-                features: Vec::new(),
-                overlays: Vec::new(),
-                filter: None,
-                filter_error: None,
-            },
-        });
-        Ok(())
+        crate::create::write(self.folder.as_deref(), name, description)
     }
 
-    /// 列包刷新时公开本世界已写好的包。
-    /// Expose completed world pack creations when listing refreshes discovery.
-    pub fn list_created(&mut self) {
-        for pack in &self.created[self.listed_creations..] {
-            self.available.insert(pack.id.clone(), pack.clone());
+    /// 后台加载发出时的目录版本。
+    /// Directory revision when the background load starts.
+    pub fn discovery(&self) -> u64 {
+        self.discovery
+    }
+
+    /// 列包可能在加载期间刷新了目录。保留较新的扫描，只接收选中顺序和变动的插件来源。
+    /// Preserve newer listings while committing the selection and any plugin source changes.
+    pub fn accept_scan(&mut self, scanned: Self, discovery: u64) {
+        if self.discovery == discovery {
+            *self = scanned;
+        } else {
+            if self.plugin_folders != scanned.plugin_folders {
+                for source in &self.plugin_folders {
+                    if !scanned.plugin_folders.contains(source) {
+                        self.available.remove(&format!("plugin/{}", source.0));
+                    }
+                }
+                for source in &scanned.plugin_folders {
+                    if !self.plugin_folders.contains(source) {
+                        let id = format!("plugin/{}", source.0);
+                        if let Some(pack) = scanned.pack(&id) {
+                            self.available.insert(id, pack.clone());
+                        }
+                    }
+                }
+                self.plugin_folders = scanned.plugin_folders;
+            }
+            self.set_selected(&scanned.selected);
         }
-        self.listed_creations = self.created.len();
-    }
-
-    /// 启动后台扫描时已完成的建包数。
-    /// Count finished creations when starting a background scan.
-    pub fn creation_count(&self) -> usize {
-        self.created.len()
-    }
-
-    /// 接收扫描结果，保留扫描期间创建的新包及其可见性。
-    /// Accept a scan while preserving newer creations and their listing visibility.
-    pub fn accept_scan(&mut self, mut scanned: Self, creation_count: usize) {
-        let boundary = creation_count.min(self.created.len());
-        scanned.created.extend(self.created.drain(boundary..));
-        let listed = self.listed_creations.saturating_sub(boundary);
-        for pack in &scanned.created[..listed] {
-            scanned.available.insert(pack.id.clone(), pack.clone());
-        }
-        scanned.listed_creations = listed;
-        *self = scanned;
     }
 
     /// 官方 `PackRepository.reload`：重新发现，选中的里留下还在的。
@@ -272,8 +260,7 @@ impl Repository {
                 &mut sources,
             );
         }
-        self.created.clear();
-        self.listed_creations = 0;
+        self.discovery = self.discovery.wrapping_add(1);
         self.available = available;
         self.selected.retain(|id| self.available.contains_key(id));
         sources
@@ -611,6 +598,32 @@ pub(crate) mod tests {
         let (removed, _) = repo.configure(&config);
         assert!(!removed.enabled.contains(&"plugin/demo".into()));
         assert!(repo.pack("plugin/demo").is_none());
+    }
+
+    #[test]
+    fn listing_during_reload_keeps_new_world_files_and_switches_plugin_sources_at_commit() {
+        let world = Scratch::new("listed-world");
+        let plugins = Scratch::new("listed-plugins");
+        plugins.pack("old");
+        plugins.pack("new");
+        let mut repo = Repository::new(Some(world.0.clone()));
+        repo.set_plugin_folders(vec![("old".into(), plugins.0.join("old"))]);
+        repo.configure(&PackConfig::default());
+        let revision = repo.discovery();
+        let mut loaded = repo.clone();
+        loaded.set_plugin_folders(vec![("new".into(), plugins.0.join("new"))]);
+        let (selection, _) = loaded.discover_new(&[]);
+        loaded.set_selected(&selection);
+        world.pack("late");
+        repo.reload();
+        assert!(repo.is_selected("plugin/old"));
+        repo.accept_scan(loaded, revision);
+        assert_eq!(repo.selected(), ids(&["vanilla", "plugin/new"]));
+        assert!(repo.pack("plugin/old").is_none());
+        assert!(repo.pack("file/late").is_some());
+        repo.reload();
+        assert!(repo.is_selected("plugin/new"));
+        assert!(repo.pack("plugin/old").is_none());
     }
 
     #[test]

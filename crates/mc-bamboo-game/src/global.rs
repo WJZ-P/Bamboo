@@ -4,6 +4,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+mod clocks;
+use clocks::PackClocks;
+
 use mc_bamboo_blocks::{BlockGameRules, BlockWeather, WorldBorder};
 use mc_bamboo_core::{DimId, PerDim};
 use mc_bamboo_protocol::{
@@ -36,97 +39,7 @@ const LATENCY_BROADCAST_THRESHOLD: u32 = 600;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct GameTime(pub(crate) i64);
 
-/// 一个世界时钟的状态，官方 `ServerClockInstance`；字段和
-/// `ClockState.CODEC`（`world_clocks.dat`）一一对应。
-///
-/// 26.x 起主世界和末地各有一个。两者都用 [`Clock::default`] 的官方初值
-/// （0 刻、流速 1、不暂停）；老存档由 `world_clocks.dat` 覆盖。
-///
-/// Since 26.x the overworld and the End each have one. Both use the official
-/// [`Clock::default`] (tick 0, rate 1, running); a saved `world_clocks.dat`
-/// overwrites them at startup.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Clock {
-    pub(crate) total_ticks: i64,
-    /// 不足一整刻的部分。流速不是整数时靠它攒出下一整刻。
-    ///
-    /// The fraction of a tick. A non-integer rate accumulates the next whole tick here.
-    pub(crate) partial_tick: f32,
-    pub(crate) rate: f32,
-    pub(crate) paused: bool,
-}
-
-/// 官方 `ServerClockInstance` 的构造器：四个字段都是 Java 的缺省值。
-///
-/// The official `ServerClockInstance` constructor: all four fields are Java's defaults.
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            total_ticks: 0,
-            partial_tick: 0.0,
-            rate: 1.0,
-            paused: false,
-        }
-    }
-}
-
-impl Clock {
-    /// 官方 `ServerClockInstance.tick`。暂停时什么都不做。
-    ///
-    /// Official `ServerClockInstance.tick`. A paused clock does nothing.
-    pub(crate) fn tick(&mut self) {
-        if self.paused {
-            return;
-        }
-        self.partial_tick += self.rate;
-        let full = self.partial_tick.floor();
-        self.partial_tick -= full;
-        self.total_ticks += full as i64;
-    }
-
-    /// 官方 `setTotalTicks`：不足一整刻的部分清零。
-    ///
-    /// Official `setTotalTicks`: the partial tick is cleared.
-    pub(crate) fn set_total_ticks(&mut self, ticks: i64) {
-        self.total_ticks = ticks;
-        self.partial_tick = 0.0;
-    }
-
-    /// 官方 `addTicks`：加上这些刻，结果不低于 0，不足一整刻的部分保留。
-    ///
-    /// Official `addTicks`: add this many ticks, clamp at 0, and keep the partial tick.
-    pub(crate) fn add_ticks(&mut self, ticks: i64) {
-        self.total_ticks = (self.total_ticks + ticks).max(0);
-    }
-
-    /// 发给客户端的流速。官方 `packNetworkState` 在时钟暂停或
-    /// `advance_time` 规则为假时发 0，客户端才不会自己把时间往前推。
-    ///
-    /// The rate sent to the client. Official `packNetworkState` sends 0 while
-    /// the clock is paused or `advance_time` is false, so the client does not
-    /// advance time on its own.
-    pub(crate) fn network_rate(&self, advance_time: bool) -> f32 {
-        if self.paused || !advance_time {
-            0.0
-        } else {
-            self.rate
-        }
-    }
-
-    /// 官方 `setPaused`。
-    ///
-    /// Official `setPaused`.
-    pub(crate) fn set_paused(&mut self, paused: bool) {
-        self.paused = paused;
-    }
-
-    /// 官方 `setRate`。
-    ///
-    /// Official `setRate`.
-    pub(crate) fn set_rate(&mut self, rate: f32) {
-        self.rate = rate;
-    }
-}
+pub(crate) use mc_bamboo_data::timeline::Clock;
 
 /// 名单上的一名玩家。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +104,7 @@ pub(crate) struct Global {
     ///
     /// The End clock, with the same official defaults.
     end_clock: Clock,
+    pack_clocks: Option<Box<PackClocks>>,
     roster: BTreeMap<PlayerId, RosterEntry>,
     tab_names: Option<BTreeMap<PlayerId, mc_bamboo_protocol::text::Component>>,
     permission_players: Option<Arc<crate::plugin::permissions::Players>>,
@@ -499,6 +413,7 @@ impl Default for Global {
             time: GameTime::default(),
             clock: Clock::default(),
             end_clock: Clock::default(),
+            pack_clocks: None,
             roster: BTreeMap::new(),
             tab_names: None,
             permission_players: None,
@@ -575,10 +490,8 @@ impl Global {
         }
     }
 
-    /// 两份世界时钟，按注册名。`world_clocks.dat` 的编码从这里读。
-    ///
-    /// Both world clocks keyed by registry name; the `world_clocks.dat`
-    /// encoder reads them.
+    /// 两个维度的默认时钟。 / The default clocks of the two dimensions.
+    #[cfg(test)]
     pub(crate) fn clocks(&self) -> [(&'static str, Clock); 2] {
         [
             ("minecraft:overworld", self.clock),
@@ -790,6 +703,7 @@ impl Global {
             time: self.time,
             clock: self.clock,
             end_clock: self.end_clock,
+            pack_clocks: self.pack_clocks.as_deref().map(PackClocks::snapshot),
             block_rules: self.rules.block_snapshot(),
             send_command_feedback: self
                 .rules
@@ -848,7 +762,9 @@ impl Global {
     /// once per `ServerLevel.tick`, after the weather step and before `tickTime`
     /// and block ticks; recomputing at every publish is equivalent.
     pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
-        if let Some(timelines) = self.game_tests.timelines[dim] {
+        let test_layers = self.game_tests.timelines[dim];
+        if test_layers.is_some() || self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.bind_clocks();
             let weather = &self.state.weather;
             let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
                 weather.o_rain_level,
@@ -856,12 +772,10 @@ impl Global {
                 weather.o_thunder_level,
                 weather.thunder_level,
             );
-            return timelines.sky_darken(
-                mc_bamboo_data::dimension::DimensionFacts::of(dim),
-                self.clock.total_ticks,
-                rain,
-                thunder,
-            );
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
+            return test_layers
+                .unwrap_or_else(|| mc_bamboo_blocks::sky::Timelines::of(facts))
+                .sky_darken(facts, self.clock.total_ticks, rain, thunder);
         }
         if dim == DimId::Overworld {
             return self.sky_darken();
@@ -886,6 +800,11 @@ impl Global {
     /// Current adult villager scheduled activity (`villager_schedule.json`), published
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.bind_clocks();
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
+            return mc_bamboo_blocks::sky::villager_activity_in(facts, self.clock.total_ticks);
+        }
         mc_bamboo_blocks::sky::villager_activity(self.clock.total_ticks)
     }
 
@@ -894,6 +813,11 @@ impl Global {
     /// Current baby villager scheduled activity (`villager_schedule.json`), published
     /// to islands along the same path as `sky_darken`.
     pub(crate) fn baby_villager_activity(&self) -> mc_bamboo_blocks::entity::mob::brain::Activity {
+        if self.packs.data.bound.registries_have_timelines() {
+            let _bound = self.bind_clocks();
+            let facts = mc_bamboo_data::dimension::DimensionFacts::of(DimId::Overworld);
+            return mc_bamboo_blocks::sky::baby_villager_activity_in(facts, self.clock.total_ticks);
+        }
         mc_bamboo_blocks::sky::baby_villager_activity(self.clock.total_ticks)
     }
 
@@ -973,7 +897,6 @@ impl Global {
         region.global = view;
     }
 
-    #[cfg(test)]
     pub(crate) fn clock(&self) -> Clock {
         self.clock
     }
@@ -1049,34 +972,6 @@ impl Global {
         })
     }
 
-    /// 按注册名取时钟。只有主世界和末地，别的名字返回 `None`。
-    ///
-    /// Looks up a clock by registry name. Only the overworld and the End exist.
-    pub(crate) fn clock_named(&self, name: &str) -> Option<&Clock> {
-        match name {
-            "minecraft:overworld" => Some(&self.clock),
-            "minecraft:the_end" => Some(&self.end_clock),
-            _ => None,
-        }
-    }
-
-    /// [`clock_named`](Self::clock_named) 的可变版本。
-    ///
-    /// Mutable [`clock_named`](Self::clock_named).
-    pub(crate) fn clock_named_mut(&mut self, name: &str) -> Option<&mut Clock> {
-        match name {
-            "minecraft:overworld" => Some(&mut self.clock),
-            "minecraft:the_end" => Some(&mut self.end_clock),
-            _ => None,
-        }
-    }
-
-    /// 官方 `MinecraftServer.tickChildren` 的 "clocks" 阶段和
-    /// `ServerLevel.tickTime`：游戏时间总在加，世界时钟只在 `advance_time` 为真时走。
-    ///
-    /// Official `MinecraftServer.tickChildren`'s "clocks" phase and
-    /// `ServerLevel.tickTime`: the game time always advances; the world clocks
-    /// tick only while `advance_time` is true.
     /// 官方 `MinecraftServer.tickChildren` 的 "clocks" 阶段：所有世界时钟在
     /// `ServerLevel.tick` 之前推进，只在 `advance_time` 为真时走。
     ///
@@ -1088,6 +983,12 @@ impl Global {
         }
         self.clock.tick();
         self.end_clock.tick();
+        if let Some(pool) = &mut self.pack_clocks {
+            for clock in pool.writable() {
+                clock.tick();
+            }
+        }
+        self.publish_clock_ticks();
     }
 
     /// 官方 `ServerLevel.tickTime`：游戏时间每刻照常加一。
@@ -1454,6 +1355,7 @@ pub(crate) struct GlobalView {
     pub(crate) clock: Clock,
     /// 末地时钟，整表同步时和主世界一起发。
     pub(crate) end_clock: Clock,
+    pack_clocks: Option<Arc<[Clock]>>,
     pub(crate) rules: Arc<GameRuleSet>,
     /// 方块逻辑读的那几条规则（挤压上限恒为 0，实体逻辑另取一份带配置的快照）。
     pub(crate) block_rules: BlockGameRules,
@@ -1579,17 +1481,6 @@ impl GlobalView {
     /// `GameRules.ADVANCE_TIME`: the network clock rate becomes zero when it is off.
     pub(crate) fn time_advances(&self) -> bool {
         self.rules.bool(mc_bamboo_data::gamerules::ADVANCE_TIME)
-    }
-
-    /// 快照里的两份世界时钟，按注册名。进服和规则变化时的整表同步从这里读。
-    ///
-    /// Both world clocks in this snapshot, keyed by registry name. Full syncs
-    /// on join and game-rule changes read from here.
-    pub(crate) fn clocks(&self) -> [(&'static str, Clock); 2] {
-        [
-            ("minecraft:overworld", self.clock),
-            ("minecraft:the_end", self.end_clock),
-        ]
     }
 
     /// 写进 `login` 包的种子哈希（官方 `BiomeManager.obfuscateSeed`）。

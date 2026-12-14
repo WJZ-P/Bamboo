@@ -21,7 +21,11 @@
 use std::{sync::Arc, time::Duration};
 
 use mc_bamboo_core::ChunkPos;
-use mc_bamboo_world::ticket::ChunkStatus;
+use mc_bamboo_world::{
+    LevelHeight,
+    column::{ChunkColumn, ChunkColumnParts, SectionParts},
+    ticket::ChunkStatus,
+};
 use tracing::error;
 
 use crate::{
@@ -113,6 +117,32 @@ impl ChunkGenerator for FlatGenerator {
     }
 }
 
+/// `PalettedContainerFactory` 给还没生成群系的段填入本世界的平原。
+/// The palette factory fills sections awaiting biome generation with this world's plains.
+pub(crate) fn initial_column(config: &WorldGenConfig) -> Result<ChunkColumn, String> {
+    let facts = config.facts();
+    let plains = match config.biomes() {
+        Some(table) => table
+            .id("minecraft:plains")
+            .ok_or("missing minecraft:plains")?,
+        None => mc_bamboo_data::registries::biome::PLAINS as u32,
+    };
+    let height = LevelHeight::of(facts);
+    let mut parts = ChunkColumnParts::empty_in(height, facts.has_skylight);
+    parts.sections = vec![
+        SectionParts {
+            block_palette: vec![mc_bamboo_data::blocks::AIR],
+            block_data: Vec::new(),
+            biome_palette: vec![plains],
+            biome_data: Vec::new(),
+        };
+        height.section_count()
+    ];
+    parts.archive.status = ChunkStatus::Empty;
+    ChunkColumn::from_parts_with_biome_count(parts, config.biome_count())
+        .map_err(|error| error.to_string())
+}
+
 /// 噪声世界的多阶段生成器：把 `worldgen` 的纯函数接进 Director 的 `Staged` 流水线。
 /// 主世界（三种噪声预设）、下界、末地共用，`WorldGenConfig::dimension` 决定照哪个
 /// `LevelStem` 生成。
@@ -136,23 +166,33 @@ impl ChunkGenerator for FlatGenerator {
 #[derive(Debug, Clone)]
 pub(crate) struct NoiseGenerator {
     config: WorldGenConfig,
+    initial: Option<Box<ChunkColumn>>,
 }
 
 impl NoiseGenerator {
     pub(crate) fn new(config: WorldGenConfig) -> Self {
-        Self { config }
+        // 群系表在构造时已校验平原键，模板不能跨世界共享。
+        // The registry validates the plains key at construction. The template is world-local.
+        let initial = config
+            .biomes()
+            .map(|_| Box::new(initial_column(&config).expect("validated biome table")));
+        Self { config, initial }
     }
 
-    /// 透传阶段：没有半成品时从这个维度的空盒子开始（主世界是超平坦模板，下界、末地是本维度
-    /// 高度的全空气），这样取消后停放、写盘的半成品也是本维度的高度。
-    ///
-    /// A pass-through stage. Without a half-built box start from this
-    /// dimension's empty one (the superflat template in the overworld, all air
-    /// of the dimension's height elsewhere), so a box parked and saved after a
-    /// cancellation has the dimension's height too.
+    /// 还没有半成品时用本维度的模板，保证取消后停放和写盘的区块高度及群系正确。
+    /// Start with this dimension's template so parked columns have the right height and biomes.
     fn passthrough(&self, center: Option<Box<RegionColumn>>) -> GenerateOutput {
-        if center.is_none() && self.config.dimension != mc_bamboo_core::DimId::Overworld {
-            return passthrough_stage(Some(Box::new(RegionColumn::empty_for(self.config.facts()))));
+        if center.is_none() {
+            if let Some(initial) = &self.initial {
+                return passthrough_stage(Some(Box::new(RegionColumn::from_terrain(
+                    initial.clone(),
+                ))));
+            }
+            if self.config.dimension != mc_bamboo_core::DimId::Overworld {
+                return passthrough_stage(Some(Box::new(RegionColumn::empty_for(
+                    self.config.facts(),
+                ))));
+            }
         }
         passthrough_stage(center)
     }

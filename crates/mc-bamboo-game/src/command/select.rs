@@ -665,7 +665,7 @@ fn matches<const PLANNING: bool>(
             }
             SelectorFilter::Advancements(tests) => player.is_some_and(|player| {
                 use mc_bamboo_loot::LevelView;
-                let level = super::predicate_view::CommandLevel { region };
+                let level = super::predicate_view::CommandLevel::new(region);
                 tests.iter().all(|(name, test)| {
                     level
                         .player_advancement(&player.name, name)

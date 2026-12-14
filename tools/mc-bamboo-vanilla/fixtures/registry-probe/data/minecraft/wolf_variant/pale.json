@@ -1,0 +1,1 @@
+{"assets": {"angry": "probe:entity/wolf/angry", "tame": "probe:entity/wolf/tame", "wild": "probe:entity/wolf/wild"}, "baby_assets": {"angry": "minecraft:entity/wolf/wolf_angry_baby", "tame": "minecraft:entity/wolf/wolf_tame_baby", "wild": "minecraft:entity/wolf/wolf_baby"}, "spawn_conditions": [{"priority": 0}]}

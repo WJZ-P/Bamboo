@@ -5,7 +5,7 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::ctx::{BlockView, Command, EntityCtx, PlayerView};
 use super::mob::{DamageKind, DamageSource, PostAttack};
 use super::{Entity, EntityKind, EntityUid, KindPublic};
-use crate::{BlockHit, BlockState, CollisionContext, World};
+use crate::{BlockHit, BlockState, CollisionContext, World, random::LegacyRandom};
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Pickup {
@@ -98,6 +98,8 @@ pub struct ArrowPublic {
     ///
     /// `ThrownTrident.ID_FOIL`: the enchantment glint.
     pub foil: bool,
+    /// `DATA_SILENT`。 / `DATA_SILENT`.
+    pub silent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +173,12 @@ pub struct Arrow {
     /// `Entity.invulnerable` (saved as `Invulnerable`): when `isInvulnerableToBase` holds,
     /// `Projectile.hurtServer` does not even `markHurt`.
     pub invulnerable: bool,
+    /// `Entity.isSilent`（`DATA_SILENT`，存档键 `Silent`）：`Entity.playSound` 的命中、落地、
+    /// 返回音效和附魔 `play_sound` 都不出声，音高的随机数照取。
+    ///
+    /// `Entity.isSilent` (`DATA_SILENT`, save key `Silent`): `Entity.playSound`'s hit, ground and
+    /// return sounds and enchantment `play_sound` stay quiet; pitch draws still happen.
+    pub silent: bool,
 }
 
 impl Default for Arrow {
@@ -207,6 +215,7 @@ impl Default for Arrow {
             client_side_return_trident_tick_count: 0,
             fire_flag_written: false,
             invulnerable: false,
+            silent: false,
         }
     }
 }
@@ -230,6 +239,7 @@ impl Arrow {
             color: potion_color(self),
             loyalty: self.loyalty,
             foil: self.foil,
+            silent: self.silent,
         }
     }
 }
@@ -261,13 +271,59 @@ pub(crate) fn has_foil(stack: &ItemStack) -> bool {
     )
 }
 
+/// `EnchantmentHelper.getPiercingCount(level, weapon, ammo)`：`max(0, (int) value)`，再按
+/// `setPierceLevel((byte) i)` 截成字节。
+///
+/// `EnchantmentHelper.getPiercingCount(level, weapon, ammo)`: `max(0, (int) value)`, cut to a byte
+/// by `setPierceLevel((byte) i)`.
+pub fn piercing_count(
+    weapon: &ItemStack,
+    ammo: &ItemStack,
+    level_random: &mut dyn FnMut() -> f32,
+) -> i8 {
+    let value = crate::enchantment::entity::modify_tool_value(
+        weapon,
+        ammo,
+        |effects| &effects.projectile_piercing,
+        0.0,
+        level_random,
+    );
+    (value as i32).max(0) as i8
+}
+
+/// `EnchantmentHelper.onProjectileSpawned` 的点燃部分：刚生成的箭要着火的刻数。
+///
+/// The ignition part of `EnchantmentHelper.onProjectileSpawned`: how long the new arrow burns.
+pub fn projectile_spawned_fire_ticks(
+    weapon: &ItemStack,
+    variant: ArrowVariant,
+    position: Vec3,
+    level_random: &mut dyn FnMut() -> f32,
+) -> i32 {
+    crate::enchantment::entity::projectile_spawned_fire_ticks(
+        weapon,
+        &crate::enchantment::attack::Struck::at(variant.entity_type(), position),
+        level_random,
+    )
+}
+
 /// `ThrownTrident.getLoyaltyFromItem`：`Mth.clamp(trident_return_acceleration, 0, 127)`，
 /// 26.3 的 `loyalty` 效果组件值就是附魔等级，所以直接取等级。
 ///
 /// `ThrownTrident.getLoyaltyFromItem`: clamp of `trident_return_acceleration` to
 /// 0..=127; the 26.3 loyalty effect value equals the enchantment level.
-pub fn loyalty_from_item(stack: &ItemStack) -> u8 {
-    enchantment_level(stack, "minecraft:loyalty").clamp(0, 127) as u8
+pub fn loyalty_from_item(stack: &ItemStack, level_random: &mut dyn FnMut() -> f32) -> u8 {
+    // `EnchantmentHelper.getTridentReturnToOwnerAcceleration(level, stack, this)`：持有者是三叉戟。
+    let value = crate::enchantment::entity::modify_entity_value(
+        stack,
+        |effects| &effects.trident_return_acceleration,
+        &crate::enchantment::attack::Struck::of_type(
+            mc_bamboo_data::registries::entity_type::TRIDENT,
+        ),
+        0.0,
+        level_random,
+    );
+    (value as i32).clamp(0, 127) as u8
 }
 
 /// `TridentItem.BASE_DAMAGE`，也是 `ThrownTrident.onHitEntity` 的基础伤害。
@@ -296,8 +352,8 @@ impl Entity {
     ///
     /// The inputs to one trident throw; both a player's release and a drowned's
     /// ranged attack use it.
-    pub fn trident_from_shot(shot: TridentShot) -> Self {
-        let mut entity = Self::configured_trident(&shot);
+    pub fn trident_from_shot(shot: TridentShot, level_random: &LegacyRandom) -> Self {
+        let mut entity = Self::configured_trident(&shot, level_random);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -311,7 +367,7 @@ impl Entity {
     ///
     /// Configure only. A trident reads its enchantments from the stack, which is
     /// both the pickup item and `getWeaponItem()`.
-    pub fn configured_trident(shot: &TridentShot) -> Self {
+    pub fn configured_trident(shot: &TridentShot, level_random: &LegacyRandom) -> Self {
         let mut entity = Self::trident(shot.position);
         let EntityKind::Arrow(arrow) = &mut entity.kind else {
             unreachable!()
@@ -322,7 +378,10 @@ impl Entity {
         arrow.owner = shot.owner;
         arrow.owner_uuid = shot.owner_uuid;
         arrow.base_damage = f64::from(TRIDENT_BASE_DAMAGE);
-        arrow.loyalty = loyalty_from_item(&shot.item);
+        arrow.loyalty = loyalty_from_item(
+            &shot.item,
+            &mut crate::enchantment::attack::level_draw(level_random),
+        );
         arrow.foil = has_foil(&shot.item);
         entity
     }
@@ -331,8 +390,8 @@ impl Entity {
     ///
     /// One shot's inputs. The player bow, crossbow and dispenser all use this;
     /// only ammo, weapon and pickup mode differ.
-    pub fn arrow_from_shot(shot: ArrowShot) -> Self {
-        let mut entity = Self::configured_arrow(&shot);
+    pub fn arrow_from_shot(shot: ArrowShot, level_random: &LegacyRandom) -> Self {
+        let mut entity = Self::configured_arrow(&shot, level_random);
         entity.shoot_arrow_with_movement(
             shot.direction,
             shot.power,
@@ -346,7 +405,7 @@ impl Entity {
     ///
     /// Configure only. The caller lets [`EntityStore::prepare`] draw the seed and
     /// UUID first, then shoots.
-    pub fn configured_arrow(shot: &ArrowShot) -> Self {
+    pub fn configured_arrow(shot: &ArrowShot, level_random: &LegacyRandom) -> Self {
         let mut entity = Self::arrow(shot.position);
         let EntityKind::Arrow(arrow) = &mut entity.kind else {
             unreachable!()
@@ -362,9 +421,12 @@ impl Entity {
             if weapon.item == mc_bamboo_data::items::CROSSBOW {
                 arrow.sound = mc_bamboo_data::sounds::sound_event("minecraft:item.crossbow.hit");
             }
-            arrow.pierce = enchantment_level(weapon, "minecraft:piercing") as i8;
-            if enchantment_level(weapon, "minecraft:flame") > 0 {
-                entity.remaining_fire_ticks = 2000;
+            let mut draw = crate::enchantment::attack::level_draw(level_random);
+            arrow.pierce = piercing_count(weapon, &arrow.pickup_item, &mut draw);
+            let fire =
+                projectile_spawned_fire_ticks(weapon, arrow.variant, entity.position, &mut draw);
+            if fire > entity.remaining_fire_ticks {
+                entity.remaining_fire_ticks = fire;
             }
         }
         arrow.critical = shot.critical;
@@ -629,7 +691,7 @@ fn trident_tick(me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
         arrow.needs_sync = true;
         arrow.client_side_return_trident_tick_count = return_ticks.saturating_add(1);
     }
-    if return_ticks == 0 {
+    if return_ticks == 0 && !matches!(&me.kind, EntityKind::Arrow(arrow) if arrow.silent) {
         ctx.emit(
             Command::TridentReturnSound {
                 position: me.position,
@@ -1467,7 +1529,8 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         arrow.pierced.push(hit.uid);
     }
     let speed = me.delta.length() as f32;
-    let mut damage = (f64::from(speed) * impact_damage(arrow))
+    let enchant_hit = enchantment_hit(me.position, arrow, world, hit);
+    let mut damage = (f64::from(speed) * impact_damage(arrow, &enchant_hit, world))
         .clamp(0.0, f64::from(i32::MAX))
         .ceil() as i32;
     if arrow.critical {
@@ -1495,10 +1558,15 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         position: Some(me.position),
         projectile_motion: Some(me.delta),
         arrow_ignite_ticks: if me.remaining_fire_ticks > 0 { 100 } else { 0 },
-        arrow_punch: arrow
-            .weapon
-            .as_ref()
-            .map_or(0, |weapon| enchantment_level(weapon, "minecraft:punch")),
+        arrow_punch: arrow.weapon.as_ref().map_or(0.0, |weapon| {
+            crate::enchantment::attack::modify_value(
+                weapon,
+                |effects| &effects.knockback,
+                &enchant_hit,
+                &mut || world.random().next_float(),
+                0.0,
+            )
+        }),
         attacker_uuid: arrow.owner_uuid,
         attacker_may_build: true,
         scale_when_non_player: owner
@@ -1511,7 +1579,7 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         // 箭这时在落地命令里、不在实体表中，进度的 `direct_entity`（「瞄准目标」）看它的类型。
         // The arrow is inside its impact and absent from the entity table; advancement
         // `direct_entity` predicates (Take Aim) read its type here.
-        direct_type: Some(arrow.variant.entity_type()),
+        direct_type_plus_one: std::num::NonZeroI32::new(arrow.variant.entity_type() + 1),
         ..DamageSource::environment(DamageKind::Arrow)
     };
     if cause.is_some() {
@@ -1635,6 +1703,24 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         // `doPostHurtEffects`: the victim's Thorns hits the shooter (the arrow itself without
         // an owner); bows and crossbows carry no attacker-side post-attack enchantment.
         super::post_attack::after_world_hit(world, Some(me), arrow_victim(hit), &source);
+        // 然后是弓弩上攻击者一侧的 `post_attack`（原版没有，包里的附魔可能有）。
+        // Then the attacker side of the bow's or crossbow's `post_attack` (none in vanilla; pack
+        // enchantments may add some).
+        if let EntityKind::Arrow(arrow) = &me.kind
+            && let Some(weapon) = arrow.weapon.clone()
+        {
+            let victim = victim_position(world, hit);
+            let post_hit = enchantment_hit(me.position, arrow, world, hit);
+            super::weapon::projectile_post_attack(
+                world,
+                &weapon,
+                &post_hit,
+                hit.uid,
+                hit.player,
+                victim,
+                owner_player.map(|player| player.uid),
+            );
+        }
         apply_post_hurt_effects(me, world, hit.uid, hit.player);
         // `AbstractArrow.onHitEntity`：穿透箭攒下的击杀列表，或者普通箭
         // 打死这一个目标时，给射手触发 KILLED_BY_ARROW。
@@ -1714,12 +1800,12 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
 /// plays the hit sound, deflects with `REVERSE` and stays in the world to be
 /// picked up.
 fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) -> bool {
-    let damage = {
+    let (damage, enchant_hit) = {
         let EntityKind::Arrow(arrow) = &me.kind else {
             return false;
         };
-        let aquatic = !hit.player && victim_is_aquatic(world, hit.uid);
-        trident_damage(arrow, aquatic)
+        let enchant_hit = enchantment_hit(me.position, arrow, world, hit);
+        (trident_damage(arrow, &enchant_hit, world), enchant_hit)
     };
     let owner = me_owner(me, world);
     let owner_player = me_owner_player(me, world);
@@ -1739,7 +1825,9 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         scale_when_non_player: owner
             .as_ref()
             .is_some_and(|p| matches!(p.kind, KindPublic::Mob(_))),
-        direct_type: Some(mc_bamboo_data::registries::entity_type::TRIDENT),
+        direct_type_plus_one: std::num::NonZeroI32::new(
+            mc_bamboo_data::registries::entity_type::TRIDENT + 1,
+        ),
         post_attack: PostAttack::OnHurt,
         ..DamageSource::environment(DamageKind::Trident)
     };
@@ -1831,29 +1919,32 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
         // `doPostAttackEffectsWithItemSourceOnBreak` comes before `doKnockback`: first the
         // victim's Thorns (hitting the thrower, or the trident itself without an owner).
         super::post_attack::after_world_hit(world, Some(me), arrow_victim(hit), &source);
-        if !hit.player {
-            apply_punch_knockback(world, hit.uid, &source);
-        }
-        // `channeling` 的 `post_attack`：伤害成功之后才召唤闪电。
-        // `channeling`'s `post_attack`: summon only after a successful hurt.
-        let (stack, owner_uid) = {
-            let EntityKind::Arrow(arrow) = &me.kind else {
-                unreachable!()
-            };
-            (arrow.pickup_item.clone(), arrow.owner)
+        // 再是三叉戟上攻击者一侧的 `post_attack`（原版引雷：雷暴、受害者露天时召唤闪电）。
+        // Then the attacker side of the trident's `post_attack` (vanilla channeling: a bolt when
+        // thundering and the victim sees the sky).
+        let stack = match &me.kind {
+            EntityKind::Arrow(arrow) => arrow.pickup_item.clone(),
+            _ => ItemStack::empty(),
         };
         let victim = hanging_position
             .or(vehicle_position)
             .unwrap_or_else(|| victim_position(world, hit));
-        channeling_strike(
+        let mut post_hit = enchant_hit;
+        if let Some(struck) = &mut post_hit.struck {
+            struck.position = [victim.x, victim.y, victim.z];
+        }
+        super::weapon::projectile_post_attack(
             world,
             &stack,
+            &post_hit,
+            hit.uid,
+            hit.player,
             victim,
-            BlockPos::containing(victim),
-            owner_uid,
-            false,
-            BlockState(0),
+            owner_player.map(|player| player.uid),
         );
+        if !hit.player {
+            apply_punch_knockback(world, hit.uid, &source);
+        }
     }
     if let EntityKind::Arrow(arrow) = &mut me.kind {
         arrow.dealt_damage = true;
@@ -1862,14 +1953,16 @@ fn hit_entity_trident(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHi
     // `projectileReceivesSideEffectsOnHit`：命中音效加 REVERSE 反弹，无论伤害是否生效。
     // `projectileReceivesSideEffectsOnHit`: hit sound plus REVERSE deflection,
     // regardless of whether the damage landed.
-    world.play_sound(
-        me.position,
-        trident_hit_sound(),
-        sounds::NEUTRAL,
-        1.0,
-        1.0,
-        false,
-    );
+    if !matches!(&me.kind, EntityKind::Arrow(arrow) if arrow.silent) {
+        world.play_sound(
+            me.position,
+            trident_hit_sound(),
+            sounds::NEUTRAL,
+            1.0,
+            1.0,
+            false,
+        );
+    }
     let rotation = 170.0 + me.random.next_float() * 20.0;
     // REVERSE 用 `Vec3(0.02, 0.2, 0.02)` 乘 -0.5：速度按 (-0.01, -0.1, -0.01) 缩放。
     // REVERSE uses `Vec3(0.02, 0.2, 0.02)` times -0.5: scale velocity by (-0.01, -0.1, -0.01).
@@ -1891,29 +1984,21 @@ fn arrow_victim(hit: ArrowEntityHit) -> super::post_attack::Victim {
     }
 }
 
-/// `ThrownTrident.onHitEntity` 的伤害：固定 8 点，加 `impaling` 对水生目标每级 2.5。
+/// `ThrownTrident.onHitEntity` 的伤害：固定 8 点，再
+/// `EnchantmentHelper.modifyDamage(level, weaponItem, target, source, 8)`（原版穿刺对
+/// `#sensitive_to_impaling` 每级 2.5）。
 ///
-/// The damage of `ThrownTrident.onHitEntity`: a flat 8 plus `impaling`'s 2.5
-/// per level against aquatic targets.
-fn trident_damage(arrow: &Arrow, victim_aquatic: bool) -> f32 {
-    let mut damage = TRIDENT_BASE_DAMAGE;
-    let level = enchantment_level(&arrow.pickup_item, "minecraft:impaling");
-    if level > 0 && victim_aquatic {
-        // 26.3 `impaling` 的 `minecraft:damage`：linear base 2.5 / +2.5，即每级 2.5。
-        // 26.3 `impaling` `minecraft:damage`: linear 2.5 / +2.5, i.e. 2.5 per level.
-        damage += 2.5 * level as f32;
-    }
-    damage
-}
-
-/// 目标是不是 `#minecraft:aquatic`（穿刺加成只对水生生物生效）。
-///
-/// Whether the victim is in `#minecraft:aquatic` (impaling only helps against aquatic mobs).
-fn victim_is_aquatic(world: &World<'_>, uid: EntityUid) -> bool {
-    world
-        .entity(uid)
-        .and_then(|entity| entity.kind.mob().map(|mob| mob.mob_type))
-        .is_some_and(|mob_type| mob_type.in_entity_tag("minecraft:aquatic"))
+/// The damage of `ThrownTrident.onHitEntity`: a flat 8, then
+/// `EnchantmentHelper.modifyDamage(level, weaponItem, target, source, 8)` (vanilla impaling, 2.5
+/// per level against `#sensitive_to_impaling`).
+fn trident_damage(arrow: &Arrow, hit: &crate::enchantment::attack::Hit, world: &World<'_>) -> f32 {
+    crate::enchantment::attack::modify_value(
+        &arrow.pickup_item,
+        |effects| &effects.damage,
+        hit,
+        &mut || world.random().next_float(),
+        TRIDENT_BASE_DAMAGE,
+    )
 }
 
 /// 命中目标的位置（`summon_entity` / `can_see_sky` 用的是目标实体自己的位置，
@@ -1939,50 +2024,6 @@ fn victim_position(world: &World<'_>, hit: ArrowEntityHit) -> Vec3 {
         }
     }
     hit.contact
-}
-
-/// `channeling` 的 `post_attack` / `hit_block` 效果：雷暴、露天（命中方块还要
-/// 是 `#minecraft:lightning_rods`）时召唤一道闪电并播 `item.trident.thunder`。
-/// 闪电的 `cause` 是投掷者。
-///
-/// The `channeling` `post_attack` / `hit_block` effect: during a thunderstorm,
-/// with open sky (and a `#minecraft:lightning_rods` block for the block hit),
-/// summon a lightning bolt and play `item.trident.thunder`. The bolt's `cause`
-/// is the thrower.
-fn channeling_strike(
-    world: &mut World<'_>,
-    stack: &ItemStack,
-    position: Vec3,
-    sky_pos: BlockPos,
-    cause: Option<i32>,
-    require_rod: bool,
-    state: BlockState,
-) {
-    if enchantment_level(stack, "minecraft:channeling") <= 0 {
-        return;
-    }
-    if !world.is_thundering() {
-        return;
-    }
-    if require_rod && !state.is_tagged(mc_bamboo_data::tags::block_tags::LIGHTNING_RODS) {
-        return;
-    }
-    if !world.level().can_see_sky(sky_pos) {
-        return;
-    }
-    let mut bolt = crate::entity::lightning::entity(position, false);
-    if let EntityKind::LightningBolt(data) = &mut bolt.kind {
-        data.cause = cause;
-    }
-    world.spawn_entity(bolt);
-    world.play_sound(
-        position,
-        sounds::sound_event("minecraft:item.trident.thunder"),
-        sounds::NEUTRAL,
-        5.0,
-        1.0,
-        false,
-    );
 }
 
 fn me_owner(me: &Entity, world: &World<'_>) -> Option<crate::entity::EntityPublic> {
@@ -2018,7 +2059,7 @@ fn me_owner_uuid(me: &Entity) -> Option<[u8; 16]> {
 /// `AbstractArrow.doKnockback`: the Punch enchantment pushes again after a
 /// successful hurt.
 fn apply_punch_knockback(world: &mut World<'_>, target: EntityUid, source: &DamageSource) {
-    if source.arrow_punch <= 0 {
+    if source.arrow_punch <= 0.0 {
         return;
     }
     world.with_entity_mut(target, &mut |entity| {
@@ -2303,47 +2344,84 @@ fn scaled_duration(duration: i32, scale: f32) -> i32 {
     }
 }
 
-fn impact_damage(arrow: &Arrow) -> f64 {
+/// `AbstractArrow.onHitEntity` 的基础伤害：有发射它的武器时
+/// `EnchantmentHelper.modifyDamage(level, weapon, target, source, (float) baseDamage)`（原版是力量）。
+///
+/// The base damage of `AbstractArrow.onHitEntity`: with the weapon that fired it,
+/// `EnchantmentHelper.modifyDamage(level, weapon, target, source, (float) baseDamage)` (vanilla
+/// power).
+fn impact_damage(arrow: &Arrow, hit: &crate::enchantment::attack::Hit, world: &World<'_>) -> f64 {
     let Some(weapon) = &arrow.weapon else {
         return arrow.base_damage;
     };
-    let mut damage = arrow.base_damage as f32;
-    let level = enchantment_level(weapon, "minecraft:power");
-    if level > 0 {
-        damage += 1.0 + (level - 1) as f32 * 0.5;
+    f64::from(crate::enchantment::attack::modify_value(
+        weapon,
+        |effects| &effects.damage,
+        hit,
+        &mut || world.random().next_float(),
+        arrow.base_damage as f32,
+    ))
+}
+
+/// 附魔条件看到的这次命中：被打的实体、箭自己（直接实体）和射手（源头实体）。
+///
+/// The hit as enchantment conditions see it: the entity struck, the arrow itself (the direct
+/// entity) and the shooter (the causing entity).
+fn enchantment_hit(
+    position: Vec3,
+    arrow: &Arrow,
+    world: &World<'_>,
+    hit: ArrowEntityHit,
+) -> crate::enchantment::attack::Hit {
+    use crate::enchantment::attack::Struck;
+    let player_type = mc_bamboo_data::registries::entity_type::PLAYER;
+    let struck = if hit.player {
+        Struck {
+            entity_type: player_type,
+            position: {
+                let position = victim_position(world, hit);
+                [position.x, position.y, position.z]
+            },
+        }
+    } else {
+        world
+            .entity(hit.uid)
+            .map_or(Struck::at(-1, hit.contact), |entity| {
+                Struck::at(entity.kind.entity_type(), entity.position)
+            })
+    };
+    let attacker = arrow.owner.and_then(|uid| {
+        world
+            .level()
+            .entity_public(uid)
+            .map(|owner| Struck::at(owner.kind.entity_type(), owner.position))
+            .or_else(|| {
+                let mut found = None;
+                world.level().for_each_player(&mut |player| {
+                    if player.uid == uid {
+                        found = Some(Struck::at(player_type, player.position));
+                    }
+                });
+                found
+            })
+    });
+    crate::enchantment::attack::Hit {
+        struck: Some(struck),
+        kind: if arrow.variant.is_trident() {
+            crate::entity::mob::DamageKind::Trident
+        } else {
+            crate::entity::mob::DamageKind::Arrow
+        },
+        direct: Some(Struck::at(arrow.variant.entity_type(), position)),
+        attacker,
     }
-    f64::from(damage)
 }
 
 /// 武器上某个附魔的等级；没有 `enchantments` 组件时是 0。
 ///
 /// One enchantment's level on a stack; 0 without an `enchantments` component.
 pub fn enchantment_level(stack: &ItemStack, enchantment: &str) -> i32 {
-    use mc_bamboo_data::registries::{SYNCED_REGISTRIES, data_component_type::ENCHANTMENTS};
-    use mc_bamboo_protocol::components::{ComponentValue, defaults};
-
-    let patch = stack.patch();
-    let Some(ComponentValue::Enchantments(levels)) =
-        defaults::resolve(stack.item, &patch, ENCHANTMENTS)
-    else {
-        return 0;
-    };
-    let Some(id) = SYNCED_REGISTRIES
-        .iter()
-        .find(|registry| registry.name == "minecraft:enchantment")
-        .and_then(|registry| {
-            registry
-                .entries
-                .iter()
-                .position(|name| *name == enchantment)
-        })
-    else {
-        return 0;
-    };
-    levels
-        .iter()
-        .find_map(|&(key, level)| (key == id as i32).then_some(level))
-        .unwrap_or(0)
+    crate::enchantment::level_of(stack, enchantment)
 }
 
 /// 伤害一个非玩家目标；目标在 `hurt` 里点着了这支箭（坐着的末影龙
@@ -2451,13 +2529,16 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
     // open sky summons a bolt. Vanilla `AbstractArrow.onHitBlock` runs
     // `hitBlockEnchantmentEffects` before the ground sound, so this must come
     // ahead of `play_hit_sound` for the sound order to match.
-    if let EntityKind::Arrow(arrow) = &me.kind
-        && arrow.variant.is_trident()
-    {
-        let stack = arrow.pickup_item.clone();
-        let owner_uid = arrow.owner;
-        let state = world.block_state(hit.pos);
-        channeling_strike(world, &stack, hit.location, hit.pos, owner_uid, true, state);
+    // `getWeaponItem`：三叉戟是它自己的物品，箭是射出它的弓弩。
+    // `getWeaponItem`: a trident is its own item, an arrow the bow or crossbow that fired it.
+    let weapon = match &me.kind {
+        EntityKind::Arrow(arrow) if arrow.variant.is_trident() => Some(arrow.pickup_item.clone()),
+        EntityKind::Arrow(arrow) => arrow.weapon.clone(),
+        _ => None,
+    };
+    if let Some(weapon) = weapon {
+        let cause = me_owner_player(me, world).map(|player| player.uid);
+        super::weapon::projectile_hit_block(world, &weapon, me, hit.pos, hit.location, cause);
     }
     play_hit_sound(me, world);
     // `Projectile.onHit` 的 BLOCK 分支：`gameEvent(PROJECTILE_LAND, 命中格心,
@@ -2474,7 +2555,9 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
 fn play_hit_sound(me: &mut Entity, world: &mut World<'_>) {
     if let EntityKind::Arrow(arrow) = &me.kind {
         let pitch = 1.2 / (me.random.next_float() * 0.2 + 0.9);
-        world.play_sound(me.position, arrow.sound, sounds::NEUTRAL, 1.0, pitch, false);
+        if !arrow.silent {
+            world.play_sound(me.position, arrow.sound, sounds::NEUTRAL, 1.0, pitch, false);
+        }
     }
 }
 
@@ -2843,19 +2926,22 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let target =
             world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(3.0, 64.0, 0.5)));
-        let arrow = Entity::arrow_from_shot(ArrowShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 6.0,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            ammo: ItemStack::new(item::SPECTRAL_ARROW, 1),
-            weapon: None,
-            critical: false,
-            pickup: Pickup::Allowed,
-        });
+        let arrow = Entity::arrow_from_shot(
+            ArrowShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 6.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                ammo: ItemStack::new(item::SPECTRAL_ARROW, 1),
+                weapon: None,
+                critical: false,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        );
         world.spawn_entity(arrow);
         world.tick_entities();
         let entity = world.entity(target).unwrap();
@@ -2883,19 +2969,22 @@ mod tests {
         let target =
             world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(3.0, 64.0, 0.5)));
         let ammo = poison_arrow_stack();
-        let arrow = Entity::arrow_from_shot(ArrowShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 6.0,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            ammo,
-            weapon: None,
-            critical: false,
-            pickup: Pickup::Allowed,
-        });
+        let arrow = Entity::arrow_from_shot(
+            ArrowShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 6.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                ammo,
+                weapon: None,
+                critical: false,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        );
         world.spawn_entity(arrow);
         world.tick_entities();
         let entity = world.entity(target).unwrap();
@@ -2989,19 +3078,22 @@ mod tests {
         let (added, removed) = patch.to_opaque();
         weapon.added = added;
         weapon.removed = removed;
-        let arrow = Entity::arrow_from_shot(ArrowShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 6.0,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            ammo: ItemStack::new(item::ARROW, 1),
-            weapon: Some(weapon),
-            critical: false,
-            pickup: Pickup::Allowed,
-        });
+        let arrow = Entity::arrow_from_shot(
+            ArrowShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 6.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                ammo: ItemStack::new(item::ARROW, 1),
+                weapon: Some(weapon),
+                critical: false,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        );
         world.spawn_entity(arrow);
         world.tick_entities();
         let entity = world.entity(target).unwrap();
@@ -3164,17 +3256,20 @@ mod tests {
     }
 
     fn trident_shot(item: ItemStack) -> Entity {
-        Entity::trident_from_shot(TridentShot {
-            position: Vec3::new(0.5, 65.0, 0.5),
-            direction: Vec3::new(1.0, 0.0, 0.0),
-            power: 2.5,
-            uncertainty: 0.0,
-            source_movement: None,
-            owner: None,
-            owner_uuid: None,
-            item,
-            pickup: Pickup::Allowed,
-        })
+        Entity::trident_from_shot(
+            TridentShot {
+                position: Vec3::new(0.5, 65.0, 0.5),
+                direction: Vec3::new(1.0, 0.0, 0.0),
+                power: 2.5,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: None,
+                owner_uuid: None,
+                item,
+                pickup: Pickup::Allowed,
+            },
+            &crate::random::LegacyRandom::new(0),
+        )
     }
 
     fn arrow_of(entity: &Entity) -> &Arrow {
@@ -3208,29 +3303,37 @@ mod tests {
         assert!(arrow_of(&loyal).weapon.is_none());
     }
 
+    /// `ThrownTrident.onHitEntity`：固定 8 点，穿刺只对 `#sensitive_to_impaling`（鱿鱼在里面，
+    /// 牛不在）每级加 2.5，按命中的实体在世界里查到的类型。
+    ///
+    /// `ThrownTrident.onHitEntity`: a flat 8, impaling adds 2.5 per level only against
+    /// `#sensitive_to_impaling` (squid yes, cow no), by the type of the entity hit in the world.
     #[test]
-    fn trident_damage_is_flat_eight_plus_impaling_on_aquatic_targets() {
-        let plain_entity = trident_shot(ItemStack::new(item::TRIDENT, 1));
-        let plain = arrow_of(&plain_entity);
-        assert_eq!(trident_damage(plain, false), 8.0);
-        assert_eq!(trident_damage(plain, true), 8.0);
-
-        let impaling_entity = trident_shot(enchanted_trident("minecraft:impaling", 3));
-        let impaling = arrow_of(&impaling_entity);
-        assert_eq!(trident_damage(impaling, false), 8.0);
-        assert_eq!(trident_damage(impaling, true), 8.0 + 2.5 * 3.0);
-    }
-
-    #[test]
-    fn only_aquatic_mobs_get_the_impaling_bonus() {
+    fn trident_damage_is_flat_eight_plus_impaling_on_sensitive_targets() {
         use crate::entity::mob::MobType;
         let mut level = crate::testing::TestLevel::new();
         let mut ticks = crate::BlockTicks::default();
         let mut world = World::new(&mut level, &mut ticks);
         let cow = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::default()));
         let squid = world.spawn_entity(Entity::by_mob_type(MobType::Squid, Vec3::default()));
-        assert!(!victim_is_aquatic(&world, cow));
-        assert!(victim_is_aquatic(&world, squid));
+        let hit_on = |uid| ArrowEntityHit {
+            uid,
+            contact: Vec3::default(),
+            player: false,
+        };
+        let plain_entity = trident_shot(ItemStack::new(item::TRIDENT, 1));
+        let plain = arrow_of(&plain_entity);
+        let impaling_entity = trident_shot(enchanted_trident("minecraft:impaling", 3));
+        let impaling = arrow_of(&impaling_entity);
+        for (arrow, uid, expected) in [
+            (plain, cow, 8.0),
+            (plain, squid, 8.0),
+            (impaling, cow, 8.0),
+            (impaling, squid, 8.0 + 2.5 * 3.0),
+        ] {
+            let hit = enchantment_hit(Vec3::default(), arrow, &world, hit_on(uid));
+            assert_eq!(trident_damage(arrow, &hit, &world), expected);
+        }
     }
 
     #[test]
@@ -3296,6 +3399,65 @@ mod tests {
             (ratio - 0.99_f32 as f64 / 0.6_f32 as f64).abs() < 1.0e-6,
             "ratio was {ratio}"
         );
+    }
+
+    /// 静音的三叉戟（`Silent`）命中时不播 `item.trident.hit`，伤害和 REVERSE 反弹照旧（反弹的
+    /// 偏航照样取数）；`Silent` 存档往返不丢，同步给客户端的元数据带 `DATA_SILENT`。
+    ///
+    /// A silent trident (`Silent`) skips `item.trident.hit` on an entity hit while the damage and
+    /// the REVERSE deflection (with its yaw draw) stay; `Silent` survives a save round trip and the
+    /// public view carries it for `DATA_SILENT`.
+    #[test]
+    fn a_silent_trident_hits_without_its_sound() {
+        use crate::entity::mob::MobType;
+        let hit = |silent: bool| {
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let target =
+                world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.5)));
+            let mut trident = trident_shot(ItemStack::new(item::TRIDENT, 1));
+            if let EntityKind::Arrow(arrow) = &mut trident.kind {
+                arrow.silent = silent;
+            }
+            trident.delta = Vec3::new(3.0, 0.0, 0.0);
+            let end = trident.position.add(trident.delta);
+            impact(
+                &mut trident,
+                &mut world,
+                vec![ArrowEntityHit {
+                    uid: target,
+                    contact: Vec3::new(1.7, 65.0, 0.5),
+                    player: false,
+                }],
+                None,
+                end,
+            );
+            let health = world.entity(target).unwrap().kind.mob().unwrap().health;
+            let sound = i32::from(trident_hit_sound());
+            let played = world.into_effects().iter().any(
+                |effect| matches!(effect, crate::level::Effect::Sound { sound: s, .. } if *s == sound),
+            );
+            (health, played, trident.y_rot, trident)
+        };
+        let (loud_health, loud_played, loud_yaw, _) = hit(false);
+        let (quiet_health, quiet_played, quiet_yaw, quiet) = hit(true);
+        assert!(loud_played);
+        assert!(!quiet_played);
+        assert_eq!(quiet_health, loud_health);
+        assert_eq!(quiet_yaw, loud_yaw);
+
+        let mut row_source = quiet;
+        row_source.id = 78;
+        let row = row_source.split();
+        let tag = crate::archive::entity::write_entity(&row).unwrap();
+        let restored = crate::archive::entity::read_entity(&tag, 78)
+            .unwrap()
+            .unwrap();
+        let crate::entity::KindPublic::Arrow(public) = &restored.public.kind else {
+            panic!("expected arrow");
+        };
+        assert!(public.silent);
     }
 
     #[test]
@@ -3522,6 +3684,11 @@ mod tests {
     /// 命中一头牛，返回（闪电实体数、有没有播雷声、闪电的 cause）。
     fn channeling_hit(thundering: bool, with_channeling: bool) -> (usize, bool, Option<i32>) {
         let mut level = crate::testing::TestLevel::new();
+        // 扔出三叉戟的是玩家：只有 `ServerPlayer` 主人才记成闪电的 `cause`。
+        // A player threw the trident: only a `ServerPlayer` owner becomes the bolt's `cause`.
+        level
+            .players
+            .push(return_player(1 << 24, Vec3::new(-3.0, 64.0, 0.5), true));
         if thundering {
             level.weather = crate::weather::BlockWeather {
                 rain_level: 1.0,

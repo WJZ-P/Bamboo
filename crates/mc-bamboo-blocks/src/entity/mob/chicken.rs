@@ -2,10 +2,7 @@
 //!
 //! Chickens: attributes, goals, sound variants, the egg timer and slow falling.
 
-use mc_bamboo_data::{
-    PathType, component_registries::registry_names, entity_types, registries::attribute,
-    tags::item_tags,
-};
+use mc_bamboo_data::{PathType, entity_types, registries::attribute, tags::item_tags};
 
 use super::{
     Mob, MobType,
@@ -104,83 +101,6 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.egg_time = me.random.next_int_bounded(6000) + 6000;
 }
 
-/// 鸡的叫声变种，`minecraft:chicken_sound_variant` 注册表。
-///
-/// Chicken sound variants from the `minecraft:chicken_sound_variant` registry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SoundVariant {
-    Classic,
-    Picky,
-}
-
-impl SoundVariant {
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name.strip_prefix("minecraft:").unwrap_or(name) {
-            "classic" => Some(Self::Classic),
-            "picky" => Some(Self::Picky),
-            _ => None,
-        }
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Classic => "minecraft:classic",
-            Self::Picky => "minecraft:picky",
-        }
-    }
-
-    pub fn registry_id(self) -> i32 {
-        registry_names::CHICKEN_SOUND_VARIANT
-            .iter()
-            .position(|name| *name == self.name())
-            .expect("chicken sound variant in the registry") as i32
-    }
-
-    /// `ChickenSoundVariants.pickRandomSoundVariant`：注册表里 `nextInt(size)`。
-    ///
-    /// `ChickenSoundVariants.pickRandomSoundVariant`: `nextInt(size)` over the registry.
-    pub(super) fn pick(random: &dyn crate::random::RandomSource) -> Self {
-        let names = registry_names::CHICKEN_SOUND_VARIANT;
-        Self::from_name(names[random.next_int(names.len() as i32) as usize])
-            .expect("known chicken sound variant")
-    }
-
-    /// 叫声、受伤、死亡、脚步；幼年统一用 `baby_chicken`。
-    ///
-    /// Ambient, hurt, death and step; babies share the `baby_chicken` set.
-    fn sounds(self, baby: bool) -> [&'static str; 4] {
-        if baby {
-            return [
-                "minecraft:entity.baby_chicken.ambient",
-                "minecraft:entity.baby_chicken.hurt",
-                "minecraft:entity.baby_chicken.death",
-                "minecraft:entity.baby_chicken.step",
-            ];
-        }
-        match self {
-            Self::Classic => [
-                "minecraft:entity.chicken.ambient",
-                "minecraft:entity.chicken.hurt",
-                "minecraft:entity.chicken.death",
-                "minecraft:entity.chicken.step",
-            ],
-            Self::Picky => [
-                "minecraft:entity.chicken_picky.ambient",
-                "minecraft:entity.chicken_picky.hurt",
-                "minecraft:entity.chicken_picky.death",
-                "minecraft:entity.chicken.step",
-            ],
-        }
-    }
-}
-
-/// 这只鸡此刻的四个音效。
-///
-/// This chicken's four sounds right now.
-pub(super) fn sounds(mob: &Mob) -> [&'static str; 4] {
-    mob.chicken_sound_variant.sounds(mob.is_baby())
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -203,10 +123,10 @@ mod tests {
         let mut sheep = Entity::by_mob_type(MobType::Sheep, at(40.5));
         sheep.with_mob(|_, mob| mob.wool = 5 | 16);
         let mut chicken = Entity::by_mob_type(MobType::Chicken, at(41.5));
-        chicken.with_mob(|_, mob| mob.chicken_sound_variant = SoundVariant::Picky);
+        chicken.with_mob(|_, mob| mob.chicken_sound_variant = 1);
         let mut pig = Entity::by_mob_type(MobType::Pig, at(42.5));
         pig.with_mob(|_, mob| {
-            mob.pig_sound_variant = super::super::pig::SoundVariant::Big;
+            mob.pig_sound_variant = 0;
             mob.equipment
                 .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
         });
@@ -221,12 +141,9 @@ mod tests {
         assert_eq!(mob(ids[0]).wool, 5 | 16);
         let moved_chicken = mob(ids[1]);
         assert!((6000..12000).contains(&moved_chicken.egg_time));
-        assert_eq!(moved_chicken.chicken_sound_variant, SoundVariant::Picky);
+        assert_eq!(moved_chicken.chicken_sound_variant, 1);
         let moved_pig = mob(ids[2]);
-        assert_eq!(
-            moved_pig.pig_sound_variant,
-            super::super::pig::SoundVariant::Big
-        );
+        assert_eq!(moved_pig.pig_sound_variant, 0);
         assert_eq!(
             moved_pig.equipment.get(EquipmentSlot::Saddle).item,
             items::SADDLE

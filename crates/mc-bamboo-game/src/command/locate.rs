@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value, permission};
 use mc_bamboo_core::BlockPos;
-use mc_bamboo_data::{poi::POI_TYPES, registries::biome::NAMES as BIOME_NAMES};
+use mc_bamboo_data::poi::POI_TYPES;
 use mc_bamboo_protocol::text::{Color, Component};
 
 use super::{
@@ -58,7 +58,10 @@ fn structure(
 ) -> Result<(), CommandFail> {
     let wanted = argument(parsed, "structure")?;
     let invalid = || fail_with("commands.locate.structure.invalid", [wanted.into()]);
-    let structures = mc_bamboo_worldgen::Worldgen::shared()
+    let structures = region
+        .global
+        .world_gen
+        .worldgen()
         .ok()
         .and_then(|data| data.raw().get("structure"))
         .ok_or_else(invalid)?;
@@ -126,13 +129,15 @@ fn biome(
         .map_err(|_| fail("command.failed"))?
     };
     let (pos, found) = result
-        .and_then(|(pos, id)| BIOME_NAMES.get(id as usize).map(|name| (pos, *name)))
+        .and_then(|(pos, id)| {
+            mc_bamboo_data::keyed::key(BIOME_REGISTRY, id as i32).map(|name| (pos, name))
+        })
         .ok_or_else(|| fail_with("commands.locate.biome.not_found", [wanted.into()]))?;
     show_result(
         region,
         source,
         "commands.locate.biome.success",
-        (wanted, found),
+        (wanted, found.as_ref()),
         origin,
         pos,
         true,

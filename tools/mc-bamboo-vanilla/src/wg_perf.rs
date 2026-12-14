@@ -224,7 +224,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     );
 
     let mut measured = Vec::with_capacity(targets.len());
-    let mut generators: HashMap<i64, Generator<'_>> = HashMap::new();
+    let mut generators: HashMap<i64, Generator> = HashMap::new();
     let mut view_ms = Vec::new();
     for &target in &targets {
         let generator = match generators.entry(target.seed) {
@@ -296,7 +296,7 @@ fn seed_for(index: usize) -> i64 {
 /// cost: in the game the neighbours' CARVERS terrain comes from the world thread's
 /// snapshot cache, not from a recompute. Its cost is reported separately.
 fn measure_once(
-    generator: &Generator<'_>,
+    generator: &Generator,
     target: Target,
     repeat: usize,
 ) -> Result<(Measured, f64), String> {
@@ -677,7 +677,7 @@ enum MineShaft {
 /// same layout function, picking the normal or mesa variant from the chunk's biome.
 fn mineshaft_pieces(
     worldgen: &Worldgen,
-    generator: &Generator<'_>,
+    generator: &Generator,
     target: Target,
 ) -> Result<MineShaft, String> {
     let _ = worldgen;
@@ -899,7 +899,7 @@ const REQUIRED_RADIUS: f64 = 128.0;
 /// One recorded generation: the centre chunk walks the whole chain; the 3x3 view is
 /// supplied by the caller (in the game it comes from the snapshot cache).
 fn generate_recorded(
-    generator: &Generator<'_>,
+    generator: &Generator,
     target: Target,
     cut: i32,
     view: &[TerrainView; 9],
@@ -937,7 +937,7 @@ fn generate_recorded(
     Ok(perf::finish().expect("recording was started"))
 }
 
-fn view_of(generator: &Generator<'_>, cx: i32, cz: i32) -> Result<[TerrainView; 9], String> {
+fn view_of(generator: &Generator, cx: i32, cz: i32) -> Result<[TerrainView; 9], String> {
     let mut view = Vec::with_capacity(9);
     for dz in -1..=1 {
         for dx in -1..=1 {
@@ -954,7 +954,7 @@ fn view_of(generator: &Generator<'_>, cx: i32, cz: i32) -> Result<[TerrainView; 
 }
 
 fn run_features(
-    generator: &Generator<'_>,
+    generator: &Generator,
     cx: i32,
     cz: i32,
     view: &[TerrainView; 9],
@@ -968,7 +968,7 @@ fn run_features(
 /// Run just the `features` phase (for the per-feature distribution), returning its
 /// wall clock and the per-feature records.
 fn measure_features(
-    generator: &Generator<'_>,
+    generator: &Generator,
     target: Target,
     view: &[TerrainView; 9],
     cut: i32,
@@ -1038,7 +1038,7 @@ fn measure_light_compare(
     targets: &[Target],
     repeat: usize,
 ) -> Result<(), String> {
-    let mut generators: HashMap<i64, Generator<'_>> = HashMap::new();
+    let mut generators: HashMap<i64, Generator> = HashMap::new();
     let (mut old_view, mut old_light, mut old_total, mut new_total) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for &target in targets {
@@ -1154,7 +1154,7 @@ fn feature_input(
 ///
 /// The minimum of the `OCEAN_FLOOR_WG` heightmap (`getFirstAvailable`: one above the
 /// highest motion-blocking block).
-fn ocean_floor_min(generator: &Generator<'_>, target: Target) -> Result<i32, String> {
+fn ocean_floor_min(generator: &Generator, target: Target) -> Result<i32, String> {
     let region = generator.biome_region(target.x, target.z)?;
     let blocks =
         generator.terrain_with_region(target.x, target.z, Stage::Carvers, None, &region)?;

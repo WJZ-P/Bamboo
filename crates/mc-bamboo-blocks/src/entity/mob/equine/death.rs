@@ -12,7 +12,6 @@ use mc_bamboo_protocol::item::ItemStack;
 use super::Mob;
 use crate::entity::{
     Entity,
-    arrow::enchantment_level,
     ctx::{Command, EntityCtx},
     mob::{DamageSource, MobDeathLoot, equipment::SLOTS, skeleton_drops::drop_slot},
 };
@@ -43,6 +42,7 @@ pub(in crate::entity::mob) fn drop_on_death(
                 base: 0,
                 roll: crate::game_event::dispatch::ExperienceRoll::Animal,
                 ignore_consumed: false,
+                killer: source.mob_experience,
             },
             me,
         );
@@ -60,17 +60,13 @@ fn drop_worn(
     source: DamageSource,
     player_kill: bool,
 ) {
-    let looting = if source.attacker_is_player {
-        source.looting_level
-    } else {
-        0
-    };
     for slot in SLOTS {
         if let Some(stack) = drop_slot(
             &mut mob.equipment,
             slot,
             player_kill,
-            looting,
+            &source,
+            ctx,
             &mut me.random,
         ) {
             crate::entity::mob::skeleton_drops::drop_worn_stack(me, ctx, stack);
@@ -88,7 +84,7 @@ fn drop_chest(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         return;
     };
     for stack in &state.chest_items {
-        if stack.is_empty() || enchantment_level(stack, "minecraft:vanishing_curse") > 0 {
+        if stack.is_empty() || crate::enchantment::item::prevents_equipment_drop(stack) {
             continue;
         }
         ctx.emit(

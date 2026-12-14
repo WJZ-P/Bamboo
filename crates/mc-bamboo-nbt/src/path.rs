@@ -19,7 +19,7 @@ enum Node {
     Index(i32),
     /// 列表里的全部元素。
     All,
-    /// 列表里满足 `{键=值}` 的元素；本期只解析，不匹配时返回空。
+    /// 列表里满足 `{键=值}` 的元素。
     Match(Tag),
 }
 
@@ -154,6 +154,88 @@ impl NbtPath {
         current
     }
 
+    /// 按下一节点选择缺失的父容器，末端用调用者提供的值。
+    ///
+    /// Create missing parents according to the next node and seed missing leaves.
+    pub fn get_or_create<'a>(&self, root: &'a mut Tag, leaf: &Tag) -> Vec<&'a mut Tag> {
+        self.write_targets(root, leaf, false)
+    }
+
+    /// 替换全部匹配项。末端筛选器只在列表为空时插入新元素。
+    ///
+    /// Replace every match. A terminal filter inserts only into an empty list.
+    pub fn replace(&self, root: &mut Tag, value: &Tag) {
+        if self.nodes.is_empty() || too_deep(value, self.nodes.len()) {
+            return;
+        }
+        for slot in self.write_targets(root, value, true) {
+            *slot = value.clone();
+        }
+    }
+
+    fn write_targets<'a>(
+        &self,
+        root: &'a mut Tag,
+        leaf: &Tag,
+        replacing: bool,
+    ) -> Vec<&'a mut Tag> {
+        if self.nodes.len() >= 512 {
+            return Vec::new();
+        }
+        let mut current = vec![root];
+        for (i, node) in self.nodes.iter().enumerate() {
+            let following = self.nodes.get(i + 1);
+            let create = || match following {
+                Some(Node::Key(_)) => Tag::Compound(Vec::new()),
+                Some(_) => Tag::List(Vec::new()),
+                None => leaf.clone(),
+            };
+            let mut next = Vec::new();
+            for parent in current {
+                match (node, parent) {
+                    (Node::Key(key), Tag::Compound(entries)) => {
+                        let index = entries
+                            .iter()
+                            .position(|(name, _)| name == key)
+                            .unwrap_or_else(|| {
+                                entries.push((key.clone(), create()));
+                                entries.len() - 1
+                            });
+                        next.push(&mut entries[index].1);
+                    }
+                    (Node::Index(index), Tag::List(items)) => {
+                        if let Some(index) = resolve_index(items.len(), *index) {
+                            next.push(&mut items[index]);
+                        }
+                    }
+                    (Node::All, Tag::List(items)) => {
+                        if items.is_empty() {
+                            items.push(create());
+                        }
+                        next.extend(items.iter_mut());
+                    }
+                    (Node::Match(pattern), Tag::List(items)) => {
+                        if replacing && following.is_none() && items.is_empty() {
+                            items.push(create());
+                        } else if !(replacing && following.is_none())
+                            && !items.iter().any(|item| matches_pattern(item, pattern))
+                        {
+                            items.push(pattern.clone());
+                        }
+                        next.extend(
+                            items
+                                .iter_mut()
+                                .filter(|item| matches_pattern(item, pattern)),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            current = next;
+        }
+        current
+    }
+
     /// 官方 `NbtPath.remove(tag)`：删掉路径末端，返回删掉的条数。
     pub fn remove(&self, root: &mut Tag) -> usize {
         if self.nodes.is_empty() {
@@ -188,6 +270,15 @@ impl NbtPath {
         }
         removed
     }
+}
+
+fn too_deep(tag: &Tag, depth: usize) -> bool {
+    depth >= 512
+        || match tag {
+            Tag::Compound(entries) => entries.iter().any(|(_, tag)| too_deep(tag, depth + 1)),
+            Tag::List(items) => items.iter().any(|tag| too_deep(tag, depth + 1)),
+            _ => false,
+        }
 }
 
 fn at_index(items: &[Tag], index: i32) -> Option<&Tag> {

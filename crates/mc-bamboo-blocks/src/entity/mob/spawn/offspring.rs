@@ -2,13 +2,11 @@
 //! Offspring from a spawn egg used on a matching parent.
 
 use mc_bamboo_core::sign::DyeColor;
-use mc_bamboo_data::{
-    component_registries::registry_names, registries::data_component_type as kinds,
-};
+use mc_bamboo_data::registries::data_component_type as kinds;
 use mc_bamboo_protocol::components::{ComponentValue, defaults};
 
 use super::super::{
-    self as mob, CowSoundVariant, CowVariant, Mob, MobType,
+    self as mob, Mob, MobType,
     interact::{MobInteractRequest, MobInteraction},
     living,
 };
@@ -319,30 +317,32 @@ fn apply_farm_variants<'a>(mob: &mut Mob, resolve: &impl Fn(i32) -> Option<&'a C
         MobType::Pig => (kinds::PIG_VARIANT, kinds::PIG_SOUND_VARIANT),
         _ => return,
     };
+    // 组件里的 ID 已经按当前世界的表解出来了。
+    // The ids in the components were decoded against the bound world's tables.
     let coat = match resolve(coat) {
-        Some(ComponentValue::CowVariant(id)) => registry_names::COW_VARIANT.get(*id as usize),
-        Some(ComponentValue::ChickenVariant(id)) => {
-            registry_names::CHICKEN_VARIANT.get(*id as usize)
-        }
-        Some(ComponentValue::PigVariant(id)) => registry_names::PIG_VARIANT.get(*id as usize),
+        Some(
+            ComponentValue::CowVariant(id)
+            | ComponentValue::ChickenVariant(id)
+            | ComponentValue::PigVariant(id),
+        ) => Some(*id),
         _ => None,
     };
-    if let Some(variant) = coat.and_then(|name| CowVariant::from_name(name)) {
-        mob.variant = variant;
+    if let Some(id) = coat
+        && mob::farm_variant::coat_name_exists(mob.mob_type, id)
+    {
+        mob.variant = id;
     }
     let voice = match resolve(voices) {
-        Some(ComponentValue::CowSoundVariant(id)) => {
-            registry_names::COW_SOUND_VARIANT.get(*id as usize)
-        }
-        Some(ComponentValue::ChickenSoundVariant(id)) => {
-            registry_names::CHICKEN_SOUND_VARIANT.get(*id as usize)
-        }
-        Some(ComponentValue::PigSoundVariant(id)) => {
-            registry_names::PIG_SOUND_VARIANT.get(*id as usize)
-        }
+        Some(
+            ComponentValue::CowSoundVariant(id)
+            | ComponentValue::ChickenSoundVariant(id)
+            | ComponentValue::PigSoundVariant(id),
+        ) => Some(*id),
         _ => None,
     };
-    if let Some(variant) = voice.and_then(|name| CowSoundVariant::from_name(name)) {
-        mob.sound_variant = variant;
+    if let Some(id) = voice
+        && mob::farm_variant::sound_name_exists(mob.mob_type, id)
+    {
+        mob::farm_variant::set_sound(mob, id);
     }
 }

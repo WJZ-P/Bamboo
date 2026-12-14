@@ -598,26 +598,26 @@ impl ArgumentType {
                 }
             }
             Self::Dialog => {
-                for entry in registry_entries("minecraft:dialog").unwrap_or_default() {
-                    suggest_identifier(entry, lower, out);
+                // 当前世界的对话框表，包加的对话框也在里面。
+                // The bound world's dialog table, dialogs added by packs included.
+                use mc_bamboo_data::keyed::{DIALOG, count, key};
+                for id in 0..count(DIALOG) {
+                    if let Some(entry) = key(DIALOG, id as i32) {
+                        suggest_identifier(&entry, lower, out);
+                    }
                 }
             }
             Self::Resource { registry } => {
-                let Some(entries) = registry_entries(registry) else {
-                    return;
-                };
-                for entry in entries {
-                    suggest_identifier(entry, lower, out);
-                }
+                for_each_registry_entry(registry, |entry| suggest_identifier(entry, lower, out));
             }
             Self::ResourceOrTag { registry } => suggest_resource_or_tag(registry, lower, out),
             Self::ResourceOrTagKey {
                 registry: "minecraft:worldgen/structure",
             } => {
                 suggest_structures(lower, out);
-                for (name, _) in mc_bamboo_data::structure_map_tags::STRUCTURE_TAGS {
-                    suggest_tag(name, lower, out);
-                }
+                mc_bamboo_data::tag_snapshot::for_each_structure_tag(|name| {
+                    suggest_tag(name, lower, out)
+                });
             }
             // 官方 `ResourceOrIdArgument.listSuggestions` → `suggestRegistryElements`：可重载
             // 注册表里这一代的全部名字。
@@ -837,7 +837,7 @@ fn parse_resource_or_tag(reader: &mut StringReader, registry: &str) -> Result<Va
         if registry == "minecraft:point_of_interest_type" {
             mc_bamboo_data::poi::poi_type_id(&name).is_some()
         } else {
-            registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()))
+            registry_has(registry, &name)
         }
     };
     if !found {
@@ -1036,7 +1036,7 @@ fn parse_function(reader: &mut StringReader) -> Result<Value, ParseError> {
 
 fn parse_resource(reader: &mut StringReader, registry: &str) -> Result<Value, ParseError> {
     let name = Identifier::read(reader)?.to_registry_name();
-    let found = registry_entries(registry).is_some_and(|entries| entries.contains(&name.as_str()));
+    let found = registry_has(registry, &name);
     if !found {
         return Err(ParseError::with_args(
             "argument.resource.not_found",
@@ -1051,6 +1051,52 @@ fn parse_resource(reader: &mut StringReader, registry: &str) -> Result<Value, Pa
 /// Official `IdentifierArgument.parse`. Any valid identifier is accepted; lookup happens later.
 fn parse_resource_location(reader: &mut StringReader) -> Result<Value, ParseError> {
     Ok(Value::String(Identifier::read(reader)?.to_registry_name()))
+}
+
+/// 这个注册表在当前世界里有没有这个名字；按键表（附魔、乐器、对话框……）查本世界的表，
+/// 包加的条目也算。
+///
+/// Whether the registry has this name in the bound world; keyed tables (enchantments,
+/// instruments, dialogs, ...) read the world's table, entries packs added included.
+fn registry_has(registry: &str, name: &str) -> bool {
+    if registry == "minecraft:timeline"
+        && let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        return set.get(name).is_some();
+    }
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && let Some(keys) = world.keys(registry)
+    {
+        return keys.iter().any(|key| key == name);
+    }
+    registry_entries(registry).is_some_and(|entries| entries.contains(&name))
+}
+
+/// 逐个列出这个注册表在当前世界里的名字，按键表同 [`registry_has`]。
+///
+/// Every name of the registry in the bound world; keyed tables as in [`registry_has`].
+fn for_each_registry_entry(registry: &str, mut visit: impl FnMut(&str)) {
+    if registry == "minecraft:timeline"
+        && let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        for timeline in &set.timelines {
+            visit(&timeline.key);
+        }
+        return;
+    }
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && let Some(keys) = world.keys(registry)
+    {
+        for entry in keys {
+            visit(entry);
+        }
+        return;
+    }
+    for entry in registry_entries(registry).unwrap_or_default() {
+        visit(entry);
+    }
 }
 
 fn registry_entries(registry: &str) -> Option<&'static [&'static str]> {
@@ -1140,10 +1186,8 @@ fn suggest_resource_or_tag(registry: &str, lower: &str, out: &mut Vec<String>) {
         for poi in mc_bamboo_data::poi::POI_TYPES {
             suggest_identifier(&format!("minecraft:{}", poi.name), lower, out);
         }
-    } else if let Some(entries) = registry_entries(registry) {
-        for entry in entries {
-            suggest_identifier(entry, lower, out);
-        }
+    } else {
+        for_each_registry_entry(registry, |entry| suggest_identifier(entry, lower, out));
     }
     mc_bamboo_data::tag_snapshot::parser_group(registry, |group| {
         group.for_each(|name, _| suggest_tag(name, lower, out))
@@ -1568,6 +1612,43 @@ mod tests {
             })
         );
         assert_eq!(reader.remaining(), " run");
+    }
+
+    #[test]
+    fn biome_arguments_use_the_bound_table_for_names_and_suggestions() {
+        use mc_bamboo_data::{
+            WorldData,
+            keyed::{BIOME, KeyedData, KeyedTable},
+            world_registries::{WorldRegistries, WorldTables},
+        };
+        let mut tables = WorldTables::default();
+        tables.keyed.push(KeyedTable::new(
+            BIOME,
+            vec!["probe:aaa".into(), "minecraft:plains".into()],
+            KeyedData::Keys,
+        ));
+        let data = WorldData {
+            tags: mc_bamboo_data::TagSet::built_in().clone(),
+            registries: WorldRegistries::new(&tables)
+                .unwrap()
+                .map(std::sync::Arc::new),
+        };
+        let argument = ArgumentType::ResourceOrTag { registry: BIOME };
+        let parse = |key: &str| argument.parse(&mut StringReader::new(key));
+        assert!(parse("probe:aaa").is_err());
+        {
+            let _bound = data.bind();
+            assert_eq!(
+                parse("probe:aaa").unwrap(),
+                Value::String("probe:aaa".into())
+            );
+            assert!(parse("plains").is_ok());
+            assert!(parse("badlands").is_err());
+            let mut suggestions = Vec::new();
+            argument.suggest("probe:", &[], &mut suggestions);
+            assert_eq!(suggestions, ["probe:aaa"]);
+        }
+        assert!(parse("probe:aaa").is_err());
     }
 
     /// 官方三个在解析期查注册表的参数：错误键、参数和错误位置（标识符后面）。

@@ -113,9 +113,35 @@ fn is_lava(state: u32) -> bool {
 /// 部分（`SPAWN_MOBS` 由调用方查）。`generator` 必须是同一维度、同一种子的。
 ///
 /// `ChunkGenerator.spawnOriginalMobs` plus the placement part of
+/// 刷怪列表和生成概率分别取自整格和四分之一分辨率群系。
+/// Spawn lists use full-resolution biomes and probabilities use quart biomes.
+pub fn creature_spawns(
+    generator: &Generator,
+    min_x: i32,
+    max_y: i32,
+    min_z: i32,
+) -> (&[MobSpawnerDef], f32) {
+    let full = generator.region_biome(min_x, max_y, min_z);
+    let quart = generator.region_noise_biome(min_x >> 2, max_y >> 2, min_z >> 2);
+    if let Some(registry) = generator.biome_registry() {
+        return (
+            registry.gameplay(full).map_or(&[], |settings| {
+                &settings.spawns[MobCategory::Creature.index()]
+            }),
+            registry
+                .gameplay(quart)
+                .map_or(0.1, |settings| settings.creature_spawn_probability),
+        );
+    }
+    (
+        spawning::for_biome_id(full as i32).mobs_to_spawn(MobCategory::Creature),
+        spawning::for_biome_id(quart as i32).creature_spawn_probability,
+    )
+}
+
 /// `NaturalSpawner.spawnMobsForChunkGeneration` (the caller checks `SPAWN_MOBS`).
 pub fn spawn_original_mobs(
-    generator: &Generator<'_>,
+    generator: &Generator,
     dimension: Dimension,
     chunk: &SpawnChunk<'_>,
 ) -> Result<Vec<GenerationSpawn>, String> {
@@ -132,7 +158,7 @@ pub fn spawn_original_mobs(
 ///
 /// The `spawnOriginalMobs` random: `WorldgenRandom(LegacyRandomSource)` plus
 /// `setDecorationSeed(levelSeed, minBlockX, minBlockZ)`.
-pub fn decoration_random(generator: &Generator<'_>, chunk: &SpawnChunk<'_>) -> WorldgenRandom {
+pub fn decoration_random(generator: &Generator, chunk: &SpawnChunk<'_>) -> WorldgenRandom {
     let random = WorldgenRandom::new(Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0)));
     random.set_decoration_seed(generator.seed(), chunk.chunk_x * 16, chunk.chunk_z * 16);
     random
@@ -143,20 +169,12 @@ pub fn decoration_random(generator: &Generator<'_>, chunk: &SpawnChunk<'_>) -> W
 /// Like [`spawn_original_mobs`] with a caller-supplied random (the oracle draws once
 /// more afterwards).
 pub fn spawn_original_mobs_with(
-    generator: &Generator<'_>,
+    generator: &Generator,
     dimension: Dimension,
     chunk: &SpawnChunk<'_>,
     random: &WorldgenRandom,
 ) -> Result<Vec<GenerationSpawn>, String> {
-    let worldgen = crate::Worldgen::shared()?;
-    let disabled = worldgen
-        .raw()
-        .get("noise_settings")
-        .and_then(|settings| settings.get(dimension.noise_settings()))
-        .and_then(|settings| settings.get("disable_mob_generation"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    if disabled {
+    if generator.disable_mob_generation() {
         return Ok(Vec::new());
     }
     let min_x = chunk.chunk_x * 16;
@@ -166,15 +184,10 @@ pub fn spawn_original_mobs_with(
     // `center.getWorldPosition().atY(region.getMaxY())`：刷怪表读全分辨率群系，概率读 quart
     // 群系（和主世界游戏层同一口径）。
     // The spawn table reads the full-resolution biome, the probability the quart biome.
-    let table = spawning::for_biome_id(generator.region_biome(min_x, max_y, min_z) as i32);
-    let probability =
-        spawning::for_biome_id(
-            generator.region_noise_biome(min_x >> 2, max_y >> 2, min_z >> 2) as i32,
-        )
-        .creature_spawn_probability;
+    let (mobs, probability) = creature_spawns(generator, min_x, max_y, min_z);
     spawn_mobs_for_chunk_generation(
         chunk,
-        table.mobs_to_spawn(MobCategory::Creature),
+        mobs,
         probability,
         random,
         dimension.dimension_type().has_ceiling,

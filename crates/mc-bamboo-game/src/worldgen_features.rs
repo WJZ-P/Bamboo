@@ -28,7 +28,6 @@ use mc_bamboo_core::ChunkPos;
 use mc_bamboo_nbt::Tag;
 use mc_bamboo_world::light::generate::GeneratedLight;
 use mc_bamboo_worldgen::{
-    Worldgen,
     feature::{
         CENTER, DECORATION_STEPS, FeatureChunks, FeatureResult, Heightmaps, world::prime_heightmaps,
     },
@@ -43,7 +42,7 @@ use crate::{
     region::RegionColumn,
     world_options::WorldGenConfig,
     worldgen::{
-        GeneratedBlockEntity, GeneratedChunk, build_region_column, cached_beardified_chunk,
+        GeneratedBlockEntity, GeneratedChunk, build_region_column_in, cached_beardified_chunk,
         cached_generate_chunk, with_generator,
     },
     worldgen_profile::{
@@ -341,17 +340,16 @@ pub(crate) fn run_features(
     .map(|(result, _)| result)
 }
 
-/// `worldgen.json` 的 `processor_list` 只随数据版本变，和种子、世界类型、区块坐标
-/// 都无关。基于共享的 `Worldgen` 解析一次处理器表，结构放置直接借用该表。
-///
-/// `processor_list` depends only on the bundled data version, not on the seed,
-/// world type or chunk position. Parse it once from the shared `Worldgen` and
-/// borrow the resulting table during structure placement.
-pub(crate) fn processor_lists() -> Result<&'static ProcessorLists, String> {
+/// 处理器列表与生成表同时冻结，每个世界只解析一次。
+/// Parse processor lists once per frozen set of generation tables.
+pub(crate) fn processor_lists(config: &WorldGenConfig) -> Result<&ProcessorLists, String> {
     static LISTS: OnceLock<Result<ProcessorLists, String>> = OnceLock::new();
-    LISTS
+    config
+        .generation
+        .as_ref()
+        .map_or(&LISTS, |world| &world.features.processors)
         .get_or_init(|| {
-            let worldgen = Worldgen::shared()?;
+            let worldgen = config.worldgen()?;
             let raw = worldgen
                 .raw()
                 .get("processor_list")
@@ -386,7 +384,11 @@ fn primed_heights(
     if mc_bamboo_worldgen::perf::heightmap_break().is_some() {
         return Ok(Arc::new(prime()));
     }
-    PRIMED_HEIGHTS.get_or_compute(config, x, z, terrain, || Ok(prime()))
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&PRIMED_HEIGHTS, |world| &world.features.heights);
+    cache.get_or_compute(config, x, z, terrain, || Ok(prime()))
 }
 
 /// [`run_features`] 加一个地物白名单；游戏里恒为 `None`，只有对拍工具会传。
@@ -507,7 +509,7 @@ fn run_features_filtered(
         })
         .collect();
     let lists_scope = mc_bamboo_core::scope_profile::scope("features.processor_lists_clone");
-    let lists = processor_lists()?.clone();
+    let lists = processor_lists(config)?.clone();
     drop(lists_scope);
     let mut placement = StructurePlacement::new(groups, lists, config.seed);
     // 对拍改坏确认：跳过某个结构类型的结构件放置（`None` 是正常路径）。
@@ -849,11 +851,33 @@ const FEATURE_CACHE_SHARDS: usize = 16;
 static FEATURE_CACHE: OnceLock<Vec<std::sync::Mutex<FeatureShard>>> = OnceLock::new();
 
 fn feature_shards() -> &'static [std::sync::Mutex<FeatureShard>] {
-    FEATURE_CACHE.get_or_init(|| {
-        (0..FEATURE_CACHE_SHARDS)
-            .map(|_| std::sync::Mutex::new(FeatureShard::default()))
-            .collect()
-    })
+    FEATURE_CACHE.get_or_init(new_feature_shards)
+}
+
+pub(crate) struct FeatureCaches {
+    processors: OnceLock<Result<ProcessorLists, String>>,
+    shards: OnceLock<Vec<std::sync::Mutex<FeatureShard>>>,
+    heights: crate::worldgen_side_cache::TerrainSideCache<Heightmaps>,
+}
+impl Default for FeatureCaches {
+    fn default() -> Self {
+        Self {
+            processors: OnceLock::new(),
+            shards: OnceLock::new(),
+            heights: crate::worldgen_side_cache::TerrainSideCache::new(256),
+        }
+    }
+}
+fn world_features(config: &WorldGenConfig) -> &[std::sync::Mutex<FeatureShard>] {
+    match &config.generation {
+        Some(context) => context.features.shards.get_or_init(new_feature_shards),
+        None => feature_shards(),
+    }
+}
+fn new_feature_shards() -> Vec<std::sync::Mutex<FeatureShard>> {
+    (0..FEATURE_CACHE_SHARDS)
+        .map(|_| std::sync::Mutex::new(FeatureShard::default()))
+        .collect()
 }
 
 fn feature_shard_index(key: &FeatureCacheKey) -> usize {
@@ -905,7 +929,7 @@ pub(crate) fn feature_cache_key(config: &WorldGenConfig, cx: i32, cz: i32) -> Fe
 /// result is freed outside the lock.
 pub(crate) fn mark_feature_chunk_finished(config: &WorldGenConfig, cx: i32, cz: i32, bit: u32) {
     let key = feature_cache_key(config, cx, cz);
-    let Ok(mut shard) = feature_shards()[feature_shard_index(&key)].lock() else {
+    let Ok(mut shard) = world_features(config)[feature_shard_index(&key)].lock() else {
         return;
     };
     if !shard.entries.contains_key(&key) {
@@ -1063,7 +1087,7 @@ fn cached_feature_run(
     crate::worldgen_profile::record_feature_center(config.seed, cx, cz);
     crate::worldgen_cache::touch();
     let key = feature_cache_key(config, cx, cz);
-    let shards = feature_shards();
+    let shards = world_features(config);
     let index = feature_shard_index(&key);
     // 锁内只查表 / 放占位；地物在锁外算。同一个中心只有一条线程真正在算，
     // 其它线程在同一个 OnceLock 上等，拿到的是同一个 Arc。
@@ -1515,7 +1539,7 @@ pub(crate) fn generate_features_stage(
     // 中心盒子先回到 CARVERS 地形，写增量由世界线程按来源分组收集，完工再组装。
     // The center column returns to CARVERS terrain here; the world thread
     // collects the source-grouped writes and assembles them at completion.
-    let column = build_carvers_column(&terrain)?;
+    let column = build_carvers_column(config, &terrain)?;
     Ok(GenerateOutput {
         column,
         terrain: None,
@@ -1681,7 +1705,7 @@ pub(crate) fn generate_terrain_stage(
     // The dependency table guarantees the radius-8 starts and center references;
     // the Beardifier is derived only from those and cached by (seed,x,z).
     let chunk = cached_generate_chunk_with_structures(config, cx, cz)?;
-    let column = build_carvers_column(&chunk)?;
+    let column = build_carvers_column(config, &chunk)?;
     Ok(GenerateOutput {
         column,
         terrain: Some(chunk),
@@ -1709,8 +1733,11 @@ pub(crate) fn generate_terrain_stage(
 /// never gets features or light. Marked `Terrain` it resumes from `features`
 /// like any half-generated chunk read from disk. Assembly builds its own box
 /// (or raises this one to `Full`), so the normal path is unchanged.
-fn build_carvers_column(terrain: &GeneratedChunk) -> Result<Box<RegionColumn>, String> {
-    let mut column = build_region_column(terrain)?;
+fn build_carvers_column(
+    config: &WorldGenConfig,
+    terrain: &GeneratedChunk,
+) -> Result<Box<RegionColumn>, String> {
+    let mut column = build_region_column_in(terrain, config.biome_count())?;
     column.set_persisted_status(mc_bamboo_world::ticket::ChunkStatus::Terrain);
     Ok(column)
 }
@@ -1756,6 +1783,7 @@ fn apply_block_deltas(blocks: &mut [Vec<u32>], min_y: i32, deltas: &[BlockDelta]
 /// first-writer-wins, so append order (`TaskId` batching, 1 vs 4 threads) cannot
 /// change the final blocks; results are byte-identical.
 pub(crate) fn assemble_feature_column(
+    config: &WorldGenConfig,
     terrain: &GeneratedChunk,
     groups: &mut Vec<FeatureWrites>,
 ) -> Result<Box<RegionColumn>, String> {
@@ -1763,7 +1791,7 @@ pub(crate) fn assemble_feature_column(
     let mut chunk = terrain.clone();
     drop(clone_scope);
     merge_feature_writes(&mut chunk, groups.drain(..));
-    build_region_column(&chunk)
+    build_region_column_in(&chunk, config.biome_count())
 }
 
 #[cfg(test)]
@@ -1786,14 +1814,15 @@ mod tests {
     #[test]
     fn cached_processor_lists_match_a_fresh_parse() {
         let fresh = ProcessorLists::parse(
-            Worldgen::load()
+            mc_bamboo_worldgen::Worldgen::load()
                 .unwrap()
                 .raw()
                 .get("processor_list")
                 .unwrap(),
         )
         .unwrap();
-        let cached = processor_lists().unwrap();
+        let config = WorldGenConfig::default();
+        let cached = processor_lists(&config).unwrap();
         assert_eq!(
             cached.names().collect::<Vec<_>>(),
             fresh.names().collect::<Vec<_>>()
@@ -1807,7 +1836,7 @@ mod tests {
         }
         // 两次调用拿到同一个进程级实例。
         // Two calls return the same process-wide instance.
-        assert!(std::ptr::eq(cached, processor_lists().unwrap()));
+        assert!(std::ptr::eq(cached, processor_lists(&config).unwrap()));
     }
 
     /// 同一输入跑两遍 features，输出逐字节一致（随机源只从种子和坐标派生）。
@@ -2176,9 +2205,9 @@ mod tests {
             entities: Vec::new(),
             entity_tags: Vec::new(),
         });
-        let ca = assemble_feature_column(&terrain, &mut a).unwrap();
-        let cb = assemble_feature_column(&terrain, &mut b).unwrap();
-        let cc = assemble_feature_column(&terrain, &mut c).unwrap();
+        let ca = assemble_feature_column(&config, &terrain, &mut a).unwrap();
+        let cb = assemble_feature_column(&config, &terrain, &mut b).unwrap();
+        let cc = assemble_feature_column(&config, &terrain, &mut c).unwrap();
         assert_eq!(
             ca.parts().column.chunk().block(3, 0, 5),
             100 + CENTER as u32,

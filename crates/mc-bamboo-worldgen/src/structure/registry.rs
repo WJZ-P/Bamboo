@@ -13,7 +13,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use mc_bamboo_data::{BIOME_CLIMATES, tags};
+use crate::biome_registry::{self, BiomeRegistry};
+use mc_bamboo_data::tags;
 use serde_json::Value;
 
 use crate::structure::placement::Placement;
@@ -145,6 +146,13 @@ pub struct Structures {
 
 impl Structures {
     pub fn parse(raw: &Value) -> Result<Self, String> {
+        Self::parse_with_biomes(raw, None)
+    }
+
+    pub(super) fn parse_with_biomes(
+        raw: &Value,
+        registry: Option<&BiomeRegistry>,
+    ) -> Result<Self, String> {
         let object = raw.as_object().ok_or("structure must be an object")?;
         let mut defs = BTreeMap::new();
         for (name, value) in object {
@@ -155,7 +163,7 @@ impl Structures {
                 .to_owned();
             let biomes = value
                 .get("biomes")
-                .map(resolve_biome_holders)
+                .map(|value| resolve_holders(value, registry))
                 .transpose()
                 .map_err(|error| format!("structure {name}: {error}"))?
                 .unwrap_or_default();
@@ -208,15 +216,22 @@ impl Structures {
 ///
 /// Expand a `HolderSet<Biome>` JSON value into biome IDs: a `"#tag"`, a single name, or a list.
 pub fn resolve_biome_holders(value: &Value) -> Result<Vec<i32>, String> {
+    resolve_holders(value, None)
+}
+
+pub(super) fn resolve_holders(
+    value: &Value,
+    registry: Option<&BiomeRegistry>,
+) -> Result<Vec<i32>, String> {
     match value {
-        Value::String(text) => resolve_one(text),
+        Value::String(text) => resolve_one(text, registry),
         Value::Array(items) => {
             let mut ids = Vec::new();
             for item in items {
                 let text = item
                     .as_str()
                     .ok_or("biome holder list must contain strings")?;
-                ids.extend(resolve_one(text)?);
+                ids.extend(resolve_one(text, registry)?);
             }
             Ok(ids)
         }
@@ -224,8 +239,14 @@ pub fn resolve_biome_holders(value: &Value) -> Result<Vec<i32>, String> {
     }
 }
 
-fn resolve_one(text: &str) -> Result<Vec<i32>, String> {
+fn resolve_one(text: &str, registry: Option<&BiomeRegistry>) -> Result<Vec<i32>, String> {
     if let Some(tag) = text.strip_prefix('#') {
+        if let Some(table) = registry {
+            return table
+                .tag(tag)
+                .map(<[i32]>::to_vec)
+                .ok_or_else(|| format!("unknown biome tag {tag}"));
+        }
         return tags::TAG_GROUPS
             .iter()
             .find(|group| group.registry == "minecraft:worldgen/biome")
@@ -233,11 +254,7 @@ fn resolve_one(text: &str) -> Result<Vec<i32>, String> {
             .map(|entry| entry.ids.to_vec())
             .ok_or_else(|| format!("unknown biome tag {tag}"));
     }
-    BIOME_CLIMATES
-        .iter()
-        .position(|biome| biome.name == text)
-        .map(|id| vec![id as i32])
-        .ok_or_else(|| format!("unknown biome {text}"))
+    biome_registry::resolve(registry, text).map(|id| vec![id as i32])
 }
 
 /// `ChunkGeneratorStructureState.createForNormal` 的过滤：只保留「结构允许的群系」
@@ -292,6 +309,36 @@ mod tests {
     }
 
     #[test]
+    fn structure_biome_holders_resolve_against_the_supplied_world() {
+        use crate::biome_temperature::BiomeClimate;
+        let registry = BiomeRegistry::new(
+            vec![
+                ("probe:aaa".into(), BiomeClimate::default()),
+                ("minecraft:plains".into(), BiomeClimate::default()),
+            ],
+            [("minecraft:has_structure/village_plains".into(), vec![0])].into(),
+        )
+        .unwrap();
+        let defs = json!({
+            "a":{"biomes":"#minecraft:has_structure/village_plains"},
+            "b":{"biomes":"minecraft:plains"}
+        });
+        let structures = Structures::parse_with_biomes(&defs, Some(&registry)).unwrap();
+        let a = structures.get("a").unwrap();
+        assert_eq!(a.biomes, [0]);
+        assert_eq!(structures.get("b").unwrap().biomes, [1]);
+        let names = crate::structure::validity::allowed_names(a, Some(&registry)).unwrap();
+        assert_eq!(names, ["probe:aaa".to_owned()].into());
+        let rings = crate::structure::rings::resolve_allowed(
+            "#minecraft:has_structure/village_plains",
+            Some(&registry),
+        )
+        .unwrap();
+        assert_eq!(rings, names);
+        assert!(resolve_holders(&json!("minecraft:desert"), Some(&registry)).is_err());
+    }
+
+    #[test]
     fn biome_tag_and_name_resolve_to_ids() {
         let tag = resolve_biome_holders(&json!("#minecraft:has_structure/village_plains"))
             .expect("structure biome tag is exported");
@@ -317,7 +364,7 @@ mod tests {
             "minecraft:village_plains": {"biomes":"minecraft:plains","step":"surface_structures"}
         }))
         .unwrap();
-        let plains_id = BIOME_CLIMATES
+        let plains_id = mc_bamboo_data::BIOME_CLIMATES
             .iter()
             .position(|b| b.name == "minecraft:plains")
             .unwrap() as i32;

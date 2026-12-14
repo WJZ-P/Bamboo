@@ -174,6 +174,29 @@ pub(crate) fn read(region: &Region, pos: BlockPos) -> Result<Tag, CellError> {
     read_parts(&cell, pos, name)
 }
 
+/// 方块逻辑已分借岛的表时，用同一个存档编码器取得战利品来源。
+/// Use the same archive encoder while block logic holds the split island tables.
+pub(crate) fn read_for_drops(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    state: BlockState,
+    pos: BlockPos,
+) -> Option<Tag> {
+    let name = kinds::name_of(state.block().block_entity_type?)?;
+    level.chunks.block(pos)?;
+    let cell = RegionCell {
+        live: level.block_entities.find_dyn(pos),
+        container: level.containers.get(&pos),
+        item: level.block_items.get(&pos),
+        command: level.command_blocks.get(&pos),
+        book: None,
+        chunk: level.chunks.chunk(pos.chunk()),
+        redstone: level
+            .redstone
+            .snapshot_chunk(pos.chunk(), level.loot_global.time.0),
+    };
+    read_parts(&cell, pos, name).ok()
+}
+
 /// 从尚未交付的柱或活区块读出同一份带元数据的标签。
 ///
 /// Read identical full metadata from a pending column or a live region.

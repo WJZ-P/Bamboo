@@ -307,6 +307,15 @@ impl Config {
 // 内置定义只在首次遇到引用时解码。活实例持有自己的值，后续逐刻不再查表。
 // Decode built-ins on the first reference. Live spawners own their values and never look them up on tick.
 fn registered_config(key: &str) -> Option<Config> {
+    if let Some(world) = mc_bamboo_data::world_registries::active()
+        && world.keyed(mc_bamboo_data::keyed::TRIAL_SPAWNER).is_some()
+    {
+        let json = mc_bamboo_data::keyed::trial_spawner(key)?;
+        let mut config = Config::inline(&mc_bamboo_nbt::json::json_text_to_tag(&json)?);
+        config.raw = Tag::String(key.to_owned());
+        return Some(config);
+    }
+
     static CORE: LazyLock<BTreeMap<String, Config>> = LazyLock::new(|| {
         mc_bamboo_data::world_registries::CORE_FILES
             .iter()
@@ -393,6 +402,16 @@ pub struct FullConfig {
     /// `normal_config` / `ominous_config` 的原始标签（可能是注册表引用）。
     pub normal_raw: Option<Tag>,
     pub ominous_raw: Option<Tag>,
+    /// 引用还要按本世界的 `trial_spawner` 表再解析一次。进程里有包改过按键表、而读的线程
+    /// 绑着的不是带启动表的世界时（世界生成和放置地物时绑的是内置数据），先按内置表读，留到
+    /// 方块实体第一次在世界线程上跑时（[`FullConfig::resolve_references`]）定下来。
+    ///
+    /// The references still need one resolution against this world's `trial_spawner` table.
+    /// When packs changed keyed tables somewhere in the process and the reading thread is bound
+    /// to something other than a world with startup tables (world generation and feature
+    /// placement bind the built-in data), the built-in table answers first and the block entity
+    /// settles it on its first run on a world thread ([`FullConfig::resolve_references`]).
+    pub pending_references: bool,
 }
 
 impl Default for FullConfig {
@@ -404,20 +423,36 @@ impl Default for FullConfig {
             required_player_range: DEFAULT_REQUIRED_PLAYER_RANGE,
             normal_raw: None,
             ominous_raw: None,
+            pending_references: false,
         }
     }
 }
 
 impl FullConfig {
     pub fn read(tag: &Tag) -> Self {
+        // 这个线程显式绑着内置数据（世界生成）、看不到本世界的表时，引用先留着。别的线程按它
+        // 看得到的表当场定。
+        // Keep the references while this thread is explicitly bound to built-in data (world
+        // generation) and cannot see the world's table. Other threads settle on the table they see.
+        let deferred = mc_bamboo_data::keyed::pack_tables_seen()
+            && mc_bamboo_data::world_data::in_built_in_scope()
+            && mc_bamboo_data::world_registries::active().is_none();
+        let mut pending_references = false;
         // OptionalFieldCodec 缺键时提供部分结果，只有读不到的那份配置回到默认值。
         // OptionalFieldCodec supplies a partial result, defaulting just the unresolved holder.
-        let holder = |key| match field(tag, key).and_then(Config::holder) {
-            Some(value) => {
-                let saved = value.raw.clone();
-                (value, Some(saved))
+        let mut holder = |key| {
+            let raw = field(tag, key);
+            if deferred && let Some(raw @ Tag::String(_)) = raw {
+                pending_references = true;
+                return (Config::read(raw), Some(raw.clone()));
             }
-            None => (Config::default(), None),
+            match raw.and_then(Config::holder) {
+                Some(value) => {
+                    let saved = value.raw.clone();
+                    (value, Some(saved))
+                }
+                None => (Config::default(), None),
+            }
         };
         let (normal, normal_raw) = holder("normal_config");
         let (ominous, ominous_raw) = holder("ominous_config");
@@ -426,6 +461,7 @@ impl FullConfig {
             normal_raw,
             ominous,
             ominous_raw,
+            pending_references,
             target_cooldown_length: int_in(
                 tag,
                 "target_cooldown_length",
@@ -472,6 +508,36 @@ impl FullConfig {
             );
         }
         out
+    }
+
+    /// 按当前世界的 `trial_spawner` 表把留着的引用定下来（官方 `RegistryFileCodec`）。找不到的
+    /// 引用和读档时一样，只有那一份配置回到默认值。
+    ///
+    /// Settle the kept references against the bound world's `trial_spawner` table (official
+    /// `RegistryFileCodec`). A missing reference defaults only its own config, as when reading.
+    pub fn resolve_references(&mut self) {
+        if !self.pending_references {
+            return;
+        }
+        self.pending_references = false;
+        for (config, raw) in [
+            (&mut self.normal, &mut self.normal_raw),
+            (&mut self.ominous, &mut self.ominous_raw),
+        ] {
+            if !matches!(raw, Some(Tag::String(_))) {
+                continue;
+            }
+            match raw.as_ref().and_then(Config::holder) {
+                Some(value) => {
+                    *raw = Some(value.raw.clone());
+                    *config = value;
+                }
+                None => {
+                    *raw = None;
+                    *config = Config::default();
+                }
+            }
+        }
     }
 
     pub fn active(&self, ominous: bool) -> &Config {
@@ -1166,6 +1232,7 @@ impl TrialSpawnerBlockEntity {
     ///
     /// Both configurations load the egg into fresh `SpawnData`.
     pub(crate) fn override_entity_data(&mut self, entity_id: &str, patch: Option<&Tag>) {
+        self.spawner.config.resolve_references();
         self.spawner.data.reset();
         self.spawner.config.override_entity_data(entity_id, patch);
     }
@@ -1177,6 +1244,7 @@ impl crate::BlockEntity for TrialSpawnerBlockEntity {
     }
 
     fn tick(&mut self, world: &mut crate::World) {
+        self.spawner.config.resolve_references();
         // 官方 `tickServer` 每刻从方块状态读回 `state`，`ominous` 由调用方传入。
         let block = world.block_state(self.pos);
         self.spawner.state = block.get(TRIAL_SPAWNER_STATE);
@@ -2061,6 +2129,68 @@ mod tests {
         assert!(field(&spawner.update_tag(), "next_mob_spawns_at").is_none());
         // 默认值不写进存档。
         assert!(TrialSpawner::default().additional().is_empty());
+    }
+
+    /// 缺失的引用只影响对应的配置。
+    /// A missing holder only defaults its own field.
+    #[test]
+    fn registry_references_resolve_through_the_trial_spawner_table() {
+        let tag = Tag::Compound(vec![
+            (
+                "normal_config".to_owned(),
+                Tag::String("minecraft:trial_chamber/breeze/normal".to_owned()),
+            ),
+            (
+                "ominous_config".to_owned(),
+                Tag::String("trial_chamber/breeze/ominous".to_owned()),
+            ),
+            ("required_player_range".to_owned(), Tag::Int(9)),
+        ]);
+        let config = FullConfig::read(&tag);
+        assert!(!config.normal.spawn_potentials.is_empty());
+        assert_eq!(config.normal.total_mobs, 2.0);
+        assert_eq!(config.normal.simultaneous_mobs, 1.0);
+        assert_eq!(config.normal.ticks_between_spawn, 20);
+        assert_eq!(config.normal.spawn_potentials.len(), 1);
+        assert_eq!(
+            config.normal.spawn_potentials[0].data,
+            spawn_data("minecraft:breeze")
+        );
+        assert_eq!(config.ominous.total_mobs, 4.0);
+        assert_eq!(config.ominous.loot_tables_to_eject.len(), 2);
+        assert_eq!(config.required_player_range, 9);
+        let written = Tag::Compound(config.write());
+        assert_eq!(
+            field(&written, "normal_config"),
+            Some(&Tag::String(
+                "minecraft:trial_chamber/breeze/normal".to_owned()
+            ))
+        );
+
+        let missing = FullConfig::read(&Tag::Compound(vec![
+            (
+                "normal_config".to_owned(),
+                Tag::String("minecraft:trial_chamber/breeze/normal".to_owned()),
+            ),
+            (
+                "ominous_config".to_owned(),
+                Tag::String("probe:absent".to_owned()),
+            ),
+            ("required_player_range".to_owned(), Tag::Int(9)),
+        ]));
+        assert_eq!(missing.normal, config.normal);
+        assert_eq!(missing.ominous, Config::default());
+        assert_eq!(missing.required_player_range, 9);
+        assert_eq!(
+            missing.write(),
+            vec![
+                (
+                    "normal_config".to_owned(),
+                    Tag::String("minecraft:trial_chamber/breeze/normal".to_owned())
+                ),
+                ("required_player_range".to_owned(), Tag::Int(9)),
+            ]
+        );
     }
 
     #[test]

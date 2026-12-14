@@ -761,15 +761,7 @@ struct FluidDetail {
 /// `ItemStack.canBeHurtBy`：带 `damage_resistant` 且类型集合包含这个伤害时不受伤。
 ///
 /// `ItemStack.canBeHurtBy`: a `damage_resistant` set that contains the damage type blocks it.
-fn can_be_hurt_by(stack: &ItemStack, kind: DamageKind) -> bool {
-    can_be_hurt_by_type(stack, kind.name())
-}
-
-/// 同 [`can_be_hurt_by`]，伤害类型按 `minecraft:damage_type` 的名字给。
-///
-/// Same as [`can_be_hurt_by`], with the damage type given by its `minecraft:damage_type`
-/// name.
-pub(crate) fn can_be_hurt_by_type(stack: &ItemStack, damage_type: &str) -> bool {
+pub(crate) fn can_be_hurt_by(stack: &ItemStack, kind: DamageKind) -> bool {
     let Ok(patch) = ComponentPatch::from_opaque(stack) else {
         return true;
     };
@@ -780,7 +772,9 @@ pub(crate) fn can_be_hurt_by_type(stack: &ItemStack, damage_type: &str) -> bool 
     ) else {
         return true;
     };
-    !holder_contains(set, damage_type_id(damage_type))
+    !kind
+        .registry_id()
+        .is_some_and(|id| holder_contains(set, id))
 }
 
 fn holder_contains(set: &HolderSet, id: i32) -> bool {
@@ -791,10 +785,6 @@ fn holder_contains(set: &HolderSet, id: i32) -> bool {
             mc_bamboo_data::in_tag("minecraft:damage_type", name, id)
         }
     }
-}
-
-fn damage_type_id(name: &str) -> i32 {
-    mc_bamboo_data::damage_type_id(name).unwrap_or(0)
 }
 
 /// `BundleItem.onDestroyed` / `BlockItem.onDestroyed`：容器物品被伤害打掉时，

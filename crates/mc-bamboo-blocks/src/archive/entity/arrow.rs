@@ -110,7 +110,15 @@ pub(super) fn read(input: &Tag, pitch: f32, variant: ArrowVariant) -> Arrow {
         // `ThrownTrident.readAdditionalSaveData`: restore `DealtDamage` and
         // recompute `ID_LOYALTY`/`ID_FOIL` from the pickup item (not saved).
         arrow.dealt_damage = tag::bool_or(input, "DealtDamage", false);
-        arrow.loyalty = crate::entity::arrow::loyalty_from_item(&arrow.pickup_item);
+        // 读档时拿不到世界随机源；原版忠诚没有随机条件，这里的取数只影响包里写了
+        // `random_chance` 的定义，用固定种子。
+        // No level random while loading; vanilla loyalty has no random condition, so the draw
+        // only matters for pack definitions with `random_chance` and uses a fixed seed.
+        let fixed = crate::random::LegacyRandom::new(0);
+        arrow.loyalty = crate::entity::arrow::loyalty_from_item(
+            &arrow.pickup_item,
+            &mut crate::enchantment::attack::level_draw(&fixed),
+        );
         arrow.foil = crate::entity::arrow::has_foil(&arrow.pickup_item);
     }
     arrow

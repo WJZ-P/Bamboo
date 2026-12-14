@@ -136,11 +136,49 @@ impl Layer {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// 这一层里这个名字的原文：`Some(None)` 是被过滤掉的内置条目，`None` 是这一层没提它。
+    ///
+    /// The text of this name in the layer: `Some(None)` is a built-in element filtered out,
+    /// `None` means the layer does not mention it.
+    pub fn get(&self, name: &str) -> Option<Option<&str>> {
+        self.entries.get(name).map(Option::as_deref)
+    }
 }
 
-/// 六张表各自的数据包层。全空时就是内置数据。
+/// 村民交易在数据包这一层的内容。交易（`villager_trade`）和交易集（`trade_set`）是开世界时
+/// 冻结的启动表，各代共用；交易标签（`tags/villager_trade`）随 `/reload` 换。
 ///
-/// The data pack layer of each of the six registries. All empty means the built-in data.
+/// The data pack layer of villager trades. Trades (`villager_trade`) and trade sets (`trade_set`)
+/// are startup registries frozen when the world opens and shared by every generation; trade tags
+/// (`tags/villager_trade`) change with `/reload`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TradeLayer {
+    /// 包里与核心不同的交易，以及被过滤掉的核心交易。
+    /// Trades differing from core in packs, and core trades filtered out.
+    pub trades: Layer,
+    /// 包里与核心不同的交易集，以及被过滤掉的核心交易集。
+    /// Trade sets differing from core in packs, and core trade sets filtered out.
+    pub sets: Layer,
+    /// 包动了交易、交易集或交易标签时，这一代全部交易标签的展开（官方 `TagLoader.build` 的
+    /// 顺序）；否则 `None`，交易集读生成好的展开表。
+    ///
+    /// When packs changed trades, trade sets or trade tags, every trade tag of this generation
+    /// expanded in official `TagLoader.build` order; otherwise `None` and trade sets read the
+    /// generated expansions.
+    pub tags: Option<BTreeMap<String, Vec<String>>>,
+}
+
+impl TradeLayer {
+    fn is_empty(&self) -> bool {
+        self.trades.is_empty() && self.sets.is_empty() && self.tags.is_none()
+    }
+}
+
+/// 六张表各自的数据包层，加上村民交易那一层。全空时就是内置数据。
+///
+/// The data pack layer of each of the six registries plus the villager trade layer. All empty
+/// means the built-in data.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Layers {
     layers: [Layer; 6],
@@ -149,6 +187,7 @@ pub struct Layers {
     /// The tags of each registry (`tags/<registry>`): tag name → the expanded element
     /// names in official order.
     tags: [BTreeMap<String, Vec<String>>; 6],
+    trades: TradeLayer,
 }
 
 impl Layers {
@@ -168,7 +207,16 @@ impl Layers {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.layers.iter().all(Layer::is_empty) && self.tags.iter().all(BTreeMap::is_empty)
+        self.layers.iter().all(Layer::is_empty)
+            && self.tags.iter().all(BTreeMap::is_empty)
+            && self.trades.is_empty()
+    }
+
+    /// 换上村民交易这一层。
+    ///
+    /// Install the villager trade layer.
+    pub fn set_trades(&mut self, trades: TradeLayer) {
+        self.trades = trades;
     }
 }
 
@@ -229,10 +277,95 @@ impl<T> Cache<T> {
     }
 }
 
+/// 按包内的引用预判哪些昂贵的实体查询可能用到。只在构造数据代时遍历覆盖层。
+/// Discover costly entity queries once when building the data generation from pack overrides.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EntityInputs {
+    /// 背包和装备槽。 / Inventory and equipment slots.
+    pub slots: bool,
+    /// 玩家的视线射线。 / Player sight ray.
+    pub looking_at: bool,
+    /// 按名字查询的队伍和分数。 / Named teams and scores.
+    pub scoreboard: bool,
+    /// 非玩家实体的存档标签。 / Serialized non-player entities.
+    pub nbt: bool,
+    /// 方块实体的完整元数据。 / Full block entity metadata.
+    pub block_nbt: bool,
+    /// 玩家头需要的档案。 / Profile needed for player heads.
+    pub profile: bool,
+    /// 实体移动、支撑方块和水中状态。 / Movement, supporting blocks and water contact.
+    pub movement: bool,
+}
+
+impl EntityInputs {
+    fn include(&mut self, value: &Value) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(kind) = fields.get("type").and_then(Value::as_str) {
+                    match kind.strip_prefix("minecraft:").unwrap_or(kind) {
+                        "copy_custom_data" => {
+                            let source = fields.get("source");
+                            if source
+                                .and_then(|s| s.get("target").or(Some(s)))
+                                .and_then(Value::as_str)
+                                == Some("block_entity")
+                            {
+                                self.block_nbt = true;
+                            } else {
+                                self.nbt = true;
+                            }
+                        }
+                        "copy_name" => self.nbt = true,
+                        "set_name" | "set_lore" if fields.contains_key("entity") => {
+                            self.nbt = true;
+                            self.scoreboard = true;
+                        }
+                        "fill_player_head" => self.profile = true,
+                        _ => {}
+                    }
+                }
+                for (key, child) in fields {
+                    match key.strip_prefix("minecraft:").unwrap_or(key) {
+                        "slots" => self.slots = true,
+                        "looking_at" => self.looking_at = true,
+                        "team" | "scores" | "score" => self.scoreboard = true,
+                        "nbt" => self.nbt = true,
+                        "stepping_on" | "movement_affected_by" | "movement" | "flags" => {
+                            self.movement = true
+                        }
+                        _ => {}
+                    }
+                    self.include(child);
+                }
+            }
+            Value::Array(entries) => {
+                for entry in entries {
+                    self.include(entry);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn from_layers(layers: &Layers) -> Self {
+        let mut inputs = Self::default();
+        for layer in &layers.layers {
+            for raw in layer.entries.values().flatten() {
+                if let Ok(value) = serde_json::from_str(raw) {
+                    inputs.include(&value);
+                }
+            }
+        }
+        inputs
+    }
+}
+
 /// 一代数据的战利品族。见模块文档。
 ///
 /// The loot family of one data generation. See the module documentation.
 pub struct LootData {
+    /// 本代覆盖层引用的实体字段。 / Entity fields referenced by this generation's overrides.
+    pub entity_inputs: EntityInputs,
     tags: Arc<TagSnapshot>,
     layers: Layers,
     tables: Cache<LootTable>,
@@ -240,6 +373,9 @@ pub struct LootData {
     modifiers: Cache<LootFunction>,
     slot_sources: Cache<Value>,
     trades: Cache<VillagerTrade>,
+    /// 本世界的附魔表；`None` 是核心表。
+    /// The world's enchantment table; `None` is the core table.
+    enchantment_table: Option<Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
     enchantments: OnceLock<Vec<EnchantmentDef>>,
 }
 
@@ -447,21 +583,36 @@ pub fn inline_to_json(tag: &Tag, key: Option<&str>) -> Value {
         Tag::Compound(_) if matches!(key, Some("nbt" | "minecraft:nbt")) => {
             Value::String(tag.to_snbt())
         }
-        Tag::Compound(entries) => Value::Object(
-            entries
-                .iter()
-                .map(|(name, value)| {
-                    // 分数的键是目标名，配方和进度的键是注册名。
-                    // Scores use objective names, recipes and advancements use registry names.
-                    let value = match (key, value) {
-                        (Some("scores"), Tag::Byte(n)) => Value::from(*n),
-                        (Some("recipes" | "advancements"), Tag::Byte(n)) => Value::Bool(*n != 0),
-                        _ => inline_to_json(value, Some(name)),
-                    };
-                    (name.clone(), value)
-                })
-                .collect(),
-        ),
+        Tag::Compound(entries) => {
+            // 分数的键是目标名，配方和进度的键是注册名。
+            // Scores use objective names, recipes and advancements use registry names.
+            let convert = |name: &str, value: &Tag| match (key, value) {
+                (Some("scores"), Tag::Byte(n)) => Value::from(*n),
+                (Some("recipes" | "advancements"), Tag::Byte(n)) => Value::Bool(*n != 0),
+                _ => inline_to_json(value, Some(name)),
+            };
+            if entries.len() < 2 {
+                return Value::Object(
+                    entries
+                        .iter()
+                        .map(|(name, value)| (name.clone(), convert(name, value)))
+                        .collect(),
+                );
+            }
+            // 同档谓词保留解码顺序，内联复合标签按桶遍历。
+            // Equal-rank predicates retain the compound's bucket order.
+            let mut keys: Vec<_> = entries.iter().map(|(name, _)| name.clone()).collect();
+            let order = mc_bamboo_protocol::components::java_hash::iteration_order(&keys);
+            Value::Object(
+                order
+                    .into_iter()
+                    .map(|i| {
+                        let value = convert(&keys[i], &entries[i].1);
+                        (std::mem::take(&mut keys[i]), value)
+                    })
+                    .collect(),
+            )
+        }
     }
 }
 
@@ -534,21 +685,45 @@ impl LootData {
     pub fn new(tags: Arc<TagSnapshot>, layers: Layers) -> Self {
         Self {
             tags,
+            entity_inputs: EntityInputs::from_layers(&layers),
             layers,
             tables: Cache::default(),
             predicates: Cache::default(),
             modifiers: Cache::default(),
             slot_sources: Cache::default(),
             trades: Cache::default(),
+            enchantment_table: None,
             enchantments: OnceLock::new(),
         }
+    }
+
+    /// 换上本世界的附魔表（包改过附魔的世界）。
+    ///
+    /// Use the world's enchantment table (a world whose packs changed enchantments).
+    pub fn with_enchantment_table(
+        mut self,
+        table: Option<Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
+    ) -> Self {
+        self.enchantment_table = table;
+        self
     }
 
     /// 输入相同就能沿用这一份（连同已经解析好的缓存）。
     ///
     /// Whether the inputs are the same, so this value and its parse cache can be reused.
-    pub fn same_inputs(&self, tags: &TagSnapshot, layers: &Layers) -> bool {
-        *self.tags == *tags && self.layers == *layers
+    pub fn same_inputs(
+        &self,
+        tags: &TagSnapshot,
+        layers: &Layers,
+        enchantment_table: Option<&Arc<mc_bamboo_data::enchantment::EnchantmentTable>>,
+    ) -> bool {
+        *self.tags == *tags
+            && self.layers == *layers
+            && match (&self.enchantment_table, enchantment_table) {
+                (None, None) => true,
+                (Some(ours), Some(theirs)) => Arc::ptr_eq(ours, theirs),
+                _ => false,
+            }
     }
 
     /// 这一代的标签。
@@ -687,6 +862,12 @@ impl LootData {
     /// 按名字取槽位来源的 JSON。
     ///
     /// The JSON of a slot source by name.
+    pub(crate) fn slot_source_tag(&self, name: &str) -> Option<&[String]> {
+        self.layers.tags[Kind::SlotSource.index()]
+            .get(name)
+            .map(Vec::as_slice)
+    }
+
     pub(crate) fn slot_source(&self, name: &str) -> Option<Arc<Value>> {
         self.element(Kind::SlotSource, &self.slot_sources, name, root_slot_source)
             .ok()
@@ -702,10 +883,14 @@ impl LootData {
         if let Some(parsed) = self.trades.get(name) {
             return Ok(parsed.value);
         }
-        let raw = mc_bamboo_data::villager::trade(name)
-            .ok_or_else(|| LootError::Invalid(format!("unknown villager trade `{name}`")))?;
+        let raw: Arc<str> = match self.layers.trades.trades.entries.get(name) {
+            Some(Some(text)) => Some(Arc::clone(text)),
+            Some(None) => None,
+            None => mc_bamboo_data::villager::trade(name).map(Arc::from),
+        }
+        .ok_or_else(|| LootError::Invalid(format!("unknown villager trade `{name}`")))?;
         let parsed = self
-            .parse_element(name, raw, VillagerTrade::parse)
+            .parse_element(name, &raw, VillagerTrade::parse)
             .map_err(|error| match error {
                 LootError::Invalid(message) => {
                     LootError::Invalid(format!("villager trade `{message}`"))
@@ -715,14 +900,47 @@ impl LootData {
         Ok(self.trades.insert(name, parsed).value)
     }
 
+    /// 冻结注册表上一次绑定的交易标签。内置展开表没有覆盖层。
+    /// Last trade tag bindings of the frozen registry. Built-in expansions have no overlay.
+    pub fn trade_tags(&self) -> Option<&BTreeMap<String, Vec<String>>> {
+        self.layers.trades.tags.as_ref()
+    }
+
+    /// 按名字解析一个交易集：原文和 `trades` 里的标签都按这一代（官方 `TradeSet` 的 `trades`
+    /// 是引用交易的 `HolderSet`，标签在绑定时展开，没有的标签是空集合）。
+    ///
+    /// Parse a trade set by name, with its text and the tags in `trades` from this generation
+    /// (official `TradeSet.trades` is a `HolderSet` of trade references whose tags expand when
+    /// bound; a missing tag is an empty set).
+    pub fn trade_set(&self, name: &str) -> Result<crate::trade::TradeSet> {
+        let layer = &self.layers.trades;
+        let Some(tags) = &layer.tags else {
+            return crate::trade::TradeSet::parse_static(name);
+        };
+        let raw: Arc<str> = match layer.sets.entries.get(name) {
+            Some(Some(text)) => Some(Arc::clone(text)),
+            Some(None) => None,
+            None => mc_bamboo_data::villager::trade_set(name).map(Arc::from),
+        }
+        .ok_or_else(|| LootError::Invalid(format!("unknown trade set `{name}`")))?;
+        crate::trade::TradeSet::parse_text(name, &raw, |tag| {
+            tags.get(tag).cloned().unwrap_or_default()
+        })
+    }
+
     /// 附魔定义，`supported_items` / `primary_items` / `exclusive_set` 里的标签按这一代
     /// 展开。顺序就是注册表顺序。
     ///
     /// The enchantment definitions with the tags in `supported_items` / `primary_items` /
     /// `exclusive_set` expanded in this generation. The order is the registry order.
     pub fn enchantment_defs(&self) -> &[EnchantmentDef] {
-        self.enchantments
-            .get_or_init(|| self.scope(crate::names::parse_enchantments))
+        self.enchantments.get_or_init(|| {
+            let table = self
+                .enchantment_table
+                .as_deref()
+                .unwrap_or_else(|| mc_bamboo_blocks::enchantment::core());
+            self.scope(|| crate::names::parse_enchantments(table))
+        })
     }
 
     /// 按注册表 ID 取附魔定义。

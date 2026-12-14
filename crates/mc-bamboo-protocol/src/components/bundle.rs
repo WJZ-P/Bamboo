@@ -547,6 +547,22 @@ pub fn remove_one(stack: &mut ItemStack) -> Option<ItemStack> {
     taken
 }
 
+/// 从空袋按输入顺序插入，只保留能装下的物品。
+///
+/// Rebuild contents by inserting into an empty bundle in encounter order.
+pub fn copy_with_contents(inputs: &[ItemStackTemplate]) -> Vec<ItemStackTemplate> {
+    let mut bundle = Mutable {
+        items: Vec::new(),
+        weight: Fraction::ZERO,
+        selected: None,
+        needs_flattening: false,
+    };
+    for input in inputs {
+        bundle.try_insert(&mut template_stack(input));
+    }
+    bundle.items.iter().map(template_of).collect()
+}
+
 /// 官方 `BundleContents.Mutable.tryInsert`，返回装进去的数量。
 pub fn try_insert(bundle: &mut ItemStack, input: &mut ItemStack) -> i32 {
     let Some(mut mutable) = Mutable::of(bundle) else {

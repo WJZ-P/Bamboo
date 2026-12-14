@@ -32,7 +32,7 @@ const MAX_CHARGES: i32 = 4;
 /// `RespawnAnchorBlock.canSetSpawn`: `RESPAWN_ANCHOR_WORKS` here, i.e. the dimension
 /// layer (true only in the Nether).
 pub fn can_set_spawn(world: &World, _pos: BlockPos) -> bool {
-    world.dimension().attributes.respawn_anchor_works
+    world.respawn_anchor_works()
 }
 
 /// `canBeCharged`。

@@ -20,7 +20,8 @@ fn spawn(
     group: &mut Option<SpawnGroup>,
 ) -> Entity {
     let mut entity = Entity::by_mob_type(kind, Vec3::default());
-    finalize(kind, &mut entity, biome, random, group);
+    let context = spawn::FixedSpawnContext::biome(biome);
+    finalize(kind, &mut entity, &context, random, group);
     entity
 }
 

@@ -180,7 +180,7 @@ struct PieceState {
 
 struct Placer<'a> {
     pools: &'a TemplatePools,
-    generator: &'a Generator<'a>,
+    generator: &'a Generator,
     random: &'a WorldgenRandom,
     config: &'a JigsawConfig,
     aliases: &'a PoolAliasLookup,
@@ -196,7 +196,7 @@ struct Placer<'a> {
 pub fn add_pieces(
     config: &JigsawConfig,
     pools: &TemplatePools,
-    generator: &Generator<'_>,
+    generator: &Generator,
     allowed: &HashSet<String>,
     dims: (i32, i32, i32),
     seed: i64,
@@ -219,7 +219,7 @@ pub fn add_pieces(
 pub fn add_command_pieces(
     config: &JigsawConfig,
     pools: &TemplatePools,
-    generator: &Generator<'_>,
+    generator: &Generator,
     dims: (i32, i32, i32),
     seed: i64,
     position: (i32, i32, i32),
@@ -246,7 +246,7 @@ fn expand_pieces(
     point: super::GenerationPoint,
     config: &JigsawConfig,
     pools: &TemplatePools,
-    generator: &Generator<'_>,
+    generator: &Generator,
     dims: (i32, i32, i32),
     random: &WorldgenRandom,
 ) -> Result<StructurePieces, String> {

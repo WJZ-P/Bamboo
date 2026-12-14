@@ -30,7 +30,11 @@ pub(super) fn get(
     z: i32,
     terrain: &Arc<GeneratedChunk>,
 ) -> Result<Arc<LightChunk>, String> {
-    CACHE.get_or_compute(config, x, z, terrain, || {
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&CACHE, |world| &world.light);
+    cache.get_or_compute(config, x, z, terrain, || {
         let _scope = mc_bamboo_core::scope_profile::scope("light.base");
         LightChunk::from_layers(terrain.level_height(), &terrain.blocks)
     })

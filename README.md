@@ -308,8 +308,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   世界边界用 `WorldBorder::export_settings` / `restore`（`restore` 传存档里的游戏时间）
   写到官方按维度存放的 `dimensions/minecraft/overworld/data/minecraft/world_border.dat`，
   启动时读回；`data/minecraft/world_clocks.dat` 用官方 `PackedClockStates.CODEC`
-  写主世界和末地的两份世界时钟（`total_ticks` / `partial_tick` / `rate` / `paused`），
-  启动时按官方 `ServerClockManager.init` 读回，昼夜时间也接着走。新世界主世界和末地时钟都用官方
+  按注册表键写主世界、末地和数据包新增的世界时钟（`total_ticks` / `partial_tick` / `rate` / `paused`），
+  启动时按官方 `ServerClockManager.init` 读回，昼夜时间也接着走。新世界的各个时钟都用官方
   初值（0 刻、流速 1、不暂停），每刻按官方 `ServerClockManager.tick` 推进，`advance_time`
   规则为假时冻结（游戏时间仍照常加一）；`/time set`/`add`/`pause`/`resume`/`rate`/时间标记、
   时间线和 `query` 都挂在正确的时钟上。
@@ -453,7 +453,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - **下界和末地自然刷怪**：按当前维度、岛上的玩家和实体计算上限，从群系表选生物并应用刷怪花费。刷怪起点的高度从维度底部抽到世界表面高度图的首个空位。要塞先查脚下是下界砖且位于总包围盒内的位置，再查结构件覆盖。主世界的下界传送门随机刻可能刷出僵尸猪灵，其自身和骑乘的鸡获得传送门冷却。
 - **已知限制**：玩家死亡时，`forgive_dead_players` 让死亡方块向外扩 32 格水平、10 格竖直范围内记着该玩家的中立生物消气；猪灵通过独立的大脑行为处理目标死亡；读档时先在本维度、再到其余已加载维度按 `angry_at` 查找活物（非玩家实体走维度 UUID 登记表），当场设目标；未找到时保留仇恨 UUID。`/summon`、刷怪蛋和刷怪笼带的 `angry_at` 只在生成处所在的岛（命令借到的岛）里找，不跨维度。后续 AI 仅能看到本岛目标，远端目标进入本岛后可重新获得；困难难度下僵尸一系受伤后按增援属性抽取概率，在最多 50 个候选位置尝试生成同种增援，成功后扣减双方增援属性。
 
-- **硫磺方块怪**：`/summon minecraft:sulfur_cube` 和硫磺方块怪刷怪蛋；`MONSTER` 类别，`sized(0.49, 0.49)` 按大小 1 / 2 缩放，生命 `4 × 大小`，`sulfur_caves` 群系刷怪表首项（权重 100，一组 2–4 只）。照 26.3 字节码把 `SulfurCubeArchetypes.bootstrap` 的 12 个原型接进来了：吞下 `#sulfur_cube_swallowable` 的方块后按物品标签重算击退抗性 / 弹性 / 摩擦 / 空气阻力修饰、浮力、爆炸数据、接触伤害、击退力度和声音；装了方块就不再跳也不再自由转头，竖直空气阻力改走 0.91。原型表里只有 explosive（TNT）会爆炸（威力 3、引信 120、不引火），只有 hot（岩浆块）会造成 1 点 `sulfur_cube_hot` 接触伤害。点燃走火焰 / 着火箭、爆炸伤害和脚下红石信号三条路径，是否爆炸受 `tnt_explodes` 控制，是否破坏方块看 `mob_griefing`；掉落按 TNT 的衰减规则（默认不衰减）。右键可喂食幼崽、点燃、剪下方块（100 刻捡物冷却）、吞下物品；发射器前方一格的第一只会吞下可吞物品；`SulfurCubeContent` 组件与 BODY 装备槽互转。`MAX_FUSE`(19) / `FROM_BUCKET`(20) 两项元数据从官方 jar 导出并同步，`pickup_timer` / `from_bucket` / `fuse` / `Size` / `wasOnGround` 存档。对拍：`mob-oracle --only sulfur_cube_` 5 个逐刻场景（跳跃、吞物品、HOT、爆炸原型、120 刻引信，共 370 刻）+ 8 个 `saveWithoutId` 往返，除 12 处已知三角函数表末位差外 0 不一致；`--break-self-test sulfur_cube_fuse` / `sulfur_cube_size` / `sulfur_cube_body` 三处都报不一致；`mob-oracle --only sulfur_cube`（`natural_spawn` 的四个硫磺洞穴夹具：暗处 / 白天 / 强光 / 和平，24 例 96 刻 176 只）0 不一致；`chunk-content java` 三个新存档用例全过。**已知限制**：`SulfurCubeArchetype` 是官方可覆盖的同步注册表，Bamboo 只建模写死的 12 个缺省原型，数据包自定义原型不生效；`playerPush` 的玩家速度冲量、`knockback` 的三个角度/力度变换函数、原型 hit / push 声音的音量阈值与冷却、浮水（`travelInFluid` 的正弦上浮）、`maxUpStep = 0`、`canFreeze`、`requiresCustomPersistence` 的装桶 / 装方块分支、桶装时的 `SulfurCubeContent` / `bucket_entity_data` 复制、`SulfurCubeContent` 的 tooltip 和 `CubeMobPredicate` 都未做；`SearchForItemsGoal` / `TemptGoal` 只按官方注册顺序和标志位占位（会根据附近掉落物 / 玩家手里的物品设方向，但没有逐刻对拍）；吞着方块时 `#sulfur_cube_with_block_immune_to` 里的伤害（箭、近战、摔落、爆炸等）照 `hurtServer` 不掉血、只按 `dealDefaultKnockback` 击退并算命中；死亡分裂固定 2 只幼年，未对拍；爆炸的 level random 取数在官方假世界里会因方块列表洗牌而多取数，引信场景最后 6 刻不比 level random。
+- **硫磺方块怪**：`/summon minecraft:sulfur_cube` 和硫磺方块怪刷怪蛋；`MONSTER` 类别，`sized(0.49, 0.49)` 按大小 1 / 2 缩放，生命 `4 × 大小`，`sulfur_caves` 群系刷怪表首项（权重 100，一组 2–4 只）。照 26.3 字节码把 `SulfurCubeArchetypes.bootstrap` 的 12 个原型接进来了：吞下 `#sulfur_cube_swallowable` 的方块后按物品标签重算击退抗性 / 弹性 / 摩擦 / 空气阻力修饰、浮力、爆炸数据、接触伤害、击退力度和声音；装了方块就不再跳也不再自由转头，竖直空气阻力改走 0.91。内置表里只有 explosive（TNT）会爆炸（威力 3、引信 120、不引火），只有 hot（岩浆块）会造成 1 点 `sulfur_cube_hot` 接触伤害。点燃走火焰 / 着火箭、爆炸伤害和脚下红石信号三条路径，是否爆炸受 `tnt_explodes` 控制，是否破坏方块看 `mob_griefing`；掉落按 TNT 的衰减规则（默认不衰减）。右键可喂食幼崽、点燃、剪下方块（100 刻捡物冷却）、吞下物品；发射器前方一格的第一只会吞下可吞物品；`SulfurCubeContent` 组件与 BODY 装备槽互转。`MAX_FUSE`(19) / `FROM_BUCKET`(20) 两项元数据从官方 jar 导出并同步，`pickup_timer` / `from_bucket` / `fuse` / `Size` / `wasOnGround` 存档。对拍：`mob-oracle --only sulfur_cube_` 5 个逐刻场景（跳跃、吞物品、HOT、爆炸原型、120 刻引信，共 370 刻）+ 8 个 `saveWithoutId` 往返，除 12 处已知三角函数表末位差外 0 不一致；`--break-self-test sulfur_cube_fuse` / `sulfur_cube_size` / `sulfur_cube_body` 三处都报不一致；`mob-oracle --only sulfur_cube`（`natural_spawn` 的四个硫磺洞穴夹具：暗处 / 白天 / 强光 / 和平，24 例 96 刻 176 只）0 不一致；`chunk-content java` 三个新存档用例全过。开世界时按包冻结并同步 `sulfur_cube_archetype`，吞入方块和读档时按本世界的表匹配原型。玩家推挤、伤害免疫、默认和额外击退、碰撞音量阈值与冷却已接入。**已知限制**：浮水（`travelInFluid` 的正弦上浮）、`maxUpStep = 0`、`canFreeze`、`requiresCustomPersistence` 的装桶 / 装方块分支、桶装时的 `SulfurCubeContent` / `bucket_entity_data` 复制、`SulfurCubeContent` 的 tooltip 和 `CubeMobPredicate` 都未做；`SearchForItemsGoal` / `TemptGoal` 只按官方注册顺序和标志位占位（会根据附近掉落物 / 玩家手里的物品设方向，但没有逐刻对拍）；死亡分裂固定 2 只幼年，未对拍；爆炸的 level random 取数在官方假世界里会因方块列表洗牌而多取数，引信场景最后 6 刻不比 level random。
 - **焦骸和尸壳骆驼**：`/summon minecraft:parched` / `minecraft:camel_husk`、两种刷怪蛋、沙漠刷怪表（`parched` 权重 50、一组 4 只）都能生成焦骸；尸壳骆驼由尸壳自然生成时按官方 `Husk.finalizeSpawn` 带出。焦骸是第四种 `AbstractSkeleton`：16 血、射击间隔 70 刻（困难 50 刻）、箭带 600 刻虚弱（`potion_contents` 自定义效果，箭的颜色随之同步）、四种 `entity.parched.*` 音效、对虚弱免疫（`canBeAffected`），目标 / 装备 / 日晒 / `entities/parched`（含玩家击杀才掉的虚弱药水箭）/ 存档都复用骷髅一支。自然生成照 `SpawnPlacements` 的 `ON_GROUND` + `Monster.checkSurfaceMonstersSpawnRules`（黑暗且看得见天）。尸壳骆驼共享 `Camel` 的属性、姿势状态机、冲刺、大脑、坐骑交互和存档（`LastPoseTick`）：`MONSTER` 类别、按距离消失、`#camel_husk_food`（兔脚）、不能繁殖 / 求爱 / 当幼崽、环境 / 受伤 / 死亡 / 脚步四种 `entity.camel_husk.*` 音效，`entities/camel_husk` 掉 2–3 块腐肉。玩家能按骆驼那一套骑上去（`CamelHusk.interact` 先 `setPersistenceRequired()` 再走 `Camel.interact`），但第一位乘客是生物时 `isMobControlled()` 为真，控制权归骑手。尸壳的三人组按字节码逐位对齐：僵尸链之后第二次捡物判定 → `HuskGroupData`（每个非空组都重新包一层，所以同组第二只还会再试）→ 生成盒 `noCollision` → `nextFloat() < 0.1` 拿铁矛 → `CamelHusk(NATURAL)` 与 `Parched(NATURAL)` 依次构造并跑 `finalizeSpawn` → 尸壳 `startRiding(force=true)`、焦骸 `startRiding` 同骑一头，随机数抽取顺序与官方一致。对拍：`mob-oracle --only parched_bow_`（2 例 201 刻逐刻比箭、包和玩家虚弱）、`--only parched_burn_`（白天着火掉血 / 夜里安全，带覆盖断言）、`--only camel_husk_ride`（80 刻静止三人骑乘）、`--only husk_jockey`（21 例命中 / 玻璃顶挡住 / 同组复用，逐位比世界随机源和实体表）、`--only natural_spawn` 的四个沙漠夹具（26 只焦骸）、`chunk-content java` 的四题存档重存 + 三人组 `Passengers` 树（565 项全过）；三处改坏确认 `--break-self-test parched_arrow` / `camel_husk_ride` / `husk_jockey` 都会报不一致。**已知限制**：骆驼坐下 / 换姿势时 `Camel.getPassengerAttachmentPoint` 的动画偏移没有建模，只实现站直且不在过渡的分支，静止骑乘夹具用 `noAi` + 固定 `gameTime` 避开；尸壳骆驼构造时的朝向来自官方不带种子的实体随机源，`husk_jockey` 夹具对这一列两边都记 0；骆驼的 `DASH` / `LAST_POSE_CHANGE_TICK` 同步沿用普通骆驼的既有实现；`CamelHusk.chargeSpeedModifier = 4.0`、沙地脚步声 `entity.camel_husk.step_sand`、冲刺 / 吃食 / 鞍具 / 起坐声、拴绳 `canBeLeashed()` 以及「第一名乘客是玩家还是生物」的交互差异都没有单独对拍。
 - **溺尸**：`/summon minecraft:drowned` 和溺尸刷怪蛋；属性是僵尸那一套加 `STEP_HEIGHT = 1.0`。两栖寻路照 `AmphibiousPathNavigation` / `AmphibiousNodeEvaluator`：寻路恒可重算，水里贴着阻挡方块算水边、水里多出上下两个竖直水邻格，求值器在水里的起点换成碰撞盒最小角；在液体中，导航可用忽略流体的碰撞形状射线提前推进到下一节点；代价覆盖照官方只在一次搜索期间生效（水 0、走地 6、水边 4，搜索开始临时改、结束还原，生物身上常驻的只有水 0，否则 `GoalUtils.hasMalus` 会把随机漫游的落点全拒掉）；`canFloat` 对溺尸不生效，入水跳跃仍是 0.3。身体碰水且想游时，`DrownedMoveControl` 直接朝目标加速；上一刻的眼部流体检测也在水里时，`travelInWater` 才走 0.01 的相对移动并每刻乘 0.9。游泳的共享标志（index 0 第 4 位）随 `updateSwimming` 同步。白天的目标只算暗处或水里的玩家。目标列表按官方顺序（玩家、村民、铁傀儡、美西螈、陆地幼年海龟）。自然生成照 `Drowned.checkDrownedSpawnRules`：脚下是水、海平面 5 格以下 1/40（`#more_frequent_drowned_spawns` 群系 1/15），放置类型是 `IN_WATER`。白天在岸上会找水（`DrownedGoToWaterGoal`），夜里在水下会朝海平面游（`DrownedSwimUpGoal`），夜里泡在近海面水里会找岸边（`DrownedGoToBeachGoal`，倒计时取 `nextInt(200)`）。生成时 3% 副手鹦鹉螺壳，`nextFloat() > 0.9` 时 `nextInt(16)` 小于 10 拿三叉戟、否则钓鱼竿（不拿盔甲）。僵尸眼睛在水里连续 600 刻后开始溺水转化（同步 index 18），再过 300 刻变成溺尸并跑 `handleAttributes`、播 1040 号世界事件；`DrownedConversionTime` / `InWaterTime` 存盘。溺尸在 `#can_breathe_under_water` 里，泡水不掉空气。战利品走 `entities/drowned`；战利品表对拍 64 题、0 排除、0 不一致（不含装备掉落）。`mob-oracle --only drowned_spawn` 覆盖固定两区块的深海、浅海、浅河和强光浅河，34 例 136 刻、15 次实际生成、0 不一致；溺尸的生成盒允许液体，但仍检查实体遮挡。`mob-oracle --only drowned_`（夜间平地追击、水中追击、向海平面上浮）3 例 200 刻 0 不一致，逐刻比较位置、速度、路径、游泳标志和随机源。已知限制：`DrownedTridentAttackGoal` 已接上真的怪物三叉戟投掷（`RangedAttackGoal(this, 1.0, 40, 10.0f)`：视线 / 10 格射程 / 40 刻间隔、按 `spawnProjectileUsingShoot` 的 `dy + 水平距离 * 0.2` 瞄准、怪物拾取 `DISALLOWED`、`mob-oracle --only trident_drowned` 逐刻对拍 0 不一致），拿三叉戟的溺尸在 10 格内走远程、否则走近战；僵尸鹦鹉螺坐骑已经建模并会真的生成（见「鹦鹉螺」一节），逐刻对拍覆盖了静止骑乘；尚未对拍真实海洋群系混合刷怪表、装备掉落和存档 NBT；两种水中场景是静水夹具，没有覆盖跨越水面、流动水或上岸；海平面由 `Level::sea_level()` 给（噪声世界 63、超平坦 -63）。白天找水的 10 次尝试里 Bamboo 和官方的目标搜索顺序也可能不同。
 - **女巫**：`/summon minecraft:witch` 和刷怪蛋；生命 26、移速 0.25。`Witch.aiStep` 的四支选药（水下呼吸、抗火、治疗、速度）按官方顺序各抽一次 `nextFloat`，喝药时主手换成药水、`usingTime = 32`、移速 -0.25；喝完后清空主手、按物品组件挂上效果，瞬时治疗在效果刻生效；喝药标志是 index 17 的布尔元数据。每 60 刻朝目标扔一瓶喷溅药水：选药照 `Witch.performRangedAttack` 的短路顺序（袭击者按血量给治疗 / 再生并清目标；8 格外且无缓慢给缓慢；血量 ≥ 8 且无中毒给剧毒；3 格内、无虚弱且 25% 概率给虚弱；否则瞬间伤害，只有虚弱一支取 `nextFloat`），提前量按目标速度算。喷溅药水是新的投掷物实体，飞行物理和鸡蛋同一条 `ThrowableProjectile`（重力 0.05），命中后按 `ThrownSplashPotion.onHitAsPotion` 的 4 格水平 / 2 格竖直范围、`computeMargin` 与距离衰减分效果：瞬时治疗 / 伤害按 `(int)(scale * base + 0.5)` 取整并对亡灵反转，其余按 `scale * duration * durationScale + 0.5` 挂上（20 刻以内不挂），跳过有免疫标签的效果；命中实体不再打额外的 0 点 `thrown` 伤害，改用 `indirectMagic` 伤害源击退；广播 2002 / 2007 和 1053 / 1054 号世界事件。魔法、间接魔法和荆棘伤害只吃 15%，自己打自己为 0。战利品走 `entities/witch`。四种自饮药水有 `mob-oracle --only witch_drink`（3 例 268 刻 0 不一致）；投掷有 `mob-oracle --only witch_throw`（远距离缓慢 / 剧毒 / 瞬间伤害、近距离虚弱与自身溅射免疫、对牛（受伤）和僵尸（亡灵被治疗）的范围效果，3 例 553 刻逐刻比位置、血量、效果时长、等级事件和随机源，0 不一致）；普通自然生成按原版群系表和怪物登场规则（`mob-oracle --only witch_spawn`：18 例 72 刻 0 不一致）。已知限制：袭击框架已有（见「袭击」一节），`Raider` 的四个通用目标已按官方实现（穿过村庄、捡队长旗帜、庆祝、寻路到袭击），治疗袭击者目标仍只占顺序（后者照样每刻抽一次 `nextBoolean`）；喷溅水瓶、滞留药水和区域效果云见「投掷药水、附魔之瓶和区域效果云」一节；女巫小屋可生成女巫；音爆、魔法、间接魔法和荆棘伤害均乘 0.15。
@@ -520,7 +520,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - `/summon minecraft:wolf` 和狼刷怪蛋生成狼：`finalizeSpawn` 按 `wolf_variant` 的群系条件选品种（森林、草原、丛林、恶地等八种，其余苍白狼），七种叫声随机一种。野狼闲逛、讨食（盯着拿骨头或肉的玩家歪头）、追兔子和狐狸、打骷髅；被打后记仇 20–39 秒并呼叫附近同主人的狼一起上，仇恨按 `anger_end_time` / `angry_at` 存盘和同步。骨头驯服（狼自己的随机源 1/3，事件 7/6），驯服后最大生命 40、回满并坐下；主人空手右键切换坐下/起身；喂肉按营养值的两倍回血；染料换项圈色；离主人 10 格以上跟随、12 格以上瞬移到主人身边（恐慌时也会瞬移）；主人被打或主人打了谁，没坐着的狼去咬（玩家的 `lastHurtByMob` / `lastHurtMob` 由游戏层记录）；驯服的狼咬死的东西算主人的。两只驯服、发情、没坐着的狼繁殖，幼崽继承主人，项圈色按合成配方混色。淋雨或下水变湿，上岸后抖水（事件 8/56）。存档写 `Owner`、`Sitting`、`CollarColor`、`variant`、`sound_variant`、`anger_end_time`、`angry_at`，网络同步驯服标志、主人、讨食、项圈、仇恨结束时刻、品种和叫声（尾巴高度由客户端按同步的血量算）。`mob-oracle --only wolf_` 12 个场景逐刻 0 不一致，`loot-oracle --entity-table minecraft:entities/wolf` 0 不一致。
 - **狼的已知限制**：狼铠已接上：主人右键给成年驯服的狼穿上（BODY 槽 + 必掉 + 装备声）、剪刀脱下、犰狳鳞甲修（`maxDamage * 0.125` = 8 点，创造模式也扣），染色走物品的 `dyed_color` 组件；`Wolf.actuallyHurt` 吸收伤害（扣 `ceil(amount)` 点耐久、不掉血、`Crackiness.WOLF_ARMOR` 四阶段开裂声 + 20 个带物品参数的 ITEM 粒子、破损事件 65），`hurtArmor` 只处理 BODY 槽。发射器照官方 `Mob.canDispenserEquipIntoSlot`（狼没有覆写，只看 `canPickUpLoot`）只给能捡东西的狼穿铠，普通的狼前面打出的狼铠会掉在地上（`mob-oracle --only dispenser_mob_wolf` 三题）。狼铠随通用 `equipment` / `drop_chances` 存盘、走 `set_equipment` 同步；`mob-oracle --only wolf_armor_` 3 个逐刻场景（穿铠 / 挨打开裂 / 鳞甲修）+ 2 处改坏 0 不一致。狼铠破损时客户端收到事件 65 后播放物品的 `break_sound`。普通护甲减伤路径按伤害的四分之一（至少 1 点）磨损 BODY 槽。开启 `universal_anger` 时，玩家攻击会让狼及附近同类对所有玩家生气；玩家死亡时按 `forgive_dead_players` 和死亡范围原谅；读盘时按 `angry_at` 恢复目标，旧版 `AngerTime` 按当前游戏时刻换算。已知限制：按名字存的旧主人（`OldUsersConverter`）不转换；开启 `showDeathMessages` 时，驯服的狼死亡会私发系统聊天给主人，摔落助攻和命名武器取自战斗记录；成功驯服时触发 `tame_animal`；野狼会追羊（`wolf_hunt_sheep` 场景逐刻对拍过）；狼躲羊驼（`WolfAvoidEntityGoal` 按羊驼力量）、羊驼打野狼（`LlamaAttackWolfGoal` 四分之一跟随距离）和「保护主人时排除驯服马科」（`Wolf.wantsToAttack`）都已接入，但这三条没有专属逐刻对拍场景，只过回归场景；`unableToMoveToOwner` 同时检查拴绳和骑乘状态；主人只按玩家找；主人射中活体也会更新攻击记忆，狼的护主目标可读到它；生物被玩家推开时只算生物那一半，推挤顺序按「先玩家后生物」，和官方实体分区的顺序可能不同；`CollarColor` 只认字节标签；两只狼繁殖没有逐刻对拍（夹具只比场景原有的生物，幼崽不在比对范围里），试做过的繁殖场景从第 162 刻起位置发散（官方停在同伴旁边、Bamboo 继续走了约 0.15 格），原因没查。
 - 狼带来的公共机制：`entity/mob/tame.rs`（可驯服动物：驯服 / 坐下 / 跟随主人 / 保护主人 / 瞬移，猫和鹦鹉可以直接用）、游戏层 `player_combat_memory.rs`（玩家的 `lastHurtByMob` / `lastHurtMob`）、生物被重叠的玩家推开、兔子 / 狐狸 / 骷髅躲狼、动物同步攻击性位。
-- **兔子、狐狸、狼的自然生成**：三种都接进了运行时自然刷怪和生成期刷怪。刷怪规则是各自的方块标签（`#rabbits_spawnable_on` / `#foxes_spawnable_on` / `#wolves_spawnable_on`）加原始亮度 > 8；狐狸的放置方式是 `NO_RESTRICTIONS`，狼一簇最多 8 只。`finalizeSpawn` 的组数据在 `entity/mob/wild_spawn.rs`：兔子一组共用第一只的品种、第二只起都是幼崽（`RabbitGroupData`，幼年概率 1.0，那一次 `nextFloat` 照取）；狐狸一组共用品种、第三只起是幼崽（`FoxGroupData`）；狼群共用品种、叫声各抽各的、不生幼崽（`WolfPackData`）。`MobType::by_entity_type` 现在认所有建模了的动物，所以猪、羊、鸡也真的会自然刷出来（之前只有牛）。`mob-oracle --only gen_spawn` 加了针叶林和雪地针叶林场景（7000 例：类型、坐标、朝向、幼年、左撇子、品种、狼的叫声、狐狸叼的物品，0 不一致；另要求牛、猪、羊、鸡都实际比到生成品种），`--only natural_spawn` 加了猪、羊、鸡和三种野生动物的场景（整组 252 例 1008 刻 0 不一致）。**已知限制**：品种的群系条件（兔子的两个群系标签、狐狸的雪地标签、狼的八条）是照官方手写的，数据包改了不会跟；对拍用的是公式地形和固定群系，没有拿官方真实世界逐区块比过。
+- **兔子、狐狸、狼的自然生成**：三种都接进了运行时自然刷怪和生成期刷怪。刷怪规则是各自的方块标签（`#rabbits_spawnable_on` / `#foxes_spawnable_on` / `#wolves_spawnable_on`）加原始亮度 > 8；狐狸的放置方式是 `NO_RESTRICTIONS`，狼一簇最多 8 只。`finalizeSpawn` 的组数据在 `entity/mob/wild_spawn.rs`：兔子一组共用第一只的品种、第二只起都是幼崽（`RabbitGroupData`，幼年概率 1.0，那一次 `nextFloat` 照取）；狐狸一组共用品种、第三只起是幼崽（`FoxGroupData`）；狼群共用品种、叫声各抽各的、不生幼崽（`WolfPackData`）。`MobType::by_entity_type` 现在认所有建模了的动物，所以猪、羊、鸡也真的会自然刷出来（之前只有牛）。`mob-oracle --only gen_spawn` 加了针叶林和雪地针叶林场景（7000 例：类型、坐标、朝向、幼年、左撇子、品种、狼的叫声、狐狸叼的物品，0 不一致；另要求牛、猪、羊、鸡都实际比到生成品种），`--only natural_spawn` 加了猪、羊、鸡和三种野生动物的场景（整组 252 例 1008 刻 0 不一致）。兔子的白色、金色条件和狐狸的雪地条件读当前世界的群系标签，狼按本世界的 `wolf_variant` 生成条件挑选。**对拍范围**：使用公式地形和固定群系，没有拿官方真实世界逐区块比过。
 - 马、驴、骡、羊驼（`entity/mob/equine*`）：`/summon` 和刷怪蛋按官方 `finalizeSpawn` 随机血量、速度、跳跃、花色和羊驼力量；繁殖按 `createOffspringAttribute` 遗传三项属性，马和驴生骡；吃草、甩尾、自然回血、扬蹄（`RandomStandGoal`、受伤 1/3 概率）、不爬梯子和藤蔓（`AbstractHorse.onClimbable` 恒假）、官方目标表；喂食加脾气、驯服后的发情，没驯服时拿东西右键发脾气，驴骡羊驼装箱子（发射器也能给前方一格里驯服、没箱子的驴骡羊驼装上，不出声；没有就照默认抛出），鞍、马铠和羊驼地毯，幼马走 `interactOn` 的兜底也能套鞍；剪刀右键卸下穿戴的装备（`Mob.attemptToShearEquipment`，按 `EquipmentSlot.VALUES` 顺序先身体后鞍、在 `PASSENGER` 附着点均值处掉落、播组件里的 `shearing_sound`、生存扣 1 耐久并受绑定诅咒限制，潜行或被骑时跳过）；潜行右键驯服的个体打开坐骑物品栏（`mount_screen_open` + `HorseInventoryMenu` 的鞍、身体、箱子格和 Shift 点击路由，穿装备时照官方两次 `onEquipItem`）；马、驴、骡摔落超过 1 格播落地声；脚步按官方 `playStepSound` 取脚下方块的声音类型（上面盖着雪层算雪，木头是 `horse.step_wood`），被骑着的马按 `gallopSoundCounter` 在前五步后每三步播奔跑步声（每次用马自己的随机源判定 1/10 的喷气声），羊驼恒为 `llama.step`；羊驼被打后回击（`LlamaHurtByTargetGoal` + `RangedAttackGoal`），吐出 `llama_spit` 实体（飞行、命中扣 1 点、存档 NBT 和同步包按官方），吐一口就停；繁殖出生标记 `Bred` 的幼崽按 `followMommy` 给最近的同类算路径；死亡掉落战利品表、鞍、马铠、地毯、箱子和箱子里的东西；实体元数据、存档 NBT 都按官方。对拍：`mob-oracle --only equine`（生成、繁殖、含剪刀的 504 题交互、40 题死亡、12 题存档往返，共 684 题，含 `set_entity_data` 字节）、`--only zombie_equine`（22 个逐刻场景，含 4 个甩人、4 个当场驯服、以及羊驼近距锁定野狼 / 远距不锁定而野狼躲羊驼 2 个场景）和 `--only llama_spit`（2 个 160 刻的吐口水场景，逐刻比羊驼、口水和玩家血量，以及口水的同步包）；口水的存档在 `chunk-content` 里和官方逐键比。
 - **马科的已知限制**：**骑乘只做了一部分**——右键成年个体上马、未驯服的马科会乱跑并按脾气判定驯服（失败则甩下骑手并加 5 点脾气）、潜行下马、下马时按官方 `getDismountLocationForPassenger`（含 `DismountHelper.canDismountTo` 世界边界检查）在载具两侧找落脚点、下车后 60 刻内不能再上（`boardingCooldown`）、`set_passengers` 同步、骑手位置跟随载具（含扬蹄 `standAnimO` 偏移）、载具位置由客户端的 `move_vehicle` 决定、`start_riding_jump` 的扬蹄和跳跃声、骑乘时按物品栏键打开坐骑物品栏（`OPEN_INVENTORY`）都在。载具位置按官方 `handleMoveVehicle` 校验：夹取、`wrapDegrees`、100 平方格的「移动太快」、`move(MoverType.PLAYER)` 的方块扫掠、和包里位置 0.25 格的 `moved wrongly` 容差，以及 `noCollision(oldAABB)` 的放行分支。没上鞍的载具能骑，但控制权不在客户端（`tickPlayer` 只在 `getControllingPassenger()` 是自己时才记 `lastVehicle`），位置由它自己的 AI 决定，`move_vehicle` 报的位置按「超过一格或离上次重置 20 刻」发回去。新撞上方块或有碰撞的实体时拉回载具。服务端按移动距离播放脚步声、发出振动，着地时结算摔落，持续悬空时按重力阈值踢出骑手。发射器可给驯服马科装备适用的鞍、马铠或地毯（骆驼的 `isTamed` 恒真，不看驯服标志）；不是第一刻的坐骑穿上时照 `onEquipItem` 放装备声并发 `EQUIP`。其余生物照 `Mob.canDispenserEquipIntoSlot` 只在 `canPickUpLoot` 时接受发射器的装备（会捡东西的僵尸能戴上打出来的头盔，狐狸、海豚、熊猫只认主手，悦灵一律不接），`mob-oracle --only dispenser_mob_` 覆盖狼、僵尸、驴装箱子和铜傀儡剪天线。跳跃本身由客户端模拟，服务端只播声音和扬蹄（和官方服务端一致：官方 `START_RIDING_JUMP` 只调 `AbstractHorse.handleStartJump`，真正的冲量 `tickRidden`→`executeRidersJump` 因 `Player.isClientAuthoritative()` 恒真、`isLocalInstanceAuthoritative()` 在服务端为假而只在客户端算；`playerJumpPendingScale` / `allowStandSliding` / `getRiddenInput` 是客户端权威的内部量，Bamboo 服务端不建模，位置由 `move_vehicle` 提供，无玩家可感知差异）。坐骑物品栏的点击逻辑和官方 `HorseInventoryMenu` 逐题对拍（`menu` 里 30 道马 / 驴 / 骡 / 羊驼 / 骷髅马题，含带箱子、未驯服、幼年，开头固定把鞍和身体装备快速移动、手放进两格，0 不一致）；鞍位和身体位不看绑定诅咒（和玩家盔甲槽一样；剪刀卸装已按官方看绑定诅咒），交互距离按属性默认值加创造模式修饰算，不读玩家被命令改过的属性。马摔落时先发自身落地声，造成摔落伤害时依次结算坐骑与乘客，再发脚下方块的落地声。羊驼按自身的高度阈值结算。羊驼和行商羊驼可跟随拴住的同类组成商队，链接不存档。精确模式下后处理的羊驼当刻可接上新队尾；并行模式里两只羊驼同刻选择同一队尾时，先落地者占位，另一只在下次目标调度重选；行商羊驼继承了马科的这些限制，另外它的保护商人目标、不可骑乘和「被拴到别的东西就不消失」还没有逐刻对拍（见下行商羊驼一节）；`LlamaAttackWolfGoal` 和 `WolfAvoidEntityGoal` 已有专属逐刻对拍场景（`zombie_equine_llama_wolf_near` / `_far`），驯服狼保护主人时排除驯服马科（`Wolf.wantsToAttack`）只有单元测试；口水打到方块时和箭一样走方块的 `onProjectileHit`（标靶、钟、紫水晶、垂滴叶、蜡烛、营火、紫颂花、饰纹陶罐、滴水石锥、TNT，见 `behaviour/misc/projectile_hit.rs`）；着火口水每 20 刻的 `onFire` 受伤没建模（口水一碰非空气方块就消失，实际烧不起来）。幼崽拿金蒲公英只看交互那只手。装备音效的种子取自生物随机源的 `nextLong`，但发出的包用的是区域的种子源。存档里 `attributes` 列表的顺序和官方的哈希表顺序不同（读档不看顺序）。
 - **鹦鹉螺 / 僵尸鹦鹉螺**：`/summon minecraft:nautilus` / `minecraft:zombie_nautilus`、两种刷怪蛋、海洋群系的 `nautilus` 刷怪条目（`IN_WATER` 放置、海平面下 5–25 格、下方是水、上方是水方块）、`entities/nautilus` / `entities/zombie_nautilus` 战利品表、`/summon` 和存档往返都接上了。属性照 `AbstractNautilus.createAttributes`（15 血、1.0 移速、3 攻击、0.3 击退抗性；僵尸版 1.1 移速），0.875×0.95、眼高 0.2751、乘客附着点 1.1375；水中用 `WaterBoundPathNavigation` + `SmoothSwimmingMoveControl(85, 10, 0.011F, 0, true)`，`travelInWater` 是 `moveRelative(getSpeed())` + `move(SELF)` + ×0.9，`handleAirSupply` 水里回满、离水每刻掉一、到 -20 受 2 点干死伤害。大脑 `NautilusAi` / `ZombieNautilusAi` 有五个传感器、`core` / `idle` / `fight` 三个活动；鹦鹉螺有 `AnimalPanic(1.6)` 和 `AnimalMakeLove`，僵尸版没有；两者共用 `FollowTemptation`（1.3 / 0.9）、`RandomStroll.swim(1)`、`SetWalkTargetFromLookTarget(1,3)` 和四条进入条件组成的 `FIGHT`。驯服用 `#nautilus_taming_items`（河豚 / 河豚桶，1/3 概率，事件 7/6），繁殖 / 幼年用 `#nautilus_food`（含桶装鱼，喂完交回水桶），没驯服或幼年才能吃；驯服成年、活着时鞍位和 `BODY` 位才可用，鞍 / 五级鹦鹉螺铠甲可由交互、菜单或发射器穿上，潜行右键开 `NautilusInventoryMenu`（两格、没有箱子格），上鞍后玩家能骑，骑手照 `applyEffects` 拿到鹦鹉螺之息（60 刻、环境效果；身上没有就当刻给，有就每 40 游戏刻续一次，单元测试覆盖），冲刺有 40 刻冷却和 `DASH` 元数据。僵尸鹦鹉螺按 `#spawns_coral_variant_zombie_nautilus`（暖水海洋）选 warm / temperate 变种，存 `variant` 键、同步 `ZOMBIE_NAUTILUS_VARIANT`；不能生幼崽。`Drowned.finalizeSpawn` 的自然 / 结构生成分支现在真的排出一只 `ZombieNautilus(JOCKEY)`，照官方把父原因传进 `finalizeSpawn`、按群系标签定变种、结构生成标持久，再由通用乘客名单让溺尸骑上去。对拍：`mob-oracle --only nautilus_` 5 个逐刻场景共 525 刻（游动、大脑结构表、驯服、上鞍、静止骑乘），六处改坏确认（`nautilus_brain` / `tame` / `saddle` / `variant` / `species` / `jockey`）；`chunk-content java` 两题存档往返含主人 / 装备 / `Brain` / 变种；`menu java` 十二题 `NautilusInventoryMenu` 点击；`natural-spawn java` 覆盖 329 条海洋刷怪表里的 `nautilus` 条目。**已知限制**：`ChargeAttack` 只按官方类名占行为表的位置，服务端没有冲撞选目标 / 伤害逻辑，`StartAttacking` 只粗略挑水里的 `#nautilus_hostiles`；`Nautilus.getBreedOffspring` 继承主人只在单元测试里覆盖，没有逐刻繁殖对拍；冲刺（`onPlayerJump` / `executeRidersJump`）、气泡粒子、`BREATH_OF_THE_NAUTILUS` 给骑手补氧气、`getRiddenSpeed` 与 `getRiddenInput` 的客户端权威移动、发射器装鞍 / 铠甲、僵尸鹦鹉螺的日晒保护槽、以及真实海洋群系的混合刷怪产率都没有逐刻对拍（骑乘场景显式对齐生成之后的随机源，也不比生成期那一长串世界随机源取数）。
@@ -678,8 +678,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   都按原始浮点位比较，另比受伤动画、效果、速度和爆炸等包。
   够距按官方 `handleAttack` 的
   `isWithinAttackRange`：实体交互距离（生存 3.0 / 创造 5.0，武器带 `attack_range`
-  组件时读组件）配 3.0 缓冲，量眼睛到目标整个碰撞盒的闭区间距离，并查世界边界
-  （`mainHandItem.isItemEnabled(enabledFeatures())` 的 feature flag 没查）。玩家目标的
+  组件时读组件）配 3.0 缓冲，量眼睛到目标整个碰撞盒的闭区间距离，并查世界边界。
+  26.3 默认特性下，主手物品（含空手）全部允许攻击。对拍逐个检查 1658 个物品和空堆。玩家目标的
   `player_event_hurt_pvp_reach_` 场景检验上界命中和再往外一个浮点值打空，牛的距离由
   `attack_reach_uses_the_entity_interaction_range` 等单测守住；
   横扫候选按主目标的整个碰撞盒 `inflate(1, 0.25, 1)` 与候选碰撞盒相交判定（不是位置
@@ -1112,7 +1112,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   概率、三角洲岩浆边概率、荧石邻居计数），对应对拍都报不一致。
   下界和末地均可通过传送门到达。结构和生成期刷怪见下一条，出生平台、返回传送门和龙战由运行时处理。光照按维度
   高度直接算，下界不建天空光引擎，`gen-light` / `light-pipeline --dimension` 仍是 0 不一致。**已知限制**：FEATURES 阶段的亮度按「邻居都还没点光」算（和主世界现有假设一致），官方
-  真实服务器上邻居先点亮时蘑菇存活可能不同，这是官方自身的生成顺序依赖。`gen-world` /
+  的 `WorldGenRegion` 使用世界的光照引擎，邻居先点亮时蘑菇存活可能不同。要对齐，需随地物任务
+  传入当时邻区块已完成的光照快照，并将光照依赖纳入缓存键。`gen-world` /
   `light-pipeline` 的下界 / 末地题现在也调游戏里同一份代码（分支 `dim-d4`）；`feature-merge` 的逐来源写集
   仍直接调 `mc-bamboo-worldgen` 的真实服务端路径（`dimension_gen.rs`）。
 - **下界和末地的结构、生成期实体与刷怪（纯函数，分支 `nether-end-structures`）**：照 26.3 字节码移植
@@ -1143,8 +1144,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   38.2 / 41.1 ms，`structure_references` 平均 18.1 / 20.6 → 17.6 / 19.0 ms（中位数 8.49 / 9.60 →
   8.33 / 9.11 ms），缓存命中都是 0.000 ms，在噪声范围内。炽足兽和模板生物的
   `finalizeSpawn`（骑手 / 幼年 / 装备）已经接上，见下一条「生成期生物的 `finalizeSpawn`」；
-  **已知限制**：`getAllStructuresAt` 是 `HashMap` 遍历，Bamboo 按结构名顺序查覆盖，只有两个带同类覆盖的结构盖住同一格
-  时才看得出差别；要塞岩浆的流体刻、结构件里的计划刻不建模（不在比较范围）。
+  **已知限制**：官方 `getMobsAt` 按 `getAllStructuresAt` 的哈希表遍历顺序选第一个适用的刷怪覆盖。
+  这里按结构名查，差异限于同一格有多个同类覆盖。对齐需要保留引用插入次序并复现结构键的哈希桶顺序。
+  要塞入口的岩浆等结构件排入的计划刻尚未交付。需要把方块和流体计划刻随结构写入一并收集，
+  合并到区块队列时保留到期时间、优先级、先后顺序和去重规则。
 - **生成期生物的 `finalizeSpawn`（分支 `gen-finalize`）**：结构和生成期刷怪放下的生物照官方在生成区域里跑
   `finalizeSpawn`（`crates/mc-bamboo-game/src/worldgen_finalize.rs`）。模板实体照 `StructureTemplate.placeEntities`
   在放下它的那个区块的 FEATURES 里依次跑 `finalizeSpawn(STRUCTURE)`（只有 jigsaw 结构件的 `SinglePoolElement`
@@ -1169,8 +1172,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   一点点概率，以及村庄的猫按满月抽花色（第 0 刻是满月，黑猫的概率和官方满月夜一样）；② 主世界的区域随机源是
   Xoroshiro，世界随机源只能是 `LegacyRandom`（用区域随机源的第一个 `long` 当种子），所以主世界结构生物的
   取数和官方不同、分布相同；结构件生物和模板实体同在一个区块时，取数先后也和官方按结构件交错的顺序不同；
-  主世界的结构生物只有游戏内单测，没有逐只和官方对拍（官方侧假世界里这些实体是惰性的）；③ 雪屋地下室的村民和
-  僵尸村民（模板实体，官方不 finalize）还没放。
+  主世界的结构生物只有游戏内单测，没有逐只和官方对拍（官方侧假世界里这些实体是惰性的）。
+  雪屋地下室的村民和僵尸村民随模板按旋转支点、校正高度和区块边界放置，不跑 `finalizeSpawn`，保留模板里的牧师职业。
 - **接进游戏**（`docs/worldgen.md`「接进游戏」）：`server.properties` 的 `level-seed` /
   `level-type` / `generator-settings` / `generate-structures` 生效，认 `normal` / `flat` /
   `large_biomes` / `amplified`；`World::build` 对非 flat 世界用 `PipelineKind::Staged` 按
@@ -1235,7 +1238,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   各维度的边界分别保存在 `dimensions/minecraft/<维度>/data/minecraft/world_border.dat`
   （`export_settings` / `restore`，`restore` 传存档里的游戏时间），启动时读回，编码和官方
   `WorldBorder.Settings.CODEC` 对拍。边界伤害的警告遮罩、`BorderStatus.getColor` 由客户端自己算。
-- **世界生成（本轮接入）的已知限制**：`biomes` / `terrain` 阶段接了真生成，`possibleBiomes`、雕刻器的
+- **世界生成的地表和群系边界回归**：`biomes` / `terrain` 阶段接了真生成，`possibleBiomes`、雕刻器的
   `carverBiome` 分支和 `WorldGenRegion` 的 `uncachedBiomeResolver` 已按真实服务端路径逐方块对拍 0 不一致，
   六张高度图逐列、存档里四张 FINAL 高度图位流逐字对拍 0 不一致（见 `docs/worldgen.md`）。
   `terrain` 的地表阶段现在读**相邻区块里 `BIOMES` 阶段成批填好的 quart 群系格**，和官方
@@ -1297,7 +1300,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   不占世界线程（`tick_total` p50 0.12–1.18 ms），但默认 4 线程在 6 个飞行玩家下会积压
   区块（backlog 峰值 436、区块延迟数秒）；计算池默认当时取核数一半夹在 1..=4（2026-11-28 起是 2..=8）（不盲目调高，
   内存吃紧），部署可显式加大，换上真实地物/结构后要重量，见 `docs/worldgen.md`。
-  非空 `BlendingData` 也没做；`Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
+  新旧地形交界还没有混合。官方 `Blender.of` 要检查邻近旧区块并取得或更新 `BlendingData`。
+  对齐需要读写旧区块的混合数据，把邻区块的高度、密度和群系快照交给地形任务。
+  `Beardifier` 的非空密度路径已移植并逐位对拍（见下面 Beardifier 一条），
   `structure_starts` / `structure_references` 由 `terrain` 和 `feature` 阶段按纯函数重算，
   `generate_terrain_stage` 把真实 Beardifier 注进 `finalDensity`（见上面「结构生成」一条）。
   按区块分格插值（官方 `interpolated` 的成批求值）
@@ -1306,15 +1311,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （2026-11-14 按实现更新：`docs/worldgen.md`「还没做」、`docs/performance-optimizations.md` 第 9 节、
   README「区块级对拍」；合并提交 `ae76868`、`9a96b5e`、`9d6e94c`。第二轮 features 接入见
   `docs/worldgen.md`、`docs/worldgen-features-plan.md`、`docs/world-model-design.md` 5.3.1 / 第 16 节）
-- **世界生成数据全进程共用一份**（`op-wgmem`，2026-11-21）：只读的解析结果（噪声、密度函数、
+- **内置世界生成数据全进程共用一份**（`op-wgmem`，2026-11-21）：只读的解析结果（噪声、密度函数、
   群系表、地物 / 结构定义）由 `Worldgen::shared()` 的 `OnceLock` 只解析一次，所有生成线程引用
   同一份 `&'static`，每条线程只留自己的 `Generator` 和随机 / 临时缓冲。群系 R 树 `lastResult`
   （官方 `ThreadLocal`）从 `Cell` 改成「线程 + 表」的线程本地状态，共享数据是 `Sync` 的只读数据；
   `gen-world` / `--through features` / `structure-e2e` 0 不一致、`staged_tests` 1/2/4/8 线程
   逐字节相同。4 / 8 线程闲置 RSS 实测 889 → 700 / 1476 → 1094 MiB（各 3 轮中位数，见
-  `docs/performance-optimizations.md` 第 24 节）。**已知限制**：数据随编译嵌入、进程内只有一份，
-  将来支持运行时换数据包或同进程多份生成数据时 `shared()` 要按实例索引；解析失败的错误会被
-  `OnceLock` 缓存到进程结束（当前内嵌数据恒能解析）。
+  `docs/performance-optimizations.md` 第 24 节）。包修改生成定义时，每次打开世界各自持有只读表、生成器和缓存。
+  同种子也不会串用地形。更换生成定义需要重新打开世界，支持范围见[存档保护](docs/datapack-save-validation.md)。
 - **区块流水线 S0**：`director_pipeline_bench` 的可选 `pipeline-bench` feature 现可拆开世界线程
   的组装、交付、调度与等待，并对比计算池在回执驱动与 50 ms 节拍下的占用。量法、共享机器的
   三轮数据和优化优先级见 [S0 世界线程实测](docs/performance-optimizations.md#32-s0-世界线程实测区分做事空队列与-50-ms-派活节奏2026-11-27)。
@@ -1457,7 +1461,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   状态（不和生成共用、不每次清零），和官方主线程的行为一样，但两边之前问过的东西不同时平局结果可能
   不同；对拍两边都从空状态按同样的顺序查。官方 `getChunk(..., BIOMES, false)` 对票等级够、还没生成
   到 BIOMES 的区块会当场生成再读，Bamboo 把所有没加载的区块都当成没有，直接问群系源（新区块的
-  调色板就是群系源的答案，只有 `/fillbiome` 改过又卸载的区块会不同）。
+  调色板通常就是群系源的答案，`/fillbiome` 改过又卸载的区块可能不同）。
+  对齐需要按加载票交付 BIOMES 阶段的群系格，并让同一线程的查询历史与官方一致。
 - **自然刷怪（本轮接入）**：`NaturalSpawner` 已照官方移植并接进岛的一刻，位置在随机刻之前
   （`ServerChunkCache.tickChunks` 先刷怪再跑随机刻）。群系刷怪表、`MobCategory` 上限和
   `spawn_cost` 由生成器从官方 `Biome` 的 `NATURAL_MOB_SPAWNS` 环境属性导出
@@ -1527,8 +1532,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `clamped_normal`，Java 对拍代理补了 `isWaterAt` / `isInsideBuildHeight` /
   `getBrightness`。`chunkgen` 的 `--ore-only` 已泛化成 `--types ID,ID`（也认
   `--feature-types`）诊断白名单，过滤不动 `features_per_step` 的全局 index。
-  已知限制：`blue_ice` 按 `BlueIceFeature.java` 移植。它要先有相邻的 `packed_ice`
-  （原版来自 `iceberg`，现在已随 main 合入），所以要把它和 `iceberg` 一起放开才比得到：
+  联合对拍时同时选择 `blue_ice` 和 `iceberg`，让冰山先提供蓝冰所需的相邻浮冰（`packed_ice`）。
   `--types minecraft:blue_ice,minecraft:iceberg --chunk -200 117 --scan 3 --seeds 1 --salt 13`
   （种子 0 的 `frozen_ocean`）是 **0 不一致 / 0 skipped**，把 `place` 开头改成写一格 `STONE`
   会报 **54 处**，确认不是空跑。种子 -1 的 `(53,78)` 附近也是 0 不一致。
@@ -1564,13 +1568,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （整列 quart 群系成批扫描 `couldValidBiomeExistOnTopOfChunkCenter`、
   `iterateNoiseColumn` 的四角 `getFirstOccupiedHeight` / `getLowestY` /
   `getMeanFirstOccupiedHeight`、单点 `createResolver` 的 `isValidBiome`）用官方
-  `Structure.GenerationContext` 逐字段对拍：6 种子 × 12 区块，比 52 个结构的合法群系名、
-  360 个高度字段（38 个不同值）、1584 个整列 / 起点群系判定字段、432 个加权序列、
-  288 个「起点 + 选中的结构 + 是否有效」组合字段，共 2716 个比较 0 不一致；反转整列判定、
-  反转起点群系判定两处故意改坏各被抓到并失败，还原后回 0。
-  已知限制：这里的「是否有效」是 `onTopOfChunkCenter` 基线路径的通用群系 / 高度判定，不是
-  `Structure.generate` 的最终有效，组合对拍只覆盖 6 个 `random_spread` 结构集、不含
-  `isStructureChunk` 命中过滤（那是已对拍的 `start_plans` 的职责）。
+  `Structure.GenerationContext` 逐字段对拍。6 种子 × 20 区块，比 52 个结构的合法群系名、
+  600 个高度字段（56 个不同值）、11280 个整列 / 起点群系判定字段、2040 个加权序列、
+  2040 个放置判定和 960 个组合字段，共 16972 个比较，0 不一致。
+  除了原来六个结构集的组合，还对主世界全部 17 个 `random_spread` 结构集用
+  `isStructureChunk` 过滤，15 次命中，10 个区块通过后续中心判定。反转放置判定能抓到差异。
+  中心判定使用 `onTopOfChunkCenter` 的通用群系和高度条件。实际结构起点另由生成流水线核对。
   这批对拍当时是纯函数；后来 `structure_starts` / `structure_references` 已按纯函数重算接进
   Director 流水线（`structure-pipeline` 用官方 `createStructures` / `createReferences` 对拍
   游戏里同一条路径），起点也经 `pipeline::WorldStructureStart` 带上完整结构件列表供放置阶段使用。
@@ -1669,8 +1672,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
     结构件清单、每次调用的写入次数（`STRUCTURE_PLACE_TRACE=1` 时比按顺序的每一次写入）
     和每个写过的位置的最终状态，挖空也比。最终状态里空气家族合并成 `AIR`：
     `ProtoChunk.getBlockState` 对全空气的 section 直接返回 `air`，读不出 `cave_air`。
-  已知限制：布局函数里恶地的 `surfaceHeight` / 府邸的 `startY` 在对拍中仍作为外部输入喂入
-  （前置判定模块已用 `Generator` 的高度原语算出并喂给布局）；jigsaw 与其余旧式结构的结构件
+  独立布局用例传入固定高度。另在 `structure-pipeline` 中从种子 42 算起，核对恶地矿井
+  （-197, -175）的 141 个结构件和林地府邸（-6380, -6052）的 578 个结构件，包括包围盒高度。
+  jigsaw 与其余旧式结构的结构件
   布局和放置后来都已接进 Director：`structure_starts` 从盘上 `structures` 标签恢复或按
   `createStructures` 纯函数重算，`feature` 阶段按引用反查起点、逐个 decoration step 先放
   结构件再放地物，读盘续生成也把 `structures` 标签装回交付盒子（`resume_replay`）。
@@ -1734,7 +1738,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   （`save` 模式报 789/108）。
   这批对拍当时是纯函数 + oracle；现在 `structure_starts` 已由 Director 流水线里的纯函数
   重算驱动（`structure-pipeline` 逐项比官方 `createStructures` / `createReferences`），
-  jigsaw 结构件随 `feature` 阶段的结构分支写进游戏。已知限制：`Piece` 带结构件列表
+  jigsaw 结构件随 `feature` 阶段的结构分支写进游戏。`Piece` 带结构件列表
   （元素、位置、旋转、包围盒、`groundLevelDelta`、junctions、
   `liquid_settings`），方块写入（`placeInChunk` / `postProcess` / processors / 拼图替换 /
   方块实体）属放置那一步，`Piece::to_full_save_piece` 给出 `pool_element` / `rotation` /
@@ -1839,11 +1843,10 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `affectedBox`，以及 NOISE / SURFACE / CARVERS 三个阶段的方块。12 用例（含空、五种
   adjustment、junction、跨区块 / 贴顶贴底边界）共 5,912,076 个比较 0 不一致；
   `--break-self-test` 故意改坏一个 `groundLevelDelta` 报 32 处不一致并失败。
-  **已知限制**：Java 侧的盒是按真实结构尺度构造的代表性输入，覆盖全部 `TerrainAdjustment`，
-  但**不是** `Structure.generate` 跑出来的真实结构起点（本轮不重复实现）。Beardifier 的输入
-  本就只是包围盒 + 调整类型 + 连接点，因此对密度计算是完整逐位对拍；`structure_starts`
-  接进流水线后，`generate_terrain_stage` 从半径 8 的定稿起点 / 引用构造真实 Beardifier
-  注进 `finalDensity`，`structure-e2e` 在村庄 / 前哨 / 要塞等定点区块逐方块比过这条路径。
+  独立密度用例用代表性包围盒覆盖全部 `TerrainAdjustment`。另在 `structure-pipeline` 中用真实起点和引用，
+  让官方 `Beardifier.forStructuresInChunk` 从 `StructureManager` 收集结构件和连接点，再逐格比较
+  `sampleValue` 的原始位模式及 CARVERS 方块。32 个区块中共比 3145728 个样本，114904 个非零，
+  0 不一致，包含村庄起点和相邻区块。把采样位置上移一格会报错。
   `structure-pipeline --only beardifier` 用官方 `StructureManager` 生成真实引用，直接比较
   `forStructuresInChunk` 收集的有序结构件、连接点和影响范围。16 个区块共 333 个刚性结构件、
   713 个连接点、3 个空结果，96 项比较 0 差异，故意改动一个地面偏移量检出 1 处。
@@ -2084,8 +2087,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   红石缓存默认关，打开后按确定性工作量门槛只在划算的触发点生效。
 - 命令已经接上：`/gamemode`、`/gamerule`、`/tp`（`/teleport`）、`/time`、`/give`、`/clear`、`/setblock`、`/fill`、`/say`、`/msg`（`/tell`、`/w`）、`/me`、`/list`、`/kick`、`/help`、`/trigger`、`/scoreboard`、`/team`、`/bossbar`、`/tellraw`、`/title`、`/playsound`、`/particle`（这七个要等级 2）；世界设置类还接上了 `/difficulty`、`/defaultgamemode`、`/seed`、`/setworldspawn`、`/spawnpoint`、`/clone`、`/stopsound`、`/stopwatch`、`/random`、`/enchant`、`/loot`、`/weather`；服务器管理类还接上了 `/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`（权限见下一段）。另有一批小命令 `/tag`、`/attribute`、`/recipe`、`/spreadplayers`、`/spectate`、`/rotate`、`/swing`、`/teammsg`（`/tm`）、`/forceload`，见下面「小命令」一段。
   世界生成命令需要等级 2。`/locate structure|biome|poi` 支持注册名和标签，返回到目标的距离，点击坐标可把传送命令填入聊天框。`/place feature|jigsaw|structure|template` 在实时世界中放置地物、拼图、结构或模板，模板可指定旋转、镜像、完整度、种子和 `strict`。`/fillbiome <from> <to> <biome> [replace <filter>]` 以 4×4×4 的格为单位替换群系，返回改变的格数，并把变更发给追踪区块的玩家、写入存档。`max_block_modifications` 限制两端向下对齐后的方块包围盒体积。
-  进程内官方对拍覆盖 429 题。结构和噪声群系定位使用三个种子和起点，另有平坦世界的群系与兴趣点定位场景。各场景比较返回值、坐标、失败反馈及坐标组件的点击与悬停动作。放置覆盖四个分支，比较受影响的方块和方块实体，包含跨区块沉船、带地物的村庄拼图和固定种子的模板变换。群系填充逐格比较群系与返回值，覆盖跨区块替换、过滤未命中和超上限。
-  兴趣点定位只查当前已加载的兴趣点存储。结构定位对尚未加载且无存档缓存的起点按种子重算。结构标签和模板使用内置数据。内联地物限于使用常量状态的 `minecraft:simple_block`，具名地物和结构的放置范围取决于生成器已移植的类型。运行时放置对快照外区块的写入要求该区块已经加载，部分邻居更新和计划刻仍沿用生成期路径。
+  进程内官方对拍覆盖 432 题。结构和噪声群系定位使用三个种子和起点，另有平坦世界的群系与兴趣点定位场景。各场景比较返回值、坐标、失败反馈及坐标组件的点击与悬停动作。放置覆盖四个分支，比较受影响的方块和方块实体，包含跨区块沉船、带地物的村庄拼图和固定种子的模板变换。群系填充逐格比较群系与返回值，覆盖跨区块替换、过滤未命中和超上限。
+  兴趣点定位只查当前已加载的兴趣点存储。结构定位对尚未加载且无存档缓存的起点按种子重算。结构标签读取本世界数据代，模板使用内置数据。内联地物支持 `minecraft:simple_block` 的常量状态、命名提供器、加权状态和随机方块列表，具名地物和结构的放置范围取决于生成器已移植的类型。运行时放置对快照外区块的写入要求该区块已经加载，部分邻居更新和计划刻仍沿用生成期路径。
   语法、权限和提示按官方 Brigadier。启动时从服务器目录读 `ops.json`（命令行版的工作目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`），名单里的人用上面的等级，其他人是 0；等级 0 但在名单里仍算管理员（免刷屏、能看到管理员广播）。`/op`、`/deop` 可以在运行中改这份名单。
   26.3 的游戏规则由生成器导出，权威副本在世界线程的全局状态里，全世界共用。`/gamerule` 要等级 2。改完立刻给方块逻辑用的那份快照，并按官方 `GameRuleMap.CODEC` 写进 `data/minecraft/game_rules.dat`，启动时读回。默认特性集下 `max_minecart_speed` 不启用，命令和客户端界面里都没有它。`send_command_feedback` 和 `log_admin_commands` 管命令成功消息和管理员日志。`/fill` 的上限读 `max_block_modifications`（默认 32768）。`block_drops` 会挡住 `Block.popResource` / `popResourceFromFace` 生成物品实体（位置和速度的随机数照取），`entity_drops` 会挡住下落方块 `spawnAtLocation`，`tnt_explodes` 会挡住 TNT 点燃，掉落按战利品表生成物品实体。`respawn_radius`（缺省 10）按官方 `PlayerSpawnFinder.findSpawn` 用：新玩家进服和无床 / 锚重生都在世界出生点周围散布、找能站的列；冒险模式直接走 `fixupSpawnHeight`，超平坦世界也散布。`/spawnpoint` 设的强制个人点在两格都能重生时直接落在 `pos + (0.5, 0.1, 0.5)`，否则回退到世界出生点并发 `NO_RESPAWN_BLOCK_AVAILABLE`。世界出生点由 `/setworldspawn` 改；老玩家进服照官方 `SavedPosition` 用存档里的位置。主世界里对充能的重生锚空手右键会照 `RespawnAnchorBlock.explode` 真的爆炸：强度 5、带火、伤害类型 `bad_respawn_point`、`BLOCK` 交互（`block_explosion_drop_decay`），近水时按 `RespawnAnchorBlock$1` 把被移除那格的爆炸抗性换成水的抗性，放火逐格按 1/3 概率取 `level.random`。`player_event_use_on_anchor_dry` 和 `player_event_use_on_anchor_water` 各观察 351 格，每刻比方块状态、世界随机源、冲量和玩家着火计时。干地炸掉 31 格玻璃并点燃 36 格，近水时 33 格玻璃全部保留，没有点火。在下界可以设置锚重生点；死亡后会寻找安全落点并扣一格充能，跨维度重生也走此路径。`/weather` 只写天气状态和回成功提示。世界每 tick 按官方 `ServerLevel.advanceWeatherCycle` 倒计时、自然开始/结束下雨和打雷（`advance_weather` 规则为假时冻结）、每刻把雨和雷暴强度渐变 0.01，并在强度变化、`isRaining()` 翻转时广播 `RAIN_LEVEL_CHANGE` / `THUNDER_LEVEL_CHANGE` / `START_RAINING` / `STOP_RAINING`；进服时按 `PlayerList.sendLevelInfo` 补发当前的渐变强度。战利品表的 `weather_check` 条件也读这份天气。夜里或雷暴天右键完整的床会按官方 `ServerPlayer.startSleepInBed` 检查天色、距离、遮挡和
   附近怪物，成功后置 `occupied`、设重生点、换成睡姿并发位置 / 元数据包；失败发对应的快捷栏提示。
@@ -2160,11 +2163,12 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   非生物实体的 `scoreboard_name` 由实体 UUID 派生，`entity_scores` 可以读取它的分数，
   `CommandLevel` 接上天空可见、亮度、世界时钟和 `structures`（`StructureManager.getStructureWithPieceAt`，
   读已交付区块的引用和结构起点，逐个检查结构件包围盒，不重新生成）。
-  已知差异：`in` 可切换三个内置维度；关系只读当前岛上能看到的实体（官方 `EntityReference` 按整个维度找）；
+  已知差异：`in` 按本世界的维度类型换算坐标。岛与命令上下文只有主世界、下界和末地三个槽，
+  数据包另加的维度没有可切换的世界实例，返回 `argument.dimension.invalid`。关系只读当前岛上能看到的实体（官方 `EntityReference` 按整个维度找）；
   玩家的 `attacker` 照 `LivingEntity.getLastHurtByMob` 是 100 刻内打它的生物或玩家。`/summon` 与 `/execute summon` 共用已建模实体的构造和 NBT 回读入口。所有允许载客的实体共用有序乘客表，包括掉落物、经验球、点燃的 TNT 和下落方块。命令按 NBT 次序加载、定位各层乘客，再整树检查已有持久 UUID 冲突。同一份新树内重复 UUID 时，命令仍成功，只登记首次出现的成员；当前乘客表只能引用已登记的实体。区块和玩家存档保留各层关系，重连时以直接载具的 UUID 复位。所有已建模实体都从实体随机源生成 UUID，命令或存档中的 `UUID` 会保留，跨岛移交和重连沿用同一身份。每个维度分别查重。精确模式按加入顺序保留首个实体；并行模式中，两个岛同时加入相同 UUID 时由调度决定谁先登记。玩家登录或跨维度时优先取得自己的 UUID。若已有同 UUID 的非玩家实体，服务端记录警告，解除骑乘、原地留下乘客并丢弃旧实体及其物品。官方 26.3 在此处会因类型转换失败而异常。
   槽位来源的 `contents`、`limit_slots`、`source:this` 见下面 `/item`；熔炉一类和酿造台也按官方 `Container`
-  读写（`setblock … strict` 没建方块实体时写入时补建）；运输船和容器矿车的格被命令读写前先解开战利品表（`if slots` 只数格不解开）。位置谓词会展开内置结构标签（含嵌套标签），
-  引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时也不做生成器回退。
+  读写（`setblock … strict` 没建方块实体时写入时补建）；运输船和容器矿车的格被命令读写前先解开战利品表（`if slots` 只数格不解开）。位置谓词会展开本世界结构标签（含嵌套标签），
+  引用的起点区块未交付时不会同步加载；群系模糊取样落到未交付的邻列时回退到群系源。
   营火烟雾和已知配方已接。玩家谓词按注册表查询九类统计，合法但未获得的项目计为零。实际授予的统计见计分板一节。
   `/stopwatch create|query|restart|remove` 照官方 `StopwatchCommand` 接上（等级 2，`query` 返回
   `(int)(秒数 * scale)` 给 `execute store result`）：秒表量进程内单调钟的真实毫秒（官方 `Util.getMillis()`），
@@ -2307,10 +2311,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `DebugCommand.Tracer` 追踪函数里的命令、调用、返回值、消息和错误，追踪文件在后台线程写进服务器目录的
   `debug/debug-trace-<时间>.txt`；不存档的世界没有服务器目录，照官方建文件失败的分支回 `traceFailed`。
   会改组件的函数只记下「要设置什么」的 JSON，不写真正的组件字节。
-  做完的函数：`exploration_map`（由调用方提供定位及建图服务；未提供时保留输入物品）、`set_count`、`set_item`、`set_components`、`apply_bonus`（三种公式）、`copy_state`、`discard`、`explosion_decay`、`filtered`、`limit_count`、`set_damage`、`set_enchantments`、`set_instrument`、`set_ominous_bottle_amplifier`、`set_potion`（只写药水 id）、`set_stew_effect`、`enchant_randomly`、`enchant_with_levels`、`enchanted_count_increase`、`furnace_smelt`、不带实体的 `set_name`。
+  做完的函数：`exploration_map`（由调用方提供定位及建图服务；未提供时保留输入物品）、`set_count`、`set_item`、`set_components`、`apply_bonus`（三种公式）、`copy_state`、`discard`、`explosion_decay`、`filtered`、`limit_count`、`set_damage`、`set_enchantments`、`set_instrument`、`set_ominous_bottle_amplifier`、`set_potion`（只写药水 id）、`set_stew_effect`、`enchant_randomly`、`enchant_with_levels`、`enchanted_count_increase`、`furnace_smelt`、`set_name`。
   本期补齐自定义数据、属性、名称与组件复制、容器内容、容器战利品表、描述、玩家头、旗帜、随机染色和随机药水、烟花、书本、提示框及自定义模型数据的求值。包括 `set_custom_data`、`set_attributes`、`copy_name`、`set_contents`、`modify_contents`、`set_loot_table`、`set_lore`、`fill_player_head`、`copy_custom_data`、`set_banner_pattern`、`set_random_dyes`、`set_random_potion`、`set_fireworks`、`set_firework_explosion`、`set_book_cover`、`set_written_book_pages`、`set_writable_book_pages`、`toggle_tooltips` 和 `set_custom_model_data`。`copy_components` 可读调用方提供的方块实体、实体和工具组件。
   `score`、`storage`、`environment_attribute` 和 `environment_attribute_check` 接受世界视图的数据；`storage` 按 NBT 路径只取唯一的数值标签。`slots` 支持实体装备槽和分组，其余可由世界视图提供；战利品表标签和命名物品修饰器也由世界视图提供。官方导出的 1447 张表不使用这些数据源，71 处 `copy_components` 都读方块实体。
-  **已知限制**：世界侧 `LevelView` 现在从 `Global` 快照读计分板分数和命令存储，但 `environment_attribute`、任意背包/容器槽位和数据包注册表（战利品表标签、命名物品修饰器）仍没有统一接进游戏掉落路径；因此求值器支持不代表自定义数据包在实际游戏里已可用。带实体解析的 `set_name` / `set_lore`、收纳袋的 `set_contents` / `modify_contents` 仍不支持。`copy_custom_data` 的目标只支持复合标签键、尚不支持方块实体 NBT 来源；组件 JSON 不保留全部 SNBT 数值/数组类型。`fill_player_head` 需要调用方提供玩家档案；`copy_components`、追加属性及其它读改写路径未普遍读取输入物品的原型组件。`copy_name` 尚不会清除来自无名对象的旧名字。药水标签可用性取决于已导出的注册表标签。
+  世界侧 `LevelView` 从当前数据代取战利品表标签、命名修饰器、槽位来源、计分板和命令存储。
+  命令、掉落、钓鱼共用天气、昼夜、月相、群系和村民作息等属性，位置属性缺少坐标时用缺省值。
+  槽位来源可按范围、标签、筛选和上限读取已捕获的实体槽位、方块实体内容和嵌套容器。未传入独立容器参数时，省略来源的范围为空。
+  `set_name` 和 `set_lore` 在玩家命令上下文中使用命令文本解析。分借掉落和离表实体可读 `@s`、
+  分数、来源 NBT 和命令存储，无法遍历其他实体或递归解析 NBT 指向的动态文本。
+  收纳袋的 `set_contents` / `modify_contents` 按插入顺序合并同类物品并截断超出容量的部分。
+  `copy_custom_data` 可写入带下标、通配及复合筛选的列表路径，方块实体来源按需捕获破坏前的类型、坐标和存档数据。
+  `fill_player_head` 按需读取玩家 UUID、名字和皮肤属性。`copy_components` 的工具来源、追加属性和容器等
+  读改写函数会读取输入物品的补丁和原型组件。`copy_name` 从没有名字的可命名对象复制时会清除旧名字，缺少来源时保留。
+  **已知限制**包括床规则、刷怪表等复合环境属性和部分视听属性。分借方块逻辑时没有讲台书表。
+  组件 JSON 不保留全部 SNBT 数值和数组类型。药水标签可用性取决于已导出的注册表标签。
   条件 `entity_scores` 照官方 `EntityHasScoreCondition`：没有实体、目标不存在或实体在目标下没有分数都判假。
   实体谓词补上了 `effects`（`MobEffectsPredicate`，非生物判假）、`nbt`（`NbtUtils.compareNbt` 的部分匹配）、
   `team`、`type_specific/lightning`（不是闪电判假）和 `type_specific/player`（不是玩家判假；等级、饥饿、
@@ -2326,8 +2340,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `getKnownMovement` / `fallDistance`、四格盔甲槽、最近一次 `Input` 按键位和玩家 NBT
   （官方 `NbtPredicate.getEntityTagToCompare`：玩家存档的根标签去掉 `DataVersion`、补上 `SelectedItem`，
   骑乘时的 `RootVehicle` 不写）；`/data get entity` 和文本组件 `nbt` 对玩家也读这一份。
-  生物死亡（攻击者、最近伤害的玩家）、开箱解包和宝库这些掉落路径的玩家视角和命令谓词共用同一份
-  （只缺队伍）。
+  生物死亡（攻击者、最近伤害的玩家）、开箱解包和宝库这些掉落路径的玩家视角和命令谓词共用同一份，
+  包内条件引用队伍、玩家背包或视线时，按当前计分板、槽位和 100 格视线查询。已拆借的方块操作读取玩家自己的光标，无法读取其他打开菜单的光标。
   `NbtPredicate` 按官方 `TagParser.LENIENT_CODEC` 也接受 JSON 对象形式（不只是 SNBT 字符串）。
   `/execute if predicate` 的玩家 `looking_at` 照官方打 100 格实体射线（`AABB.clip` 取最近、排除旁观者）再查
   `hasLineOfSight`（128 格内 `COLLIDER` 方块射线），谓词里写了 `looking_at` 时给视角树里每名玩家（来源、载具、乘客、
@@ -2335,15 +2349,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `flags.is_in_water`：世界实体读自己记的 `mainSupportingBlockPos` 和 `wasTouchingWater`；玩家不存支撑方块，
   按 `checkSupportingBlock` 的规则现算（掉落路径的玩家视角同样有这三项）。
   掉落表有玩家来源时也能读取该玩家的实时统计。
-  **还没给、问到仍让整次求值失败的**：掉落路径上的 `looking_at`、
-  `location_check.structures` 的结构标签（没从官方导出）；掉落路径上非玩家实体（被杀的生物、钓鱼钩）的
-  NBT、积分板和这三项世界字段。
+  掉落和钓鱼读取本维度的天空光、局部亮度、世界时钟和已交付的结构件。`location_check.structures` 可用直接键和结构标签。
+  死亡生物和钓鱼浮漂按实体自身的 UUID 查队伍和分数，支持通用 NBT、脚下方块、移动和入水条件。
+  尚缺视线目标的嵌套关系，以及实体已离开查询范围时的攻击者详细数据。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
-  同档内按 JSON 键序（官方 `dispatchedMap` 的插入顺序）；从内联 SNBT 来的谓词按 SNBT 的书写顺序，
-  官方 `CompoundTag` 是哈希序，这里可能不同，只影响「先判假还是先报不支持」。
+  同档内按解码顺序求值。数据包使用 JSON 键序，内联 SNBT 使用 `CompoundTag` 的哈希桶顺序。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
   流体、群系、结构、`slots`）和官方逐条一致，另加了一道乘客谓词整命令。
-  命令用的按名随机序列存进 `random_sequences.dat`，`salt`、`includeWorldSeed`、`includeSequenceId` 由 `/random reset` 改；方块掉落、容器战利品等用的是每座岛一份的序列，不存档。掉落不查物品的功能开关（`isItemEnabled`）。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
+  命令用的按名随机序列存进 `random_sequences.dat`，`salt`、`includeWorldSeed`、`includeSequenceId` 由 `/random reset` 改；方块掉落、容器战利品等用的是每座岛一份的序列，不存档。默认特性集下，官方拆堆前的 `isItemEnabled` 对全表都为真，掉落对拍会检查这一前提。乘客谓词现在遍历 `Entity.getPassengers()` 的全部乘客（`EntityView::passengers` 由骑乘树填满），`execute-oracle` 加了一道乘客谓词整命令。
 - 工作台（含玩家物品栏里的 2×2）、合成器、切石机、锻造台、熔炉、高炉、烟熏炉、酿造台、织布机、
   砂轮、附魔台、铁砧和制图台已经接上菜单。
   合成、烧炼、切石、锻造、酿造、织布和砂轮会查配方或组件。纹饰、染色、药水、烟花、书复制、修复、盾牌装饰、
@@ -2513,7 +2526,9 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `filter`（屏蔽排在下面的包里命中的资源）都生效。启用顺序按 `MinecraftServer.configurePackRepository`：
   `level.dat` 的 `DataPacks.Enabled` 在前，新出现且不在 `Disabled` 里的包按 id 顺序接在后面；启用列表在存档时
   写回 `level.dat`（等于缺省值时不写这个键）。
-- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。命令只定「选哪些包」
+- **`/datapack list|enable|disable`、`/reload`**：命令树和官方 `commands.json` 逐节点一致。列包时重新扫描目录和归档，
+  保留仍存在的已选包，不修改存档配置。随插件提供的包按当前数据代的来源扫描，插件来源在重载成功时切换。
+  重载和启停命令只定「选哪些包」
   并立刻发成功反馈；发现包、读文件、编译函数在后台线程 `bamboo-datapack` 上做，结果在之后某一刻的刻首一次换进来
   （世界线程不等 IO）。换代后的第一刻跑 `#minecraft:load`。
 - **函数**：`data/<命名空间>/function/**.mcfunction` 在加载时一次编译成指令序列——每一行解析成参数值加动作指针，
@@ -2568,7 +2583,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 计划事件、从盘上加载和重载、启用 / 停用、世界循环上的函数阶段和重启后的启用列表）、`tests/command_tree.rs`
 （新加 `function` / `return` / `schedule` / `datapack` / `reload` 五个根）。
 
-**已知限制**：
+**函数与存档对拍**
 
 - **函数执行和官方进程内对拍**：`mc-bamboo-vanilla pack-commands` 在目录包和归档包里各跑 41 条命令
   （按名字和内联的谓词、战利品表，函数编译时绑定名字、引用不到的函数加载不上，进度的函数奖励）；
@@ -2598,16 +2613,36 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   可能和官方不同。`/reload` 后照 `PlayerList.reloadResources` 依次重算每名玩家的进度、广播 `update_tags`，再发配方同步表和初始配方书。
 - **配方和进度跟着数据包换代**：`recipe/`、`advancement/` 和 `tags/recipe` 按选中的包叠在核心定义上，判据绑定到
   这一代的配方和标签（`datapack/advancements.rs`），换代后重发 `update_recipes`、重算配方书、按判据键保留玩家已完成的
-  进度并重发。世界生成数据不读（见下一条）。
-- **启动注册表**：打开世界时把选中的包叠在核心定义上读一次并冻结，`/reload` 不重读。画（`painting_variant`）、
-  聊天类型（`chat_type`）和对话框（`dialog`）三张表按包的内容生效（包里的对话框能被 `/dialog show`、告示牌和文本组件的
-  `show_dialog` 按键打开）：文件键排序得到本世界的数字 ID，配置阶段按客户端的已知包回执发
-  键或完整定义，标签成员、实体元数据、物品组件和聊天包里的 ID 都跟着本世界的编号，存档按键保存，所以插入新条目
-  后旧存档里的画不串。定义解不开或把不可为空的表清空时汇总报错、不打开世界。其余启动表（群系、维度类型、附魔、
-  各种变种等）有包改动时记一条警告并沿用核心定义。**已知限制**：世界生成还读不了包里的定义，所以三个维度实际
-  用到的生成定义（维度的 stem、维度类型、噪声设置、密度函数、噪声、地表规则、群系、地物、雕刻器、结构集、结构、
-  模板池、处理器列表，新世界还有所选的世界预设）只要被启用的包新增、覆盖或过滤，就在写盘前拒绝打开，报出包、
-  注册表、键和用到它的维度；没被用到的生成定义只警告。等后续几期逐表接入生成器后再放开。标签引用和结构模板
+  进度并重发。
+- **启动注册表**：打开世界时把选中的包叠在核心定义上读一次并冻结，`/reload` 不重读（和官方一样）。这些表按包
+  的内容生效：画（`painting_variant`）、聊天类型（`chat_type`）、十二张动物变种表（猫、狼、青蛙、猪、牛、鸡的
+  花色，猫、狼、猪、牛、鸡的叫声，僵尸鹦鹉螺的花色）、旗帜图案、陶罐图案、盔甲纹饰的图案和材料、唱片、乐器、
+  对话框、游戏测试环境和实例、伤害类型、附魔、时间线、世界时钟、硫磺立方体原型、方块转换规则和命名方块状态提供器。
+  文件键排序得到本世界的数字 ID，配置阶段按客户端的已知包回执发键或完整定义，标签成员、实体元数据、
+  物品组件和聊天包里的 ID 都跟着本世界的编号，存档按键保存，所以插入新条目后旧存档里的画和动物不串。包加的
+  动物花色按自己的生成条件（群系、结构、月相、优先级）参加生成，叫声按自己的音效播放（内联音效退回原版经典
+  叫声的同一槽）；包加的唱片的比较器输出、乐器的吹奏时长和音效、锻造配方里的新纹饰都按包的定义走；写死在
+  服务端和物品默认组件里的原版条目（不祥旗帜、唱片、纹饰材料、山羊角）换成本世界的编号。
+  新增和覆盖的伤害类型按包的难度缩放、饥饿消耗、受伤音效和死亡消息结算。
+  `/damage`、附魔、接触伤害、谓词和客户端伤害事件使用同一个世界编号。
+  村民交易（`villager_trade`）和交易集（`trade_set`）也在开世界时按包冻结（不发给客户端），交易标签
+  （`tags/villager_trade`）随 `/reload` 按官方 `TagLoader` 的顺序重新展开：包加的交易、改过的交易集和交易标签
+  决定村民和流浪商人的新交易。试炼刷怪笼配置（`trial_spawner`）同样只在服务端冻结：刷怪笼里的注册表引用
+  （原版试炼室里的刷怪笼全是这种）在加载时按本世界的表解析，存档仍写引用。引用找不到时只有对应配置使用默认值。世界生成和放置地物的线程绑的是内置数据，
+  这时读到的引用先按内置表取值，到方块实体第一次运行时再按本世界的表定下来。附魔（`enchantment`）按官方 `Enchantment.DIRECT_CODEC` 校验并重新编码发给客户端；服务端的
+  附魔数据（权重、等级、花费、`supported_items` / `exclusive_set`、附魔台、铁砧、砂轮、`/enchant`、战利品的
+  附魔函数）读本世界的表。伤害、击退、弹射物、三叉戟、钓鱼、经验、掉落和位置变化等效果按定义执行。
+  服务端的附魔提供器（`enchantment_provider`）决定刷怪装备、袭击武器和末影人搬运方块掉落时使用的附魔。
+  时间线按维度标签和绑定的时钟计算环境属性，`/time` 读取本世界的时间标记并可操作包新增的时钟。
+  硫磺立方体按匹配的原型计算接触伤害、击退和碰撞音效。斧、锄、锹和带方块转换组件的物品按规则修改方块并结算掉落。
+  支持的属性和提供器范围见[启动注册表](docs/datapack-registry-sync.md#启动表的加载和冻结)。
+  世界预设、维度、维度类型、超平坦预设和多重噪声参数列表支持三维布局下的部分改动。
+  包里的群系可用于生成、刷怪、天气、命令和动物变种。群系在区块中按键保存，重开时按本世界的注册表重新编号。
+  生成还可用包里的噪声、密度函数、噪声设置、地表规则和条件、雕刻器、方块状态提供器、部分地物及放置规则、
+  结构刷怪覆盖、结构集、模板池和处理器列表。
+  生成表与缓存按世界隔离，重开生效。定义解不开或不可为空的表被清空时汇总报错。三个维度实际用到的生成定义中，
+  尚未支持的覆盖和过滤仍在写盘前拒开，报出包、注册表、键和维度。没有用到的未支持定义只告警。
+  标签引用和结构模板
   （`structure/*.nbt`）的覆盖不在这项检查里。旧存档启用的包不在、或 `world_gen_settings.dat` 引用的键找
   不到时，报出文件和键并停止打开，存档不动；区块里才出现的未知键在读到时保护该区块并正常关服。和官方编码器的
   逐字节核对见 `docs/datapack-registry-sync.md`，旧档的检查见 `docs/datapack-save-validation.md`。
@@ -2617,11 +2652,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - 玩家、漏斗和农民堆肥都按物品堆的 `compostable` 组件和本代整数提供器求值。农民的交互实体只带类型、位置和
     生物标记，并行计算时用实体自己的随机源。
 - 符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
-  `filter` 的正则用 `regex` crate，不支持 java.util.regex 的回溯引用和环视。
-- `/reload` 和 `/datapack enable|disable` 晚生效：同一刻里后面的命令看到的还是旧数据；官方在主线程原地等加载完。
-  `/datapack list` 列的是上一次发现的结果，不重新读盘（官方每次都重读）；新放进去的包要 `/reload` 才看得到。
-  `/datapack create <名字> <描述>` 照官方在世界的 `datapacks/` 下建一个只有 `pack.mcmeta` 的目录包，名字非法、
-  不可移植或已存在时报官方的错误；建好的包列一次 `/datapack list` 之后才能 `enable`，`/reload` 会把它当新包自动启用。
+  `filter` 支持前后环视、编号和命名反向引用。复杂表达式有回溯上限，超限会记警告并按不匹配处理；两边方言不同的占有量词和部分字符类仍不支持。
+- 26.3 在主线程调用重载时等待完成，同一刻的后续命令可使用新数据。这里 `/reload` 和 `/datapack enable|disable`
+  先提交加载请求。连续启停按上一次请求的选中顺序处理，但函数、标签和配方仍读旧数据，直到后续刻首能借齐各岛，
+  主控一次发布新数据、迁移进度并重发同步包。加载失败时保留原数据。
+  `/datapack create <名字> <描述>` 在世界目录下创建带元数据的目录包。列包后可以按名启用，重载会自动发现新包。
 - `execute if|unless function` 和 `execute store ... run function` 是就地嵌套跑完的（嵌套上限 64 层）；官方把它们
   排进队列。`store ... run function` 照官方先对所有来源发反馈、读参数、实例化，再依次跑函数体、写 `store`
   （`function-oracle` 有多来源、函数体改参数来源的题），所以顺序和官方相同。
@@ -2678,22 +2713,20 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
 - 计分板是写时复制的一整份：函数里每条写计分板的命令（主控和岛上都一样）在快照还共享着它时要复制整张表。
   表很大、每刻写很多条时这是现在函数执行里最大的固定开销，还没改成增量。
 - **标签覆盖的已知限制**：
-  - 世界生成不读数据包的标签（地物、结构、群系判断直接读内置表），同一个种子生成的世界不随数据包变；官方会
-    跟着数据包变。
+  - 开服时按世界加载包里的群系与生成定义。运行时方块和生物能读新标签，但生成任务仍绑定内置标签，
+    部分生成条件在解析时就展开了内置方块标签。只重载标签不会让后续生成跟着改变。
+    对齐需要让预热和已派发任务持有同一代标签，按标签代重建展开结果、区分缓存并拦住旧任务的迟到结果。
   - 按标签算好的缓存归标签集所有（`TagSet::derived`：每份标签集第一次用到时算一次，随它释放）：附魔台 /
     铁砧的附魔定义表（`menu/enchantments.rs`）；按名字缓存的战利品表、交易、物品修饰器在标签换代后整份重新解析（解析时 `#标签` 当场展开）。
-    配方文件没变时也会检查原料引用的物品和药水标签。绑定变化会重建配方表，工作台、熔炉、切石机和锻造台
-    随新一代使用更新后的原料。
+    即使配方文件不变，原料的物品或药水标签绑定发生改变也会重建配方，工作台、熔炉、切石机、锻造台随换代更新。
   - 函数在加载线程上按**新一代**标签编译（同官方先装好标签再编译函数），所以函数里可以用包自己加的标签：
     命令解析读这一代按名字的标签快照（`TagSnapshot::with_parser`），加载线程建新一代期间绑的也是它自己的
     标签集。
-  - 除了上面列的内置数字标签，还会读取同步注册表的新标签。战利品族六张表、进度和配方的标签由服务端按代保存，
-    函数标签由函数库处理。其余注册表（如 `worldgen/structure` 和 `villager_trade`）的标签尚未接入。
-  - 依赖排序（成环时去掉哪条边）照官方 `DependencySorter` 遍历 `HashMap` 的固定顺序算（`Identifier.hashCode` 的桶，
-    桶内资源列表倒序），经可选引用成环的标签每次启动展开得一样、和官方一样；官方一个桶挤满 8 个时改成红黑树的
-    顺序没有模拟。
-  - 包的 `filter` 可以屏蔽排在它下面的内置标签。某一注册表过滤后没有任何命名结果时，重载会保留上一代绑定。
-    要把某个标签清空，可以用 `replace: true` 和空的 `values`。
+  - 还可给其他同步注册表添加标签。战利品族六张表、进度、配方和村民交易标签在服务端按代展开，函数标签由函数库处理。
+    结构标签按当前数据代展开，供结构定位、探险家地图、动物变种和命令补全使用。可引用本服支持的内置结构键。
+  - 可选标签相互引用时，依赖排序按 `TagLoader` 和 `DependencySorter` 两次建表的顺序决定保留哪条边。
+    同桶碰撞时也处理扩容、红黑树及拆桶后的遍历顺序。目录包和归档包都用十二个同哈希标签验证。
+  - 包的 `filter` 可以屏蔽内置标签。按 26.3 的规则，已冻结的注册表过滤后没有任何命名结果时，重载保留上一代的绑定。用 `replace: true` 和空的 `values` 可以显式清空一个标签。
   - 方块 / 物品 / 实体类型等按数字 ID 查标签的读者（方块行为、生物 AI、附魔菜单）和启动表的读者（画、聊天
     类型的编号）读当前线程绑定的那个世界的那一代：同一个进程里开几个世界各读各的，换下来的一代连同它的标签集
     一起释放。给世界干活的线程都要在入口绑定（清单见[数据包设计](docs/datapack-design.md) 10.5）；调试构建

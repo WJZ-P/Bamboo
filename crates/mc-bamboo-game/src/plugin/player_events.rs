@@ -123,7 +123,7 @@ pub(crate) fn hurt(
         abi::PlayerHurt {
             header: header::<abi::PlayerHurt>(),
             player: handle(id),
-            damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0),
+            damage_type: source.kind.registry_id().unwrap_or(0),
             amount,
         },
     )
@@ -144,7 +144,7 @@ pub(crate) fn death(
         abi::PlayerDeath {
             header: header::<abi::PlayerDeath>(),
             player: handle(p.id),
-            damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0),
+            damage_type: source.kind.registry_id().unwrap_or(0),
         },
     );
 }

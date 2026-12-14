@@ -754,7 +754,7 @@ pub enum MemoryValue {
     Visible(NearestVisible),
     Walk(WalkTarget),
     Look(PositionTracker),
-    Damage(DamageSource),
+    Damage(DamageSource<()>),
     /// `liked_player`：`UUIDUtil.CODEC` 的 16 字节 UUID。
     Uuid([u8; 16]),
     /// `GlobalPos`（`home` / `job_site` / `potential_job_site` / `meeting_point` / `hiding_place`）。
@@ -1246,7 +1246,8 @@ impl Memories {
         }
     }
 
-    pub fn damage(&self, kind: MemoryType) -> Option<DamageSource> {
+    /// 上次受伤的来源。 / Source of the last hit.
+    pub fn damage(&self, kind: MemoryType) -> Option<DamageSource<()>> {
         match self.get(kind) {
             Some(MemoryValue::Damage(source)) => Some(*source),
             _ => None,
@@ -1264,6 +1265,21 @@ impl Memories {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hurt_by_remembers_the_damage_kind_and_both_entities() {
+        use crate::entity::mob::DamageKind;
+        let mut source = DamageSource::environment(DamageKind::Arrow);
+        source.attacker = Some(4);
+        source.direct = Some(19);
+        let mut memories = Memories::default();
+        memories.register(MemoryType::HurtBy);
+        memories.set(MemoryType::HurtBy, MemoryValue::Damage(source.remembered()));
+        let source = memories.damage(MemoryType::HurtBy).unwrap();
+        assert_eq!(source.kind, DamageKind::Arrow);
+        assert_eq!(source.attacker, Some(4));
+        assert_eq!(source.direct, Some(19));
+    }
 
     /// 有过期时间的记忆照 `MemorySlot.tick`：先减到 0，再过一刻才清掉，清掉后回到永不过期。
     ///

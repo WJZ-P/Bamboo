@@ -78,12 +78,11 @@ struct StructureThread {
     /// climate table; both are shared per `(seed, settings, flat)`, while the R-tree
     /// `lastResult` stays thread-local per (thread, table).
     preset: Arc<StructureBiomes>,
-    settings: &'static mc_bamboo_worldgen::settings::Settings,
     /// 正常世界共用 `Worldgen::shared_generator` 那一份；平坦世界要覆盖常数列，
     /// 按线程各留一份。
     /// Normal worlds share the single `Worldgen::shared_generator` instance; flat
     /// worlds override the constant columns and keep one per thread.
-    generator: std::sync::Arc<chunk::Generator<'static>>,
+    generator: std::sync::Arc<chunk::Generator>,
     starts: StartsCache,
     locate_starts: HashMap<(usize, i32, i32), Option<String>>,
     /// 每个中心区块的引用结果，纯函数缓存：`features` / `terrain` / 对拍入口
@@ -91,6 +90,37 @@ struct StructureThread {
     /// Per-centre references cache: features/terrain/oracles repeatedly ask the
     /// same centre and recomputing the 17x17 starts is expensive.
     references: HashMap<(i32, i32), References>,
+}
+
+type WorkerState = RefCell<HashMap<ThreadKey, StructureThread>>;
+type WorkerDisk = RefCell<HashMap<DiskKey, Tag>>;
+type SharedStates = OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>>;
+type Beardifiers = OnceLock<Mutex<HashMap<BeardifierKey, Option<Beardifier>>>>;
+
+/// 读档覆盖和采样器按线程隔离，解析状态、起点和地形适配只在本世界内共享。
+/// Disk overrides and samplers are thread-local. Parsed states, starts and terrain adaptation
+/// are shared only within this world.
+#[derive(Default)]
+pub(crate) struct StructureCaches {
+    workers: thread_local::ThreadLocal<WorkerState>,
+    disk: thread_local::ThreadLocal<WorkerDisk>,
+    shared: SharedStates,
+    starts: OnceLock<Vec<Mutex<SharedStartsShard>>>,
+    beardifiers: Beardifiers,
+}
+
+fn with_workers<T>(config: &WorldGenConfig, f: impl FnOnce(&WorkerState) -> T) -> T {
+    match &config.generation {
+        Some(context) => f(context.structures.workers.get_or_default()),
+        None => STRUCTURE_THREADS.with(f),
+    }
+}
+
+fn with_disk<T>(config: &WorldGenConfig, f: impl FnOnce(&WorkerDisk) -> T) -> T {
+    match &config.generation {
+        Some(context) => f(context.structures.disk.get_or_default()),
+        None => DISK_STRUCTURES.with(f),
+    }
 }
 
 thread_local! {
@@ -150,9 +180,16 @@ const SHARED_STARTS_SHARDS: usize = 16;
 const SHARED_STARTS_SHARD_CAP: usize = 2048;
 static SHARED_STARTS: OnceLock<Vec<Mutex<SharedStartsShard>>> = OnceLock::new();
 
-fn shared_starts_shard(key: &SharedStartsKey) -> &'static Mutex<SharedStartsShard> {
+fn shared_starts_shard<'a>(
+    config: &'a WorldGenConfig,
+    key: &SharedStartsKey,
+) -> &'a Mutex<SharedStartsShard> {
     use std::hash::{Hash, Hasher};
-    let shards = SHARED_STARTS.get_or_init(|| {
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&SHARED_STARTS, |world| &world.structures.starts);
+    let shards = cache.get_or_init(|| {
         (0..SHARED_STARTS_SHARDS)
             .map(|_| Mutex::new(SharedStartsShard::default()))
             .collect()
@@ -166,8 +203,8 @@ fn shared_starts_shard(key: &SharedStartsKey) -> &'static Mutex<SharedStartsShar
 ///
 /// The key's placeholder, created on first use. The lock covers only the lookup;
 /// starts are generated outside it.
-fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
-    let Ok(mut shard) = shared_starts_shard(key).lock() else {
+fn shared_starts_slot(config: &WorldGenConfig, key: &SharedStartsKey) -> SharedStartsSlot {
+    let Ok(mut shard) = shared_starts_shard(config, key).lock() else {
         // 锁被毒化时不影响正确性：给一个不进表的占位，这次自己算。
         // A poisoned lock must not change results: an unshared placeholder makes
         // this call compute on its own.
@@ -191,8 +228,8 @@ fn shared_starts_slot(key: &SharedStartsKey) -> SharedStartsSlot {
 /// 移除一个失败的占位；只移除指向同一个 `Arc` 的那个，别误删后来者新建的。
 ///
 /// Remove a failed placeholder, only if it is still this very `Arc`.
-fn forget_shared_starts(key: &SharedStartsKey, slot: &SharedStartsSlot) {
-    if let Ok(mut shard) = shared_starts_shard(key).lock()
+fn forget_shared_starts(config: &WorldGenConfig, key: &SharedStartsKey, slot: &SharedStartsSlot) {
+    if let Ok(mut shard) = shared_starts_shard(config, key).lock()
         && shard
             .slots
             .get(key)
@@ -251,7 +288,7 @@ fn thread_key(config: &WorldGenConfig) -> ThreadKey {
 /// before dispatch; oracles use it to simulate loading a chunk and generating neighbours.
 pub fn install_disk_structures(config: &WorldGenConfig, x: i32, z: i32, tag: Option<&Tag>) {
     let key = (thread_key(config), x, z);
-    DISK_STRUCTURES.with(|map| {
+    with_disk(config, |map| {
         let mut map = map.borrow_mut();
         match tag {
             Some(tag) => {
@@ -303,7 +340,7 @@ struct SharedStructure {
 /// slot), `TheEndBiomeSource` for the end (stateless, one per process).
 enum StructureBiomes {
     MultiNoise(MultiNoiseBiomeSource),
-    End(&'static mc_bamboo_worldgen::biome::TheEndBiomeSource),
+    End(mc_bamboo_worldgen::biome::TheEndBiomeSource),
 }
 
 impl StructureBiomes {
@@ -329,11 +366,11 @@ impl mc_bamboo_worldgen::structure::rings::NoiseBiomeLookup for StructureBiomes 
 /// 平坦世界固定群系（按注册表 ID 查名字），正常世界返回 `None`。
 ///
 /// Fixed flat-world biome (resolved from its registry id); `None` for normal worlds.
-fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
+fn flat_biome(config: &WorldGenConfig) -> Result<Option<&str>, String> {
     if config.is_flat() {
         Ok(Some(
-            *mc_bamboo_data::registries::biome::NAMES
-                .get(config.flat.biome as usize)
+            config
+                .biome_name(config.flat.biome)
                 .ok_or("unknown flat biome")?,
         ))
     } else {
@@ -349,7 +386,7 @@ fn flat_biome(config: &WorldGenConfig) -> Result<Option<&'static str>, String> {
 /// exactly those the old per-thread builder used.
 fn shared_structure(
     config: &WorldGenConfig,
-    settings: &'static mc_bamboo_worldgen::settings::Settings,
+    settings: &mc_bamboo_worldgen::settings::Settings,
 ) -> Result<SharedStructure, String> {
     shared_structure_cell(config)?
         .get_or_init(|| build_shared_structure(config, settings))
@@ -365,8 +402,11 @@ fn shared_structure(
 type SharedStructureCell = Arc<OnceLock<Result<SharedStructure, String>>>;
 
 fn shared_structure_cell(config: &WorldGenConfig) -> Result<SharedStructureCell, String> {
-    static CACHE: OnceLock<Mutex<HashMap<ThreadKey, SharedStructureCell>>> = OnceLock::new();
-    let mut cache = CACHE
+    static CACHE: SharedStates = OnceLock::new();
+    let mut cache = config
+        .generation
+        .as_ref()
+        .map_or(&CACHE, |world| &world.structures.shared)
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .map_err(|_| "structure state cache poisoned".to_owned())?;
@@ -394,9 +434,9 @@ fn shared_structure_if_ready(config: &WorldGenConfig) -> Option<SharedStructure>
 /// a tick thread.
 fn build_shared_structure(
     config: &WorldGenConfig,
-    settings: &'static mc_bamboo_worldgen::settings::Settings,
+    settings: &mc_bamboo_worldgen::settings::Settings,
 ) -> Result<SharedStructure, String> {
-    let worldgen = Worldgen::shared()?;
+    let worldgen = config.worldgen()?;
     let fixed = flat_biome(config)?;
     let dimension = config.worldgen_dimension();
     let preset = match (fixed, dimension.biome_source()) {
@@ -420,7 +460,7 @@ fn build_shared_structure(
             )
         }
         (None, mc_bamboo_worldgen::dimension::BiomeSourceKind::TheEnd) => {
-            StructureBiomes::End(worldgen.end_biomes())
+            StructureBiomes::End(worldgen.end_biomes().clone())
         }
     };
     let mut router = SeededRouter::new(settings, config.seed);
@@ -488,7 +528,7 @@ fn build_shared_structure(
 /// is already compiled and they never wait on its lock for a compilation.
 pub fn warm_up(config: &WorldGenConfig) -> Result<(), String> {
     let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
-    let worldgen = Worldgen::shared()?;
+    let worldgen = config.worldgen()?;
     let settings = worldgen
         .settings(settings_id)
         .ok_or("missing noise settings")?;
@@ -605,8 +645,8 @@ pub(crate) mod warm_up_gate {
 fn shared_terrain_generator(
     config: &WorldGenConfig,
     settings_id: &str,
-) -> Result<Arc<chunk::Generator<'static>>, String> {
-    let worldgen = Worldgen::shared()?;
+) -> Result<Arc<chunk::Generator>, String> {
+    let worldgen = config.worldgen()?;
     if config.dimension == mc_bamboo_core::DimId::Overworld {
         worldgen.shared_generator(settings_id, config.seed)
     } else {
@@ -625,11 +665,11 @@ fn with_thread<T>(
     // keyed by neither world nor tag generation.
     let _built_in = mc_bamboo_data::world_data::bind_built_in();
     let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
-    STRUCTURE_THREADS.with(|cache| {
+    with_workers(config, |cache| {
         let key = thread_key(config);
         let mut cache = cache.borrow_mut();
         if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key.clone()) {
-            let worldgen = Worldgen::shared()?;
+            let worldgen = config.worldgen()?;
             let settings = worldgen
                 .settings(settings_id)
                 .ok_or("missing noise settings")?;
@@ -645,8 +685,15 @@ fn with_thread<T>(
                     "minecraft:overworld",
                     config.seed,
                 )?;
+                let name = match config.biomes() {
+                    Some(_) => std::borrow::Cow::Owned(biome.to_owned()),
+                    None => std::borrow::Cow::Borrowed(
+                        mc_bamboo_data::registries::biome::name_of(config.flat.biome as i32)
+                            .ok_or("unknown flat biome")?,
+                    ),
+                };
                 generator.set_flat_columns(
-                    biome,
+                    name,
                     mc_bamboo_world::MIN_Y,
                     mc_bamboo_world::WORLD_HEIGHT,
                     &config.flat.layers,
@@ -662,7 +709,6 @@ fn with_thread<T>(
                 state: shared.state,
                 router: SeededRouter::new(settings, config.seed),
                 preset: shared.preset,
-                settings,
                 generator,
                 starts: HashMap::new(),
                 locate_starts: HashMap::new(),
@@ -1026,8 +1072,9 @@ pub(crate) fn locate_structure_search<'a>(
                     None => Ok(None),
                 };
             }
-            let disk = DISK_STRUCTURES
-                .with(|map| map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned());
+            let disk = with_disk(config, |map| {
+                map.borrow().get(&(key.clone(), chunk.0, chunk.1)).cloned()
+            });
             if let Some(tag) = disk {
                 return search_saved_structure(&tag, structures, pos, claim);
             }
@@ -1351,7 +1398,7 @@ fn structure_dimensions(config: &WorldGenConfig, thread: &StructureThread) -> (i
         (
             thread.generator.level_min_y(),
             thread.generator.level_height(),
-            thread.settings.sea_level,
+            thread.generator.settings().sea_level,
         )
     }
 }
@@ -1368,7 +1415,9 @@ pub fn structure_starts(
 ) -> Result<Arc<WorldStructureStarts>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.starts");
     let key = (x, z);
-    let disk = DISK_STRUCTURES.with(|map| map.borrow().get(&(thread_key(config), x, z)).cloned());
+    let disk = with_disk(config, |map| {
+        map.borrow().get(&(thread_key(config), x, z)).cloned()
+    });
     if disk.is_none() && !config.generate_structures {
         return Ok(Arc::new(WorldStructureStarts::default()));
     }
@@ -1402,7 +1451,7 @@ pub fn structure_starts(
             // on its `OnceLock` and receives the same `Arc`. Disk overrides are
             // thread-local, take the branch above and never enter this table.
             let shared_key = (thread_key(config), x, z);
-            let slot = shared_starts_slot(&shared_key);
+            let slot = shared_starts_slot(config, &shared_key);
             let result = slot.get_or_init(|| {
                 let dims = structure_dimensions(config, thread);
                 let empty = WorldStructureStarts::default();
@@ -1424,7 +1473,7 @@ pub fn structure_starts(
                 Err(error) => {
                     // 失败的占位要移除，否则这个键以后一直拿旧的 Err。
                     // Remove a failed placeholder or the key returns the stale Err forever.
-                    forget_shared_starts(&shared_key, &slot);
+                    forget_shared_starts(config, &shared_key, &slot);
                     return Err(error.clone());
                 }
             }
@@ -1537,7 +1586,7 @@ pub fn structure_references_stage(
     z: i32,
 ) -> Result<References, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.references");
-    if let Some(cached) = STRUCTURE_THREADS.with(|cache| {
+    if let Some(cached) = with_workers(config, |cache| {
         cache
             .borrow()
             .get(&thread_key(config))
@@ -1562,7 +1611,7 @@ pub fn structure_references_stage(
         }
     }
     let result = structure_references(x, z, &neighbors);
-    STRUCTURE_THREADS.with(|cache| {
+    with_workers(config, |cache| {
         if let Some(thread) = cache.borrow_mut().get_mut(&thread_key(config)) {
             thread.references.insert((x, z), result.clone());
         }
@@ -1587,9 +1636,13 @@ pub fn beardifier_for(
 ) -> Result<Option<Beardifier>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("structures.beardifier");
     use std::sync::{Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<BeardifierKey, Option<Beardifier>>>> = OnceLock::new();
+    static CACHE: Beardifiers = OnceLock::new();
     let key = beardifier_key(config, x, z);
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache = config
+        .generation
+        .as_ref()
+        .map_or(&CACHE, |world| &world.structures.beardifiers)
+        .get_or_init(|| Mutex::new(HashMap::new()));
     if let Some(value) = cache.lock().ok().and_then(|map| map.get(&key).cloned()) {
         return Ok(value);
     }
@@ -1840,6 +1893,42 @@ mod tests {
             level_type: LevelType::Normal,
             ..WorldGenConfig::default()
         }
+    }
+
+    #[test]
+    fn structure_caches_are_owned_by_one_open_world() {
+        let open = || WorldGenConfig {
+            generation: Some(Arc::new(crate::worldgen::GenerationContext::new(
+                Worldgen::load().unwrap(),
+            ))),
+            ..WorldGenConfig::default()
+        };
+        let a = open();
+        let b = open();
+        let state =
+            |config| with_thread(config, |thread| Ok(Arc::downgrade(&thread.state))).unwrap();
+        let mine = state(&a);
+        assert!(!mine.ptr_eq(&state(&b)));
+        let key = (thread_key(&a), 5, -2);
+        let slot = shared_starts_slot(&a, &key);
+        assert!(!Arc::ptr_eq(&slot, &shared_starts_slot(&b, &key)));
+        let saved = Tag::Compound(vec![]);
+        install_disk_structures(&a, 5, -2, Some(&saved));
+        assert!(with_disk(&b, |disk| disk.borrow().is_empty()));
+        assert_eq!(
+            with_disk(&a, |disk| disk.borrow().get(&key).cloned()),
+            Some(saved)
+        );
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(mine.ptr_eq(&state(&a)));
+                assert!(Arc::ptr_eq(&slot, &shared_starts_slot(&a, &key)));
+                assert!(with_disk(&a, |disk| disk.borrow().is_empty()));
+            });
+        });
+        drop(a);
+        assert!(mine.upgrade().is_none());
+        assert_eq!(Arc::strong_count(&slot), 1);
     }
 
     #[test]
@@ -2282,7 +2371,7 @@ mod tests {
         .unwrap();
         assert_eq!(local, remote);
         let terrain = crate::worldgen::with_generator(&config, |generator| {
-            Ok(generator as *const chunk::Generator<'static> as usize)
+            Ok(generator as *const chunk::Generator as usize)
         })
         .unwrap();
         assert_eq!(local, terrain);

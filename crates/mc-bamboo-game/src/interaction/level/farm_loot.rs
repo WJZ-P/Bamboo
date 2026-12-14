@@ -3,7 +3,7 @@
 //! Loot parameters for farm animals: sheep colour and shear state, chicken variant, and the
 //! shearing and egg-laying entity loot tables.
 
-use mc_bamboo_blocks::entity::mob::{CowVariant, EntityLootRequest, MobType, sheep};
+use mc_bamboo_blocks::entity::mob::{EntityLootRequest, MobType, farm_variant, sheep};
 use mc_bamboo_protocol::item::ItemStack;
 use serde_json::Value;
 
@@ -16,7 +16,7 @@ pub(super) fn describe(
     view: &mut mc_bamboo_loot::EntityView,
     kind: MobType,
     wool: u8,
-    variant: Option<CowVariant>,
+    variant: Option<i32>,
 ) {
     match kind {
         MobType::Sheep => {
@@ -42,7 +42,7 @@ pub(super) fn describe(
             if let Some(variant) = variant {
                 view.components.insert(
                     "minecraft:chicken/variant".to_owned(),
-                    Value::String(variant.name().to_owned()),
+                    Value::String(farm_variant::coat_name(kind, variant).into_owned()),
                 );
             }
         }

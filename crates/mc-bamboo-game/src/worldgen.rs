@@ -137,6 +137,59 @@ impl GeneratedChunk {
 /// One generated block entity: world position `(x, y, z)` and its custom keys.
 pub type GeneratedBlockEntity = ((i32, i32, i32), Tag);
 
+type WorkerGenerators = RefCell<HashMap<(i64, &'static str), Arc<chunk::Generator>>>;
+
+/// 一次打开世界时冻结的生成表及其派生缓存。内置路径不创建这个对象。
+/// Generation tables and caches for one world opening. The core path creates none.
+pub struct GenerationContext {
+    pub(crate) tables: Worldgen,
+    pub(crate) spawn_overrides: Option<crate::structure_spawn::OwnedRules>,
+    pub(crate) pack_links: crate::datapack::world_registries::generation::Links,
+    pub(crate) live: std::sync::Arc<dyn mc_bamboo_blocks::features::FeaturePlacer>,
+    pub(crate) biome_sources: thread_local::ThreadLocal<crate::biome_lookup::Sources>,
+    workers: thread_local::ThreadLocal<WorkerGenerators>,
+    terrain: OnceLock<Vec<Mutex<TerrainShard>>>,
+    pub(crate) features: crate::worldgen_features::FeatureCaches,
+    pub(crate) structures: crate::worldgen_structures::StructureCaches,
+    pub(crate) light:
+        crate::worldgen_side_cache::TerrainSideCache<mc_bamboo_world::light::generate::LightChunk>,
+}
+
+impl GenerationContext {
+    /// 用完整的生成表为这次开世界建立独立缓存。
+    /// Give this opening its own caches backed by the compiled generation tables.
+    pub fn new(tables: Worldgen) -> Self {
+        Self {
+            live: std::sync::Arc::new(mc_bamboo_worldgen::feature::live::LivePlacer::for_world(
+                &tables,
+            )),
+            tables,
+            spawn_overrides: None,
+            pack_links: Default::default(),
+            biome_sources: thread_local::ThreadLocal::new(),
+            workers: thread_local::ThreadLocal::new(),
+            terrain: OnceLock::new(),
+            features: Default::default(),
+            structures: Default::default(),
+            light: crate::worldgen_side_cache::TerrainSideCache::new(256),
+        }
+    }
+}
+
+impl PartialEq for GenerationContext {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other)
+    }
+}
+
+impl Eq for GenerationContext {}
+
+impl std::fmt::Debug for GenerationContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GenerationContext").finish_non_exhaustive()
+    }
+}
+
 // 解析好的只读 `Worldgen` 全进程共用一份（`Worldgen::shared()`），按种子/设置编译好的
 // `Generator` 也全进程共用一份（`Worldgen::shared_generator`）。每条计算线程只留一个
 // `Arc` 句柄。`Generator` 引用共享 `Worldgen` 里的群系 `ParameterList`，其 R 树
@@ -150,7 +203,7 @@ pub type GeneratedBlockEntity = ((i32, i32, i32), Tag);
 // `ThreadLocal`), so lookup history stays thread-isolated. Vanilla creates and
 // owns its `RandomState` in `ChunkMap`, not on each worker.
 thread_local! {
-    static GENERATORS: RefCell<HashMap<(i64, &'static str), Arc<chunk::Generator<'static>>>> =
+    static GENERATORS: WorkerGenerators =
         RefCell::new(HashMap::new());
 }
 
@@ -165,7 +218,7 @@ thread_local! {
 /// `NoiseGeneratorSettings`.
 pub(crate) fn with_generator<T>(
     config: &WorldGenConfig,
-    f: impl FnOnce(&chunk::Generator<'static>) -> Result<T, String>,
+    f: impl FnOnce(&chunk::Generator) -> Result<T, String>,
 ) -> Result<T, String> {
     // 世界生成读内置标签（不管是哪条线程、替哪个世界来算）：结果进的是进程里各个世界共用
     // 的缓存，键里没有世界也没有标签的代。
@@ -178,7 +231,7 @@ pub(crate) fn with_generator<T>(
     // so the settings id alone keys the cache.
     let settings_id = config.noise_settings_id().unwrap_or("minecraft:overworld");
     let key = (config.seed, settings_id);
-    GENERATORS.with(|cache| {
+    let run = |cache: &WorkerGenerators| {
         let mut cache = cache.borrow_mut();
         if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key) {
             // 只读数据全进程共用一份；每线程只留一个 `Arc` 句柄。下界、末地照 `LevelStem`
@@ -186,7 +239,7 @@ pub(crate) fn with_generator<T>(
             // The read-only data is shared process-wide; each thread keeps only an
             // `Arc`. The nether and end follow their `LevelStem` (chunk height from
             // `DimensionType`, `TheEndBiomeSource` for the end).
-            let worldgen = Worldgen::shared()?;
+            let worldgen = config.worldgen()?;
             let generator = if config.dimension == DimId::Overworld {
                 worldgen.shared_generator(settings_id, config.seed)?
             } else {
@@ -206,7 +259,11 @@ pub(crate) fn with_generator<T>(
         // reset to a fixed start before each generation on each thread.
         generator.reset_biome_state();
         f(generator)
-    })
+    };
+    match &config.generation {
+        Some(context) => run(context.workers.get_or_default()),
+        None => GENERATORS.with(run),
+    }
 }
 
 /// [`HEIGHTMAP_KEYS`] 每项的位；键名不在表里时返回 0。
@@ -768,7 +825,7 @@ fn mark_terrain_consumer(config: &WorldGenConfig, x: i32, z: i32, bits: u32) {
     use crate::worldgen_cache::ALL_3X3;
     for beardified in [false, true] {
         let key = terrain_cache_key(config, x, z, beardified);
-        let Ok(mut shard) = terrain_shards()[shard_index(&key)].lock() else {
+        let Ok(mut shard) = world_terrain(config)[shard_index(&key)].lock() else {
             continue;
         };
         if !shard.entries.contains_key(&key) && !shard.cold.contains_key(&key) {
@@ -853,11 +910,20 @@ pub(crate) fn release_terrain_cache() {
 static TERRAIN_CACHE: OnceLock<Vec<Mutex<TerrainShard>>> = OnceLock::new();
 
 fn terrain_shards() -> &'static [Mutex<TerrainShard>] {
-    TERRAIN_CACHE.get_or_init(|| {
-        (0..TERRAIN_CACHE_SHARDS)
-            .map(|_| Mutex::new(TerrainShard::default()))
-            .collect()
-    })
+    TERRAIN_CACHE.get_or_init(new_terrain_shards)
+}
+
+fn world_terrain(config: &WorldGenConfig) -> &[Mutex<TerrainShard>] {
+    match &config.generation {
+        Some(context) => context.terrain.get_or_init(new_terrain_shards),
+        None => terrain_shards(),
+    }
+}
+
+fn new_terrain_shards() -> Vec<Mutex<TerrainShard>> {
+    (0..TERRAIN_CACHE_SHARDS)
+        .map(|_| Mutex::new(TerrainShard::default()))
+        .collect()
 }
 
 fn terrain_cache_key(config: &WorldGenConfig, x: i32, z: i32, beardified: bool) -> TerrainCacheKey {
@@ -1161,7 +1227,7 @@ fn cached_terrain(
     let _scope = mc_bamboo_core::scope_profile::scope("terrain.cache");
     crate::worldgen_cache::touch();
     let key = terrain_cache_key(config, x, z, beardifier.is_some());
-    let shards = terrain_shards();
+    let shards = world_terrain(config);
     let index = shard_index(&key);
     // 锁内只做查表 / 放占位；生成在锁外。同一个键只有一条线程真正在算，
     // 其他线程在同一个 OnceLock 上等它，不再各算一遍。
@@ -1475,6 +1541,16 @@ pub fn generate_biomes(config: &WorldGenConfig, x: i32, z: i32) -> Result<Genera
 /// settled by the runtime light engine after delivery (design 5.6, see README
 /// known limitations).
 pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, String> {
+    build_region_column_in(
+        chunk,
+        mc_bamboo_data::keyed::count(mc_bamboo_data::keyed::BIOME) as u32,
+    )
+}
+
+pub(crate) fn build_region_column_in(
+    chunk: &GeneratedChunk,
+    biome_count: u32,
+) -> Result<Box<RegionColumn>, String> {
     let _scope = mc_bamboo_core::scope_profile::scope("column.build");
     let height = chunk.level_height();
     let section_count = height.section_count();
@@ -1568,7 +1644,7 @@ pub fn build_region_column(chunk: &GeneratedChunk) -> Result<Box<RegionColumn>, 
             .collect(),
         ..ChunkColumnParts::empty_in(height, chunk.has_skylight())
     };
-    let mut column = ChunkColumn::from_parts(parts)
+    let mut column = ChunkColumn::from_parts_with_biome_count(parts, biome_count)
         .map_err(|error| format!("cannot assemble generated column: {error}"))?;
     // 官方 `PostProcessing` 是每段一个 packed short 列表：
     // `(x&15) | ((y&15)<<4) | ((z&15)<<8)`，按标记顺序保留重复。
@@ -2263,6 +2339,47 @@ mod tests {
         ] {
             assert_eq!(bare_world.heightmap(kind), world.heightmap(kind));
         }
+    }
+
+    #[test]
+    fn world_context_keeps_terrain_and_workers_local() {
+        let open = |level: i32| {
+            let mut root: serde_json::Value =
+                serde_json::from_str(mc_bamboo_data::worldgen::WORLDGEN).unwrap();
+            root["noise_settings"]["minecraft:overworld"]["sea_level"] = level.into();
+            let tables = Worldgen::from_root(root.as_object().unwrap()).unwrap();
+            WorldGenConfig {
+                seed: 1234,
+                level_type: crate::world_options::LevelType::Normal,
+                generation: Some(Arc::new(GenerationContext::new(tables))),
+                ..Default::default()
+            }
+        };
+        let a = open(63_i32);
+        let b = open(91);
+        let sample = |config: &WorldGenConfig| cached_generate_chunk(config, 0, 0).unwrap();
+        let first = sample(&a);
+        let second = sample(&b);
+        assert_ne!(first.blocks, second.blocks);
+        assert_eq!((a.sea_level(), b.sea_level()), (63, 91));
+        assert_eq!(b.for_dimension(DimId::Nether).sea_level(), 32);
+        let old = Arc::downgrade(&first);
+        let active = Arc::downgrade(b.generation.as_ref().unwrap());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                assert!(Arc::ptr_eq(&second, &sample(&b)));
+                assert!(Arc::ptr_eq(&first, &sample(&a)));
+                assert_eq!(first.blocks, generate_chunk(&a, 0, 0).unwrap().blocks);
+            });
+        });
+        drop(first);
+        drop(a);
+        assert!(old.upgrade().is_none());
+        let reopened = open(91);
+        assert_eq!(sample(&reopened).blocks, second.blocks);
+        assert!(!Arc::ptr_eq(&sample(&reopened), &second));
+        drop(b);
+        assert!(active.upgrade().is_none());
     }
 
     /// 命中返回的是同一个 `Arc`（不复制 400 KiB 的方块数组），并且和现算的纯函数

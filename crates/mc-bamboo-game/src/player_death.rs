@@ -26,7 +26,8 @@ use mc_bamboo_blocks::{PlayerDeathDrops, entity::Entities};
 
 use crate::{inbound::PlayerId, links, player::Player, player_hurt::HurtParts, region::Region};
 
-/// `minecraft:vanishing_curse` 在附魔注册表里的 ID。
+/// `minecraft:vanishing_curse` 在核心附魔表里的 ID（测试和对拍造物品用）。
+#[cfg(any(test, feature = "oracle-samples"))]
 const VANISHING_CURSE: i32 = 41;
 /// 官方 `setLastHurtByPlayer(..., 100)` 与 `lastHurtByMobTimestamp` 的 100 刻过期。
 pub(crate) const KILL_CREDIT_TICKS: i32 = 100;
@@ -152,8 +153,9 @@ pub(crate) fn death_message(
     let Some(last) = entries.last() else {
         return translation("death.attack.generic", vec![name().into()]);
     };
-    let msg = last.kind.message_id();
-    match last.kind.death_message_type() {
+    let msg = last.kind.world_message_id();
+    let msg = &*msg;
+    match last.kind.world_death_message_type() {
         DeathMessageType::FallVariants => {
             if let Some(fall) = most_significant_fall(entries) {
                 return fall_message(fall, last, &name(), parts);
@@ -1065,22 +1067,10 @@ pub(crate) fn tick_combat(region: &mut Region) {
     }
 }
 
-/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`：
-/// 26.3 里只有 `minecraft:vanishing_curse` 带这个效果。
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`：原版只有消失诅咒带这个效果。
+/// `EnchantmentHelper.has(stack, PREVENT_EQUIPMENT_DROP)`: only Curse of Vanishing in vanilla.
 fn has_vanishing_curse(stack: &ItemStack) -> bool {
-    let Ok(patch) = ComponentPatch::from_opaque(stack) else {
-        return false;
-    };
-    let Some(ComponentValue::Enchantments(levels)) = defaults::resolve(
-        stack.item,
-        &patch,
-        mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
-    ) else {
-        return false;
-    };
-    levels
-        .iter()
-        .any(|(id, level)| *id == VANISHING_CURSE && *level > 0)
+    mc_bamboo_blocks::enchantment::item::prevents_equipment_drop(stack)
 }
 
 fn current_attacker_name(parts: &HurtParts<'_>, uid: i32) -> Option<Component> {

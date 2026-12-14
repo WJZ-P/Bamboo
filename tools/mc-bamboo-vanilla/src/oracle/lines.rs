@@ -163,6 +163,9 @@ pub struct Case {
     pub contents: Vec<ContainerStack>,
     /// 本题提供的源地图编号及比例。 / Source map ID and scale for this case.
     pub source_map: Option<(i32, i8)>,
+    /// 场景的固定群系，省略时为平原。
+    /// Fixed biome of this scene, defaulting to plains.
+    pub biome: Option<String>,
     pub action: Action,
     pub outcome: Answer,
 }

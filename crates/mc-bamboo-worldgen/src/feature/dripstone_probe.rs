@@ -94,7 +94,7 @@ fn list_large_dripstones() {
 /// 造中心加 8 个邻居到 CARVERS 阶段的输入；任一邻居失败时返回 `None`。
 ///
 /// Build the center plus 8 neighbors at CARVERS; `None` when any neighbor fails.
-fn nine_chunk_input(generator: &Generator<'_>, cx: i32, cz: i32) -> Option<FeatureChunks> {
+fn nine_chunk_input(generator: &Generator, cx: i32, cz: i32) -> Option<FeatureChunks> {
     let mut blocks = Vec::with_capacity(9);
     let mut biomes = Vec::with_capacity(9);
     let mut heights = Vec::with_capacity(9);

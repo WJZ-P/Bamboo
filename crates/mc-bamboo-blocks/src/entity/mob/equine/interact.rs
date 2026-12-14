@@ -120,9 +120,7 @@ pub(in crate::entity::mob) fn attempt_to_shear_equipment(
         if !eq.can_be_sheared {
             continue;
         }
-        if !req.creative
-            && crate::entity::arrow::enchantment_level(stack, "minecraft:binding_curse") > 0
-        {
+        if !req.creative && crate::enchantment::item::prevents_armor_change(stack) {
             continue;
         }
         let dropped = stack.clone();

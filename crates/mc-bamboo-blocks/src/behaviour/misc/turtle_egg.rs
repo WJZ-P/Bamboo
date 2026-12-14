@@ -59,10 +59,11 @@ impl Behaviour for TurtleEgg {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         // 环境属性 `TURTLE_EGG_HATCH_CHANCE` 白天是 0.002；`Timelines` 在夜里把它顶到 1.0。
         // The environment attribute is 0.002 by day; `Timelines` raises it to 1.0 at night.
+        let clock = world.level().clock_ticks();
         let chance = world
             .level()
             .timelines()
-            .turtle_egg_hatch_chance(world.level().clock_ticks());
+            .turtle_egg_hatch_chance_in(world.dimension(), clock);
         if !(chance > 0.0 && world.random().next_float() < chance) {
             return;
         }

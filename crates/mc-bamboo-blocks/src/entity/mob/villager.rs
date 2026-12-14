@@ -1923,10 +1923,7 @@ pub fn stop_sleeping(
         // 并行计算时方块命令尚未落地，查站位时两半草床应当已经移除。
         // Parallel block writes land later. Search the dismount space after both straw halves disappear.
         let removed = state.class() == mc_bamboo_data::BlockClass::StrawBedBlock
-            && blocks
-                .dimension()
-                .attributes
-                .straw_bed_rule
+            && crate::timeline::bed_rule(blocks.dimension(), true, || blocks.clock_ticks())
                 .destroy_on_leave;
         let other = if state.get(crate::state::BED_PART) == crate::state::BedPart::Head {
             pos.relative(facing.opposite())

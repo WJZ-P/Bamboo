@@ -103,6 +103,7 @@ pub(crate) fn build(
             continue;
         }
         let layer = tags::load(resources, &directory)?;
+        let renumbered = world_keys.is_some();
         let ids = match world_keys {
             Some(keys) => keys
                 .into_iter()
@@ -113,7 +114,7 @@ pub(crate) fn build(
                 .ok_or_else(|| std::io::Error::other(format!("unknown tag registry {registry}")))?,
         };
         let resolved = tags::build(&layer, |name| ids.get(name).copied(), |a, b| a == b);
-        if !resolved.is_empty() || world_keys_bound(world, registry) {
+        if !resolved.is_empty() || (previous.is_none() && renumbered) {
             snapshot.bind(registry, resolved.into_iter().collect());
         } else if let Some(previous) = previous {
             snapshot.retain_group(registry, previous);
@@ -128,16 +129,25 @@ pub(crate) fn build(
             snapshot.bind(registry, names);
         }
     }
+    const DIRECTORY: &str = "tags/worldgen/structure";
+    if !resources.unchanged(DIRECTORY, ".json", true) {
+        // 已支持的结构按核心键放置，重载不从包中重新发现结构定义。
+        // Supported structures use core keys. Reload does not rediscover structure definitions.
+        let structures = mc_bamboo_data::world_registries::CORE_TABLES
+            .iter()
+            .find(|table| table.name == "minecraft:worldgen/structure")
+            .map_or(&[][..], |table| table.keys);
+        let resolved = tags::build(
+            &tags::load(resources, DIRECTORY)?,
+            |id| structures.contains(&id).then(|| id.to_owned()),
+            String::eq,
+        );
+        snapshot.structures = match previous {
+            Some(last) if resolved.is_empty() => last.structures.clone(),
+            _ => Some(std::sync::Arc::new(resolved.into_iter().collect())),
+        };
+    }
     Ok(snapshot)
-}
-
-/// 换了数字 ID 的表不能退回按核心 ID 写的内置绑定。
-/// A renumbered table cannot fall back to bindings written with core ids.
-fn world_keys_bound(
-    world: Option<&mc_bamboo_data::world_registries::WorldTables>,
-    registry: &str,
-) -> bool {
-    world.is_some_and(|tables| tables.keys(registry).is_some())
 }
 
 #[cfg(test)]

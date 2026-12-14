@@ -1042,7 +1042,7 @@ fn apply_modifier(
     let this_entity = command_source
         .entity
         .and_then(|entity| predicate_view::entity_view(region.holder(entity), entity, 0));
-    let level = predicate_view::CommandLevel { region: here };
+    let level = predicate_view::CommandLevel::new(here);
     let origin = command_source.position;
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);

@@ -1259,6 +1259,11 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Level.random` 和 `randValue`，方块逻辑的随机数都从这里取。
     fn random(&self) -> &LevelRandom;
 
+    /// 只有包改过提供器时才查世界表。 / Only worlds with changed providers need a lookup.
+    fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
+        None
+    }
+
     /// 通过游戏层的附魔表执行生成装备附魔。
     ///
     /// Apply the mob-spawn equipment enchantment provider from the game registry.
@@ -1616,8 +1621,18 @@ pub trait Level: LevelSideState + LevelEntities {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
+    }
+
+    /// 按当前位置的完整群系查询自然刷怪代价。
+    /// Query natural spawn cost at the full-resolution biome of this position.
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type)
     }
 
     /// `ChunkGenerator.getMobsAt` 的结构刷怪覆盖：位置落在某结构的覆盖盒里时，用
@@ -1632,7 +1647,7 @@ pub trait Level: LevelSideState + LevelEntities {
         &self,
         _pos: BlockPos,
         _category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         None
     }
 
@@ -1645,6 +1660,18 @@ pub trait Level: LevelSideState + LevelEntities {
     /// piece): `Cat.finalizeSpawn` selects `minecraft:all_black` (priority 1) inside
     /// a swamp hut piece. Levels without runtime structure data default to `false`.
     fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
+    /// 官方 `StructureManager.getStructureWithPieceAt` 对单个结构的判定：位置所在区块引用的
+    /// `structure` 起点里，有没有结构件的盒子含这一格。变种的 `minecraft:structure` 生成条件
+    /// 用它；没有运行时结构数据的实现默认返回 `false`。
+    ///
+    /// Official `StructureManager.getStructureWithPieceAt` for one structure: whether a start of
+    /// `structure` referenced by the chunk of the position has a piece box containing it. The
+    /// `minecraft:structure` spawn condition of variants uses it; levels without runtime structure
+    /// data default to `false`.
+    fn structure_piece_at(&self, _pos: BlockPos, _structure: &str) -> bool {
         false
     }
 
@@ -1879,6 +1906,23 @@ pub trait Level: LevelSideState + LevelEntities {
         Vec::new()
     }
 
+    /// 转换方块前的交互掉落表。独立方块环境只提供核心的垂根掉落。
+    /// Block interaction loot before transformation. Standalone levels only know the core roots drop.
+    fn interact_loot(
+        &mut self,
+        _pos: BlockPos,
+        _state: BlockState,
+        table: &str,
+        _player: i32,
+        _tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        if table == "minecraft:till/rooted_dirt" {
+            vec![ItemStack::new(mc_bamboo_data::items::HANGING_ROOTS, 1)]
+        } else {
+            Vec::new()
+        }
+    }
+
     /// 求值一张考古战利品表，返回第一个物品堆。
     /// Evaluate an archaeology loot table and return its first stack.
     fn brush_loot(
@@ -1902,9 +1946,9 @@ pub trait Level: LevelSideState + LevelEntities {
     fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: mc_bamboo_core::Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
-        let _ = (loot, origin);
+        let _ = (loot, victim_entity);
         Vec::new()
     }
 
@@ -2156,7 +2200,17 @@ pub trait Level: LevelSideState + LevelEntities {
     /// Update the shooter's attack memory at impact, clearing it for nonliving hits.
     fn set_player_last_hurt_mob(&mut self, _uid: EntityUid, _target: Option<EntityUid>) {}
 
-    fn player_mob_attack(&self, _uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+    /// 玩家 `uid` 造成 `source` 这次伤害时要带上的信息；`victim` 是被打的生物（求
+    /// `mob_experience` 的条件用）。
+    ///
+    /// What a damage `source` caused by player `uid` carries; `victim` is the mob struck (for the
+    /// `mob_experience` conditions).
+    fn player_mob_attack(
+        &self,
+        _uid: EntityUid,
+        _source: &crate::entity::mob::DamageSource,
+        _victim: Option<&crate::enchantment::attack::Struck>,
+    ) -> Option<crate::entity::mob::PlayerMobAttack> {
         None
     }
 
@@ -2241,7 +2295,8 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `EnvironmentAttributes.BEES_STAY_IN_HIVE`: the `day` timeline and
     /// the weather layers. Dimensions without weather are published as clear.
     fn bees_stay_in_hive(&self) -> bool {
-        (self.timelines().has_day() && crate::sky::bees_stay_in_hive(self.clock_ticks()))
+        self.timelines()
+            .bees_stay_in_hive_in(self.dimension(), self.clock_ticks())
             || self.block_weather().rain_level > 0.0
             || self.block_weather().thunder_level > 0.0
     }
@@ -2249,7 +2304,8 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `EnvironmentAttributes.CREAKING_ACTIVE`：有 `day` 时间线时按当前时钟求值。
     /// Use the current clock when the day track is active.
     fn creaking_active(&self) -> bool {
-        self.timelines().has_day() && crate::sky::creaking_active(self.clock_ticks())
+        self.timelines()
+            .creaking_active_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`：主世界按 `day` 时间线求值；
@@ -2259,14 +2315,14 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `None` (`DEFAULT`) in dimensions without it.
     fn eyeblossom_open(&self) -> Option<bool> {
         self.timelines()
-            .has_day()
-            .then(|| crate::sky::eyeblossom_open(self.clock_ticks()))
+            .eyeblossom_open_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.MONSTERS_BURN`：按 `day` 时间线在 [`Level::clock_ticks`] 处求值。
     /// Read the day track at the current clock tick.
     fn monsters_burn(&self) -> bool {
-        self.timelines().has_day() && crate::sky::monsters_burn(self.clock_ticks())
+        self.timelines()
+            .monsters_burn_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：主控按主世界时钟和
@@ -2276,14 +2332,14 @@ pub trait Level: LevelSideState + LevelEntities {
     /// overworld clock and `villager_schedule.json` keyframes, on the same path as
     /// `sky_darken`.
     fn villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::villager_activity(self.clock_ticks())
+        crate::sky::villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`：幼年村民的日程活动。
     ///
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`: the baby villager schedule activity.
     fn baby_villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::baby_villager_activity(self.clock_ticks())
+        crate::sky::baby_villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.SNOW_GOLEM_MELTS`：这个属性不是全分辨率群系，官方按
@@ -2304,10 +2360,23 @@ pub trait Level: LevelSideState + LevelEntities {
                 .unwrap_or(false)
     }
 
+    /// 时间线之前的火焰烧尽属性，按所在四分之一格的群系采样。
+    /// Fire burnout before timelines, sampled from the containing quart biome.
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        self.dimension().attributes.increased_fire_burnout
+            || core_fire_burnout(self.noise_biome_id(pos))
+    }
+
     /// `getOverworldClockTime()`：主世界时钟的整数刻，和算 `skyDarken` 的是同一个值。
     /// 默认 0（新世界的第一刻）。
     fn clock_ticks(&self) -> i64 {
         0
+    }
+
+    /// 数据包覆盖的实时地物表。默认使用内置放置器。
+    /// Live feature tables from packs. Use the built-in placer by default.
+    fn live_features(&self) -> Option<std::sync::Arc<dyn crate::features::FeaturePlacer>> {
+        None
     }
 
     /// `WorldGenLevel.getSeed()`：世界种子，史莱姆区块读它。默认 0。
@@ -3825,10 +3894,9 @@ pub fn monster_prevents_rest_in<L: Level + ?Sized>(
 /// `isDirect()`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KillingBlow {
-    /// 伤害类型的名字，比如 `minecraft:fireball`。
-    ///
-    /// The damage type name, e.g. `minecraft:fireball`.
-    pub damage_type: &'static str,
+    /// 伤害类型，结算进度时在当前世界解析名字。
+    /// Damage type whose key is resolved in this world when evaluating advancements.
+    pub damage_type: crate::entity::mob::DamageKind,
     /// `getDirectEntity()` 的实体类型（注册表 ID）。
     ///
     /// The entity type (registry id) of `getDirectEntity()`.
@@ -4309,6 +4377,34 @@ pub enum Effect {
         speed: f32,
         count: i32,
     },
+    /// 带选项的 `ServerLevel.sendParticles`（附魔 `spawn_particles`）：`options` 是类型 ID 加
+    /// 官方 `StreamCodec` 写好的选项字节。游戏层发给 32 格内的玩家。
+    ///
+    /// A `ServerLevel.sendParticles` with options (enchantment `spawn_particles`): `options` is
+    /// the type id followed by the option bytes the official `StreamCodec` writes. The game layer
+    /// sends it to players within 32 blocks.
+    OptionParticles {
+        options: Vec<u8>,
+        position: mc_bamboo_core::Vec3,
+        offset: mc_bamboo_core::Vec3,
+        speed: f32,
+        count: i32,
+    },
+    /// 不在注册表里的音效（数据包定义里内联的 `SoundEvent`）：`playSound(null, …)`。网络上
+    /// Holder 写 0，再写标识符和可选的固定听距；种子由网络层另取。
+    ///
+    /// A sound outside the registry (an inline `SoundEvent` in a pack definition):
+    /// `playSound(null, …)`. The network holder writes 0, the identifier and the optional fixed
+    /// range; the seed is drawn by the network layer.
+    InlineSound {
+        except_initiator: bool,
+        id: String,
+        range: Option<f32>,
+        source: SoundSource,
+        position: mc_bamboo_core::Vec3,
+        volume: f32,
+        pitch: f32,
+    },
     /// 细雪里的雪花粒子：`sendParticles(SNOWFLAKE, ..., 1, 0, 0, 0, x速度, 0.05, z速度,
     /// ALTERNATIVE)`。游戏层发给所在方块中心离粒子不到 32 格的玩家。
     ///
@@ -4376,6 +4472,8 @@ pub enum Effect {
         first: Option<&'static str>,
         second: Option<&'static str>,
     },
+    /// 数据包里的完整快捷栏文本。 / Full action-bar component from a pack.
+    OverlayText(std::sync::Arc<[u8]>),
     /// 有权限的玩家右键了命令方块。客户端自己打开编辑界面，服务端补一份方块实体数据。
     ///
     /// A permitted player used a command block. The client opens the editor; the server sends
@@ -4705,6 +4803,22 @@ pub fn custom_sound_name(index: u32) -> String {
         .get(index as usize)
         .cloned()
         .expect("custom sound index")
+}
+
+/// 核心群系中启用火焰烧尽加成的八项。 / The eight core biomes with increased fire burnout.
+pub fn core_fire_burnout(id: i32) -> bool {
+    use mc_bamboo_data::registries::biome;
+    matches!(
+        id,
+        biome::BAMBOO_JUNGLE
+            | biome::FROZEN_PEAKS
+            | biome::JAGGED_PEAKS
+            | biome::JUNGLE
+            | biome::MANGROVE_SWAMP
+            | biome::MUSHROOM_FIELDS
+            | biome::SNOWY_SLOPES
+            | biome::SWAMP
+    )
 }
 
 #[cfg(test)]

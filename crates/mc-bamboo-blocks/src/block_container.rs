@@ -13,9 +13,7 @@
 //! pattern as the composter.
 
 use mc_bamboo_core::BlockPos;
-use mc_bamboo_data::{
-    BlockAncestor, jukebox_songs, registries::data_component_type as kinds, tags::item_tags,
-};
+use mc_bamboo_data::{BlockAncestor, registries::data_component_type as kinds, tags::item_tags};
 use mc_bamboo_protocol::{
     components::{ComponentValue, cursor::Holder, defaults},
     item::ItemStack,
@@ -274,13 +272,14 @@ fn stop_jukebox(world: &mut World, pos: BlockPos) {
 /// a song.
 fn jukebox_song_length(stack: &ItemStack) -> Option<i64> {
     let patch = stack.patch();
-    let seconds = match defaults::resolve(stack.item, &patch, kinds::JUKEBOX_PLAYABLE) {
-        Some(ComponentValue::JukeboxPlayable(Holder::Id(id))) => {
-            jukebox_songs::get(*id)?.length_in_seconds
-        }
-        Some(ComponentValue::JukeboxPlayable(Holder::Inline(song))) => song.length_in_seconds,
-        _ => return None,
-    };
+    let seconds =
+        match defaults::resolve_in_world(stack.item, &patch, kinds::JUKEBOX_PLAYABLE).as_deref() {
+            Some(ComponentValue::JukeboxPlayable(Holder::Id(id))) => {
+                mc_bamboo_data::keyed::song(*id)?.length_in_seconds
+            }
+            Some(ComponentValue::JukeboxPlayable(Holder::Inline(song))) => song.length_in_seconds,
+            _ => return None,
+        };
     Some(i64::from(mc_bamboo_core::mth::ceil(f64::from(
         seconds * 20.0,
     ))))
@@ -486,17 +485,18 @@ pub(crate) fn crafter_signal(world: &World, pos: BlockPos) -> i32 {
 /// Whether the stack's resolved components include `jukebox_playable`.
 pub(crate) fn has_jukebox_playable(stack: &ItemStack) -> bool {
     matches!(
-        defaults::resolve(stack.item, &stack.patch(), kinds::JUKEBOX_PLAYABLE),
+        defaults::resolve_in_world(stack.item, &stack.patch(), kinds::JUKEBOX_PLAYABLE).as_deref(),
         Some(ComponentValue::JukeboxPlayable(_))
     )
 }
 
 /// `Registry.getId`：1010 的 data。内联的歌不在注册表里，官方返回 -1。
 ///
-/// `Registry.getId`, the data of level event 1010. An inline song is not in the registry,
-/// so vanilla returns -1.
+/// `Registry.getId`, the data of level event 1010, as the bound world's id. An inline song is
+/// not in the registry, so vanilla returns -1.
 fn jukebox_song_id(stack: &ItemStack) -> Option<i32> {
-    match defaults::resolve(stack.item, &stack.patch(), kinds::JUKEBOX_PLAYABLE) {
+    match defaults::resolve_in_world(stack.item, &stack.patch(), kinds::JUKEBOX_PLAYABLE).as_deref()
+    {
         Some(ComponentValue::JukeboxPlayable(Holder::Id(id))) => Some(*id),
         Some(ComponentValue::JukeboxPlayable(Holder::Inline(_))) => Some(-1),
         _ => None,
@@ -505,13 +505,12 @@ fn jukebox_song_id(stack: &ItemStack) -> Option<i32> {
 
 fn jukebox_comparator_output(stack: &ItemStack) -> i32 {
     let patch = stack.patch();
-    let Some(ComponentValue::JukeboxPlayable(song)) =
-        defaults::resolve(stack.item, &patch, kinds::JUKEBOX_PLAYABLE)
-    else {
+    let resolved = defaults::resolve_in_world(stack.item, &patch, kinds::JUKEBOX_PLAYABLE);
+    let Some(ComponentValue::JukeboxPlayable(song)) = resolved.as_deref() else {
         return 0;
     };
     match song {
-        Holder::Id(id) => jukebox_songs::get(*id)
+        Holder::Id(id) => mc_bamboo_data::keyed::song(*id)
             .map(|song| song.comparator_output)
             .unwrap_or(0),
         Holder::Inline(song) => song.comparator_output,

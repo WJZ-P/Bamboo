@@ -303,6 +303,9 @@ pub struct DamageSourceView {
 /// 方块实体侧面，`copy_components` 的 `block_entity` 来源用。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockEntityView {
+    /// 破坏前的完整元数据，只在需要 NBT 来源时捕获。
+    /// Full metadata before removal, captured only for NBT sources.
+    pub nbt: Option<std::sync::Arc<mc_bamboo_nbt::Tag>>,
     pub components: BTreeMap<String, Value>,
 }
 
@@ -442,6 +445,13 @@ pub trait LevelView {
         None
     }
 
+    /// 按来源实体解析名称或描述，缺失来源时保留原文。返回 None 表示此视图没有解析器。
+    /// Resolve a name or lore against the source entity, retaining text for a missing source.
+    /// None means this view has no resolver.
+    fn resolve_text(&self, _source: Option<&EntityView>, _lines: &[Value]) -> Option<Vec<Value>> {
+        None
+    }
+
     /// `SlotLoot`：`SlotSource.provide(context).itemCopies()` 的结果。`slot_source` 是
     /// 条目里 `slot_source` 字段的 JSON 文本，由世界侧按官方 slot 来源解析。返回 `None`
     /// 表示调用方没接槽位来源，求值时报不支持。
@@ -528,6 +538,9 @@ pub struct LootParams<'w> {
     pub origin: Option<Position>,
     pub block_state: Option<BlockState>,
     pub block_entity: Option<BlockEntityView>,
+    /// 槽位来源的容器参数，保留空槽。
+    /// The container parameter for slot sources, including empty slots.
+    pub container_slots: Option<&'w [LootStack]>,
     pub tool: Option<LootStack>,
     pub this_entity: Option<EntityView>,
     pub interacting_entity: Option<EntityView>,

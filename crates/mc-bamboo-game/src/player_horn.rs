@@ -80,16 +80,20 @@ impl Instrument {
 /// unknown registry id counts as none.
 pub(crate) fn instrument_of(stack: &ItemStack) -> Option<Instrument> {
     let patch = stack.patch();
-    let ComponentValue::Instrument(holder) =
-        defaults::resolve(stack.item, &patch, data_component_type::INSTRUMENT)?
-    else {
+    let resolved = defaults::resolve_in_world(stack.item, &patch, data_component_type::INSTRUMENT)?;
+    let ComponentValue::Instrument(holder) = &*resolved else {
         return None;
     };
     Some(match holder {
         Holder::Id(id) => {
-            let def = mc_bamboo_data::instruments::get(*id)?;
+            let def = mc_bamboo_data::keyed::instrument(*id)?;
             Instrument {
-                sound: Ok(i32::from(def.sound)),
+                sound: match def.sound {
+                    mc_bamboo_data::variant::SoundRef::Registered(name) => {
+                        Ok(i32::from(mc_bamboo_data::sounds::sound_event(name)))
+                    }
+                    mc_bamboo_data::variant::SoundRef::Inline { id, range } => Err((id, range)),
+                },
                 use_duration: def.use_duration,
                 range: def.range,
                 durability_damage: def.durability_damage,

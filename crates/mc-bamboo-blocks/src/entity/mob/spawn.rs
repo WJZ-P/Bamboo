@@ -14,7 +14,7 @@ use mc_bamboo_data::registries::attribute;
 use mc_bamboo_nbt::Tag;
 
 use super::{
-    CowSoundVariant, CowVariant, MobType,
+    MobType,
     attributes::{Modifier, Operation},
     living, nbt,
 };
@@ -75,6 +75,10 @@ pub enum SpawnReason {
     ///
     /// `EntitySpawnReason.TRIAL_SPAWNER`: a trial spawner.
     TrialSpawner,
+    /// `EntitySpawnReason.TRIGGERED`：附魔 `summon_entity` 这类效果。
+    ///
+    /// `EntitySpawnReason.TRIGGERED`: effects such as enchantment `summon_entity`.
+    Triggered,
 }
 
 impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
@@ -90,7 +94,7 @@ impl From<SpawnReason> for crate::entity::hooks::SpawnReason {
             | SpawnReason::Structure => Self::Natural,
             SpawnReason::Spawner | SpawnReason::TrialSpawner => Self::Spawner,
             SpawnReason::Conversion => Self::Conversion,
-            SpawnReason::Bucket => Self::Other,
+            SpawnReason::Bucket | SpawnReason::Triggered => Self::Other,
         }
     }
 }
@@ -854,12 +858,8 @@ fn finalize_spawn_in_group(
         return;
     }
     if kind == MobType::Cat {
-        let moon = world
-            .level()
-            .timelines()
-            .moon_brightness(world.level().clock_ticks());
-        let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
-        super::cat::finalize_spawn(entity, world.random(), moon, in_swamp_hut, group);
+        let context = VariantSpawnContext::at(world, entity.block_position());
+        super::cat::finalize_spawn(entity, world.random(), &context, group);
         return;
     }
     if kind == MobType::Parrot {
@@ -1008,14 +1008,18 @@ fn finalize_spawn_in_group(
         // `AbstractNautilus.finalizeSpawn`: record the attack cooldown from the
         // level random, then the `AgeableMob` / `Mob` layers; the zombie version
         // also picks the variant from the biome tag.
+        // `ZombieNautilus.finalizeSpawn` 先选变种（取世界随机源），再调 `super`。
+        // `ZombieNautilus.finalizeSpawn` selects the variant (on the level random) before
+        // calling `super`.
+        if kind == MobType::ZombieNautilus {
+            let context = VariantSpawnContext::at(world, entity.block_position());
+            let random = world.random();
+            entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, &context, random));
+        }
         super::nautilus_ai::init_memories(
             entity.kind.mob_mut().expect("nautilus row"),
             world.random(),
         );
-        let biome = world.biome_id(entity.block_position());
-        if kind == MobType::ZombieNautilus {
-            entity.with_mob(|_, mob| super::nautilus_ai::finalize_variant(mob, biome));
-        }
         finalize_ageable(entity, world.random(), group, 0.05);
         return;
     }
@@ -1087,13 +1091,13 @@ fn finalize_spawn_in_group(
         super::strider::finalize_spawn(world, entity, group);
         return;
     }
-    let biome = world.biome_id(entity.block_position());
+    let context = VariantSpawnContext::at(world, entity.block_position());
     let random = world.random();
     if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {
-        super::wild_spawn::finalize(kind, entity, biome, random, group);
+        super::wild_spawn::finalize(kind, entity, &context, random, group);
         return;
     }
-    finalize_cow(kind, entity, biome, world.random(), group);
+    finalize_cow(kind, entity, &context, world.random(), group);
 }
 
 /// 生成期的 `finalizeSpawn(..., CHUNK_GENERATION, groupData)`：随机源是
@@ -1126,22 +1130,20 @@ pub(super) fn finalize_generated(
             | MobType::Goat
             | MobType::Frog
     ) {
-        finalize_cow(kind, entity, biome, region_random, group);
+        let context = VariantSpawnContext::with_biome(world, entity.block_position(), biome);
+        finalize_cow(kind, entity, &context, region_random, group);
     } else if kind == MobType::Panda {
         super::panda::finalize_spawn(entity, region_random, group);
     } else if kind == MobType::Ocelot {
         super::ocelot::finalize_spawn(entity, region_random, group);
     } else if kind == MobType::Cat {
-        let moon = world
-            .level()
-            .timelines()
-            .moon_brightness(world.level().clock_ticks());
-        let in_swamp_hut = world.level().cats_spawn_as_black(entity.block_position());
-        super::cat::finalize_spawn(entity, region_random, moon, in_swamp_hut, group);
+        let context = VariantSpawnContext::with_biome(world, entity.block_position(), biome);
+        super::cat::finalize_spawn(entity, region_random, &context, group);
     } else if kind == MobType::Parrot {
         super::parrot::finalize_spawn(entity, region_random, group);
     } else if matches!(kind, MobType::Rabbit | MobType::Fox | MobType::Wolf) {
-        super::wild_spawn::finalize(kind, entity, biome, region_random, group);
+        let context = VariantSpawnContext::with_biome(world, entity.block_position(), biome);
+        super::wild_spawn::finalize(kind, entity, &context, region_random, group);
     } else if kind.is_equine() {
         super::equine::finalize_spawn(entity, region_random, group);
     } else if super::turtle::is_turtle(kind) {
@@ -1162,11 +1164,10 @@ pub(super) fn finalize_generated(
 pub(super) fn finalize_cow(
     kind: MobType,
     entity: &mut Entity,
-    biome: i32,
+    spawn: &dyn mc_bamboo_data::variant::SpawnContext,
     random: &dyn RandomSource,
     group: &mut Option<SpawnGroup>,
 ) {
-    let variant = cow_variant_for_biome(biome);
     // 犰狳没有自己的 `finalizeSpawn`，直接是 `AgeableMob` 那层；山羊单独调
     // `goat::finalize_spawn`（尖叫山羊概率）。两者都不吃 `selectVariantToSpawn` 那次取数。
     // Armadillos have no `finalizeSpawn` of their own and go straight to `AgeableMob`;
@@ -1187,25 +1188,45 @@ pub(super) fn finalize_cow(
         kind,
         MobType::Sheep | MobType::Mooshroom | MobType::PolarBear
     ) && !plain;
-    if has_variant {
-        // `VariantUtils.selectVariantToSpawn`：唯一的最高优先级候选也取一次 `nextInt(1)`。
-        // `selectVariantToSpawn` draws `nextInt(1)` even for a single best candidate.
-        let _ = random.next_int(1);
-    }
+    // `VariantUtils.selectVariantToSpawn`：按当前世界这种动物的花色表求生成条件；唯一的最高
+    // 优先级候选也取一次 `nextInt(1)`，没有候选时不取数、花色保持缺省。
+    // `VariantUtils.selectVariantToSpawn` over this animal's coat table in the bound world: a
+    // single best candidate still draws `nextInt(1)`; without candidates nothing is drawn and the
+    // coat stays the default.
+    let coat_registry = if kind == MobType::Frog {
+        Some(super::frog::VARIANT_REGISTRY)
+    } else {
+        super::farm_variant::coat_registry(kind)
+    };
+    let coat = match (has_variant, coat_registry) {
+        (true, Some(registry)) => {
+            mc_bamboo_data::variant::select_to_spawn(registry, spawn, |bound| {
+                random.next_int(bound)
+            })
+        }
+        (true, None) => {
+            let _ = random.next_int(1);
+            None
+        }
+        (false, _) => None,
+    };
     if kind == MobType::Frog {
         // `Frog.finalizeSpawn`：选完品种再 `FrogAi.initMemories`，然后才是 `super`。
         // `Frog.finalizeSpawn`: the variant, then `FrogAi.initMemories`, then `super`.
-        let variant = frog_variant_for_biome(biome);
-        entity.with_mob(|_, mob| super::frog::finalize_spawn(mob, variant, random));
+        entity.with_mob(|_, mob| super::frog::finalize_spawn(mob, coat, random));
     }
     // 各物种自己那层 `finalizeSpawn` 的取数：羊的毛色、鸡 / 猪 / 牛的叫声，都在
     // `AgeableMob` 那层之前。
     // Each species' own `finalizeSpawn` draws (sheep colour, chicken / pig / cow sound)
     // come before the `AgeableMob` layer.
-    let sheep_color = (kind == MobType::Sheep).then(|| super::sheep::spawn_color(variant, random));
-    let chicken_sound =
-        (kind == MobType::Chicken).then(|| super::chicken::SoundVariant::pick(random));
-    let pig_sound = (kind == MobType::Pig).then(|| super::pig::SoundVariant::pick(random));
+    let sheep_color = (kind == MobType::Sheep)
+        .then(|| super::sheep::spawn_color(super::sheep::Climate::of_biome(spawn.biome()), random));
+    // `ChickenSoundVariants` / `PigSoundVariants.pickRandomSoundVariant`：叫声表 `getRandom`。
+    // `ChickenSoundVariants` / `PigSoundVariants.pickRandomSoundVariant`: `getRandom` over the
+    // sound table.
+    let pick_sound = |kind: MobType| random.next_int(super::farm_variant::sound_count(kind));
+    let chicken_sound = (kind == MobType::Chicken).then(|| pick_sound(MobType::Chicken));
+    let pig_sound = (kind == MobType::Pig).then(|| pick_sound(MobType::Pig));
     // 牛叫声只有牛抽；`plain`（犰狳、山羊）和哞菇、北极熊、羊、鸡、猪都不抽。
     // Only cows draw the cow sound; `plain` (armadillo, goat), mooshrooms, polar bears,
     // sheep, chickens and pigs do not.
@@ -1219,13 +1240,7 @@ pub(super) fn finalize_cow(
                 | MobType::PolarBear
                 | MobType::Frog
         ))
-    .then(|| {
-        if random.next_int(2) == 0 {
-            CowSoundVariant::Classic
-        } else {
-            CowSoundVariant::Moody
-        }
-    });
+    .then(|| pick_sound(MobType::Cow));
     // `AgeableMob.finalizeSpawn`：组里第二只起按概率变小，然后把组计数加一。
     // `AgeableMob.finalizeSpawn`: from the second mob on, roll for a baby, then count
     // the mob into the group.
@@ -1246,8 +1261,10 @@ pub(super) fn finalize_cow(
     };
     let baby = data.roll_baby(random);
     entity.with_mob(|me, mob| {
-        if has_variant && kind != MobType::Frog {
-            mob.variant = variant;
+        if let Some(coat) = coat
+            && kind != MobType::Frog
+        {
+            mob.variant = coat;
         }
         if let Some(color) = sheep_color {
             super::sheep::set_color(mob, color);
@@ -1277,19 +1294,29 @@ pub(super) fn finalize_ageable(
     group: &mut Option<SpawnGroup>,
     baby_chance: f32,
 ) {
+    ageable_layer(entity, random, group, baby_chance);
+    entity.with_mob(|_, mob| finalize_mob(random, mob));
+}
+
+/// 只有 `AgeableMob.finalizeSpawn` 那层：没有动物组数据时新建一份，按组计数抽幼年。
+///
+/// Only the `AgeableMob.finalizeSpawn` layer: start an animal group when there is none and roll
+/// for a baby by the group count.
+pub(super) fn ageable_layer(
+    entity: &mut Entity,
+    random: &dyn RandomSource,
+    group: &mut Option<SpawnGroup>,
+    baby_chance: f32,
+) {
     if !matches!(group, Some(SpawnGroup::Ageable(_))) {
         *group = Some(SpawnGroup::Ageable(AgeableGroupData::new(baby_chance)));
     }
     let Some(SpawnGroup::Ageable(data)) = group else {
         unreachable!("刚放进去的动物组数据");
     };
-    let baby = data.roll_baby(random);
-    entity.with_mob(|me, mob| {
-        if baby {
-            living::set_age(me, mob, mob.baby_start_age());
-        }
-        finalize_mob(random, mob);
-    });
+    if data.roll_baby(random) {
+        entity.with_mob(|me, mob| living::set_age(me, mob, mob.baby_start_age()));
+    }
 }
 
 /// `AbstractVillager.finalizeSpawn` 的 `AgeableMob` / `Mob` 两层：没有组数据时用
@@ -1352,28 +1379,97 @@ pub(crate) fn apply_follow_range_bonus(mob: &mut super::Mob, amount: f64) {
     }
 }
 
-/// `cow_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。
-fn cow_variant_for_biome(biome: i32) -> CowVariant {
-    if biome_tag_contains("minecraft:spawns_warm_variant_farm_animals", biome) {
-        CowVariant::Warm
-    } else if biome_tag_contains("minecraft:spawns_cold_variant_farm_animals", biome) {
-        CowVariant::Cold
-    } else {
-        CowVariant::Temperate
+/// 变种生成条件读的世界状态（官方 `SpawnContext.create(level, pos)`）：群系事先求好，
+/// 月相和结构件到条件真要用时才读。
+///
+/// The world state variant spawn conditions read (official `SpawnContext.create(level, pos)`):
+/// the biome is resolved up front, the moon and structure pieces only when a condition needs them.
+pub(crate) struct VariantSpawnContext<'a> {
+    pub(crate) level: &'a dyn crate::level::Level,
+    pub(crate) dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
+    pub(crate) pos: BlockPos,
+    pub(crate) biome: i32,
+}
+
+impl<'a> VariantSpawnContext<'a> {
+    /// 世界里实体所在格的上下文。
+    /// The context at an entity's block in a world.
+    pub(crate) fn at(world: &'a World<'_>, pos: BlockPos) -> Self {
+        Self::with_biome(world, pos, world.biome_id(pos))
+    }
+
+    /// 群系已经求好时（生成期由区域给）。
+    /// With the biome already known (given by the region during generation).
+    pub(crate) fn with_biome(world: &'a World<'_>, pos: BlockPos, biome: i32) -> Self {
+        Self {
+            level: world.level(),
+            dimension: world.dimension(),
+            pos,
+            biome,
+        }
     }
 }
 
-/// `frog_variant` 的生成条件：暖和冷各按一个群系标签，优先级 1；其余是温带。
-///
-/// The `frog_variant` spawn conditions: warm and cold each go by a biome tag at
-/// priority 1; everything else is temperate.
-pub(super) fn frog_variant_for_biome(biome: i32) -> super::frog::Variant {
-    if biome_tag_contains("minecraft:spawns_warm_variant_frogs", biome) {
-        super::frog::Variant::Warm
-    } else if biome_tag_contains("minecraft:spawns_cold_variant_frogs", biome) {
-        super::frog::Variant::Cold
-    } else {
-        super::frog::Variant::Temperate
+impl mc_bamboo_data::variant::SpawnContext for VariantSpawnContext<'_> {
+    fn biome(&self) -> i32 {
+        self.biome
+    }
+
+    fn moon_brightness(&self) -> f32 {
+        self.level
+            .timelines()
+            .moon_brightness_in(self.dimension, self.level.clock_ticks())
+    }
+
+    fn structure_piece_at(&self, structures: &mc_bamboo_data::variant::HolderSet) -> bool {
+        mc_bamboo_data::variant::any_structure(structures, &mut |structure| {
+            // 女巫小屋走带刷怪覆盖的索引（录制里是同一条事实），别的结构逐个查起点。
+            // Swamp huts go through the spawn override index (the same recorded fact); other
+            // structures look up their starts one by one.
+            if structure == "minecraft:swamp_hut" {
+                self.level.cats_spawn_as_black(self.pos)
+            } else {
+                self.level.structure_piece_at(self.pos, structure)
+            }
+        })
+    }
+}
+
+/// 测试用的生成上下文：固定的群系、月相亮度，和是否在（任意）结构件里。
+/// A spawn context for tests: a fixed biome and moon brightness, and whether the position is inside
+/// a piece of any structure.
+#[cfg(test)]
+pub(crate) struct FixedSpawnContext {
+    pub(crate) biome: i32,
+    pub(crate) moon: f32,
+    pub(crate) in_structure: bool,
+}
+
+#[cfg(test)]
+impl FixedSpawnContext {
+    /// 只给群系：新月，不在结构里。
+    /// Only a biome: new moon, outside structures.
+    pub(crate) fn biome(biome: i32) -> Self {
+        Self {
+            biome,
+            moon: 0.0,
+            in_structure: false,
+        }
+    }
+}
+
+#[cfg(test)]
+impl mc_bamboo_data::variant::SpawnContext for FixedSpawnContext {
+    fn biome(&self) -> i32 {
+        self.biome
+    }
+
+    fn moon_brightness(&self) -> f32 {
+        self.moon
+    }
+
+    fn structure_piece_at(&self, _: &mc_bamboo_data::variant::HolderSet) -> bool {
+        self.in_structure
     }
 }
 

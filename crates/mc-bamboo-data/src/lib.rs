@@ -25,6 +25,22 @@ pub mod dimension;
 pub mod painting;
 pub mod world_registries;
 
+/// 动物花色和叫声变种的启动表、生成条件和按世界的查询。
+///
+/// Startup tables of animal coat and sound variants, their spawn conditions and per-world lookups.
+pub mod variant;
+
+/// 附魔定义的服务端模型。
+///
+/// The server model of enchantment definitions.
+pub mod enchantment;
+
+/// 对话框、旗帜和陶罐图案、盔甲纹饰、唱片和乐器在当前世界的数字 ID。
+///
+/// This world's numeric ids of dialogs, banner and pot patterns, armour trims, songs and
+/// instruments.
+pub mod keyed;
+
 /// 村民的静态数据和按名字 / ID 的查询。
 ///
 /// Villager static data and name / id lookups.
@@ -53,8 +69,11 @@ pub use recipe::{
     RecipeType, Stack, has_dye_component, is_damageable,
 };
 
+pub mod sulfur;
 pub mod tag_set;
 pub mod tag_snapshot;
+pub mod timeline;
+pub mod transformer;
 pub mod world_data;
 pub use tag_set::{DerivedSlot, TagSet, built_in_tags};
 pub use world_data::{TagIds, WorldData, active_tags, tagged};
@@ -63,12 +82,11 @@ pub use generated::{
     biomes::{BIOME_CLIMATES, BiomeClimate},
     block_classes::{BlockAncestor, BlockClass},
     block_maps, block_transformers, blocks, command_argument_types, component_enums,
-    component_registries, crafting_remainders, damage_enchantments, entity_types, environment,
-    gamerules, heightmaps, instruments, item_components, item_damage, items, jukebox_songs, light,
-    loot, mob_spawns,
+    component_registries, crafting_remainders, entity_types, environment, gamerules, heightmaps,
+    instruments, item_components, items, jukebox_songs, light, loot, mob_spawns,
     pack_files::PACK_FILES,
-    packets, poi, post_attack, potions, recipes, registries, saved_world, shapes, slot_ranges,
-    sounds, states, structure_map_tags, structures, tags, version, worldgen,
+    packets, poi, potions, recipes, registries, saved_world, shapes, slot_ranges, sounds, states,
+    structure_map_tags, structures, tags, version, worldgen,
 };
 
 pub use generated::sounds::{
@@ -115,6 +133,11 @@ pub fn expand_structure_map_destination(destination: &str) -> Option<Vec<String>
             out.push(name.to_owned());
         }
         Some(())
+    }
+    if let Some(name) = destination.strip_prefix('#')
+        && let Some(tags) = &active_tags().structures
+    {
+        return tags.get(name).cloned();
     }
     let mut out = Vec::new();
     expand(destination, &mut std::collections::HashSet::new(), &mut out)?;
@@ -716,256 +739,6 @@ pub struct BlockTransform {
     pub copper_chest: bool,
 }
 
-/// 一条附魔上的 `minecraft:item_damage` 效果，数据在 [`item_damage`]。
-///
-/// One enchantment's `minecraft:item_damage` effects. The table is [`item_damage`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ItemDamageEnchantment {
-    /// 附魔注册表 ID。
-    ///
-    /// Enchantment registry id.
-    pub enchantment: i32,
-    pub effects: &'static [ItemDamageEffect],
-}
-
-/// 一个带 `minecraft:damage_protection` 或 `minecraft:damage_immunity` 效果的附魔，数据在
-/// [`damage_enchantments`]。
-///
-/// An enchantment with `minecraft:damage_protection` or `minecraft:damage_immunity` effects.
-/// The table is [`damage_enchantments`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DamageEnchantment {
-    /// 附魔注册表 ID。
-    ///
-    /// Enchantment registry id.
-    pub enchantment: i32,
-    /// `slots` 里各槽位组的 `EquipmentSlotGroup` ID：`any` 0、`mainhand` 1、`offhand` 2、
-    /// `hand` 3、`feet` 4、`legs` 5、`chest` 6、`head` 7、`armor` 8、`body` 9、`saddle` 10。
-    ///
-    /// The `EquipmentSlotGroup` ids of `slots`: `any` 0, `mainhand` 1, `offhand` 2, `hand` 3,
-    /// `feet` 4, `legs` 5, `chest` 6, `head` 7, `armor` 8, `body` 9, `saddle` 10.
-    pub slots: &'static [i32],
-    /// `minecraft:damage_protection`，按官方 `getEffects` 的顺序。
-    ///
-    /// `minecraft:damage_protection`, in official `getEffects` order.
-    pub protection: &'static [DamageProtectionEffect],
-    /// `minecraft:damage_immunity` 每一条的条件；`None` 表示没有 `requirements`，总是免疫。
-    ///
-    /// The condition of each `minecraft:damage_immunity` entry; `None` means no
-    /// `requirements`, so the immunity always applies.
-    pub immunity: &'static [Option<DamageCondition>],
-}
-
-/// 一个带 `minecraft:post_attack` 效果的附魔，数据在 [`post_attack`]。
-///
-/// An enchantment with `minecraft:post_attack` effects. The table is [`post_attack`].
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PostAttackEnchantment {
-    /// 附魔注册表 ID。
-    ///
-    /// Enchantment registry id.
-    pub enchantment: i32,
-    /// `slots` 的 `EquipmentSlotGroup` ID，编号同 [`DamageEnchantment::slots`]。
-    ///
-    /// The `EquipmentSlotGroup` ids of `slots`, numbered as in [`DamageEnchantment::slots`].
-    pub slots: &'static [i32],
-    /// `minecraft:post_attack`，按官方 `getEffects` 的顺序。
-    ///
-    /// `minecraft:post_attack`, in official `getEffects` order.
-    pub effects: &'static [PostAttackEffect],
-}
-
-/// `TargetedConditionalEffect<EnchantmentEntityEffect>`。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PostAttackEffect {
-    /// 附魔要在谁身上（`enchanted`）：只有和 `doPostAttack` 传进来的那一方相同时才跑。
-    ///
-    /// Who carries the enchantment (`enchanted`): runs only when it equals the side
-    /// `doPostAttack` was called for.
-    pub enchanted: EnchantmentTarget,
-    /// 效果落到谁身上（`affected`）。
-    ///
-    /// Who the effect lands on (`affected`).
-    pub affected: EnchantmentTarget,
-    pub effect: EntityEffect,
-    /// `None` 表示没有 `requirements`，效果总是生效。
-    ///
-    /// `None` means the effect has no `requirements` and always runs.
-    pub requirement: Option<PostAttackCondition>,
-}
-
-/// `EnchantmentTarget`。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EnchantmentTarget {
-    Attacker,
-    DamagingEntity,
-    Victim,
-}
-
-/// `EnchantmentEntityEffect`。被打者一侧的效果生成器只放行能逐条解释的几种；攻击者一侧的
-/// 效果由各自的专门实现处理，这里只留类型名，让测试能发现新加的效果。
-///
-/// `EnchantmentEntityEffect`. On the victim side the generator only lets through the shapes that
-/// are interpreted entry by entry; attacker-side effects have dedicated implementations and keep
-/// only their type names here, so tests notice new ones.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum EntityEffect {
-    /// `AllOf.EntityEffects`：按顺序逐个套用。
-    ///
-    /// `AllOf.EntityEffects`: apply each effect in order.
-    AllOf(&'static [EntityEffect]),
-    /// `DamageEntity`：`Mth.randomBetween(entity.getRandom(), min, max)` 的伤害，伤害来源是
-    /// 附魔物品的持有者。
-    ///
-    /// `DamageEntity`: `Mth.randomBetween(entity.getRandom(), min, max)` damage whose source
-    /// is the enchanted item's owner.
-    DamageEntity {
-        damage_type: &'static str,
-        min_damage: LevelBasedValue,
-        max_damage: LevelBasedValue,
-    },
-    /// `ChangeItemDamage`：附魔物品 `hurtAndBreak((int) amount)`。
-    ///
-    /// `ChangeItemDamage`: `hurtAndBreak((int) amount)` on the enchanted item.
-    ChangeItemDamage { amount: LevelBasedValue },
-    /// 攻击者一侧、由专门实现处理的效果：只留官方类型名。
-    ///
-    /// An attacker-side effect handled by a dedicated implementation: only the type name.
-    Dedicated(&'static str),
-}
-
-/// `post_attack` 的条件。被打者一侧只放行 `random_chance` 配 `enchantment_level`；攻击者一侧的
-/// 条件由专门实现处理。
-///
-/// The conditions of `post_attack`. On the victim side only `random_chance` with
-/// `enchantment_level` gets through; attacker-side conditions belong to dedicated implementations.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum PostAttackCondition {
-    /// `LootItemRandomChanceCondition`：`random.nextFloat() < chance`，`chance` 是
-    /// `EnchantmentLevelProvider` 按附魔等级算的值。
-    ///
-    /// `LootItemRandomChanceCondition`: `random.nextFloat() < chance`, with `chance` an
-    /// `EnchantmentLevelProvider` value for the enchantment level.
-    RandomChance(LevelBasedValue),
-    /// 攻击者一侧、由专门实现处理的条件。
-    ///
-    /// An attacker-side condition handled by a dedicated implementation.
-    Dedicated,
-}
-
-/// `ConditionalEffect<EnchantmentValueEffect>`，条件是伤害来源谓词。
-///
-/// `ConditionalEffect<EnchantmentValueEffect>` whose condition is a damage-source predicate.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct DamageProtectionEffect {
-    pub effect: ValueEffect,
-    /// `None` 表示没有 `requirements`，效果总是生效。
-    ///
-    /// `None` means the effect has no `requirements` and always runs.
-    pub requirement: Option<DamageCondition>,
-}
-
-/// 伤害效果的战利品条件：`all_of` / `any_of` / `inverted` 和 `damage_source_properties`。
-///
-/// The loot conditions of damage effects: `all_of`, `any_of`, `inverted` and
-/// `damage_source_properties`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum DamageCondition {
-    AllOf(&'static [DamageCondition]),
-    AnyOf(&'static [DamageCondition]),
-    Inverted(&'static DamageCondition),
-    /// `DamageSourcePredicate.tags`：每一项（伤害类型标签名，期望值）都要成立。
-    ///
-    /// `DamageSourcePredicate.tags`: every (damage type tag, expected) pair must hold.
-    Tags(&'static [(&'static str, bool)]),
-}
-
-/// `ConditionalEffect<EnchantmentValueEffect>`。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ItemDamageEffect {
-    pub effect: ValueEffect,
-    /// `None` 表示没有 `requirements`，效果总是生效。
-    ///
-    /// `None` means the effect has no `requirements` and always runs.
-    pub requirement: Option<ToolMatch>,
-}
-
-/// `EnchantmentValueEffect`。只有 `RemoveBinomial` 会取随机数。
-///
-/// `EnchantmentValueEffect`. Only `RemoveBinomial` draws from the random source.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ValueEffect {
-    /// `AddValue`：加上算出来的值。
-    ///
-    /// `AddValue`: add the calculated value.
-    Add(LevelBasedValue),
-    /// `MultiplyValue`。
-    Multiply(LevelBasedValue),
-    /// `SetValue`。
-    Set(LevelBasedValue),
-    /// `RemoveBinomial`：按概率从点数里丢掉若干。
-    ///
-    /// `RemoveBinomial`: drop some of the points with the calculated chance.
-    RemoveBinomial { chance: LevelBasedValue },
-    /// `ScaleExponentially`：`input * base^exponent`。
-    ///
-    /// `ScaleExponentially`: `input * base^exponent`.
-    Exponential {
-        base: LevelBasedValue,
-        exponent: LevelBasedValue,
-    },
-    /// `AllOf.ValueEffects`：按顺序套用。
-    ///
-    /// `AllOf.ValueEffects`: apply each effect in order.
-    AllOf(&'static [ValueEffect]),
-}
-
-/// `LevelBasedValue.calculate`。
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum LevelBasedValue {
-    Constant(f32),
-    Linear {
-        base: f32,
-        per_level_above_first: f32,
-    },
-    Fraction {
-        numerator: &'static LevelBasedValue,
-        denominator: &'static LevelBasedValue,
-    },
-    Clamped {
-        value: &'static LevelBasedValue,
-        min: f32,
-        max: f32,
-    },
-    LevelsSquared {
-        added: f32,
-    },
-    Exponent {
-        base: &'static LevelBasedValue,
-        power: &'static LevelBasedValue,
-    },
-    Lookup {
-        values: &'static [f32],
-        fallback: &'static LevelBasedValue,
-    },
-}
-
-/// `MatchTool` 以及包住它的 `inverted` / `all_of` / `any_of`。条件本身不取随机数。
-///
-/// `MatchTool`, plus `inverted` / `all_of` / `any_of` around it. Conditions do not draw random numbers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ToolMatch {
-    /// 没有物品谓词，或者谓词没有 `items`：手里的物品都算匹配。
-    ///
-    /// No item predicate, or a predicate without `items`: any held item matches.
-    Any,
-    Tag(ItemTag),
-    Items(&'static [i32]),
-    Inverted(&'static ToolMatch),
-    AllOf(&'static [ToolMatch]),
-    AnyOf(&'static [ToolMatch]),
-}
-
 /// 官方的 `BlockStateProvider`，只有官方数据用到的几种，生成器遇到别的会报错。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StateProvider {
@@ -1068,6 +841,11 @@ static DAMAGE_TYPE_IDS: LazyLock<HashMap<&'static str, i32>> = LazyLock::new(|| 
 ///
 /// The `minecraft:damage_type` registry id, in the order sent to the client.
 pub fn damage_type_id(name: &str) -> Option<i32> {
+    // 包给伤害类型重新编号的世界按自己的表查。
+    // A world whose packs renumber damage types looks the name up in its own table.
+    if let Some(id) = keyed::world_id(keyed::DAMAGE_TYPE, name) {
+        return id;
+    }
     DAMAGE_TYPE_IDS.get(name).copied()
 }
 
@@ -1329,6 +1107,20 @@ pub fn item_by_name(name: &str) -> Option<&'static Item> {
     ITEM_INDEX
         .get(name)
         .and_then(|&position| items::ITEMS.get(position))
+}
+
+/// 按注册名找物品注册表 ID。
+///
+/// The item registry id of a name.
+pub fn item_id_by_name(name: &str) -> Option<i32> {
+    ITEM_INDEX.get(name).map(|&position| position as i32)
+}
+
+/// 按注册名找方块注册表 ID。
+///
+/// The block registry id of a name.
+pub fn block_id_by_name(name: &str) -> Option<i32> {
+    BLOCK_INDEX.get(name).map(|&position| position as i32)
 }
 
 /// 一个方块标签包含的方块注册表 ID，标签不存在时返回 `None`。

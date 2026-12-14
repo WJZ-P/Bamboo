@@ -1341,11 +1341,7 @@ fn open_entity_menu(region: &mut Region, id: PlayerId, entity: i32, spectator: b
             return false;
         };
         (
-            crate::interaction::level::player_loot_view(
-                &region.chunks,
-                &region.block_entities,
-                player,
-            ),
+            crate::interaction::level::player_loot_view(region, player),
             player
                 .attributes
                 .value(mc_bamboo_data::registries::attribute::LUCK) as f32,

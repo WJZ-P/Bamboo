@@ -117,6 +117,7 @@ pub struct TagSet {
     ///
     /// The tags of every registry, built-in groups at their built-in indexes.
     pub groups: Vec<SetGroup>,
+    pub(crate) structures: Option<Arc<crate::tag_snapshot::StructureTags>>,
     /// 和 `groups` 对齐：`bits[组][标签]`。
     ///
     /// Parallel to `groups`: `bits[group][tag]`.
@@ -199,6 +200,7 @@ impl TagSet {
             .collect();
         Self {
             groups,
+            structures: None,
             bits,
             names,
             id,
@@ -259,6 +261,13 @@ impl TagSet {
             .unwrap_or_else(PoisonError::into_inner) += 1;
         EVERYONE.store(ptr::null_mut(), Ordering::Release);
         Ok(set)
+    }
+
+    /// 与数字标签共用同一代结构标签。
+    /// Bind structure tags for the same generation as the numeric tags.
+    pub fn with_structures(mut self, snapshot: &crate::tag_snapshot::TagSnapshot) -> Self {
+        self.structures = snapshot.structures.clone();
+        self
     }
 
     /// 条目 `id` 在不在第 `group` 组的第 `tag` 个标签里。热路径：两次下标加一次位测试。

@@ -1,9 +1,13 @@
 //! 附魔注册表的数据，给铁砧和附魔台共用。
 //!
-//! 数字全部来自生成的数据包 JSON 和生成的注册表、标签，不在这里写死版本相关的表。
-//! JSON 只挑需要的几个整数字段和标签名，和 `grindstone.rs` 的做法一样。
+//! 数字来自本世界的附魔表（原版世界是核心表，包改过附魔的世界是开世界时解析的那一份），
+//! 标签按这份标签展开。
+//!
+//! Enchantment registry data shared by the anvil and the enchanting table. Numbers come from the
+//! world's enchantment table (the core table in vanilla worlds, the one parsed when the world
+//! opened when packs changed enchantments); tags expand against this tag set.
 
-use mc_bamboo_data::{DerivedSlot, TagSet, loot, registries::SYNCED_REGISTRIES};
+use mc_bamboo_data::{DerivedSlot, TagSet, enchantment::HolderSet};
 
 const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 const ITEM_REGISTRY: &str = "minecraft:item";
@@ -57,12 +61,14 @@ struct Sets {
     primary: Option<Vec<i32>>,
 }
 
-/// 一份标签下的全部附魔定义：数字来自生成的 JSON，标签按这份标签展开。归这份标签所有
-/// （[`TagSet::derived`]），第一次用到时算一次，标签换代后新的一代重算自己的。
+/// 一份标签下的全部附魔定义：数字来自本世界的附魔表，标签按这份标签展开。归这份标签所有
+/// （[`TagSet::derived`]），第一次用到时算一次，标签换代后新的一代重算自己的。包改过附魔的
+/// 世界有自己的一份标签，所以不会和别的世界共用这张表。
 ///
-/// Every enchantment definition under one tag set: numbers from the generated JSON, tags
-/// expanded against that set. The set owns it ([`TagSet::derived`]); it is built on first
-/// use, and a new tag generation builds its own.
+/// Every enchantment definition under one tag set: numbers from the world's enchantment table,
+/// tags expanded against that set. The set owns it ([`TagSet::derived`]); it is built on first
+/// use, and a new tag generation builds its own. A world whose packs changed enchantments has its
+/// own tag set, so it never shares this table with another world.
 pub(super) struct Table {
     definitions: Vec<Definition>,
     sets: Vec<Sets>,
@@ -112,42 +118,44 @@ impl Table {
     }
 
     fn build(tags: &TagSet) -> Self {
-        let names = SYNCED_REGISTRIES
-            .iter()
-            .find(|registry| registry.name == ENCHANTMENT_REGISTRY)
-            .map(|registry| registry.entries)
-            .unwrap_or(&[]);
-        let tag_of = |registry: &str, json: &str, key: &str| {
-            field_string(json, key)
-                .map(|name| tags.ids(registry, name.trim_start_matches('#')).to_vec())
+        let expand = |set: &HolderSet, registry: &str| match set {
+            HolderSet::Tag(tag) => tags.ids(registry, tag).to_vec(),
+            HolderSet::Ids(ids) => ids.clone(),
         };
-        let mut definitions = vec![Definition::EMPTY; names.len()];
-        let mut sets: Vec<Sets> = names.iter().map(|_| Sets::default()).collect();
-        for (name, json) in loot::ENCHANTMENTS {
-            let Some(id) = names.iter().position(|entry| entry == name) else {
-                continue;
-            };
-            definitions[id] = Definition {
-                anvil_cost: field_int(json, "\"anvil_cost\""),
-                weight: field_int(json, "\"weight\""),
-                max_level: field_int(json, "\"max_level\""),
-                min_cost: cost(json, "\"min_cost\""),
-                max_cost: cost(json, "\"max_cost\""),
-            };
-            sets[id] = Sets {
-                exclusive: tag_of(ENCHANTMENT_REGISTRY, json, "\"exclusive_set\"")
-                    .unwrap_or_default(),
-                supported: tag_of(ITEM_REGISTRY, json, "\"supported_items\"").unwrap_or_default(),
-                primary: tag_of(ITEM_REGISTRY, json, "\"primary_items\""),
-            };
-        }
-        Self {
-            definitions,
-            sets,
-            in_table: tags
-                .ids(ENCHANTMENT_REGISTRY, "minecraft:in_enchanting_table")
-                .to_vec(),
-        }
+        mc_bamboo_blocks::enchantment::with_table(|table| {
+            let mut definitions = Vec::with_capacity(table.enchantments.len());
+            let mut sets = Vec::with_capacity(table.enchantments.len());
+            for enchantment in &table.enchantments {
+                definitions.push(Definition {
+                    anvil_cost: enchantment.anvil_cost,
+                    weight: enchantment.weight,
+                    max_level: enchantment.max_level,
+                    min_cost: (
+                        enchantment.min_cost.base,
+                        enchantment.min_cost.per_level_above_first,
+                    ),
+                    max_cost: (
+                        enchantment.max_cost.base,
+                        enchantment.max_cost.per_level_above_first,
+                    ),
+                });
+                sets.push(Sets {
+                    exclusive: expand(&enchantment.exclusive_set, ENCHANTMENT_REGISTRY),
+                    supported: expand(&enchantment.supported_items, ITEM_REGISTRY),
+                    primary: enchantment
+                        .primary_items
+                        .as_ref()
+                        .map(|set| expand(set, ITEM_REGISTRY)),
+                });
+            }
+            Self {
+                definitions,
+                sets,
+                in_table: tags
+                    .ids(ENCHANTMENT_REGISTRY, "minecraft:in_enchanting_table")
+                    .to_vec(),
+            }
+        })
     }
 }
 
@@ -175,48 +183,6 @@ pub(super) fn compatible(a: i32, b: i32) -> bool {
 /// `Enchantment.canEnchant`：只看 `supported_items`。
 pub(super) fn can_enchant(id: i32, item: i32) -> bool {
     with(|table| table.can_enchant(id, item))
-}
-
-/// 从 JSON 里读一个整数字段；字段不存在时是 0。
-fn field_int(json: &str, key: &str) -> i32 {
-    let Some(at) = json.find(key) else {
-        return 0;
-    };
-    number_after(&json[at + key.len()..])
-}
-
-/// 读 JSON 里的一个字符串字段；字段不存在时是 `None`。
-fn field_string<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let at = json.find(key)?;
-    let rest = &json[at + key.len()..];
-    let start = rest.find(": \"")? + 3;
-    let value = &rest[start..];
-    let end = value.find('"')?;
-    Some(&value[..end])
-}
-
-/// 从 `{"base":..,"per_level_above_first":..}` 里读两个整数。
-fn cost(json: &str, key: &str) -> (i32, i32) {
-    let Some(at) = json.find(key) else {
-        return (0, 0);
-    };
-    let rest = &json[at + key.len()..];
-    let rest = rest.strip_prefix("\\\"").unwrap_or(rest);
-    let close = rest.find('}').unwrap_or(rest.len());
-    let body = &rest[..close];
-    (
-        field_int(body, "\"base\""),
-        field_int(body, "\"per_level_above_first\""),
-    )
-}
-
-fn number_after(text: &str) -> i32 {
-    let number: String = text
-        .chars()
-        .skip_while(|c| !c.is_ascii_digit() && *c != '-')
-        .take_while(|c| c.is_ascii_digit() || *c == '-')
-        .collect();
-    number.parse().unwrap_or(0)
 }
 
 #[allow(dead_code)]
@@ -295,5 +261,108 @@ mod tests {
             assert!(with(|table| table.can_enchant(sharpness, bush)));
         }
         assert!(!can_enchant(sharpness, bush));
+    }
+
+    /// 包新增的附魔进了本世界的附魔表和标签：附魔台候选（`#in_enchanting_table`）、能附在哪些
+    /// 物品上、和谁互斥、战利品的附魔定义、交易用的 `#tradeable` 都看得到它；包覆盖的原版附魔
+    /// （锋利）按包里的数字。
+    ///
+    /// A pack's new enchantment is in the world's enchantment table and tags: the enchanting
+    /// table candidates (`#in_enchanting_table`), the items it applies to, what it excludes, the
+    /// loot enchantment definitions and the `#tradeable` tag all see it; the vanilla enchantment
+    /// the pack overrides (sharpness) uses the pack's numbers.
+    #[test]
+    fn a_pack_enchantment_reaches_the_table_loot_and_trades() {
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-menu-pack-enchantment-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "frost/pack.mcmeta",
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+        write(
+            "frost/data/probe/enchantment/frostbite.json",
+            r##"{"description":"Frostbite","supported_items":"#minecraft:enchantable/weapon","primary_items":"#minecraft:enchantable/sharp_weapon","exclusive_set":"#minecraft:exclusive_set/damage","weight":7,"max_level":3,"min_cost":{"base":5,"per_level_above_first":8},"max_cost":{"base":25,"per_level_above_first":8},"anvil_cost":4,"slots":["mainhand"],"effects":{"minecraft:post_attack":[{"enchanted":"attacker","affected":"victim","effect":{"type":"minecraft:apply_mob_effect","to_apply":"minecraft:slowness","min_duration":2,"max_duration":{"type":"minecraft:linear","base":2,"per_level_above_first":1},"min_amplifier":1,"max_amplifier":1}}]}}"##,
+        );
+        write(
+            "frost/data/minecraft/enchantment/sharpness.json",
+            r##"{"description":"Keen","supported_items":"#minecraft:enchantable/sharp_weapon","weight":3,"max_level":2,"min_cost":{"base":1,"per_level_above_first":11},"max_cost":{"base":21,"per_level_above_first":11},"anvil_cost":2,"slots":["mainhand"],"exclusive_set":"#minecraft:exclusive_set/damage"}"##,
+        );
+        for tag in ["in_enchanting_table", "tradeable", "exclusive_set/damage"] {
+            write(
+                &format!("frost/data/minecraft/tags/enchantment/{tag}.json"),
+                r#"{"values":["probe:frostbite"]}"#,
+            );
+        }
+        let config = mc_bamboo_datapack::PackConfig {
+            enabled: vec!["vanilla".to_owned(), "file/frost".to_owned()],
+            disabled: Vec::new(),
+        };
+        let packs = crate::datapack::PackState::open(Some(root.clone()), &config, 2).unwrap();
+        let _bound = packs.data.bind();
+
+        // 官方按 `Identifier` 排序注册（先比路径）：`frostbite` 排在 `frost_walker` 之后、
+        // `impaling` 之前，后面的原版附魔都往后挪一位。
+        // Official registration sorts by `Identifier` (path first): `frostbite` lands after
+        // `frost_walker` and before `impaling`, shifting the later vanilla enchantments by one.
+        let frostbite = mc_bamboo_loot::enchantment_id("probe:frostbite").expect("registered");
+        assert_eq!(frostbite, 15);
+        assert_eq!(
+            mc_bamboo_loot::enchantment_id("minecraft:impaling"),
+            Some(16)
+        );
+        let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+        assert_eq!(
+            mc_bamboo_loot::enchantment_name(frostbite).as_deref(),
+            Some("probe:frostbite")
+        );
+
+        // 附魔台和铁砧的定义表。 / The enchanting table and anvil definitions.
+        let definition = get(frostbite);
+        assert_eq!(definition.weight, 7);
+        assert_eq!(definition.max_level, 3);
+        assert_eq!(definition.anvil_cost, 4);
+        assert_eq!(definition.min_at(2), 13);
+        assert_eq!(definition.max_at(3), 41);
+        assert!(with(|table| table.in_table().contains(&frostbite)));
+        assert!(can_enchant(frostbite, items::DIAMOND_AXE));
+        assert!(with(
+            |table| table.is_primary(frostbite, items::DIAMOND_SWORD)
+        ));
+        assert!(!can_enchant(frostbite, items::BOW));
+        assert!(!compatible(frostbite, sharpness));
+        let keen = get(sharpness);
+        assert_eq!((keen.weight, keen.max_level, keen.anvil_cost), (3, 2, 2));
+
+        // 战利品附魔（附魔书、宝箱）的定义。 / Loot enchantment definitions (books, chests).
+        let loot = &packs.data.loot;
+        let def = loot
+            .enchantment_def(frostbite)
+            .expect("loot sees the enchantment");
+        assert_eq!(def.name, "probe:frostbite");
+        assert_eq!((def.weight, def.max_level), (7, 3));
+        assert!(def.is_supported(items::DIAMOND_SWORD));
+        assert_eq!(loot.enchantment_defs().len(), 44);
+
+        // 交易的 `#tradeable` 与随机附魔的服务端效果。 / `#tradeable` for trades and the
+        // server-side effects of the definition.
+        assert!(mc_bamboo_data::in_tag(
+            ENCHANTMENT_REGISTRY,
+            "minecraft:tradeable",
+            frostbite
+        ));
+        mc_bamboo_blocks::enchantment::with_enchantment(frostbite, |enchantment| {
+            assert_eq!(enchantment.effects.post_attack.len(), 1);
+        })
+        .expect("the server parsed the definition");
+        drop(_bound);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

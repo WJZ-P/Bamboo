@@ -729,7 +729,8 @@ fn fire_in_generation(region: &mut Region, id: PlayerId, trigger: &str, payload:
                         || cached
                             .and_then(|cached| cached.location.as_ref())
                             .is_some_and(|location| {
-                                let level = crate::command::predicate_view::CommandLevel { region };
+                                let level =
+                                    crate::command::predicate_view::CommandLevel::new(region);
                                 location_holds(
                                     Some(&level),
                                     &mut view,
@@ -868,7 +869,7 @@ fn player_condition_holds(
     let Some(origin) = region.players.get(&id).map(|player| player.position()) else {
         return false;
     };
-    let level = crate::command::predicate_view::CommandLevel { region };
+    let level = crate::command::predicate_view::CommandLevel::new(region);
     let mut params = mc_bamboo_loot::LootParams::new(0.0)
         .with_origin(mc_bamboo_loot::Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);
@@ -2203,19 +2204,18 @@ pub(crate) fn entity_descriptor_in(
 /// advancements use.
 fn variant_components(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Value {
     use mc_bamboo_blocks::entity::mob::MobType;
-    let synced = |registry: &str, id: i32| {
-        mc_bamboo_data::registries::SYNCED_REGISTRIES
-            .iter()
-            .find(|entry| entry.name == registry)
-            .and_then(|entry| entry.entries.get(usize::try_from(id).ok()?))
-            .copied()
-    };
+    // 变种 ID 按当前世界的表解成键。
+    // Variant ids resolve to keys through the bound world's tables.
+    let synced = mc_bamboo_data::variant::key;
     let variant = match mob.mob_type {
         MobType::Cat => synced("minecraft:cat_variant", mob.cat.variant)
             .map(|name| ("minecraft:cat/variant", name)),
         MobType::Wolf => synced("minecraft:wolf_variant", mob.wolf_variant)
             .map(|name| ("minecraft:wolf/variant", name)),
-        MobType::Frog => Some(("minecraft:frog/variant", mob.frog.variant.key())),
+        MobType::Frog => Some((
+            "minecraft:frog/variant",
+            mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant),
+        )),
         _ => None,
     };
     let mut components = serde_json::Map::new();
@@ -2329,7 +2329,7 @@ fn damage_source_json(
     mut entity: impl FnMut(i32) -> Value,
 ) -> Value {
     serde_json::json!({
-        "type": blow.damage_type,
+        "type": blow.damage_type.name(),
         "direct_entity": blow.direct_type.map_or(Value::Null, &mut entity),
         "source_entity": blow.source_type.map_or(Value::Null, &mut entity),
         "is_direct": blow.is_direct,
@@ -2361,7 +2361,7 @@ pub(crate) fn damage_json(
         "taken": f64::from(hurt.taken),
         "blocked": hurt.blocked,
         "type": {
-            "type": hurt.blow.damage_type,
+            "type": hurt.blow.damage_type.name(),
             "direct_entity": direct,
             "source_entity": source,
             "is_direct": hurt.blow.is_direct,
@@ -2464,13 +2464,14 @@ pub(crate) fn trigger_location(region: &mut Region, player: PlayerId) {
     // Vanilla `LocationPredicate.matches` asks `level.getBiome` (octant interpolated) at
     // `BlockPos.containing(x, y, z)`; map the id to its full name.
     let biomes = crate::biome_lookup::LevelBiomes::new(&region.chunks, &region.global.world_gen);
-    let biome = mc_bamboo_data::BIOME_CLIMATES
-        .get(biomes.biome(mc_bamboo_core::BlockPos::new(
+    let biome = region
+        .global
+        .world_gen
+        .biome_name(biomes.biome(mc_bamboo_core::BlockPos::new(
             pos.x.floor() as i32,
             pos.y.floor() as i32,
             pos.z.floor() as i32,
-        )) as usize)
-        .map(|climate| climate.name)
+        )))
         .unwrap_or("minecraft:plains");
     let payload = serde_json::json!({
         "x": pos.x,
@@ -3169,7 +3170,7 @@ mod tests {
     fn voluntary_exile_reads_the_victims_head_slot() {
         let official = official("minecraft:adventure/voluntary_exile", "voluntary_exile");
         let blow = mc_bamboo_blocks::KillingBlow {
-            damage_type: "minecraft:player_attack",
+            damage_type: mc_bamboo_blocks::entity::mob::DamageKind::PlayerAttack,
             direct_type: Some(mc_bamboo_data::registries::entity_type::PLAYER),
             source_type: Some(mc_bamboo_data::registries::entity_type::PLAYER),
             is_direct: true,

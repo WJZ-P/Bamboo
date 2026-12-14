@@ -17,7 +17,7 @@ use crate::{
     sampler::{Context, Sampler as DensitySampler},
 };
 
-/// `BiomeManager.obfuscateSeed(seed)`：SHA-256 摘要的前八字节按大端读成 long。
+/// `BiomeManager.obfuscateSeed(seed)`：SHA-256 摘要的前八字节按小端读成 long。
 ///
 /// Guava 的 `hashLong` 用小端写八个 byte，`asLong` 再按小端读回来，所以结果是
 /// `digest[0] | digest[1]<<8 | ...`，和这里一致。
@@ -35,6 +35,8 @@ pub fn obfuscate_seed(seed: i64) -> i64 {
 /// `BiomeManager` 的纯计算部分。
 pub struct BiomeManager<'a> {
     source: BiomeSource<'a>,
+    registry: Option<&'a crate::biome_registry::BiomeRegistry>,
+    leaf_ids: &'a [Option<u32>],
     seed: i64,
 }
 
@@ -109,9 +111,50 @@ impl<'a> BiomeManager<'a> {
     /// `source` may be a `&MultiNoiseBiomeSource`, a `&TheEndBiomeSource` or a
     /// [`BiomeSource`].
     pub fn new(source: impl Into<BiomeSource<'a>>, world_seed: i64) -> Self {
+        Self::from_zoom_seed(source, obfuscate_seed(world_seed))
+    }
+
+    pub(crate) fn from_zoom_seed(source: impl Into<BiomeSource<'a>>, seed: i64) -> Self {
         Self {
             source: source.into(),
-            seed: obfuscate_seed(world_seed),
+            registry: None,
+            leaf_ids: &[],
+            seed,
+        }
+    }
+
+    pub(crate) fn with_registry(
+        mut self,
+        registry: Option<&'a crate::biome_registry::BiomeRegistry>,
+    ) -> Self {
+        self.registry = registry;
+        self
+    }
+
+    // 只借用当前生成器同一张气候树的缓存，外部传入的群系源可能有其他叶子顺序。
+    // Only borrow ids from this generator's tree. External sources can have a different leaf order.
+    pub(crate) fn with_leaf_ids(mut self, ids: &'a [Option<u32>]) -> Self {
+        self.leaf_ids = ids;
+        self
+    }
+
+    #[inline]
+    fn multi_id(&self, source: &crate::biome::MultiNoiseBiomeSource, target: TargetPoint) -> u32 {
+        let parameters = source.parameters();
+        let leaf = parameters.find_leaf(target);
+        match self.leaf_ids.get(leaf) {
+            Some(Some(id)) => *id,
+            _ => self.id(parameters.value_of(leaf)),
+        }
+    }
+
+    #[inline]
+    fn id(&self, name: &str) -> u32 {
+        match self.registry {
+            Some(table) => table
+                .id(name)
+                .unwrap_or_else(|| table.id("minecraft:plains").unwrap_or_default()),
+            None => biome_id(name),
         }
     }
 
@@ -144,7 +187,7 @@ impl<'a> BiomeManager<'a> {
             Some(cache) => cache.climate(samplers, context, quart.0, quart.1, quart.2),
             None => climate_at(samplers, context, quart.0, quart.1, quart.2),
         };
-        biome_id(source.biome(target))
+        self.multi_id(source, target)
     }
 
     /// `getNoiseBiome(quartX, quartY, quartZ)` 的带缓存版本。
@@ -164,7 +207,7 @@ impl<'a> BiomeManager<'a> {
             }
         };
         let target = cache.climate(samplers, context, quart_x, quart_y, quart_z);
-        biome_id(source.biome(target))
+        self.multi_id(source, target)
     }
 
     /// `getBiome(x, y, z)`：返回群系注册表 ID。
@@ -200,14 +243,14 @@ impl<'a> BiomeManager<'a> {
         match self.source {
             BiomeSource::MultiNoise(source) => {
                 let target = climate_at(samplers, context, quart_x, quart_y, quart_z);
-                biome_id(source.biome(target))
+                self.multi_id(source, target)
             }
             // `TheEndBiomeSource.getNoiseBiome` 只问 `erosion`，而且问的是区块中心附近
             // 的固定点，不是这个 quart 格本身。
             // `TheEndBiomeSource.getNoiseBiome` only asks `erosion`, and at a fixed
             // point near the chunk centre rather than at this quart cell.
             BiomeSource::TheEnd(source) => {
-                biome_id(source.biome(&samplers.erosion, context, (quart_x, quart_y, quart_z)))
+                self.id(source.biome(&samplers.erosion, context, (quart_x, quart_y, quart_z)))
             }
         }
     }

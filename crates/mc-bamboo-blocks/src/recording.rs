@@ -881,6 +881,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::DispenserEquipped { .. } => 15,
         Effect::CampfireChanged { .. } => 16,
         Effect::Overlay { .. } => 17,
+        Effect::OverlayText(_) => 86,
         Effect::OpenCommandBlock { .. } => 18,
         Effect::RidingEvents(_) => 66,
         Effect::StartedRiding { .. } => 70,
@@ -913,6 +914,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaiderDied { .. } => 35,
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
+        Effect::OptionParticles { .. } => 84,
+        Effect::InlineSound { .. } => 85,
         Effect::BlockParticles { .. } => 60,
         Effect::Snowflake(_) => 78,
         Effect::Firework { .. } => 38,
@@ -1282,6 +1285,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             target.hash(&mut hasher);
             distance.to_bits().hash(&mut hasher);
         }
+        Effect::OverlayText(ref text) => text.hash(&mut hasher),
         Effect::Overlay { key, first, second } => {
             key.hash(&mut hasher);
             first.hash(&mut hasher);
@@ -1349,6 +1353,44 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             is_small.hash(&mut hasher);
             play_sound.hash(&mut hasher);
+        }
+        Effect::OptionParticles {
+            ref options,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            options.hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            offset.x.to_bits().hash(&mut hasher);
+            offset.y.to_bits().hash(&mut hasher);
+            offset.z.to_bits().hash(&mut hasher);
+            speed.to_bits().hash(&mut hasher);
+            count.hash(&mut hasher);
+        }
+        Effect::InlineSound {
+            except_initiator,
+            ref id,
+            range,
+            source,
+            position,
+            volume,
+            pitch,
+        } => {
+            if except_initiator {
+                except_initiator.hash(&mut hasher);
+            }
+            id.hash(&mut hasher);
+            range.map(f32::to_bits).hash(&mut hasher);
+            source.id().hash(&mut hasher);
+            position.x.to_bits().hash(&mut hasher);
+            position.y.to_bits().hash(&mut hasher);
+            position.z.to_bits().hash(&mut hasher);
+            volume.to_bits().hash(&mut hasher);
+            pitch.to_bits().hash(&mut hasher);
         }
         Effect::Particles {
             particle,
@@ -2826,6 +2868,18 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn interact_loot(
+        &mut self,
+        pos: BlockPos,
+        state: BlockState,
+        table: &str,
+        player: i32,
+        tool: &ItemStack,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.interact_loot(pos, state, table, player, tool)
+    }
+
     fn brush_loot(
         &mut self,
         pos: BlockPos,
@@ -3229,6 +3283,10 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
+        self.level.enchantment_providers()
+    }
+
     fn enchant_mob_spawn_equipment(&self, stack: &mut ItemStack, special: f32) {
         self.uncacheable(Uncacheable::Random);
         self.level.enchant_mob_spawn_equipment(stack, special);
@@ -3306,17 +3364,34 @@ impl Level for Recording<'_> {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         let value = self.level.natural_spawn_table(pos, category);
         self.fact(Some(pos), 8, (value.as_ptr() as usize, value.len()));
         value
+    }
+
+    fn natural_spawn_cost(
+        &self,
+        pos: BlockPos,
+        entity_type: i32,
+    ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
+        let cost = self.level.natural_spawn_cost(pos, entity_type);
+        self.fact(
+            Some(pos),
+            48,
+            (
+                entity_type,
+                cost.map(|entry| (entry.charge.to_bits(), entry.energy_budget.to_bits())),
+            ),
+        );
+        cost
     }
 
     fn structure_spawn_override(
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> Option<&'static [mc_bamboo_data::spawning::MobSpawnerDef]> {
+    ) -> Option<&[mc_bamboo_data::spawning::MobSpawnerDef]> {
         let value = self.level.structure_spawn_override(pos, category);
         self.fact(
             Some(pos),
@@ -3329,6 +3404,12 @@ impl Level for Recording<'_> {
     fn cats_spawn_as_black(&self, pos: BlockPos) -> bool {
         let value = self.level.cats_spawn_as_black(pos);
         self.fact(Some(pos), 46, value);
+        value
+    }
+
+    fn structure_piece_at(&self, pos: BlockPos, structure: &str) -> bool {
+        let value = self.level.structure_piece_at(pos, structure);
+        self.fact(Some(pos), 47, (structure, value));
         value
     }
 
@@ -3371,11 +3452,11 @@ impl Level for Recording<'_> {
     fn mob_loot_drops(
         &mut self,
         loot: crate::entity::mob::MobDeathLoot,
-        origin: mc_bamboo_core::Vec3,
+        victim_entity: &crate::entity::Entity,
     ) -> Vec<ItemStack> {
         self.note_entities(16);
         self.uncacheable(Uncacheable::Random);
-        self.level.mob_loot_drops(loot, origin)
+        self.level.mob_loot_drops(loot, victim_entity)
     }
 
     fn entity_loot_drops(
@@ -3550,9 +3631,14 @@ impl Level for Recording<'_> {
         self.level.set_player_last_hurt_mob(uid, target);
     }
 
-    fn player_mob_attack(&self, uid: EntityUid) -> Option<crate::entity::mob::PlayerMobAttack> {
+    fn player_mob_attack(
+        &self,
+        uid: EntityUid,
+        source: &crate::entity::mob::DamageSource,
+        victim: Option<&crate::enchantment::attack::Struck>,
+    ) -> Option<crate::entity::mob::PlayerMobAttack> {
         self.note_entities(28);
-        self.level.player_mob_attack(uid)
+        self.level.player_mob_attack(uid, source, victim)
     }
 
     fn entity_team(&self, uuid: &[u8; 16]) -> Option<u32> {
@@ -3653,7 +3739,13 @@ impl Level for Recording<'_> {
 
     fn timelines(&self) -> crate::sky::Timelines {
         let value = self.level.timelines();
-        self.time(48, value);
+        self.time(50, value);
+        value
+    }
+
+    fn fire_burnout_base(&self, pos: BlockPos) -> bool {
+        let value = self.level.fire_burnout_base(pos);
+        self.fact(Some(pos), 49, value);
         value
     }
 
@@ -3661,6 +3753,10 @@ impl Level for Recording<'_> {
         let value = self.level.clock_ticks();
         self.time(32, value);
         value
+    }
+
+    fn live_features(&self) -> Option<std::sync::Arc<dyn crate::features::FeaturePlacer>> {
+        self.level.live_features()
     }
 
     fn world_seed(&self) -> i64 {

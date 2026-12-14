@@ -11,12 +11,13 @@
 //! sounds, animations, durability and exhaustion follow vanilla 26.3's order.
 
 use mc_bamboo_blocks::{
-    CollisionContext, EntityContext, ExplosionStyle, World,
+    CollisionContext, EntityContext, LegacyRandom, World,
+    enchantment::attack::level_draw,
     entity::{
         arrow::{clip_entity, clip_including_border},
         mob::{DamageSource, MobType, PostAttack, swing::attack_swing},
         post_attack::{self, Victim},
-        weapon::{damage_bonus, post_attack_effects},
+        weapon::post_attack_effects,
     },
 };
 use mc_bamboo_core::{Aabb, BlockPos, Hand, Vec3, mth};
@@ -308,8 +309,38 @@ fn has_piercing_weapon(held: &ItemStack) -> bool {
 /// 武器上某个附魔的等级（沿用箭矢那边的 `EnchantmentHelper` 读法）。
 ///
 /// One enchantment's level on the weapon, via the arrow module's reader.
+#[cfg(test)]
 fn enchantment_level(held: &ItemStack, name: &str) -> i32 {
     mc_bamboo_blocks::entity::arrow::enchantment_level(held, name)
+}
+
+/// 武器附魔的 `armor_effectiveness` 偏移（`EnchantmentHelper.modifyArmorEffectiveness`）。
+///
+/// The `armor_effectiveness` offset of the weapon's enchantments
+/// (`EnchantmentHelper.modifyArmorEffectiveness`).
+fn armor_effectiveness(
+    held: &ItemStack,
+    entity_type: i32,
+    kind: mc_bamboo_blocks::entity::mob::DamageKind,
+    random: &LegacyRandom,
+) -> f32 {
+    mc_bamboo_blocks::enchantment::attack::armor_effectiveness_offset(
+        held,
+        Some(&mc_bamboo_blocks::enchantment::attack::Struck::of_type(
+            entity_type,
+        )),
+        kind,
+        &mut level_draw(random),
+    )
+}
+
+/// `EnchantmentHelper.modifyDamage` 给近战加的伤害（见 `weapon::damage_bonus`）。条件里的
+/// `random_chance` 照官方 `LootContext` 取世界随机源。
+///
+/// The damage `EnchantmentHelper.modifyDamage` adds to a melee hit (see `weapon::damage_bonus`).
+/// `random_chance` in conditions draws from the level random, as the official `LootContext` does.
+fn damage_bonus(held: &ItemStack, entity_type: i32, random: &LegacyRandom) -> f32 {
+    mc_bamboo_blocks::entity::weapon::damage_bonus(held, entity_type, &mut level_draw(random))
 }
 
 /// `EntityTypePredicate.of(entityTypes, tag)`：目标实体类型是否在标签里。
@@ -317,9 +348,14 @@ fn enchantment_level(held: &ItemStack, name: &str) -> i32 {
 /// `EnchantmentHelper.modifyKnockback` 的加成 + `(float) getAttributeValue(ATTACK_KNOCKBACK)`，再 `/ 2`。
 ///
 /// `EnchantmentHelper.modifyKnockback` bonus plus `(float) getAttributeValue(ATTACK_KNOCKBACK)`, then `/ 2`.
-fn attack_knockback_amount(player: &Player, held: &ItemStack) -> f32 {
-    let knockback = enchantment_level(held, "minecraft:knockback") as f32;
-    (player.attributes.value(attribute::ATTACK_KNOCKBACK) as f32 + knockback) / 2.0
+fn attack_knockback_amount(player: &Player, held: &ItemStack, random: &LegacyRandom) -> f32 {
+    mc_bamboo_blocks::enchantment::attack::knockback(
+        held,
+        None,
+        mc_bamboo_blocks::entity::mob::DamageKind::PlayerAttack,
+        player.attributes.value(attribute::ATTACK_KNOCKBACK) as f32,
+        &mut level_draw(random),
+    ) / 2.0
 }
 
 /// `(float) getAttributeValue(SWEEPING_DAMAGE_RATIO)`（`sweeping_edge` 附魔的
@@ -403,52 +439,61 @@ fn can_smash_attack(player: &Player) -> bool {
     player.motion.fall_distance > SMASH_FALL_THRESHOLD && !player.sync.is_fall_flying()
 }
 
-/// 风爆 `wind_burst` 的击退倍率：`knockback_multiplier` lookup `[1.2, 1.75, 2.2]`，
-/// 超出等级走 linear `base 1.5 / +0.35`。没有风爆时返回 `None`。
+/// 一次风爆：中心、定义（半径、粒子、音效）、`ServerExplosion` 打到的方块数和被推开的玩家
+/// `(uid, 击退)`。
 ///
-/// The wind burst knockback multiplier: the `[1.2, 1.75, 2.2]` lookup with a
-/// `base 1.5 / +0.35` linear fallback; `None` without the enchantment.
-fn wind_burst_multiplier(held: &ItemStack) -> Option<f32> {
-    match enchantment_level(held, "minecraft:wind_burst").max(0) {
-        0 => None,
-        1 => Some(1.2),
-        2 => Some(1.75),
-        3 => Some(2.2),
-        level => Some(1.5 + 0.35 * (level - 1) as f32),
-    }
-}
-
-/// 风爆附魔 `minecraft:explode` 的 `radius`。 / The `radius` of the wind burst `explode`.
-const WIND_BURST_RADIUS: f32 = 3.5;
-
-/// 一次风爆：`ServerExplosion` 打到的方块数和被推开的玩家 `(uid, 击退)`。
-///
-/// One wind burst: the block count and the pushed players `(uid, knockback)`.
+/// One wind burst: the centre, the definition (radius, particles, sound), the block count and the
+/// pushed players `(uid, knockback)`.
 struct WindBurst {
+    center: Vec3,
+    explosion: mc_bamboo_blocks::enchantment::attack::AttackerExplosion,
     block_count: i32,
+    is_small: bool,
     hit_players: Vec<(i32, Vec3)>,
 }
 
 /// 风爆附魔的 `ExplodeEffect.apply`：`attribute_to_user` 缺省为假，来源实体是 `null`，
 /// 所以 `playSound` 恒真；`ServerLevel.explode` 把爆炸包发给 64 格内每名玩家，各带
-/// `getHitPlayers` 里自己那份击退。粒子 / 音效是风弹那一套（`GUST_EMITTER_SMALL` /
-/// `GUST_EMITTER_LARGE`、空方块粒子表、`entity.wind_charge.wind_burst`），`TRIGGER`
-/// 算与方块交互，半径 3.5 不算小爆炸。
+/// `getHitPlayers` 里自己那份击退。粒子、方块粒子表和音效都照定义（原版是风弹那一套：
+/// `GUST_EMITTER_SMALL` / `GUST_EMITTER_LARGE`、空表、`entity.wind_charge.wind_burst`），
+/// 半径小于 2 用小粒子。
 ///
 /// The wind burst's `ExplodeEffect.apply`: `attribute_to_user` defaults to false, so the
 /// source is `null` and `playSound` is always true; `ServerLevel.explode` sends the packet to
-/// every player within 64 blocks with their own `getHitPlayers` knockback. Wind charge
-/// particles and sound; `TRIGGER` interacts with blocks and radius 3.5 is not small.
-fn send_wind_burst_explode(region: &mut Region, center: Vec3, burst: &WindBurst) {
-    interaction::send_explode(
+/// every player within 64 blocks with their own `getHitPlayers` knockback. The particles, block
+/// particles and sound follow the definition (vanilla uses the wind charge set); a radius below 2
+/// takes the small particle.
+fn send_wind_burst_explode(region: &mut Region, burst: &WindBurst) {
+    let explosion = &burst.explosion;
+    let particle = if burst.is_small {
+        &explosion.small_particle
+    } else {
+        &explosion.large_particle
+    };
+    let block_particles: Vec<_> = explosion
+        .block_particles
+        .iter()
+        .map(|entry| mc_bamboo_protocol::packet::play::BlockParticle {
+            particle: entry.particle.kind,
+            options: &entry.particle.options,
+            scaling: entry.scaling,
+            speed: entry.speed,
+            weight: entry.weight,
+        })
+        .collect();
+    interaction::send_custom_explode(
         region,
-        center,
-        WIND_BURST_RADIUS,
-        burst.block_count,
-        &burst.hit_players,
-        WIND_BURST_RADIUS < 2.0,
-        true,
-        ExplosionStyle::WindCharge,
+        &interaction::CustomExplode {
+            center: burst.center,
+            radius: explosion.radius,
+            block_count: burst.block_count,
+            hit_players: &burst.hit_players,
+            particle: particle.kind,
+            particle_options: &particle.options,
+            sound: &explosion.sound,
+            block_particles: &block_particles,
+            play_sound: true,
+        },
     );
 }
 
@@ -932,13 +977,15 @@ struct AttackPlan {
     ///
     /// A mace smash: the weapon is a mace and `canSmashAttack` holds.
     smash: bool,
-    /// 只看下落、不看武器的那一半（摔落超过 1.5 格且没有滑翔），风爆的 `post_attack`
-    /// 条件用它，附魔在什么武器上都一样。
+    /// 攻击时的摔落距离。风爆的 `post_attack` 条件按附魔定义读它和 [`Self::attacker_flying`]，
+    /// 附魔在什么武器上都一样。
     ///
-    /// The fall half alone (more than 1.5 blocks, not gliding), regardless of the weapon;
-    /// Wind Burst's `post_attack` requirement reads it on any weapon.
-    smash_fall: bool,
+    /// The fall distance when attacking. Wind Burst's `post_attack` requirement reads it and
+    /// [`Self::attacker_flying`] through the enchantment definition, on any weapon.
     smash_fall_distance: f64,
+    /// `EntityFlagsPredicate.isFlying`：攻击时在滑翔或能力里在飞。
+    /// `EntityFlagsPredicate.isFlying`: gliding or flying by abilities when attacking.
+    attacker_flying: bool,
     /// `hurtEnemy` 对象（见 [`Enemy`]）这一刻是否着地（`MaceItem.hurtEnemy` 选落地音效读它）。
     ///
     /// Whether the `hurtEnemy` subject (see [`Enemy`]) is on the ground (the landing sound).
@@ -1294,7 +1341,11 @@ fn attack_without_damage(region: &mut Region, id: PlayerId, held: &ItemStack, ti
     let s = strength_scale(ticker, delay);
     let base_damage = player.attributes.value(attribute::ATTACK_DAMAGE) as f32
         * (BASE_SCALE_MIN + s * s * BASE_SCALE_SPAN);
-    let magic_boost = s * damage_bonus(held, mc_bamboo_data::registries::entity_type::INTERACTION);
+    let magic_boost = s * damage_bonus(
+        held,
+        mc_bamboo_data::registries::entity_type::INTERACTION,
+        region.random.source(),
+    );
     // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
     player.attack_strength_ticker = 0;
     if base_damage <= 0.0 && magic_boost <= 0.0 {
@@ -1706,7 +1757,7 @@ fn plan_attack(
             .attributes
             .value(attribute::ATTACK_DAMAGE) as f32
     });
-    let magic_boost = s * damage_bonus(held, target.entity_type);
+    let magic_boost = s * damage_bonus(held, target.entity_type, region.random.source());
     let mut base_damage = base_damage_0 * (BASE_SCALE_MIN + s * s * BASE_SCALE_SPAN);
     // `onAttack()` → `resetOnlyAttackStrengthTicker()`。
     if let Some(player) = region.players.get_mut(&id) {
@@ -1737,8 +1788,8 @@ fn plan_attack(
     // `getKnockback(target, damageSource) + (knockbackAttack ? 0.5 : 0)`:
     // `Player.attack` passes it to `causeExtraKnockback`; computed here for the
     // landing phase.
-    let extra_knockback =
-        attack_knockback_amount(player, held) + if knockback_attack { 0.5 } else { 0.0 };
+    let extra_knockback = attack_knockback_amount(player, held, region.random.source())
+        + if knockback_attack { 0.5 } else { 0.0 };
     // `weapon.getItem().getAttackDamageBonus(target, baseDamage, damageSource)`：
     // 重锤下砸加伤（含致密），在暴击前加。
     // `MaceItem` 的 `getAttackDamageBonus` / `getItemDamageSource` / `hurtEnemy` 只在武器
@@ -1749,7 +1800,11 @@ fn plan_attack(
     let smash = smash_fall && held.item == mc_bamboo_data::items::MACE;
     let smash_fall_distance = player.motion.fall_distance;
     if smash {
-        base_damage += mace_attack_damage_bonus(held, smash_fall_distance);
+        base_damage += mace_attack_damage_bonus(
+            held,
+            smash_fall_distance,
+            &mut level_draw(region.random.source()),
+        );
     }
     let critical = full && {
         let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
@@ -1813,10 +1868,15 @@ fn plan_attack(
     if smash {
         source.kind = mc_bamboo_blocks::entity::mob::DamageKind::Mace;
     }
-    // 破甲附魔：`armor_effectiveness` 每级 -0.15，受击路径把它加进护甲减伤比例。
-    let breach = enchantment_level(held, "minecraft:breach").max(0) as f32;
-    if breach > 0.0 {
-        source = source.with_armor_effectiveness(-0.15 * breach);
+    // 附魔的 `armor_effectiveness`（原版破甲每级 -0.15），受击路径把它加进护甲减伤比例。
+    let offset = armor_effectiveness(
+        held,
+        target.entity_type,
+        source.kind,
+        region.random.source(),
+    );
+    if offset != 0.0 {
+        source = source.with_armor_effectiveness(offset);
     }
     Some(AttackPlan {
         held: held.clone(),
@@ -1836,8 +1896,9 @@ fn plan_attack(
         knockback_sound,
         sweep_targets,
         smash,
-        smash_fall,
         smash_fall_distance,
+        attacker_flying: player.sync.is_fall_flying()
+            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
         enemy_on_ground: target.enemy.as_ref().is_some_and(|enemy| enemy.on_ground),
         enemy_position: target
             .enemy
@@ -1924,6 +1985,7 @@ fn land_attack(
                     plan.extra_knockback,
                     plan.yaw,
                     hits_player,
+                    (plan.source.attacker, plan.total_damage, true),
                 );
             } else if !target.is_living {
                 push_non_living(&mut world, entity_id, plan.extra_knockback, plan.yaw);
@@ -1992,12 +2054,32 @@ fn land_attack(
             // `doPostAttackEffectsWithItemSource` 对非生物目标也跑，打船照样炸。
             // `doPostAttackEffectsWithItemSource` runs for non-living targets too, so a smash
             // on a boat bursts as well.
-            if plan.smash_fall
-                && let Some(multiplier) = wind_burst_multiplier(&plan.held)
-            {
-                let (block_count, hit_players) =
-                    world.explode_wind_burst(plan.position, WIND_BURST_RADIUS, multiplier);
+            let attacker = mc_bamboo_blocks::enchantment::attack::Attacker {
+                entity_type: mc_bamboo_data::registries::entity_type::PLAYER,
+                position: [plan.position.x, plan.position.y, plan.position.z],
+                on_ground: false,
+                flying: plan.attacker_flying,
+                fall_distance: plan.smash_fall_distance,
+            };
+            let struck = mc_bamboo_blocks::enchantment::attack::Struck::of_type(target.entity_type);
+            let explosion = mc_bamboo_blocks::enchantment::attack::attacker_explosion(
+                &plan.held,
+                Some(&struck),
+                plan.source.kind,
+                &attacker,
+                &mut level_draw(world.random()),
+            );
+            if let Some(explosion) = explosion {
+                // `ExplodeEffect.apply`：中心是受影响实体的位置加 `offset`。
+                // `ExplodeEffect.apply`: the centre is the affected entity's position plus `offset`.
+                let [dx, dy, dz] = explosion.offset;
+                let center = plan.position.add(Vec3::new(dx, dy, dz));
+                let (block_count, hit_players, is_small) =
+                    world.explode_enchantment(center, &explosion, &plan.source);
                 wind_burst = Some(WindBurst {
+                    center,
+                    explosion,
+                    is_small,
                     block_count,
                     hit_players,
                 });
@@ -2219,7 +2301,7 @@ fn finish_hit(
     // Send the smash velocity first, then apply Wind Burst to every affected player.
     if let Some(burst) = wind_burst {
         interaction::apply_explosion_hits(region, &burst.hit_players, None);
-        send_wind_burst_explode(region, plan.position, &burst);
+        send_wind_burst_explode(region, &burst);
     }
     player_exhaustion::add_in(region, id, ATTACK_EXHAUSTION);
     entity_sync::broadcast_swing(region, id, Hand::Main);
@@ -2359,6 +2441,7 @@ fn apply_extra_knockback(
     amount: f32,
     yaw: f32,
     is_player: bool,
+    (attacker, damage, extra): (Option<i32>, f32, bool),
 ) {
     if amount <= 0.0 {
         return;
@@ -2367,7 +2450,14 @@ fn apply_extra_knockback(
     if is_player {
         world.knock_back_player(entity_id, f64::from(amount), (dx, dz));
     } else {
-        world.knockback_mob(entity_id, f64::from(amount), dx, dz);
+        world.knockback_mob_from(
+            entity_id,
+            f64::from(amount),
+            (dx, dz),
+            attacker,
+            damage,
+            extra,
+        );
     }
 }
 
@@ -2543,7 +2633,8 @@ fn do_sweep(
         {
             continue;
         }
-        let enchanted = (sweep_base + damage_bonus(spec.held, target.entity_type)) * spec.s;
+        let enchanted =
+            (sweep_base + damage_bonus(spec.held, target.entity_type, world.random())) * spec.s;
         let mut source = DamageSource::player(attacker.0, spec.player_position, spec.creative);
         source.post_attack = PostAttack::OnHurt;
         if !spec.held.is_empty()
@@ -2564,7 +2655,14 @@ fn do_sweep(
                     (f64::from(dx), f64::from(dz)),
                 );
             } else {
-                world.knockback_mob(target.id, f64::from(0.4_f32), f64::from(dx), f64::from(dz));
+                world.knockback_mob_from(
+                    target.id,
+                    f64::from(0.4_f32),
+                    (f64::from(dx), f64::from(dz)),
+                    source.attacker,
+                    enchanted,
+                    false,
+                );
             }
             // 官方 `doSweepAttack` 对每个打中的 nearby 也调一次 `doPostAttackEffects`。
             // Vanilla `doSweepAttack` also calls `doPostAttackEffects` on each hurt nearby.
@@ -2736,6 +2834,7 @@ struct StabSetup {
     margin: f32,
     creative: bool,
     yaw: f32,
+    pitch: f32,
     base_damage: f32,
     /// `attack_knockback_amount(player, held)`，第二个 `causeExtraKnockback` 的力道。
     knockback: f32,
@@ -2792,7 +2891,8 @@ pub(crate) fn on_stab(region: &mut Region, id: PlayerId) {
                 SpearTarget::Vehicle | SpearTarget::Fragile | SpearTarget::DragonPart => {
                     // 不在用物品：`magicBoost × s`、`base × baseDamageScaleFactor`。
                     // Not using an item: `magicBoost × s`, `base × baseDamageScaleFactor`.
-                    let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
+                    let magic =
+                        damage_bonus(&setup.held, target.entity_type, world.random()) * setup.s;
                     let base =
                         setup.base_damage * (BASE_SCALE_MIN + setup.s * setup.s * BASE_SCALE_SPAN);
                     stab_vehicle(
@@ -2902,7 +3002,7 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
     let speed = look.x * movement.x + look.y * movement.y + look.z * movement.z;
     let min_point = eye.add(look.scale(f64::from(min_reach)));
     let max_point = eye.add(look.scale(f64::from(max_reach) + speed.max(0.0)));
-    let knockback = attack_knockback_amount(player, &held);
+    let knockback = attack_knockback_amount(player, &held, region.random.source());
     Some(StabSetup {
         held,
         spec,
@@ -2914,6 +3014,7 @@ fn stab_setup(region: &Region, id: PlayerId) -> Option<StabSetup> {
         margin: range.hitbox_margin,
         creative,
         yaw: player.yaw,
+        pitch: player.pitch,
         base_damage: player.attributes.value(attribute::ATTACK_DAMAGE) as f32,
         knockback,
         s: strength_scale(player.attack_strength_ticker, delay),
@@ -3192,7 +3293,7 @@ fn stab_hit(
     setup: &StabSetup,
     target: &SpearHit,
 ) -> bool {
-    let magic = damage_bonus(&setup.held, target.entity_type);
+    let magic = damage_bonus(&setup.held, target.entity_type, world.random());
     // 长矛挥击不是「正在使用」，所以 `magicBoost *= s`、`base *= baseDamageScaleFactor`。
     let magic_boost = magic * setup.s;
     let base = setup.base_damage * (BASE_SCALE_MIN + setup.s * setup.s * BASE_SCALE_SPAN);
@@ -3203,9 +3304,9 @@ fn stab_hit(
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
-    let breach = enchantment_level(&setup.held, "minecraft:breach").max(0) as f32;
-    if breach > 0.0 {
-        source = source.with_armor_effectiveness(-0.15 * breach);
+    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind, world.random());
+    if offset != 0.0 {
+        source = source.with_armor_effectiveness(offset);
     }
     let hit = if target.is_player {
         hurt_player_target(world, target.id, source, total)
@@ -3214,13 +3315,21 @@ fn stab_hit(
     };
     if setup.spec.deals_knockback {
         // `causeExtraKnockback(0.4)` 再 `causeExtraKnockback(getKnockback)`。
-        apply_extra_knockback(world, target.id, 0.4, setup.yaw, target.is_player);
+        apply_extra_knockback(
+            world,
+            target.id,
+            0.4,
+            setup.yaw,
+            target.is_player,
+            (source.attacker, total, false),
+        );
         apply_extra_knockback(
             world,
             target.id,
             setup.knockback,
             setup.yaw,
             target.is_player,
+            (source.attacker, total, true),
         );
     }
     if hit {
@@ -3411,7 +3520,7 @@ fn stab_attached(
 /// 和饥饿。每个命中目标各做一遍。
 fn finish_stab(region: &mut Region, id: PlayerId, setup: &StabSetup, hits: &[SpearHit]) {
     for target in hits {
-        let magic = damage_bonus(&setup.held, target.entity_type) * setup.s;
+        let magic = damage_bonus(&setup.held, target.entity_type, region.random.source()) * setup.s;
         if magic > 0.0 {
             send_animate(region, id, target.id, Animate::MAGIC_CRITICAL_HIT);
         }
@@ -3504,80 +3613,254 @@ fn post_piercing_attack(region: &mut Region, id: PlayerId, setup: &StabSetup) {
     // `runIterationOnItem` 遇到空物品堆什么都不做；用坏的矛数量是 0，组件还在。
     // `runIterationOnItem` does nothing for an empty stack; a broken spear has count 0 but
     // keeps its components.
-    let lunge = region.players.get(&id).map_or(0, |player| {
-        let held = player.inventory.held(Hand::Main);
-        if held.is_empty() {
-            0
-        } else {
-            enchantment_level(held, "minecraft:lunge").max(0)
-        }
-    });
-    if lunge == 0 {
+    let Some(held) = region
+        .players
+        .get(&id)
+        .map(|player| player.inventory.held(Hand::Main))
+        .filter(|held| !held.is_empty())
+        .cloned()
+    else {
         return;
-    }
-    {
-        let Some(player) = region.players.get(&id) else {
-            return;
-        };
-        // 突进要求没有骑乘、滑翔或浸水，且生存模式下饥饿至少为 7。
-        // Lunge requires no mount, gliding or water, and at least 7 food in survival.
-        let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
-        if player.riding.vehicle.is_some()
-            || player.sync.is_fall_flying()
-            || crate::player_move::touches_fluid(
-                player,
-                &blocks,
-                mc_bamboo_data::tags::fluid_tags::WATER,
-            )
-        {
-            return;
-        }
-        if player.game_mode != GameMode::Creative && player.health.food.food_level < 7 {
-            return;
-        }
-    }
-    // `apply_impulse`：方向 `[0,0,1]` 经视线四元数旋转后 y 归零（`coordinate_scale`），
-    // 量级 `linear base 0.458 / +0.458` 是 `LevelBasedValue` 的 `float`，再放宽成 `double`。
-    // `apply_impulse`: `[0,0,1]` turned by the look quaternion with y zeroed
-    // (`coordinate_scale`); the `linear base 0.458 / +0.458` magnitude is the `float` of
-    // `LevelBasedValue`, widened to `double`.
-    let magnitude = f64::from(0.458_f32 + 0.458_f32 * (lunge - 1) as f32);
-    let impulse = Vec3::new(setup.look.x * magnitude, 0.0, setup.look.z * magnitude);
-    let movement = {
-        let player = region.players.get_mut(&id).expect("玩家");
-        player.motion.delta = player.motion.delta.add(impulse);
-        player.carried_save.apply_lunge_grace();
-        player.motion.delta
     };
-    // `ServerPlayer` 补发 `set_entity_motion`（`ApplyEntityImpulse` 同款）。
-    let packet = encode_frames(&SetEntityMotion {
-        entity_id: id.0,
-        movement,
+    mc_bamboo_blocks::enchantment::with_table(|table| {
+        mc_bamboo_blocks::entity::mob::damage::for_each_enchantment(&held, |enchantment, level| {
+            let Some(definition) = table.get(enchantment) else {
+                return;
+            };
+            for effect in &definition.effects.post_piercing_attack {
+                let holds = effect.requirements.as_ref().is_none_or(|condition| {
+                    let Some(facts) = stabber_facts(region, id) else {
+                        return false;
+                    };
+                    let mut context = StabberContext {
+                        me: &facts,
+                        random: level_draw(region.random.source()),
+                    };
+                    mc_bamboo_blocks::enchantment::eval::test(condition, level, &mut context)
+                });
+                if holds {
+                    apply_self_effect(region, id, setup, &effect.effect, level);
+                }
+            }
+        });
     });
-    region.links.send_frames(id, &packet);
-    // `change_item_damage`（1 点）和 `apply_exhaustion`（linear 4.0 / +4.0）。
-    durability::run(region, id, Hand::Main, |region| {
-        let (mut level, ticks) = region.block_level();
-        let world = World::new(&mut level, ticks);
-        mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, 1);
-    });
-    player_exhaustion::add_in(region, id, 4.0 * lunge as f32);
-    // `PlaySoundEffect`：按附魔等级取 `clamp(level - 1, 0, size - 1)`，突进 I/II/III 各是
-    // lunge_1/2/3，不取随机数（音量音高是常数）。
-    // `PlaySoundEffect` picks `clamp(level - 1, 0, size - 1)` by enchantment level, so Lunge
-    // I/II/III play lunge_1/2/3 without a random draw (volume and pitch are constants).
-    let name = [
-        "minecraft:item.spear.lunge_1",
-        "minecraft:item.spear.lunge_2",
-        "minecraft:item.spear.lunge_3",
-    ][(lunge - 1).clamp(0, 2) as usize];
-    let effects = {
-        let (mut level, ticks) = region.block_level();
-        let mut world = World::new(&mut level, ticks);
-        push_sound(&mut world, setup.position, name);
-        world.drain_effects()
-    };
-    interaction::send_effects(region, Some(id), &effects);
+}
+
+/// 刺击者自己的事实，给 `post_piercing_attack` 的条件（实体上下文，`THIS_ENTITY` 是刺击者）。
+/// The stabber's own facts for `post_piercing_attack` conditions (entity context, `THIS_ENTITY`
+/// is the stabber).
+struct StabberFacts {
+    position: [f64; 3],
+    on_ground: bool,
+    in_water: bool,
+    fall_flying: bool,
+    flying: bool,
+    has_vehicle: bool,
+    game_mode: &'static str,
+    food_level: i32,
+    saturation: f32,
+}
+
+fn stabber_facts(region: &Region, id: PlayerId) -> Option<StabberFacts> {
+    let player = region.players.get(&id)?;
+    let blocks = crate::player_move::PlayerBlocks::new(&region.chunks, &region.block_entities);
+    let position = player.position();
+    Some(StabberFacts {
+        position: [position.x, position.y, position.z],
+        on_ground: player.on_ground,
+        in_water: crate::player_move::touches_fluid(
+            player,
+            &blocks,
+            mc_bamboo_data::tags::fluid_tags::WATER,
+        ),
+        fall_flying: player.sync.is_fall_flying(),
+        flying: player.sync.is_fall_flying()
+            || crate::region::abilities_for_player(player.game_mode, player.sync.flying).flying,
+        has_vehicle: player.riding.vehicle.is_some(),
+        game_mode: match player.game_mode {
+            GameMode::Survival => "survival",
+            GameMode::Creative => "creative",
+            GameMode::Adventure => "adventure",
+            GameMode::Spectator => "spectator",
+        },
+        food_level: player.health.food.food_level,
+        saturation: player.health.food.saturation,
+    })
+}
+
+impl mc_bamboo_blocks::enchantment::eval::EntityFacts for StabberFacts {
+    fn entity_type(&self) -> i32 {
+        mc_bamboo_data::registries::entity_type::PLAYER
+    }
+    fn position(&self) -> [f64; 3] {
+        self.position
+    }
+    fn on_ground(&self) -> bool {
+        self.on_ground
+    }
+    fn in_water(&self) -> bool {
+        self.in_water
+    }
+    fn fall_flying(&self) -> bool {
+        self.fall_flying
+    }
+    fn flying(&self) -> bool {
+        self.flying
+    }
+    fn has_vehicle(&self) -> bool {
+        self.has_vehicle
+    }
+    fn player(&self) -> Option<(&'static str, i32, f32)> {
+        Some((self.game_mode, self.food_level, self.saturation))
+    }
+}
+
+struct StabberContext<'a, R: FnMut() -> f32> {
+    me: &'a StabberFacts,
+    random: R,
+}
+
+impl<R: FnMut() -> f32> mc_bamboo_blocks::enchantment::eval::Facts for StabberContext<'_, R> {
+    fn entity(
+        &self,
+        target: mc_bamboo_data::enchantment::EntityTarget,
+    ) -> Option<&dyn mc_bamboo_blocks::enchantment::eval::EntityFacts> {
+        (target == mc_bamboo_data::enchantment::EntityTarget::This)
+            .then_some(self.me as &dyn mc_bamboo_blocks::enchantment::eval::EntityFacts)
+    }
+    fn origin(&self) -> Option<[f64; 3]> {
+        Some(self.me.position)
+    }
+    fn random_float(&mut self) -> f32 {
+        (self.random)()
+    }
+}
+
+/// 作用在刺击者自己身上的实体效果（原版突进：前冲、扣耐久、饥饿和音效）。别的效果类型在
+/// 这里没有落地点，什么也不做。
+///
+/// Entity effects acting on the stabber itself (vanilla lunge: the impulse, durability,
+/// exhaustion and sound). Other effect types have no landing here and do nothing.
+fn apply_self_effect(
+    region: &mut Region,
+    id: PlayerId,
+    setup: &StabSetup,
+    effect: &mc_bamboo_data::enchantment::EntityEffect,
+    level: i32,
+) {
+    use mc_bamboo_data::enchantment::{EntityEffect, FloatProvider};
+    match effect {
+        EntityEffect::AllOf(effects) => {
+            for effect in effects {
+                apply_self_effect(region, id, setup, effect, level);
+            }
+        }
+        EntityEffect::ApplyImpulse {
+            direction,
+            coordinate_scale,
+            magnitude,
+        } => {
+            // `ApplyEntityImpulse`：方向经视线四元数旋转，按 `coordinate_scale` 逐分量缩放，再乘
+            // `magnitude`（`LevelBasedValue` 的 `float` 放宽成 `double`）。原版的 `[0,0,1]` 旋转后
+            // 就是视线向量。
+            // `ApplyEntityImpulse`: the direction turned by the look quaternion, scaled per
+            // component by `coordinate_scale`, times `magnitude` (the `float` of
+            // `LevelBasedValue` widened to `double`). Vanilla's `[0,0,1]` turns into the look
+            // vector.
+            let turned = look_rotate(setup, *direction);
+            let magnitude = f64::from(magnitude.calculate(level));
+            let impulse = Vec3::new(
+                turned.x * coordinate_scale[0] * magnitude,
+                turned.y * coordinate_scale[1] * magnitude,
+                turned.z * coordinate_scale[2] * magnitude,
+            );
+            let Some(player) = region.players.get_mut(&id) else {
+                return;
+            };
+            player.motion.delta = player.motion.delta.add(impulse);
+            player.carried_save.apply_lunge_grace();
+            let movement = player.motion.delta;
+            // `ServerPlayer` 补发 `set_entity_motion`。 / `ServerPlayer` resends the motion.
+            let packet = encode_frames(&SetEntityMotion {
+                entity_id: id.0,
+                movement,
+            });
+            region.links.send_frames(id, &packet);
+        }
+        EntityEffect::ChangeItemDamage(amount) => {
+            let amount = amount.calculate(level) as i32;
+            durability::run(region, id, Hand::Main, |region| {
+                let (mut level, ticks) = region.block_level();
+                let world = World::new(&mut level, ticks);
+                mc_bamboo_blocks::durability::hurt_hand(&world, Hand::Main, amount);
+            });
+        }
+        EntityEffect::ApplyExhaustion(amount) => {
+            player_exhaustion::add_in(region, id, amount.calculate(level));
+        }
+        EntityEffect::PlaySound {
+            sounds: choices,
+            volume,
+            pitch,
+        } => {
+            // `PlaySoundEffect`：按等级取 `clamp(level - 1, 0, size - 1)`；原版突进的音量音高是
+            // 常数，不取随机数。区间写法用世界随机源近似（玩家没有单独的随机源可取）。
+            // `PlaySoundEffect` picks `clamp(level - 1, 0, size - 1)`; vanilla lunge has
+            // constant volume and pitch and draws nothing. Ranged providers fall back to the
+            // level random (the player's own random is not reachable here).
+            if choices.is_empty() {
+                return;
+            }
+            let index = (level - 1).clamp(0, choices.len() as i32 - 1) as usize;
+            let sound = &choices[index];
+            let sample = |provider: &FloatProvider, region: &mut Region| match *provider {
+                FloatProvider::Constant(value) => value,
+                FloatProvider::Uniform {
+                    min_inclusive,
+                    max_exclusive,
+                } => {
+                    crate::player_weapon::level_random_float(region)
+                        * (max_exclusive - min_inclusive)
+                        + min_inclusive
+                }
+                FloatProvider::ClampedNormal { mean, min, max, .. } => mean.clamp(min, max),
+                FloatProvider::Trapezoid { min, max, .. } => (min + max) / 2.0,
+            };
+            let volume = sample(volume, region);
+            let pitch = sample(pitch, region);
+            let effects = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.play_sound_ref(setup.position, sound, sounds::PLAYERS, volume, pitch);
+                world.drain_effects()
+            };
+            interaction::send_effects(region, Some(id), &effects);
+        }
+        _ => {}
+    }
+}
+
+/// `Entity.getLookQuaternion().transform(direction)`：`[0,0,1]` 正好是视线向量；其余方向按
+/// 先绕 X 轴转俯仰、再绕 Y 轴转偏航算。
+///
+/// `Entity.getLookQuaternion().transform(direction)`: `[0,0,1]` is exactly the look vector; other
+/// directions turn by the pitch about X, then by the yaw about Y.
+fn look_rotate(setup: &StabSetup, direction: [f64; 3]) -> Vec3 {
+    if direction == [0.0, 0.0, 1.0] {
+        return setup.look;
+    }
+    let [x, y, z] = direction;
+    let pitch = f64::from(setup.pitch).to_radians();
+    let yaw = -f64::from(setup.yaw).to_radians();
+    let (y1, z1) = (
+        y * pitch.cos() - z * pitch.sin(),
+        y * pitch.sin() + z * pitch.cos(),
+    );
+    let (x2, z2) = (
+        x * yaw.cos() + z1 * yaw.sin(),
+        -x * yaw.sin() + z1 * yaw.cos(),
+    );
+    Vec3::new(x2, y1, z2)
 }
 
 // ===== 长矛蓄力冲刺（KineticWeapon） =====
@@ -3671,7 +3954,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
     let movement = player.motion.known_movement;
     let speed = (look.x * movement.x + look.y * movement.y + look.z * movement.z) * 20.0;
     let base = player.attributes.base(attribute::ATTACK_DAMAGE);
-    let knockback = attack_knockback_amount(player, &held);
+    let knockback = attack_knockback_amount(player, &held, region.random.source());
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
     let range = attack_range(&held, entity_reach);
     let creative = player.game_mode == GameMode::Creative;
@@ -3702,6 +3985,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         margin: range.hitbox_margin,
         creative,
         yaw: player.yaw,
+        pitch: player.pitch,
         base_damage: base as f32,
         knockback,
         s: 1.0,
@@ -3784,7 +4068,7 @@ pub(crate) fn kinetic_tick(region: &mut Region, id: PlayerId, time_held: i32) {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
         for (hit, plan) in &to_hit {
-            let magic = damage_bonus(&setup.held, hit.entity_type);
+            let magic = damage_bonus(&setup.held, hit.entity_type, world.random());
             let landed = match hit.target {
                 SpearTarget::Living => {
                     kinetic_stab_hit(&mut world, id, &setup, hit, plan).is_some()
@@ -4001,7 +4285,7 @@ fn kinetic_stab_hit(
     target: &SpearHit,
     plan: &KineticHitPlan,
 ) -> Option<f32> {
-    let magic = damage_bonus(&setup.held, target.entity_type);
+    let magic = damage_bonus(&setup.held, target.entity_type, world.random());
     let total = if plan.damage {
         plan.dmg_amt + magic
     } else {
@@ -4013,9 +4297,9 @@ fn kinetic_stab_hit(
     if let Ok(weapon) = u16::try_from(setup.held.item) {
         source = source.with_weapon(weapon);
     }
-    let breach = enchantment_level(&setup.held, "minecraft:breach").max(0) as f32;
-    if breach > 0.0 {
-        source = source.with_armor_effectiveness(-0.15 * breach);
+    let offset = armor_effectiveness(&setup.held, target.entity_type, source.kind, world.random());
+    if offset != 0.0 {
+        source = source.with_armor_effectiveness(offset);
     }
     let hurt = if target.is_player {
         world.hurt_player_from_mob(target.id, source, total, None)
@@ -4023,13 +4307,21 @@ fn kinetic_stab_hit(
         world.hurt_mob(target.id, source, total)
     };
     if plan.knockback {
-        apply_extra_knockback(world, target.id, 0.4, setup.yaw, target.is_player);
+        apply_extra_knockback(
+            world,
+            target.id,
+            0.4,
+            setup.yaw,
+            target.is_player,
+            (source.attacker, total, false),
+        );
         apply_extra_knockback(
             world,
             target.id,
             setup.knockback,
             setup.yaw,
             target.is_player,
+            (source.attacker, total, true),
         );
     }
     if hurt || plan.knockback {
@@ -4089,15 +4381,15 @@ mod tests {
     #[test]
     fn mace_bonus_gates_on_fall_and_item() {
         let mace = stack(mc_bamboo_data::items::MACE);
-        assert_eq!(mace_attack_damage_bonus(&mace, 1.5), 0.0);
-        assert_eq!(mace_attack_damage_bonus(&mace, 2.0), 8.0);
+        assert_eq!(mace_attack_damage_bonus(&mace, 1.5, &mut || 0.0), 0.0);
+        assert_eq!(mace_attack_damage_bonus(&mace, 2.0, &mut || 0.0), 8.0);
         assert_eq!(
-            mace_attack_damage_bonus(&stack(mc_bamboo_data::items::STICK), 2.0),
+            mace_attack_damage_bonus(&stack(mc_bamboo_data::items::STICK), 2.0, &mut || 0.0),
             0.0
         );
         // 致密 III：3×0.5=1.5，2 格 → 8 + 1.5×2 = 11。
         let density = enchanted(mc_bamboo_data::items::MACE, "minecraft:density", 3);
-        assert_eq!(mace_attack_damage_bonus(&density, 2.0), 11.0);
+        assert_eq!(mace_attack_damage_bonus(&density, 2.0, &mut || 0.0), 11.0);
     }
 
     #[test]
@@ -4517,24 +4809,24 @@ mod tests {
             "minecraft:sharpness",
             3,
         );
-        assert_eq!(damage_bonus(&sharp, cow), 2.0);
-        assert_eq!(damage_bonus(&sharp, zombie), 2.0);
+        assert_eq!(damage_bonus(&sharp, cow, &LegacyRandom::new(0)), 2.0);
+        assert_eq!(damage_bonus(&sharp, zombie, &LegacyRandom::new(0)), 2.0);
 
         let smite = enchanted(mc_bamboo_data::items::DIAMOND_SWORD, "minecraft:smite", 2);
-        assert_eq!(damage_bonus(&smite, cow), 0.0);
-        assert_eq!(damage_bonus(&smite, zombie), 5.0);
+        assert_eq!(damage_bonus(&smite, cow, &LegacyRandom::new(0)), 0.0);
+        assert_eq!(damage_bonus(&smite, zombie, &LegacyRandom::new(0)), 5.0);
 
         let bane = enchanted(
             mc_bamboo_data::items::DIAMOND_SWORD,
             "minecraft:bane_of_arthropods",
             2,
         );
-        assert_eq!(damage_bonus(&bane, spider), 5.0);
-        assert_eq!(damage_bonus(&bane, zombie), 0.0);
+        assert_eq!(damage_bonus(&bane, spider, &LegacyRandom::new(0)), 5.0);
+        assert_eq!(damage_bonus(&bane, zombie, &LegacyRandom::new(0)), 0.0);
 
         let impaling = enchanted(mc_bamboo_data::items::TRIDENT, "minecraft:impaling", 3);
-        assert_eq!(damage_bonus(&impaling, squid), 7.5);
-        assert_eq!(damage_bonus(&impaling, cow), 0.0);
+        assert_eq!(damage_bonus(&impaling, squid, &LegacyRandom::new(0)), 7.5);
+        assert_eq!(damage_bonus(&impaling, cow, &LegacyRandom::new(0)), 0.0);
     }
 
     /// `Player.attack` 对船这样的非生物目标照样把 `getEnchantedDamage` 的附魔
@@ -4558,10 +4850,10 @@ mod tests {
             5,
         );
         let impaling = enchanted(mc_bamboo_data::items::TRIDENT, "minecraft:impaling", 5);
-        assert_eq!(damage_bonus(&sharp, boat), 2.0);
-        assert_eq!(damage_bonus(&smite, boat), 0.0);
-        assert_eq!(damage_bonus(&bane, boat), 0.0);
-        assert_eq!(damage_bonus(&impaling, boat), 0.0);
+        assert_eq!(damage_bonus(&sharp, boat, &LegacyRandom::new(0)), 2.0);
+        assert_eq!(damage_bonus(&smite, boat, &LegacyRandom::new(0)), 0.0);
+        assert_eq!(damage_bonus(&bane, boat, &LegacyRandom::new(0)), 0.0);
+        assert_eq!(damage_bonus(&impaling, boat, &LegacyRandom::new(0)), 0.0);
 
         let mut region = Region::new(2, 20, false);
         let id = PlayerId(1);
@@ -5028,7 +5320,8 @@ mod tests {
             };
             let plan = plan_attack(&mut region, &target, &request).expect("打得出");
             assert_eq!(plan.smash, smash, "{item}");
-            assert!(plan.smash_fall);
+            assert_eq!(plan.smash_fall_distance, 2.0);
+            assert!(!plan.attacker_flying);
             assert_eq!(plan.source.kind == DamageKind::Mace, smash, "{item}");
             assert_eq!(plan.mace_targets.is_empty(), !smash, "{item}");
             assert!(plan.critical);
@@ -5748,6 +6041,197 @@ mod tests {
         assert!((30..50).contains(&effect.duration), "{}", effect.duration);
     }
 
+    /// 包新增的附魔按定义生效：一把带包里“霜咬”（命中给目标缓慢 II，时长 `[2, 2 + 等级]` 秒）
+    /// 的剑打牛，牛挂上缓慢；包把锋利改成每级加 5 点，加成按包的数字算。
+    ///
+    /// A pack's new enchantment takes effect from its definition: hitting a cow with a sword
+    /// carrying the pack's "frostbite" (Slowness II on the victim for `[2, 2 + level]` seconds)
+    /// leaves the cow slowed; the pack's sharpness, +5 per level, adds by the pack's numbers.
+    #[test]
+    fn a_pack_enchantment_runs_on_a_melee_hit() {
+        use mc_bamboo_blocks::entity::Entity;
+
+        let root = std::env::temp_dir().join(format!(
+            "bamboo-attack-pack-enchantment-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "frost/pack.mcmeta",
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+        write(
+            "frost/data/probe/enchantment/frostbite.json",
+            r##"{"description":"Frostbite","supported_items":"#minecraft:enchantable/weapon","weight":2,"max_level":3,"min_cost":{"base":5,"per_level_above_first":8},"max_cost":{"base":25,"per_level_above_first":8},"anvil_cost":4,"slots":["mainhand"],"effects":{"minecraft:post_attack":[{"enchanted":"attacker","affected":"victim","effect":{"type":"minecraft:apply_mob_effect","to_apply":"minecraft:slowness","min_duration":2,"max_duration":{"type":"minecraft:linear","base":3,"per_level_above_first":1},"min_amplifier":1,"max_amplifier":1}}]}}"##,
+        );
+        write(
+            "frost/data/minecraft/enchantment/sharpness.json",
+            r##"{"description":"Keen","supported_items":"#minecraft:enchantable/sharp_weapon","weight":3,"max_level":2,"min_cost":{"base":1,"per_level_above_first":11},"max_cost":{"base":21,"per_level_above_first":11},"anvil_cost":2,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":5,"per_level_above_first":5}}}]}}"##,
+        );
+        let config = mc_bamboo_datapack::PackConfig {
+            enabled: vec!["vanilla".to_owned(), "file/frost".to_owned()],
+            disabled: Vec::new(),
+        };
+        let packs = crate::datapack::PackState::open(Some(root.clone()), &config, 2).unwrap();
+        let bound = packs.data.bind();
+
+        let frostbite = mc_bamboo_loot::enchantment_id("probe:frostbite").expect("registered");
+        let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![
+                (frostbite, 1),
+                (sharpness, 2),
+            ])),
+        );
+        let (added, removed) = patch.to_opaque();
+        let sword = ItemStack {
+            item: mc_bamboo_data::items::DIAMOND_SWORD,
+            count: 1,
+            bundle_selected: None,
+            added,
+            removed,
+        };
+        assert_eq!(
+            mc_bamboo_blocks::entity::weapon::damage_bonus(
+                &sword,
+                mc_bamboo_data::registries::entity_type::COW,
+                &mut || 0.0
+            ),
+            10.0
+        );
+
+        let mut region = Region::new(2, 20, false);
+        let id = PlayerId(1);
+        let player = Player::new(
+            id,
+            uuid::Uuid::nil(),
+            "Test".to_owned(),
+            GameMode::Survival,
+            mc_bamboo_protocol::packet::play::ClientInformation::default(),
+            Vec3::new(0.5, 64.0, 0.5),
+        );
+        region.insert_player(player);
+        let slot = region.players[&id].inventory.hand_slot(Hand::Main);
+        region.players.get_mut(&id).unwrap().inventory.slots[slot] = sword;
+        crate::player_attributes::rebuild(&mut region);
+        region.players.get_mut(&id).unwrap().attack_strength_ticker = 100;
+        let cow = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
+
+        on_attack(&mut region, id, cow);
+
+        let entity = region.entities.get(cow).expect("cow");
+        let effect = entity
+            .kind
+            .mob()
+            .and_then(|mob| mob.effects.get(mob_effect::SLOWNESS))
+            .expect("frostbite applies Slowness");
+        assert_eq!(effect.amplifier, 1);
+        assert!((40..=60).contains(&effect.duration), "{}", effect.duration);
+        drop(bound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 包里的 `mob_experience` 按定义改死亡经验：一把带“赏金”（目标是牛时 `set 50`）和包里
+    /// 每级加 5 的锋利 II 的剑一击打死牛，掉的经验球加起来正好 50；没有赏金时是原版的
+    /// `1 + nextInt(3)`。
+    ///
+    /// A pack's `mob_experience` changes death experience per its definition: a sword carrying
+    /// "bounty" (`set 50` when the target is a cow) and the pack's +5 per level Sharpness II kills
+    /// a cow in one blow, and the dropped orbs add up to exactly 50; without the bounty it is the
+    /// vanilla `1 + nextInt(3)`.
+    #[test]
+    fn a_pack_mob_experience_effect_sets_the_death_experience() {
+        use mc_bamboo_blocks::entity::{Entity, EntityKind};
+
+        let root =
+            std::env::temp_dir().join(format!("bamboo-attack-pack-bounty-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let write = |relative: &str, text: &str| {
+            let path = root.join(relative);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "bounty/pack.mcmeta",
+            r#"{"pack": {"description": "x", "min_format": 121, "max_format": 121}}"#,
+        );
+        write(
+            "bounty/data/probe/enchantment/bounty.json",
+            r##"{"description":"Bounty","supported_items":"#minecraft:enchantable/weapon","weight":2,"max_level":1,"min_cost":{"base":5,"per_level_above_first":8},"max_cost":{"base":25,"per_level_above_first":8},"anvil_cost":4,"slots":["mainhand"],"effects":{"minecraft:mob_experience":[{"effect":{"type":"minecraft:set","value":50},"requirements":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:entity_type":"minecraft:cow"}}}]}}"##,
+        );
+        write(
+            "bounty/data/minecraft/enchantment/sharpness.json",
+            r##"{"description":"Keen","supported_items":"#minecraft:enchantable/sharp_weapon","weight":3,"max_level":2,"min_cost":{"base":1,"per_level_above_first":11},"max_cost":{"base":21,"per_level_above_first":11},"anvil_cost":2,"slots":["mainhand"],"effects":{"minecraft:damage":[{"effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":5,"per_level_above_first":5}}}]}}"##,
+        );
+        let config = mc_bamboo_datapack::PackConfig {
+            enabled: vec!["vanilla".to_owned(), "file/bounty".to_owned()],
+            disabled: Vec::new(),
+        };
+        let packs = crate::datapack::PackState::open(Some(root.clone()), &config, 2).unwrap();
+        let bound = packs.data.bind();
+
+        let orbs_after_kill = |with_bounty: bool| {
+            let bounty = mc_bamboo_loot::enchantment_id("probe:bounty").expect("registered");
+            let sharpness = mc_bamboo_loot::enchantment_id("minecraft:sharpness").expect("有锋利");
+            let mut levels = vec![(sharpness, 2)];
+            if with_bounty {
+                levels.push((bounty, 1));
+            }
+            let mut patch = ComponentPatch::new();
+            patch.put(
+                kinds::ENCHANTMENTS,
+                PatchEntry::Set(ComponentValue::Enchantments(levels)),
+            );
+            let (added, removed) = patch.to_opaque();
+            let sword = ItemStack {
+                item: mc_bamboo_data::items::DIAMOND_SWORD,
+                count: 1,
+                bundle_selected: None,
+                added,
+                removed,
+            };
+            let mut region = Region::new(2, 20, false);
+            let id = PlayerId(1);
+            region.insert_player(Player::new(
+                id,
+                uuid::Uuid::nil(),
+                "Test".to_owned(),
+                GameMode::Survival,
+                mc_bamboo_protocol::packet::play::ClientInformation::default(),
+                Vec3::new(0.5, 64.0, 0.5),
+            ));
+            let slot = region.players[&id].inventory.hand_slot(Hand::Main);
+            region.players.get_mut(&id).unwrap().inventory.slots[slot] = sword;
+            crate::player_attributes::rebuild(&mut region);
+            region.players.get_mut(&id).unwrap().attack_strength_ticker = 100;
+            let cow = region
+                .entities
+                .spawn(Entity::cow(Vec3::new(2.5, 64.0, 0.5)));
+            on_attack(&mut region, id, cow);
+            region
+                .entities
+                .iter()
+                .filter_map(|entity| match &entity.kind {
+                    EntityKind::ExperienceOrb(orb) => Some(orb.value),
+                    _ => None,
+                })
+                .sum::<i32>()
+        };
+        assert_eq!(orbs_after_kill(true), 50);
+        assert!((1..=3).contains(&orbs_after_kill(false)));
+        drop(bound);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// 创造模式攻击者横扫时，官方 `doSweepAttack` 复用的 `damageSource` 带着
     /// `isCreativePlayer()`，能绕过被横扫目标的临时无敌帧。横扫来源如果写死成
     /// 非创造，带无敌帧的第二头牛就漏了伤害。
@@ -5818,7 +6302,10 @@ mod tests {
             2,
         );
         let knock_player = player_holding(GameMode::Survival, knock.clone());
-        assert_eq!(attack_knockback_amount(&knock_player, &knock), 1.0);
+        assert_eq!(
+            attack_knockback_amount(&knock_player, &knock, &LegacyRandom::new(0)),
+            1.0
+        );
         let sweeping = enchanted(
             mc_bamboo_data::items::DIAMOND_SWORD,
             "minecraft:sweeping_edge",

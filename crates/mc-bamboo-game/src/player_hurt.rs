@@ -600,7 +600,7 @@ pub(crate) fn settle_mob_hit(
     if let (Some(state), Some(player)) = (random, parts.players.get_mut(&id)) {
         player.random = state;
     }
-    if outcome.hurt && source.arrow_punch > 0 {
+    if outcome.hurt && source.arrow_punch > 0.0 {
         apply_arrow_push(parts, id, &source);
     }
     outcome
@@ -720,11 +720,11 @@ pub(crate) fn invulnerable_to(parts: &HurtParts<'_>, id: PlayerId, source: &Dama
         }
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
-        if damage::immune_to_damage(
+        if damage::immune_to_damage_from(
             crate::entity_sync::EQUIPMENT_SLOTS
                 .into_iter()
                 .zip(equipment),
-            kind,
+            source,
         ) {
             return true;
         }
@@ -911,11 +911,11 @@ fn hurt_player_damage(
         let empty = mc_bamboo_protocol::item::ItemStack::empty();
         let equipment = player.equipment_stacks(&empty);
         let mut armor = mc_bamboo_blocks::entity::mob::damage::ArmorValues {
-            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection(
+            protection: mc_bamboo_blocks::entity::mob::damage::damage_protection_from(
                 crate::entity_sync::EQUIPMENT_SLOTS
                     .into_iter()
                     .zip(equipment),
-                source.kind,
+                &source,
             ),
             ..Default::default()
         };
@@ -1190,7 +1190,7 @@ fn dealt_amount(
 
 /// `ServerLevel.broadcastDamageEvent`：`damage_event` 发给跟踪者（含自己）。
 fn broadcast_damage_event(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
-    let damage_type = mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or(0);
+    let damage_type = source.kind.registry_id().unwrap_or(0);
     let packet = frame_from_body(&packet_body(&DamageEvent {
         entity_id: id.0,
         damage_type,
@@ -1270,23 +1270,13 @@ fn play_hurt_sound(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSourc
     }
 }
 
+/// `Player.getHurtSound`：伤害类型 `effects` 的声音（`DamageEffects.sound()`），包改过伤害类型表时
+/// 按本世界的定义。
+///
+/// `Player.getHurtSound`: the sound of the damage type's `effects` (`DamageEffects.sound()`),
+/// from this world's definition when packs changed the damage type table.
 fn hurt_sound_name(source: &DamageSource) -> &'static str {
-    match source.kind {
-        mc_bamboo_blocks::entity::mob::DamageKind::Drown => "minecraft:entity.player.hurt_drown",
-        mc_bamboo_blocks::entity::mob::DamageKind::Freeze => "minecraft:entity.player.hurt_freeze",
-        mc_bamboo_blocks::entity::mob::DamageKind::OnFire
-        | mc_bamboo_blocks::entity::mob::DamageKind::InFire
-        | mc_bamboo_blocks::entity::mob::DamageKind::Lava
-        | mc_bamboo_blocks::entity::mob::DamageKind::HotFloor
-        | mc_bamboo_blocks::entity::mob::DamageKind::Fireball
-        | mc_bamboo_blocks::entity::mob::DamageKind::UnattributedFireball => {
-            "minecraft:entity.player.hurt_on_fire"
-        }
-        mc_bamboo_blocks::entity::mob::DamageKind::SweetBerryBush => {
-            "minecraft:entity.player.hurt_sweet_berry_bush"
-        }
-        _ => "minecraft:entity.player.hurt",
-    }
+    source.kind.effects().sound()
 }
 
 /// `Level.playSeededSound` 的玩家音效：种子取一次世界随机源，广播给范围内除自己以外的玩家。

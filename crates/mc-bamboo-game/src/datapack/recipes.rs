@@ -70,7 +70,13 @@ pub(super) fn build(
     tags: &TagSnapshot,
     last: Option<&DataGeneration>,
 ) -> io::Result<Option<Arc<LoadedRecipes>>> {
-    if resources.unchanged("recipe", ".json", false) && uses_core_bindings(tags) {
+    // 核心配方表的配方展示按核心的盔甲纹饰 ID 写；这个世界给纹饰重新编号时自己建一份。
+    // The core recipe table writes recipe displays with core trim pattern ids; a world that
+    // renumbers trim patterns builds its own.
+    if resources.unchanged("recipe", ".json", false)
+        && uses_core_bindings(tags)
+        && !mc_bamboo_data::keyed::changed(mc_bamboo_data::keyed::TRIM_PATTERN)
+    {
         return Ok(None);
     }
     let files = resources

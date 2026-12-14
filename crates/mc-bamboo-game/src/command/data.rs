@@ -605,7 +605,7 @@ fn compute(
         .entity
         .and_then(|entity| entity_view(region.holder(entity), entity, 0));
     let target_entity = target.and_then(|entity| entity_view(region.holder(entity), entity, 0));
-    let level = CommandLevel { region: here };
+    let level = CommandLevel::new(here);
     let origin = command_source.position;
     let mut params = LootParams::new(0.0).with_origin(Position::new(origin.x, origin.y, origin.z));
     params.level = Some(&level);

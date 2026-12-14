@@ -578,6 +578,33 @@ fn datapack_create_is_available_after_listing_and_reload_can_enable_it() {
 }
 
 #[test]
+fn datapack_listing_rediscovers_files_without_installing_resources() {
+    let packs = Packs::new("list-refresh");
+    packs.pack("old");
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let config = world.global.packs.config();
+    let generation = Arc::clone(&world.global.packs.data);
+    packs.pack("added");
+    world.run("execute store result score #available x run datapack list available");
+    assert_eq!(world.score("#available"), Some(1));
+    assert!(world.global.packs.repository.pack("file/added").is_some());
+    std::fs::remove_file(packs.0.join("old/pack.mcmeta")).unwrap();
+    world.run("execute store result score #enabled x run datapack list enabled");
+    assert_eq!(world.score("#enabled"), Some(1));
+    assert!(!world.global.packs.repository.is_selected("file/old"));
+    packs.pack("another");
+    world.run("execute store result score #both x run datapack list");
+    assert_eq!(world.score("#both"), Some(3));
+    assert_eq!(world.global.packs.config(), config);
+    assert!(Arc::ptr_eq(&world.global.packs.data, &generation));
+    world.run(r#"datapack enable "file/added""#);
+    world.global.packs.wait_for_reload();
+    assert!(world.global.packs.repository.is_selected("file/added"));
+}
+
+#[test]
 fn datapack_enable_and_disable_change_the_selection_and_priority() {
     let packs = Packs::new("enable");
     for (name, value) in [("low", 1), ("high", 2)] {
@@ -1708,6 +1735,238 @@ fn item_tags_rebind_only_when_there_are_named_results() {
 }
 
 #[test]
+fn filtered_frozen_tags_keep_renumbered_paintings_and_trades_until_a_named_result() {
+    let packs = Packs::new("frozen-empty");
+    packs.pack("one");
+    packs.write(
+        "one/data/probe/painting_variant/aaa.json",
+        r#"{"width":1,"height":1,"asset_id":"probe:aaa"}"#,
+    );
+    packs.write(
+        "one/data/minecraft/tags/painting_variant/placeable.json",
+        r#"{"replace":true,"values":["probe:aaa","minecraft:alban"]}"#,
+    );
+    packs.write(
+        "one/data/minecraft/tags/villager_trade/armorer/level_1.json",
+        r#"{"replace":true,"values":["minecraft:armorer/1/emerald_iron_boots"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let check = |data: &DataGeneration, paintings: &[i32], trades: &[&str]| {
+        assert_eq!(
+            data.tag_snapshot
+                .find("minecraft:painting_variant", "minecraft:placeable"),
+            Some(paintings)
+        );
+        assert_eq!(
+            data.loot
+                .trade_set("minecraft:armorer/level_1")
+                .unwrap()
+                .entries,
+            trades
+        );
+    };
+    let old = Arc::clone(&world.global.packs.data);
+    check(&old, &[0, 1], &["minecraft:armorer/1/emerald_iron_boots"]);
+    packs.write("two/pack.mcmeta",
+        r#"{"pack":{"description":"filter","min_format":121,"max_format":121},"filter":{"block":[{"path":"^tags/(painting_variant|villager_trade)/"}]}}"#);
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    let kept = Arc::clone(&world.global.packs.data);
+    assert_eq!(kept.id, old.id + 1);
+    check(&kept, &[0, 1], &["minecraft:armorer/1/emerald_iron_boots"]);
+    for tag in [
+        "painting_variant/placeable",
+        "villager_trade/armorer/level_1",
+    ] {
+        packs.write(
+            &format!("two/data/minecraft/tags/{tag}.json"),
+            r#"{"replace":true,"values":[]}"#,
+        );
+    }
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    assert_eq!(world.global.packs.data.id, kept.id + 1);
+    check(&world.global.packs.data, &[], &[]);
+}
+
+#[test]
+fn structure_tags_reload_for_maps_variants_and_suggestions_without_network_ids() {
+    use mc_bamboo_data::{expand_structure_map_destination as expand, tag_snapshot, variant};
+    let packs = Packs::new("structure-tags");
+    packs.pack("one");
+    let path = "one/data/probe/tags/worldgen/structure/target.json";
+    packs.write(path, r##"{"values":["#minecraft:eye_of_ender_located","minecraft:stronghold",{"id":"probe:missing","required":false}]}"##);
+    packs.write(
+        "one/data/minecraft/tags/worldgen/structure/cats_spawn_as_black.json",
+        r##"{"replace":true,"values":["#probe:target"]}"##,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let old = Arc::clone(&world.global.packs.data);
+    let check = |data: &DataGeneration, wanted: &str| {
+        let _bound = data.bind();
+        assert_eq!(expand("#probe:target").unwrap(), [wanted]);
+        assert!(variant::any_structure_in_tag(
+            "minecraft:cats_spawn_as_black",
+            &mut |key| key == wanted
+        ));
+        assert!(
+            !data
+                .tag_snapshot
+                .network_groups()
+                .any(|(key, _)| key == "minecraft:worldgen/structure")
+        );
+        let mut seen = false;
+        data.tag_snapshot.with_parser(|| {
+            tag_snapshot::for_each_structure_tag(|key| seen |= key == "probe:target")
+        });
+        assert!(seen);
+    };
+    check(&old, "minecraft:stronghold");
+    packs.write(path, r#"{"values":["minecraft:fortress"]}"#);
+    world.run("reload");
+    world.global.packs.wait_for_reload();
+    check(&world.global.packs.data, "minecraft:fortress");
+    check(&old, "minecraft:stronghold");
+}
+
+#[test]
+fn pack_drop_view_resolves_player_team_inventory_and_sight() {
+    use mc_bamboo_loot::{LootContext, LootParams};
+    let packs = Packs::new("drop-player");
+    packs.pack("one");
+    packs.write(
+        "one/data/probe/predicate/check.json",
+        r#"{
+        "type":"minecraft:entity_properties","entity":"this","predicate":{
+            "minecraft:team":"blue",
+            "minecraft:slots":{"hotbar.0":{"items":"minecraft:diamond"}},
+            "minecraft:type_specific/player":{"looking_at":{"entity_type":"minecraft:cow"}}
+        }}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    world.run("team add blue");
+    world.run("team join blue Kitten");
+    world.run("item replace entity @s hotbar.0 with diamond");
+    let y = f64::from(flat::surface_y() + 1);
+    world
+        .region
+        .entities
+        .spawn(mc_bamboo_blocks::entity::Entity::cow(Vec3::new(
+            8.5, y, 14.5,
+        )));
+    world.region.players.get_mut(&world.id).unwrap().pitch = 5.0;
+    let check = |region: &Region| {
+        let check = region
+            .global
+            .data
+            .loot
+            .predicate("probe:check")
+            .unwrap()
+            .unwrap();
+        let view =
+            crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        let mut params = LootParams::new(0.0);
+        params.level = Some(&view);
+        params.this_entity = Some(crate::interaction::level::player_loot_view(
+            region,
+            &region.players[&world.id],
+        ));
+        check
+            .test(&LootContext::new(&params, region.random.source()))
+            .unwrap()
+    };
+    assert!(check(&world.region));
+    world.region.players.get_mut(&world.id).unwrap().head_yaw = 180.0;
+    assert!(!check(&world.region));
+    world.region.players.get_mut(&world.id).unwrap().head_yaw = 0.0;
+    world
+        .region
+        .players
+        .get_mut(&world.id)
+        .unwrap()
+        .inventory
+        .slots[36] = mc_bamboo_protocol::item::ItemStack::empty();
+    assert!(!check(&world.region));
+}
+
+#[test]
+fn detached_drop_entities_use_live_uuid_water_support_and_nbt() {
+    use mc_bamboo_blocks::entity::{Entity, fishing_hook::FishingHookCast};
+    use mc_bamboo_loot::{EntityView, LootContext, LootParams};
+    let packs = Packs::new("drop-entity");
+    packs.pack("one");
+    packs.write("one/data/probe/predicate/check.json", r#"{
+        "type":"minecraft:entity_properties","entity":"this",
+        "predicate":{"minecraft:flags":{"is_in_water":true},"minecraft:nbt":"{OnGround:1b,UUID:[I;0,0,0,79]}"}
+    }"#);
+    packs.write(
+        "one/data/probe/predicate/scores.json",
+        r#"{"type":"minecraft:entity_scores","entity":"this","scores":{"x":7}}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let pos = Vec3::new(8.5, 64.0, 8.5);
+    let hook = Entity::fishing_hook(&FishingHookCast {
+        owner: 1,
+        owner_uuid: [0; 16],
+        owner_position: pos,
+        owner_eye_y: pos.y,
+        owner_yaw: 0.0,
+        owner_pitch: 0.0,
+        luck: 0,
+        lure_speed: 0,
+    });
+    assert_eq!(
+        mc_bamboo_blocks::archive::entity::write_entity(&hook.clone().split()).unwrap(),
+        mc_bamboo_nbt::Tag::Compound(Vec::new())
+    );
+    let region = &world.region;
+    let predicate = region
+        .global
+        .data
+        .loot
+        .predicate("probe:check")
+        .unwrap()
+        .unwrap();
+    for mut entity in [Entity::cow(pos), hook] {
+        entity.set_uuid(*Uuid::from_u128(79).as_bytes());
+        entity.in_water = true;
+        entity.on_ground = true;
+        let mut actor = EntityView::new(entity.clone().split().public.kind.entity_type());
+        crate::interaction::level::describe_nonplayer(
+            &mut actor,
+            &entity,
+            &region.chunks,
+            &region.global,
+        );
+        assert_eq!(
+            actor.scoreboard_name.as_deref(),
+            Some("00000000-0000-0000-0000-00000000004f")
+        );
+        assert_eq!(actor.on_pos, Some((8, 63, 8)));
+        assert_eq!(actor.movement_affected_by_pos, Some((8, 63, 8)));
+        let Some(mc_bamboo_nbt::Tag::Compound(entries)) = &actor.nbt else {
+            panic!("missing predicate tag")
+        };
+        assert!(!entries.iter().any(|(key, _)| key == "id"));
+        let mut params = LootParams::new(0.0);
+        params.this_entity = Some(actor);
+        assert!(
+            predicate
+                .test(&LootContext::new(&params, region.random.source()))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
 fn named_item_bindings_and_recipe_candidates_commit_together() {
     let packs = Packs::new("transaction-item-tags");
     let mut world = harness(&[], &[]);
@@ -2285,4 +2544,975 @@ fn debug_function_without_a_server_directory_reports_the_failed_trace() {
     assert_eq!(world.count("commands.debug.function.success.multiple"), 1);
     world.run("return run debug function a:f");
     assert_eq!(world.count("commands.debug.function.noReturnRun"), 1);
+}
+
+/// 只有原版包时，按标签文件现场展开的每个交易集和生成器导出的展开表逐条相同（官方
+/// `TagLoader.build` 的顺序决定村民抽到哪条交易）。
+///
+/// With only the vanilla pack, every trade set expanded from the tag files on the spot equals the
+/// generator's expansion entry by entry (the order of official `TagLoader.build` decides which
+/// trade a villager draws).
+#[test]
+fn trade_tags_expanded_at_load_match_the_generated_trade_sets() {
+    let packs = Packs::new("trade-parity");
+    let mut repository = mc_bamboo_datapack::Repository::new(Some(packs.0.clone()));
+    let sources = repository.reload();
+    repository.set_selected(&["vanilla".to_owned()]);
+    let resources = mc_bamboo_datapack::ResourceManager::new(
+        repository.selected_packs(),
+        &sources,
+        mc_bamboo_data::PACK_FILES,
+    )
+    .unwrap();
+    let frozen = super::world_registries::FrozenTrades::default();
+    let layer = super::table_overrides::trade_layer(&resources, Some(&frozen))
+        .unwrap()
+        .unwrap();
+    let mut layers = mc_bamboo_loot::data::Layers::default();
+    layers.set_trades(layer);
+    let data = mc_bamboo_loot::LootData::new(Arc::default(), layers);
+    for (name, expected) in mc_bamboo_data::villager::TRADE_SET_ENTRIES {
+        let set = data.trade_set(name).unwrap();
+        assert_eq!(set.entries, *expected, "{name}");
+    }
+}
+
+/// 包加的交易、改过的交易标签和新的交易集决定村民的交易。交易和交易集开世界时冻结，`/reload`
+/// 不重读；交易标签随 `/reload` 换。
+///
+/// Trades added by a pack, edited trade tags and a new trade set decide villager offers. Trades and
+/// trade sets are frozen when the world opens and `/reload` does not reread them; trade tags change
+/// with `/reload`.
+#[test]
+fn pack_trades_are_frozen_while_trade_tags_reload() {
+    use mc_bamboo_loot::trade::{TradeParams, TradeSet, add_offers_from_trade_set_in};
+
+    let packs = Packs::new("villager-trades");
+    packs.pack("probe");
+    let trade = |uses: i32| {
+        format!(
+            r#"{{"gives":{{"id":"minecraft:diamond"}},"max_uses":{uses},"wants":{{"id":"minecraft:emerald","count":2}}}}"#
+        )
+    };
+    packs.write("probe/data/probe/villager_trade/diamond.json", &trade(3));
+    packs.write(
+        "probe/data/minecraft/tags/villager_trade/armorer/level_1.json",
+        r#"{"replace":true,"values":["probe:diamond"]}"#,
+    );
+    packs.write(
+        "probe/data/probe/trade_set/custom.json",
+        r#"{"amount":1,"trades":["probe:diamond","minecraft:armorer/1/emerald_iron_boots"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let offers = |data: &DataGeneration, set: &str| {
+        let loot = &data.loot;
+        let set = loot.scope(|| TradeSet::parse(set)).unwrap();
+        let params = TradeParams {
+            world_seed: 0,
+            origin: mc_bamboo_loot::Position {
+                x: 0.0,
+                y: 64.0,
+                z: 0.0,
+            },
+            villager_type: "minecraft:plains",
+        };
+        let random = mc_bamboo_blocks::random::LegacyRandom::new(0);
+        let mut offers = Vec::new();
+        add_offers_from_trade_set_in(loot, &set, &params, None, &random, &mut offers).unwrap();
+        (set.entries.clone(), offers)
+    };
+    let data = Arc::clone(&world.global.packs.data);
+    let (entries, offers_now) = offers(&data, "minecraft:armorer/level_1");
+    assert_eq!(entries, ["probe:diamond"]);
+    assert_eq!(offers_now.len(), 1);
+    assert_eq!(offers_now[0].result.item, mc_bamboo_data::items::DIAMOND);
+    assert_eq!(offers_now[0].cost_a.item, mc_bamboo_data::items::EMERALD);
+    assert_eq!(offers_now[0].cost_a.count, 2);
+    assert_eq!(offers_now[0].max_uses, 3);
+    let (entries, _) = offers(&data, "probe:custom");
+    assert_eq!(
+        entries,
+        ["probe:diamond", "minecraft:armorer/1/emerald_iron_boots"]
+    );
+    // 没动的交易集照旧。
+    // Trade sets left alone are unchanged.
+    let (entries, _) = offers(&data, "minecraft:armorer/level_2");
+    assert_eq!(
+        entries,
+        mc_bamboo_data::villager::trade_set_entries("minecraft:armorer/level_2").unwrap()
+    );
+
+    packs.write("probe/data/probe/villager_trade/diamond.json", &trade(9));
+    packs.write(
+        "probe/data/minecraft/tags/villager_trade/armorer/level_1.json",
+        r#"{"replace":true,"values":["minecraft:armorer/1/emerald_iron_boots","probe:diamond"]}"#,
+    );
+    let sender = super::exec::Bound::current(&world.region, world.id);
+    world
+        .global
+        .packs
+        .request_reload(super::Selection::Discover, sender);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while world.global.packs.pending.is_some() {
+        super::tick(&mut world.global, &mut world.region);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    let reloaded = Arc::clone(&world.global.packs.data);
+    assert!(!Arc::ptr_eq(&data, &reloaded));
+    assert!(Arc::ptr_eq(
+        data.trades.as_ref().unwrap(),
+        reloaded.trades.as_ref().unwrap()
+    ));
+    // 标签换了：两条都在，原版的这一级抽两条，都抽到。交易本身还是开世界时那一份（3 次）。
+    // The tag changed: both are in and this vanilla level draws two, so both come out. The trade
+    // itself is still the one from when the world opened (3 uses).
+    let (entries, offers_after) = offers(&reloaded, "minecraft:armorer/level_1");
+    assert_eq!(
+        entries,
+        ["minecraft:armorer/1/emerald_iron_boots", "probe:diamond"]
+    );
+    assert_eq!(offers_after.len(), 2);
+    assert!(
+        offers_after
+            .iter()
+            .any(|offer| offer.result.item == mc_bamboo_data::items::DIAMOND && offer.max_uses == 3)
+    );
+}
+
+/// 包里的交易集直接点名一个不存在的交易时，世界打不开。
+///
+/// A pack trade set naming a trade that does not exist keeps the world from opening.
+#[test]
+fn a_trade_set_naming_a_missing_trade_fails_the_world() {
+    let packs = Packs::new("villager-trades-missing");
+    packs.pack("probe");
+    packs.write(
+        "probe/data/probe/trade_set/broken.json",
+        r#"{"amount":1,"trades":["probe:absent"]}"#,
+    );
+    let error = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2)
+        .err()
+        .expect("the world must not open")
+        .to_string();
+    assert!(
+        error.contains("Failed to get element probe:absent from registry minecraft:villager_trade"),
+        "{error}"
+    );
+}
+
+/// 包改时间线和时间线标签，开世界后服务端读的环境属性跟着走：`#in_nether` 加上 `day` 后下界的
+/// 天光按 `day` 的乘子变、怪物会燃烧；改过的村民日程整天都是工作。不碰时间线的世界走快路径。
+///
+/// A pack changes timelines and the timeline tags, and the environment attributes the server reads
+/// follow once the world opens: with `day` added to `#in_nether` the Nether's sky light follows the
+/// `day` multiplier and monsters burn; the edited villager schedule works all day. Worlds leaving
+/// timelines alone take the fast path.
+#[test]
+fn pack_timelines_drive_the_environment_attributes() {
+    use mc_bamboo_blocks::entity::mob::brain::Activity;
+    use mc_bamboo_data::dimension::{DimId, DimensionFacts};
+
+    let packs = Packs::new("timelines");
+    packs.pack("dusk");
+    packs.write(
+        "dusk/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values": ["minecraft:day"]}"#,
+    );
+    packs.write(
+        "dusk/data/minecraft/timeline/villager_schedule.json",
+        r#"{"clock": "minecraft:overworld", "period_ticks": 24000, "tracks": {
+            "minecraft:gameplay/villager_activity": {"keyframes": [{"ticks": 0, "value": "minecraft:work"}]}
+        }}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .expect("the overworld clock")
+        .set_total_ticks(18_000);
+    assert!(!world.global.packs.data.bound.registries_have_timelines());
+    assert_eq!(world.global.sky_darken_of(DimId::Nether), 11);
+    assert_eq!(world.global.villager_activity(), Activity::Rest);
+
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    assert!(world.global.packs.data.bound.registries_have_timelines());
+    let factor = mc_bamboo_blocks::sky::day_sky_light_factor(18_000);
+    assert!(factor < 1.0);
+    assert_eq!(
+        world.global.sky_darken_of(DimId::Nether),
+        (15.0 - 4.0 * factor) as i32
+    );
+    assert_eq!(world.global.villager_activity(), Activity::Work);
+    // 包里的文件整条替换时间线，幼年村民的轨道没了，属性停在缺省的 `idle`。
+    // The pack file replaces the whole timeline, so the baby track is gone and the attribute stays
+    // at its `idle` default.
+    assert_eq!(world.global.baby_villager_activity(), Activity::Idle);
+    let _bound = world.global.packs.data.bind();
+    let nether = DimensionFacts::of(DimId::Nether);
+    let end = DimensionFacts::of(DimId::End);
+    assert!(mc_bamboo_blocks::sky::monsters_burn_in(nether, 1_000));
+    assert!(!mc_bamboo_blocks::sky::monsters_burn_in(nether, 18_000));
+    assert!(!mc_bamboo_blocks::sky::monsters_burn_in(end, 1_000));
+    // 月相时间线没加进 `#in_nether`，下界停在缺省满月。
+    // The moon timeline is not in `#in_nether`, so the Nether stays at the full-moon default.
+    assert_eq!(
+        mc_bamboo_blocks::sky::moon_brightness_in(nether, 4 * 24_000),
+        1.0
+    );
+    assert_eq!(
+        mc_bamboo_blocks::sky::villager_activity_in(end, 18_000),
+        Activity::Work
+    );
+}
+
+/// `/time` 的时间标记和时间线跟着包走：改过的 `day` 换了周期、只留包里写的标记，`/time set` 按
+/// `ClockTimeMarker.resolveTimeToMoveTo` 走到下一次出现，`/time query` 按新周期折回。
+///
+/// `/time` markers and timelines follow the packs: the edited `day` changes its period and keeps
+/// only the pack's markers, `/time set` moves forward to the next occurrence after
+/// `ClockTimeMarker.resolveTimeToMoveTo`, and `/time query` wraps with the new period.
+#[test]
+fn time_markers_and_timelines_follow_pack_timelines() {
+    let packs = Packs::new("time-markers");
+    packs.pack("dawn");
+    packs.write(
+        "dawn/data/minecraft/timeline/day.json",
+        r#"{"clock": "minecraft:overworld", "period_ticks": 12000,
+            "time_markers": {"probe:dawn": {"ticks": 500, "show_in_commands": true}}}"#,
+    );
+    packs.write(
+        "dawn/data/probe/timeline/once.json",
+        r#"{"clock":"minecraft:overworld","time_markers":{"probe:start":{"ticks":7}}}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.run("time set probe:dawn");
+    assert_eq!(world.count("commands.time.no_time_marker_found"), 1);
+
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let _binding = world.global.packs.data.bind();
+    world.run("time set 1000");
+    world.run("time set probe:dawn");
+    assert_eq!(world.count("commands.time.set.time_marker"), 1);
+    // 1000 % 12000 = 1000，到 500 要走 12000 - 500 刻。 / 11500 ticks to the next 500.
+    assert_eq!(world.global.clock().total_ticks, 12_500);
+    world.run("time set probe:dawn");
+    assert_eq!(world.count("commands.time.set.already_at_time_marker"), 1);
+    // 包里的 `day` 没写 `noon`，核心标记跟着整条时间线被替换掉。
+    // The pack's `day` has no `noon`; the core markers went with the replaced timeline.
+    world.run("time set minecraft:noon");
+    assert_eq!(world.count("commands.time.no_time_marker_found"), 2);
+    world.run("execute store result score #day x run time query minecraft:day");
+    assert_eq!(world.score("#day"), Some(500));
+    world.run("execute store result score #laps x run time query minecraft:day repetition");
+    assert_eq!(world.score("#laps"), Some(1));
+    // 月相时间线没改，周期还是 192000。 / The moon timeline is unchanged: period 192000.
+    world.run("execute store result score #moon x run time query minecraft:moon");
+    assert_eq!(world.score("#moon"), Some(12_500));
+    world.run("time set probe:start");
+    assert_eq!(world.global.clock().total_ticks, 7);
+    world.run("execute store result score #once x run time query probe:once");
+    assert_eq!(world.score("#once"), Some(7));
+}
+
+#[test]
+fn inserted_timeline_rebinds_dimension_tags_and_moves_the_sleep_marker() {
+    use mc_bamboo_core::DimId;
+    let packs = Packs::new("early-timeline");
+    packs.pack("early");
+    packs.write(
+        "early/data/probe/timeline/aaa.json",
+        r#"{"clock":"minecraft:overworld","period_ticks":200,
+            "time_markers":{"minecraft:wake_up_from_sleep":30},
+            "tracks":{"minecraft:gameplay/sky_light_level":{"keyframes":[{"ticks":0,"value":9.0}]}}}"#,
+    );
+    packs.write(
+        "early/data/minecraft/timeline/day.json",
+        r#"{"clock":"minecraft:overworld"}"#,
+    );
+    packs.write(
+        "early/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values":["probe:aaa"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let tags = &world.global.packs.data.tag_snapshot;
+    assert_eq!(
+        tags.find("minecraft:timeline", "minecraft:in_nether"),
+        Some(&[4, 0][..])
+    );
+    assert_eq!(world.global.sky_darken_of(DimId::Nether), 6);
+    world.run("time set 31");
+    assert!(crate::sleep::skip_night(&mut world.global, true, false));
+    assert_eq!(world.global.clock().total_ticks, 230);
+    crate::sleep::skip_night(&mut world.global, true, false);
+    assert_eq!(world.global.clock().total_ticks, 230);
+}
+
+#[test]
+fn island_clock_snapshot_matches_lockstep_across_master_ticks() {
+    use mc_bamboo_data::{
+        dimension::{DimId, DimensionFacts},
+        timeline::{Attribute, Value},
+    };
+    let packs = Packs::new("clock-pages");
+    packs.pack("time");
+    packs.write("time/data/probe/world_clock/alpha.json", "{}");
+    for (name, clock) in [("a", "probe:alpha"), ("b", "minecraft:the_end")] {
+        packs.write(
+            &format!("time/data/probe/timeline/{name}.json"),
+            &format!(
+                r#"{{
+                "clock":"{clock}","period_ticks":20,
+                "tracks":{{"minecraft:gameplay/sky_light_level":{{"keyframes":[
+                    {{"ticks":0,"value":4}},{{"ticks":10,"value":14}}]}}}}
+            }}"#
+            ),
+        );
+    }
+    packs.write(
+        "time/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values":["probe:a"]}"#,
+    );
+    packs.write(
+        "time/data/minecraft/tags/timeline/in_end.json",
+        r#"{"values":["probe:b"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.init_clocks();
+    let _bound = world.global.bind_data();
+    world.global.publish(&mut world.region);
+    world.run("time of probe:alpha set 2");
+    world.run("time of minecraft:the_end set 5");
+    let sample = || {
+        [DimId::Nether, DimId::End].map(|dim| {
+            let value = mc_bamboo_blocks::timeline::value(
+                Attribute::SkyLightLevel,
+                DimensionFacts::of(dim),
+                Value::Float(0.0),
+                0,
+            );
+            let Some(Value::Float(level)) = value else {
+                panic!("{value:?}")
+            };
+            level.to_bits()
+        })
+    };
+    world.global.tick_clocks();
+    let island = world.global.view();
+    let exact = sample();
+    assert_eq!(exact, [7.0f32.to_bits(), 10.0f32.to_bits()]);
+    let gate = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _bound = island.bind_data();
+            let start = sample();
+            let child = mc_bamboo_data::world_data::carry();
+            gate.wait();
+            gate.wait();
+            assert_eq!(start, exact);
+            assert_eq!(sample(), exact);
+            std::thread::spawn(move || {
+                let _bound = child.bind();
+                assert_eq!(sample(), exact);
+            })
+            .join()
+            .unwrap();
+        });
+        gate.wait();
+        for _ in 0..3 {
+            world.global.tick_clocks();
+        }
+        gate.wait();
+    });
+    assert_eq!(sample(), [10.0f32.to_bits(), 13.0f32.to_bits()]);
+    {
+        let _bound = island.bind_data();
+        assert_eq!(sample(), exact);
+    }
+    assert_eq!(sample(), [10.0f32.to_bits(), 13.0f32.to_bits()]);
+}
+
+#[test]
+fn pack_world_clocks_tick_sync_and_resume_by_key_after_renumbering() {
+    use crate::{global::Clock, save_session::SaveSession};
+    use mc_bamboo_data::{
+        dimension::{DimId, DimensionFacts},
+        gamerules::ADVANCE_TIME,
+    };
+    use mc_bamboo_protocol::packet::play::{ClockState, SetTime};
+
+    let packs = Packs::new("world-clocks");
+    packs.pack("clocks");
+    packs.write("clocks/data/probe/world_clock/alpha.json", "{}");
+    packs.write(
+        "clocks/data/probe/timeline/short.json",
+        r#"{
+        "clock":"probe:alpha","period_ticks":20,
+        "time_markers":{"probe:start":{"ticks":3,"show_in_commands":true}},
+        "tracks":{"minecraft:gameplay/sky_light_level":{"keyframes":[
+            {"ticks":0,"value":4},{"ticks":10,"value":14}]}}
+    }"#,
+    );
+    packs.write(
+        "clocks/data/minecraft/tags/timeline/in_nether.json",
+        r#"{"values":["probe:short"]}"#,
+    );
+    let open = || {
+        let mut world = harness(&[], &[]);
+        world.global.packs =
+            PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+        world.global.init_clocks();
+        world.global.publish(&mut world.region);
+        world
+    };
+    let mut world = open();
+    let _binding = world.global.packs.data.bind();
+    let current = |world: &Harness| *world.global.clock_named("probe:alpha").unwrap();
+    assert_eq!(current(&world), Clock::default());
+    assert_eq!(
+        DimensionFacts::of(DimId::Overworld).default_clock_id(),
+        Some(1)
+    );
+    assert_eq!(DimensionFacts::of(DimId::End).default_clock_id(), Some(2));
+    world.run("time of probe:alpha set probe:start");
+    assert_eq!(current(&world).total_ticks, 3);
+    assert_eq!(world.global.sky_darken_of(DimId::Nether), 8);
+    world.run("time of probe:alpha rate 0.5");
+    world.global.tick_clocks();
+    assert_eq!(current(&world).partial_tick, 0.5);
+    world.run("time of probe:alpha add 20");
+    world.run("time of probe:alpha pause");
+    world.global.tick_clocks();
+    assert_eq!(
+        current(&world),
+        Clock {
+            total_ticks: 23,
+            partial_tick: 0.5,
+            rate: 0.5,
+            paused: true
+        }
+    );
+    assert_eq!(world.global.clock().total_ticks, 2);
+    world.run("execute store result score #ticks x run time of probe:alpha query time");
+    world.run("execute store result score #short x run time of probe:alpha query probe:short");
+    world.run(
+        "execute store result score #laps x run time of probe:alpha query probe:short repetition",
+    );
+    assert_eq!(world.score("#ticks"), Some(23));
+    assert_eq!(world.score("#short"), Some(3));
+    assert_eq!(world.score("#laps"), Some(1));
+    world.run("time query probe:short");
+    assert_eq!(world.count("commands.time.wrong_timeline_for_clock"), 1);
+    let paused = ClockState {
+        clock: 0,
+        ticks: 23,
+        partial: 0.5,
+        rate: 0.0,
+    };
+    let has_sync = |world: &Harness, clocks: &[ClockState]| {
+        let frame = crate::links::encode_frames(&SetTime {
+            game_time: 0,
+            clocks,
+        });
+        world
+            .sink
+            .0
+            .lock()
+            .unwrap()
+            .windows(frame.len())
+            .any(|bytes| bytes == frame)
+    };
+    assert!(has_sync(&world, &[paused]));
+    world.global.publish(&mut world.region);
+    world.region.send_time(world.id, world.global.time());
+    world.region.links.flush();
+    let overworld = ClockState {
+        clock: 1,
+        ticks: 2,
+        partial: 0.0,
+        rate: 1.0,
+    };
+    assert!(has_sync(
+        &world,
+        &[
+            paused,
+            overworld,
+            ClockState {
+                clock: 2,
+                ..overworld
+            }
+        ]
+    ));
+    let dir = Packs::new("clock-save");
+    let (mut save, _) = SaveSession::open(&dir.0).unwrap();
+    save.save_all(&world.global, 1234).unwrap();
+    save.close();
+
+    packs.write("clocks/data/probe/world_clock/aaa.json", "{}");
+    let mut restored = open();
+    let _restored_binding = restored.global.packs.data.bind();
+    let (save, _) = SaveSession::open(&dir.0).unwrap();
+    save.startup()
+        .apply(&mut restored.global, &mut restored.region, 0);
+    assert_eq!(restored.global.clock_id("probe:alpha"), Some(1));
+    assert_eq!(
+        restored.global.clock_named("probe:aaa"),
+        Some(&Clock::default())
+    );
+    assert_eq!(current(&restored), current(&world));
+    assert_eq!(restored.global.sky_darken_of(DimId::Nether), 8);
+    restored.run("time of probe:alpha resume");
+    restored.global.rules_mut().assign(ADVANCE_TIME, "false");
+    restored.global.tick_clocks();
+    assert_eq!(current(&restored).total_ticks, 23);
+    restored.global.rules_mut().assign(ADVANCE_TIME, "true");
+    restored.global.tick_clocks();
+    assert_eq!(current(&restored).total_ticks, 24);
+    assert_eq!(current(&restored).partial_tick, 0.0);
+    assert_eq!(restored.global.sky_darken_of(DimId::Nether), 7);
+}
+
+#[test]
+fn pack_enchantment_providers_freeze_rules_and_reload_choices() {
+    use mc_bamboo_blocks::{
+        LegacyRandom, Level,
+        enchantment::level_of,
+        entity::{
+            Entity,
+            mob::{MobType, raider},
+        },
+    };
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    let packs = Packs::new("enchantment-providers");
+    packs.pack("gear");
+    let mob = "gear/data/minecraft/enchantment_provider/mob_spawn_equipment.json";
+    let tag = "gear/data/probe/tags/enchantment/choices.json";
+    let wave = "gear/data/minecraft/enchantment_provider/raid/vindicator_post_wave_5.json";
+    packs.write(mob, r##"{"type":"by_cost_with_difficulty","enchantments":"#probe:choices","min_cost":10,"max_cost_span":0}"##);
+    packs.write(tag, r#"{"values":["minecraft:efficiency"]}"#);
+    packs.write(wave,r#"{"type":"single","enchantment":"fortune","level":{"type":"minecraft:uniform","min_inclusive":7,"max_inclusive":7}}"#);
+    packs.write(
+        "gear/data/probe/enchantment_provider/only.json",
+        r#"{"type":"by_cost","cost":10,"enchantments":["efficiency"]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let check = |region: &mut Region, wanted: &str, absent: &str| {
+        let (level, _) = region.block_level();
+        let random = LegacyRandom::new(91);
+        let mut pick = ItemStack::new(items::DIAMOND_PICKAXE, 1);
+        level.enchant_mob_spawn_equipment_from(&mut pick, 0.5, &random);
+        assert!(level_of(&pick, wanted) > 0);
+        assert_eq!(level_of(&pick, absent), 0);
+        let providers = level.enchantment_providers().unwrap();
+        let mut entity = Entity::by_mob_type(MobType::Vindicator, Vec3::default());
+        entity.with_mob(|me, mob| {
+            raider::apply_raid_buffs_in(me, mob, 1.0, 6, Some((providers, 0.5)));
+            let axe = mob.equipment.get(EquipmentSlot::MainHand);
+            assert_eq!(level_of(axe, "minecraft:fortune"), 3);
+            assert_eq!(level_of(axe, "minecraft:sharpness"), 0);
+            raider::apply_raid_buffs_in(me, mob, 1.0, 5, Some((providers, 0.5)));
+            assert_eq!(
+                level_of(
+                    mob.equipment.get(EquipmentSlot::MainHand),
+                    "minecraft:sharpness"
+                ),
+                1
+            );
+        });
+        let mut tool = ItemStack::new(items::DIAMOND_PICKAXE, 1);
+        providers.apply("probe:only", &mut tool, 0.5, &random);
+        assert!(level_of(&tool, "minecraft:efficiency") > 0);
+        providers.apply("minecraft:enderman_loot_drop", &mut tool, 0.5, &random);
+        assert_eq!(level_of(&tool, "minecraft:silk_touch"), 1);
+        assert!(level_of(&tool, "minecraft:efficiency") > 0);
+    };
+    check(
+        &mut world.region,
+        "minecraft:efficiency",
+        "minecraft:unbreaking",
+    );
+    packs.write(
+        wave,
+        r#"{"type":"single","enchantment":"fortune","level":1}"#,
+    );
+    packs.write(tag, r#"{"values":["minecraft:unbreaking"]}"#);
+    let previous = Arc::clone(&world.global.packs.data);
+    let sender = super::exec::Bound::current(&world.region, world.id);
+    world
+        .global
+        .packs
+        .request_reload(super::Selection::Discover, sender);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while world.global.packs.pending.is_some() {
+        super::tick(&mut world.global, &mut world.region);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(!Arc::ptr_eq(&previous, &world.global.packs.data));
+    assert!(Arc::ptr_eq(
+        previous.world.as_ref().unwrap(),
+        world.global.packs.data.world.as_ref().unwrap()
+    ));
+    world.global.publish(&mut world.region);
+    check(
+        &mut world.region,
+        "minecraft:unbreaking",
+        "minecraft:efficiency",
+    );
+    packs.write(mob, r#"{"type":"by_cost_with_difficulty","enchantments":"efficiency","min_cost":0,"max_cost_span":0}"#);
+    assert!(PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).is_err());
+}
+
+#[test]
+fn bed_and_water_tracks_follow_the_world_clock_and_keep_pack_messages() {
+    use mc_bamboo_blocks::{BedProblem, World};
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::blocks;
+
+    let packs = Packs::new("bed-track");
+    packs.pack("day");
+    packs.write("day/data/minecraft/timeline/day.json",r#"{
+        "clock":"overworld","period_ticks":20,"tracks":{
+            "gameplay/bed_rule":{"keyframes":[
+                {"ticks":0,"value":{"can_sleep":"always","can_set_spawn":"never"}},
+                {"ticks":10,"value":{"can_sleep":"never","can_set_spawn":"always","error_message":{"text":"The bed is resting"}}}
+            ]},
+            "gameplay/straw_bed_rule":{"keyframes":[
+                {"ticks":0,"value":{"can_sleep":"never","can_set_spawn":"always","destroy_on_leave":true}}
+            ]},
+            "gameplay/water_evaporates":{"keyframes":[{"ticks":0,"value":true}]},
+            "gameplay/increased_fire_burnout":{"keyframes":[{"ticks":0,"value":true}]}
+        }
+    }"#);
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    let _bound = harness.global.packs.data.bound.bind();
+    let pos = BlockPos::new(8, flat::surface_y() + 1, 8);
+    let straw = pos.south();
+    harness.region.chunks.set_block(pos, blocks::RED_BED);
+    harness.region.chunks.set_block(straw, blocks::STRAW_BED);
+    for (ticks, denied) in [(0, false), (9, false), (10, true), (19, true), (20, false)] {
+        harness.region.global.clock.total_ticks = ticks;
+        let (mut level, ticks) = harness.region.block_level();
+        let world = World::new(&mut level, ticks);
+        assert_eq!(world.bed_denies_sleep(pos), denied);
+        assert!(world.bed_denies_sleep(straw));
+        assert!(world.water_evaporates(pos));
+        assert!(world.increased_fire_burnout(pos));
+    }
+    harness.region.global.clock.total_ticks = 10;
+    crate::sleep::on_sleep_in_bed(
+        &mut harness.region,
+        harness.id,
+        pos,
+        true,
+        Some(BedProblem::NotPossibleNow),
+    );
+    assert_eq!(harness.count("The bed is resting"), 1);
+    assert_eq!(harness.count("block.minecraft.bed.no_sleep"), 0);
+    let player = harness.region.players.get(&harness.id).unwrap();
+    assert!(player.respawn.is_some());
+    assert!(player.sleep.is_none());
+}
+
+#[test]
+fn pack_explosion_uses_its_own_block_set_source_and_interaction() {
+    use mc_bamboo_blocks::{
+        World,
+        enchantment::{
+            attack::{Attacker, attacker_explosion},
+            with_table,
+        },
+        entity::mob::{DamageKind, DamageSource},
+    };
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{
+        blocks, items,
+        registries::{data_component_type, entity_type},
+        world_registries::CORE_FILES,
+    };
+    use mc_bamboo_protocol::{
+        components::{ComponentPatch, ComponentValue, PatchEntry},
+        item::ItemStack,
+    };
+
+    let packs = Packs::new("enchanted-blast");
+    packs.pack("blast");
+    let (_, text) = CORE_FILES
+        .iter()
+        .find(|(path, _)| *path == "minecraft/enchantment/wind_burst.json")
+        .unwrap();
+    let mut definition: serde_json::Value = serde_json::from_str(text).unwrap();
+    let effect = &mut definition["effects"]["minecraft:post_attack"][0];
+    effect.as_object_mut().unwrap().remove("requirements");
+    let effect = &mut effect["effect"];
+    effect["immune_blocks"] = serde_json::json!(["stone"]);
+    effect["attribute_to_user"] = true.into();
+    effect["create_fire"] = true.into();
+    effect["damage_type"] = "minecraft:magic".into();
+    effect["block_interaction"] = "block".into();
+    packs.write(
+        "blast/data/minecraft/enchantment/wind_burst.json",
+        &definition.to_string(),
+    );
+    let mut harness = harness(&[], &[]);
+    harness.global.packs =
+        PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    harness.global.publish(&mut harness.region);
+    let _bound = harness.global.packs.data.bound.bind();
+    let mut stack = ItemStack::new(items::MACE, 1);
+    let id = with_table(|table| table.id("minecraft:wind_burst").unwrap());
+    let mut patch = ComponentPatch::default();
+    patch.put(
+        data_component_type::ENCHANTMENTS,
+        PatchEntry::Set(ComponentValue::Enchantments(vec![(id, 1)])),
+    );
+    (stack.added, stack.removed) = patch.to_opaque();
+    let y = flat::surface_y() + 1;
+    let pos = BlockPos::new(8, y, 8);
+    let center = Vec3::new(8.5, f64::from(y) + 0.5, 8.5);
+    let player = DamageSource::player(harness.id.0, center, true);
+    let mut explosion = attacker_explosion(
+        &stack,
+        None,
+        DamageKind::PlayerAttack,
+        &Attacker {
+            entity_type: entity_type::PLAYER,
+            position: [center.x, center.y, center.z],
+            on_ground: true,
+            flying: false,
+            fall_distance: 0.0,
+        },
+        &mut || panic!("unconditional"),
+    )
+    .unwrap();
+    assert_eq!(explosion.damage, Some(DamageKind::Magic));
+    assert!(explosion.attribute_to_user && explosion.create_fire);
+
+    // 命中免疫集合时连中心格也不算。其余方块忽略通常的抗性。
+    // An immune center stops every ray. Other blocks ignore ordinary resistance.
+    for (block, protected) in [(blocks::STONE, true), (blocks::OBSIDIAN, false)] {
+        harness.region.chunks.set_block(pos, block);
+        let (mut level, ticks) = harness.region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        let (count, players, small) = world.explode_enchantment(center, &explosion, &player);
+        assert!(!small);
+        assert!(players.is_empty());
+        assert_eq!(count == 0, protected);
+        assert_eq!(world.block_state(pos).is(block), protected);
+    }
+    explosion.block_interaction = mc_bamboo_data::enchantment::BlockInteraction::None;
+    harness.region.chunks.set_block(pos, blocks::DIRT);
+    let (mut level, ticks) = harness.region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    let (count, _, small) = world.explode_enchantment(center, &explosion, &player);
+    assert!(small);
+    assert_eq!(count, 0);
+    assert!(world.block_state(pos).is(blocks::DIRT));
+}
+
+#[test]
+fn bed_rules_separate_the_spawn_criterion_from_successful_sleep() {
+    use mc_bamboo_blocks::BedProblem;
+    use mc_bamboo_core::BlockPos;
+    let pos = BlockPos::new(8, flat::surface_y() + 1, 8);
+    for (can_spawn, problem, messages, criteria) in [
+        (false, None, 1, 0),
+        (true, None, 1, 1),
+        (true, Some(BedProblem::NotSafe), 0, 0),
+        (true, Some(BedProblem::Obstructed), 0, 0),
+    ] {
+        let mut world = harness(&[], &[]);
+        world.run("gamerule players_sleeping_percentage 101");
+        world
+            .region
+            .chunks
+            .set_block(pos, mc_bamboo_data::blocks::RED_BED);
+        crate::sleep::on_sleep_in_bed(&mut world.region, world.id, pos, can_spawn, problem);
+        assert_eq!(world.count("sleep.not_possible"), messages);
+        assert_eq!(
+            world
+                .region
+                .pending_triggers
+                .iter()
+                .filter(|event| event.trigger == "minecraft:slept_in_bed")
+                .count(),
+            criteria
+        );
+        let player = world.region.players.get(&world.id).unwrap();
+        assert_eq!(player.sleep.is_some(), problem.is_none());
+        assert_eq!(
+            player.respawn.is_some(),
+            can_spawn && problem != Some(BedProblem::Obstructed)
+        );
+    }
+}
+
+#[test]
+fn environment_predicates_use_the_active_timeline_in_commands() {
+    let packs = Packs::new("environment_predicates");
+    packs.pack("sky");
+    packs.write(
+        "sky/data/minecraft/timeline/day.json",
+        r#"{"clock":"minecraft:overworld","period_ticks":24000,"tracks":{
+            "minecraft:gameplay/monsters_burn":{"keyframes":[{"ticks":0,"value":false}]},
+            "minecraft:gameplay/cat_waking_up_gift_chance":{"keyframes":[{"ticks":0,"value":0.7}]}
+        }}"#,
+    );
+    for (id, attr, value) in [
+        ("burn", "monsters_burn", "false"),
+        ("gift", "cat_waking_up_gift_chance", "0.7"),
+    ] {
+        packs.write(&format!("sky/data/test/predicate/{id}.json"),
+            &format!(r#"{{"type":"minecraft:environment_attribute_check","attribute":"minecraft:gameplay/{attr}","value":{value}}}"#));
+    }
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .unwrap()
+        .set_total_ticks(6000);
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    world.run("execute if predicate test:burn run scoreboard players set #burn x 1");
+    world.run("execute if predicate test:gift run scoreboard players set #gift x 1");
+    assert_eq!(world.score("#burn"), Some(1));
+    assert_eq!(world.score("#gift"), Some(1));
+}
+
+#[test]
+fn packed_mining_table_copies_block_entity_metadata() {
+    let packs = Packs::new("copy_cell");
+    packs.pack("cell");
+    packs.write(
+        "cell/data/minecraft/loot_table/blocks/chest.json",
+        r#"{"type":"minecraft:block","pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:stick",
+            "modifier":{"type":"minecraft:copy_custom_data","source":"block_entity","ops":[
+                {"source":"id","target":"box","op":"replace"},
+                {"source":"x","target":"origin","op":"replace"}
+            ]}
+        }]}]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    assert!(world.region.global.data.loot.entity_inputs.block_nbt);
+    let y = mc_bamboo_world::flat::surface_y();
+    world.run("clear @s");
+    world.run(&format!("setblock 2 {y} 2 chest"));
+    world.run(&format!("loot give @s mine 2 {y} 2"));
+    let stack = world.region.players[&world.id]
+        .inventory
+        .slots
+        .iter()
+        .find(|stack| stack.item == mc_bamboo_data::items::STICK)
+        .expect("mined chest");
+    let result = mc_bamboo_loot::LootStack::from_item_stack(stack).unwrap();
+    assert_eq!(
+        result.component("minecraft:custom_data"),
+        Some(&serde_json::json!({"box":"minecraft:chest","origin":2}))
+    );
+}
+
+#[test]
+fn packed_head_table_uses_the_resolved_player_profile() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::ComponentValue;
+    let packs = Packs::new("copy_profile");
+    packs.pack("heads");
+    packs.write(
+        "heads/data/test/loot_table/heads.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:player_head",
+            "modifier":{"type":"minecraft:fill_player_head","entity":"this"}
+        }]}]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    world.run("clear @s");
+    world.run("loot give @s loot test:heads");
+    let player = &world.region.players[&world.id];
+    let head = player
+        .inventory
+        .slots
+        .iter()
+        .find(|s| s.item == mc_bamboo_data::items::PLAYER_HEAD)
+        .unwrap();
+    let patch = head.patch();
+    let Some(ComponentValue::Profile(profile)) = patch.get(kinds::PROFILE) else {
+        panic!("missing player profile")
+    };
+    let full = profile.profile.as_ref().unwrap();
+    assert_eq!(full.id, player.uuid);
+    assert_eq!(full.name, player.name);
+    assert_eq!(full.properties, player.profile_properties);
+}
+
+#[test]
+fn loot_names_and_lore_resolve_scores_and_self_in_player_context() {
+    use mc_bamboo_loot::LevelView;
+    let packs = Packs::new("loot_text");
+    packs.pack("text");
+    packs.write(
+        "text/data/test/loot_table/lines.json",
+        r#"{"type":"minecraft:chest","pools":[{"rolls":1,"entries":[{
+            "type":"minecraft:item","name":"minecraft:stick","modifier":[
+                {"type":"minecraft:set_name","entity":"this","name":{"selector":"@s"}},
+                {"type":"minecraft:set_lore","entity":"this","mode":"append","lore":[
+                    {"score":{"name":"*","objective":"x"}}
+                ]}
+            ]
+        }]}]}"#,
+    );
+    let mut world = harness(&[], &[]);
+    world.global.packs = PackState::open(Some(packs.0.clone()), &PackConfig::default(), 2).unwrap();
+    world.run("scoreboard players set @s x 42");
+    world.global.publish(&mut world.region);
+    let _bound = world.global.bind_data();
+    world.run("clear @s");
+    world.run("loot give @s loot test:lines");
+    let player = &world.region.players[&world.id];
+    let stack = player
+        .inventory
+        .slots
+        .iter()
+        .find(|s| s.item == mc_bamboo_data::items::STICK)
+        .unwrap();
+    let loot = mc_bamboo_loot::LootStack::from_item_stack(stack).unwrap();
+    let name = loot.component("minecraft:custom_name").unwrap().to_string();
+    assert!(name.contains(&player.name), "{name}");
+    assert_eq!(
+        loot.component("minecraft:lore"),
+        Some(&serde_json::json!(["42"]))
+    );
+    let level = crate::block_drops::ChunkLevel::new(
+        &world.region.chunks,
+        &world.region.global,
+        world.region.facts,
+    );
+    let entity = crate::command::predicate_view::player_entity_view(player);
+    let score = serde_json::json!({"score":{"name":"*","objective":"x"}});
+    assert_eq!(
+        level.resolve_text(Some(&entity), std::slice::from_ref(&score)),
+        Some(vec![serde_json::json!("42")])
+    );
+    assert_eq!(
+        level.resolve_text(None, std::slice::from_ref(&score)),
+        Some(vec![score])
+    );
 }

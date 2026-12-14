@@ -4840,6 +4840,61 @@ fn the_island_clock_drives_scheduled_ticks() {
     assert_eq!(region.block_ticks.now(), 1_006);
 }
 
+/// 首击走原版键，冷却期内第二击靠包里的标签生效，两个事件都用本世界的编号。
+/// A pack tag permits the second hit during cooldown. Both events carry world ids.
+#[test]
+fn damage_command_uses_the_bound_type_for_cooldown_and_packets() {
+    let dir = super::datapack_tests::WorldDir::new("damage-type");
+    dir.write(
+        "datapacks/counter/data/counter/damage_type/zzz.json",
+        r#"{"message_id":"newHit","scaling":"never","exhaustion":0.375,"effects":"burning"}"#,
+    );
+    dir.write(
+        "datapacks/counter/data/minecraft/tags/damage_type/bypasses_cooldown.json",
+        r#"{"values":["counter:zzz"]}"#,
+    );
+    let mut server = Harness::new_loaded_with_save(2, dir.root());
+    let client = server.join("Kitten");
+    server.load_player(&client);
+    server.tick();
+    server
+        .world
+        .islands
+        .region
+        .players
+        .get_mut(&client.id)
+        .unwrap()
+        .permission_level = 4;
+    server.request(
+        &client,
+        PlayRequest::unsigned_command("gamemode survival @s"),
+    );
+    server.tick();
+    client.take_frames();
+    let drown = mc_bamboo_data::damage_type_id("minecraft:drown").unwrap();
+    for (command, expected, health) in [
+        ("damage @s 2 minecraft:drown", drown, 18.0),
+        ("damage @s 1 counter:zzz", 51, 17.0),
+    ] {
+        server.request(&client, PlayRequest::unsigned_command(command));
+        server.tick();
+        assert_eq!(
+            server.world.islands.region.players[&client.id]
+                .health
+                .health,
+            health
+        );
+        let frames = client.take_frames();
+        let event = frames
+            .iter()
+            .find(|frame| frame.id == clientbound::DAMAGE_EVENT)
+            .unwrap();
+        let mut reader = Reader::new(&event.body);
+        assert_eq!(reader.varint().unwrap(), client.id.0);
+        assert_eq!(reader.varint().unwrap(), expected);
+    }
+}
+
 /// `/damage` 对玩家：难度缩放、护甲、吸收和出站包。这一期血量归零不触发死亡。
 #[test]
 fn damage_command_hurts_a_player_and_sends_health_packets() {

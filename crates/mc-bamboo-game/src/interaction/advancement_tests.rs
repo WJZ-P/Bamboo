@@ -673,7 +673,7 @@ fn sniper_duel_measures_horizontal_distance_at_death() {
         let uid = world.add_prepared_entity(victim);
         let mut source = DamageSource::player(client.id.0, origin, false);
         source.kind = DamageKind::Arrow;
-        source.direct_type = Some(entity_type::ARROW);
+        source.set_direct_type(entity_type::ARROW);
         source.direct = Some(2000);
         assert!(world.hurt_mob(uid, source, 100.0));
         let effects = world.drain_effects();
@@ -949,7 +949,7 @@ fn variant_advancements_record_exactly_the_cat_wolf_or_frog_interacted_with() {
             entity.with_mob(|_, mob| match kind {
                 MobType::Cat => mob.cat.variant = cat::variant_id(name).unwrap(),
                 MobType::Wolf => mob.wolf.variant = wolf::variant_id(name).unwrap(),
-                MobType::Frog => mob.frog.variant = frog::Variant::from_name(name).unwrap(),
+                MobType::Frog => mob.frog.variant = frog::variant_id(name).unwrap(),
                 _ => unreachable!(),
             });
             let uid = server.region().entities.spawn(entity);

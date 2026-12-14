@@ -24,8 +24,10 @@ use std::{
 };
 
 use mc_bamboo_data::{
+    keyed::{KeyedData, KeyedTable},
     packets,
     registries::SYNCED_REGISTRIES,
+    variant::{self, VariantDefs, VariantTable},
     world_registries::{
         self, CORE_FILES, CORE_TABLES, ChatDecoration, ChatParameter, OwnedChatDecoration,
         Validator, WIRED_TABLES, WorldTables,
@@ -47,6 +49,8 @@ use tracing::warn;
 #[derive(Debug)]
 pub(crate) struct WorldData {
     pub(crate) tables: WorldTables,
+    pub(crate) dimensions: generation::Dimensions,
+    providers: Option<std::collections::BTreeMap<String, providers::Provider>>,
     pub(crate) frames: Arc<NetworkRegistries>,
     /// `test_instance` / `test_environment` 有改动时的两张表；没改动时用核心表。
     ///
@@ -68,6 +72,85 @@ pub(crate) struct Loaded {
     /// Definitions differing from core in tables without a consumer. Those tables keep their core
     /// definitions; [`generation::conflicts`] finds the ones that would alter world generation.
     pub(crate) unsupported: Vec<Change>,
+    /// 交易或交易集有包改动时冻结的这一层（只在服务端用，不发给客户端）。
+    /// The layer frozen when packs changed trades or trade sets (server only, never sent to clients).
+    pub(crate) trades: Option<Arc<FrozenTrades>>,
+    pub(crate) generation: Option<Arc<crate::worldgen::GenerationContext>>,
+}
+
+/// 开世界时冻结的村民交易和交易集：包里与核心不同的原文，和被过滤掉的核心条目。
+/// The villager trades and trade sets frozen when the world opens: pack texts differing from core
+/// and the core entries filtered out.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct FrozenTrades {
+    pub(crate) trades: mc_bamboo_loot::data::Layer,
+    pub(crate) sets: mc_bamboo_loot::data::Layer,
+}
+
+impl FrozenTrades {
+    /// 这个交易在本世界里有没有定义。
+    /// Whether this trade is defined in this world.
+    pub(crate) fn has_trade(&self, name: &str) -> bool {
+        match self.trades.get(name) {
+            Some(text) => text.is_some(),
+            None => mc_bamboo_data::villager::trade(name).is_some(),
+        }
+    }
+}
+
+/// 官方 `TradeSet.CODEC`：`trades` 里直接写的交易必须在本世界的交易表里（标签在绑定时才展开，
+/// 没有的标签是空集合）。
+///
+/// Official `TradeSet.CODEC`: trades named directly in `trades` must be in this world's trade table
+/// (tags expand when bound, and a missing tag is an empty set).
+fn trade_set(key: &str, text: &str, trades: &[String]) -> Result<(), String> {
+    let mut tagged = false;
+    let set = mc_bamboo_loot::trade::TradeSet::parse_text(key, text, |_| {
+        tagged = true;
+        Vec::new()
+    })
+    .map_err(|error| error.to_string())?;
+    if !tagged && let Some(missing) = set.entries.iter().find(|entry| !trades.contains(entry)) {
+        return Err(format!(
+            "Failed to get element {missing} from registry minecraft:villager_trade"
+        ));
+    }
+    Ok(())
+}
+
+/// 交易或交易集表的一层：包里的文件逐个按官方 codec 校验，原文留给战利品族解析。
+/// One layer of the trade or trade set table: each pack file is checked with the official codec and
+/// its text is kept for the loot family to parse.
+fn trade_layer(
+    registry: &str,
+    files: &[(String, Resource)],
+    errors: &mut Vec<String>,
+    check: impl Fn(&str, &str) -> Result<(), String>,
+) -> mc_bamboo_loot::data::Layer {
+    let mut layer = mc_bamboo_loot::data::Layer::default();
+    for (key, resource) in files {
+        if resource.is_builtin() {
+            continue;
+        }
+        let checked = resource
+            .read()
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| String::from_utf8(bytes).map_err(|error| error.to_string()))
+            .and_then(|text| check(key, &text).map(|()| text));
+        match checked {
+            Ok(text) => layer.insert(key.clone(), text),
+            Err(error) => errors.push(format!(
+                "{registry} {key} (pack {}, data/{}/{}): {error}",
+                resource.pack, resource.namespace, resource.path
+            )),
+        }
+    }
+    for key in core_keys(registry) {
+        if !files.iter().any(|(name, _)| *name == key) {
+            layer.remove(key);
+        }
+    }
+    layer
 }
 
 /// 一个世界的 32 个 `registry_data` 帧，分客户端确认了全部已知包和其余回执两种。
@@ -235,6 +318,16 @@ fn unsupported_changes(
     registry: &'static str,
     files: &[(String, Resource)],
 ) -> Vec<Change> {
+    let changes = table_changes(resources, registry, files);
+    warn_unsupported(registry, &changes);
+    changes
+}
+
+fn table_changes(
+    resources: &ResourceManager,
+    registry: &'static str,
+    files: &[(String, Resource)],
+) -> Vec<Change> {
     let core: Vec<String> = core_keys(registry).collect();
     let mut changes: Vec<Change> = files
         .iter()
@@ -269,6 +362,13 @@ fn unsupported_changes(
                 .to_owned(),
         });
     }
+    changes
+}
+
+fn warn_unsupported(registry: &str, changes: &[Change]) {
+    if changes.is_empty() {
+        return;
+    }
     let describe = |kind: ChangeKind| {
         let items: Vec<String> = changes
             .iter()
@@ -289,7 +389,6 @@ fn unsupported_changes(
         removed = %describe(ChangeKind::Filtered),
         "data pack definitions in this startup registry are not supported yet; the core definitions stay in effect"
     );
-    changes
 }
 
 /// `Codec.INT` 读 JSON 数字：小数截断（`Number.intValue`）。
@@ -434,25 +533,6 @@ fn chat_type(value: &Value) -> Result<(OwnedChatDecoration, Tag), String> {
     ))
 }
 
-/// 官方 `Dialog.DIRECT_CODEC`（加载和网络同步用的都是它）：校验并整理成网络 NBT。服务端
-/// 不需要定义本身，只记键。
-///
-/// Official `Dialog.DIRECT_CODEC` (both loading and network sync use it): validated and
-/// normalized into the network NBT. The server needs only the key, not the definition.
-fn dialog(value: &Value) -> Result<((), Tag), String> {
-    if !value.is_object() {
-        return Err(format!("Not a JSON object: {value}"));
-    }
-    let tag = mc_bamboo_protocol::packet::dialog::inline_definition(
-        &mc_bamboo_nbt::json::json_to_tag(value),
-    )
-    .map_err(|error| format!("Not a valid dialog: {error}"))?;
-    let Tag::Compound(fields) = tag else {
-        return Err(format!("Not a valid dialog: {value}"));
-    };
-    Ok(((), top_level_order(fields)))
-}
-
 /// 读出并解析一条定义的 JSON。
 /// Read and parse the JSON of one definition.
 fn read(resource: &Resource) -> Result<Value, String> {
@@ -564,12 +644,20 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     if !resources.touches(&directories, ".json") {
         return Ok(Loaded::default());
     }
+    let pack_resources = resources;
     let resources = resources.with_builtin(CORE_FILES);
     let mut errors = Vec::new();
     let mut tables = WorldTables::default();
     let mut changed: Vec<(&'static str, Vec<Entry>)> = Vec::new();
     let mut unsupported = Vec::new();
     let mut game_tests: Option<crate::gametest::registry::Registry> = None;
+    let mut trades: Option<FrozenTrades> = None;
+    let mut providers = None;
+    let mut state_holders = None;
+    let mut generation = generation::Tables::default();
+    let mut dimensions = generation::Dimensions::default();
+    let biome_files = effective(&resources, biomes::REGISTRY);
+    let biome_keys: Vec<_> = biome_files.iter().map(|(key, _)| key.as_str()).collect();
     for table in CORE_TABLES {
         let files = effective(&resources, table.name);
         if is_core(table.name, &files) {
@@ -583,6 +671,27 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             errors.push(format!("Registry must be non-empty: {}", table.name));
         }
         match table.name {
+            "minecraft:worldgen/noise"
+            | "minecraft:worldgen/density_function"
+            | "minecraft:worldgen/noise_settings"
+            | "minecraft:worldgen/material_rule"
+            | "minecraft:worldgen/material_condition"
+            | "minecraft:worldgen/carver"
+            | "minecraft:worldgen/structure"
+            | "minecraft:worldgen/multi_noise_biome_source_parameter_list"
+            | "minecraft:worldgen/feature"
+            | "minecraft:worldgen/placed_feature"
+            | "minecraft:worldgen/structure_set"
+            | "minecraft:worldgen/processor_list"
+            | "minecraft:worldgen/template_pool" => {
+                generation.collect(
+                    &resources,
+                    table.name,
+                    &files,
+                    &mut errors,
+                    &mut unsupported,
+                );
+            }
             "minecraft:painting_variant" => {
                 let decoded = decode_table(table.name, &files, &mut errors, painting);
                 tables.paintings = Some(decoded.values);
@@ -599,34 +708,6 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                     }
                 }
                 tables.chat_types = Some(decoded.values);
-                changed.push((table.name, decoded.entries));
-            }
-            "minecraft:dialog" => {
-                // 同一张表的条目可以互相引用（`show_dialog` 动作、`dialog_list`）；标签引用要在
-                // 选中的包里有定义。
-                // Entries of one table may refer to each other (`show_dialog` actions,
-                // `dialog_list`); a tag reference needs a definition in the selected packs.
-                let keys: Vec<String> = files.iter().map(|(key, _)| key.clone()).collect();
-                // 内置标签加上包里定义的（包的过滤器屏蔽不到内置标签）。
-                // The built-in tags plus those the packs define (pack filters cannot hide
-                // built-in tags).
-                let tags: Vec<String> = mc_bamboo_data::tag_set::TAG_SOURCES
-                    .iter()
-                    .filter(|group| group.registry == table.name)
-                    .flat_map(|group| group.tags.iter().map(|tag| tag.name.to_owned()))
-                    .chain(
-                        resources
-                            .list("tags/dialog", ".json")
-                            .iter()
-                            .map(|resource| resource.id("tags/dialog", ".json")),
-                    )
-                    .collect();
-                let decoded = mc_bamboo_protocol::packet::dialog::with_loading_table(
-                    keys.clone(),
-                    tags,
-                    || decode_table(table.name, &files, &mut errors, dialog),
-                );
-                tables.dialogs = Some(keys);
                 changed.push((table.name, decoded.entries));
             }
             "minecraft:test_environment" => {
@@ -661,12 +742,279 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                     .collect();
                 changed.push((table.name, decoded.entries));
             }
+            name if variant::SPAWN_TABLES.contains(&name) => {
+                let decoded = decode_table(name, &files, &mut errors, |value| {
+                    variants::coat(name, value, &biome_keys)
+                });
+                let (keys, defs) = decoded.values.into_iter().unzip();
+                tables.variants.push(VariantTable {
+                    registry: table.name,
+                    keys,
+                    defs: VariantDefs::Spawn(defs),
+                });
+                changed.push((table.name, decoded.entries));
+            }
+            name if variant::SOUND_TABLES.contains(&name) => {
+                let decoded = decode_table(name, &files, &mut errors, |value| {
+                    variants::sounds(name, value)
+                });
+                let (keys, defs) = decoded.values.into_iter().unzip();
+                tables.variants.push(VariantTable {
+                    registry: table.name,
+                    keys,
+                    defs: VariantDefs::Sounds(defs),
+                });
+                changed.push((table.name, decoded.entries));
+            }
+            name if mc_bamboo_data::keyed::KEYED_TABLES.contains(&name) => {
+                let decoded = if name == mc_bamboo_data::keyed::DIALOG {
+                    let scope = mc_bamboo_protocol::packet::dialog::LoadScope {
+                        names: files.iter().map(|(key, _)| key.clone()).collect(),
+                        tags: dialog_tags(&resources),
+                    };
+                    mc_bamboo_protocol::packet::dialog::with_load_scope(scope, || {
+                        decode_table(name, &files, &mut errors, keyed::dialog)
+                    })
+                } else {
+                    decode_table(name, &files, &mut errors, |value| {
+                        keyed::decode(name, value)
+                    })
+                };
+                let mut keys = Vec::with_capacity(decoded.values.len());
+                let mut songs = Vec::new();
+                let mut instruments = Vec::new();
+                let mut damage_types = Vec::new();
+                let mut enchantments = Vec::new();
+                for (key, content) in decoded.values {
+                    keys.push(key);
+                    match content {
+                        keyed::Content::Keys => {}
+                        keyed::Content::Song(song) => songs.push(song),
+                        keyed::Content::Instrument(instrument) => instruments.push(instrument),
+                        keyed::Content::DamageType(damage_type) => damage_types.push(damage_type),
+                        keyed::Content::Enchantment(tag) => enchantments.push(tag),
+                    }
+                }
+                // 三个内置维度类型引用的时钟必须能绑定。
+                // The clocks referenced by the built-in dimension types must resolve.
+                if name == mc_bamboo_data::keyed::WORLD_CLOCK {
+                    for clock in mc_bamboo_data::registries::world_clock::NAMES {
+                        if !keys.iter().any(|key| key == clock) {
+                            errors.push(format!("{name}: missing dimension clock {clock}"));
+                        }
+                    }
+                }
+                let data = match name {
+                    mc_bamboo_data::keyed::JUKEBOX_SONG => KeyedData::Songs(songs),
+                    mc_bamboo_data::keyed::INSTRUMENT => KeyedData::Instruments(instruments),
+                    mc_bamboo_data::keyed::DAMAGE_TYPE => KeyedData::DamageTypes(damage_types),
+                    mc_bamboo_data::keyed::ENCHANTMENT => {
+                        KeyedData::Enchantments(Arc::new(enchantment::table(&keys, &enchantments)))
+                    }
+                    _ => KeyedData::Keys,
+                };
+                tables.keyed.push(KeyedTable::new(table.name, keys, data));
+                changed.push((table.name, decoded.entries));
+            }
+            biomes::REGISTRY => {
+                let changes = table_changes(&resources, table.name, &files);
+                let decoded = decode_table(table.name, &files, &mut errors, biomes::decode);
+                if changes
+                    .iter()
+                    .any(|change| change.kind == ChangeKind::Filtered)
+                    || decoded
+                        .values
+                        .iter()
+                        .any(|(_, definition)| definition.is_none())
+                {
+                    warn_unsupported(table.name, &changes);
+                    unsupported.extend(changes);
+                    continue;
+                }
+                let keys = decoded.values.iter().map(|(key, _)| key.clone()).collect();
+                tables
+                    .keyed
+                    .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                let snapshot = super::tag_overrides::build(pack_resources, None, Some(&tables))?;
+                let mut tags = std::collections::HashMap::new();
+                snapshot.group(table.name).for_each(|name, ids| {
+                    tags.insert(name.to_owned(), ids.to_vec());
+                });
+                if let Err(error) = generation.bind_biomes(decoded.values, changes, tags) {
+                    errors.push(format!("{}: {error}", table.name));
+                }
+                changed.push((table.name, decoded.entries));
+            }
+            dimension_type::REGISTRY => {
+                let clocks = effective(&resources, "minecraft:world_clock")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect::<Vec<_>>();
+                let tracks = effective(&resources, "minecraft:timeline");
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    dimension_type::decode(value, &clocks, &tracks)
+                });
+                dimension_type::guard(&resources, &files, &mut unsupported);
+                let keys = decoded.values.into_iter().map(|(key, ())| key).collect();
+                tables
+                    .keyed
+                    .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:dimension" | "minecraft:worldgen/world_preset" => {
+                dimensions.collect(
+                    &resources,
+                    table.name,
+                    &files,
+                    &biome_keys,
+                    &mut errors,
+                    &mut unsupported,
+                );
+            }
+            "minecraft:worldgen/flat_level_generator_preset" => {
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    flat::preset(value, &biome_keys).map(|text| (text, Tag::Byte(0)))
+                });
+                let (keys, texts) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::FlatPresets(texts),
+                ));
+            }
+            mc_bamboo_data::keyed::TRIAL_SPAWNER => {
+                // 只在服务端用：不进配置帧。
+                // Server only: nothing goes into the configuration frames.
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    keyed::trial_spawner(value).map(|()| (value.to_string(), Tag::Byte(0)))
+                });
+                let (keys, texts) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::TrialSpawners(texts),
+                ));
+            }
+            "minecraft:villager_trade" => {
+                let layer = trade_layer(table.name, &files, &mut errors, |key, text| {
+                    let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                    mc_bamboo_loot::trade::VillagerTrade::parse(&value)
+                        .map(drop)
+                        .map_err(|error| format!("{key}: {error}"))
+                });
+                trades.get_or_insert_with(FrozenTrades::default).trades = layer;
+            }
+            "minecraft:enchantment_provider" => {
+                let keys = effective(&resources, "minecraft:enchantment")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect::<Vec<_>>();
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    providers::decode(value, &keys).map(|provider| (provider, Tag::Byte(0)))
+                });
+                providers = Some(decoded.values.into_iter().collect());
+            }
+            mc_bamboo_data::keyed::BLOCK_TRANSFORMER
+            | mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER => {
+                let holders = state_holders.get_or_insert_with(|| {
+                    let registry = mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER;
+                    state_providers::resolve(&effective(&resources, registry)).unwrap_or_else(
+                        |error| {
+                            errors.push(format!("{registry}: {error}"));
+                            Default::default()
+                        },
+                    )
+                });
+                if table.name == mc_bamboo_data::keyed::BLOCK_STATE_PROVIDER {
+                    let decoded = decode_table(table.name, &files, &mut errors, |v| {
+                        transformer::direct(v, holders)
+                    });
+                    let keys = decoded.values.into_iter().map(|(key, _)| key).collect();
+                    tables
+                        .keyed
+                        .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                    changed.push((table.name, decoded.entries));
+                    generation.collect(
+                        &resources,
+                        table.name,
+                        &files,
+                        &mut errors,
+                        &mut unsupported,
+                    );
+                    continue;
+                }
+                let decoded = decode_table(table.name, &files, &mut errors, |v| {
+                    transformer::decode(v, holders)
+                });
+                let (keys, rules) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::Transformers(rules),
+                ));
+                changed.push((table.name, decoded.entries));
+            }
+            mc_bamboo_data::keyed::SULFUR_CUBE => {
+                let damage_types = effective(&resources, "minecraft:damage_type");
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    sulfur::decode(value, |key| {
+                        damage_types.iter().any(|(name, _)| name == key)
+                    })
+                });
+                let (keys, archetypes) = decoded.values.into_iter().unzip();
+                tables.keyed.push(KeyedTable::new(
+                    table.name,
+                    keys,
+                    KeyedData::SulfurCubes(archetypes),
+                ));
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:timeline" => {
+                let clocks: Vec<String> = effective(&resources, "minecraft:world_clock")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
+                let decoded = decode_table(table.name, &files, &mut errors, |value| {
+                    timeline::decode("", value, &clocks)
+                        .map(|decoded| ((decoded.timeline, decoded.unwired), decoded.network))
+                });
+                let mut unwired = None;
+                let mut timelines = Vec::with_capacity(decoded.values.len());
+                for (key, (mut definition, missing)) in decoded.values {
+                    definition.key = key;
+                    if let Some(attribute) = missing {
+                        unwired.get_or_insert(attribute);
+                    }
+                    timelines.push(definition);
+                }
+                if let Err(error) = timeline::validate_markers(&timelines) {
+                    errors.push(format!("{}: {error}", table.name));
+                }
+                if let Some(attribute) = unwired {
+                    warn!(
+                        "timeline track {attribute} is not supported yet, keeping the other tracks and time markers"
+                    );
+                }
+                tables.timelines = Some(timelines);
+                changed.push((table.name, decoded.entries));
+            }
+            "minecraft:trade_set" => {
+                let trades_known: Vec<String> = effective(&resources, "minecraft:villager_trade")
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect();
+                let layer = trade_layer(table.name, &files, &mut errors, |key, text| {
+                    trade_set(key, text, &trades_known)
+                });
+                trades.get_or_insert_with(FrozenTrades::default).sets = layer;
+            }
             _ => unreachable!("every wired table has a decoder"),
         }
     }
     if let Some(registry) = &game_tests {
         errors.extend(registry.unbound());
     }
+    let generation = generation.compile(&mut errors, &mut unsupported);
     if !errors.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -677,10 +1025,13 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
             ),
         ));
     }
-    if changed.is_empty() {
+    let trades = trades.map(Arc::new);
+    if changed.is_empty() && tables.is_core() && providers.is_none() && dimensions.is_empty() {
         return Ok(Loaded {
             world: None,
+            generation,
             unsupported,
+            trades,
         });
     }
     let frames = NetworkRegistries {
@@ -692,13 +1043,45 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     Ok(Loaded {
         world: Some(WorldData {
             tables,
+            dimensions,
+            providers,
             frames: Arc::new(frames),
             game_tests: game_tests.map(Arc::new),
         }),
+        generation,
         unsupported,
+        trades,
     })
 }
 
+/// 加载对话框表时能引用的对话框标签：内置的，加上选中的包里的标签文件。
+/// The dialog tags a dialog table can refer to while loading: the built-in ones plus the tag files
+/// of the selected packs.
+fn dialog_tags(resources: &ResourceManager) -> Vec<String> {
+    let mut tags: Vec<String> = mc_bamboo_data::TagSet::built_in()
+        .group("minecraft:dialog")
+        .map(|group| group.tags.iter().map(|tag| tag.name.clone()).collect())
+        .unwrap_or_default();
+    for resource in resources.list("tags/dialog", ".json") {
+        let name = resource.id("tags/dialog", ".json");
+        if !tags.contains(&name) {
+            tags.push(name);
+        }
+    }
+    tags
+}
+
+mod biomes;
+mod dimension_type;
+mod enchantment;
+mod flat;
 pub(crate) mod generation;
+mod keyed;
+mod providers;
+mod state_providers;
+mod sulfur;
 #[cfg(test)]
 mod tests;
+pub(crate) mod timeline;
+mod transformer;
+mod variants;

@@ -409,7 +409,7 @@ impl Report {
                     .kind
                     .mob()
                     .and_then(|mob| mob.last_damage_source)
-                    .map_or("-", |source| source.kind.name());
+                    .map_or(std::borrow::Cow::Borrowed("-"), |source| source.kind.name());
                 if damage != expected.damage {
                     self.mismatch(format!(
                         "{} tick {tick} damage type: official {}, bamboo {damage}",

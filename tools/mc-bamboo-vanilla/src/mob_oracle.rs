@@ -1827,7 +1827,7 @@ impl Level for MobLevel {
         &self,
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
-    ) -> &'static [mc_bamboo_data::spawning::MobSpawnerDef] {
+    ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
         match &self.natural_spawn {
             Some(scene) if category == scene.category => std::slice::from_ref(scene.entry),
             Some(_) => &[],
@@ -2296,8 +2296,9 @@ impl Level for MobLevel {
     fn mob_loot_drops(
         &mut self,
         loot: mc_bamboo_blocks::entity::mob::MobDeathLoot,
-        origin: Vec3,
+        victim_entity: &mc_bamboo_blocks::entity::Entity,
     ) -> Vec<mc_bamboo_protocol::item::ItemStack> {
+        let origin = victim_entity.position;
         use mc_bamboo_data::registries::entity_type;
         use mc_bamboo_loot::{
             DamageSourceView, EntityDeathParams, EntityView, LootStack, Position,
@@ -2339,10 +2340,12 @@ impl Level for MobLevel {
             // 和游戏层一样，青蛙攻击者带上 `frog/variant` 组件（岩浆怪的蛙明灯按它选）。
             // Like the game layer, a frog attacker carries its `frog/variant` component
             // (the magma cube's froglight depends on it).
-            if let Some(variant) = source.attacker_frog_variant {
+            if let Some(variant) = source.attacker_frog_variant() {
                 view.components.insert(
                     "minecraft:frog/variant".to_owned(),
-                    serde_json::Value::String(variant.key().to_owned()),
+                    serde_json::Value::String(
+                        mc_bamboo_blocks::entity::mob::frog::variant_key(variant).into_owned(),
+                    ),
                 );
             }
             view
@@ -2352,7 +2355,7 @@ impl Level for MobLevel {
         // A projectile landing its hit is built from the type the source carries (the
         // ghast's disc needs the large fireball).
         let direct = source.direct.and_then(player).or_else(|| {
-            source.direct_type.map(EntityView::new).or_else(|| {
+            source.direct_type().map(EntityView::new).or_else(|| {
                 source
                     .projectile_motion
                     .map(|_| EntityView::new(entity_type::ARROW))
@@ -2371,7 +2374,7 @@ impl Level for MobLevel {
             entity: victim,
             origin: Position::new(origin.x, origin.y, origin.z),
             damage_source: DamageSourceView {
-                damage_type: mc_bamboo_data::damage_type_id(source.kind.name()).unwrap_or_default(),
+                damage_type: source.kind.registry_id().unwrap_or_default(),
                 direct_entity: direct.clone().map(Box::new),
                 source_entity: attacker.clone().map(Box::new),
                 is_direct: source.direct == source.attacker,
@@ -2692,11 +2695,59 @@ impl Level for MobLevel {
     fn player_mob_attack(
         &self,
         uid: i32,
+        source: &mc_bamboo_blocks::entity::mob::DamageSource,
+        _victim: Option<&mc_bamboo_blocks::enchantment::attack::Struck>,
     ) -> Option<mc_bamboo_blocks::entity::mob::PlayerMobAttack> {
+        use mc_bamboo_blocks::enchantment::{
+            attack::{Hit, Struck},
+            killer::{ValueProgram, equipment_drop_program},
+        };
         let index = self.players.iter().position(|player| player.uid == uid)?;
+        // 场景给的抢夺等级挂在一把剑上，按定义求掉落几率的效果。
+        // The scene's Looting level sits on a sword; the drop chance effects follow the
+        // definition.
+        let looting = self.looting.get(index).copied().unwrap_or(0);
+        let drop_chance = match mc_bamboo_blocks::enchantment::id("minecraft:looting") {
+            Some(id) if looting > 0 => {
+                let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
+                patch.put(
+                    mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+                    mc_bamboo_protocol::components::PatchEntry::Set(
+                        mc_bamboo_protocol::components::ComponentValue::Enchantments(vec![(
+                            id, looting,
+                        )]),
+                    ),
+                );
+                let (added, removed) = patch.to_opaque();
+                let sword = mc_bamboo_protocol::item::ItemStack {
+                    item: mc_bamboo_data::items::DIAMOND_SWORD,
+                    count: 1,
+                    bundle_selected: None,
+                    added,
+                    removed,
+                };
+                let attacker = Struck::of_type(mc_bamboo_data::registries::entity_type::PLAYER);
+                let hit = Hit {
+                    struck: Some(attacker),
+                    kind: source.kind,
+                    direct: None,
+                    attacker: Some(attacker),
+                };
+                equipment_drop_program(
+                    [(
+                        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand,
+                        &sword,
+                    )],
+                    &hit,
+                    &mut || 0.0,
+                )
+            }
+            _ => ValueProgram::EMPTY,
+        };
         Some(mc_bamboo_blocks::entity::mob::PlayerMobAttack {
             uuid: self.players[index].uuid?,
-            looting: self.looting.get(index).copied().unwrap_or(0),
+            drop_chance,
+            mob_experience: ValueProgram::EMPTY,
             may_build: true,
         })
     }
@@ -8285,7 +8336,11 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
                 ""
             }
         ),
-        MobType::Chicken => format!("{}|egg{}", mob.variant.name(), mob.egg_time),
+        MobType::Chicken => format!(
+            "{}|egg{}",
+            mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant),
+            mob.egg_time
+        ),
         MobType::Piglin | MobType::PiglinBrute => piglin::state(mob),
         // 僵尸猪灵：持久愤怒结束时刻、愤怒对象、第一声叫声倒数、叫同伴间隔、是否带生气加速。
         // Zombified piglins: anger end time, anger target, first angry sound countdown, alert
@@ -8377,7 +8432,8 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
                 .value(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
                 .to_bits() as i64,
         ),
-        _ => mob.variant.name().to_owned(),
+        _ => mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+            .into_owned(),
     }
 }
 
@@ -8401,10 +8457,16 @@ fn spawn_variants(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Option<[String; 2
                 )
             })
             .unwrap_or(-1);
-        return Some([mob.frog.variant.key().to_owned(), cooldown.to_string()]);
+        return Some([
+            mc_bamboo_blocks::entity::mob::frog::variant_key(mob.frog.variant).into_owned(),
+            cooldown.to_string(),
+        ]);
     }
     let variant = match mob.mob_type {
-        MobType::Chicken => mob.variant.name().to_owned(),
+        MobType::Chicken => {
+            mc_bamboo_blocks::entity::mob::farm_variant::coat_name(mob.mob_type, mob.variant)
+                .into_owned()
+        }
         MobType::Cow | MobType::Pig | MobType::Sheep => farm_variant(mob),
         _ => return None,
     };
@@ -8417,16 +8479,22 @@ fn spawn_variants(mob: &mc_bamboo_blocks::entity::mob::Mob) -> Option<[String; 2
 fn farm_sound(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
     use mc_bamboo_blocks::entity::mob::MobType;
     match mob.mob_type {
-        MobType::Pig => mob.pig_sound_variant.name().to_owned(),
-        MobType::Chicken => mob.chicken_sound_variant.name().to_owned(),
-        MobType::Cat => mob.cat.sound_variant_name().to_owned(),
+        MobType::Pig | MobType::Chicken => {
+            let id = mc_bamboo_blocks::entity::mob::farm_variant::sound_of(mob);
+            mc_bamboo_blocks::entity::mob::farm_variant::sound_name(mob.mob_type, id).into_owned()
+        }
+        MobType::Cat => mob.cat.sound_variant_name().into_owned(),
         MobType::Parrot | MobType::Strider => String::new(),
         MobType::Sheep
         | MobType::Mooshroom
         | MobType::PolarBear
         | MobType::Panda
         | MobType::Ocelot => String::new(),
-        _ => mob.sound_variant.name().to_owned(),
+        _ => mc_bamboo_blocks::entity::mob::farm_variant::sound_name(
+            mc_bamboo_blocks::entity::mob::MobType::Cow,
+            mob.sound_variant,
+        )
+        .into_owned(),
     }
 }
 
@@ -8437,7 +8505,7 @@ fn describe_farm_animal(
     view: &mut mc_bamboo_loot::EntityView,
     kind: mc_bamboo_blocks::entity::mob::MobType,
     wool: u8,
-    variant: Option<mc_bamboo_blocks::entity::mob::CowVariant>,
+    variant: Option<i32>,
 ) {
     use mc_bamboo_blocks::entity::mob::MobType;
     match (kind, variant) {
@@ -8460,7 +8528,10 @@ fn describe_farm_animal(
         (MobType::Chicken, Some(variant)) => {
             view.components.insert(
                 "minecraft:chicken/variant".to_owned(),
-                serde_json::Value::String(variant.name().to_owned()),
+                serde_json::Value::String(
+                    mc_bamboo_blocks::entity::mob::farm_variant::coat_name(kind, variant)
+                        .into_owned(),
+                ),
             );
         }
         _ => {}

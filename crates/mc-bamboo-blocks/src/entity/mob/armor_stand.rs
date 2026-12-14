@@ -783,7 +783,7 @@ fn breaking_particles(me: &Entity, mob: &mut Mob) {
 
 /// 伤害类型在不在某个 `minecraft:damage_type` 标签里。
 fn damage_in_tag(kind: DamageKind, name: &str) -> bool {
-    let Some(id) = mc_bamboo_data::damage_type_id(kind.name()) else {
+    let Some(id) = kind.registry_id() else {
         return false;
     };
     mc_bamboo_data::active_tags()

@@ -66,18 +66,14 @@ fn bed_blocked(world: &World, pos: BlockPos, facing: Direction) -> bool {
     !free_at(world, above) || !free_at(world, above.relative(facing.opposite()))
 }
 
-/// `AbstractBedBlock.getBedRule`：草垫读 `STRAW_BED_RULE`，普通床读 `BED_RULE`，都是维度层的值
-/// （群系不改它们）。
-///
-/// `AbstractBedBlock.getBedRule`: straw beds read `STRAW_BED_RULE`, other beds
-/// `BED_RULE`, both at the dimension layer (no biome changes them).
+/// 草垫和普通床各自取维度与时间线叠加后的规则。
+/// Straw beds and regular beds use separate rules after dimension and timeline layers.
 pub(crate) fn bed_rule(world: &World, state: BlockState) -> BedRule {
-    let attributes = &world.dimension().attributes;
-    if state.class() == BlockClass::StrawBedBlock {
-        attributes.straw_bed_rule
-    } else {
-        attributes.bed_rule
-    }
+    crate::timeline::bed_rule(
+        world.dimension(),
+        state.class() == BlockClass::StrawBedBlock,
+        || world.level().clock_ticks(),
+    )
 }
 
 /// `BedRule.Rule.test(level)`：`when_dark` 读 `Level.isDarkOutside()`。
@@ -313,7 +309,14 @@ impl Behaviour for Bed {
         let rule = bed_rule(world, head_state);
         if rule.destroy_on_use {
             // `errorMessage.ifPresent(player::sendOverlayMessage)`：原版的下界、末地没有提示。
-            if let Some(key) = rule.error_message {
+            if let Some(Some(message)) = crate::timeline::bed_frame(
+                world.dimension(),
+                head_state.class() == BlockClass::StrawBedBlock,
+                || world.level().clock_ticks(),
+                |frame| frame.message.clone(),
+            ) {
+                world.push_effect(Effect::OverlayText(message));
+            } else if let Some(key) = rule.error_message {
                 world.push_effect(Effect::Overlay {
                     key,
                     first: None,

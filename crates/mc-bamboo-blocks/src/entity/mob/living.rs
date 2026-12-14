@@ -474,18 +474,20 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
 /// change also deactivates the old location effects and re-runs on current equipment.
 fn detect_equipment_updates(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let update = mob.equipment.detect_updates(&mut mob.attributes);
-    let feet_changed = update
-        .changes
-        .iter()
-        .any(|(slot, _)| *slot == mc_bamboo_protocol::packet::play::EquipmentSlot::Feet);
     if update.hand_swap {
         mob.events.push(MobEvent::EntityEvent { event: 55 });
     }
     if !update.changes.is_empty() {
+        // 槽位最多八个，放在栈上，不为没附魔的换装分配。
+        // At most eight slots, kept on the stack so plain equipment changes allocate nothing.
+        let mut changed = [mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand; 8];
+        let mut count = 0;
+        for (slot, _) in update.changes.iter().take(changed.len()) {
+            changed[count] = *slot;
+            count += 1;
+        }
         mob.events.push(MobEvent::Equipment(update.changes));
-    }
-    if feet_changed {
-        super::enchantment_wiring::reequip(me, mob, ctx);
+        super::enchantment_wiring::reequip(me, mob, ctx, &changed[..count]);
     }
 }
 
@@ -542,7 +544,10 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 
 /// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
 fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
-    let rider = ctx.player(uid)?;
+    rider_input(kind, ctx.player(uid)?)
+}
+
+fn rider_input(kind: MobType, rider: crate::entity::ctx::PlayerView) -> Option<Vec3> {
     rider_can_steer(kind, [rider.main_hand, rider.off_hand]).then_some(rider.combat.known_movement)
 }
 
@@ -578,15 +583,22 @@ pub(super) fn public_rider_movement(
     entity: &crate::entity::EntityPublic,
     ctx: &dyn EntityCtx,
 ) -> Option<Vec3> {
+    rider_input_for(entity, |id| ctx.player(id))
+}
+
+pub(super) fn rider_input_for(
+    entity: &crate::entity::EntityPublic,
+    player: impl FnOnce(EntityUid) -> Option<crate::entity::ctx::PlayerView>,
+) -> Option<Vec3> {
     let first = *entity.passengers.first()?;
     match &entity.kind {
         crate::entity::KindPublic::Boat(_) if !entity.removed => {
-            ctx.player(first).map(|p| p.combat.known_movement)
+            player(first).map(|p| p.combat.known_movement)
         }
         crate::entity::KindPublic::Mob(mob)
             if !entity.removed && mob.first_passenger_controls && mob.is_alive() =>
         {
-            rider_movement(mob.mob_type, first, ctx)
+            rider_input(mob.mob_type, player(first)?)
         }
         _ => None,
     }
@@ -1380,11 +1392,15 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
             .unwrap_or_else(|| match mob.mob_type {
                 super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Hurt),
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Hurt),
-                super::MobType::Pig => mob.pig_sound_variant.hurt(mob.is_baby()),
-                super::MobType::Chicken => super::chicken::sounds(mob)[1],
+                super::MobType::Pig => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Hurt)
+                }
+                super::MobType::Chicken => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Hurt)
+                }
                 super::MobType::Slime | super::MobType::MagmaCube => super::slime::hurt_sound(mob),
                 super::MobType::Drowned => super::drowned::hurt_sound(in_water),
-                _ => mob.sound_variant.hurt(),
+                _ => super::farm_variant::sound(mob, super::farm_variant::Slot::Hurt),
             }),
         Voice::Death => mob
             .mob_type
@@ -1392,11 +1408,15 @@ fn voice_of(mob: &Mob, voice: Voice, in_water: bool) -> &'static str {
             .unwrap_or_else(|| match mob.mob_type {
                 super::MobType::Wolf => super::wolf::sound(mob, super::wolf::Sound::Death),
                 super::MobType::Cat => super::cat::sound(mob, super::cat::Sound::Death),
-                super::MobType::Pig => mob.pig_sound_variant.death(mob.is_baby()),
-                super::MobType::Chicken => super::chicken::sounds(mob)[2],
+                super::MobType::Pig => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Death)
+                }
+                super::MobType::Chicken => {
+                    super::farm_variant::sound(mob, super::farm_variant::Slot::Death)
+                }
                 super::MobType::Slime | super::MobType::MagmaCube => super::slime::death_sound(mob),
                 super::MobType::Drowned => super::drowned::death_sound(in_water),
-                _ => mob.sound_variant.death(),
+                _ => super::farm_variant::sound(mob, super::farm_variant::Slot::Death),
             }),
         _ => ambient_sound(mob, in_water),
     }
@@ -1752,15 +1772,16 @@ fn ambient_sound(mob: &Mob, in_water: bool) -> &'static str {
         }
         super::MobType::Goat => super::goat::voice(mob, Voice::Ambient),
         super::MobType::Enderman if mob.enderman.creepy => "minecraft:entity.enderman.scream",
-        super::MobType::Pig => mob.pig_sound_variant.ambient(mob.is_baby()),
-        super::MobType::Chicken => super::chicken::sounds(mob)[0],
+        super::MobType::Pig | super::MobType::Chicken => {
+            super::farm_variant::sound(mob, super::farm_variant::Slot::Ambient)
+        }
         super::MobType::Drowned => super::drowned::ambient_sound(in_water),
         super::MobType::PolarBear => super::polar_bear::ambient_sound(mob.is_baby()),
         super::MobType::Panda => super::panda::ambient_sound(&mob.panda),
         _ => mob
             .mob_type
             .ambient_sound()
-            .unwrap_or(mob.sound_variant.ambient()),
+            .unwrap_or_else(|| super::farm_variant::sound(mob, super::farm_variant::Slot::Ambient)),
     }
 }
 
@@ -4498,6 +4519,17 @@ pub(crate) fn hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    hurt_server_with_actor(me, mob, ctx, source, amount, None)
+}
+
+pub(crate) fn hurt_server_with_actor(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: DamageSource,
+    amount: f32,
+    actor: Option<(&Entity, &Mob)>,
+) -> bool {
     use crate::entity::hooks::{self, EntityEvent, Subject};
     if hooks::active(hooks::HURT)
         && hooks::detached(
@@ -4574,10 +4606,7 @@ pub(crate) fn hurt_server(
                 .in_tag("minecraft:sulfur_cube_with_block_immune_to")
         {
             if !source.kind.no_knockback() {
-                let (dx, dz) = source
-                    .knockback_direction(me.position)
-                    .unwrap_or((0.0, 0.0));
-                knockback(me, mob, f64::from(0.4_f32), dx, dz);
+                default_knockback(me, mob, ctx, &source, amount, actor);
             }
             return true;
         }
@@ -4666,7 +4695,7 @@ pub(crate) fn hurt_server(
         }
         return hurt;
     }
-    let hurt = living_hurt_server(me, mob, ctx, source, amount);
+    let hurt = living_hurt_server_with_actor(me, mob, ctx, source, amount, actor);
     if hurt
         && mob.mob_type.is_zombie()
         && ctx.blocks().difficulty() == 3
@@ -4721,7 +4750,7 @@ pub(super) fn is_invulnerable_to(me: &Entity, mob: &Mob, source: &DamageSource) 
             && !source.creative_player)
         // `LivingEntity.isInvulnerableTo` 的 `EnchantmentHelper.isImmuneToDamage`。
         // `EnchantmentHelper.isImmuneToDamage` in `LivingEntity.isInvulnerableTo`.
-        || super::damage::immune_to_damage(equipment_in_order(mob), source.kind)
+        || super::damage::immune_to_damage_from(equipment_in_order(mob), source)
 }
 
 /// 生物的装备，按官方 `EquipmentSlot.VALUES` 的顺序（附魔效果的遍历顺序）。
@@ -4761,6 +4790,17 @@ pub(super) fn living_hurt_server(
     source: DamageSource,
     amount: f32,
 ) -> bool {
+    living_hurt_server_with_actor(me, mob, ctx, source, amount, None)
+}
+
+pub(crate) fn living_hurt_server_with_actor(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &mut dyn EntityCtx,
+    source: DamageSource,
+    amount: f32,
+    actor: Option<(&Entity, &Mob)>,
+) -> bool {
     if is_invulnerable_to(me, mob, &source) {
         return false;
     }
@@ -4780,15 +4820,15 @@ pub(super) fn living_hurt_server(
         // `Enderman.hurtServer`: a thrown potion as the direct entity goes through
         // `hurtWithCleanWater` (only water hurts), then up to 64 teleport attempts.
         if let Some(water) = source.thrown_potion {
-            let hurt = water && hurt_living(me, mob, ctx, source, amount);
+            let hurt = water && hurt_living(me, mob, ctx, source, amount, actor);
             super::enderman::dodge_projectile(me, mob, ctx);
             return hurt;
         }
-        let result = hurt_living(me, mob, ctx, source, amount);
+        let result = hurt_living(me, mob, ctx, source, amount, actor);
         super::enderman::after_hurt(me, mob, ctx, source);
         return result;
     }
-    hurt_living(me, mob, ctx, source, amount)
+    hurt_living(me, mob, ctx, source, amount, actor)
 }
 
 fn hurt_living(
@@ -4797,6 +4837,7 @@ fn hurt_living(
     ctx: &mut dyn EntityCtx,
     source: DamageSource,
     amount: f32,
+    actor: Option<(&Entity, &Mob)>,
 ) -> bool {
     // 抗火在受伤冷却、音效及攻击者归因之前拒绝火焰伤害。
     // Fire Resistance rejects fire damage before cooldowns, sounds, or attacker bookkeeping.
@@ -4857,10 +4898,7 @@ fn hurt_living(
             mob.hurt_marked = true;
         }
         if !source.kind.no_knockback() {
-            let (dx, dz) = source
-                .knockback_direction(me.position)
-                .unwrap_or((0.0, 0.0));
-            knockback(me, mob, f64::from(0.4_f32), dx, dz);
+            default_knockback(me, mob, ctx, &source, amount, actor);
         }
     }
     if mob.is_dead_or_dying() {
@@ -5164,7 +5202,7 @@ fn actually_hurt(
         amount,
         source.kind,
         mob.effects.amplifier(mob_effect::RESISTANCE),
-        || super::damage::damage_protection(equipment_in_order(mob), source.kind),
+        || super::damage::damage_protection_from(equipment_in_order(mob), &source),
     );
     amount = reduced;
     // 女巫覆写了它：先走父类，再把魔法 / 荆棘乘 0.15、自己打自己的伤害清零。
@@ -5388,6 +5426,30 @@ pub(crate) fn registered_sound_name(
     }
 }
 
+fn default_knockback(
+    me: &mut Entity,
+    mob: &mut Mob,
+    ctx: &dyn EntityCtx,
+    source: &DamageSource,
+    amount: f32,
+    actor: Option<(&Entity, &Mob)>,
+) {
+    let (dx, dz) = source.knockback_direction(me.position).unwrap_or_default();
+    if mob.mob_type == MobType::SulfurCube
+        && super::sulfur_cube::has_body_item(mob)
+        && let Some(view) = source.attacker.and_then(|id| {
+            actor
+                .filter(|(me, _)| me.id == id)
+                .map(|(me, mob)| super::sulfur_cube::HitView::held(me, mob))
+                .or_else(|| super::sulfur_cube::HitView::attacker(ctx, id))
+        })
+    {
+        super::sulfur_cube::knockback(me, mob, view, (dx, dz), amount, None);
+        return;
+    }
+    knockback(me, mob, f64::from(0.4_f32), dx, dz);
+}
+
 /// `LivingEntity.knockback`。
 pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, dz: f64) {
     // `EnderDragon.knockback`：坐着时不被击退。 / A sitting dragon ignores knockback.
@@ -5532,7 +5594,9 @@ pub(crate) fn do_hurt_target(
         && !held.is_empty()
     {
         source.kind = DamageKind::Mace;
-        amount += super::melee_weapon::damage_bonus(held, fall);
+        amount += super::melee_weapon::damage_bonus(held, fall, &mut || {
+            ctx.blocks().level_random_float()
+        });
     }
     let victim = if ctx.blocks().player_by_uid(target).is_some_and(|p| p.alive) {
         crate::entity::post_attack::Victim::Player(target)
@@ -5597,7 +5661,7 @@ impl MeleeHit {
                         self.source = self.source.with_villager_conversion_roll(me.random.next_boolean());
                     }
                 }
-                world.hurt_mob(target, self.source, self.amount)
+                world.hurt_mob_with_actor(target, self.source, self.amount, Some((me, mob)))
             }
         };
         let mut ctx = PreciseCtx::new(world, me.id);
@@ -5632,16 +5696,32 @@ impl MeleeHit {
             let knockback = (mob.attributes.value(attribute::ATTACK_KNOCKBACK) as f32) / 2.0;
             if knockback > 0.0 {
                 let angle = f64::from(self.yaw * 0.017_453_292_f32);
-                ctx.emit(
-                    Command::ExtraKnockback {
-                        target,
-                        player,
-                        strength: f64::from(knockback),
-                        dx: f64::from(mth::sin(angle)),
-                        dz: -f64::from(mth::cos(angle)),
-                    },
-                    me,
-                );
+                let dx = f64::from(mth::sin(angle));
+                let dz = -f64::from(mth::cos(angle));
+                let strength = f64::from(knockback);
+                if player
+                    || !ctx.with_world(&mut |world| {
+                        world.knockback_mob_with(
+                            target,
+                            strength,
+                            (dx, dz),
+                            self.amount,
+                            true,
+                            |_| Some(super::sulfur_cube::HitView::held(me, mob)),
+                        );
+                    })
+                {
+                    ctx.emit(
+                        Command::ExtraKnockback {
+                            target,
+                            player,
+                            strength,
+                            dx,
+                            dz,
+                        },
+                        me,
+                    );
+                }
                 me.delta.x *= 0.6;
                 me.delta.z *= 0.6;
             }
@@ -5958,13 +6038,13 @@ pub fn killing_blow(source: &DamageSource) -> crate::KillingBlow {
         source.attacker_type
     };
     let is_direct = source.direct == source.attacker;
-    let direct_type = source.direct_type.or_else(|| {
+    let direct_type = source.direct_type().or_else(|| {
         (source.direct.is_some() && is_direct)
             .then_some(source_type)
             .flatten()
     });
     crate::KillingBlow {
-        damage_type: source.kind.name(),
+        damage_type: source.kind,
         direct_type,
         source_type,
         is_direct,
@@ -6140,6 +6220,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                     base,
                     roll,
                     ignore_consumed: false,
+                    killer: source.mob_experience,
                 },
                 me,
             );
@@ -6164,6 +6245,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                     base,
                     roll,
                     ignore_consumed: false,
+                    killer: source.mob_experience,
                 },
                 me,
             );
@@ -6191,6 +6273,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                     base,
                     roll,
                     ignore_consumed: false,
+                    killer: source.mob_experience,
                 },
                 me,
             );
@@ -6273,6 +6356,7 @@ fn die_impl(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, source: Dam
                 base,
                 roll,
                 ignore_consumed: false,
+                killer: source.mob_experience,
             },
             me,
         );
@@ -6374,7 +6458,7 @@ pub(crate) fn base_experience_reward(mob: &Mob, random: &mut crate::entity::Java
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct BreedFather {
     pub(crate) kind: super::MobType,
-    pub(crate) variant: super::CowVariant,
+    pub(crate) variant: i32,
     pub(crate) wool: u8,
     pub(crate) rabbit: super::rabbit::Variant,
     pub(crate) fox: super::fox::Variant,
@@ -6418,17 +6502,13 @@ fn animal_death_drops(
             Command::DropMobLoot(super::MobDeathLoot::new(me, mob, source)),
             me,
         );
-        let looting = if source.attacker_is_player {
-            source.looting_level
-        } else {
-            0
-        };
         for slot in super::equipment::SLOTS {
             if let Some(stack) = super::skeleton_drops::drop_slot(
                 &mut mob.equipment,
                 slot,
                 by_player,
-                looting,
+                &source,
+                ctx,
                 &mut me.random,
             ) {
                 super::skeleton_drops::drop_worn_stack(me, ctx, stack);
@@ -6456,6 +6536,7 @@ fn animal_death_drops(
                 base,
                 roll,
                 ignore_consumed: false,
+                killer: source.mob_experience,
             },
             me,
         );

@@ -37,7 +37,7 @@
 //! processing marks and feature block-entity nbt (other than beehives) are not recorded.
 //! No feature reachable from here touches the last two.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use mc_bamboo_blocks::{
     BlockState, LegacyRandom, World,
@@ -269,18 +269,16 @@ fn is_ported(registry: &Registry, name: &str) -> bool {
 ///
 /// Run one feature placement on `world` on the spot, continuing `level.random`.
 fn place_live(
+    registry: &Registry,
     world: &mut World<'_>,
     origin: BlockPos,
     place: impl FnOnce(
-        &'static Registry,
+        &Registry,
         &mut FeatureWorld<'_>,
         &mut PlacementEnv<'_>,
         &WorldgenRandom,
     ) -> PlaceOutcome,
 ) -> bool {
-    let Some(registry) = registry() else {
-        return false;
-    };
     let random = WorldgenRandom::new(Random::Legacy(LegacyRandom::from_raw_seed(
         world.random().seed(),
     )));
@@ -407,9 +405,30 @@ fn expand_placed(registry: &Registry, placed: &Value, found: &mut Vec<String>, d
 /// 实时放地物的实现，装进方块层。
 ///
 /// The live feature placer installed into the block crate.
-pub struct LivePlacer;
+pub struct LivePlacer {
+    tables: Option<Arc<Registry>>,
+    flowers: OnceLock<Vec<Vec<String>>>,
+}
 
-static PLACER: LivePlacer = LivePlacer;
+impl LivePlacer {
+    /// 实时放置与区块装饰共享同一份地物定义。
+    /// Use the chunk decoration tables for live placement as well.
+    pub fn for_world(world: &crate::Worldgen) -> Self {
+        Self {
+            tables: Some(world.features.clone()),
+            flowers: OnceLock::new(),
+        }
+    }
+
+    fn registry(&self) -> Option<&Registry> {
+        self.tables.as_deref().or_else(|| registry())
+    }
+}
+
+static PLACER: LivePlacer = LivePlacer {
+    tables: None,
+    flowers: OnceLock::new(),
+};
 
 /// 把 [`LivePlacer`] 装进方块层。进程里装一次，之后再调什么都不做。
 ///
@@ -428,12 +447,16 @@ pub fn warm_up() {
 
 impl FeaturePlacer for LivePlacer {
     fn has_feature(&self, feature: &str) -> bool {
-        registry().is_some_and(|registry| is_ported(registry, feature))
+        self.registry()
+            .is_some_and(|registry| is_ported(registry, feature))
     }
 
     fn place_feature(&self, world: &mut World<'_>, feature: &str, origin: BlockPos) -> bool {
+        let Some(registry) = self.registry() else {
+            return false;
+        };
         let name = Value::String(feature.to_owned());
-        place_live(world, origin, |registry, level, env, random| {
+        place_live(registry, world, origin, |registry, level, env, random| {
             place_placed(
                 registry,
                 &name,
@@ -447,12 +470,16 @@ impl FeaturePlacer for LivePlacer {
     }
 
     fn place_placed_feature(&self, world: &mut World<'_>, placed: &str, origin: BlockPos) -> bool {
-        let Some(def) =
-            registry().and_then(|registry| registry.placed(registry.placed_id(placed)?))
+        let Some(registry) = self.registry() else {
+            return false;
+        };
+        let Some(def) = registry
+            .placed_id(placed)
+            .and_then(|id| registry.placed(id))
         else {
             return false;
         };
-        place_live(world, origin, |registry, level, env, random| {
+        place_live(registry, world, origin, |registry, level, env, random| {
             place_placed(
                 registry,
                 &def.feature,
@@ -466,7 +493,7 @@ impl FeaturePlacer for LivePlacer {
     }
 
     fn tree_base_height(&self, feature: &str) -> Option<i32> {
-        let registry = registry()?;
+        let registry = self.registry()?;
         let def = registry.feature(registry.feature_id(feature)?)?;
         if def.kind != "minecraft:tree" {
             return None;
@@ -480,26 +507,25 @@ impl FeaturePlacer for LivePlacer {
     }
 
     fn huge_mushroom_foliage_radius(&self, feature: &str) -> Option<i32> {
-        let registry = registry()?;
+        let registry = self.registry()?;
         let def = registry.feature(registry.feature_id(feature)?)?;
         HugeMushroomFeature::parse_with(&def.kind, &def.config, &|id| registry.state_provider(id))
             .map(|mushroom| mushroom.foliage_radius())
     }
 
     fn bone_meal_flowers(&self, biome: i32) -> &[String] {
-        static FLOWERS: OnceLock<Vec<Vec<String>>> = OnceLock::new();
-        let Some(registry) = registry() else {
+        let Some(registry) = self.registry() else {
             return &[];
         };
-        let table = FLOWERS.get_or_init(|| {
-            mc_bamboo_data::registries::biome::NAMES
-                .iter()
-                .map(|name| {
-                    registry
-                        .biome_id(name)
-                        .map(|id| bone_meal_features(registry, id))
-                        .unwrap_or_default()
-                })
+        let table = self.flowers.get_or_init(|| {
+            let count = registry
+                .biomes
+                .as_ref()
+                .map_or(mc_bamboo_data::registries::biome::TOTAL, |table| {
+                    table.count()
+                });
+            (0..count)
+                .map(|id| bone_meal_features(registry, id))
                 .collect()
         });
         usize::try_from(biome)

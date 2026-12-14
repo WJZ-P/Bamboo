@@ -105,6 +105,18 @@ static BIOME_RULES: Rules = Rules {
     global_bits: bits_for_count(biome::TOTAL),
 };
 
+// 只按位宽共享规则，容器本身不持有世界或注册表。
+// Share rules by width alone. Containers retain neither worlds nor registries.
+static BIOME_WIDTHS: [Rules; 33] = {
+    let mut widths = [const { Rules { ..BIOME_RULES } }; 33];
+    let mut index = 0;
+    while index < widths.len() {
+        widths[index].global_bits = index as u8;
+        index += 1;
+    }
+    widths
+};
+
 impl Rules {
     /// 存放 `palette_len` 种值需要的位数。
     fn bits_for_palette(&self, palette_len: usize) -> u8 {
@@ -373,6 +385,10 @@ impl PalettedContainer {
         Self::filled(&BIOME_RULES, value)
     }
 
+    pub(crate) fn filled_like(&self, value: u32) -> Self {
+        Self::filled(self.rules, value)
+    }
+
     fn filled(rules: &'static Rules, value: u32) -> Self {
         Self {
             rules,
@@ -474,7 +490,9 @@ impl PalettedContainer {
             return Err(PackedError::IndexOutOfRange { index, size });
         }
 
-        if memory_bits == disk_bits {
+        // 即使两侧位宽恰好相同，磁盘中存的仍是局部下标。
+        // Even at equal widths, disk values are still local indices.
+        if memory_bits == disk_bits && !rules.is_global(memory_bits) {
             return Ok((
                 Self {
                     rules,
@@ -518,8 +536,13 @@ impl PalettedContainer {
     }
 
     /// 生物群系容器的磁盘形式。
-    pub(crate) fn from_biomes_disk(palette: Vec<u32>, data: Vec<u64>) -> Result<Self, PackedError> {
-        Self::from_disk(&BIOME_RULES, palette, data)
+    pub(crate) fn from_biomes_disk(
+        palette: Vec<u32>,
+        data: Vec<u64>,
+        count: u32,
+    ) -> Result<Self, PackedError> {
+        let bits = bits_for_count(count).max(4);
+        Self::from_disk(&BIOME_WIDTHS[bits as usize], palette, data)
     }
 
     /// 从按容器下标（y、z、x）排好的 4096 个方块状态直接建容器。
@@ -909,6 +932,33 @@ mod tests {
 
         assert_eq!(container.bits(), 1);
         assert_eq!(container.data().len(), 1);
+    }
+
+    #[test]
+    fn biome_global_palette_uses_the_world_registry_size() {
+        for (count, bits, words) in [(16, 4, 4), (128, 7, 8), (129, 8, 8), (257, 9, 10)] {
+            let original =
+                PalettedContainer::from_biomes_disk(vec![count - 1], vec![], count).unwrap();
+            let mut container = original.filled_like(count - 1);
+            for i in 1..8 {
+                container.set(i, count - 1 - i as u32);
+            }
+            assert_eq!(container.bits(), 3);
+            container.set(8, count - 9);
+            assert_eq!(container.palette(), PaletteView::Global);
+            assert_eq!((container.bits(), container.data().len()), (bits, words));
+            let (palette, data) = container.packed_for_disk();
+            assert_eq!((palette.len(), data.len()), (9, 4));
+            let reopened = PalettedContainer::from_biomes_disk(palette, data, count).unwrap();
+            assert_eq!(reopened.palette(), PaletteView::Global);
+            assert_eq!(reopened.bits(), bits);
+            for i in 0..64 {
+                assert_eq!(
+                    reopened.get(i),
+                    count - 1 - if i < 9 { i as u32 } else { 0 }
+                );
+            }
+        }
     }
 
     #[test]

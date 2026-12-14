@@ -8,7 +8,6 @@
 
 use mc_bamboo_blocks::{
     InteractionResult, World,
-    entity::arrow::enchantment_level,
     game_event::{GameEvent, dispatch::EventContext},
 };
 use mc_bamboo_core::Hand;
@@ -63,7 +62,7 @@ pub(crate) fn try_swap(region: &mut Region, id: PlayerId, hand: Hand) -> Option<
 
     // `Equippable.swapWithEquipmentSlot`: 现有装备带绑定诅咒（非创造）或与手里完全相同则 FAIL。
     // `Equippable.swapWithEquipmentSlot`: FAIL on Binding Curse (non-creative) or identical stack.
-    let cursed = !creative && enchantment_level(&existing, "minecraft:binding_curse") > 0;
+    let cursed = !creative && mc_bamboo_blocks::enchantment::item::prevents_armor_change(&existing);
     if cursed || held.is_same_item_same_components(&existing) {
         return Some(InteractionResult::Fail);
     }

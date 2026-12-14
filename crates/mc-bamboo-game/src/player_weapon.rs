@@ -15,6 +15,7 @@ use mc_bamboo_blocks::{
     entity::arrow::{ArrowShot, Pickup, TridentShot},
 };
 use mc_bamboo_core::{Hand, Vec3, mth};
+use mc_bamboo_data::variant::SoundRef;
 use mc_bamboo_data::{items, registries::data_component_type as kinds, sounds, tags::item_tags};
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, PatchEntry, defaults, stack::ItemStackTemplate},
@@ -241,12 +242,14 @@ fn charge_tick(region: &mut Region, id: PlayerId, hand: Hand, time_held: i32) {
         }
     }
     let position = player_position(region, id);
-    let (start_sound, mid_sound) = charging_sounds(&stack);
-    if play_start {
-        play_sound(region, position, start_sound, 0.5, 1.0);
-    }
-    if play_mid && let Some(name) = mid_sound {
-        play_sound(region, position, name, 0.5, 1.0);
+    if play_start || play_mid {
+        let (start_sound, mid_sound) = charging_sounds(&stack);
+        if play_start && let Some(sound) = &start_sound {
+            play_sound_ref(region, position, sound, 0.5, 1.0);
+        }
+        if play_mid && let Some(sound) = &mid_sound {
+            play_sound_ref(region, position, sound, 0.5, 1.0);
+        }
     }
     if percent >= 1.0 && !is_charged(&stack) && load_projectiles(region, id, hand) {
         let pitch = 1.0 / (level_random_float(region) * 0.5 + 1.0) + 0.2;
@@ -271,7 +274,7 @@ fn load_projectiles(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     let Some(ammo) = find_projectile(player, true) else {
         return false;
     };
-    let (drawn, consumed) = draw_ammo(player, &stack, ammo);
+    let (drawn, consumed) = draw_ammo(player, &stack, ammo, region.random.source());
     if drawn.is_empty() {
         return false;
     }
@@ -382,12 +385,11 @@ const AUTO_SPIN_ATTACK_DAMAGE: f32 = 8.0;
 /// `EnchantmentHelper.getTridentSpinAttackStrength`: riptide's
 /// `trident_spin_attack_strength` is linear 1.5 / +0.75, i.e. 1.5 + 0.75×(L−1).
 fn trident_spin_strength(stack: &ItemStack) -> f32 {
-    let level = enchantment_level(stack, "minecraft:riptide");
-    if level <= 0 {
-        0.0
-    } else {
-        1.5 + 0.75 * (level - 1) as f32
-    }
+    mc_bamboo_blocks::enchantment::entity::modify_unfiltered(
+        stack,
+        |effects| effects.trident_spin_attack_strength.as_ref(),
+        0.0,
+    )
 }
 
 /// `EnchantmentHelper.pickHighestLevel(stack, TRIDENT_SOUND).orElse(TRIDENT_THROW)`：
@@ -395,13 +397,16 @@ fn trident_spin_strength(stack: &ItemStack) -> f32 {
 ///
 /// `EnchantmentHelper.pickHighestLevel(stack, TRIDENT_SOUND).orElse(TRIDENT_THROW)`:
 /// one sound per riptide level, else the ordinary throw sound.
-fn trident_sound(stack: &ItemStack) -> &'static str {
-    match enchantment_level(stack, "minecraft:riptide").clamp(0, 3) {
-        1 => "minecraft:item.trident.riptide_1",
-        2 => "minecraft:item.trident.riptide_2",
-        3 => "minecraft:item.trident.riptide_3",
-        _ => "minecraft:item.trident.throw",
-    }
+fn trident_sound(stack: &ItemStack) -> SoundRef {
+    mc_bamboo_blocks::enchantment::entity::pick_highest_level(
+        stack,
+        |effects| &effects.trident_sound,
+        |sound| {
+            sound
+                .cloned()
+                .unwrap_or(SoundRef::Registered("minecraft:item.trident.throw"))
+        },
+    )
 }
 
 /// `TridentItem.releaseUsing`：蓄力门槛、激流 / 水雨与乘客判定、耐久、统计和音效，
@@ -468,7 +473,7 @@ fn throw_trident(
     hand: Hand,
     weapon: &ItemStack,
     creative: bool,
-    sound: &str,
+    sound: SoundRef,
 ) {
     let Some(position) = player_eye(region, id) else {
         return;
@@ -520,7 +525,10 @@ fn throw_trident(
     play_trident_sound(region, uid, position, sound);
 }
 
-fn play_trident_sound(region: &mut Region, uid: i32, position: Vec3, sound: &str) {
+fn play_trident_sound(region: &mut Region, uid: i32, position: Vec3, sound: SoundRef) {
+    let SoundRef::Registered(sound) = sound else {
+        return play_sound_ref(region, Some(position), &sound, 1.0, 1.0);
+    };
     let event = mc_bamboo_blocks::level::EntitySound::new(
         uid,
         position,
@@ -540,7 +548,7 @@ fn play_trident_sound(region: &mut Region, uid: i32, position: Vec3, sound: &str
 /// Riptide: the server only does its own side — the spin-attack timer, the
 /// living flag, contact damage, sound and stat. The push / hop motion is
 /// client-predicted and not simulated here.
-fn riptide(region: &mut Region, id: PlayerId, hand: Hand, weapon: &ItemStack, sound: &str) {
+fn riptide(region: &mut Region, id: PlayerId, hand: Hand, weapon: &ItemStack, sound: SoundRef) {
     crate::player_auto_spin::start(
         region,
         id,
@@ -565,7 +573,7 @@ fn release_bow(region: &mut Region, id: PlayerId, hand: Hand, power: f32) {
     let Some(ammo) = find_projectile(player, false) else {
         return;
     };
-    let (drawn, consumed) = draw_ammo(player, &weapon, ammo);
+    let (drawn, consumed) = draw_ammo(player, &weapon, ammo, region.random.source());
     let Some(projectile) = drawn.into_iter().next() else {
         return;
     };
@@ -651,7 +659,7 @@ fn shoot_crossbow(region: &mut Region, id: PlayerId, hand: Hand) {
         player.position().y + f64::from(player.eye_height() as f32) - f64::from(0.15_f32),
         player.position().z,
     );
-    let spread = projectile_spread(&weapon);
+    let spread = projectile_spread(&weapon, player, region.random.source());
     let angle_step = if projectiles.len() == 1 {
         0.0
     } else {
@@ -869,15 +877,16 @@ fn draw_ammo(
     player: &mut Player,
     weapon: &ItemStack,
     ammo: (usize, ItemStack),
+    level_random: &mc_bamboo_blocks::LegacyRandom,
 ) -> (Vec<ItemStack>, Option<usize>) {
-    let count = projectile_count(weapon).max(1);
+    let count = projectile_count(weapon, player, level_random);
     let (slot, projectile) = ammo;
     let mut drawn = Vec::new();
     let mut consumed = None;
     for index in 0..count {
         let source = projectile.clone();
         let force_infinite = index > 0;
-        let used = use_ammo(player, weapon, source, slot, force_infinite);
+        let used = use_ammo(player, weapon, source, slot, force_infinite, level_random);
         if !used.is_empty() {
             if !force_infinite
                 && slot != usize::MAX
@@ -900,10 +909,11 @@ fn use_ammo(
     projectile: ItemStack,
     slot: usize,
     force_infinite: bool,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
 ) -> ItemStack {
     let creative = player.game_mode == GameMode::Creative;
     let ammo_to_use = if !force_infinite && !creative {
-        ammo_use(weapon, &projectile)
+        ammo_use(weapon, &projectile, 1, level_random)
     } else {
         0
     };
@@ -933,27 +943,65 @@ fn use_ammo(
 /// `EnchantmentHelper.processAmmoUse`：无限附魔只对普通箭把消耗降到 0。
 ///
 /// `EnchantmentHelper.processAmmoUse`: Infinity only zeroes plain arrows.
-fn ammo_use(weapon: &ItemStack, projectile: &ItemStack) -> i32 {
-    if projectile.item == items::ARROW && enchantment_level(weapon, "minecraft:infinity") > 0 {
-        0
-    } else {
-        1
-    }
+fn ammo_use(
+    weapon: &ItemStack,
+    projectile: &ItemStack,
+    count: i32,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> i32 {
+    // 物品上下文，`TOOL` 是弹药；结果 `(int) value`，不夹。
+    // Item context with the ammo as `TOOL`; the result is `(int) value`, unclamped.
+    mc_bamboo_blocks::enchantment::entity::modify_tool_value(
+        weapon,
+        projectile,
+        |effects| &effects.ammo_use,
+        count as f32,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
+    ) as i32
 }
 
 /// `EnchantmentHelper.processProjectileCount`：多重射击每级 +2。
 ///
 /// `processProjectileCount`: Multishot adds 2 per level.
-fn projectile_count(weapon: &ItemStack) -> usize {
-    let multishot = enchantment_level(weapon, "minecraft:multishot").max(0) as usize;
-    (1 + multishot * 2).max(1)
+fn projectile_count(
+    weapon: &ItemStack,
+    player: &Player,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> usize {
+    let value = mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        weapon,
+        |effects| &effects.projectile_count,
+        &holder(player),
+        1.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
+    );
+    usize::try_from(value as i32).unwrap_or(0)
+}
+
+/// 附魔条件看到的玩家：类型和位置。 / The player as enchantment conditions see it.
+fn holder(player: &Player) -> mc_bamboo_blocks::enchantment::attack::Struck {
+    mc_bamboo_blocks::enchantment::attack::Struck::at(
+        mc_bamboo_data::registries::entity_type::PLAYER,
+        player.position(),
+    )
 }
 
 /// `EnchantmentHelper.processProjectileSpread`：多重射击每级 +10 度。
 ///
 /// `processProjectileSpread`: Multishot adds 10 degrees per level.
-fn projectile_spread(weapon: &ItemStack) -> f32 {
-    enchantment_level(weapon, "minecraft:multishot").max(0) as f32 * 10.0
+fn projectile_spread(
+    weapon: &ItemStack,
+    player: &Player,
+    level_random: &mc_bamboo_blocks::LegacyRandom,
+) -> f32 {
+    mc_bamboo_blocks::enchantment::entity::modify_entity_value(
+        weapon,
+        |effects| &effects.projectile_spread,
+        &holder(player),
+        0.0,
+        &mut mc_bamboo_blocks::enchantment::attack::level_draw(level_random),
+    )
+    .max(0.0)
 }
 
 /// 按拉弓刻数计算蓄力。
@@ -969,9 +1017,15 @@ pub(crate) fn get_power_for_time(time_held: i32) -> f32 {
 ///
 /// `CrossbowItem.getChargeDuration`: 1.25 seconds, minus 0.25 per Quick Charge level.
 fn charge_duration(crossbow: &ItemStack) -> i32 {
-    let quick = enchantment_level(crossbow, "minecraft:quick_charge").max(0) as f32;
-    let seconds = 1.25 + (-0.25 * quick);
-    mth::floor(f64::from(seconds) * 20.0)
+    // `EnchantmentHelper.modifyCrossbowChargingTime(stack, entity, 1.25F)` 夹到不小于 0，再
+    // `Mth.floor(f * 20.0F)`。
+    let seconds = mc_bamboo_blocks::enchantment::entity::modify_unfiltered(
+        crossbow,
+        |effects| effects.crossbow_charge_time.as_ref(),
+        1.25,
+    )
+    .max(0.0);
+    mth::floor(f64::from(seconds * 20.0))
 }
 
 fn is_charged(stack: &ItemStack) -> bool {
@@ -991,17 +1045,22 @@ fn is_intangible(stack: &ItemStack) -> bool {
 /// `CrossbowItem.getChargingSounds`：快速装填换开始音效。
 ///
 /// `getChargingSounds`: Quick Charge swaps the start sound.
-fn charging_sounds(stack: &ItemStack) -> (&'static str, Option<&'static str>) {
-    let quick = enchantment_level(stack, "minecraft:quick_charge");
-    let start = match quick {
-        0 => "minecraft:item.crossbow.loading_start",
-        1 => "minecraft:item.crossbow.quick_charge_1",
-        2 => "minecraft:item.crossbow.quick_charge_2",
-        _ => "minecraft:item.crossbow.quick_charge_3",
-    };
-    (
-        start,
-        (quick == 0).then_some("minecraft:item.crossbow.loading_middle"),
+fn charging_sounds(stack: &ItemStack) -> (Option<SoundRef>, Option<SoundRef>) {
+    // `EnchantmentHelper.pickHighestLevel(stack, CROSSBOW_CHARGING_SOUNDS).orElse(DEFAULT)`。
+    mc_bamboo_blocks::enchantment::entity::pick_highest_level(
+        stack,
+        |effects| &effects.crossbow_charging_sounds,
+        |sounds| match sounds {
+            Some(sounds) => (sounds.start.clone(), sounds.mid.clone()),
+            None => (
+                Some(SoundRef::Registered(
+                    "minecraft:item.crossbow.loading_start",
+                )),
+                Some(SoundRef::Registered(
+                    "minecraft:item.crossbow.loading_middle",
+                )),
+            ),
+        },
     )
 }
 
@@ -1018,13 +1077,6 @@ fn shot_pitch(region: &mut Region, id: PlayerId, index: usize) -> f32 {
         return 1.0;
     };
     1.0 / (player.random.next_float() * 0.5 + 1.8) + range
-}
-
-/// `EnchantmentHelper.getPiercingCount` 之外，武器上某个附魔的等级。
-///
-/// One enchantment's level on a weapon.
-fn enchantment_level(stack: &ItemStack, enchantment: &str) -> i32 {
-    mc_bamboo_blocks::entity::arrow::enchantment_level(stack, enchantment)
 }
 
 fn item_stack_template(stack: &ItemStack) -> Option<ItemStackTemplate> {
@@ -1245,6 +1297,27 @@ pub(crate) fn sync_slots(
 ///
 /// The temporary `World` only records the sound in its effect list, so the effects must
 /// be drained and sent before it is dropped, or no player hears it.
+/// [`play_sound`] 的数据版：注册过的或内联的音效（包里定义的）。
+/// The data form of [`play_sound`]: a registered or an inline sound (defined by a pack).
+pub(crate) fn play_sound_ref(
+    region: &mut Region,
+    position: Option<Vec3>,
+    sound: &SoundRef,
+    volume: f32,
+    pitch: f32,
+) {
+    let Some(position) = position else {
+        return;
+    };
+    let effects = {
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.play_sound_ref(position, sound, sounds::PLAYERS, volume, pitch);
+        world.drain_effects()
+    };
+    crate::interaction::send_effects(region, None, &effects);
+}
+
 pub(crate) fn play_sound(
     region: &mut Region,
     position: Option<Vec3>,
@@ -1302,7 +1375,10 @@ mod tests {
     fn riptide_strength_and_sound_follow_the_26_3_effect_data() {
         let plain = ItemStack::new(items::TRIDENT, 1);
         assert_eq!(trident_spin_strength(&plain), 0.0);
-        assert_eq!(trident_sound(&plain), "minecraft:item.trident.throw");
+        assert_eq!(
+            trident_sound(&plain),
+            SoundRef::Registered("minecraft:item.trident.throw")
+        );
         for (level, strength, sound) in [
             (1, 1.5, "minecraft:item.trident.riptide_1"),
             (2, 2.25, "minecraft:item.trident.riptide_2"),
@@ -1310,7 +1386,7 @@ mod tests {
         ] {
             let stack = enchanted("minecraft:riptide", level);
             assert_eq!(trident_spin_strength(&stack), strength);
-            assert_eq!(trident_sound(&stack), sound);
+            assert_eq!(trident_sound(&stack), SoundRef::Registered(sound));
         }
     }
 }

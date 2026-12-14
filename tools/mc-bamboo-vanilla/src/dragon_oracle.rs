@@ -514,7 +514,8 @@ impl Replay {
                     source,
                     amount,
                 } => {
-                    let kind = source.kind.name().trim_start_matches("minecraft:");
+                    let name = source.kind.name();
+                    let kind = name.trim_start_matches("minecraft:");
                     out.push(json!([
                         "hurt",
                         self.player_index(*target),

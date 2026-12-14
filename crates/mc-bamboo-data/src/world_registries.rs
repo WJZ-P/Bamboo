@@ -2,6 +2,7 @@
 //! Configuration frames shared by worlds using the core registry definitions.
 
 pub use crate::generated::world_registry_files::{CORE_FILES, CORE_TABLES};
+use crate::{keyed::KeyedTable, variant::VariantTable};
 
 /// 注册表所有条目绑定之后的校验规则。
 /// Validation applied after all registry holders have been bound.
@@ -45,7 +46,54 @@ pub const CORE_FULL: &[u8] = include_bytes!("generated/registry_full.bin");
 pub const WIRED_TABLES: &[&str] = &[
     "minecraft:painting_variant",
     "minecraft:chat_type",
+    "minecraft:cat_variant",
+    "minecraft:cat_sound_variant",
+    "minecraft:chicken_variant",
+    "minecraft:chicken_sound_variant",
+    "minecraft:cow_variant",
+    "minecraft:cow_sound_variant",
+    "minecraft:frog_variant",
+    "minecraft:pig_variant",
+    "minecraft:pig_sound_variant",
+    "minecraft:wolf_variant",
+    "minecraft:wolf_sound_variant",
+    "minecraft:zombie_nautilus_variant",
+    "minecraft:banner_pattern",
+    "minecraft:damage_type",
+    "minecraft:decorated_pot_pattern",
     "minecraft:dialog",
+    "minecraft:enchantment",
+    "minecraft:enchantment_provider",
+    "minecraft:instrument",
+    "minecraft:jukebox_song",
+    "minecraft:trim_material",
+    "minecraft:trim_pattern",
+    "minecraft:villager_trade",
+    "minecraft:trade_set",
+    "minecraft:trial_spawner",
+    "minecraft:block_transformer",
+    crate::keyed::BLOCK_STATE_PROVIDER,
+    "minecraft:sulfur_cube_archetype",
+    "minecraft:world_clock",
+    "minecraft:timeline",
+    "minecraft:worldgen/biome",
+    "minecraft:worldgen/noise",
+    "minecraft:worldgen/density_function",
+    "minecraft:worldgen/noise_settings",
+    "minecraft:worldgen/material_rule",
+    "minecraft:worldgen/material_condition",
+    "minecraft:worldgen/carver",
+    "minecraft:worldgen/structure",
+    "minecraft:worldgen/multi_noise_biome_source_parameter_list",
+    "minecraft:worldgen/feature",
+    "minecraft:worldgen/placed_feature",
+    "minecraft:worldgen/structure_set",
+    "minecraft:worldgen/flat_level_generator_preset",
+    "minecraft:worldgen/world_preset",
+    "minecraft:dimension",
+    "minecraft:dimension_type",
+    "minecraft:worldgen/processor_list",
+    "minecraft:worldgen/template_pool",
     "minecraft:test_environment",
     "minecraft:test_instance",
 ];
@@ -146,7 +194,7 @@ pub type OwnedChatDecoration = ChatDecoration<String, Vec<ChatParameter>>;
 
 /// 加载器交来的、由一个世界拥有的启动表内容。只包含与核心不同的表。
 /// Startup tables owned by one world as handed over by the loader. Only tables differing from core.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WorldTables {
     /// 画：按本世界 ID 排列的键和（宽，高）。
     /// Paintings: keys and (width, height) in this world's id order.
@@ -154,23 +202,47 @@ pub struct WorldTables {
     /// 聊天类型：按本世界 ID 排列的键和聊天栏装饰。
     /// Chat types: keys and chat decorations in this world's id order.
     pub chat_types: Option<Vec<(String, OwnedChatDecoration)>>,
-    /// 对话框：按本世界 ID 排列的键。服务端只按键发编号，定义在客户端的同步表里。
-    /// Dialogs: keys in this world's id order. The server only sends ids by key; the
-    /// definitions live in the client's synchronized registry.
-    pub dialogs: Option<Vec<String>>,
+    /// 与核心不同的动物变种表（[`crate::variant`]）。
+    /// Animal variant tables differing from core ([`crate::variant`]).
+    pub variants: Vec<VariantTable>,
+    /// 与核心不同的按键表（[`crate::keyed`]）。
+    /// Keyed tables differing from core ([`crate::keyed`]).
+    pub keyed: Vec<KeyedTable>,
+    /// 包改了时间线表时整张表的定义，按本世界 ID 排（[`crate::timeline`]）。
+    /// The whole timeline table in this world's id order when packs changed it
+    /// ([`crate::timeline`]).
+    pub timelines: Option<Vec<crate::timeline::Timeline>>,
 }
 
 impl WorldTables {
     /// 是否全部沿用核心表。
     /// Whether every table is the core table.
     pub fn is_core(&self) -> bool {
-        self.paintings.is_none() && self.chat_types.is_none() && self.dialogs.is_none()
+        self.paintings.is_none()
+            && self.chat_types.is_none()
+            && self.variants.is_empty()
+            && self.keyed.is_empty()
+            && self.timelines.is_none()
+    }
+
+    /// 与核心不同的一张变种表。
+    /// One variant table differing from core.
+    pub fn variant(&self, registry: &str) -> Option<&VariantTable> {
+        self.variants
+            .iter()
+            .find(|table| table.registry == registry)
     }
 
     /// 某张表与核心不同时，按本世界 ID 顺序给出它的键。
     /// The keys of a table in this world's id order when it differs from core.
     pub fn keys(&self, registry: &str) -> Option<Vec<&str>> {
         match registry {
+            "minecraft:timeline" => self.timelines.as_ref().map(|timelines| {
+                timelines
+                    .iter()
+                    .map(|timeline| timeline.key.as_str())
+                    .collect()
+            }),
             "minecraft:painting_variant" => self
                 .paintings
                 .as_ref()
@@ -179,11 +251,18 @@ impl WorldTables {
                 .chat_types
                 .as_ref()
                 .map(|table| table.iter().map(|(key, _)| key.as_str()).collect()),
-            "minecraft:dialog" => self
-                .dialogs
-                .as_ref()
-                .map(|table| table.iter().map(String::as_str).collect()),
-            _ => None,
+            _ => self
+                .variants
+                .iter()
+                .find(|table| table.registry == registry)
+                .map(|table| &table.keys)
+                .or_else(|| {
+                    self.keyed
+                        .iter()
+                        .find(|table| table.registry == registry)
+                        .map(|table| &table.keys)
+                })
+                .map(|keys| keys.iter().map(String::as_str).collect()),
         }
     }
 }
@@ -213,13 +292,20 @@ pub struct ChatTable {
 /// The startup tables of one world, owned by that world's data
 /// ([`crate::world_data::WorldData`]) and freed with it. A world whose packs change no wired
 /// table has none, and readers use the core statics directly.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 pub struct WorldRegistries {
     pub paintings: Option<PaintingTable>,
     pub chat_types: Option<ChatTable>,
-    /// 对话框的键，下标就是线上 ID。
-    /// Dialog keys, indexed by wire id.
-    pub dialogs: Option<Vec<String>>,
+    /// 与核心不同的动物变种表。
+    /// Animal variant tables differing from core.
+    pub variants: Vec<VariantTable>,
+    /// 与核心不同的按键表。
+    /// Keyed tables differing from core.
+    pub keyed: Vec<KeyedTable>,
+    /// 包改了时间线或时间线标签时，本世界的时间线和各维度叠的时间线（[`crate::timeline`]）。
+    /// This world's timelines and each dimension's timeline list when packs changed timelines or
+    /// their tags ([`crate::timeline`]).
+    pub timelines: Option<std::sync::Arc<crate::timeline::TimelineSet>>,
 }
 
 impl WorldRegistries {
@@ -257,11 +343,46 @@ impl WorldRegistries {
             }
             None => None,
         };
+        if !tables.variants.is_empty() {
+            crate::variant::note_pack_tables();
+        }
+        if !tables.keyed.is_empty() {
+            crate::keyed::note_pack_tables();
+        }
         Ok(Some(Self {
             paintings,
             chat_types,
-            dialogs: tables.dialogs.clone(),
+            variants: tables.variants.clone(),
+            keyed: tables.keyed.clone(),
+            timelines: None,
         }))
+    }
+
+    /// 挂上本世界的时间线；原来没有启动表视图时新建一份只带时间线的。
+    ///
+    /// Attach this world's timelines, creating a view holding only them when there was none.
+    pub fn with_timelines(
+        registries: Option<Self>,
+        timelines: std::sync::Arc<crate::timeline::TimelineSet>,
+    ) -> Self {
+        crate::timeline::note_pack_tables();
+        let mut registries = registries.unwrap_or_default();
+        registries.timelines = Some(timelines);
+        registries
+    }
+
+    /// 与核心不同的一张变种表。
+    /// One variant table differing from core.
+    pub fn variant(&self, registry: &str) -> Option<&VariantTable> {
+        self.variants
+            .iter()
+            .find(|table| table.registry == registry)
+    }
+
+    /// 与核心不同的一张按键表。
+    /// One keyed table differing from core.
+    pub fn keyed(&self, registry: &str) -> Option<&KeyedTable> {
+        self.keyed.iter().find(|table| table.registry == registry)
     }
 
     /// 某张表在本世界与核心不同时的键，下标就是线上 ID。
@@ -270,8 +391,10 @@ impl WorldRegistries {
         match registry {
             "minecraft:painting_variant" => self.paintings.as_ref().map(|table| &table.keys[..]),
             "minecraft:chat_type" => self.chat_types.as_ref().map(|table| &table.keys[..]),
-            "minecraft:dialog" => self.dialogs.as_deref(),
-            _ => None,
+            _ => self
+                .variant(registry)
+                .map(|table| &table.keys[..])
+                .or_else(|| self.keyed(registry).map(|table| &table.keys[..])),
         }
     }
 }

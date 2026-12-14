@@ -753,9 +753,9 @@ fn flint_lights_fire_and_a_campfire_and_still_spends_durability_on_stone() {
 
 #[test]
 fn unbreaking_flint_draws_one_float_after_the_slot_roll() {
-    let &[entry] = mc_bamboo_data::item_damage::ITEM_DAMAGE else {
-        panic!("vanilla 26.3 has one item_damage enchantment");
-    };
+    let unbreaking = crate::enchantment::core()
+        .id("minecraft:unbreaking")
+        .expect("unbreaking is a vanilla enchantment");
     assert!(!item_is_tagged(
         items::FLINT_AND_STEEL,
         item_tags::ENCHANTABLE_ARMOR
@@ -764,7 +764,7 @@ fn unbreaking_flint_draws_one_float_after_the_slot_roll() {
     set_component(
         &mut stack,
         kinds::ENCHANTMENTS,
-        ComponentValue::Enchantments(vec![(entry.enchantment, 1)]),
+        ComponentValue::Enchantments(vec![(unbreaking, 1)]),
     );
     let mut level = TestLevel::new();
     level.set(POS.relative(Direction::East), BlockState(blocks::STONE));

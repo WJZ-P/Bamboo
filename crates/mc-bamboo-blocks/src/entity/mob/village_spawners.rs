@@ -183,6 +183,17 @@ pub enum SiegeState {
 const ROLL_VILLAGE_SIEGE: i64 = 18_000;
 const DAY_PERIOD: i64 = 24_000;
 
+fn siege_marker(clock: &str, ticks: i64) -> bool {
+    if let Some(world) = mc_bamboo_data::timeline::active()
+        && let Some(set) = &world.timelines
+    {
+        return set
+            .marker(clock, "minecraft:roll_village_siege")
+            .is_some_and(|(at, period)| mc_bamboo_data::timeline::occurs_at(ticks, at, period));
+    }
+    clock == "minecraft:overworld" && ticks % DAY_PERIOD == ROLL_VILLAGE_SIEGE
+}
+
 /// 官方 `VillageSiege` 的全部字段。
 ///
 /// Every field of vanilla `VillageSiege`.
@@ -231,8 +242,8 @@ impl VillageSiege {
         }
         // `dimensionType.defaultClock()` 在、且时钟正好在 `roll_village_siege` 上。
         // The dimension has a default clock that sits exactly on `roll_village_siege`.
-        if world.dimension().default_clock.is_some()
-            && BlockView::clock_ticks(world) % DAY_PERIOD == ROLL_VILLAGE_SIEGE
+        if let Some(clock) = world.dimension().default_clock
+            && siege_marker(clock, BlockView::clock_ticks(world))
         {
             self.state = if world.random().next_int(10) == 0 {
                 SiegeState::Tonight

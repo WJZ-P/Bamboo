@@ -62,7 +62,7 @@ use crate::{world_options::WorldGenConfig, worldgen::with_generator};
 struct RegionLevel<'a> {
     facts: &'static DimensionFacts,
     height: LevelHeight,
-    generator: &'a Generator<'static>,
+    generator: &'a Generator,
     random: LevelRandom,
     rules: BlockGameRules,
     block_entities: BlockEntities,
@@ -79,7 +79,7 @@ impl<'a> RegionLevel<'a> {
     /// `first_uid`; the seed source derives from the world seed, `salt` and the chunk.
     fn new(
         config: &WorldGenConfig,
-        generator: &'a Generator<'static>,
+        generator: &'a Generator,
         chunk: ChunkPos,
         first_uid: EntityUid,
         salt: i64,
@@ -147,7 +147,7 @@ fn strip_uuids(fields: &mut Vec<(String, Tag)>) {
 /// `WorldGenRegion.random`: a `LegacyRandomSource` in the nether and end, used
 /// as is; the overworld's is Xoroshiro, which the level random cannot hold, so
 /// its first `long` seeds one (different draws, same distribution).
-fn region_random(generator: &Generator<'static>, chunk: ChunkPos) -> LevelRandom {
+fn region_random(generator: &Generator, chunk: ChunkPos) -> LevelRandom {
     match generator.region_random_at(chunk.x, chunk.z) {
         Random::Legacy(source) => LevelRandom::from_source(source),
         Random::Xoroshiro(source) => LevelRandom::new(source.next_long()),
@@ -339,7 +339,11 @@ pub fn structure_entity_entries(
                 .iter()
                 .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob)),
         );
-        for entry in &entries {
+        for (template, entry) in templates.iter().zip(&entries) {
+            if !template.finalize {
+                out.push(entry.clone());
+                continue;
+            }
             out.push(
                 finalize_entry(&mut level, &mut ticks, entry).unwrap_or_else(|| entry.clone()),
             );
@@ -393,9 +397,10 @@ fn finalize_structure_mob(
             // the structure condition `#cats_spawn_as_black` at priority 1, above
             // every other variant, so vanilla's hut cat is always black; the cat's
             // `finalize_spawn` does not look at structures, so set it here.
-            let names = mc_bamboo_blocks::entity::mob::cat::variant_names();
-            if let Some(black) = names.iter().position(|name| *name == "minecraft:all_black") {
-                entity.with_mob(|_, mob| mob.cat.variant = black as i32);
+            if let Some(black) =
+                mc_bamboo_blocks::entity::mob::cat::variant_id("minecraft:all_black")
+            {
+                entity.with_mob(|_, mob| mob.cat.variant = black);
             }
         }
         let uid = world.add_prepared_entity(entity);
@@ -486,7 +491,7 @@ fn topmost_vehicle(store: &EntityStore, uid: EntityUid) -> EntityUid {
 /// ids from `first_uid`. `spawn_monsters` is the `SPAWN_MONSTERS` rule.
 pub(crate) fn generation_spawn_rows(
     config: &WorldGenConfig,
-    generator: &Generator<'static>,
+    generator: &Generator,
     chunk: ChunkPos,
     spawned: &[GenerationSpawn],
     spawn_monsters: bool,
@@ -797,6 +802,67 @@ mod tests {
             seed,
             level_type: LevelType::Normal,
             ..WorldGenConfig::default()
+        }
+    }
+
+    #[test]
+    fn igloo_basement_places_both_clerics_once_without_finalization() {
+        use mc_bamboo_worldgen::{
+            feature::{FeatureChunks, Heightmaps, world::FeatureWorld},
+            random::{Random, WorldgenRandom},
+            structure::{pieces::Piece, post_process::igloo::igloo},
+        };
+        let mut piece = Piece::plain("minecraft:iglu", [0; 6], 0);
+        piece.put_str("Template", "minecraft:igloo/bottom");
+        piece.put_str("Rot", "CLOCKWISE_90");
+        piece.put_int("TPX", 0);
+        piece.put_int("TPY", 72);
+        piece.put_int("TPZ", 9);
+        let mut heights = Heightmaps::new(0);
+        heights.world_surface_wg.fill(64);
+        let chunks = FeatureChunks {
+            center_x: 0,
+            center_z: 0,
+            min_y: 0,
+            height: 96,
+            blocks: std::array::from_fn(|_| vec![vec![mc_bamboo_data::blocks::AIR; 256]; 96]),
+            biomes: std::array::from_fn(|_| vec![vec![0; 64]; 6]),
+            heights: [heights; 9],
+            post_processing: std::array::from_fn(|_| Vec::new()),
+        };
+        let random = WorldgenRandom::new(Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0)));
+        // 绕 (3, 7) 顺时针旋转后两个方块坐标分别落在 z=15、17。
+        // Clockwise rotation around (3, 7) puts the two block positions at z=15 and 17.
+        for (cz, z, x_pos, id) in [
+            (0, 15, 9.5, "minecraft:villager"),
+            (1, 17, 9.699999988079071, "minecraft:zombie_villager"),
+        ] {
+            let mut world = FeatureWorld::new(&chunks, 63, 0).unwrap();
+            igloo(
+                &mut world,
+                &mut piece,
+                [0, 0, cz * 16, 15, 95, cz * 16 + 15],
+                &random,
+            )
+            .unwrap();
+            let templates = world.template_entities;
+            assert_eq!(templates.len(), 1);
+            let entity = &templates[0];
+            assert_eq!(entity.block_pos, (9, 47, z));
+            assert_eq!(
+                (entity.x, entity.y, entity.z),
+                (x_pos, 47.0, f64::from(z) + 0.5)
+            );
+            let entries = template_entity_entries(&overworld(0), 0, cz, &templates);
+            assert_eq!(
+                entries,
+                [crate::worldgen_entities::template_entity_tag(entity)]
+            );
+            assert_eq!(string(&entries[0], "id"), id);
+            assert!(field(&entries[0], "UUID").is_none());
+            let data = field(&entries[0], "VillagerData").unwrap();
+            assert_eq!(string(data, "profession"), "minecraft:cleric");
+            assert_eq!(string(data, "type"), "minecraft:plains");
         }
     }
 

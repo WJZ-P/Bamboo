@@ -12,7 +12,12 @@
 //! (after the weather step, before block ticks) and publishes the same value through
 //! [`Level::sky_darken`](crate::Level::sky_darken) and the parallel read-only view.
 
-use mc_bamboo_data::dimension::{DimId, DimensionFacts};
+use mc_bamboo_data::{
+    dimension::{DimId, DimensionFacts},
+    timeline::{ACTIVITIES, Attribute, Value},
+};
+
+use crate::timeline;
 
 /// `Level.MAX_BRIGHTNESS`，也是 `SKY_LIGHT_LEVEL` 的缺省值和上限。
 ///
@@ -93,6 +98,11 @@ impl Timelines {
         )
     }
 
+    /// 在群系条件之外单独判断时间线。 / Evaluate the timeline separately from the biome gate.
+    pub const fn patrol_time_allows(self, clock: i64) -> bool {
+        !self.early_game || clock >= crate::entity::mob::patrol::EARLY_GAME_END
+    }
+
     /// 先求默认时间线，再依次施加雨、雷和测试时间线，最后才转成整数。
     /// Apply default timelines, rain, thunder and finally test timelines before truncation.
     pub fn sky_darken(
@@ -109,7 +119,9 @@ impl Timelines {
             1.0
         };
         let default_day = has_day_timeline(dimension);
-        if default_day {
+        if let Some(pack) = pack_float(Attribute::SkyLightLevel, dimension, value, clock) {
+            value = pack;
+        } else if default_day {
             value *= factor;
         }
         if dimension.can_have_weather() {
@@ -172,6 +184,97 @@ impl Timelines {
     }
 }
 
+/// 本世界的属性值：包改了时间线时按本世界的时间线表采样（[`crate::timeline`]），否则按这些层
+/// 走原版关键帧的快路径。玩法代码读这一组；上面不带维度的那一组只是快路径本身。
+///
+/// The world's attribute values: sampled from the world's timeline table when packs changed
+/// timelines ([`crate::timeline`]), otherwise the vanilla keyframe fast path of these layers.
+/// Gameplay reads this group; the dimension-less group above is only the fast path itself.
+impl Timelines {
+    /// `EnvironmentAttributes.MONSTERS_BURN`：只有 `day` 时间线会把它设成真。
+    /// `EnvironmentAttributes.MONSTERS_BURN`: only the `day` timeline sets it.
+    pub fn monsters_burn_in(self, dimension: &DimensionFacts, clock: i64) -> bool {
+        pack_bool(Attribute::MonstersBurn, dimension, false, clock)
+            .unwrap_or_else(|| self.has_day() && monsters_burn(clock))
+    }
+
+    /// `EnvironmentAttributes.CREAKING_ACTIVE`：没有时间线改它时恒假。
+    /// `EnvironmentAttributes.CREAKING_ACTIVE`: false unless a timeline changes it.
+    pub fn creaking_active_in(self, dimension: &DimensionFacts, clock: i64) -> bool {
+        pack_bool(Attribute::CreakingActive, dimension, false, clock)
+            .unwrap_or_else(|| self.has_day() && creaking_active(clock))
+    }
+
+    /// `EnvironmentAttributes.EYEBLOSSOM_OPEN`（`TriState`）：没有时间线改它时停在 `DEFAULT`，
+    /// 是 `None`，眼眸花不动。
+    ///
+    /// `EnvironmentAttributes.EYEBLOSSOM_OPEN` (a `TriState`): without a timeline changing it
+    /// the value stays at `DEFAULT`, `None`, and eyeblossoms keep their state.
+    pub fn eyeblossom_open_in(self, dimension: &DimensionFacts, clock: i64) -> Option<bool> {
+        match timeline::value(
+            Attribute::EyeblossomOpen,
+            dimension,
+            Value::TriState(None),
+            clock,
+        ) {
+            Some(Value::TriState(state)) => state,
+            _ => self.has_day().then(|| eyeblossom_open(clock)),
+        }
+    }
+
+    /// `BEES_STAY_IN_HIVE` 的时间线部分；天气层由调用方另加。
+    /// The timeline part of `BEES_STAY_IN_HIVE`; callers add the weather layers.
+    pub fn bees_stay_in_hive_in(self, dimension: &DimensionFacts, clock: i64) -> bool {
+        pack_bool(Attribute::BeesStayInHive, dimension, false, clock)
+            .unwrap_or_else(|| self.has_day() && bees_stay_in_hive(clock))
+    }
+
+    /// `ServerLevel.getMoonBrightness`：没有 `moon` 时间线时停在 `MOON_PHASE` 的缺省值满月。
+    /// `ServerLevel.getMoonBrightness`: a full moon, the `MOON_PHASE` default, without the
+    /// `moon` timeline.
+    pub fn moon_brightness_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
+        if let Some(Value::Index(phase)) =
+            timeline::value(Attribute::MoonPhase, dimension, Value::Index(0), clock)
+        {
+            return MOON_BRIGHTNESS_PER_PHASE[usize::from(phase) % MOON_BRIGHTNESS_PER_PHASE.len()];
+        }
+        self.moon_brightness(clock)
+    }
+
+    /// `SURFACE_SLIME_SPAWN_CHANCE`：没有 `moon` 时间线时是缺省值 0。
+    /// `SURFACE_SLIME_SPAWN_CHANCE`: the default 0 without the `moon` timeline.
+    pub fn surface_slime_spawn_chance_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
+        match pack_float(Attribute::SurfaceSlimeSpawnChance, dimension, 0.0, clock) {
+            Some(chance) => chance.clamp(0.0, 1.0),
+            None => self.surface_slime_spawn_chance(clock),
+        }
+    }
+
+    /// `CAT_WAKING_UP_GIFT_CHANCE`：没有 `day` 时间线时是缺省 0。
+    /// `CAT_WAKING_UP_GIFT_CHANCE`: the 0 default without the `day` timeline.
+    pub fn cat_waking_up_gift_chance_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
+        match pack_float(Attribute::CatWakingUpGiftChance, dimension, 0.0, clock) {
+            Some(chance) => chance.clamp(0.0, 1.0),
+            None => self.cat_waking_up_gift_chance(clock),
+        }
+    }
+
+    /// `TURTLE_EGG_HATCH_CHANCE`：缺省 0.002，`day` 时间线在黎明前升到 1。
+    /// `TURTLE_EGG_HATCH_CHANCE`: 0.002 by default, raised to 1 before dawn by the `day`
+    /// timeline.
+    pub fn turtle_egg_hatch_chance_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
+        pack_turtle_egg_hatch_chance(dimension, clock)
+            .unwrap_or_else(|| self.turtle_egg_hatch_chance(clock))
+    }
+
+    /// `SUN_ANGLE`：没有 `day` 时间线时停在缺省值 0。
+    /// `SUN_ANGLE`: 0 (the default) without the `day` timeline.
+    pub fn sun_angle_in(self, dimension: &DimensionFacts, clock: i64) -> f32 {
+        pack_float(Attribute::SunAngle, dimension, 0.0, clock)
+            .unwrap_or_else(|| self.sun_angle(clock))
+    }
+}
+
 /// 按维度求 `Level.updateSkyBrightness()`：有 `day` 时间线的维度就是 [`sky_darken`]；
 /// 别的维度用维度层的 `sky_light_level`（下界 4、末地 15），天气层只有
 /// `Level.canHaveWeather()` 的维度才叠（`EnvironmentAttributeSystem.addDynamicLayers`）。
@@ -187,7 +290,16 @@ pub fn sky_darken_in(dimension: &DimensionFacts, total_ticks: i64, rain: f32, th
 ///
 /// `EnvironmentAttributes.MONSTERS_BURN` per dimension: only the `day` timeline sets it.
 pub fn monsters_burn_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
-    has_day_timeline(dimension) && monsters_burn(total_ticks)
+    Timelines::of(dimension).monsters_burn_in(dimension, total_ticks)
+}
+
+/// 按维度求 `EnvironmentAttributes.CREAKING_ACTIVE`：没有时间线改它时恒假；原版只有 `day`
+/// 时间线改它。
+///
+/// `EnvironmentAttributes.CREAKING_ACTIVE` per dimension: false unless a timeline changes it;
+/// in vanilla only the `day` timeline does.
+pub fn creaking_active_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
+    Timelines::of(dimension).creaking_active_in(dimension, total_ticks)
 }
 
 /// 按维度求 `EnvironmentAttributes.EYEBLOSSOM_OPEN`（`TriState`）：有 `day` 时间线的维度按
@@ -197,7 +309,7 @@ pub fn monsters_burn_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
 /// timeline applies it is [`eyeblossom_open`]; elsewhere it stays at the `DEFAULT` default,
 /// `None`, and eyeblossoms keep their state.
 pub fn eyeblossom_open_in(dimension: &DimensionFacts, total_ticks: i64) -> Option<bool> {
-    has_day_timeline(dimension).then(|| eyeblossom_open(total_ticks))
+    Timelines::of(dimension).eyeblossom_open_in(dimension, total_ticks)
 }
 
 /// 按维度求 `ServerLevel.getMoonBrightness`：没有 `moon` 时间线的维度停在
@@ -206,21 +318,21 @@ pub fn eyeblossom_open_in(dimension: &DimensionFacts, total_ticks: i64) -> Optio
 /// `ServerLevel.getMoonBrightness` per dimension: without the `moon` timeline the phase
 /// stays at the `MOON_PHASE` default, a full moon (brightness 1).
 pub fn moon_brightness_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    Timelines::of(dimension).moon_brightness(total_ticks)
+    Timelines::of(dimension).moon_brightness_in(dimension, total_ticks)
 }
 
 /// 按维度求 `SURFACE_SLIME_SPAWN_CHANCE`：没有 `moon` 时间线时是缺省值 0。
 ///
 /// `SURFACE_SLIME_SPAWN_CHANCE` per dimension: the default 0 without the `moon` timeline.
 pub fn surface_slime_spawn_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    Timelines::of(dimension).surface_slime_spawn_chance(total_ticks)
+    Timelines::of(dimension).surface_slime_spawn_chance_in(dimension, total_ticks)
 }
 
 /// 按维度求 `BEES_STAY_IN_HIVE` 的时间线部分；天气层由调用方另加。
 ///
 /// The timeline part of `BEES_STAY_IN_HIVE` per dimension; callers add the weather layers.
 pub fn bees_stay_in_hive_in(dimension: &DimensionFacts, total_ticks: i64) -> bool {
-    has_day_timeline(dimension) && bees_stay_in_hive(total_ticks)
+    Timelines::of(dimension).bees_stay_in_hive_in(dimension, total_ticks)
 }
 
 /// `minecraft:gameplay/cat_waking_up_gift_chance` 在 `day` 时间线上的两个关键帧
@@ -237,13 +349,15 @@ const CAT_GIFT_CHANCE: f32 = 0.7;
 /// `EnvironmentAttributes.CAT_WAKING_UP_GIFT_CHANCE` per dimension: the 0 default
 /// without the `day` timeline.
 pub fn cat_waking_up_gift_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    Timelines::of(dimension).cat_waking_up_gift_chance(total_ticks)
+    Timelines::of(dimension).cat_waking_up_gift_chance_in(dimension, total_ticks)
 }
 
-/// `TURTLE_EGG_HATCH_CHANCE` 默认为 0.002，主世界 `day` 时间线在黎明前升至 1。
-/// The overworld day timeline raises the default turtle egg hatch chance to 1 before dawn.
+/// 按维度求 `TURTLE_EGG_HATCH_CHANCE`：缺省 0.002，主世界 `day` 时间线在黎明前升到 1。
+///
+/// `TURTLE_EGG_HATCH_CHANCE` per dimension: 0.002 by default, raised to 1 before dawn by the
+/// overworld `day` timeline.
 pub fn turtle_egg_hatch_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    Timelines::of(dimension).turtle_egg_hatch_chance(total_ticks)
+    Timelines::of(dimension).turtle_egg_hatch_chance_in(dimension, total_ticks)
 }
 
 /// 主世界 `minecraft:day` 时间线的周期。
@@ -421,7 +535,7 @@ const BISECT_LIMIT: usize = 256;
 ///
 /// `EasingType.CubicBezier.apply`: solve `t` on the x curve with Newton's method, falling
 /// back to bisection, then sample the y curve, in separate `f32` steps like the JVM.
-fn cubic_bezier(controls: [f32; 4], x: f32) -> f32 {
+pub(crate) fn cubic_bezier(controls: [f32; 4], x: f32) -> f32 {
     let [x1, y1, x2, y2] = controls;
     let x_curve = CubicCurve::from_controls(x1, x2);
     let y_curve = CubicCurve::from_controls(y1, y2);
@@ -494,7 +608,7 @@ pub fn sun_angle(total_ticks: i64) -> f32 {
 ///
 /// `SUN_ANGLE` per dimension: 0 (the default) without the `day` timeline.
 pub fn sun_angle_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
-    Timelines::of(dimension).sun_angle(total_ticks)
+    Timelines::of(dimension).sun_angle_in(dimension, total_ticks)
 }
 
 /// 按周期关键帧表（官方 `KeyframeTrackSampler` + `LerpFunction.ofConstant()`）查当前活动：
@@ -517,6 +631,102 @@ fn activity_on_track(
         .or_else(|| keyframes.last())
         .map_or("idle", |&(_, name)| name);
     Activity::by_name(name).unwrap_or(Activity::Idle)
+}
+
+/// 按维度求 `EnvironmentAttributes.VILLAGER_ACTIVITY`：原版三个维度都叠 `#universal` 的村民日程。
+///
+/// `EnvironmentAttributes.VILLAGER_ACTIVITY` per dimension: every vanilla dimension layers the
+/// `#universal` villager schedule.
+pub fn villager_activity_in(
+    dimension: &DimensionFacts,
+    total_ticks: i64,
+) -> crate::entity::mob::brain::Activity {
+    pack_activity(Attribute::VillagerActivity, dimension, total_ticks)
+        .unwrap_or_else(|| villager_activity(total_ticks))
+}
+
+/// 按维度求 `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`。
+/// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY` per dimension.
+pub fn baby_villager_activity_in(
+    dimension: &DimensionFacts,
+    total_ticks: i64,
+) -> crate::entity::mob::brain::Activity {
+    pack_activity(Attribute::BabyVillagerActivity, dimension, total_ticks)
+        .unwrap_or_else(|| baby_villager_activity(total_ticks))
+}
+
+/// 包改了时间线时 `TURTLE_EGG_HATCH_CHANCE`（缺省 0.002，裁到 [0,1]）；没改时是 `None`。
+/// `TURTLE_EGG_HATCH_CHANCE` (default 0.002, clamped into [0, 1]) with pack timelines, else `None`.
+pub fn pack_turtle_egg_hatch_chance(dimension: &DimensionFacts, total_ticks: i64) -> Option<f32> {
+    pack_float(
+        Attribute::TurtleEggHatchChance,
+        dimension,
+        0.002,
+        total_ticks,
+    )
+    .map(|chance| chance.clamp(0.0, 1.0))
+}
+
+/// 包改了时间线时 `CAN_PILLAGER_PATROL_SPAWN`；`biome_allows` 是群系层之后的值（蘑菇岛关掉）。
+/// `CAN_PILLAGER_PATROL_SPAWN` with pack timelines; `biome_allows` is the value after the biome
+/// layer (mushroom fields turn it off).
+pub fn pack_can_patrol_spawn(
+    dimension: &DimensionFacts,
+    total_ticks: i64,
+    biome_allows: bool,
+) -> Option<bool> {
+    pack_bool(
+        Attribute::CanPillagerPatrolSpawn,
+        dimension,
+        biome_allows,
+        total_ticks,
+    )
+}
+
+/// 包改了时间线时按通用采样器求一个数值属性。
+/// A float attribute from the generic sampler when packs changed timelines.
+fn pack_float(
+    attribute: Attribute,
+    dimension: &DimensionFacts,
+    base: f32,
+    total_ticks: i64,
+) -> Option<f32> {
+    match timeline::value(attribute, dimension, Value::Float(base), total_ticks)? {
+        Value::Float(value) => Some(value),
+        _ => Some(base),
+    }
+}
+
+/// 包改了时间线时按通用采样器求一个布尔属性。
+/// A boolean attribute from the generic sampler when packs changed timelines.
+fn pack_bool(
+    attribute: Attribute,
+    dimension: &DimensionFacts,
+    base: bool,
+    total_ticks: i64,
+) -> Option<bool> {
+    match timeline::value(attribute, dimension, Value::Bool(base), total_ticks)? {
+        Value::Bool(value) => Some(value),
+        _ => Some(base),
+    }
+}
+
+/// 包改了时间线时按通用采样器求一个活动属性（缺省 `idle`）；本端没建模的活动当 `idle`。
+/// An activity attribute from the generic sampler (default `idle`); unmodelled activities read as
+/// `idle`.
+fn pack_activity(
+    attribute: Attribute,
+    dimension: &DimensionFacts,
+    total_ticks: i64,
+) -> Option<crate::entity::mob::brain::Activity> {
+    use crate::entity::mob::brain::Activity;
+    const IDLE: u8 = 1;
+    let value = timeline::value(attribute, dimension, Value::Index(IDLE), total_ticks)?;
+    let name = match value {
+        Value::Index(index) => ACTIVITIES.get(usize::from(index)).copied(),
+        _ => None,
+    };
+    Some(name.and_then(Activity::by_name).unwrap_or(Activity::Idle))
 }
 
 /// 主世界的 `EnvironmentAttributes.VILLAGER_ACTIVITY`（`villager_schedule.json`）。

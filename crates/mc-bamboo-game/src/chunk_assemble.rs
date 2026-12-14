@@ -151,7 +151,8 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         if let (Some(snapshot), Some(mut groups)) = (carvers, feature_deltas) {
             let mut assembled = (*snapshot.as_ref()).clone();
             merge_feature_writes(&mut assembled, groups.drain(..));
-            crate::worldgen::build_region_column(&assembled).unwrap_or(column)
+            crate::worldgen::build_region_column_in(&assembled, world_gen_config.biome_count())
+                .unwrap_or(column)
         } else {
             column
         }
@@ -159,7 +160,8 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         match carvers {
             Some(snapshot) => {
                 let mut deltas = feature_deltas.unwrap_or_default();
-                assemble_feature_column(snapshot.as_ref(), &mut deltas).unwrap_or(column)
+                assemble_feature_column(&world_gen_config, snapshot.as_ref(), &mut deltas)
+                    .unwrap_or(column)
             }
             None => column,
         }

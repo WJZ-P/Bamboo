@@ -23,8 +23,9 @@ use mc_bamboo_worldgen::{
     chunk::Generator,
     settings::SeededRouter,
     structure::{
-        StartPlan, StructureSets, Structures, allowed_biome_names, column_has_valid_biome,
-        is_valid_biome_at, rings::BiomeResolver, select_start, selection_sequence,
+        StartPlan, StructureSets, StructureState, Structures, allowed_biome_names,
+        column_has_valid_biome, is_valid_biome_at, rings::BiomeResolver, select_start,
+        selection_sequence,
     },
 };
 use serde_json::Value;
@@ -36,7 +37,7 @@ const SEEDS: [i64; 6] = [0, 1, -1, 42, 12_345_678_901, -98_765_432_123];
 /// 覆盖多种群系带的区块坐标。
 ///
 /// Chunk coordinates spanning several biome bands.
-const CHUNKS: [(i32, i32); 12] = [
+const CHUNKS: [(i32, i32); 20] = [
     (0, 0),
     (1, 1),
     (-1, -1),
@@ -49,13 +50,22 @@ const CHUNKS: [(i32, i32); 12] = [
     (250, 250),
     (-500, 300),
     (7, -13),
+    (-383, -289),
+    (-379, -303),
+    (-165, 80),
+    (-405, 273),
+    (208, -305),
+    (40, 55),
+    (-19, 11),
+    (-14, 21),
 ];
 
 struct QueryData {
     heights: [i32; 5],
     gates: HashMap<String, (i32, i32)>,
     orders: HashMap<String, Vec<String>>,
-    decision: Option<(String, String, i32, i32)>,
+    hits: HashMap<String, bool>,
+    decisions: [Option<(String, String, i32, i32)>; 2],
 }
 
 struct OracleOutput {
@@ -157,7 +167,7 @@ fn parse_output(stdout: &str) -> Result<OracleOutput, String> {
                     .collect();
                 biomes.insert(id, names);
             }
-            "H" | "Q" | "S" | "D" => {
+            "H" | "Q" | "S" | "D" | "P" => {
                 let seed: i64 = fields[1].parse().map_err(|_| format!("bad seed: {line}"))?;
                 let cx = parse_i32(&fields, 2, line)?;
                 let cz = parse_i32(&fields, 3, line)?;
@@ -166,7 +176,8 @@ fn parse_output(stdout: &str) -> Result<OracleOutput, String> {
                     heights: [0; 5],
                     gates: HashMap::new(),
                     orders: HashMap::new(),
-                    decision: None,
+                    hits: HashMap::new(),
+                    decisions: [None, None],
                 });
                 match fields[0] {
                     "H" => {
@@ -189,10 +200,13 @@ fn parse_output(stdout: &str) -> Result<OracleOutput, String> {
                             .filter(|s| !s.is_empty())
                             .map(str::to_owned)
                             .collect();
+                        entry
+                            .hits
+                            .insert(set.clone(), parse_i32(&fields, 6, line)? == 1);
                         entry.orders.insert(set, order);
                     }
-                    "D" => {
-                        entry.decision = Some((
+                    "D" | "P" => {
+                        entry.decisions[usize::from(fields[0] == "P")] = Some((
                             fields[4].to_owned(),
                             fields[5].to_owned(),
                             parse_i32(&fields, 6, line)?,
@@ -224,6 +238,10 @@ fn compare(sets: &StructureSets, structures: &Structures, stdout: &str) -> Resul
     // oracle actually exercises both true/false sides.
     let (mut col_one, mut col_zero, mut pv_one, mut pv_zero) = (0usize, 0usize, 0usize, 0usize);
     let (mut d_valid, mut d_invalid) = (0usize, 0usize);
+    let state = StructureState::new(sets.clone());
+    let mut placements = 0;
+    let mut hits = 0;
+    let mut placed = 0;
     let mut gates_disagree = 0usize;
     let mut heights_seen: HashSet<i32> = HashSet::new();
 
@@ -339,7 +357,8 @@ fn compare(sets: &StructureSets, structures: &Structures, stdout: &str) -> Resul
 
             // S：加权尝试序列。
             // S: weighted attempt order.
-            let mut plans = Vec::with_capacity(output.sets.len());
+            let mut baseline = Vec::new();
+            let mut filtered = Vec::new();
             for set in &output.sets {
                 let entry = sets
                     .get(set)
@@ -357,52 +376,81 @@ fn compare(sets: &StructureSets, structures: &Structures, stdout: &str) -> Resul
                         format!("S ({seed},{cx},{cz}) {set}: ours {order:?} vs {jorder:?}"),
                     );
                 }
-                plans.push(StartPlan {
+                let hit = state.is_structure_chunk(set, seed, cx, cz);
+                placements += 1;
+                total += 1;
+                hits += usize::from(hit);
+                if data.hits.get(set) != Some(&hit) {
+                    push(
+                        &mut mismatches,
+                        format!(
+                            "placement ({seed},{cx},{cz}) {set}: ours {hit} vs {:?}",
+                            data.hits.get(set)
+                        ),
+                    );
+                }
+                let plan = StartPlan {
                     set: set.clone(),
                     attempts: order,
-                });
+                };
+                if baseline.len() < 6 {
+                    baseline.push(plan.clone());
+                }
+                if hit {
+                    filtered.push(plan);
+                }
             }
 
-            // D：组合出的「选中的结构 + 是否有效 + 起点」。
-            // D: composed "selected structure + valid + start".
-            let selected = select_start(
-                &plans,
-                structures,
-                &generator,
-                &mut resolver,
-                (cx, cz),
-                (min_y, height),
-            )?;
-            let (jset, jstructure, jvalid, jstub) = data
-                .decision
-                .as_ref()
-                .ok_or_else(|| format!("oracle missing D for ({seed},{cx},{cz})"))?;
-            let (oset, ostructure, ovalid, ostub) = match &selected {
-                Some(s) => (s.set.clone(), s.structure.clone(), 1, s.stub.1),
-                None => ("-".to_owned(), "-".to_owned(), 0, stub_y),
-            };
-            decision_cmp += 4;
-            total += 4;
-            if *jvalid == 1 {
-                d_valid += 1;
-            } else {
-                d_invalid += 1;
-            }
-            if oset != *jset
-                || ostructure != *jstructure
-                || ovalid != *jvalid
-                || (ovalid == 1 && ostub != *jstub)
-            {
-                push(
-                    &mut mismatches,
-                    format!(
-                        "D ({seed},{cx},{cz}): ours ({oset},{ostructure},{ovalid},{ostub}) vs ({jset},{jstructure},{jvalid},{jstub})"
-                    ),
-                );
+            // D 保留前六组，P 只组合通过放置门的候选。
+            // D keeps the first six sets. P combines only placement hits.
+            for (i, plans) in [baseline, filtered].iter().enumerate() {
+                let kind = if i == 0 { "D" } else { "P" };
+                let selected = select_start(
+                    plans,
+                    structures,
+                    &generator,
+                    &mut resolver,
+                    (cx, cz),
+                    (min_y, height),
+                )?;
+                let (jset, jstructure, jvalid, jstub) = data.decisions[i]
+                    .as_ref()
+                    .ok_or_else(|| format!("oracle missing {kind} for ({seed},{cx},{cz})"))?;
+                let (oset, ostructure, ovalid, ostub) = match &selected {
+                    Some(s) => (s.set.clone(), s.structure.clone(), 1, s.stub.1),
+                    None => ("-".to_owned(), "-".to_owned(), 0, stub_y),
+                };
+                decision_cmp += 4;
+                total += 4;
+                if *jvalid == 1 {
+                    d_valid += 1;
+                    if i == 1 {
+                        placed += 1;
+                    }
+                } else {
+                    d_invalid += 1;
+                }
+                if oset != *jset
+                    || ostructure != *jstructure
+                    || ovalid != *jvalid
+                    || (ovalid == 1 && ostub != *jstub)
+                {
+                    push(
+                        &mut mismatches,
+                        format!(
+                            "{kind} ({seed},{cx},{cz}): ours ({oset},{ostructure},{ovalid},{ostub}) vs ({jset},{jstructure},{jvalid},{jstub})"
+                        ),
+                    );
+                }
             }
         }
     }
-
+    println!(
+        "structure-validity: {placements} placement gates, {hits} hits, {placed} valid after placement"
+    );
+    if hits == 0 || placed == 0 {
+        return Err("placement fixture missed all valid starts".into());
+    }
     println!(
         "structure-validity: {} biome sets, {} height fields ({} distinct), {} gate fields (col {}/{} ones/zeros, pv {}/{}, col!=pv {}), {} selection orders, {} decision fields ({} valid / {} invalid), {} comparisons total",
         biome_cmp,

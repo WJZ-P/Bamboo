@@ -129,7 +129,7 @@ pub fn find_respawn(
     };
     if state.is_a(BlockAncestor::RespawnAnchorBlock)
         && (forced || state.get(RESPAWN_ANCHOR_CHARGES) > 0)
-        && world.dimension().attributes.respawn_anchor_works
+        && world.respawn_anchor_works()
     {
         let found = anchor_stand_up_position(&*world, pos, body);
         if let Some(position) = found {

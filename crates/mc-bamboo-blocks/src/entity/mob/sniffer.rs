@@ -645,7 +645,7 @@ fn drop_seed(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         kind: MobType::Sniffer,
         origin: Vec3::new(f64::from(head.x), f64::from(head.y), f64::from(head.z)),
         wool: 0,
-        variant: super::CowVariant::Temperate,
+        variant: 0,
         tool: None,
     };
     ctx.emit(crate::entity::ctx::Command::DropEntityLoot(request), me);

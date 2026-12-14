@@ -255,6 +255,19 @@ fn player_items(region: &Region, id: crate::inbound::PlayerId) -> BTreeMap<i32, 
     let Some(player) = region.players.get(&id) else {
         return BTreeMap::new();
     };
+    let carried = region.menus.get(&id).map_or_else(
+        || player.inventory_cursor.carried(),
+        crate::menu::Menu::carried,
+    );
+    inventory_items(player, carried)
+}
+
+/// 分借的世界也能按同一套编号读取玩家槽位。
+/// Read the same player slots when only part of the region is borrowed.
+pub(crate) fn inventory_items(
+    player: &crate::player::Player,
+    carried: &ItemStack,
+) -> BTreeMap<i32, ItemStack> {
     let inv = &player.inventory;
     let mut out = BTreeMap::new();
     // `Inventory.items` 的 36 格，`menu_slot` 换算成菜单下标。
@@ -270,10 +283,6 @@ fn player_items(region: &Region, id: crate::inbound::PlayerId) -> BTreeMap<i32, 
     for (index, stack) in player.ender_chest.slots.iter().take(27).enumerate() {
         out.insert(200 + index as i32, stack.clone());
     }
-    let carried = region.menus.get(&id).map_or_else(
-        || player.inventory_cursor.carried(),
-        crate::menu::Menu::carried,
-    );
     out.insert(499, carried.clone());
     // `InventoryMenu.getCraftSlots()`：菜单槽 1..4。
     // `InventoryMenu.getCraftSlots()`: menu slots 1..4.
@@ -297,7 +306,7 @@ fn world_items(region: &Region, uid: i32) -> BTreeMap<i32, ItemStack> {
     row_items(row)
 }
 
-pub(super) fn row_items(row: &mc_bamboo_blocks::entity::EntityRow) -> BTreeMap<i32, ItemStack> {
+pub(crate) fn row_items(row: &mc_bamboo_blocks::entity::EntityRow) -> BTreeMap<i32, ItemStack> {
     match (&row.public.kind, &row.state.kind) {
         (KindPublic::Mob(public), KindState::Mob(mob)) => {
             let mut out = EQUIPMENT_IDS

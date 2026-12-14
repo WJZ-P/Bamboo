@@ -451,7 +451,7 @@ fn nbt_text(
 /// 按路径展开根标签，interpret 解码或解析失败时只跳过该匹配项。
 ///
 /// Expand the path over the roots, skipping individual invalid interpreted components.
-fn nbt_parts(
+pub(crate) fn nbt_parts(
     entries: &[(String, Tag)],
     roots: &[Tag],
     mut resolve: impl FnMut(&Tag) -> Option<Component>,

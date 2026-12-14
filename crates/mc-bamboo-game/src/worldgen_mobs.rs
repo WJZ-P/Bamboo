@@ -24,8 +24,8 @@ use mc_bamboo_blocks::{
     },
 };
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer, sign::SignContent};
-use mc_bamboo_data::spawning::{self, MobCategory};
 use mc_bamboo_world::LevelHeight;
+use mc_bamboo_worldgen::gen_spawn::creature_spawns;
 use mc_bamboo_worldgen::{
     chunk,
     random::{Random, WorldgenRandom},
@@ -78,14 +78,24 @@ pub(crate) fn spawn_original_mobs_with_rules(
     // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
     // `WorldGenRegion.getSeaLevel()` is the generator's sea level, the same value
     // run-time natural spawning reads.
-    let sea_level = crate::natural_spawn::noise_sea_level(config.level_type);
+    let sea_level = config.sea_level();
+    // 生成器在 `with_generator` 里读内置的标签；刷出来的动物只进这个世界的区块，花色和叫声
+    // 照官方 `WorldGenRegion` 读这个世界的启动表和标签，所以把世界的绑定带进去。
+    // The generator reads the built-in tags inside `with_generator`; the animals spawned here
+    // only go into this world's chunk, so their coats and voices read this world's startup
+    // tables and tags as official `WorldGenRegion` does, and the world's binding is carried in.
+    let world = mc_bamboo_data::world_data::carry();
     let rows = with_generator(config, |generator| {
+        if generator.disable_mob_generation() {
+            return Ok(Vec::new());
+        }
         Ok(spawn_in_column(
             generator,
             config.seed,
             pos,
             column,
             sea_level,
+            &world,
         ))
     });
     match rows {
@@ -158,11 +168,12 @@ fn spawn_in_dimension(
 ///
 /// Run `spawnMobsForChunkGeneration` on one column and return the entity rows.
 fn spawn_in_column(
-    generator: &chunk::Generator<'static>,
+    generator: &chunk::Generator,
     seed: i64,
     pos: ChunkPos,
     column: &RegionColumn,
     sea_level: i32,
+    world_data: &mc_bamboo_data::world_data::Carried,
 ) -> Vec<mc_bamboo_blocks::entity::EntityRow> {
     let min_x = pos.x * 16;
     let min_z = pos.z * 16;
@@ -171,12 +182,7 @@ fn spawn_in_column(
     // （`Vec3.atCenterOf` 再取整，回到同一格），概率走 quart 群系。
     // `sourcePos` is the chunk origin at the top; the table reads the full-resolution
     // biome, the probability the quart biome.
-    let table = spawning::for_biome_id(generator.region_biome(min_x, max_y, min_z) as i32);
-    let probability =
-        spawning::for_biome_id(
-            generator.region_noise_biome(min_x >> 2, max_y >> 2, min_z >> 2) as i32,
-        )
-        .creature_spawn_probability;
+    let (mobs, probability) = creature_spawns(generator, min_x, max_y, min_z);
     let decoration = WorldgenRandom::new(Random::Legacy(mc_bamboo_blocks::LegacyRandom::new(0)))
         .set_decoration_seed(seed, min_x, min_z);
     let random = mc_bamboo_blocks::LegacyRandom::new(decoration);
@@ -184,11 +190,12 @@ fn spawn_in_column(
     let mut level = GenSpawnLevel::new(generator, seed, pos, column);
     let mut ticks = BlockTicks::new();
     let mut world = World::new(&mut level, &mut ticks);
+    let _world_data = world_data.bind();
     spawn_mobs_for_chunk_generation(
         &mut world,
         &GenSpawn {
             chunk: pos,
-            mobs: table.mobs_to_spawn(MobCategory::Creature),
+            mobs,
             probability,
             random: &random,
             region_random: &region_random,
@@ -209,7 +216,7 @@ fn spawn_in_column(
 /// biomes; no entities, players or block entities. Cells outside the center read as
 /// air (`spawn` only needs neighbors at `biomes`, which are mostly empty in vanilla too).
 struct GenSpawnLevel<'a> {
-    generator: &'a chunk::Generator<'static>,
+    generator: &'a chunk::Generator,
     pos: ChunkPos,
     column: &'a RegionColumn,
     block_entities: BlockEntities,
@@ -227,7 +234,7 @@ impl<'a> GenSpawnLevel<'a> {
     /// chunk and replay identically. Vanilla's entity random is unseeded, so no compared
     /// value depends on this.
     fn new(
-        generator: &'a chunk::Generator<'static>,
+        generator: &'a chunk::Generator,
         seed: i64,
         pos: ChunkPos,
         column: &'a RegionColumn,
@@ -393,6 +400,7 @@ mod tests {
             ..WorldGenConfig::default()
         };
         let mut cows = 0;
+        let world = mc_bamboo_data::world_data::carry();
         for x in 0..24 {
             for z in 0..24 {
                 // 隔开取样，避开大片海洋。
@@ -400,11 +408,25 @@ mod tests {
                 let pos = ChunkPos::new(x * 9, z * 9);
                 let column = RegionColumn::from_template();
                 let rows = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
+                    Ok(spawn_in_column(
+                        generator,
+                        config.seed,
+                        pos,
+                        &column,
+                        63,
+                        &world,
+                    ))
                 })
                 .unwrap();
                 let again = with_generator(&config, |generator| {
-                    Ok(spawn_in_column(generator, config.seed, pos, &column, 63))
+                    Ok(spawn_in_column(
+                        generator,
+                        config.seed,
+                        pos,
+                        &column,
+                        63,
+                        &world,
+                    ))
                 })
                 .unwrap();
                 assert_eq!(rows.len(), again.len());

@@ -63,25 +63,56 @@ GameTest 的 `timeline_attributes` 只替换测试所在维度的服务端属性
 
 加载结果随数据代保存，`/reload` 沿用上一代的同一份。运行中启用的包里若有启动表文件，要到下次打开世界才生效；这时可选标签成员引用的新键查不到，按可选成员跳过。
 
-目前有三张玩家看得见的表按包的内容生效，称为接入表（另有 GameTest 的 `test_instance` 和 `test_environment` 两张）。
+已接入 52 张启动表，其中 32 张同步给客户端，20 张仅供服务端使用。各表支持的字段和用途见下表。
 
 | 表 | 服务端读者 |
 |---|---|
 | `painting_variant` | 画的尺寸和面积、放置时的候选、存档里的 `variant` 键、实体元数据和物品组件里的 ID、`#painting_variant/*` 的成员 ID |
 | `chat_type` | 玩家聊天、`/say`、`/me`、`/msg`、`/teammsg` 包里的类型 ID；服务端日志和 RCON 文本所用的装饰 |
-| `dialog` | `/dialog show`、告示牌和文本组件里 `show_dialog` 发的编号；内联对话框、`dialog_list` 里对注册对话框的引用；`#dialog/*` 的成员 ID |
+| `cat_variant`、`wolf_variant`、`frog_variant`、`pig_variant`、`cow_variant`、`chicken_variant`、`zombie_nautilus_variant` | 生成时按 `spawn_conditions`（群系、结构件、月相，取最高优先级里的随机一个）选花色，缺省花色（`getDefaultOrAny`），繁殖、刷怪蛋和桶里的花色，存档和组件里的键，实体元数据里的 ID，进度和战利品谓词里的 `*/variant` |
+| `cat_sound_variant`、`wolf_sound_variant`、`pig_sound_variant`、`cow_sound_variant`、`chicken_sound_variant` | 生成时在表里随机抽叫声；叫声、受伤、死亡、脚步等音效按条目的声音集播放。内联音效（`{sound_id, range}`）服务端不能当注册表音效发，退回原版经典叫声的同一槽 |
+| `banner_pattern`、`decorated_pot_pattern`、`trim_pattern`、`trim_material`、`dialog` | 只按键使用：织布机的可选图案（按标签）、不祥旗帜写死的图案、锻造配方的纹饰和配方展示、纹饰材料物品的默认组件、`/dialog show` 和文本点击事件里的对话框；对话框能引用同一批里的新对话框和包里的对话框标签 |
+| `enchantment` | 物品组件、存档和标签里的 ID，附魔台、铁砧、砂轮、`/enchant` 和战利品函数用的定义。效果组件控制保护、免疫、攻击、击退、耐久、弹射物、三叉戟、钓鱼、属性、经验、掉落和位置变化等行为 |
+| `enchantment_provider`（服务端） | 刷怪装备、掠夺者的弩、袭击各波次的武器、末影人搬运方块掉落时的工具。支持 `single`、`by_cost` 和 `by_cost_with_difficulty`，附魔候选标签随重载更新 |
+| `world_clock` | 按键保存和恢复总刻数、小数刻、流速、暂停状态。`/time of`、时间谓词和状态同步使用本世界的时钟 |
+| `timeline` | 维度标签选择时间线，每条时间线按自己的时钟采样。主控和岛按同一份刻首快照读取光照、太阳角度、月相、村民日程、床与草垫规则、重生锚、水蒸发和火焰烧尽等属性。时间标记用于 `/time`、睡醒和村庄围城 |
+| `sulfur_cube_archetype` | 吞下物品和读档时按注册顺序匹配原型。叠加临时属性和接触伤害，任一原型提供浮力就漂浮，最后一个带爆炸参数的原型决定爆炸。碰撞和命中读取推力、击退、音效、听距与冷却 |
+| `block_transformer` | 手中物品的默认组件和组件补丁决定使用哪组转换。按点击面和谓词选择首条可用规则，先用旧状态和工具结算交互掉落再扣耐久、改方块、发声音和粒子 |
+| `worldgen/block_state_provider` | 方块转换器和地物按键取状态，加载时检查悬空和循环引用 |
+| `worldgen/biome` | 客户端气候、颜色和环境属性。服务端按本世界编号解析群系源、标签、结构适用群系、地物顺序、雕刻器、自然及生成期刷怪、天气、火焰、动物条件、命令和存档调色板 |
+| `dimension_type` | 配置帧、登录与重生的类型编号。可改环境光、天空、方向光以及不参与服务端规则的声画属性 |
+| `dimension`、`worldgen/world_preset`（服务端） | 新世界按所选预设保存三个维度，打开时应用包内同名维度覆盖。主世界支持普通、巨型生物群系、放大化和超平坦 |
+| `worldgen/flat_level_generator_preset`、`worldgen/multi_noise_biome_source_parameter_list`（服务端） | 校验平坦预设的展示物品和生成设置。多重噪声参数列表按 `preset` 选择主世界或下界气候和对应地物顺序 |
+| `worldgen/structure`（服务端） | 现有结构的 `spawn_overrides`，按整座结构或结构件的包围盒查找，保留显式空表 |
+| `worldgen/feature`、`worldgen/placed_feature`（服务端） | 简单方块、矿石、散布矿石、冻结表层、蓝冰、紫颂植物、末地岛和平台等独立地物。放置规则包括数量、稀有度、偏移、高度、群系和方块谓词 |
+| `worldgen/noise`、`worldgen/density_function`、`worldgen/noise_settings`（服务端） | 在本世界编译路由、海平面、流体和生成期生物开关，出生点、地形和地物共用同一份设置 |
+| `worldgen/material_rule`、`worldgen/material_condition`、`worldgen/carver`（服务端） | 各维度地表规则、命名条件和洞穴雕刻 |
+| `worldgen/structure_set`、`worldgen/template_pool`、`worldgen/processor_list`（服务端） | 结构起点和引用、拼图选件及放置时的方块处理。平坦存档的结构集覆盖按世界表解析 |
+| `damage_type` | 伤害事件和谓词里的 ID；难度缩放（`scaling`）、饥饿消耗、玩家受伤声（`effects`）、死亡消息的 `message_id` 和分支。新增类型可用于 `/damage`、附魔和硫磺立方体的接触伤害 |
+| `jukebox_song`、`instrument` | 唱片机的比较器输出和 1010 事件里的歌曲 ID、山羊角的吹奏时长、听距、耐久消耗和音效、`set_instrument` 战利品函数 |
+| `villager_trade`、`trade_set`（服务端） | 村民和流浪商人按交易集抽交易；交易集的 `trades` 按这一代的 `tags/villager_trade` 展开，标签随 `/reload` 换，交易和交易集不换 |
+| `trial_spawner`（服务端） | 试炼刷怪笼 `normal_config` / `ominous_config` 里的注册表引用，加载时按本世界的表解析，引用找不到时只有对应字段回退到默认值；绑着内置数据的线程（世界生成、放置地物）读到的引用留到方块实体第一次运行时再定 |
+| `test_environment`、`test_instance` | 游戏测试环境和实例在启动时绑定，供 `/test` 和测试实例方块使用 |
 
 对话框按官方 `Dialog.DIRECT_CODEC`（加载和网络同步用的都是它）校验和整理，服务端只记键。同一张表的条目可以互相引用；`#` 标签引用要是内置标签或选中的包里定义了的标签，否则这条定义报错（官方在冻结时报 `Unbound tags`）。用 `RegistryConfigurationOracle check` 核对过加了三个对话框（`notice`、引用同表条目的 `dialog_list`、`confirmation`）的包：确认回执 435 条、3 条带 NBT，对话框表的原始帧和官方逐字节相同。
 
-接入表的定义按官方直接 codec 的形状校验。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
 
-其余启动表有新增、覆盖或被过滤掉的文件时，记一条警告，列出表名和键，继续使用核心定义。这些表的两份配置帧也仍是核心内容。其中三个维度实际用到的世界生成定义被改动时不打开世界，规则见 `docs/datapack-save-validation.md`。
+物品默认组件（唱片的 `jukebox_playable`、纹饰材料的 `provides_trim_material`、山羊角的 `instrument`、斧锄锹的 `block_transformer`、长矛的 `damage_type`）是按核心编号生成的。官方在开世界时按键把它们绑到这个世界的注册表；这里在读这些组件的地方按键把核心 ID 换成本世界的 ID，核心条目被过滤器藏掉时当作没有这个组件。
+
+接入表的定义按官方直接 codec 的形状校验，核心定义经本端编码后和官方的核心帧逐字节相同（`core_definitions_encode_to_the_official_frames`）。画的宽高在 1 到 16 之间，`asset_id` 是合法标识符，`title` 和 `author` 是文本组件。聊天类型的 `chat` 和 `narration` 各有翻译键、参数列表和可选样式。任何一份文件解不开，或包把一张不可为空的表清空，都按官方的写法汇总成 `Failed to load registries due to N error(s)`，世界不打开。服务端代码按键使用的七个聊天类型必须都在；过滤器隐藏其中一个时，在打开世界时报错。
+
+三个维度实际用到尚未支持的生成定义时，按[存档保护](datapack-save-validation.md)拒绝打开世界。
 
 配置阶段的帧在加载时编码一次，两种回执各一份，压缩阈值打开时另存压缩后的字节。来源是核心包且内容未被覆盖的条目，在客户端确认核心包时只发键。新增和覆盖的条目始终带内容。连接在世界就绪后再取帧，因此收到 `select_known_packs` 回执时若世界还在打开，会等到打开完成。
 
 标签的成员 ID 按世界表的编号计算。包只改了画的定义、没有改标签文件时，`#painting_variant/placeable` 的成员也会跟着新编号重算并发给客户端。
 
 ## 实现上的取舍
+
+- 时间线没有包改动时，核心维度保留原有快速计算。通用采样器的回归测试从第 -1000 刻逐刻比较到第 216000 刻，覆盖一个完整月相周期。环境粒子、滴水粒子、音乐和环境声音按网络定义同步。自然刷怪轨道可替换整个刷怪表或用 `overlay` 分类别、代价键覆盖，显式空列表清空对应类别。生成期刷怪只看维度和群系。数量分布目前支持常量和均匀分布，其他分布的轨道会告警并跳过，保留其余轨道和标记。
+- 方块转换器支持内联和命名提供器，可使用固定状态、属性复制、条件规则、加权状态、随机方块集合、旋转、随机整数属性和噪声采样。随机整数属性支持常量与均匀分布。
+- 玩家近战攻击后作用于自身的首个匹配爆炸按定义处理来源、伤害、免疫集合、方块交互、点火、粒子和音效。
+- 没有生成表改动时沿用静态生成器和缓存。包改动生成表时，每次打开世界单独持有生成器、地形、结构和地物缓存。同种子、同维度的两个世界也不会互用。噪声空间尺寸、其他结构集新增的同心环、化石专用处理链和部分树木专用提供器仍受[存档保护](datapack-save-validation.md)。
 
 - 没有上下文的编解码读者（实体元数据、物品组件、存档里的画）经线程绑定读本世界的编号：给这个世界干活的线程在入口绑上它这一代的启动表视图和标签（`mc_bamboo_data::world_data`，见[数据包设计](datapack-design.md) 10.5），连接任务每解码一帧绑一次。视图归世界所有，随世界释放；同一个进程里几个世界各读各的，第二个表不同的世界照常打开。没绑定的线程读到的是核心表（调试构建里工作线程没绑定就读会 panic）。
 - 过滤器把服务端按键使用的七个聊天类型之一藏掉时，打开世界就报错。官方到第一次使用时才抛异常。
@@ -146,3 +177,9 @@ REGISTRY_CAPTURE_WORLD=<世界目录> REGISTRY_CAPTURE_OUT=<帧目录> \
 ```
 
 抓取测试在两次配置之后让一名玩家进服，再从控制台 `/reload`，把这名玩家收到的 Play 阶段 `update_tags` 写进 `play_tags.frame`。随后对同一个帧目录运行 `check`，包选择与世界启用的一致；`check` 对 `play_tags.frame` 也只把两层标签映射按键排序后逐字节比较。
+
+### 变种、按键表和伤害类型的验收
+
+`tools/mc-bamboo-vanilla/fixtures/registry-probe` 是一个覆盖其余 21 张接入表的包：十八张表各加一条 `probe:aaa`（对话框另加 `probe:bbb` 引用包里的 `#probe:mine`、`probe:ccc` 带一个内联对话框），覆盖 `minecraft:pale` 狼、`minecraft:drown` 伤害和 `minecraft:sharpness` 附魔（最高 7 级），并往 `#minecraft:quick_actions`、`#minecraft:goat_horns`、`#minecraft:no_item_required`、`#minecraft:in_enchanting_table`、`#minecraft:tradeable`、`#minecraft:non_treasure` 里加新条目。新附魔带 `primary_items`、`exclusive_set`、命中给缓慢的 `post_attack`（`random_chance` + `enchantment_level` 几率）和按实体类型标签加伤的 `damage`（`clamped` 套 `levels_squared`）。花色带结构、月相和群系三种生成条件，猫的叫声里有带和不带 `range` 的内联音效，唱片的音效是内联的，纹饰材料带 `override_armor_assets`，伤害类型带非缺省的 `effects` 和 `death_message_type`。
+
+把这个目录拷成世界的 `datapacks/probe`，按上面的步骤抓帧，再以 `check <datapacks> <帧目录> vanilla file/probe` 运行官方程序。2026-12-11 的一轮结果：两种回执都是 33 帧、32 张表、451 条（比核心多 19 条），确认回执里 21 条带 NBT。2026-12-12 加上附魔后：452 条，确认回执里 23 条带 NBT，原始差异和规范化结果不变。精确回执只有 `update_tags` 有原始字节差异，空回执只有 `worldgen/biome`、`dimension_type`、`timeline`、`update_tags`，和无包时相同；规范化后 0 差异。改坏一次：把内联音效的 `range` 多写 1，在 `cat_sound_variant` 帧的第 84 字节检出，退出码 1。单元测试 `the_registry_probe_fixture_loads_every_wired_table` 守着这个包能加载、条目按官方键序排列。

@@ -898,7 +898,9 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn bees_stay_in_hive(&self, _pos: BlockPos) -> bool {
         let facts = self.0.facts();
-        (facts.timelines.has_day() && crate::sky::bees_stay_in_hive(facts.clock_ticks))
+        facts
+            .timelines
+            .bees_stay_in_hive_in(self.0.dimension(), facts.clock_ticks)
             || facts.weather.rain_level > 0.0
             || facts.weather.thunder_level > 0.0
     }
@@ -984,7 +986,8 @@ impl<T: BlockSource> BlockView for SourceView<T> {
             self.difficulty(),
             clock,
             self.0.inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            self.timelines().moon_brightness(clock),
+            self.timelines()
+                .moon_brightness_in(self.0.dimension(), clock),
         )
     }
 }

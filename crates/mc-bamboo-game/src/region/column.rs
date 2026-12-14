@@ -450,8 +450,13 @@ impl RegionColumn {
     /// 从生成器模板造一个空的区块束：上层的所有盒子都是空的。
     /// 已加载模式用它加载一个从没来过的位置。
     pub(crate) fn from_template() -> Self {
+        Self::from_terrain(Box::new(ChunkColumn::from_template()))
+    }
+
+    /// 没有上层内容的生成期区块。 / A generation column with no upper-layer content.
+    pub(crate) fn from_terrain(column: Box<ChunkColumn>) -> Self {
         Self {
-            column: Box::new(ChunkColumn::from_template()),
+            column,
             ticks: None,
             block_entities: ChunkBlockEntities::default(),
             redstone: ChunkRedstone::default(),

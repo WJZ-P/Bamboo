@@ -30,7 +30,7 @@ pub static MOB_CATEGORIES: &[MobCategoryDef] = &[
 ];
 
 /// 加权刷怪表里的一项（`MobSpawnSettings.SpawnerData` 加权重）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MobSpawnerDef {
     /// `minecraft:entity_type` 的注册表 ID。
     pub entity_type: i32,
@@ -50,7 +50,7 @@ pub struct MobCategorySpawns {
 }
 
 /// 一个实体的刷怪代价（`MobSpawnSettings.MobSpawnCost`）。
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MobSpawnCostDef {
     pub entity_type: i32,
     pub charge: f64,

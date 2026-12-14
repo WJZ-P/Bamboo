@@ -517,21 +517,22 @@ pub trait BlockView {
     ///
     /// `EnvironmentAttributes.MONSTERS_BURN`: only the overworld `day` timeline sets it.
     fn monsters_burn(&self) -> bool {
-        self.timelines().has_day() && crate::sky::monsters_burn(self.clock_ticks())
+        self.timelines()
+            .monsters_burn_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`：成年村民当前日程活动。
     ///
     /// `EnvironmentAttributes.VILLAGER_ACTIVITY`: current scheduled activity for adult villagers.
     fn villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::villager_activity(self.clock_ticks())
+        crate::sky::villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`：幼年村民当前日程活动。
     ///
     /// `EnvironmentAttributes.BABY_VILLAGER_ACTIVITY`: current scheduled activity for baby villagers.
     fn baby_villager_activity(&self) -> crate::entity::mob::brain::Activity {
-        crate::sky::baby_villager_activity(self.clock_ticks())
+        crate::sky::baby_villager_activity_in(self.dimension(), self.clock_ticks())
     }
 
     /// POI 查询族，和 [`crate::Level`] 上的同名方法给同一份答案
@@ -617,7 +618,7 @@ pub trait BlockView {
             self.difficulty(),
             clock,
             0,
-            self.timelines().moon_brightness(clock),
+            self.timelines().moon_brightness_in(self.dimension(), clock),
         )
     }
 
@@ -1238,7 +1239,9 @@ impl BlockView for World<'_> {
             clock,
             self.level()
                 .inhabited_time(ChunkPos::new(pos.x >> 4, pos.z >> 4)),
-            self.level().timelines().moon_brightness(clock),
+            self.level()
+                .timelines()
+                .moon_brightness_in(self.level().dimension(), clock),
         )
     }
 
@@ -1778,11 +1781,15 @@ pub enum Command {
     CreakingHeartHurt {
         home: BlockPos,
     },
-    /// 冰霜行者 `replace_disk`：把算阶段选中的水面格逐格换成 `frosted_ice`（age 0）。
+    /// 附魔 `replace_disk`（冰霜行者）：把算阶段选中的格子逐格 `setBlockAndUpdate` 成 `state`，
+    /// 写成功时以穿戴者为来源发 `trigger_game_event`。
     ///
-    /// Frost walker `replace_disk`: replace the selected water cells with `frosted_ice`.
-    FreezeWater {
+    /// Enchantment `replace_disk` (frost walker): `setBlockAndUpdate` each cell picked in the
+    /// compute phase to `state`, emitting `trigger_game_event` from the wearer on success.
+    EnchantmentReplaceCells {
         cells: Vec<BlockPos>,
+        state: BlockState,
+        game_event: Option<crate::game_event::GameEvent>,
     },
     /// `Entity.sendBubbleColumnParticles`：在气泡柱这一格的上面发粒子，取 8 次世界随机数。
     /// 并行模式落地时才取，次数不变。
@@ -1803,18 +1810,32 @@ pub enum Command {
         state: BlockState,
         game_event: Option<crate::game_event::GameEvent>,
     },
-    /// 灵魂疾行 `TICK` 的 `minecraft:soul` 粒子：服务端沿用既有粒子命令的做法，
-    /// 消耗实体随机数但不单独发粒子包。
+    /// 附魔 `spawn_particles`：参数在算阶段从实体随机源取好，这里只发包。
     ///
-    /// Soul speed `TICK` soul particles: as with existing particle commands, consume
-    /// the entity random draws on the server without emitting a separate packet.
-    SoulSpeedParticles {
+    /// Enchantment `spawn_particles`: the arguments were drawn from the entity random in the
+    /// compute phase; this only sends the packet.
+    EnchantmentParticles {
+        particle: mc_bamboo_data::enchantment::Particle,
         position: Vec3,
+        velocity: Vec3,
+        speed: f32,
     },
-    /// 灵魂疾行 `TICK` 的 `minecraft:particle.soul_escape` 音效。
+    /// 附魔 `play_sound`：音量、音高在算阶段取好。
     ///
-    /// Soul speed `TICK` `particle.soul_escape` sound.
-    SoulSpeedSound {
+    /// Enchantment `play_sound`: volume and pitch were drawn in the compute phase.
+    EnchantmentSound {
+        sound: mc_bamboo_data::variant::SoundRef,
+        position: Vec3,
+        source: mc_bamboo_data::sounds::SoundSource,
+        volume: f32,
+        pitch: f32,
+    },
+    /// 附魔 `summon_entity`：在 `position` 生成 `entities` 里的一种。
+    ///
+    /// Enchantment `summon_entity`: spawn one of `entities` at `position`.
+    EnchantmentSummon {
+        entities: mc_bamboo_data::enchantment::HolderSet,
+        join_team: bool,
         position: Vec3,
     },
     /// 扔出的药水这一刻撞到东西：`AbstractThrownPotion.onHit`。
@@ -2240,6 +2261,10 @@ pub enum Command {
         base: i32,
         roll: crate::game_event::dispatch::ExperienceRoll,
         ignore_consumed: bool,
+        /// 杀手装备上的 `mob_experience` 效果（`processMobExperience`），命中时求好条件。
+        /// The killer's `mob_experience` effects (`processMobExperience`), conditions fixed at
+        /// the hit.
+        killer: crate::enchantment::killer::ValueProgram,
     },
     /// `SculkSensorBlock.stepOn`：踩在未激活的幽匿 / 校频幽匿感测体上，强制排入 `STEP` 振动。
     ///
@@ -2279,7 +2304,7 @@ pub enum Command {
     ///
     /// Reset the other parent and spawn offspring and XP; the initiating parent is on cooldown.
     BreedAnimals {
-        variant: super::mob::CowVariant,
+        variant: i32,
         /// `AgeableMob.getLoveCause()`：官方把进度判据发给这名玩家。
         ///
         /// `AgeableMob.getLoveCause()`: vanilla credits this player's criterion.
@@ -3438,18 +3463,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 }
             });
         }
-        Command::FreezeWater { cells } => {
-            let ice = BlockState(mc_bamboo_data::blocks::FROSTED_ICE);
+        Command::EnchantmentReplaceCells {
+            cells,
+            state,
+            game_event,
+        } => {
             for pos in cells {
-                if world.set_block_and_update(pos, ice) {
-                    // `ReplaceDisk.apply`：`triggerGameEvent` 为 `BLOCK_PLACE`，来源为穿靴子的实体。
-                    // `ReplaceDisk.apply`: `triggerGameEvent` (`BLOCK_PLACE`) sourced by the wearer.
-                    world.game_event_at_block(
-                        crate::game_event::GameEvent::BlockPlace,
-                        pos,
-                        Some(me.id),
-                        None,
-                    );
+                if world.set_block_and_update(pos, state)
+                    && let Some(event) = game_event
+                {
+                    world.game_event_at_block(event, pos, Some(me.id), None);
                 }
             }
         }
@@ -3465,22 +3488,26 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 world.game_event_at_block(event, pos, Some(me.id), None);
             }
         }
-        Command::SoulSpeedParticles { .. } => {
-            let _ = me.random.next_double();
-            let _ = me.random.next_double();
-        }
-        Command::SoulSpeedSound { position } => {
-            // pitch 是 uniform(0.6, 1.0)，用实体随机源取样。
-            // pitch is uniform(0.6, 1.0), sampled from the entity random source.
-            let pitch = 0.6 + me.random.next_float() * 0.4;
-            world.play_sound(
-                position,
-                mc_bamboo_data::sound_event("minecraft:particle.soul_escape"),
-                mc_bamboo_data::sounds::NEUTRAL,
-                0.6,
-                pitch,
-                false,
-            );
+        Command::EnchantmentParticles {
+            particle,
+            position,
+            velocity,
+            speed,
+        } => world.enchantment_particles(&particle, position, velocity, speed),
+        Command::EnchantmentSound {
+            sound,
+            position,
+            source,
+            volume,
+            pitch,
+        } => super::weapon::play_effect_sound(world, position, &sound, source, volume, pitch),
+        Command::EnchantmentSummon {
+            entities,
+            join_team,
+            position,
+        } => {
+            let team_of = join_team.then_some(me.uuid);
+            super::weapon::summon_at(world, position, &entities, None, team_of);
         }
         Command::SplashPotionImpact { hit } => super::splash_potion::impact(me, world, hit),
         Command::AreaEffectCloudApply => super::area_effect_cloud::apply(me, world),
@@ -3789,8 +3816,25 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::LeaveCaravan { head } => {
             super::mob::equine::caravan::release_tail(world, me.id, head)
         }
-        Command::DropMobLoot(loot) => {
-            for stack in world.mob_loot_drops(loot, me.position) {
+        Command::DropMobLoot(mut loot) => {
+            if loot.carried.is_some()
+                && let Some(providers) = world.level().enchantment_providers()
+            {
+                let special = ((BlockView::effective_difficulty(world, me.block_position()) - 2.0)
+                    / 2.0)
+                    .clamp(0.0, 1.0);
+                let mut tool =
+                    mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
+                crate::enchantment::apply_for_entity(
+                    providers,
+                    "minecraft:enderman_loot_drop",
+                    &mut tool,
+                    special,
+                    me,
+                );
+                loot.carried_tool = Some(Box::new(tool));
+            }
+            for stack in world.mob_loot_drops(loot, me) {
                 world.spawn_at_location(me.position, stack);
             }
         }
@@ -3828,6 +3872,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             base,
             roll,
             ignore_consumed,
+            killer,
         } => {
             if !ignore_consumed
                 && (me.experience_consumed
@@ -3835,7 +3880,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             {
                 return;
             }
-            let reward = roll.sample(base, &mut me.random);
+            let mut reward = roll.sample(base, &mut me.random);
+            // `getExperienceReward` → `processMobExperience`：值效果的随机数取死者自己的。
+            // `getExperienceReward` → `processMobExperience`: value effects draw from the dying
+            // mob's own random.
+            if !killer.is_empty() {
+                let random = &mut me.random;
+                reward = crate::enchantment::killer::int_value(
+                    killer.apply(reward as f32, &mut || random.next_float()),
+                );
+            }
             if reward > 0 {
                 super::orb::award(world, me.position, reward);
             }

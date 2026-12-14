@@ -236,7 +236,7 @@ fn explosion_source(me: &Entity, world: &World<'_>, owner: Option<EntityUid>) ->
         let mut source = DamageSource::environment(DamageKind::Explosion);
         source.direct = Some(me.id);
         source.position = Some(me.position);
-        source.direct_type = Some(kind);
+        source.set_direct_type(kind);
         return source;
     };
     let owner_player = world
@@ -254,7 +254,7 @@ fn explosion_source(me: &Entity, world: &World<'_>, owner: Option<EntityUid>) ->
         scale_when_non_player: owner_mob
             .as_ref()
             .is_some_and(|public| matches!(public.kind, super::KindPublic::Mob(_))),
-        direct_type: Some(kind),
+        direct_type_plus_one: std::num::NonZeroI32::new(kind + 1),
         ..DamageSource::environment(DamageKind::PlayerExplosion)
     }
 }
