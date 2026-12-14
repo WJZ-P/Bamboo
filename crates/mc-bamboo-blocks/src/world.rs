@@ -7443,7 +7443,7 @@ impl<'a> World<'a> {
         collisions
     }
 
-    fn visit_collisions(
+    pub(crate) fn visit_collisions(
         &self,
         bounds: shape::Aabb,
         context: CollisionContext,

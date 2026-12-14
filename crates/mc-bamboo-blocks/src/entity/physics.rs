@@ -524,17 +524,13 @@ impl Entity {
     /// `Entity.collide`. These entities have `maxUpStep` 0, so they do not step up.
     /// Players use [`sweep_movement`].
     fn collide(&self, world: &dyn BlockView, movement: Vec3, colliders: &[Aabb]) -> Vec3 {
+        let context = self.collision_context();
         sweep_movement_with_colliders(
             movement,
             self.bounding_box(),
             0.0,
             self.on_ground,
-            self.collision_context(),
-            world::CollisionBlocks {
-                block_at: |pos| world.block_state(pos),
-                piston_at: |pos| world.moving_piston_shape(pos),
-                shulker_at: |pos| world.shulker_box_shape(pos),
-            },
+            |bounds, out| world.append_block_colliders(bounds, context, out),
             (&world.world_border(), colliders),
         )
     }
@@ -1517,7 +1513,7 @@ pub fn sweep_movement(
     max_up_step: f32,
     on_ground: bool,
     context: CollisionContext,
-    blocks: world::CollisionBlocks<
+    mut blocks: world::CollisionBlocks<
         impl FnMut(BlockPos) -> BlockState,
         impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
         impl FnMut(BlockPos) -> Option<Aabb>,
@@ -1529,8 +1525,11 @@ pub fn sweep_movement(
         bounds,
         max_up_step,
         on_ground,
-        context,
-        blocks,
+        |area, out| {
+            world::visit_block_collisions(area, context, &mut blocks, |_, shapes| {
+                out.extend_from_slice(shapes);
+            });
+        },
         (border, &[]),
     )
 }
@@ -1540,12 +1539,7 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
     bounds: Aabb,
     max_up_step: f32,
     on_ground: bool,
-    context: CollisionContext,
-    mut blocks: world::CollisionBlocks<
-        impl FnMut(BlockPos) -> BlockState,
-        impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
-        impl FnMut(BlockPos) -> Option<Aabb>,
-    >,
+    mut append_blocks: impl FnMut(Aabb, &mut Vec<Aabb>),
     obstacles: (&WorldBorder, &[Aabb]),
 ) -> Vec3 {
     let (border, entities) = obstacles;
@@ -1553,8 +1547,7 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
     let movement_step = collide_bounding_box(
         movement,
         bounds,
-        context,
-        &mut blocks,
+        &mut append_blocks,
         obstacles,
         source_x,
         source_z,
@@ -1575,9 +1568,7 @@ pub(in crate::entity) fn sweep_movement_with_colliders(
             step_box = step_box.expanded_towards(0.0, -f64::from(1.0e-5_f32), 0.0);
         }
         let mut colliders = Vec::new();
-        world::visit_block_collisions(step_box, context, &mut blocks, |_, shapes| {
-            colliders.extend_from_slice(shapes);
-        });
+        append_blocks(step_box, &mut colliders);
         colliders.extend_from_slice(entities);
         colliders.extend(border.collision_colliders(source_x, source_z, step_box));
         let skip = movement_step.y as f32;
@@ -1894,12 +1885,7 @@ pub fn stuck_multiplier(state: BlockState) -> Option<Vec3> {
 fn collide_bounding_box(
     movement: Vec3,
     bounds: Aabb,
-    context: CollisionContext,
-    blocks: &mut world::CollisionBlocks<
-        impl FnMut(BlockPos) -> BlockState,
-        impl FnMut(BlockPos) -> Option<Vec<Aabb>>,
-        impl FnMut(BlockPos) -> Option<Aabb>,
-    >,
+    append_blocks: &mut impl FnMut(Aabb, &mut Vec<Aabb>),
     (border, entities): (&WorldBorder, &[Aabb]),
     source_x: f64,
     source_z: f64,
@@ -1909,9 +1895,7 @@ fn collide_bounding_box(
     }
     let target = bounds.expanded_towards(movement.x, movement.y, movement.z);
     let mut boxes = entities.to_vec();
-    world::visit_block_collisions(target, context, blocks, |_, shapes| {
-        boxes.extend_from_slice(shapes);
-    });
+    append_blocks(target, &mut boxes);
     boxes.extend(border.collision_colliders(source_x, source_z, target));
     collide_with_shapes(movement, bounds, &boxes)
 }

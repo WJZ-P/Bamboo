@@ -2789,6 +2789,45 @@ mod tests {
     use mc_bamboo_core::Vec3;
 
     #[test]
+    fn collision_sweep_appends_after_entities_in_scan_order() {
+        use mc_bamboo_blocks::{entity::ctx::BlockView, shape::CollisionContext};
+        use mc_bamboo_core::{Aabb, BlockPos};
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let area = Aabb::new(-0.2, 63.7, 0.2, 0.2, 64.2, 0.8);
+        let before = Aabb::new(-1.0, 63.0, 0.0, 0.0, 64.0, 1.0);
+        let after = before.moved(1.0, 1.0, 0.0);
+        for pos in [BlockPos::new(-1, 63, 0), BlockPos::new(0, 64, 0)] {
+            region
+                .chunks
+                .load(pos.chunk(), Box::new(ChunkColumn::from_template()));
+            assert!(region.chunks.set_block(pos, blocks::STONE));
+        }
+        let (mut level, ticks) = region.block_level();
+        let world = World::new(&mut level, ticks);
+        let mut colliders = vec![area];
+        world.append_block_colliders(area, CollisionContext::Empty, &mut colliders);
+        assert_eq!(colliders, [area, before, after]);
+
+        // 下方一格的栅栏高 1.5，要从外圈伸进来；换成石头时外圈可以跳过。
+        // A fence one cell below is 1.5 tall and reaches in from the margin;
+        // stone in its place lets the margin be skipped.
+        let below = BlockPos::new(4, 63, 4);
+        let above = Aabb::new(4.4, 64.2, 4.4, 4.6, 64.7, 4.6);
+        let post = Aabb::new(4.375, 63.0, 4.375, 4.625, 64.5, 4.625);
+        for (state, expected) in [(blocks::OAK_FENCE, vec![post]), (blocks::STONE, vec![])] {
+            assert!(region.chunks.set_block(below, state));
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let mut colliders = Vec::new();
+            world.append_block_colliders(above, CollisionContext::Empty, &mut colliders);
+            assert_eq!(colliders, expected);
+        }
+    }
+
+    #[test]
     fn collision_margin_keeps_fences_across_section_boundaries() {
         use mc_bamboo_blocks::{Level, shape::CollisionContext};
         use mc_bamboo_core::{Aabb, BlockPos};

@@ -27,7 +27,6 @@ use crate::{
     },
     shape,
     state::{AGE_3, BlockState, FluidState, SupportType},
-    world,
 };
 
 /// `Mth.equal`。
@@ -94,23 +93,15 @@ pub(crate) fn move_living_with(
     };
     let collided = {
         let view = ctx.blocks();
-        let mut result = Vec3::default();
-        view.with_block_reader(&mut |block_at| {
-            result = sweep_movement_with_colliders(
-                delta,
-                me.bounding_box(),
-                living::max_up_step(mob),
-                me.on_ground,
-                me.mob_collision_context(mob),
-                world::CollisionBlocks {
-                    block_at,
-                    piston_at: |pos| view.moving_piston_shape(pos),
-                    shulker_at: |pos| view.shulker_box_shape(pos),
-                },
-                (&view.world_border(), colliders),
-            );
-        });
-        result
+        let context = me.mob_collision_context(mob);
+        sweep_movement_with_colliders(
+            delta,
+            me.bounding_box(),
+            living::max_up_step(mob),
+            me.on_ground,
+            |bounds, out| view.append_block_colliders(bounds, context, out),
+            (&view.world_border(), colliders),
+        )
     };
     let length = collided.length_sqr();
     if length > 1.0e-7 || delta.length_sqr() - length < 1.0e-7 {

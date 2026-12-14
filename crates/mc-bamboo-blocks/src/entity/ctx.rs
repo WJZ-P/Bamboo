@@ -102,6 +102,22 @@ pub trait BlockView {
     fn fluid_state(&self, pos: BlockPos) -> FluidState;
     fn block_collisions(&self, box_: Aabb, context: CollisionContext)
     -> Vec<(BlockPos, Vec<Aabb>)>;
+    /// 按原扫描顺序把方块碰撞盒追加到已有的碰撞体后面。
+    /// Append block boxes in scan order after any existing colliders.
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.with_block_reader(&mut |block_at| {
+            crate::world::visit_block_collisions(
+                bounds,
+                context,
+                crate::world::CollisionBlocks {
+                    block_at,
+                    piston_at: |pos| self.moving_piston_shape(pos),
+                    shulker_at: |pos| self.shulker_box_shape(pos),
+                },
+                |_, shapes| out.extend_from_slice(shapes),
+            );
+        });
+    }
     fn find_supporting_block(
         &self,
         position: Vec3,
@@ -875,6 +891,12 @@ impl BlockView for World<'_> {
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<Aabb>)> {
         World::block_collisions(self, box_, context)
+    }
+
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.visit_collisions(bounds, context, &mut |_, shapes| {
+            out.extend_from_slice(&shapes)
+        });
     }
 
     fn find_supporting_block(
