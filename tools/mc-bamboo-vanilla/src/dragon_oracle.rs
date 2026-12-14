@@ -165,6 +165,28 @@ fn read_lines<R: Read>(reader: R) -> Result<Vec<Value>, String> {
     Err("java output ended without an end line".to_owned())
 }
 
+/// 生物对拍沿用龙的完整帧比较，包括各部位、阶段、水晶和战斗事件。
+/// Mob cases use the full dragon comparison, including parts, phases, crystals and fight events.
+pub(super) fn compare_behavior(frames: &[Value], show: usize) -> Result<usize, String> {
+    let mut report = Report {
+        show,
+        ..Report::default()
+    };
+    let (scenes, ticks) = compare_all(frames, &mut report, None, None)?;
+    if scenes != 1 || ticks == 0 {
+        return Err(format!(
+            "expected one dragon scene, got {scenes} scenes and {ticks} ticks"
+        ));
+    }
+    if report.mismatches != 0 {
+        return Err(format!(
+            "{} mismatches, first at {:?}",
+            report.mismatches, report.first
+        ));
+    }
+    Ok(ticks)
+}
+
 fn compare_all(
     lines: &[Value],
     report: &mut Report,

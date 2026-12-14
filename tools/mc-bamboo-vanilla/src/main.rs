@@ -102,12 +102,13 @@
 //!     position-based palette choice and rotation, `pieces` = the full addPieces output)
 //! mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
 //!     让官方熔炉、酿造台、信标和潮涌核心在假世界里逐刻跑，比较进度、物品、方块状态和世界随机源
-//! mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --include-tick-reentry | --break-self-test <name>]
+//! mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --include-tick-reentry | --include-falling-portal | --include-tick-boundaries | --break-self-test <name>]
 //!     让官方 `FallingBlockEntity.tick` 和 `PrimedTnt.tick` 在假世界里跑，
 //!     用 Bamboo 重放，逐刻比较位置、速度和落地后的方块
 //! mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
 //!     每种实体的配对元数据和「回到默认」时发的值，对官方 SynchedEntityData 的槽位、
 //!     序列化器和初始值逐字节核对（对不上原版客户端会断线）
+//! mc-bamboo-vanilla path-oracle <java 路径> [--only 前缀] [--break-self-test] [--show N]
 //! mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
 //!     把每个方块状态预算的寻路类型和官方 WalkNodeEvaluator 逐项对拍
 //! mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
@@ -265,6 +266,8 @@ mod pack_registry;
 #[cfg(feature = "oracle")]
 mod pack_resources_oracle;
 #[cfg(feature = "oracle")]
+mod path_oracle;
+#[cfg(feature = "oracle")]
 mod path_type_oracle;
 #[cfg(feature = "oracle")]
 mod player_attributes_oracle;
@@ -359,6 +362,8 @@ use std::{
 const WORK_DIR: &str = "target/vanilla";
 const OUTPUT_DIR: &str = "crates/mc-bamboo-data/src/generated";
 const PROBE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/Probe.java";
+const POI_COMMAND: &str = "poi-oracle";
+const TRADE_COMMAND: &str = "trade-oracle";
 #[cfg(feature = "oracle")]
 const ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/BlockOracle.java";
 #[cfg(feature = "oracle")]
@@ -462,6 +467,8 @@ const NATURAL_SPAWN_SOURCE: &str = "tools/mc-bamboo-vanilla/java/NaturalSpawnOra
 #[cfg(feature = "oracle")]
 const BIOME_LOOKUP_SOURCE: &str = "tools/mc-bamboo-vanilla/java/BiomeLookupOracle.java";
 #[cfg(feature = "oracle")]
+const PATH_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PathOracle.java";
+#[cfg(feature = "oracle")]
 const PATH_TYPE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/PathTypeOracle.java";
 #[cfg(feature = "oracle")]
 const STORAGE_ORACLE_SOURCE: &str = "tools/mc-bamboo-vanilla/java/StorageOracle.java";
@@ -557,8 +564,9 @@ const USAGE: &str = "用法：mc-bamboo-vanilla generate <server.jar> [java 路�
       mc-bamboo-vanilla transform <java 路径>
       mc-bamboo-vanilla waypoint-oracle <java 路径> [--show N]
       mc-bamboo-vanilla machine <java 路径> [--break-self-test 名字]
-      mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --include-tick-reentry | --break-self-test <name>]
+      mc-bamboo-vanilla entity-oracle <java 路径> [--include-piston-reentry | --include-tick-reentry | --include-falling-portal | --include-tick-boundaries | --break-self-test <name>]
       mc-bamboo-vanilla entity-data <java 路径> [--show N] [--break-self-test]
+      mc-bamboo-vanilla path-oracle <java 路径> [--only 前缀] [--break-self-test] [--show N]
       mc-bamboo-vanilla path-type <java 路径> [--break-self-test] [--show N]
       mc-bamboo-vanilla move-oracle <java 路径> [--cases N] [--seed S] [--show N]
       mc-bamboo-vanilla mob-oracle <java 路径> [--only 前缀] [--show N]
@@ -660,7 +668,7 @@ fn run() -> Result<(), String> {
         ["recipe-oracle", java, ref options @ ..] => recipe_oracle(java, options),
         ["recipe-sync", java, ref options @ ..] => recipe_sync(java, options),
         ["loot-oracle", java, ref options @ ..] => loot_oracle(java, options),
-        ["trade-oracle", java, ref options @ ..] => trade_oracle(java, options),
+        [TRADE_COMMAND, java, ref options @ ..] => trade_oracle(java, options),
         ["worldgen", java, ref options @ ..] => worldgen(java, options),
         ["chunkgen", java, ref options @ ..] => chunkgen_cli(java, options),
         ["structures", java, ref options @ ..] => structures_cli(java, options),
@@ -711,9 +719,10 @@ fn run() -> Result<(), String> {
         ["entity-data", java, ref options @ ..] => entity_data_cli(java, options),
         ["move-oracle", java, ref options @ ..] => move_oracle(java, options),
         ["mob-oracle", java, ref options @ ..] => mob_oracle(java, options),
+        ["path-oracle", java, ref options @ ..] => path_oracle(java, options),
         ["path-type", java, ref options @ ..] => path_type_oracle(java, options),
         ["storage", java, ref options @ ..] => storage_oracle(java, options),
-        ["poi-oracle", java, ref options @ ..] => poi_oracle_cli(java, options),
+        [POI_COMMAND, java, ref options @ ..] => poi_oracle_cli(java, options),
         ["saved-data", java] => saved_data_cli(java),
         #[cfg(feature = "oracle")]
         ["management-oracle", java] => management_oracle::run(java, false),
@@ -1362,7 +1371,7 @@ fn trade_oracle(java: &str, options: &[&str]) -> Result<(), String> {
 
 #[cfg(feature = "oracle")]
 fn entity_oracle(java: &str, options: &[&str]) -> Result<(), String> {
-    let mut reentry = None;
+    let mut diagnostics = Vec::new();
     let mut break_name = None;
     let mut i = 0;
     while i < options.len() {
@@ -1376,23 +1385,30 @@ fn entity_oracle(java: &str, options: &[&str]) -> Result<(), String> {
                         .ok_or("--break-self-test needs a name")?,
                 );
             }
-            flag @ ("--include-piston-reentry" | "--include-tick-reentry") => {
-                if reentry.replace(flag).is_some() {
-                    return Err("select one reentry comparison".into());
-                }
-            }
+            flag @ ("--include-piston-reentry"
+            | "--include-tick-reentry"
+            | "--include-falling-portal"
+            | "--include-tick-boundaries") => diagnostics.push(flag),
             other => return Err(format!("unknown entity-oracle option {other}")),
         }
         i += 1;
     }
     let mut command = official_program(java, ENTITY_ORACLE_SOURCE)?;
-    if let Some(flag) = reentry {
-        if break_name.is_some() {
-            return Err("the known reentry mismatch would mask the deliberate break".into());
-        }
-        command.arg(flag);
+    if !diagnostics.is_empty() && break_name.is_some() {
+        return Err("known differences would mask the deliberate break".into());
     }
+    command.args(diagnostics);
     entity_oracle::run(command, break_name)
+}
+
+#[cfg(feature = "oracle")]
+fn path_oracle(java: &str, options: &[&str]) -> Result<(), String> {
+    path_oracle::run(official_program(java, PATH_ORACLE_SOURCE)?, options)
+}
+
+#[cfg(not(feature = "oracle"))]
+fn path_oracle(_java: &str, _options: &[&str]) -> Result<(), String> {
+    Err("这个版本编译时关掉了 oracle 功能".to_owned())
 }
 
 #[cfg(feature = "oracle")]

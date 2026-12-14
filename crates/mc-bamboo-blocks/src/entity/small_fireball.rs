@@ -304,7 +304,14 @@ pub(crate) fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     triggers.emit(me, ctx);
     let splash = base_tick(me, ctx.blocks());
     // `shouldBurn()` → `igniteForSeconds(1)`。
-    if me.remaining_fire_ticks < 20 {
+    if me.remaining_fire_ticks < 20
+        && !super::hooks::rejects_combust(
+            me,
+            me.kind.entity_type(),
+            super::hooks::CombustCause::Projectile,
+            20,
+        )
+    {
         me.remaining_fire_ticks = 20;
     }
     if first_shot {
@@ -502,7 +509,10 @@ pub(crate) fn impact(me: &mut Entity, world: &mut World<'_>, hit: FireballHit) {
                 let pos = block.pos.relative(block.face);
                 if world.is_empty_block(pos) {
                     let fire = crate::behaviour::misc::fire::state_at(world, pos);
-                    world.set_block_and_update(pos, fire);
+                    let cause = crate::block_hooks::IgniteCause::Fireball;
+                    if !world.vetoes_ignition(Some(me.id), pos, fire, cause) {
+                        world.set_block_and_update(pos, fire);
+                    }
                 }
             }
             super::throwable_hit::land_on_block(me, world, block, owner);
@@ -530,13 +540,9 @@ fn hit_entity(
     // fireball itself without one).
     source.post_attack = PostAttack::OnHurt;
     if player {
-        // 受伤本身不读着火刻数，所以「先点火、没打进去再恢复」等价于「打进去了才点火」；
-        // 玩家的着火刻数在游戏层，只能这样排。
-        // The hurt itself does not read the fire ticks, so "ignite, restore on a miss" is the
-        // same as "ignite only on a hit"; a player's fire ticks live in the game layer.
+        source.arrow_ignite_ticks = 100;
         let attacker = owner.and_then(|uid| world.level().entity_public(uid));
         if world.hurt_player_from_mob(target, source, 5.0, attacker.as_ref()) {
-            world.ignite_player_from_mob(target, 100);
             super::post_attack::after_world_hit(
                 world,
                 Some(me),
@@ -552,10 +558,19 @@ fn hit_entity(
         .is_some_and(|public| super::hanging::is_block_attached_public(&public.kind));
     let is_vehicle = !is_attached && super::throwable_hit::is_vehicle(world, target);
     let mut before = 0;
+    let ignite = !world.rejects_combust_from(
+        target,
+        super::hooks::CombustCause::Fireball,
+        Some(me.id),
+        100,
+    );
     world.with_entity_mut(target, &mut |entity| {
         before = entity.remaining_fire_ticks;
-        if entity.remaining_fire_ticks < 100 {
-            entity.remaining_fire_ticks = 100;
+        if ignite {
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.ticks_frozen = 0;
+            }
+            entity.remaining_fire_ticks = before.max(100);
         }
     });
     let hurt = if is_attached {

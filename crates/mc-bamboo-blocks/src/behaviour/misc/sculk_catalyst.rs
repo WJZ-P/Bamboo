@@ -427,6 +427,11 @@ impl BlockEntity for SculkCatalystEntity {
         let Some(uid) = delivery.source_entity else {
             return false;
         };
+        // 世界方块事件拒绝时这次死亡不算：经验不吸走，也不开花。
+        // A vetoed receipt ignores this death: no experience is taken and nothing blooms.
+        if world.vetoes_game_event(Some(uid), self.pos, GameEvent::EntityDie, delivery.source) {
+            return false;
+        }
         // 0) 调用方直接把从实体表取出的活体传进来（`Command::GameEvent` 的死亡路径）：
         // 直接按官方 `CatalystListener.handleGameEvent` 顺序读经验、置 `skipDropExperience`、开花。
         //
@@ -733,8 +738,17 @@ fn sculk_use_charge(cursor: &ChargeCursor, world: &mut World<'_>, origin: BlockP
         if roll < charge {
             let above = pos.above();
             let state = random_growth_state(world, above);
-            world.set_block_and_update(above, state);
-            world.play_block_sound(above, sound_event("minecraft:block.sculk.spread"), 1.0, 1.0);
+            // 世界方块事件拒绝时不长、不出声，充能照扣（Paper 的 `BlockSpreadEvent`）。
+            // A vetoed spread grows nothing and stays silent; the charge is still spent.
+            if !world.vetoes_spread(pos, above, state) {
+                world.set_block_and_update(above, state);
+                world.play_block_sound(
+                    above,
+                    sound_event("minecraft:block.sculk.spread"),
+                    1.0,
+                    1.0,
+                );
+            }
         }
         return (charge - GROWTH_SPAWN_COST).max(0);
     }
@@ -825,6 +839,9 @@ fn attempt_place_sculk(world: &mut World<'_>, pos: BlockPos, state: BlockState) 
             continue;
         }
         let sculk = BlockState(blocks::SCULK);
+        if world.vetoes_spread(pos, support_pos, sculk) {
+            continue;
+        }
         world.set_block_and_update(support_pos, sculk);
         world.play_block_sound(
             support_pos,
@@ -1050,7 +1067,7 @@ fn spread_all_with(
             };
             for kind in kinds {
                 let (target, face) = kind.spread_pos(pos, spread, from_face);
-                if place_vein_face(world, target, face) {
+                if place_vein_face(world, pos, target, face) {
                     total += 1;
                 }
             }
@@ -1084,7 +1101,12 @@ impl SpreadKind {
 /// `MultifaceSpreader.SpreadPos.place`：目标格是空气 / 水或已有脉络，且贴得住。
 /// 官方 `SculkVeinSpreaderConfig.stateCanBeReplaced` 额外拒绝把脉络贴在幽匿块 /
 /// 幽匿催发体 / 移动中的活塞背面，这里照做。
-fn place_vein_face(world: &mut World<'_>, pos: BlockPos, face: Direction) -> bool {
+fn place_vein_face(
+    world: &mut World<'_>,
+    source: BlockPos,
+    pos: BlockPos,
+    face: Direction,
+) -> bool {
     let state = world.block_state(pos);
     if !state.is(blocks::SCULK_VEIN) && !state.is_air() && !world.fluid_state(pos).is_water() {
         return false;
@@ -1110,6 +1132,9 @@ fn place_vein_face(world: &mut World<'_>, pos: BlockPos, face: Direction) -> boo
     next = next.with(face_property(face), true);
     if world.fluid_state(pos).is_water() {
         next = next.try_with_text("waterlogged", "true").unwrap_or(next);
+    }
+    if world.vetoes_spread(source, pos, next) {
+        return false;
     }
     world.set_block_and_update(pos, next);
     true

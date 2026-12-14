@@ -220,7 +220,7 @@ pub(crate) fn apply_grow_up(me: &mut Entity, from: &Mob, world: &mut World) -> b
             preserve_can_pick_up_loot: false,
         },
     );
-    if !super::conversion::reserve_replacement(world, &mut frog) {
+    if !super::conversion::reserve_replacement(world, me, &mut frog) {
         return false;
     }
     super::conversion::transfer_single_links(world, me, &mut frog);

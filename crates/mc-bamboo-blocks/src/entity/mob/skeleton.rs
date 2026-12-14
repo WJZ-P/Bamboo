@@ -404,7 +404,7 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
     // weapon's `projectile_spawned` (vanilla flame, `igniteForSeconds(100)`); the wither
     // skeleton's `getArrow` then calls `igniteForSeconds(100)`.
     let variant = crate::entity::arrow::ArrowVariant::of_ammo(&ammo);
-    let mut fire = {
+    let flame = {
         let mut draw = crate::enchantment::attack::level_draw(world.random());
         arrow.pierce = crate::entity::arrow::piercing_count(&weapon, &ammo, &mut draw);
         crate::entity::arrow::projectile_spawned_fire_ticks(
@@ -414,12 +414,6 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
             &mut draw,
         )
     };
-    if ignite {
-        fire = fire.max(2000);
-    }
-    if fire > entity.remaining_fire_ticks {
-        entity.remaining_fire_ticks = fire;
-    }
     arrow.weapon = Some(weapon);
     arrow.variant = variant;
     arrow.pickup_item = ammo;
@@ -432,6 +426,25 @@ pub(crate) fn spawn_arrow(world: &mut World<'_>, owner: EntityUid, shot: MobArro
         + entity
             .random
             .triangle(f64::from(difficulty) * 0.11, 0.57425);
+    use crate::entity::hooks::{CombustCause, Subject};
+    // 两次点燃各问一次监听方，被拒的那次不点；`igniteForSeconds` 只往长里改。
+    // Each ignition asks the listeners on its own; `igniteForSeconds` only ever lengthens.
+    for (ticks, cause) in [
+        (flame, CombustCause::Enchantment),
+        (if ignite { 2000 } else { 0 }, CombustCause::WitherSkeleton),
+    ] {
+        if ticks > 0
+            && !world.level().entity_hooks().rejects_combust(
+                || Some(Subject::of(&entity, entity.kind.entity_type())),
+                cause,
+                Some(owner),
+                ticks,
+            )
+            && ticks > entity.remaining_fire_ticks
+        {
+            entity.remaining_fire_ticks = ticks;
+        }
+    }
     entity.shoot_arrow(direction, 1.6, (14 - 4 * difficulty) as f32);
     world.add_prepared_entity(entity);
 }
@@ -466,7 +479,7 @@ pub(in crate::entity::mob) fn finalize_spawn(world: &mut World<'_>, entity: &mut
     let difficulty = BlockView::difficulty(world);
     let special = ((BlockView::effective_difficulty(world, entity.block_position()) - 2.0) / 2.0)
         .clamp(0.0, 1.0);
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     entity.with_mob(|_, mob| {
         if let Some(range) = mob.attributes.instance(attribute::FOLLOW_RANGE)
             && range.modifier(super::spawn::RANDOM_SPAWN_BONUS).is_none()
@@ -517,7 +530,7 @@ pub(in crate::entity::mob) fn finalize_spawn(world: &mut World<'_>, entity: &mut
 pub(super) fn enchant_spawn_equipment(
     world: &World<'_>,
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     special: f32,
 ) {
     for (slot, chance) in [
@@ -538,7 +551,7 @@ pub(super) fn enchant_spawn_equipment(
     }
 }
 
-pub(super) fn equip_halloween_head(mob: &mut Mob, random: &crate::random::LegacyRandom) {
+pub(super) fn equip_halloween_head(mob: &mut Mob, random: &dyn crate::random::RandomSource) {
     if random.next_float() < 0.25 {
         let item = if random.next_float() < 0.1 {
             items::JACK_O_LANTERN
@@ -553,7 +566,7 @@ pub(super) fn equip_halloween_head(mob: &mut Mob, random: &crate::random::Legacy
 
 pub(super) fn populate_armor(
     mob: &mut Mob,
-    random: &crate::random::LegacyRandom,
+    random: &dyn crate::random::RandomSource,
     difficulty: i32,
     special: f32,
 ) {

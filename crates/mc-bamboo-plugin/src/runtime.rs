@@ -153,6 +153,47 @@ pub trait Context {
     /// 在当前监听器返回后提交或撤销聊天修改。 / Commit or discard chat edits after a listener returns.
     fn finish_chat_listener(&mut self, _: bool, _: &mut u16) {}
 
+    /// 当前事件格列表的格数（爆炸、骨粉、海绵）。 / Number of cells in the current event's list.
+    fn event_block_count(&self) -> Result<usize, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 当前事件格列表的第 `index` 格，含本监听器尚未提交的修改。
+    /// Cell `index` of the current event's list, including this listener's pending edit.
+    fn event_block(&self, _: usize) -> Option<abi::BlockPos> {
+        None
+    }
+    /// 把事件格列表收窄成给出的格，监听器返回后才生效。
+    /// Narrow the event's cell list; takes effect when the listener returns.
+    fn set_event_blocks(&mut self, _: &[abi::BlockPos]) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 当前事件的可改数值，含本监听器尚未提交的修改。
+    /// The current event's editable amount, including this listener's pending edit.
+    fn event_amount(&self) -> Result<i32, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 改当前事件的可改数值，监听器返回后才生效。
+    /// Replace the editable amount; takes effect when the listener returns.
+    fn set_event_amount(&mut self, _: i32) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 当前事件的物品列表长度，含本监听器尚未提交的修改。
+    /// Length of the current event's item list, including this listener's pending edit.
+    fn event_item_count(&self) -> Result<usize, Status> {
+        Err(Status::UNAVAILABLE)
+    }
+    /// 当前事件物品列表的第 `index` 项。 / Item `index` of the current event's list.
+    fn event_item(&self, _: usize) -> Option<abi::Item> {
+        None
+    }
+    /// 替换当前事件的物品列表，监听器返回后才生效。
+    /// Replace the item list; takes effect when the listener returns.
+    fn set_event_items(&mut self, _: &[abi::Item]) -> Status {
+        Status::UNAVAILABLE
+    }
+    /// 在当前监听器返回后提交或撤销格列表和数值修改。 / Commit or discard list and amount edits.
+    fn finish_block_listener(&mut self, _: bool) {}
+
     /// 发送给持有的玩家 / Send to an owned player.
     fn send_payload(&mut self, _: Handle, _: &str, _: &[u8]) -> Result<(), Status> {
         Err(Status::NOT_OWNED)
@@ -425,6 +466,9 @@ pub trait Context {
     fn schedule(&mut self, _: Scheduled) -> Status {
         Status::NO_CONTEXT
     }
+    /// 抽中计时的一次回调的自身耗时（纳秒，未放大），记给回调所在的岛。只在抽中时调用。
+    /// Exclusive nanoseconds of one sampled callback, unscaled, charged to its island.
+    fn charge(&mut self, _plugin: usize, _nanos: u64) {}
 }
 impl Context for () {}
 
@@ -583,6 +627,136 @@ const NAMES: [&str; CALLBACK_COUNT] = [
     "PreLogin",
     "ServerListPing",
     "PluginMessage",
+    "BlockExplode",
+    "PistonMove",
+    "FluidFlow",
+    "BlockBurn",
+    "FireSpread",
+    "BlockGrow",
+    "BlockSpread",
+    "LeavesDecay",
+    "BlockForm",
+    "BlockFade",
+    "EntityChangeBlock",
+    "BlockFertilize",
+    "MoistureChange",
+    "SpongeAbsorb",
+    "CauldronLevelChange",
+    "BlockTeleport",
+    "BlockIgnite",
+    "TntPrime",
+    "StructureGrow",
+    "FluidLevelChange",
+    "BlockDispense",
+    "FurnaceBurn",
+    "BlockCook",
+    "Brew",
+    "InventoryMoveItem",
+    "NotePlay",
+    "BellRing",
+    "BlockReceiveGameEvent",
+    "BlockExp",
+    "PortalCreate",
+    "BlockDropItem",
+    "CookStart",
+    "FurnaceExtract",
+    "BrewingFuel",
+    "InventoryPickupItem",
+    "BlockDispenseArmor",
+    "BlockShearEntity",
+    "CrafterCraft",
+    "CompostItem",
+    "SpawnerSpawn",
+    "BeaconEffect",
+    "BlockDispenseLoot",
+    "VaultChangeState",
+    "EntityReceiveGameEvent",
+    "BlockDamage",
+    "BlockDamageAbort",
+    "BlockCanBuild",
+    "PlayerHarvestBlock",
+    "PlayerShearEntity",
+    "PlayerFish",
+    "PlayerBedEnter",
+    "PlayerBedLeave",
+    "ExplosionPrime",
+    "EntityPortal",
+    "PlayerToggle",
+    "PlayerSwapHands",
+    "PlayerItemDamage",
+    "PlayerItemBreak",
+    "EntityPickupItem",
+    "EntityTeleport",
+    "EntityCombust",
+    "ItemDespawn",
+    "ItemMerge",
+    "EntityResurrect",
+    "PlayerItemMend",
+    "InventoryCreative",
+    "PlayerAnimation",
+    "EnchantItem",
+    "TradeSelect",
+    "PlayerTrade",
+    "StonecutterSelect",
+    "LoomSelect",
+    "PrepareResult",
+    "RecipeDiscover",
+    "RecipeBookClick",
+    "PrepareEnchant",
+    "LecternTake",
+    "BookEdit",
+    "PlayerMove",
+    "InventorySearch",
+    "ClientOptions",
+    "LocaleChange",
+    "ResourcePackStatus",
+    "PlayerInput",
+    "PlayerJump",
+    "PlayerKick",
+    "AdvancementCriterion",
+    "AdvancementDone",
+    "PlayerOpenSign",
+    "PlayerItemCooldown",
+    "PlayerLeashEntity",
+    "PlayerUnleashEntity",
+    "EntityUnleash",
+    "EntityPotionEffect",
+    "EntityKnockback",
+    "EntityDropItem",
+    "EntityToggleGlide",
+    "EntityToggleSwim",
+    "EntityInteract",
+    "PlayerItemFrameChange",
+    "PlayerNameEntity",
+    "PlayerRiptide",
+    "PlayerElytraBoost",
+    "PlayerArmorChange",
+    "PlayerSetSpawn",
+    "PlayerStopUsingItem",
+    "PotionSplash",
+    "LingeringPotionSplash",
+    "AreaEffectCloudApply",
+    "ExpBottle",
+    "FireworkExplode",
+    "EntityPlace",
+    "SheepDyeWool",
+    "SheepRegrowWool",
+    "SlimeSplit",
+    "CreeperPower",
+    "PigZap",
+    "StriderTemperatureChange",
+    "BatToggleSleep",
+    "PiglinBarter",
+    "VillagerCareerChange",
+    "VillagerAcquireTrade",
+    "VillagerReplenishTrade",
+    "HorseJump",
+    "EntityEnterLoveMode",
+    "EntitySpellCast",
+    "PlayerChangedMainHand",
+    "PlayerReadyArrow",
+    "PlayerVelocity",
+    "PlayerFlowerPotManipulate",
     "command",
     "suggestion",
     "task",
@@ -714,7 +888,9 @@ impl HookTable {
         if let Some(start) = start {
             let spent = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
             if sampled {
-                slot.sample(spent.saturating_sub(frame.nested.get()));
+                let own = spent.saturating_sub(frame.nested.get());
+                slot.sample(own);
+                frame.context.borrow_mut().charge(index, own);
             }
             if outer_timing {
                 active(|outer| {
@@ -754,6 +930,24 @@ impl HookTable {
         unsafe {
             self.dispatch_with(event, ctx, lease, |ctx, accept, flags| {
                 ctx.finish_chat_listener(accept, flags);
+            })
+        }
+    }
+
+    /// 带格列表的事件（爆炸、骨粉、海绵）只采纳可写监听器成功返回时的列表修改。
+    /// Events with a cell list commit list edits from accepted listeners only.
+    ///
+    /// # Safety
+    /// 事件中的视图在分发期间有效。 / Views in the event must remain valid for dispatch.
+    pub unsafe fn dispatch_listed<E: Event>(
+        &self,
+        event: &mut E,
+        ctx: &mut dyn Context,
+        lease: Option<&Lease>,
+    ) -> Status {
+        unsafe {
+            self.dispatch_with(event, ctx, lease, |ctx, accept, _| {
+                ctx.finish_block_listener(accept);
             })
         }
     }
@@ -933,6 +1127,16 @@ impl HookTable {
 mod sealed {
     pub trait Sealed {}
 }
+impl sealed::Sealed for abi::PlayerFish {}
+impl Event for abi::PlayerFish {
+    const KIND: u16 = abi::PLAYER_FISH;
+    fn header(&mut self) -> &mut abi::EventHeader {
+        &mut self.header
+    }
+    fn can_cancel(&self) -> bool {
+        self.state != abi::FISH_FAILED_ATTEMPT
+    }
+}
 impl sealed::Sealed for abi::EntityRide {}
 impl Event for abi::EntityRide {
     const KIND: u16 = abi::ENTITY_RIDE;
@@ -1001,7 +1205,136 @@ EntityBreed:ENTITY_BREED,
 ProjectileHit:PROJECTILE_HIT,
 TargetChange:TARGET_CHANGE,
 
-DatapackReload:DATAPACK_RELOAD);
+DatapackReload:DATAPACK_RELOAD,
+BlockExplode:BLOCK_EXPLODE,
+PistonMove:PISTON_MOVE,
+FluidFlow:FLUID_FLOW,
+BlockBurn:BLOCK_BURN,
+FireSpread:FIRE_SPREAD,
+BlockGrow:BLOCK_GROW,
+BlockSpread:BLOCK_SPREAD,
+LeavesDecay:LEAVES_DECAY,
+BlockForm:BLOCK_FORM,
+BlockFade:BLOCK_FADE,
+EntityChangeBlock:ENTITY_CHANGE_BLOCK,
+BlockFertilize:BLOCK_FERTILIZE,
+MoistureChange:MOISTURE_CHANGE,
+SpongeAbsorb:SPONGE_ABSORB,
+CauldronLevelChange:CAULDRON_LEVEL_CHANGE,
+BlockTeleport:BLOCK_TELEPORT,
+BlockIgnite:BLOCK_IGNITE,
+TntPrime:TNT_PRIME,
+StructureGrow:STRUCTURE_GROW,
+FluidLevelChange:FLUID_LEVEL_CHANGE,
+BlockDispense:BLOCK_DISPENSE,
+FurnaceBurn:FURNACE_BURN,
+BlockCook:BLOCK_COOK,
+Brew:BREW,
+InventoryMoveItem:INVENTORY_MOVE_ITEM,
+NotePlay:NOTE_PLAY,
+BellRing:BELL_RING,
+BlockReceiveGameEvent:BLOCK_RECEIVE_GAME_EVENT,
+BlockExp:BLOCK_EXP,
+PortalCreate:PORTAL_CREATE,
+BlockDropItem:BLOCK_DROP_ITEM,
+CookStart:COOK_START,
+FurnaceExtract:FURNACE_EXTRACT,
+BrewingFuel:BREWING_FUEL,
+InventoryPickupItem:INVENTORY_PICKUP_ITEM,
+BlockDispenseArmor:BLOCK_DISPENSE_ARMOR,
+BlockShearEntity:BLOCK_SHEAR_ENTITY,
+CrafterCraft:CRAFTER_CRAFT,
+CompostItem:COMPOST_ITEM,
+SpawnerSpawn:SPAWNER_SPAWN,
+BeaconEffect:BEACON_EFFECT,
+BlockDispenseLoot:BLOCK_DISPENSE_LOOT,
+VaultChangeState:VAULT_CHANGE_STATE,
+EntityReceiveGameEvent:ENTITY_RECEIVE_GAME_EVENT,
+BlockDamage:BLOCK_DAMAGE,
+BlockDamageAbort:BLOCK_DAMAGE_ABORT,
+BlockCanBuild:BLOCK_CAN_BUILD,
+PlayerHarvestBlock:PLAYER_HARVEST_BLOCK,
+PlayerShearEntity:PLAYER_SHEAR_ENTITY,
+PlayerBedEnter:PLAYER_BED_ENTER,
+PlayerBedLeave:PLAYER_BED_LEAVE,
+ExplosionPrime:EXPLOSION_PRIME,
+EntityPortal:ENTITY_PORTAL,
+PlayerToggle:PLAYER_TOGGLE,
+PlayerSwapHands:PLAYER_SWAP_HANDS,
+PlayerItemDamage:PLAYER_ITEM_DAMAGE,
+PlayerItemBreak:PLAYER_ITEM_BREAK,
+EntityPickupItem:ENTITY_PICKUP_ITEM,
+EntityTeleport:ENTITY_TELEPORT,
+EntityCombust:ENTITY_COMBUST,
+ItemDespawn:ITEM_DESPAWN,
+ItemMerge:ITEM_MERGE,
+EntityResurrect:ENTITY_RESURRECT,
+PlayerItemMend:PLAYER_ITEM_MEND,
+InventoryCreative:INVENTORY_CREATIVE,
+PlayerAnimation:PLAYER_ANIMATION,
+EnchantItem:ENCHANT_ITEM,
+TradeSelect:TRADE_SELECT,
+PlayerTrade:PLAYER_TRADE,
+StonecutterSelect:STONECUTTER_SELECT,
+LoomSelect:LOOM_SELECT,
+PrepareResult:PREPARE_RESULT,
+RecipeDiscover:RECIPE_DISCOVER,
+RecipeBookClick:RECIPE_BOOK_CLICK,
+PrepareEnchant:PREPARE_ENCHANT,
+LecternTake:LECTERN_TAKE,
+BookEdit:BOOK_EDIT,
+PlayerMove:PLAYER_MOVE,
+InventorySearch:INVENTORY_SEARCH,
+ClientOptions:CLIENT_OPTIONS,
+LocaleChange:LOCALE_CHANGE,
+ResourcePackStatus:RESOURCE_PACK_STATUS,
+PlayerInput:PLAYER_INPUT,
+PlayerJump:PLAYER_JUMP,
+PlayerKick:PLAYER_KICK,
+AdvancementCriterion:ADVANCEMENT_CRITERION,
+AdvancementDone:ADVANCEMENT_DONE,
+PlayerOpenSign:PLAYER_OPEN_SIGN,
+PlayerItemCooldown:PLAYER_ITEM_COOLDOWN,
+PlayerLeashEntity:PLAYER_LEASH_ENTITY,
+PlayerUnleashEntity:PLAYER_UNLEASH_ENTITY,
+EntityUnleash:ENTITY_UNLEASH,
+EntityPotionEffect:ENTITY_POTION_EFFECT,
+EntityKnockback:ENTITY_KNOCKBACK,
+EntityDropItem:ENTITY_DROP_ITEM,
+EntityToggleGlide:ENTITY_TOGGLE_GLIDE,
+EntityToggleSwim:ENTITY_TOGGLE_SWIM,
+EntityInteract:ENTITY_INTERACT,
+PlayerItemFrameChange:PLAYER_ITEM_FRAME_CHANGE,
+PlayerNameEntity:PLAYER_NAME_ENTITY,
+PlayerRiptide:PLAYER_RIPTIDE,
+PlayerElytraBoost:PLAYER_ELYTRA_BOOST,
+PlayerArmorChange:PLAYER_ARMOR_CHANGE,
+PlayerSetSpawn:PLAYER_SET_SPAWN,
+PlayerStopUsingItem:PLAYER_STOP_USING_ITEM,
+PotionSplash:POTION_SPLASH,
+LingeringPotionSplash:LINGERING_POTION_SPLASH,
+AreaEffectCloudApply:AREA_EFFECT_CLOUD_APPLY,
+ExpBottle:EXP_BOTTLE,
+FireworkExplode:FIREWORK_EXPLODE,
+EntityPlace:ENTITY_PLACE,
+SheepDyeWool:SHEEP_DYE_WOOL,
+SheepRegrowWool:SHEEP_REGROW_WOOL,
+SlimeSplit:SLIME_SPLIT,
+CreeperPower:CREEPER_POWER,
+PigZap:PIG_ZAP,
+StriderTemperatureChange:STRIDER_TEMPERATURE_CHANGE,
+BatToggleSleep:BAT_TOGGLE_SLEEP,
+PiglinBarter:PIGLIN_BARTER,
+VillagerCareerChange:VILLAGER_CAREER_CHANGE,
+VillagerAcquireTrade:VILLAGER_ACQUIRE_TRADE,
+VillagerReplenishTrade:VILLAGER_REPLENISH_TRADE,
+HorseJump:HORSE_JUMP,
+EntityEnterLoveMode:ENTITY_ENTER_LOVE_MODE,
+EntitySpellCast:ENTITY_SPELL_CAST,
+PlayerChangedMainHand:PLAYER_CHANGED_MAIN_HAND,
+PlayerReadyArrow:PLAYER_READY_ARROW,
+PlayerVelocity:PLAYER_VELOCITY,
+PlayerFlowerPotManipulate:PLAYER_FLOWER_POT_MANIPULATE);
 
 unsafe fn output<T>(out: *mut T, value: Result<T, Status>) -> Status {
     if out.is_null() {
@@ -1157,6 +1490,115 @@ pub(super) unsafe extern "C" fn player_channel(
 ) -> Status {
     channel_context(channel, |ctx, channel| unsafe {
         output(out, ctx.player_channel(player, channel).map(u8::from))
+    })
+}
+pub(super) unsafe extern "C" fn event_blocks(
+    out: *mut abi::BlockPos,
+    capacity: u32,
+    count: *mut u32,
+) -> Status {
+    if count.is_null() {
+        return Status::INVALID;
+    }
+    context(|ctx, _| {
+        let len = match ctx.event_block_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let Ok(total) = u32::try_from(len) else {
+            return Status::INVALID;
+        };
+        unsafe { count.write(total) };
+        if capacity < total {
+            return Status::TOO_OLD;
+        }
+        if len > 0 && out.is_null() {
+            return Status::INVALID;
+        }
+        for index in 0..len {
+            let Some(pos) = ctx.event_block(index) else {
+                return Status::INVALID;
+            };
+            unsafe { out.add(index).write(pos) };
+        }
+        Status::OK
+    })
+}
+pub(super) unsafe extern "C" fn set_event_blocks(
+    blocks: *const abi::BlockPos,
+    count: u32,
+) -> Status {
+    context(|ctx, _| {
+        let len = match ctx.event_block_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let count = count as usize;
+        if count > len || (count > 0 && blocks.is_null()) {
+            return Status::INVALID;
+        }
+        let kept = if count == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(blocks, count) }
+        };
+        ctx.set_event_blocks(kept)
+    })
+}
+pub(super) unsafe extern "C" fn event_amount(out: *mut i32) -> Status {
+    context(|ctx, _| unsafe { output(out, ctx.event_amount()) })
+}
+pub(super) extern "C" fn set_event_amount(value: i32) -> Status {
+    context(|ctx, _| ctx.set_event_amount(value))
+}
+pub(super) unsafe extern "C" fn event_items(
+    out: *mut abi::Item,
+    capacity: u32,
+    count: *mut u32,
+) -> Status {
+    if count.is_null() {
+        return Status::INVALID;
+    }
+    context(|ctx, _| {
+        let len = match ctx.event_item_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let Ok(total) = u32::try_from(len) else {
+            return Status::INVALID;
+        };
+        unsafe { count.write(total) };
+        if capacity < total {
+            return Status::TOO_OLD;
+        }
+        if len > 0 && out.is_null() {
+            return Status::INVALID;
+        }
+        for index in 0..len {
+            let Some(item) = ctx.event_item(index) else {
+                return Status::INVALID;
+            };
+            unsafe { out.add(index).write(item) };
+        }
+        Status::OK
+    })
+}
+pub(super) unsafe extern "C" fn set_event_items(items: *const abi::Item, count: u32) -> Status {
+    context(|ctx, _| {
+        let len = match ctx.event_item_count() {
+            Ok(len) => len,
+            Err(status) => return status,
+        };
+        let count = count as usize;
+        if count > len || (count > 0 && items.is_null()) {
+            return Status::INVALID;
+        }
+        let next = if count == 0 {
+            &[][..]
+        } else {
+            unsafe { std::slice::from_raw_parts(items, count) }
+        };
+        ctx.set_event_items(next)
     })
 }
 pub(super) extern "C" fn run_async(task: abi::Task) -> Status {

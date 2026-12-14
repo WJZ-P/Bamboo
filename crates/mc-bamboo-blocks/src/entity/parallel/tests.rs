@@ -4,6 +4,7 @@ use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_protocol::item::ItemStack;
 
 mod batch_view;
+mod ordered_damage;
 mod shared_pickup;
 
 use crate::{
@@ -2809,5 +2810,239 @@ fn piercing_arrow_uses_the_moved_target_for_the_first_and_following_segments() {
         assert!(moved.z > 2.0, "{moved:?}, parallel={parallel}");
         let health = targets.map(|id| world.entity(id).unwrap().kind.mob().unwrap().health);
         assert_eq!(health, [10.0, 7.0, 7.0], "parallel={parallel}");
+    }
+}
+
+#[test]
+fn boat_leash_rotates_with_a_ghast_holder_only() {
+    use crate::entity::mob::{MobType, leash};
+    use mc_bamboo_data::registries::entity_type::OAK_BOAT;
+
+    fn trace(parallel: bool, happy: bool, yaw: f32) -> Vec<Vec3> {
+        let mut level = TestLevel::new();
+        // 只让船跑刻，牵引者停在相邻区块，避免自身转向。
+        // Keep the holder in a frozen adjacent chunk so its yaw cannot change.
+        let frozen = ChunkPos::new(1, 0);
+        level.set_frozen(frozen, true);
+        let blocks = SourceView::new(GatedSource {
+            floor_y: 64,
+            frozen,
+        });
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(16.5, 75.0, 0.5);
+        let mut holder = if happy {
+            Entity::by_mob_type(MobType::HappyGhast, at)
+        } else {
+            Entity::boat(OAK_BOAT, at)
+        };
+        holder.with_mob(|_, mob| mob.no_ai = true);
+        let id = world.spawn_entity(holder);
+        world.with_entity_mut(id, &mut |entity| entity.y_rot = yaw);
+        let uuid = world.entity(id).unwrap().uuid;
+        let mut boat = Entity::boat(OAK_BOAT, Vec3::new(8.5, 75.0, 0.5));
+        boat.with_leashable(|_, b| leash::set_leashed_to(b, id, leash::LeashDelayed::Entity(uuid)));
+        let uid = world.spawn_entity(boat);
+        let mut steps = Vec::new();
+        for _ in 0..4 {
+            if parallel {
+                tick_entities_parallel(&blocks, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let row = world.entity(uid).unwrap();
+            assert!(row.delta.x > 0.0);
+            steps.push(row.delta);
+            if happy {
+                let holder = world.entity(id).unwrap();
+                assert_eq!(holder.kind.mob().unwrap().happy_ghast.leash_holder_time, 5);
+            }
+        }
+        steps
+    }
+    for parallel in [false, true] {
+        assert_eq!(trace(parallel, false, 0.0), trace(parallel, false, 45.0));
+        assert_ne!(trace(parallel, true, 0.0), trace(parallel, true, 45.0));
+    }
+}
+
+#[test]
+fn hanging_bat_keeps_the_old_box_until_its_next_move() {
+    use crate::entity::mob::MobType;
+    for parallel in [false, true] {
+        let mut level = TestLevel::new();
+        level.set(
+            mc_bamboo_core::BlockPos::new(0, 68, 0),
+            BlockState(mc_bamboo_data::blocks::STONE),
+        );
+        let ceiling = SourceView::new(FlatSource {
+            floor_y: 68,
+            facts: ViewFacts::default(),
+        });
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let start = Vec3::new(0.5, 67.0, 0.5);
+        let mut bat = Entity::by_mob_type(MobType::Bat, start);
+        bat.with_mob(|_, mob| mob.no_ai = true);
+        let uid = world.spawn_entity(bat);
+        for tick in 0..3 {
+            if tick == 2 {
+                world.with_entity_mut(uid, &mut |e| e.kind.mob_mut().unwrap().no_ai = false);
+            }
+            if parallel {
+                tick_entities_parallel(&ceiling, &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let bat = world.entity(uid).unwrap();
+            let height = f64::from(bat.dimensions.1);
+            assert_eq!(bat.position.y, 68.0 - height);
+            let y = if tick < 2 { start.y } else { bat.position.y };
+            assert_eq!(bat.bounding_box().min_y, y);
+            assert_eq!(
+                world
+                    .level()
+                    .entity_public(uid)
+                    .unwrap()
+                    .bounding_box()
+                    .min_y,
+                y
+            );
+            assert_eq!(bat.make_bounding_box_at(bat.position).min_y, bat.position.y);
+        }
+    }
+}
+
+#[test]
+fn trader_llama_checks_the_remaining_lead_after_base_tick() {
+    use crate::entity::mob::{MobType, leash};
+    for parallel in [false, true] {
+        for (holder_kind, distance, tame, separate, expected) in [
+            (MobType::WanderingTrader, 3.0, false, false, 122),
+            (MobType::WanderingTrader, 49.0, false, false, 6),
+            (MobType::WanderingTrader, 49.0, false, true, 6),
+            (MobType::Cow, 3.0, false, false, 7),
+            (MobType::Cow, 49.0, true, false, 7),
+        ] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut llama = Entity::by_mob_type(MobType::TraderLlama, Vec3::new(0.5, 65.0, 0.5));
+            llama.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.trader_llama.despawn_delay = 7;
+                mob.equine.as_mut().unwrap().tame = tame;
+            });
+            let uid = world.spawn_entity(llama);
+            let mut holder = Entity::by_mob_type(holder_kind, Vec3::new(0.5 + distance, 65.0, 0.5));
+            holder.with_mob(|_, mob| {
+                mob.no_ai = true;
+                mob.wandering_trader.despawn_delay = 123;
+            });
+            let id = world.spawn_entity(holder);
+            let uuid = world.entity(id).unwrap().uuid;
+            world.with_entity_mut(uid, &mut |e| {
+                e.with_mob(|_, mob| {
+                    leash::set_leashed_to(mob, id, leash::LeashDelayed::Entity(uuid))
+                });
+            });
+            let _remote = separate.then(|| {
+                world
+                    .level_mut()
+                    .entities_table_mut()
+                    .split_off(&[ChunkPos::new(3, 0)].into(), 7)
+                    .unwrap()
+            });
+            if parallel {
+                tick_entities_parallel(&flat_blocks(), &mut world, &InlineExecutor);
+            } else {
+                world.tick_entities();
+            }
+            let llama = world.entity(uid).unwrap();
+            let mob = llama.kind.mob().unwrap();
+            assert_eq!(leash::is_leashed(mob), distance < 12.0);
+            assert_eq!(
+                mob.trader_llama.despawn_delay, expected,
+                "{parallel} {holder_kind:?} {distance} {separate}"
+            );
+        }
+    }
+}
+
+/// 船上的狐狸吃下紫颂果，在自己的 tick 里 `stopRiding` 后随机传送：`rideTick` 末尾的
+/// `isPassenger()` 为假，不再按船定位；船的名单落地时摘掉它。两个驱动结果一样。
+///
+/// A fox in a boat eats a chorus fruit, stops riding in its own tick and teleports: the
+/// trailing `isPassenger()` of `rideTick` is false, so it is not positioned at the boat, and
+/// the boat's list drops it when the command lands. Both drivers agree.
+#[test]
+fn a_rider_teleporting_off_in_its_tick_is_not_pulled_back() {
+    use crate::entity::mob::MobType;
+    use mc_bamboo_protocol::packet::play::EquipmentSlot;
+
+    fn setup(level: &mut TestLevel) -> (i32, i32) {
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let at = Vec3::new(0.5, 65.0, 0.5);
+        let boat = world.spawn_entity(Entity::boat(
+            mc_bamboo_data::registries::entity_type::OAK_BOAT,
+            at,
+        ));
+        let fox = world.spawn_entity(Entity::by_mob_type(MobType::Fox, at));
+        world.with_entity_mut(fox, &mut |entity| {
+            entity.on_ground = true;
+            if let Some(mob) = entity.kind.mob_mut() {
+                mob.fox.ticks_since_eaten = 600;
+                mob.equipment.set(
+                    EquipmentSlot::MainHand,
+                    ItemStack::new(mc_bamboo_data::items::CHORUS_FRUIT, 1),
+                );
+            }
+        });
+        assert!(world.start_riding(fox, boat));
+        (boat, fox)
+    }
+    fn outcome(level: &mut TestLevel, boat: i32, fox: i32) -> (Vec<i32>, Option<i32>, Vec3) {
+        let mut ticks = BlockTicks::new();
+        let world = World::new(level, &mut ticks);
+        let passengers = world.entity(boat).expect("船").passengers.to_vec();
+        let fox = world.entity(fox).expect("狐狸");
+        (passengers, fox.vehicle, fox.position)
+    }
+
+    let mut ticks = BlockTicks::new();
+    let mut precise = TestLevel::new();
+    let (boat, fox) = setup(&mut precise);
+    World::new(&mut precise, &mut ticks).tick_entities();
+    let expected = outcome(&mut precise, boat, fox);
+    assert!(expected.0.is_empty(), "{expected:?}");
+    assert_eq!(expected.1, None);
+    let boat_at = World::new(&mut precise, &mut ticks)
+        .entity(boat)
+        .expect("船")
+        .position;
+    assert_ne!(expected.2, boat_at, "传送走了");
+
+    for threads in [1, 2] {
+        let executor = WorkerPool::new("chorus", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&flat_blocks(), &mut world, &executor);
+        }
+        assert_eq!(
+            outcome(&mut level, boat, fox),
+            expected,
+            "threads {threads}"
+        );
     }
 }

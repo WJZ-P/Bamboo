@@ -1,11 +1,14 @@
 //! 铁傀儡：官方 `AbstractGolem` → `IronGolem`，实现 `NeutralMob`。
 //!
-//! 村庄相关（村民召唤、送花、回村、村庄巡逻）这一期不做；对应的目标仍按官方优先级
-//! 占位，保持注册顺序。`playerCreated` 的傀儡不主动打玩家，所有傀儡都不打苦力怕。
+//! 村庄相关的目标（`DefendVillageTargetGoal`、`OfferFlowerGoal`、回村、村庄巡逻）在
+//! [`super::golem_goals`]；村民召唤铁傀儡在 [`super::villager`]。`playerCreated` 的傀儡
+//! 不主动打玩家，所有傀儡都不打苦力怕。
 //!
 //! Iron golems: vanilla `AbstractGolem` → `IronGolem`, implementing `NeutralMob`.
-//! Village behaviour is out of scope; its goals keep their vanilla registration
-//! slots. A player-created golem never targets players, and no golem targets creepers.
+//! The village goals (defending the village, offering flowers, returning to and
+//! strolling through the village) live in [`super::golem_goals`]; villagers summon
+//! golems in [`super::villager`]. A player-created golem never targets players, and
+//! no golem targets creepers.
 
 use mc_bamboo_core::Vec3;
 use mc_bamboo_data::{

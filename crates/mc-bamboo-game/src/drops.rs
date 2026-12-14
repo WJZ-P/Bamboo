@@ -109,7 +109,12 @@ fn stop_emptied_use(player: &mut crate::player::Player) {
 /// 创造模式把物品拖出界面。限流没过才生成实体。
 ///
 /// Creative mode dragging a stack outside the screen. An entity is spawned only under the throttle.
-pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: ItemStack) {
+pub(crate) fn creative_drop_outside(
+    region: &mut Region,
+    id: PlayerId,
+    slot: i16,
+    stack: ItemStack,
+) {
     if stack.is_empty() {
         return;
     }
@@ -118,6 +123,17 @@ pub(crate) fn creative_drop_outside(region: &mut Region, id: PlayerId, stack: It
             return;
         };
         if player.game_mode != GameMode::Creative || player.drop_spam >= CREATIVE_DROP_THRESHOLD {
+            return;
+        }
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CREATIVE) != 0
+            && crate::plugin::inventory_creative(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                slot,
+                &stack,
+            )
+        {
             return;
         }
         if region.hook_mask & (1 << mc_bamboo_plugin::abi::ITEM_DROP) != 0
@@ -288,8 +304,11 @@ fn slime_touch(region: &mut Region, id: PlayerId, slime: mc_bamboo_blocks::entit
     }
 }
 
-/// 推动吞了方块的硫磺立方体并结算接触伤害。
-/// Push a loaded sulfur cube and apply contact damage.
+/// `SulfurCube.playerTouch`：吞了方块的方块怪被玩家挤开（`playerPush`），挤到了再烫玩家
+/// （HOT 原型的 `applyContactDamage`）。
+///
+/// `SulfurCube.playerTouch`: a cube holding a block is squeezed away by the player
+/// (`playerPush`), then burns the player when squeezed (the HOT `applyContactDamage`).
 fn sulfur_cube_touch(region: &mut Region, id: PlayerId, cube: mc_bamboo_blocks::entity::EntityUid) {
     let alive = region
         .players
@@ -481,15 +500,14 @@ fn pickup_for(region: &mut Region, id: PlayerId) {
                 inventory::send_slot(player, &mut region.links, slot);
             }
         }
-        let shown = region
-            .edit_entity(entity_id, |entity| {
-                mc_bamboo_blocks::entity::take_stack(entity, left)
-            })
-            .unwrap_or(0);
-        entity_tracking::broadcast_take(region, entity_id, id, shown);
-        // 拿空了就 `discard`：和官方一样当场离表（`EntityStore::with_mut`），这一拍不再 tick。
-        // An emptied stack is discarded and, as in vanilla, leaves the table at once
-        // (`EntityStore::with_mut`) without ticking again this tick.
+        let empty = left.is_empty();
+        entity_tracking::broadcast_take(region, entity_id, id, original);
+        region.edit_entity(entity_id, |entity| {
+            mc_bamboo_blocks::entity::take_stack(entity, left);
+        });
+        if empty {
+            entity_tracking::remove_tracked(region, entity_id);
+        }
     }
     // 官方 `Player.aiStep` 把经验球单独收集起来，最后只碰一颗：
     // `Util.getRandom(list, this.random)` 在名单非空时取一次 `nextInt(size)`。
@@ -562,6 +580,7 @@ fn pickup_arrow(
     }
     entity_tracking::broadcast_take(region, uid, id, 1);
     region.edit_entity(uid, |entity| entity.removed = true);
+    entity_tracking::remove_tracked(region, uid);
 }
 
 fn changed_slots(before: &[ItemStack], inventory: &Inventory) -> Vec<usize> {

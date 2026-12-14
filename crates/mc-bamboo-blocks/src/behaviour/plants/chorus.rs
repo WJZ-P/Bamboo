@@ -77,6 +77,9 @@ impl Behaviour for ChorusFlower {
             && all_neighbors_empty(world, above, None)
             && world.is_empty_block(above.above())
         {
+            if world.vetoes_grow(above, state.default_state().with(AGE_5, age)) {
+                return;
+            }
             become_plant(plant, world, pos);
             place_grown_flower(state, world, above, age);
         } else if age < DEAD_AGE - 1 {
@@ -128,6 +131,7 @@ fn branch(
         if world.is_empty_block(target)
             && world.is_empty_block(target.below())
             && all_neighbors_empty(world, target, Some(direction.opposite()))
+            && !world.vetoes_spread(pos, target, flower.default_state().with(AGE_5, age + 1))
         {
             place_grown_flower(flower, world, target, age + 1);
             branched = true;

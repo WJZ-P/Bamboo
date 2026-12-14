@@ -126,7 +126,7 @@
 | `killed_by_arrow` | 已接 | `Effect::KilledByArrow`：箭击杀实体时回传射手、受击者类型与武器 |
 | `item_durability_changed` | 已接 | `durability::run` 比较两只手前后的 `damage` 值 |
 | `fall_from_height` | 已接 | `player_environment::on_land`：落地时按下落距离与起点 y 触发 |
-| `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_before_entities`：玩家收下掉落物时触发 |
+| `thrown_item_picked_up_by_player` | 已接 | `drops::pickup_nearby`：玩家收下掉落物时触发 |
 | `thrown_item_picked_up_by_entity` | 已接 | `LivingEntity.onItemPickup`：生物或玩家捡起玩家亲手扔出的物品，给扔出者检查掉落物和拾取实体 |
 | `summoned_entity` | 已接 | `Effect::SummonedEntity`：南瓜图案生成铁 / 雪 / 铜傀儡（5 格）、凋灵头图案（50 格） |
 | `target_hit` | 已接 | `Effect::TargetBlockHit`：玩家的弹射物打中标靶时带信号强度和弹射物 |

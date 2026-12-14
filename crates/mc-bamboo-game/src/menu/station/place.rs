@@ -598,9 +598,12 @@ pub(crate) fn place_in_inventory(
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let mut station = Station::from_player(player);
+        let mut station = Station::from_player(player, region.hook_mask);
         station.set_limited(limited.as_ref());
         let action = station.place_recipe(recipe, use_max_items);
+        if matches!(station.preview, super::Preview::Pending(_)) {
+            station.finish_preview(&mut region.plugins, region.global.time.0, player);
+        }
         let immediate = std::mem::take(&mut station.packets);
         station.broadcast();
         let later = std::mem::take(&mut station.packets);
@@ -675,6 +678,11 @@ fn place_on_station(
     // which never reads map scales, and placing never leaves a map-extending grid. So
     // placing only touches this island.
     let action = station.place_recipe(recipe, use_max_items);
+    if matches!(station.preview, super::Preview::Pending(_))
+        && let Some(player) = region.players.get(&id)
+    {
+        station.finish_preview(&mut region.plugins, region.global.time.0, player);
+    }
     let immediate = std::mem::take(&mut station.packets);
     if let Some(player) = region.players.get_mut(&id) {
         station.write_player(&mut player.inventory);

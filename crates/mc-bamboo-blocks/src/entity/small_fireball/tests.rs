@@ -69,6 +69,39 @@ fn a_fireball_hitting_a_wall_sets_fire_outside_the_face() {
     );
 }
 
+#[test]
+fn blaze_fireball_combust_veto_preserves_damage_and_freeze() {
+    use crate::entity::{
+        hooks::{COMBUST, CombustCause, testing},
+        mob::MobType,
+    };
+    let mut level = TestLevel::new();
+    let sink = testing::listen(&mut level, COMBUST, true);
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let at = Vec3::new(0.5, 65.0, 0.5);
+    let blaze = world.spawn_entity(Entity::by_mob_type(MobType::Blaze, at));
+    let mut cow = Entity::cow(at);
+    cow.with_mob(|_, m| m.ticks_frozen = 8);
+    let victim = world.spawn_entity(cow);
+    let fireball = world.spawn_small_fireball(&FireballShot {
+        owner: Some(blaze),
+        ..shot(at, Vec3::new(1.0, 0.0, 0.0))
+    });
+    let mut fire = world.entity(fireball).unwrap();
+    hit_entity(&mut fire, &mut world, victim, false, Some(blaze));
+    let target = world.entity(victim).unwrap();
+    let mob = target.kind.mob().unwrap();
+    assert_eq!(
+        (mob.health, mob.ticks_frozen, target.remaining_fire_ticks),
+        (5.0, 8, 0)
+    );
+    assert_eq!(
+        *sink.ignitions.lock().unwrap(),
+        [(victim, CombustCause::Fireball, Some(fireball), 100)]
+    );
+}
+
 /// 打中生物：先点燃 5 秒，再打 5 点 `unattributed_fireball`。
 ///
 /// A mob hit ignites it for five seconds, then deals 5 `unattributed_fireball` damage.

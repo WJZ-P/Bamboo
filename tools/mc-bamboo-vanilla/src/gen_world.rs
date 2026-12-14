@@ -49,7 +49,7 @@ const USAGE: &str = "usage: gen-world <java> [--seeds N] [--chunks N] [--salt S]
      [--chunks-file PATH] [--show N] [--level-type normal|large_biomes|amplified] \
      [--dimension overworld|nether|end] \
      [--break-self-test] \
-     [--through features [--structures] [--feature-types IDS | --types IDS | --all-features] \
+     [--through features [--structures [--structure-mobs]] [--feature-types IDS | --types IDS | --all-features] \
       [--steps MASK] [--coverage] [--break-type KIND] [--break-heightmap FIELD:COLUMN] \
       [--structure-types IDS] [--break-structure KIND] [--structure-coverage] \
       [--break-shape-check]]";
@@ -97,6 +97,7 @@ struct Options {
     /// `applyBiomeDecoration`，游戏侧同步打开 `generate_structures`。
     /// Turn vanilla structures on, on both sides of the comparison.
     structures: bool,
+    structure_mobs: bool,
     /// 带结构模式下的覆盖统计：打印每种结构放置的结构件数与方块数。
     /// Print per-structure piece / block counts in structures mode.
     structure_coverage: bool,
@@ -137,6 +138,7 @@ impl Options {
             break_type: None,
             break_heightmap: None,
             structures: false,
+            structure_mobs: false,
             structure_coverage: false,
             break_structure: None,
             break_shape_check: false,
@@ -280,6 +282,15 @@ impl Options {
                     // 只用来做改坏确认，不能把结构件之外的地物一起关掉。
                     options.feature_types = Some(Vec::new());
                 }
+                "--structure-mobs" => {
+                    if !options.structures {
+                        return Err(
+                            "--structure-mobs requires --through features --structures".to_owned()
+                        );
+                    }
+                    options.structure_mobs = true;
+                    options.forwarded.push(arg.to_owned());
+                }
                 "--structure-coverage" => {
                     if !options.features {
                         return Err("--structure-coverage requires --through features".to_owned());
@@ -379,8 +390,8 @@ struct Stats {
     /// 比较过的 `PostProcessing` packed short 条数。
     /// Packed-short entries compared in `PostProcessing`.
     post_processing: u64,
-    /// 比较过的生成期实体（下界 / 末地）。
-    /// Generation-time entities compared (nether / end).
+    /// 比较过的生成期实体。
+    /// Generation-time entities compared.
     entities: u64,
     /// 下界生成期刷怪比较过的区块数和放下的生物数。
     /// Nether world-generation spawning: chunks compared and mobs placed.
@@ -453,6 +464,7 @@ pub fn run_with_queries(
         break_type: options.break_type.clone(),
         break_heightmap: options.break_heightmap,
         structures: options.structures,
+        structure_mobs: options.structure_mobs,
         structure_coverage: options.structure_coverage,
         break_structure: options.break_structure.clone(),
         break_shape_check: options.break_shape_check,
@@ -509,6 +521,7 @@ struct Report {
     /// 带结构对拍：Java 侧与游戏侧都开结构。
     /// Structures mode: both sides enable structures.
     structures: bool,
+    structure_mobs: bool,
     /// 打印每种结构放置的结构件数与方块数。
     /// Print per-structure piece / block counts.
     structure_coverage: bool,
@@ -856,7 +869,7 @@ impl Report {
                 }
                 _ => None,
             };
-            return self.on_dimension_features(dimension, (seed, x, z), chunks, gen_spawn);
+            return self.on_dimension_features(dimension, (seed, x, z), chunks, gen_spawn, value);
         }
 
         let mut config = game_config_for_features(self.level_type, seed);
@@ -902,7 +915,7 @@ impl Report {
         }
         mc_bamboo_worldgen::perf::set_heightmap_break(None);
         mc_bamboo_worldgen::structure::place_step::set_skip_shape_check(false);
-        if self.break_self_test {
+        if self.break_self_test && !self.structure_mobs {
             // 自检：把九宫格第一格的第一个方块改成岩浆，确认下面会报不一致。
             // Self-test: corrupt one block so the comparison must report a mismatch.
             result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
@@ -957,6 +970,20 @@ impl Report {
             return Err(format!(
                 "features seed {seed} ({x},{z}): bamboo reported unsupported features"
             ));
+        }
+        if self.structure_mobs {
+            let (kept, entries) = mc_bamboo_game::worldgen_finalize::structure_entity_entries(
+                &config,
+                x,
+                z,
+                &result.entities,
+                &result.template_entities,
+            );
+            if !kept.is_empty() {
+                return Err(format!("unhandled structure mobs at ({x},{z}): {kept:?}"));
+            }
+            self.compare_structure_mobs(value, &config, &entries)?;
+            self.stats.entities += entries.len() as u64;
         }
         self.stats.chunks += 1;
         if self.structure_coverage {
@@ -1092,6 +1119,7 @@ impl Report {
         (seed, x, z): (i64, i32, i32),
         chunks: &[Value],
         value_gen_spawn: Option<(&Value, i64)>,
+        value: &Value,
     ) -> Result<(), String> {
         let ore_only = ["minecraft:ore".to_owned()];
         let selectors: Option<Vec<String>> = match &self.feature_types {
@@ -1162,7 +1190,7 @@ impl Report {
                 &result.blocks[4],
             )?;
         }
-        if break_self_test {
+        if break_self_test && !self.structure_mobs {
             result.blocks[0][0][0] = mc_bamboo_data::blocks::LAVA;
         }
         // 这一中心 FEATURES 放下的模板实体，经游戏同一份代码跑完 `finalizeSpawn(STRUCTURE)`。
@@ -1174,6 +1202,23 @@ impl Report {
             z,
             &result.template_entities,
         );
+        if self.structure_mobs {
+            if result.entities.is_empty() {
+                self.compare_structure_mobs(value, &config, &template_entries)?;
+            } else {
+                let (kept, entries) = mc_bamboo_game::worldgen_finalize::structure_entity_entries(
+                    &config,
+                    x,
+                    z,
+                    &result.entities,
+                    &result.template_entities,
+                );
+                if !kept.is_empty() {
+                    return Err(format!("unhandled structure mobs at ({x},{z}): {kept:?}"));
+                }
+                self.compare_structure_mobs(value, &config, &entries)?;
+            }
+        }
         self.stats.chunks += 1;
         for (index, chunk) in chunks.iter().enumerate() {
             let dz = index as i32 / 3 - 1;
@@ -1238,6 +1283,78 @@ impl Report {
                 &template_entries,
             )?;
         }
+        Ok(())
+    }
+
+    fn compare_structure_mobs(
+        &mut self,
+        value: &Value,
+        config: &WorldGenConfig,
+        entries: &[mc_bamboo_nbt::Tag],
+    ) -> Result<(), String> {
+        use mc_bamboo_data::spawning::MobCategory;
+        use mc_bamboo_game::structure_spawn::override_at_indexed_for_bench;
+
+        let (seed, x, z) = line_key(value)?;
+        let rows = value["structureMobs"]
+            .as_array()
+            .ok_or("missing structureMobs")?;
+        let mut official = Vec::new();
+        let mut kinds = Vec::new();
+        for row in rows {
+            let tag = mc_bamboo_nbt::parse_snbt(row.as_str().ok_or("bad mob row")?)
+                .map_err(|e| format!("invalid structure mob {row}: {e}"))?;
+            kinds.push(mob_label(&tag));
+            official.push(structure_mob(&tag)?);
+        }
+        let mut ours = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if self.break_self_test && index == 0 {
+                let mut broken = entry.clone();
+                if let mc_bamboo_nbt::Tag::Compound(fields) = &mut broken {
+                    fields.retain(|(key, _)| key != "PersistenceRequired");
+                }
+                ours.push(structure_mob(&broken)?);
+            } else {
+                ours.push(structure_mob(entry)?);
+            }
+        }
+        official.sort();
+        ours.sort();
+        let label = format!("seed {seed} ({x},{z})");
+        println!("structure mobs {label}: {kinds:?}");
+        crate::structure_e2e::check_mob_sample(config, x, z, &kinds, value)?;
+        if official != ours {
+            self.stats.mismatches.push(format!(
+                "mobs {label}: official {official:?}, game {ours:?}"
+            ));
+        }
+        let index = Default::default();
+        let spawns = value["structureSpawns"]
+            .as_array()
+            .ok_or("missing structureSpawns")?;
+        for row in spawns {
+            let coord = |n: usize| {
+                row[n]
+                    .as_i64()
+                    .and_then(|c| i32::try_from(c).ok())
+                    .ok_or("bad spawn position")
+            };
+            let pos = mc_bamboo_core::BlockPos::new(coord(0)?, coord(1)?, coord(2)?);
+            let table = override_at_indexed_for_bench(config, &index, pos, MobCategory::Monster)
+                .ok_or_else(|| format!("missing spawn override {label} at {pos:?}"))?;
+            let ours: Vec<_> = table
+                .iter()
+                .map(|m| [m.entity_type, m.weight, m.min, m.max])
+                .collect();
+            if row[3] != serde_json::json!(ours) {
+                self.stats.mismatches.push(format!(
+                    "spawn override {label} at {pos:?}: official {}, game {ours:?}",
+                    row[3]
+                ));
+            }
+        }
+        println!("structure spawns {label}: {} queries", spawns.len());
         Ok(())
     }
 
@@ -1545,10 +1662,13 @@ impl Report {
                 println!("  {count:10} {kind}");
             }
         }
+        if self.structure_mobs && entities == 0 && block_entities == 0 {
+            return Err("structure mob run compared no entities or spawners".to_owned());
+        }
         if self.break_self_test {
             if mismatches.is_empty() {
                 return Err(
-                    "self-test broke a block but gen-world reported 0 mismatches; \
+                    "self-test changed the fixture but gen-world reported 0 mismatches; \
                             the detector is broken"
                         .to_owned(),
                 );
@@ -1920,10 +2040,8 @@ const BLOCK_ENTITY_DEFAULTS: &[(&str, &str, &str)] = &[
     ("minecraft:hanging_sign", "is_waxed", "0b"),
 ];
 
-/// 方块实体类型（`saveWithFullMetadata` 的 `id`）。
-///
-/// Block-entity type (the `id` from `saveWithFullMetadata`).
-fn block_entity_id(tag: &mc_bamboo_nbt::Tag) -> &str {
+/// 实体或方块实体类型。 Entity or block entity type.
+fn saved_id(tag: &mc_bamboo_nbt::Tag) -> &str {
     let mc_bamboo_nbt::Tag::Compound(entries) = tag else {
         return "";
     };
@@ -1969,7 +2087,7 @@ fn official_constructor_defaults(
     official: &mc_bamboo_nbt::Tag,
     ours: &mut Vec<(String, String)>,
 ) -> Vec<(String, String)> {
-    let id = block_entity_id(official);
+    let id = saved_id(official);
     let mc_bamboo_nbt::Tag::Compound(entries) = official else {
         return Vec::new();
     };
@@ -2318,6 +2436,80 @@ fn tag_field<'a>(tag: &'a mc_bamboo_nbt::Tag, key: &str) -> Option<&'a mc_bamboo
             .map(|(_, value)| value),
         _ => None,
     }
+}
+
+fn mob_label(tag: &mc_bamboo_nbt::Tag) -> String {
+    use mc_bamboo_nbt::Tag;
+    let kind = saved_id(tag).trim_start_matches("minecraft:");
+    if kind == "villager" {
+        let profession = tag_field(tag, "VillagerData").and_then(|t| tag_field(t, "profession"));
+        let age = if matches!(tag_field(tag, "Age"), Some(Tag::Int(n)) if *n < 0) {
+            "child"
+        } else {
+            "adult"
+        };
+        if let Some(Tag::String(job)) = profession {
+            return format!("{kind}/{age}/{}", job.trim_start_matches("minecraft:"));
+        }
+    }
+    kind.to_owned()
+}
+
+/// 结构生物实际存档中的逐项比较键，含装备组件和跟随距离修饰符的精确数值。
+/// Compare saved structure mobs, including item components and exact follow-range modifiers.
+fn structure_mob(tag: &mc_bamboo_nbt::Tag) -> Result<String, String> {
+    use mc_bamboo_nbt::Tag;
+    let mut fields = Vec::new();
+    for key in [
+        "id",
+        "Pos",
+        "Rotation",
+        "Health",
+        "LeftHanded",
+        "CanPickUpLoot",
+        "PersistenceRequired",
+        "equipment",
+        "drop_chances",
+        "Age",
+        "IsBaby",
+        "PlayerCreated",
+        "VillagerData",
+        "VillagerDataFinalized",
+        "variant",
+        "sound_variant",
+        "CanJoinRaid",
+        "PatrolLeader",
+        "Patrolling",
+        "Brain",
+        "DuplicationCooldown",
+        "AttachFace",
+        "Peek",
+        "Color",
+        "CollarColor",
+        "Passengers",
+    ] {
+        if let Some(value) = tag_field(tag, key) {
+            fields.push((key.to_owned(), value.clone()));
+        }
+    }
+    let Some(Tag::List(attributes)) = tag_field(tag, "attributes") else {
+        return Err(format!(
+            "structure mob missing attributes: {}",
+            tag.to_snbt()
+        ));
+    };
+    if saved_id(tag) == "minecraft:shulker" {
+        // 潜影贝不做生成初始化，完整比较属性列表，连意外加上的修饰符也能检出。
+        // Sentries skip spawn initialization. Compare all attributes to catch stray modifiers.
+        fields.push(("attributes".to_owned(), Tag::List(attributes.clone())));
+        return Ok(Tag::Compound(fields).to_snbt());
+    }
+    let range = attributes
+        .iter()
+        .find(|a| saved_id(a) == "minecraft:follow_range")
+        .ok_or_else(|| format!("missing follow range: {}", tag.to_snbt()))?;
+    fields.push(("follow_range".to_owned(), range.clone()));
+    Ok(Tag::Compound(fields).to_snbt())
 }
 
 /// `类型 x y z yRot 细节`，和官方真实实体那一行同样的写法（见 `ChunkgenOracle.recordEntity`）。

@@ -18,6 +18,7 @@ fn empty_run() -> FeatureRun {
         block_entities: Default::default(),
         marks: Default::default(),
         entities: Default::default(),
+        templates: Vec::new(),
         entity_tags: Default::default(),
     }
 }

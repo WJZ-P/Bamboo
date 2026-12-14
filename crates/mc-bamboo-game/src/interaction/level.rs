@@ -41,7 +41,8 @@ fn bump_block_change_stamp(stamp: &std::cell::Cell<u64>) {
 
 /// 一次方块操作借用的 [`Region`](crate::region::Region) 字段。
 pub(crate) struct RegionLevel<'a> {
-    pub(crate) hook_mask: &'a u64,
+    pub(crate) hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub(crate) crafted_maps: &'a mut Vec<(i32, std::sync::Arc<crate::map::MapItemSavedData>)>,
     /// 这个岛持有的龙战的快照（`ServerLevel.getDragonFight()`），没有时 `None`。
@@ -166,7 +167,7 @@ pub(crate) struct RegionLevel<'a> {
 
 /// [`RegionLevel::player_side`]：玩家受伤链路在玩家表之外要用的连接、音效种子和规则。
 pub(crate) struct PlayerSide<'a> {
-    pub(crate) tracking: &'a crate::entity_tracking::EntityTracking,
+    pub(crate) tracking: &'a mut crate::entity_tracking::EntityTracking,
     pub(crate) grid: &'a mut crate::player_grid::PlayerGrid,
     pub(crate) tick: crate::region::RegionTick,
     pub(crate) dimension_requests: &'a mut Vec<crate::dimension_change::DimensionRequest>,
@@ -265,6 +266,7 @@ impl RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -401,6 +403,10 @@ impl RegionLevel<'_> {
 }
 
 impl Level for RegionLevel<'_> {
+    fn locates_structures(&self) -> bool {
+        self.world_gen.generate_structures
+    }
+
     fn player_footing(&self, uid: i32) -> (bool, Option<BlockPos>) {
         self.players
             .get(&PlayerId(uid))
@@ -410,6 +416,60 @@ impl Level for RegionLevel<'_> {
     fn sting_player_now(&mut self, target: i32) {
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
             player.stingers.add();
+        }
+    }
+
+    fn falling_portal_target(
+        &self,
+        kind: mc_bamboo_blocks::portal_travel::PortalKind,
+        passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        use mc_bamboo_blocks::portal_travel::PortalKind;
+        use mc_bamboo_core::DimId;
+        match kind {
+            PortalKind::EndGateway => return Some(self.dimension.dim),
+            PortalKind::Nether => {
+                let to = crate::nether_portal::other_side(self.dimension.dim);
+                return crate::nether_portal::allows_target(self.loot_global, to).then_some(to);
+            }
+            PortalKind::End if self.dimension.dim != DimId::End => return Some(DimId::End),
+            PortalKind::End => {}
+        }
+        let to = self.loot_global.spawn.dim;
+        if to == DimId::Overworld
+            && passengers.iter().any(|&uid| {
+                self.players
+                    .get(&PlayerId(uid))
+                    .is_some_and(|p| !p.carried_save.seen_credits())
+            })
+        {
+            return None;
+        }
+        Some(to)
+    }
+
+    fn has_tracking_players(&self, uid: i32) -> bool {
+        self.player_side
+            .as_ref()
+            .or(self.melee_player_side.as_ref())
+            .is_some_and(|side| side.tracking.has_viewers(uid))
+    }
+
+    fn on_tracking_end(&mut self, uid: i32, effects: &mut Vec<mc_bamboo_blocks::Effect>) {
+        // 不提前取走离场事件。只有发包时才消费它们，未交付的效果仍可在同步时补发。
+        // Leave events in the store until delivery so sync can still flush an unconsumed batch.
+        if effects.is_empty()
+            && let Some(side) = self
+                .player_side
+                .as_mut()
+                .or(self.melee_player_side.as_mut())
+            && !self.entities.has_departed_events(uid)
+        {
+            side.tracking.remove(uid, side.links);
+        } else {
+            // 方块和命令的世界没有借连接，第一条效果也要排入移除。
+            // Block and command worlds borrow no links, even for the first effect.
+            effects.push(mc_bamboo_blocks::Effect::EndTracking(uid));
         }
     }
 
@@ -651,6 +711,16 @@ impl Level for RegionLevel<'_> {
                 &crate::player_move::PlayerBlocks::new(&self.chunks, self.block_entities),
             )
         })
+    }
+
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        for p in self.players.values() {
+            visit(
+                p.join_order,
+                p.position(),
+                p.game_mode == GameMode::Spectator,
+            );
+        }
     }
 
     fn for_each_player(&self, visit: &mut dyn FnMut(&mc_bamboo_blocks::entity::ctx::PlayerView)) {
@@ -987,46 +1057,21 @@ impl Level for RegionLevel<'_> {
     }
 
     fn trial_spawner_eject_reward(&mut self, pos: BlockPos, loot_table: &str) -> bool {
-        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
-            return false;
-        };
-        let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-        let mut params = mc_bamboo_loot::LootParams::new(0.0);
-        params.level = Some(&level);
-        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
-        // 走表的 `random_sequence`，不消耗 `level.random`。
-        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
-        // `random_sequence` instead of consuming `level.random`.
-        let Ok(stacks) = table.get_random_items_with_seed(
-            &params,
-            0,
-            Some(self.loot_sequences),
-            self.random.source(),
-        ) else {
+        let Some(stacks) = self.trial_spawner_reward_items(pos, loot_table) else {
             return false;
         };
         if stacks.is_empty() {
             return false;
         }
         for stack in stacks {
-            let stack = crate::loot_stacks::loot_stack(&stack);
             // `DefaultDispenseItemBehavior.spawnItem(level, stack, 2, UP, atBottomCenterOf(pos).relative(UP, 1.2))`。
             let position = Vec3::new(
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y) + 1.2 - 0.125,
                 f64::from(pos.z) + 0.5,
             );
-            let random = self.random.source();
-            // `spawnItem` 先取 `g = nextDouble * 0.1 + 0.2`，UP 方向 stepX/stepZ 是 0，
-            // 这个值用不上但取数仍要发生。
-            let _g = random.next_double() * 0.1 + 0.2;
-            let spread = 0.017_227_5 * 2.0;
-            let velocity = Vec3::new(
-                random.triangle(0.0, spread),
-                random.triangle(0.2, spread),
-                random.triangle(0.0, spread),
-            );
+            let velocity =
+                mc_bamboo_blocks::behaviour::trial_spawner::reward_velocity(self.random.source());
             let uid = mc_bamboo_blocks::level::LevelEntities::spawn_entity(
                 self,
                 mc_bamboo_blocks::entity::Entity::ground_item(position, stack),
@@ -1036,6 +1081,28 @@ impl Level for RegionLevel<'_> {
             });
         }
         true
+    }
+
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        let Ok(table) = self.loot_global.data.loot.table(loot_table) else {
+            return None;
+        };
+        let level =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let mut params = mc_bamboo_loot::LootParams::new(0.0);
+        params.level = Some(&level);
+        // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
+        // 走表的 `random_sequence`，不消耗 `level.random`。
+        // `TrialSpawner.ejectReward`: `LootTable.getRandomItems(params)` uses the table's
+        // `random_sequence` instead of consuming `level.random`.
+        let stacks = table
+            .get_random_items_with_seed(&params, 0, Some(self.loot_sequences), self.random.source())
+            .ok()?;
+        Some(stacks.iter().map(crate::loot_stacks::loot_stack).collect())
     }
 
     fn vault_players(&self, pos: BlockPos, range: f64) -> Vec<[u8; 16]> {
@@ -1095,6 +1162,58 @@ impl Level for RegionLevel<'_> {
             return Vec::new();
         };
         stacks.iter().map(crate::loot_stacks::loot_stack).collect()
+    }
+
+    /// `Block.dropFromBlockInteractLootTable`：`block_interact` 参数集，没有工具，
+    /// `getRandomItems(params)` 走表自己的随机序列。
+    ///
+    /// The `block_interact` parameter set without a tool; the table's own random sequence.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<i32>,
+    ) -> Vec<ItemStack> {
+        let Ok(table) = self.loot_global.data.loot.table(table) else {
+            return Vec::new();
+        };
+        let block_entity = crate::block_drops::collect_view(
+            self.block_items,
+            self.containers,
+            self.block_entities,
+            state,
+            pos,
+        );
+        let interacting = interacting
+            .and_then(|uid| self.players.get(&PlayerId(uid)))
+            .map(|p| self.player_loot_view(p));
+        let view =
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+        let params = mc_bamboo_loot::LootParams {
+            level: Some(&view),
+            origin: Some(mc_bamboo_loot::Position::new(
+                f64::from(pos.x) + 0.5,
+                f64::from(pos.y) + 0.5,
+                f64::from(pos.z) + 0.5,
+            )),
+            block_state: Some(state),
+            block_entity,
+            interacting_entity: interacting,
+            ..Default::default()
+        };
+        match table.get_random_items_with_seed(
+            &params,
+            0,
+            Some(self.loot_sequences),
+            self.random.source(),
+        ) {
+            Ok(stacks) => stacks.iter().map(crate::loot_stacks::loot_stack).collect(),
+            Err(error) => {
+                tracing::debug!(%error, "skipping block interact loot");
+                Vec::new()
+            }
+        }
     }
 
     fn brush_loot(
@@ -1318,25 +1437,11 @@ impl Level for RegionLevel<'_> {
         special: f32,
         random: &dyn mc_bamboo_blocks::random::RandomSource,
     ) {
-        use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
         if let Some(providers) = self.enchantment_providers() {
             providers.apply("minecraft:mob_spawn_equipment", stack, special, random);
             return;
         }
-        let levels = mc_bamboo_loot::mob_spawn_enchantments(
-            &self.loot_global.data.loot,
-            &game_stack_to_loot(stack),
-            special,
-            random,
-        );
-        if !levels.is_empty() {
-            let mut patch = stack.patch();
-            patch.put(
-                kinds::ENCHANTMENTS,
-                PatchEntry::Set(ComponentValue::Enchantments(levels)),
-            );
-            (stack.added, stack.removed) = patch.to_opaque();
-        }
+        enchant_spawn_gear(&self.loot_global.data.loot, stack, special, random);
     }
 
     fn random(&self) -> &LevelRandom {
@@ -1822,6 +1927,7 @@ impl Level for RegionLevel<'_> {
         let side = self.player_side.as_mut()?;
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1868,6 +1974,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -1912,6 +2019,7 @@ impl Level for RegionLevel<'_> {
         };
         let mut parts = crate::player_hurt::HurtParts {
             hook_mask: self.hook_mask,
+            extended_hooks: self.extended_hooks,
             plugins: self.plugins,
             now: &self.loot_global.time.0,
             dim: self.dimension.dim,
@@ -2004,12 +2112,16 @@ impl Level for RegionLevel<'_> {
         true
     }
 
-    fn lightning_fire_player_now(&mut self, target: mc_bamboo_blocks::entity::EntityUid) -> bool {
+    fn lightning_fire_player_now(
+        &mut self,
+        target: mc_bamboo_blocks::entity::EntityUid,
+        bolt: mc_bamboo_blocks::entity::EntityUid,
+    ) -> bool {
         if self.player_side.is_none() {
             return false;
         }
         if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
-            crate::player_environment::lightning_fire(player);
+            crate::player_environment::lightning_fire(player, &self.entities.hooks, bolt);
         }
         true
     }
@@ -2028,6 +2140,7 @@ impl Level for RegionLevel<'_> {
         }
         let id = PlayerId(target);
         if crate::player_effects::give_in(
+            &self.entities.hooks,
             self.players.players_mut(),
             side.links,
             id,
@@ -2138,6 +2251,20 @@ impl Level for RegionLevel<'_> {
     /// `BiomeManager.getNoiseBiomeAtPosition(pos)`: the quart containing the cell.
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         self.biomes().noise_biome_at(pos) as i32
+    }
+
+    fn known_container(&self, pos: BlockPos) -> bool {
+        matches!(
+            crate::container::kind_in(&self.chunks, pos),
+            Some(
+                ContainerKind::Chest
+                    | ContainerKind::ShulkerBox
+                    | ContainerKind::Barrel
+                    | ContainerKind::Hopper
+                    | ContainerKind::Dropper
+                    | ContainerKind::Dispenser
+            )
+        )
     }
 
     /// `getBlockContainer`：方块是容器时给它建一张槽位表。双箱按 `CompoundContainer`
@@ -2740,31 +2867,13 @@ impl Level for RegionLevel<'_> {
         // `Enderman.dropCustomDeathLoot`: the carried block's table is rolled with a fake
         // silk-touch diamond axe.
         if let Some(carried) = loot.carried {
-            let tool = if let Some(tool) = loot.carried_tool {
-                game_stack_to_loot(&tool)
-            } else {
-                let mut tool =
-                    mc_bamboo_loot::LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
-                if let Some(silk_touch) = mc_bamboo_loot::enchantment_id("minecraft:silk_touch") {
-                    tool.enchant(silk_touch, 1);
-                }
-                tool
-            };
-            let at = mc_bamboo_core::BlockPos::containing(origin);
-            let view =
-                crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
-            let block = mc_bamboo_loot::BlockDropParams {
-                state: carried,
-                pos: (at.x, at.y, at.z),
-                level: &view,
-                block_entity: None,
-                breaker: None,
-                tool: Some(tool),
-                explosion_radius: None,
-                luck: 0.0,
-            };
-            match mc_bamboo_loot::block_drops(
-                &block,
+            // 数据包的 `enderman_loot_drop` 给假斧头附过魔时用它，否则用内置的精准采集钻石斧。
+            // Use the fake axe the data pack's `enderman_loot_drop` enchanted, else the built-in
+            // silk-touch diamond axe.
+            let tool = loot.carried_tool.map(|tool| game_stack_to_loot(&tool));
+            match params.carried_block_drops(
+                carried,
+                tool,
                 Some(self.loot_sequences),
                 self.random.source(),
             ) {
@@ -3316,6 +3425,27 @@ fn describe_player(
         info.looking_at = Some(target.map(Box::new));
     }
     view
+}
+
+/// 运行时和生成区域共用同一附魔提供器，取数跟随调用方的随机源。
+/// Both live and generation regions use the provider with the caller's random source.
+pub(crate) fn enchant_spawn_gear(
+    data: &mc_bamboo_loot::LootData,
+    stack: &mut ItemStack,
+    special: f32,
+    random: &dyn mc_bamboo_blocks::RandomSource,
+) {
+    use mc_bamboo_protocol::components::{ComponentValue, PatchEntry};
+    let levels =
+        mc_bamboo_loot::mob_spawn_enchantments(data, &game_stack_to_loot(stack), special, random);
+    if !levels.is_empty() {
+        let mut patch = stack.patch();
+        patch.put(
+            kinds::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(levels)),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
 }
 
 /// 游戏里的物品堆变成战利品视角。组件不在这里编码：原样带着网络字节走，谓词真的要读

@@ -665,6 +665,9 @@ pub(super) fn interact(
         return Some(MobInteraction::pass());
     }
     if mob.age == 0 && mob.in_love <= 0 {
+        if super::interact::refuses_love(me, mob, req) {
+            return Some(MobInteraction::pass());
+        }
         mob.in_love = 600;
         mob.love_cause = Some(req.player_uuid);
         mob.events.push(MobEvent::Hearts);
@@ -908,7 +911,6 @@ pub(crate) fn apply_pick_up(
         {
             current = ground.stack.clone();
             thrower = ground.thrower;
-            entity.discard();
         }
     });
     // `Panda.pickUpItem`：`onItemPickup`，再 `take(entity, 整堆个数)`，然后才 `discard`。
@@ -931,6 +933,7 @@ pub(crate) fn apply_pick_up(
             taker: me.id,
             amount: current.count,
         });
+        world.remove_entity(item);
     }
     if current != *taken {
         me.with_mob(|_, mob| {

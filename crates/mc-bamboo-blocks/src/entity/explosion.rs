@@ -172,6 +172,7 @@ impl World<'_> {
             .then_some(radius);
         self.interact_with_blocks(
             &mut broken,
+            (center, radius, Some(source.uid)),
             decay,
             Some(source.kind.entity_type()),
             indirect_owner,
@@ -461,6 +462,7 @@ impl World<'_> {
             };
             self.interact_with_blocks(
                 &mut broken,
+                (center, radius, source),
                 decay.then_some(radius),
                 source.map(|_| mc_bamboo_data::registries::entity_type::PLAYER),
                 source,
@@ -468,7 +470,7 @@ impl World<'_> {
             );
         }
         if effect.create_fire {
-            self.create_fire(&broken);
+            self.create_fire(&broken, source);
         }
         (broken.len() as i32, hit_players, radius < 2.0 || !interacts)
     }
@@ -747,6 +749,7 @@ impl World<'_> {
             let decay = decays.then_some(radius);
             self.interact_with_blocks(
                 &mut broken,
+                (center, radius, Some(source.uid)),
                 decay,
                 Some(source.kind.entity_type()),
                 indirect_owner,
@@ -754,7 +757,7 @@ impl World<'_> {
             );
         }
         if fire {
-            self.create_fire(&broken);
+            self.create_fire(&broken, Some(source.uid));
         }
         let silent = matches!(&source.kind, KindPublic::Mob(mob) if mob.silent);
         self.push_effect(Effect::Explode {
@@ -797,23 +800,59 @@ impl World<'_> {
         center: Vec3,
         water_resistance: Option<(BlockPos, f32)>,
     ) {
+        let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
+        damage.position = Some(center);
+        self.explode_sourceless_block(center, 5.0, true, water_resistance, damage);
+    }
+
+    /// `Level.explode(null, null, null, center, power, fire, BLOCK)`：没有来源实体、伤害类型
+    /// `explosion` 的方块爆炸。官方玩法里没有直接这样调用的地方，插件测试夹具用它在指定
+    /// 位置按给定强度引爆；流程和重生锚的爆炸相同。
+    ///
+    /// A sourceless `BLOCK` explosion with `explosion` damage, used by the plugin test
+    /// fixture to blow up a spot at a chosen power; it follows the respawn anchor's flow.
+    pub fn explode_block(&mut self, center: Vec3, power: f32, fire: bool) {
+        let mut damage = DamageSource::environment(DamageKind::Explosion);
+        damage.position = Some(center);
+        self.explode_sourceless_block(center, power, fire, None, damage);
+    }
+
+    /// 没有来源实体的 `BLOCK` 爆炸。`ServerLevel.explode` 里强度小于 2 时是小爆炸。
+    ///
+    /// A sourceless `BLOCK` explosion; `ServerLevel.explode` marks power below 2 as small.
+    fn explode_sourceless_block(
+        &mut self,
+        center: Vec3,
+        power: f32,
+        fire: bool,
+        water_resistance: Option<(BlockPos, f32)>,
+        damage: DamageSource,
+    ) {
         let rules = self.block_game_rules();
         self.game_event_with_entity(crate::game_event::GameEvent::Explode, center, None, None);
         let mut broken =
-            self.calculate_exploded_positions(center, 5.0, water_resistance, None, false);
+            self.calculate_exploded_positions(center, power, water_resistance, None, false);
         let block_count = broken.len() as i32;
-        let mut damage = DamageSource::environment(DamageKind::BadRespawnPoint);
-        damage.position = Some(center);
-        let hit_players = hurt_entities(self, &EntityBlast::sourceless(center, 5.0, damage, true));
-        let decay = rules.block_explosion_drop_decay.then_some(5.0);
-        self.interact_with_blocks(&mut broken, decay, None, None, &damage);
-        self.create_fire(&broken);
+        let hit_players =
+            hurt_entities(self, &EntityBlast::sourceless(center, power, damage, true));
+        let decay = rules.block_explosion_drop_decay.then_some(power);
+        self.interact_with_blocks(
+            &mut broken,
+            (center, power, None),
+            decay,
+            None,
+            None,
+            &damage,
+        );
+        if fire {
+            self.create_fire(&broken, None);
+        }
         self.push_effect(Effect::Explode {
             center,
-            radius: 5.0,
+            radius: power,
             block_count,
             hit_players,
-            is_small: false,
+            is_small: power < 2.0,
             play_sound: true,
             source_type: None,
             style: ExplosionStyle::Default,
@@ -855,6 +894,7 @@ impl World<'_> {
         let decay = rules.block_explosion_drop_decay.then_some(radius);
         self.interact_with_blocks(
             &mut broken,
+            (center, radius, Some(source.uid)),
             decay,
             Some(source.kind.entity_type()),
             None,
@@ -888,7 +928,14 @@ impl World<'_> {
         let hit_players =
             hurt_entities(self, &EntityBlast::sourceless(center, RADIUS, damage, true));
         let decay = rules.block_explosion_drop_decay.then_some(RADIUS);
-        self.interact_with_blocks(&mut broken, decay, None, None, &damage);
+        self.interact_with_blocks(
+            &mut broken,
+            (center, RADIUS, None),
+            decay,
+            None,
+            None,
+            &damage,
+        );
         self.push_effect(Effect::Explode {
             center,
             radius: RADIUS,
@@ -975,8 +1022,10 @@ impl World<'_> {
     }
 
     /// `ServerExplosion.createFire`：每个被炸的格 1/3 概率，格子是空气且下方是完整渲染
-    /// 方块时就放火。
-    fn create_fire(&mut self, broken: &[BlockPos]) {
+    /// 方块时就放火。点火被拒绝的格跳过，随机数照取。
+    ///
+    /// `ServerExplosion.createFire`; a refused ignition skips that cell with the same draws.
+    fn create_fire(&mut self, broken: &[BlockPos], source: Option<EntityUid>) {
         for pos in broken {
             if self.random().next_int(3) != 0 {
                 continue;
@@ -987,7 +1036,16 @@ impl World<'_> {
             if !self.block_state(pos.below()).is_solid_render() {
                 continue;
             }
-            self.set_block_and_update(*pos, BlockState(blocks::FIRE));
+            let fire = BlockState(blocks::FIRE);
+            if self.vetoes_ignition(
+                source,
+                *pos,
+                fire,
+                crate::block_hooks::IgniteCause::Explosion,
+            ) {
+                continue;
+            }
+            self.set_block_and_update(*pos, fire);
         }
     }
 
@@ -1004,14 +1062,31 @@ impl World<'_> {
     /// `Explosion.getIndirectSourceEntity()` and `damage` `ServerExplosion.getDamageSource()`
     /// (a creaking heart removes its protector with it). The shuffle is in place, so
     /// `createFire` later walks the same shuffled order.
+    #[allow(clippy::too_many_arguments)]
     fn interact_with_blocks(
         &mut self,
-        broken: &mut [BlockPos],
+        broken: &mut Vec<BlockPos>,
+        (center, power, source): (Vec3, f32, Option<EntityUid>),
         decay: Option<f32>,
         source_type: Option<i32>,
         indirect_owner: Option<EntityUid>,
         damage: &DamageSource,
     ) {
+        // 世界方块事件：监听方可以删格，拒绝时整次不动方块，后面的 `createFire` 也跟着空列表走。
+        // World block event: listeners may drop cells; a veto leaves every block and the
+        // following `createFire` walks the emptied list.
+        if self.watches(crate::block_hooks::EXPLODE)
+            && self.vetoes(crate::block_hooks::BlockChange::Explode {
+                center,
+                power,
+                source,
+                source_type,
+                blocks: broken,
+            })
+        {
+            broken.clear();
+            return;
+        }
         // `Util.shuffle(toBlow, level.random)`。
         self.random().shuffle(broken);
         // 循环外查一次间接来源玩家，没有特殊方块的爆炸零额外开销。
@@ -1084,12 +1159,24 @@ impl World<'_> {
                     });
                 }
                 if let Some(drop_state) = self.effective_drop_state(state, pos) {
-                    let stacks = match decay {
+                    let mut stacks = match decay {
                         Some(radius) => {
                             self.explosion_block_drops_decayed(drop_state, pos, radius, source_type)
                         }
                         None => self.explosion_block_drops(drop_state, pos, source_type),
                     };
+                    // 世界方块事件按格改掉落，在合并进爆炸的总掉落之前。
+                    // The world block event edits each cell's drops before they merge.
+                    if self.watches(crate::block_hooks::DROP) {
+                        self.adjust_drops(
+                            indirect.player.map(|(uid, _)| uid),
+                            source,
+                            pos,
+                            state,
+                            crate::block_hooks::DropCause::Explosion,
+                            &mut stacks,
+                        );
+                    }
                     for stack in stacks {
                         collect_drop(&mut drops, pos, stack);
                     }
@@ -1098,7 +1185,16 @@ impl World<'_> {
             // `setBlockAndUpdate` 在 `wasExploded` 之前。容器的 `dropContents` 就在这一步取数。
             // `setBlockAndUpdate` runs before `wasExploded`. Container `dropContents` draws here.
             self.set_block_and_update(pos, BlockState::AIR);
-            if was_tnt {
+            // 点燃被拒绝时这格 TNT 已经炸没了，不生成点燃的 TNT。
+            // A refused prime leaves the blasted TNT gone without a primed entity.
+            if was_tnt
+                && !(self.block_game_rules().tnt_explodes
+                    && self.vetoes_prime(
+                        source.or(indirect_owner),
+                        pos,
+                        crate::block_hooks::PrimeCause::Explosion,
+                    ))
+            {
                 self.spawn_short_fuse_tnt_with_owner(pos, indirect.player);
             }
             // `BeehiveBlock.onExplosionHit`：`super.onExplosionHit` 之后激怒附近蜜蜂。刚放出的蜂
@@ -1426,9 +1522,8 @@ pub(crate) fn blast_entities_for_test(
 /// same key (a player's uid is below every entity's, so it leads its section). The oracles'
 /// `MobOracle` / `EntityOracle` query in section order inside explosions as well.
 fn hurt_entities(world: &mut World, blast: &EntityBlast<'_>) -> Vec<(EntityUid, Vec3)> {
-    use super::hooks::{DEATH, HURT};
     let hooks = world.level().entity_hooks();
-    if hooks.mask & (HURT | DEATH | crate::entity::hooks::TARGET) != 0 {
+    if hooks.mask & crate::entity::hooks::DAMAGE_EVENTS != 0 {
         return hooks.clone().scope(|| hurt_entities_inner(world, blast));
     }
     hurt_entities_inner(world, blast)
@@ -2377,6 +2472,101 @@ mod tnt_tests {
         air.retain(|p| *p != pos);
         assert_eq!(rays(blocks::NETHER_PORTAL, true), air);
         assert!(rays(blocks::NETHER_PORTAL, false).contains(&pos));
+    }
+
+    /// 爆炸开始事件在 TNT 自己的刻里问：精确驱动绑了监听位、监听方拒绝时 TNT 消失但不炸
+    /// （牛不掉血、泥土还在、没有爆炸包）；放行或者没绑监听位时照常炸。
+    ///
+    /// The explosion prime event is asked in the TNT's own tick: with the precise drive
+    /// binding the bits and a refusing listener the TNT vanishes without a blast (the cow
+    /// keeps its health, the dirt stays, no packet); allowed or unbound it explodes.
+    #[test]
+    fn a_refused_tnt_prime_vanishes_without_a_blast() {
+        use crate::entity::hooks::{PRIME, testing};
+        let blast = |mask, refuse| {
+            let mut level = TestLevel::new();
+            level.set(BlockPos::new(1, 64, 0), BlockState(blocks::DIRT));
+            let sink = testing::listen(&mut level, mask, refuse);
+            let mut ticks = BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let cow =
+                world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(2.0, 64.0, 0.0)));
+            let before = world
+                .entity(cow)
+                .and_then(|e| e.kind.mob().map(|m| m.health));
+            let mut tnt = Entity::primed_tnt(Vec3::new(0.0, 64.0, 0.0), 0.0);
+            if let crate::entity::EntityKind::Tnt(data) = &mut tnt.kind {
+                data.fuse = 1;
+            }
+            let tnt = world.spawn_entity(tnt);
+            let hooks = world.level().entity_hooks().clone();
+            hooks.scope(|| world.tick_entities());
+            let after = world
+                .entity(cow)
+                .and_then(|e| e.kind.mob().map(|m| m.health));
+            let packets = world
+                .drain_effects()
+                .iter()
+                .filter(|effect| matches!(effect, Effect::Explode { .. }))
+                .count();
+            let gone = world.entity(tnt).is_none();
+            drop(world);
+            (
+                before == after,
+                level.get(BlockPos::new(1, 64, 0)).is_air(),
+                packets,
+                gone,
+                testing::seen(&sink),
+            )
+        };
+        assert_eq!(blast(0, true), (false, true, 1, true, vec![]));
+        assert_eq!(
+            blast(PRIME, true),
+            (true, false, 0, true, vec!["explosion_prime"])
+        );
+        assert_eq!(
+            blast(PRIME, false),
+            (false, true, 1, true, vec!["explosion_prime"])
+        );
+    }
+
+    /// TNT 矿车引信烧完时问：拒绝时照 Paper 熄掉引信（-1），矿车留着。
+    ///
+    /// A TNT minecart asks when its fuse runs out: refused, the fuse goes out (-1) and the
+    /// cart stays, as in Paper.
+    #[test]
+    fn a_refused_tnt_minecart_keeps_its_cart() {
+        use crate::entity::hooks::{PRIME, testing};
+        use crate::entity::minecart::MinecartKind;
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        let sink = testing::listen(&mut level, PRIME, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cart = Entity::minecart(MinecartKind::Tnt, Vec3::new(0.5, 64.0, 0.5));
+        if let crate::entity::EntityKind::Minecart(data) = &mut cart.kind {
+            data.fuse = 0;
+        }
+        let cart = world.spawn_entity(cart);
+        let hooks = world.level().entity_hooks().clone();
+        hooks.scope(|| world.tick_entities());
+        let fuse = world.entity(cart).and_then(|e| match &e.kind {
+            crate::entity::EntityKind::Minecart(data) => Some(data.fuse),
+            _ => None,
+        });
+        assert_eq!(fuse, Some(-1));
+        assert!(
+            !world
+                .drain_effects()
+                .iter()
+                .any(|effect| matches!(effect, Effect::Explode { .. }))
+        );
+        drop(world);
+        assert_eq!(testing::seen(&sink), vec!["explosion_prime"]);
     }
 
     /// TNT 也伤生物：爆炸范围内的牛掉血，并被推开（速度变了）。

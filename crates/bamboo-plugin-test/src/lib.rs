@@ -388,20 +388,72 @@ impl World {
 
     /// 用指定方块的默认状态布置主世界，必要时推进刻以加载区块。
     /// Set up the overworld with a default block state, advancing ticks to load the chunk if needed.
-    pub fn set_block(&mut self, [x, y, z]: [i32; 3], name: &str) -> bool {
+    pub fn set_block(&mut self, at: [i32; 3], name: &str) -> bool {
         let Some(block) = mc_bamboo_data::block_by_name(name) else {
             return false;
         };
-        if !(-29_999_984..29_999_984).contains(&x)
-            || !(-64..320).contains(&y)
-            || !(-29_999_984..29_999_984).contains(&z)
-        {
+        let Some(pos) = overworld_pos(at) else {
             return false;
-        }
-        self.harness
-            .set_block(BlockPos::new(x, y, z), block.default_state);
+        };
+        self.harness.set_block(pos, block.default_state);
         self.collect_output();
         true
+    }
+
+    /// 对主世界一格强制跑一次随机刻：先是方块的，再是流体的，和服务端随机刻选中这一格时一样。
+    /// 生长、蔓延、树叶消失、耕地湿度、岩浆点火等事件因此可以在测试里触发。必要时加载区块。
+    ///
+    /// Force one random tick on an overworld cell, block first and then fluid, as when the
+    /// server's random tick picks it. Growth, spread, leaf decay, moisture and lava ignition
+    /// events can be driven this way. Loads the chunk when needed.
+    pub fn random_tick(&mut self, at: [i32; 3]) -> bool {
+        let Some(pos) = overworld_pos(at) else {
+            return false;
+        };
+        let ticked = self.harness.random_tick(pos);
+        self.collect_output();
+        ticked
+    }
+
+    /// 在主世界 `center` 引爆一次没有来源实体的方块爆炸，`power` 和 TNT 的 4、苦力怕的 3
+    /// 是同一个量（0 到 127），`fire` 为真时像重生锚那样放火。`BlockExplode` 的来源句柄为零。
+    ///
+    /// Detonate a sourceless block explosion at an overworld `center`. `power` is on the same
+    /// scale as TNT's 4 (0 to 127); `fire` sets fires like a respawn anchor. The
+    /// `BlockExplode` source handle is zero.
+    pub fn explode(&mut self, [x, y, z]: [f64; 3], power: f32, fire: bool) -> bool {
+        if !(power > 0.0 && power <= 127.0) || ![x, y, z].iter().all(|v| v.is_finite()) {
+            return false;
+        }
+        if overworld_pos([x.floor() as i32, y.floor() as i32, z.floor() as i32]).is_none() {
+            return false;
+        }
+        let exploded = self.harness.explode(Vec3::new(x, y, z), power, fire);
+        self.collect_output();
+        exploded
+    }
+
+    /// 给主世界一格接上或断开红石信号：`on` 为真时放红石块，为假时换回空气，都带邻格更新。
+    /// 旁边的活塞在下一刻的方块事件阶段伸出或收回，`PistonMove` 在那时分发。
+    ///
+    /// Power or unpower an overworld cell: `on` places a redstone block, otherwise air, both
+    /// with neighbour updates. An adjacent piston moves in the next tick's block event phase,
+    /// when `PistonMove` is dispatched.
+    pub fn power(&mut self, at: [i32; 3], on: bool) -> bool {
+        let Some(pos) = overworld_pos(at) else {
+            return false;
+        };
+        let name = if on {
+            "minecraft:redstone_block"
+        } else {
+            "minecraft:air"
+        };
+        let Some(block) = mc_bamboo_data::block_by_name(name) else {
+            return false;
+        };
+        let placed = self.harness.place_block(pos, block.default_state);
+        self.collect_output();
+        placed
     }
 
     /// 读取非空格子。格子编号和 SDK 一致，0–8 是快捷栏，40 是副手。
@@ -432,5 +484,15 @@ impl World {
     }
 }
 
+/// 世界边界和主世界建筑高度以内的格。 / A cell inside the border and overworld build height.
+fn overworld_pos([x, y, z]: [i32; 3]) -> Option<BlockPos> {
+    ((-29_999_984..29_999_984).contains(&x)
+        && (-64..320).contains(&y)
+        && (-29_999_984..29_999_984).contains(&z))
+    .then(|| BlockPos::new(x, y, z))
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod world_tests;

@@ -1,7 +1,7 @@
-//! `PatrolSpawner` 场景：固定平地、一名玩家、固定种子，逐刻跑官方 `PatrolSpawner`
+//! `PatrolSpawner` 场景：固定平地、按加入次序排列的玩家、固定种子，逐刻跑官方 `PatrolSpawner`
 //! 和 Bamboo 的 [`patrol::tick`]，比较每次刷出来的巡逻队成员。
 //!
-//! PatrolSpawner scenes: flat ground, one player and a fixed seed; run vanilla's
+//! PatrolSpawner scenes: flat ground, players in join order and a fixed seed; run vanilla's
 //! `PatrolSpawner` and Bamboo's [`patrol::tick`] tick by tick and compare every spawned
 //! patrol member.
 
@@ -91,6 +91,28 @@ impl Report {
         self.cases += 1;
         self.patrol_spawns.cases += 1;
         let mut level = fixture(case);
+        let broken = self.break_test.as_deref() == Some("patrol_spawn");
+        if case.name == "patrol_day_multiplayer" {
+            level.players[0].uid = 103;
+            for (uid, x, spectator) in [(102, -8.5, true), (101, 9.5, false)] {
+                level.players.push(PlayerView {
+                    uid,
+                    position: Vec3::new(x, -62.0, 0.5),
+                    spectator,
+                    ..player()
+                });
+            }
+            if broken {
+                level.players.sort_by_key(|p| p.uid);
+            }
+        }
+        if case.name == "patrol_day_village" && !broken {
+            let bell = BlockPos::new(32, -62, 0);
+            level
+                .poi
+                .add(bell, mc_bamboo_data::poi::poi_type_id("meeting").unwrap());
+            let _ = level.poi.take(|_| true, |_, p| p == bell, bell, 1);
+        }
         let mut ticks = BlockTicks::new();
         ticks.set_time(0);
         let facts = PatrolFacts {

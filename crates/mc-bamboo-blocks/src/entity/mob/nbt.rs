@@ -285,6 +285,8 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         // `SulfurCube.canPickUpLoot()` = `!hasBodyItem()`，存档写的是覆写后的值。
         let can_pick_up_loot = if mob.mob_type == MobType::SulfurCube {
             !super::sulfur_cube::has_body_item(mob)
+        } else if mob.mob_type == MobType::Allay {
+            super::allay::can_pick_up_loot(mob)
         } else {
             mob.can_pick_up_loot
         };
@@ -782,6 +784,9 @@ pub fn write_mob(row: &EntityRow) -> Result<Tag> {
         mannequin.write(&mut out)?;
     }
     for (key, value) in &mob.passthrough {
+        if key == "Owner" && mob.tame.owner.is_some() {
+            continue;
+        }
         out.retain(|(existing, _)| existing != key);
         out.push((key.clone(), value.clone()));
     }
@@ -1044,9 +1049,10 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
             let timeout = tag::int_or(tag, super::happy_ghast::STILL_TIMEOUT_KEY, 0);
             mob.happy_ghast.set_still_timeout(timeout);
         }
-        if mob.mob_type == MobType::Creaking {
-            mob.creaking.home_pos =
-                tag::field(tag, "home_pos").and_then(super::creaking::home_from_tag);
+        if mob.mob_type == MobType::Creaking
+            && let Some(home) = tag::field(tag, "home_pos").and_then(super::creaking::home_from_tag)
+        {
+            super::creaking::bind(mob, home);
         }
         if mob.mob_type == MobType::SulfurCube {
             let state = &mut mob.sulfur_cube;
@@ -1353,7 +1359,12 @@ pub fn load_into(entity: &mut Entity, tag: &Tag) -> Result<()> {
         mob.passthrough = match tag {
             Tag::Compound(entries) => entries
                 .iter()
-                .filter(|(key, _)| PASSTHROUGH.contains(&key.as_str()))
+                .filter(|(key, value)| {
+                    PASSTHROUGH.contains(&key.as_str())
+                        || (key == "Owner"
+                            && matches!(value, Tag::String(_))
+                            && super::tame::is_tamable(mob.mob_type))
+                })
                 .cloned()
                 .collect(),
             _ => Vec::new(),
@@ -1633,9 +1644,9 @@ fn write_wolf(out: &mut Vec<(String, Tag)>, mob: &super::Mob) {
 
 /// `TamableAnimal.readAdditionalSaveData`：有主人就 `setTame(true, false)`，
 /// 没有就 `setTame(false, true)`（带副作用，狼的最大生命回到 8）；坐姿跟着 `Sitting`。
-/// 旧版按名字存的主人（`OldUsersConverter`）不转换。
+/// 旧存档中的字符串主人交给区块接收方解析。在此之前保留狼存档里的最大生命。
 ///
-/// `TamableAnimal.readAdditionalSaveData`; legacy name-based owners are not converted.
+/// Defer legacy owner strings until column delivery. Preserve a wolf's saved maximum health meanwhile.
 fn read_tame(mob: &mut super::Mob, tag: &Tag) {
     match uuid_field(tag, "Owner") {
         Some(owner) => {
@@ -1644,7 +1655,7 @@ fn read_tame(mob: &mut super::Mob, tag: &Tag) {
         }
         None => {
             mob.tame.owner = None;
-            super::tame::set_tame(mob, false, true);
+            super::tame::set_tame(mob, false, tag::string_or(tag, "Owner").is_none());
         }
     }
     mob.tame.ordered_to_sit = tag::bool_or(tag, "Sitting", false);

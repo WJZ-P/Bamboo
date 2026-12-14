@@ -1024,6 +1024,7 @@ mod tests {
             (DisguisedChat::ID, 33),
             (EntityEvent::ID, 34),
             (EntityPositionSync::ID, 35),
+            (AddTransientBlock::ID, 37),
             (ForgetLevelChunk::ID, 38),
             (LevelEvent::ID, 47),
             (MoveEntityPos::ID, 54),

@@ -182,7 +182,12 @@ impl WanderingTraderSpawner {
         let meeting = mc_bamboo_data::poi::poi_type_id("meeting");
         let target = meeting
             .and_then(|kind| {
-                BlockView::poi_find_closest(world, player_pos, SPAWN_RADIUS, kind, 2, &|_| true)
+                // PoiManager.find 取区块遍历时遇到的第一口钟。
+                // PoiManager.find takes the first bell in chunk traversal order.
+                BlockView::poi_in_range(world, player_pos, SPAWN_RADIUS, 1 << kind, 2)
+                    .into_iter()
+                    .next()
+                    .map(|(_, pos)| pos)
             })
             .unwrap_or(player_pos);
         let Some(pos) = self.find_spawn_position_near(world, target, SPAWN_RADIUS) else {
@@ -321,11 +326,24 @@ fn has_enough_space(world: &World, pos: BlockPos) -> bool {
     for x in pos.x..=pos.x + 1 {
         for y in pos.y..=pos.y + 2 {
             for z in pos.z..=pos.z + 1 {
-                let state = world.block_state(BlockPos::new(x, y, z));
-                if !matches!(
-                    mc_bamboo_data::collision_shape_kind(state.0),
-                    mc_bamboo_data::CollisionShapeKind::Empty
-                ) {
+                let at = BlockPos::new(x, y, z);
+                let state = world.block_state(at);
+                // 移动活塞没有方块实体时形状为空。潜影盒即使没有方块实体也占满一格。
+                // An orphan moving piston has no shape. A missing shulker box entity gives a full block.
+                let blocked = if state.is(mc_bamboo_data::blocks::MOVING_PISTON) {
+                    world
+                        .moving_piston_shape(at)
+                        .is_some_and(|boxes| !boxes.is_empty())
+                } else {
+                    state.is_a(mc_bamboo_data::BlockAncestor::ShulkerBoxBlock)
+                        || !crate::shape::collision_boxes(
+                            state,
+                            at,
+                            crate::shape::CollisionContext::Empty,
+                        )
+                        .is_empty()
+                };
+                if blocked {
                     return false;
                 }
             }

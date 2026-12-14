@@ -35,7 +35,8 @@ pub(super) struct TrialSpawnerCase {
     blocks: Vec<[i32; 4]>,
     player: [f64; 3],
     difficulty: i32,
-    entity: String,
+    #[serde(deserialize_with = "super::spawner::read_entity_tag")]
+    entity: Tag,
     total_mobs: i32,
     simultaneous_mobs: i32,
     #[serde(default)]
@@ -88,10 +89,10 @@ struct TrialSpawnerFrame {
     cooldown_ends_at: i64,
     next_mob_spawns_at: i64,
     total_mobs_spawned: i32,
-    /// 这一刻刷出来的怪：`[entity_type, x 位, y 位, z 位]`。
+    /// 本刻刷出的实体类型、精确位置、朝向和载具类型。
     ///
-    /// The mobs spawned this tick as `[entity_type, x bits, y bits, z bits]`.
-    spawned: Vec<[i64; 4]>,
+    /// Type, exact position, yaw and vehicle type of each new entity.
+    spawned: Vec<[i64; 6]>,
     /// 这一刻生成的不祥物品生成器：`[item, x 位, y 位, z 位]`。
     ///
     /// The ominous item spawners created this tick as `[item, x bits, y bits, z bits]`.
@@ -223,15 +224,19 @@ impl TrialSpawnerCase {
             }
             return spawner;
         }
-        let kind = if broken == "trial_spawner_wrong_entity" {
-            "minecraft:skeleton"
-        } else {
-            self.entity.as_str()
-        };
-        let spawn_data = Tag::Compound(vec![(
-            "entity".to_owned(),
-            Tag::Compound(vec![("id".to_owned(), Tag::String(kind.to_owned()))]),
-        )]);
+        let mut entity = self.entity.clone();
+        if broken == "trial_spawner_wrong_entity" {
+            entity.merge_from(&Tag::Compound(vec![(
+                "id".into(),
+                Tag::String("minecraft:skeleton".into()),
+            )]));
+        }
+        if broken == "trial_spawner_passengers"
+            && let Tag::Compound(fields) = &mut entity
+        {
+            fields.retain(|(key, _)| key != "Passengers");
+        }
+        let spawn_data = Tag::Compound(vec![("entity".to_owned(), entity)]);
         let loot_tables_to_eject = if self.ominous_test {
             vec![
                 Weighted::new("minecraft:spawners/trial_chamber/consumables".to_owned(), 1),
@@ -339,12 +344,14 @@ impl Report {
                     let doomed: Vec<i32> = level
                         .entities
                         .iter_public()
-                        .filter(|public| matches!(&public.kind, KindPublic::Mob(_)))
+                        .filter(|public| {
+                            matches!(&public.kind, KindPublic::Mob(_) | KindPublic::Boat(_))
+                        })
                         .map(|public| public.uid)
                         .collect();
+                    let mut world = World::new(&mut level, &mut ticks);
                     for uid in doomed {
-                        let _ =
-                            mc_bamboo_blocks::level::LevelEntities::discard_entity(&mut level, uid);
+                        world.remove_entity(uid);
                     }
                 }
                 {
@@ -390,16 +397,21 @@ impl Report {
                     .collect();
             }
             let spawned_now = level.entities.take_spawn_snapshots();
-            let mut spawned: Vec<[i64; 4]> = Vec::new();
+            let mut spawned: Vec<[i64; 6]> = Vec::new();
             let mut ominous_items: Vec<[i64; 4]> = Vec::new();
             let mut ejected: Vec<[i32; 2]> = Vec::new();
             for public in &spawned_now {
                 match &public.kind {
-                    KindPublic::Mob(mob) => spawned.push([
-                        i64::from(mob.mob_type.entity_type()),
+                    KindPublic::Mob(_) | KindPublic::Boat(_) => spawned.push([
+                        i64::from(public.kind.entity_type()),
                         public.position.x.to_bits() as i64,
                         public.position.y.to_bits() as i64,
                         public.position.z.to_bits() as i64,
+                        i64::from(public.yaw.to_bits() as i32),
+                        public
+                            .vehicle
+                            .and_then(|uid| level.entities.public_at(uid))
+                            .map_or(-1, |mount| i64::from(mount.kind.entity_type())),
                     ]),
                     KindPublic::OminousItemSpawner(stack) => ominous_items.push([
                         i64::from(stack.item),
@@ -454,10 +466,15 @@ impl Report {
                 seed: level.random.source().seed(),
             };
             if ours != *expected {
-                self.mismatch(format!(
+                let mismatch = format!(
                     "{} tick {index}: official {expected:?}, bamboo {ours:?}",
                     case.name
-                ));
+                );
+                self.mismatch(if broken.is_empty() {
+                    mismatch
+                } else {
+                    format!("{broken}: {mismatch}")
+                });
             }
             self.steps += 1;
         }

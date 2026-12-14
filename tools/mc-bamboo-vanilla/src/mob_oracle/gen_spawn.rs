@@ -1,17 +1,9 @@
-//! 用官方的群系刷怪表（平原、针叶林、雪地针叶林，另有蘑菇岛和冰冻海洋的少量 misc 场景）
-//! 和公式地形重放生成期刷怪（`NaturalSpawner.spawnMobsForChunkGeneration`）。
+//! 用官方群系刷怪表和公式地形重放生成期刷怪。逐只比对位置、朝向和初始化属性，
+//! 每个区块结束时核对装饰随机源和区域随机源。
 //!
-//! 装饰随机源的取数必须完全一致（结束时比一次指纹）；Bamboo 建模了的生物比类型、坐标、朝向。
-//! 幼年、左撇子、兔子 / 狐狸 / 狼的品种明细和马科的属性花色取区域随机源，只在这一区块
-//! 前面没有生成过 Bamboo 没建模的动物时比较：那些动物在官方那边会跑自己的 `finalizeSpawn`。
-//!
-//! Replay world-generation spawning with the official biome tables (plains, taiga,
-//! snowy taiga, plus a few mushroom-field and frozen-ocean misc scenes) over a formula
-//! terrain. The decoration random must match exactly (a fingerprint at the end); every
-//! mob Bamboo models compares type, position and facing. Baby, left-handedness, the
-//! rabbit / fox / wolf variant details and the equine attributes come from the region
-//! random and are compared only while no unmodelled animal spawned before in the chunk,
-//! since vanilla runs those animals' `finalizeSpawn`.
+//! Replay generation spawning on formula terrain with the official biome tables.
+//! Compare placement, facing and spawn details for every mob and both random streams
+//! at the end of every chunk.
 
 use mc_bamboo_blocks::{
     BlockEntities, BlockEvents, BlockState, BlockTicks, LegacyRandom, LevelRandom, World,
@@ -51,6 +43,8 @@ pub(super) struct Case {
     /// default of -63.
     #[serde(rename = "seaLevel", default = "flat_sea_level")]
     sea_level: i32,
+    #[serde(rename = "gameTime", default)]
+    game_time: i64,
     /// 每个样本是 `[行, 农场生物的品种与叫声]`；非农场生物的第二项为 null。
     ///
     /// Each sample is `[row, farm spawn variants]`; the second item is null for
@@ -87,7 +81,6 @@ pub(super) struct Coverage {
     farms: [usize; 4],
     equines: usize,
     others: usize,
-    simulated: usize,
     details: usize,
     /// 哞菇、北极熊各生成了多少只。
     /// Spawned mooshrooms and polar bears.
@@ -98,6 +91,14 @@ pub(super) struct Coverage {
     misc_cases: usize,
     panda_cases: usize,
     pandas_compared: usize,
+    parrot_cases: usize,
+    parrots: [usize; 5],
+    parrots_terrain: usize,
+    parrots_dim: usize,
+    camel_cases: usize,
+    camels: usize,
+    camels_terrain: usize,
+    camels_dim: usize,
     /// 兔子、狐狸、狼各生成了多少只，以及其中的幼崽和叼着东西的狐狸。
     /// Spawned rabbits, foxes and wolves, plus babies among them and foxes with an item.
     wild: [usize; 3],
@@ -109,12 +110,11 @@ impl Coverage {
     pub(super) fn print(&self) {
         if self.cases > 0 {
             println!(
-                "GEN SPAWN: {} cases, {} equines, {} wild animals, {} other animals, {} simulated animals, {} mooshrooms, {} polar bears, {} mobs with finalize details compared",
+                "GEN SPAWN: {} cases, {} equines, {} wild animals, {} other animals, {} mooshrooms, {} polar bears, {} mobs with finalize details compared",
                 self.cases,
                 self.equines,
                 self.wild.iter().sum::<usize>(),
                 self.others,
-                self.simulated,
                 self.mooshrooms,
                 self.bears,
                 self.details
@@ -127,6 +127,18 @@ impl Coverage {
                 "GEN SPAWN: {} rabbits, {} foxes, {} wolves, {} babies among them, {} foxes holding an item",
                 self.wild[0], self.wild[1], self.wild[2], self.wild_babies, self.fox_items
             );
+            if self.parrot_cases > 0 {
+                println!(
+                    "GEN SPAWN: parrots by variant {:?}, {} on stepped terrain, {} in dim light",
+                    self.parrots, self.parrots_terrain, self.parrots_dim
+                );
+            }
+            if self.camel_cases > 0 {
+                println!(
+                    "GEN SPAWN: {} camels with pose compared, {} on stepped terrain, {} in dim light",
+                    self.camels, self.camels_terrain, self.camels_dim
+                );
+            }
             if self.panda_cases > 0 {
                 println!(
                     "GEN SPAWN: {} pandas with both genes compared",
@@ -151,6 +163,23 @@ impl Coverage {
         if self.cases == 0 {
             return Ok(());
         }
+        if self.parrot_cases > 0
+            && (self.parrots.contains(&0) || self.parrots_terrain == 0 || self.parrots_dim != 0)
+        {
+            return Err(
+                "bamboo fixtures did not cover all five parrot variants, terrain and light".into(),
+            );
+        }
+        if self.camel_cases > 0 {
+            return if self.camels > self.camels_terrain
+                && self.camels_terrain > 0
+                && self.camels_dim == 0
+            {
+                Ok(())
+            } else {
+                Err("desert fixtures did not exercise camel placement and light".into())
+            };
+        }
         if self.panda_cases > 0 {
             return if self.pandas_compared > 0 {
                 Ok(())
@@ -169,8 +198,7 @@ impl Coverage {
                 && self.turtles_terrain > 0
                 && self.turtles_edge > 0
                 && self.turtles_dim == 0
-                && self.turtles_high == 0
-                && self.simulated == 0;
+                && self.turtles_high == 0;
             return if ok {
                 Ok(())
             } else {
@@ -178,7 +206,7 @@ impl Coverage {
             };
         }
         if self.misc_cases > 0 {
-            return if self.mooshrooms > 0 && self.bears > 0 && self.simulated == 0 {
+            return if self.mooshrooms > 0 && self.bears > 0 {
                 Ok(())
             } else {
                 Err("misc world-gen fixtures did not spawn both animals".into())
@@ -225,9 +253,12 @@ impl Report {
             biome::MUSHROOM_FIELDS | biome::FROZEN_OCEAN
         ));
         self.gen_spawns.panda_cases += usize::from(biome_id == biome::BAMBOO_JUNGLE);
+        self.gen_spawns.parrot_cases += usize::from(case.name.starts_with("gen_bamboo"));
+        self.gen_spawns.camel_cases += usize::from(biome_id == biome::DESERT);
         self.gen_spawns.turtle_cases += usize::from(biome_id == biome::BEACH);
         let mut level = fixture(case, biome_id);
         let mut ticks = BlockTicks::new();
+        ticks.set_time(case.game_time);
         let decoration = mc_bamboo_worldgen::random::WorldgenRandom::new(
             mc_bamboo_worldgen::random::Random::Legacy(LegacyRandom::new(0)),
         )
@@ -268,20 +299,28 @@ impl Report {
         region: &XoroshiroRandom,
     ) {
         let label = format!("{} seed {}", case.name, case.seed);
+        let fingerprint = random.next_long();
+        if fingerprint != case.random {
+            self.mismatch(format!(
+                "{label}: decoration random official {}, Bamboo {fingerprint}",
+                case.random
+            ));
+        }
+        if region.next_long() != case.region {
+            self.mismatch(format!("{label}: region random drifted"));
+        }
         if case.spawned.len() != case.details.len() {
             self.mismatch(format!(
                 "{label}: spawn rows and variant details differ in count"
             ));
             return;
         }
-        let mut in_sync = true;
         let mut ours = mobs.iter();
         for ((row, variants), detail) in case.spawned.iter().zip(&case.details) {
             let kind = i32::try_from(row[0]).ok().and_then(MobType::by_entity_type);
             let Some(kind) = kind else {
-                self.gen_spawns.simulated += 1;
-                in_sync = false;
-                continue;
+                self.mismatch(format!("{label}: unknown generation mob type {}", row[0]));
+                return;
             };
             self.gen_spawns.mooshrooms += usize::from(kind == MobType::Mooshroom);
             self.gen_spawns.bears += usize::from(kind == MobType::PolarBear);
@@ -301,26 +340,25 @@ impl Report {
                     "{label}: official {row:?}, Bamboo placement {place:?}"
                 ));
             }
-            if in_sync {
-                self.gen_spawns.details += 1;
-                self.gen_spawns.record_wild(mob);
-                self.gen_spawns.record_turtle(&case.name, mob);
-                let ours_details = details(entity);
-                self.gen_spawns.pandas_compared += usize::from(kind == MobType::Panda);
-                let ours_detail = finalize_detail(mob);
-                if ours_details[..] != row[5..] || &ours_detail != detail {
-                    self.mismatch(format!(
-                        "{label}: official {row:?} {detail:?}, Bamboo details {ours_details:?} {ours_detail:?}"
-                    ));
-                }
-                let ours_variants = super::spawn_variants(mob);
-                if &ours_variants != variants {
-                    self.mismatch(format!(
-                        "{label}: official spawn variants {variants:?}, Bamboo {ours_variants:?}"
-                    ));
-                } else if variants.is_some() {
-                    self.gen_spawns.record_farm(kind);
-                }
+            self.gen_spawns.details += 1;
+            self.gen_spawns.record_jungle_and_desert(&case.name, mob);
+            self.gen_spawns.record_wild(mob);
+            self.gen_spawns.record_turtle(&case.name, mob);
+            let ours_details = details(entity);
+            self.gen_spawns.pandas_compared += usize::from(kind == MobType::Panda);
+            let ours_detail = finalize_detail(mob);
+            if ours_details[..] != row[5..] || &ours_detail != detail {
+                self.mismatch(format!(
+                    "{label}: official {row:?} {detail:?}, Bamboo details {ours_details:?} {ours_detail:?}"
+                ));
+            }
+            let ours_variants = super::spawn_variants(mob);
+            if &ours_variants != variants {
+                self.mismatch(format!(
+                    "{label}: official spawn variants {variants:?}, Bamboo {ours_variants:?}"
+                ));
+            } else if variants.is_some() {
+                self.gen_spawns.record_farm(kind);
             }
         }
         if let Some(extra) = ours.next() {
@@ -329,20 +367,24 @@ impl Report {
                 extra.position
             ));
         }
-        let fingerprint = random.next_long();
-        if fingerprint != case.random {
-            self.mismatch(format!(
-                "{label}: decoration random official {}, Bamboo {fingerprint}",
-                case.random
-            ));
-        }
-        if in_sync && region.next_long() != case.region {
-            self.mismatch(format!("{label}: region random drifted"));
-        }
     }
 }
 
 impl Coverage {
+    fn record_jungle_and_desert(&mut self, scene: &str, mob: &Mob) {
+        if mob.mob_type == MobType::Parrot {
+            if let Some(n) = self.parrots.get_mut(mob.parrot.variant as usize) {
+                *n += 1;
+            }
+            self.parrots_terrain += usize::from(scene == "gen_bamboo_terrain");
+            self.parrots_dim += usize::from(scene == "gen_bamboo_dim");
+        } else if mob.mob_type == MobType::Camel {
+            self.camels += 1;
+            self.camels_terrain += usize::from(scene == "gen_desert_terrain");
+            self.camels_dim += usize::from(scene == "gen_desert_dim");
+        }
+    }
+
     fn record_turtle(&mut self, scene: &str, mob: &Mob) {
         if mob.mob_type != MobType::Turtle {
             return;
@@ -382,6 +424,8 @@ fn mouth_item(mob: &Mob) -> i32 {
 /// The same format as `MobOracle.genSpawnDetail`.
 fn finalize_detail(mob: &Mob) -> String {
     match mob.mob_type {
+        MobType::Parrot => format!("parrot|{}", mob.parrot.variant),
+        MobType::Camel => format!("camel|{}", mob.camel.last_pose_change_tick),
         MobType::Rabbit => format!("rabbit|{}", mob.rabbit.variant.id()),
         MobType::Fox => format!("fox|{}|{}", mob.fox.variant.id(), mouth_item(mob)),
         MobType::Wolf => format!(
@@ -456,7 +500,11 @@ fn gen_column(x: i32, z: i32, terrain: bool, floor: BlockState) -> Vec<(BlockPos
 }
 
 fn fixture(case: &Case, biome_id: i32) -> MobLevel {
-    let floor = spawn_floor(biome_id);
+    let floor = if biome_id == biome::DESERT {
+        BlockState(blocks::SAND)
+    } else {
+        spawn_floor(biome_id)
+    };
     let blocks = (-16..32)
         .flat_map(|x| (-16..32).flat_map(move |z| gen_column(x, z, case.terrain, floor)))
         .collect();
@@ -506,6 +554,39 @@ fn fixture(case: &Case, biome_id: i32) -> MobLevel {
 #[cfg(test)]
 mod tests {
     use super::Coverage;
+
+    #[test]
+    fn gen_spawn_rejects_missing_parrot_variants_and_unchecked_camel_terrain() {
+        let mut birds = Coverage {
+            cases: 1,
+            panda_cases: 1,
+            pandas_compared: 1,
+            parrot_cases: 1,
+            parrots: [1; 5],
+            parrots_terrain: 1,
+            ..Default::default()
+        };
+        assert!(birds.check().is_ok());
+        for i in 0..birds.parrots.len() {
+            birds.parrots[i] = 0;
+            assert!(birds.check().is_err());
+            birds.parrots[i] = 1;
+        }
+        birds.parrots_dim = 1;
+        assert!(birds.check().is_err());
+        let mut camels = Coverage {
+            cases: 1,
+            camel_cases: 1,
+            camels: 2,
+            camels_terrain: 1,
+            ..Default::default()
+        };
+        assert!(camels.check().is_ok());
+        camels.camels_terrain = 0;
+        assert!(camels.check().is_err());
+        camels.camels_terrain = 2;
+        assert!(camels.check().is_err());
+    }
 
     #[test]
     fn gen_spawn_requires_each_farm_species_in_variant_comparisons() {

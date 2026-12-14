@@ -23,6 +23,7 @@ impl World {
         });
         let install = |r: &mut Region| {
             r.hook_mask = session.hooks.hook_mask();
+            r.extended_hooks = session.hooks.extended_hooks();
             r.plugins = Some(IslandPlugins::new(session.clone()));
             crate::plugin::bind_entities(r);
         };
@@ -328,8 +329,90 @@ impl World {
 }
 
 #[cfg(test)]
+#[path = "plugin/damage_bench.rs"]
+mod damage_bench;
+#[cfg(test)]
 #[path = "plugin/entity_tests.rs"]
 mod entity_tests;
+#[cfg(test)]
+#[path = "plugin/ordered_damage.rs"]
+mod ordered_damage;
+
+#[cfg(test)]
+#[path = "plugin/block_event_tests.rs"]
+mod block_event_tests;
+
+#[cfg(test)]
+#[path = "plugin/slow_callback_tests.rs"]
+mod slow_callback_tests;
+
+#[cfg(test)]
+#[path = "plugin/claims_tests.rs"]
+mod claims_tests;
+
+#[cfg(test)]
+#[path = "plugin/structure_tests.rs"]
+mod structure_tests;
+
+#[cfg(test)]
+#[path = "plugin/machine_tests.rs"]
+mod machine_tests;
+
+#[cfg(test)]
+#[path = "plugin/chime_tests.rs"]
+mod chime_tests;
+
+#[cfg(test)]
+#[path = "plugin/drop_tests.rs"]
+mod drop_tests;
+
+#[cfg(test)]
+#[path = "plugin/dig_tests.rs"]
+mod dig_tests;
+
+#[cfg(test)]
+#[path = "plugin/fish_tests.rs"]
+mod fish_tests;
+
+#[cfg(test)]
+#[path = "plugin/bed_tests.rs"]
+mod bed_tests;
+
+#[cfg(test)]
+#[path = "plugin/portal_tests.rs"]
+mod portal_tests;
+
+#[cfg(test)]
+#[path = "plugin/toggle_tests.rs"]
+mod toggle_tests;
+
+#[cfg(test)]
+#[path = "plugin/combust_tests.rs"]
+mod combust_tests;
+
+#[cfg(test)]
+#[path = "plugin/resurrect_tests.rs"]
+mod resurrect_tests;
+
+#[cfg(test)]
+#[path = "plugin/ground_item_tests.rs"]
+mod ground_item_tests;
+
+#[cfg(test)]
+#[path = "plugin/wear_tests.rs"]
+mod wear_tests;
+
+#[cfg(test)]
+#[path = "plugin/mend_tests.rs"]
+mod mend_tests;
+
+#[cfg(test)]
+#[path = "plugin/creative_tests.rs"]
+mod creative_tests;
+
+#[cfg(test)]
+#[path = "plugin/animation_tests.rs"]
+mod animation_tests;
 
 #[cfg(test)]
 #[path = "plugin/tests.rs"]
@@ -354,6 +437,61 @@ mod teleport_tests;
 #[cfg(test)]
 #[path = "plugin/inventory_tests.rs"]
 mod inventory_tests;
+
+#[cfg(test)]
+#[path = "plugin/book_tests.rs"]
+mod book_tests;
+#[cfg(test)]
+#[path = "plugin/connection_tests.rs"]
+mod connection_tests;
+#[cfg(test)]
+#[path = "plugin/cooldown_tests.rs"]
+mod cooldown_tests;
+#[cfg(test)]
+#[path = "plugin/effect_tests.rs"]
+mod effect_tests;
+#[cfg(test)]
+#[path = "plugin/entity_motion_tests.rs"]
+mod entity_motion_tests;
+#[cfg(test)]
+#[path = "plugin/gear_tests.rs"]
+mod gear_tests;
+#[cfg(test)]
+#[path = "plugin/grant_tests.rs"]
+mod grant_tests;
+#[cfg(test)]
+#[path = "plugin/leash_tests.rs"]
+mod leash_tests;
+#[cfg(test)]
+#[path = "plugin/motion_tests.rs"]
+mod motion_tests;
+#[cfg(test)]
+#[path = "plugin/mount_jump_tests.rs"]
+mod mount_jump_tests;
+#[cfg(test)]
+#[path = "plugin/path_tests.rs"]
+mod path_tests;
+#[cfg(test)]
+#[path = "plugin/player_action_tests.rs"]
+mod player_action_tests;
+#[cfg(test)]
+#[path = "plugin/precision_bench.rs"]
+mod precision_bench;
+#[cfg(test)]
+#[path = "plugin/preview_tests.rs"]
+mod preview_tests;
+#[cfg(test)]
+#[path = "plugin/recipe_tests.rs"]
+mod recipe_tests;
+#[cfg(test)]
+#[path = "plugin/selection_tests.rs"]
+mod selection_tests;
+#[cfg(test)]
+#[path = "plugin/sign_tests.rs"]
+mod sign_tests;
+#[cfg(test)]
+#[path = "plugin/trade_tests.rs"]
+mod trade_tests;
 
 #[cfg(test)]
 #[path = "plugin/bucket_tests.rs"]
@@ -501,3 +639,23 @@ mod console_tests;
 #[cfg(test)]
 #[path = "plugin/combined_tests.rs"]
 mod combined_tests;
+
+#[cfg(test)]
+fn install_fixture(
+    h: &mut super::tests::Harness,
+    entry: extern "C" fn() -> *const mc_bamboo_plugin::abi::PluginDescriptor,
+) {
+    if let Some(session) = h.world.plugins.take() {
+        session.hooks.disable();
+        h.world.master.global.plugin_timers = Default::default();
+    }
+    let mut loader = mc_bamboo_plugin::Loader::default();
+    // 各测试导出的静态描述符存活至进程结束。
+    // Each test exports a static descriptor that lives for the process.
+    unsafe {
+        loader
+            .register("fixture", std::path::Path::new("."), entry())
+            .unwrap()
+    }
+    h.world.install_plugins(loader.freeze().unwrap(), false);
+}

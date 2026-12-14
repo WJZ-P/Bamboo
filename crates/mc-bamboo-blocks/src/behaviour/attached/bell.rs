@@ -69,6 +69,11 @@ pub fn ring(world: &mut World, pos: BlockPos, direction: Option<Direction>, ring
         return;
     }
     let direction = direction.unwrap_or_else(|| state.get(HORIZONTAL_FACING));
+    // 世界方块事件拒绝时钟不响：不排方块事件、不出声、不惊动村民、不发游戏事件。
+    // A veto leaves the bell silent: no block event, sound, villager alert or game event.
+    if world.vetoes_bell(ringer.entity, pos, direction) {
+        return;
+    }
     world.block_event(pos, state.block(), 1, direction.id());
     world.play_block_sound(pos, sound_event("minecraft:block.bell.use"), 2.0, 1.0);
     let now = world.game_time();

@@ -345,14 +345,15 @@ pub fn quad_leash_holder_offsets(width: f32, height: f32) -> [Vec3; 4] {
     crate::entity::mob::happy_ghast::create_quad_leash_offsets(width, height, 0.0, 0.5, 0.5, 0.0)
 }
 
-/// `Entity.isMobControlled()`：第一名乘客是生物（实体 uid，非玩家 uid）。
-/// 船的乘客名单里玩家 / 生物混排，第一名是生物时为真。
-///
-/// Vanilla `Entity.isMobControlled()`: the first passenger is a mob.
-pub fn is_mob_controlled(passengers: &[EntityUid]) -> bool {
+/// `isMobControlled` 只看第一名乘客是否继承 `Mob`，盔甲架和假人不算。
+/// Only the first passenger counts for `isMobControlled`. Stands and mannequins are not mobs.
+pub fn is_mob_controlled(entities: &super::EntityStore, passengers: &[EntityUid]) -> bool {
     passengers
         .first()
-        .is_some_and(|&uid| uid >= super::FIRST_ENTITY_ID)
+        .and_then(|&id| entities.public_at(id))
+        .is_some_and(
+            |row| matches!(&row.kind, super::KindPublic::Mob(mob) if mob.mob_type.is_mob_class()),
+        )
 }
 
 /// 这个注册表实体类型是不是船（含竹筏和运输船）。
@@ -1401,10 +1402,16 @@ mod tests {
             (-0.5 * w, 0.0, 0.5 * w)
         );
 
-        // `isMobControlled`：第一名乘客是生物（uid >= FIRST_ENTITY_ID）。
-        assert!(is_mob_controlled(&[FIRST_ENTITY_ID, 1]));
-        assert!(!is_mob_controlled(&[1, FIRST_ENTITY_ID]));
-        assert!(!is_mob_controlled(&[]));
+        use crate::entity::{EntityStore, mob::MobType};
+        let mut entities = EntityStore::with_next_id(FIRST_ENTITY_ID);
+        let rider = entities.spawn(Entity::cow(Vec3::default()));
+        let stand = entities.spawn(Entity::by_mob_type(MobType::ArmorStand, Vec3::default()));
+        let item = entities.spawn(Entity::experience_orb(Vec3::default(), 1));
+        assert!(is_mob_controlled(&entities, &[rider, 1]));
+        assert!(!is_mob_controlled(&entities, &[1, rider]));
+        assert!(!is_mob_controlled(&entities, &[]));
+        assert!(!is_mob_controlled(&entities, &[stand, rider]));
+        assert!(!is_mob_controlled(&entities, &[item]));
     }
 
     /// 空世界：没有方块、流体、漏斗，全部区块都加载。`floatBoat` 只在
@@ -1657,6 +1664,27 @@ mod tests {
             random.next_long(),
             crate::entity::JavaRandom::new(5).next_long()
         );
+    }
+
+    #[test]
+    fn drop_veto_keeps_destroyed_vehicle_removed() {
+        use crate::{
+            BlockTicks, World,
+            entity::{
+                hooks::{self, testing},
+                mob::DamageSource,
+            },
+            testing::TestLevel,
+        };
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let source = DamageSource::player(900_000, Vec3::new(0.5, 64., 3.5), false);
+        let boat = world.spawn_entity(Entity::boat(ids::OAK_BOAT, Vec3::new(0.5, 64., 0.5)));
+        assert!(world.hurt_vehicle_directly(boat, &source, 5.));
+        assert!(world.live_entities().is_empty());
+        assert_eq!(testing::kinds(&sink), [ids::OAK_BOAT]);
     }
 
     /// `ContainerEntity.chestVehicleDestroyed`：玩家亲手打掉运输船时，看得见他的空闲猪灵记仇；

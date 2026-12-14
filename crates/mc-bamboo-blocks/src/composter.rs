@@ -32,7 +32,7 @@ const NO_SLOTS: &[usize] = &[];
 /// 一次 `setChanged` 要在回调结束之后写进世界的事。
 enum Pending {
     /// `InputContainer.setChanged`：按物品的堆肥规则加层，并发 `levelEvent(1500)`。
-    Fill(CompostInput),
+    Fill(CompostInput, i32),
     /// `OutputContainer.setChanged`：`empty`，等级归零。
     Empty,
 }
@@ -64,11 +64,33 @@ pub(crate) fn with_container(
     }
     for action in pending {
         match action {
-            Pending::Fill(layers) => compost_fill(state, world, pos, layers, None),
+            // 漏斗放进来的物品已经被吃掉，拒绝只是不加层。
+            // A hopper's item is already eaten; a veto only skips the layer.
+            Pending::Fill(layers, item) => {
+                let _ = compost_fill(state, world, pos, (layers, item), None);
+            }
             Pending::Empty => compost_empty(state, world, pos),
         }
     }
     true
+}
+
+/// 漏斗拿走骨粉之后对来源再调一次 `setChanged`（`HopperBlockEntity.tryTakeInItemFromSlot`）。
+/// 官方容器还是取骨粉时那个 `OutputContainer`，它的 `setChanged` 不看槽，照样 `empty`：
+/// 方块已经是零级，`setBlockAndUpdate` 什么都不改，但 `BLOCK_CHANGE` 会再发一次。
+/// `before` 是拿之前的方块状态，不是装满的堆肥桶时什么都不做（输入容器第二次调时槽已空）。
+///
+/// The hopper's second `setChanged` on its source after taking the bone meal. Vanilla still
+/// holds the `OutputContainer`, whose `setChanged` ignores the slot and runs `empty` again: the
+/// block is already level 0 so `setBlockAndUpdate` changes nothing, but `BLOCK_CHANGE` fires
+/// once more. `before` is the state before the take; anything but a ready composter is a no-op
+/// (an input container finds its slot empty on the second call).
+pub(crate) fn source_changed_again(world: &mut World, pos: BlockPos, before: crate::BlockState) {
+    if before.is_a(mc_bamboo_data::BlockAncestor::ComposterBlock)
+        && before.get(LEVEL_COMPOSTER) == COMPOST_READY
+    {
+        compost_empty(before, world, pos);
+    }
 }
 
 /// 堆肥物品的层数。默认组件保留内置的快速抽样表，物品堆也可以单独覆盖或移除组件。
@@ -155,7 +177,7 @@ impl<'a> Input<'a> {
             return;
         }
         self.changed = true;
-        self.pending.push(Pending::Fill(layers));
+        self.pending.push(Pending::Fill(layers, self.slot.item));
         self.slot = ItemStack::empty();
     }
 }
@@ -540,6 +562,48 @@ mod tests {
         // `empty` 不取随机数，也不发堆肥的 level event。
         assert!(world.into_effects().is_empty());
         assert_eq!(level.random.source().seed(), before);
+    }
+
+    /// 官方 `removeItem` 里的 `setChanged` 和漏斗随后对来源的 `setChanged` 各跑一次
+    /// `OutputContainer.setChanged` → `empty`，所以无源的 `BLOCK_CHANGE` 发两次，都是零级；
+    /// 漏斗放不下时 `setItem` 放回去又是一次。
+    ///
+    /// Vanilla runs `OutputContainer.setChanged` → `empty` once from `removeItem` and once from
+    /// the hopper's `setChanged` on its source, so two sourceless level-0 `BLOCK_CHANGE`s; a
+    /// hopper without room puts the item back with `setItem`, which is the second one.
+    #[test]
+    fn a_hopper_pull_empties_a_ready_composter_twice() {
+        use crate::game_event::GameEvent;
+        for full in [false, true] {
+            let composter_pos = HOPPER.above();
+            let mut level = TestLevel::new();
+            level.set(composter_pos, composter(COMPOST_READY));
+            level.set_container(
+                HOPPER,
+                if full {
+                    vec![ItemStack::new(items::DIRT, 10); 5]
+                } else {
+                    empty_slots(5)
+                },
+            );
+            level.enable_game_event_log();
+            let mut ticks = BlockTicks::new();
+            let mut world = placed_hopper(&mut level, &mut ticks, HOPPER, Direction::Down);
+            world.tick_block_entities();
+            drop(world);
+            let events: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .filter(|(event, ..)| *event == GameEvent::BlockChange)
+                .map(|(_, at, context)| (at, context.source_entity, context.affected_state))
+                .collect();
+            let at = mc_bamboo_core::Vec3::new(0.5, 65.5, 0.5);
+            assert_eq!(
+                events,
+                vec![(at, None, Some(composter(0))); 2],
+                "full hopper: {full}"
+            );
+        }
     }
 
     #[test]

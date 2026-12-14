@@ -1480,12 +1480,12 @@ pub(super) fn deflect_off_target(me: &mut Entity, world: &mut World<'_>, uid: En
 }
 
 pub(super) fn breeze_deflect_sound(world: &mut World<'_>, uid: EntityUid, position: Vec3) {
-    world.push_effect(crate::Effect::EntitySound(crate::level::EntitySound::new(
+    world.play_entity_sound(
         uid,
         position,
         sounds::sound_event("minecraft:entity.breeze.deflect"),
         sounds::HOSTILE,
-    )));
+    );
 }
 
 /// `hitTargetOrDeflectSelf`：目标会弹回时弹回（不算命中）；否则 `Projectile.onHit` 的实体分支，
@@ -1634,36 +1634,41 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             }));
     let accepted = if hit.player {
         world.hurt_player_from_mob(hit.uid, source, damage as f32, owner.as_ref())
-    } else if is_hanging {
-        world.hurt_hanging(
-            hit.uid,
-            super::hanging::HangingHurt::from_damage_kind(
-                DamageKind::Arrow,
-                source.creative_player,
-                source.scale_when_non_player,
-            )
-            .with_source(source.attacker),
-        )
-    } else if is_vehicle {
-        // `AbstractArrow.onHitEntity`：燃烧的箭先 `igniteForSeconds(5)`，受伤被拒时把火刻还原。
-        // `AbstractArrow.onHitEntity`: a burning arrow ignites the target for five seconds
-        // first and restores its fire ticks when the hurt is rejected.
+    } else if is_hanging || is_vehicle {
         let on_fire = me.remaining_fire_ticks > 0;
-        let prev_fire = world.entity(hit.uid).map_or(0, |e| e.remaining_fire_ticks);
-        if on_fire {
+        let mut prev_fire = None;
+        if on_fire
+            && !world.rejects_combust_from(
+                hit.uid,
+                super::hooks::CombustCause::Arrow,
+                Some(me.id),
+                100,
+            )
+        {
             world.with_entity_mut(hit.uid, &mut |e| {
+                prev_fire = Some(e.remaining_fire_ticks);
                 e.remaining_fire_ticks = e.remaining_fire_ticks.max(100);
             });
         }
-        let projectile = crate::world::VehicleHitProjectile {
-            on_fire,
-            arrow_speed_sqr: Some(me.delta.length_sqr()),
+        let ok = if is_hanging {
+            world.hurt_hanging(
+                hit.uid,
+                super::hanging::HangingHurt::from_damage_kind(
+                    DamageKind::Arrow,
+                    source.creative_player,
+                    source.scale_when_non_player,
+                )
+                .with_source(source.attacker),
+            )
+        } else {
+            let projectile = crate::world::VehicleHitProjectile {
+                on_fire,
+                arrow_speed_sqr: Some(me.delta.length_sqr()),
+            };
+            world.hurt_vehicle(hit.uid, &source, damage as f32, Some(projectile))
         };
-        let ok = world.hurt_vehicle(hit.uid, &source, damage as f32, Some(projectile));
-        if !ok {
-            world.with_entity_mut(hit.uid, &mut |e| {
-                e.remaining_fire_ticks = prev_fire;
-            });
+        if !ok && let Some(previous) = prev_fire {
+            world.with_entity_mut(hit.uid, &mut |e| e.remaining_fire_ticks = previous);
         }
         ok
     } else {
@@ -1677,13 +1682,14 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
         me.removed = true;
     } else if accepted {
         play_hit_sound(me, world);
-        // `instanceof LivingEntity` 一支开头：不穿透的箭在目标身上多插一支（末影龙分体不是活体）。
-        // At the start of the `instanceof LivingEntity` branch: a non-piercing arrow sticks
-        // in the target (an ender dragon part is not living).
-        if !arrow_pierces(me) && !world.is_dragon_part(hit.uid) {
+        // `AbstractArrow.onHitEntity`：活体目标、箭不穿透时 `setArrowCount(getArrowCount() + 1)`，
+        // 在 `doKnockback` 之前。末影龙的分体不是活体。
+        // `AbstractArrow.onHitEntity`: a living target hit by a non-piercing arrow gets
+        // `setArrowCount(getArrowCount() + 1)` before `doKnockback`. Dragon parts are not living.
+        if !arrow_pierces(me) {
             if hit.player {
                 world.level_mut().stick_arrow_in_player_now(hit.uid);
-            } else {
+            } else if !world.is_dragon_part(hit.uid) {
                 world.with_entity_mut(hit.uid, &mut |entity| {
                     entity.with_mob(|_, victim| victim.arrows.add());
                 });
@@ -1779,7 +1785,8 @@ fn on_hit_entity(me: &mut Entity, world: &mut World<'_>, hit: ArrowEntityHit) ->
             if let EntityKind::Arrow(arrow) = &me.kind
                 && arrow.pickup == Pickup::Allowed
             {
-                world.spawn_at_location(
+                world.drop_from_entity(
+                    me,
                     me.position.add(Vec3::new(0.0, f64::from(0.1_f32), 0.0)),
                     arrow.pickup_item.clone(),
                 );
@@ -2439,9 +2446,7 @@ fn hurt_mob(
     damage: f32,
 ) -> bool {
     let accepted = hurt_target(world, target, source, damage);
-    if let Some(ticks) = world.take_unlanded_ignite(me.id) {
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(ticks);
-    }
+    world.finish_dragon_ignition(me);
     accepted
 }
 
@@ -2451,7 +2456,13 @@ fn hurt_target(
     source: DamageSource,
     damage: f32,
 ) -> bool {
-    let burning = source.arrow_ignite_ticks > 0;
+    let burning = source.arrow_ignite_ticks > 0
+        && !world.rejects_combust_from(
+            target,
+            super::hooks::CombustCause::Arrow,
+            source.direct,
+            source.arrow_ignite_ticks,
+        );
     let mut previous_fire = 0;
     if burning {
         world.with_entity_mut(target, &mut |entity| {
@@ -2493,6 +2504,7 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
                 .is_some_and(|entity| matches!(entity.kind, EntityKind::Mob(_)))
     });
     let projectile = crate::behaviour::misc::projectile_hit::ProjectileHit {
+        entity: me.id,
         entity_type: arrow.variant.entity_type(),
         on_fire: me.remaining_fire_ticks > 0,
         owner,
@@ -2603,6 +2615,25 @@ fn finish_flight(me: &mut Entity, ctx: &mut dyn EntityCtx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deflection_sound_follows_the_breeze() {
+        use crate::entity::{Entity, mob::MobType};
+        use crate::{BlockTicks, World, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = mc_bamboo_core::Vec3::new(4.0, 64.0, 2.0);
+        let target = world.spawn_entity(Entity::by_mob_type(MobType::Breeze, at));
+        let mut trident = Entity::trident(at);
+        assert!(super::deflect_off_target(&mut trident, &mut world, target));
+        assert!(world.drain_effects().iter().any(|e| matches!(
+            e, crate::Effect::EntitySound(sound)
+            if sound.entity == target
+                && sound.source == mc_bamboo_data::sounds::HOSTILE
+                && sound.sound == i32::from(mc_bamboo_data::sound_event("minecraft:entity.breeze.deflect"))
+        )));
+    }
 
     #[test]
     fn arrow_crossing_water_extinguishes_before_ending_in_dry_air() {
@@ -3057,6 +3088,131 @@ mod tests {
     }
 
     #[test]
+    fn combust_covers_shooter_enchantments_and_wither_skeleton_arrows() {
+        use crate::entity::{
+            hooks::{COMBUST, CombustCause, testing},
+            mob::skeleton,
+        };
+        for refuse in [true, false] {
+            let mut level = crate::testing::TestLevel::new();
+            let sink = testing::listen(&mut level, COMBUST, refuse);
+            let mut ticks = crate::BlockTicks::new();
+            let mut world = World::new(&mut level, &mut ticks);
+            let at = Vec3::new(1.5, 65.0, 0.5);
+            let mut weapon = enchanted_trident("minecraft:flame", 1);
+            weapon.item = item::BOW;
+            let direction = Vec3::new(1.0, 0.0, 0.0);
+            let uid = world.spawn_arrow_shot(ArrowShot {
+                position: at,
+                direction,
+                power: 1.0,
+                uncertainty: 0.0,
+                source_movement: None,
+                owner: Some(19),
+                owner_uuid: None,
+                ammo: ItemStack::new(item::ARROW, 1),
+                weapon: Some(weapon.clone()),
+                critical: false,
+                pickup: Pickup::Allowed,
+            });
+            let expected = if refuse { 0 } else { 2000 };
+            assert_eq!(world.entity(uid).unwrap().remaining_fire_ticks, expected);
+            assert_eq!(
+                *sink.ignitions.lock().unwrap(),
+                [(uid, CombustCause::Enchantment, Some(19), 2000)]
+            );
+            sink.ignitions.lock().unwrap().clear();
+            for (ignite, cause) in [
+                (true, CombustCause::WitherSkeleton),
+                (false, CombustCause::Enchantment),
+            ] {
+                skeleton::spawn_arrow(
+                    &mut world,
+                    20,
+                    skeleton::MobArrowShot {
+                        position: at,
+                        direction,
+                        owner_uuid: [1; 16],
+                        weapon: if ignite {
+                            ItemStack::new(item::BOW, 1)
+                        } else {
+                            weapon.clone()
+                        },
+                        ammo: ItemStack::new(item::ARROW, 1),
+                        difficulty: 2,
+                        effect: None,
+                        ignite,
+                    },
+                );
+                let arrow = world
+                    .live_entities()
+                    .into_iter()
+                    .max_by_key(|e| e.id)
+                    .unwrap();
+                assert_eq!(arrow.remaining_fire_ticks, expected);
+                let mut log = sink.ignitions.lock().unwrap();
+                assert_eq!(*log, [(arrow.id, cause, Some(20), 2000)]);
+                log.clear();
+            }
+            let cow = world.spawn_entity(Entity::cow(at));
+            let held = enchanted_trident("minecraft:fire_aspect", 2);
+            crate::entity::weapon::post_attack_effects(
+                &mut world,
+                cow,
+                &held,
+                mc_bamboo_data::registries::entity_type::COW,
+                false,
+                Some(19),
+            );
+            assert_eq!(
+                world.entity(cow).unwrap().remaining_fire_ticks,
+                if refuse { 0 } else { 160 }
+            );
+            assert_eq!(
+                *sink.ignitions.lock().unwrap(),
+                [(cow, CombustCause::Enchantment, Some(19), 160)]
+            );
+        }
+    }
+
+    #[test]
+    fn combust_veto_covers_burning_arrows_hitting_carts_and_attached_entities() {
+        use crate::entity::{
+            hooks::{COMBUST, CombustCause, testing},
+            minecart::MinecartKind,
+        };
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let at = Vec3::new(1.5, 65.0, 0.5);
+        for target in [
+            Entity::minecart(MinecartKind::Rideable, at),
+            Entity::cushion(at, 4),
+        ] {
+            let uid = world.spawn_entity(target);
+            let mut arrow = world.prepare_entity(Entity::arrow(at));
+            arrow.delta = Vec3::new(0.5, 0.0, 0.0);
+            arrow.remaining_fire_ticks = 40;
+            on_hit_entity(
+                &mut arrow,
+                &mut world,
+                ArrowEntityHit {
+                    uid,
+                    contact: at,
+                    player: false,
+                },
+            );
+            let mut log = sink.ignitions.lock().unwrap();
+            assert_eq!(*log, [(uid, CombustCause::Arrow, Some(arrow.id), 100)]);
+            log.clear();
+            if let Some(target) = world.entity(uid) {
+                assert!(target.remaining_fire_ticks <= 0);
+            }
+        }
+    }
+
+    #[test]
     fn punch_pushes_the_target_along_the_arrow() {
         use crate::entity::mob::MobType;
         let mut level = crate::testing::TestLevel::new();
@@ -3102,6 +3258,50 @@ mod tests {
             "冲击附魔把目标沿箭的方向推出去，got {:?}",
             entity.delta
         );
+    }
+
+    /// `AbstractArrow.onHitEntity`：不穿透的箭射中活体后 `setArrowCount(+1)`，穿透箭不加；
+    /// `LivingEntity.tick` 按 `20 * (30 - 数量)` 刻掉一个（一支箭 580 刻）。
+    ///
+    /// `AbstractArrow.onHitEntity`: a non-piercing arrow adds one to the target's arrow count, a
+    /// piercing one does not; `LivingEntity.tick` drops one every `20 * (30 - count)` ticks
+    /// (580 for a single arrow).
+    #[test]
+    fn a_non_piercing_arrow_sticks_in_its_living_target() {
+        use crate::entity::mob::MobType;
+        for pierce in [0_i8, 1] {
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut target = Entity::by_mob_type(MobType::Cow, Vec3::new(3.0, 64.0, 0.5));
+            target.with_mob(|_, mob| mob.no_ai = true);
+            let target = world.spawn_entity(target);
+            let mut arrow = Entity::arrow(Vec3::new(0.5, 65.0, 0.5));
+            if let EntityKind::Arrow(data) = &mut arrow.kind {
+                data.pierce = pierce;
+                data.base_damage = 0.5;
+            }
+            arrow.shoot_arrow(Vec3::new(1.0, 0.0, 0.0), 6.0, 0.0);
+            world.spawn_entity(arrow);
+            world.tick_entities();
+            let cow = world.entity(target).unwrap();
+            let mob = cow.kind.mob().unwrap();
+            assert!(mob.health < 10.0, "pierce={pierce}: 射中了");
+            assert_eq!(
+                mob.arrows.count,
+                i32::from(pierce == 0),
+                "pierce={pierce}: 只有不穿透的箭插在身上"
+            );
+            if pierce == 0 {
+                let mut arrows = mob.arrows;
+                for _ in 0..579 {
+                    arrows.tick();
+                }
+                assert_eq!(arrows.count, 1, "第 579 刻还在");
+                arrows.tick();
+                assert_eq!(arrows.count, 0, "第 580 刻掉了");
+            }
+        }
     }
 
     fn enchantment_id(name: &str) -> i32 {

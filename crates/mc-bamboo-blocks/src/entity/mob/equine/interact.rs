@@ -428,6 +428,9 @@ fn handle_eating(me: &mut Entity, mob: &mut Mob, req: &MobInteractRequest) -> bo
     };
     let tame = tame(mob);
     let mut used = food.love && tame && mob.age == 0 && mob.in_love <= 0;
+    if used && super::super::interact::refuses_love(me, mob, req) {
+        used = false;
+    }
     if used {
         // `Animal.setInLove`：600 刻、记住玩家、广播爱心事件 18。
         // `Animal.setInLove`: 600 ticks, remember the player, broadcast event 18.

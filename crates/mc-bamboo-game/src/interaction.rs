@@ -119,7 +119,7 @@ pub(crate) struct UseItemOn {
 /// command block due the block layer runs everything in one pass, as before.
 pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Region) {
     let now = region.tick.game_time();
-    let cached = region.redstone_cache.config().enabled;
+    let cached = cache_usable(region);
     let mut first = true;
     loop {
         let prior = region.crafted_maps.len();
@@ -144,11 +144,21 @@ pub(crate) fn run_block_ticks(port: &mut crate::global_port::GlobalPort<'_>, reg
     }
 }
 
+/// 红石缓存开着，而且岛上没人监听方块逻辑里的世界方块事件：命中的触发直接重放结果，
+/// 不会经过事件点。只由玩家动作分发的位不影响缓存。
+///
+/// The redstone cache is on and nobody on the island listens for world block events raised
+/// inside block logic; a cache hit replays its writes without reaching the event points.
+/// Bits raised only by player actions leave the cache alone.
+fn cache_usable(region: &Region) -> bool {
+    region.redstone_cache.config().enabled && region.entities.hooks.allows_redstone_cache()
+}
+
 /// `ServerLevel.runBlockEvents`：随机刻之后、实体之前。
 ///
 /// `ServerLevel.runBlockEvents`: after random ticks, before entities.
 pub(crate) fn run_block_events(region: &mut Region) {
-    if region.redstone_cache.config().enabled {
+    if cache_usable(region) {
         let now = region.tick.game_time();
         let (mut level, ticks, cache) = region.block_level_with_cache();
         let outcome =
@@ -176,8 +186,9 @@ pub(crate) fn run_block_entity_ticks(region: &mut Region) {
         }
     }
     let now = region.tick.game_time();
+    let cached = cache_usable(region);
     let (mut level, ticks, cache) = region.split_level(true);
-    let cache = cache.config().enabled.then_some(cache);
+    let cache = cached.then_some(cache);
     let outcome = mc_bamboo_blocks::run_block_entity_tick_with_cache(&mut level, ticks, now, cache);
     send_effects(region, None, &outcome.effects);
 }
@@ -323,42 +334,87 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    let tick = |threads, region: &mut Region| {
-        let activations = run_owned_entity_ticks(threads, region, pool);
-        // 拾取在连接刻的 ServerPlayer.doTick，晚于 ServerLevel.tick 中全部实体的移动。
-        // The connection calls ServerPlayer.doTick after every entity has moved in ServerLevel.tick.
-        crate::drops::pickup_nearby(region);
-        activations
+    use mc_bamboo_plugin::abi::{
+        ENTITY_TABLE_EVENTS, ORDERED_ENTITY_EVENTS, PRECISE_ENTITY_EVENTS,
     };
-    if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
-        let activations = region.entities.hooks.clone().scope(|| tick(0, region));
-        return (activations, true);
+    if region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_ENTITY_EVENTS | ENTITY_TABLE_EVENTS) != 0
+        || region.extended_hooks.requires_entity_scope()
+    {
+        return run_listened_entity_ticks(entity_threads, region, pool);
     }
-    (tick(entity_threads, region), entity_threads == 0)
+    (
+        run_owned_entity_ticks::<false>(entity_threads, region, pool),
+        entity_threads == 0,
+    )
 }
 
-fn run_owned_entity_ticks(
+#[inline(never)]
+fn run_listened_entity_ticks(
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> (
+    Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
+    bool,
+) {
+    use mc_bamboo_blocks::entity::hooks::{DROP_ITEM, ORDERED_COMPUTE};
+    if entity_threads == 0
+        || region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0
+        || region.extended_hooks.requires_precise()
+    {
+        let hooks = region.entities.hooks.clone();
+        return (
+            hooks.scope(|| run_owned_entity_ticks::<false>(0, region, pool)),
+            true,
+        );
+    }
+    // 27、28 从实体表分发。算阶段的转化须照常排队，不能在私有行上接纳替身。
+    // Admission and removal use the live table. Compute must still queue conversions.
+    let mask = region.entities.hooks.mask & (ORDERED_COMPUTE | DROP_ITEM);
+    if mask == 0 {
+        return (
+            run_owned_entity_ticks::<false>(entity_threads, region, pool),
+            false,
+        );
+    }
+    let mut hooks = region.entities.hooks.clone();
+    hooks.mask = mask;
+    let effects = hooks.scope(|| {
+        if mask & ORDERED_COMPUTE == 0 {
+            run_owned_entity_ticks::<false>(entity_threads, region, pool)
+        } else {
+            run_owned_entity_ticks::<true>(entity_threads, region, pool)
+        }
+    });
+    (effects, false)
+}
+
+fn run_owned_entity_ticks<const ORDERED: bool>(
     entity_threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
 ) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
     prepare_entity_ticks(region);
-    if !region.global.ticking.runs_normally {
+    let activations = if !region.global.ticking.runs_normally {
         let roots = player_vehicle_roots(region);
         if roots.is_empty() {
-            return Vec::new();
+            Vec::new()
+        } else {
+            let (mut level, ticks) = region.entity_level();
+            let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
+            send_entity_effects(region, &outcome.effects)
         }
-        let (mut level, ticks) = region.entity_level();
-        let outcome = mc_bamboo_blocks::run_player_vehicle_ticks(&mut level, ticks, roots);
-        return send_entity_effects(region, &outcome.effects);
-    }
-    if entity_threads == 0 {
+    } else if entity_threads == 0 {
         let (mut level, ticks) = region.entity_level();
         let outcome = mc_bamboo_blocks::run_entity_tick(&mut level, ticks);
         send_entity_effects(region, &outcome.effects)
     } else {
-        parallel_entity_ticks(entity_threads, region, pool)
-    }
+        parallel_entity_ticks_inner::<ORDERED>(entity_threads, region, pool)
+    };
+    // 拾取在连接刻的 ServerPlayer.doTick，晚于 ServerLevel.tick 中全部实体的移动。
+    // The connection calls ServerPlayer.doTick after every entity has moved in ServerLevel.tick.
+    crate::drops::pickup_nearby(region);
+    activations
 }
 
 /// 把在线骑着矿车且是第一位乘客的玩家的 `getLastClientMoveIntent()` 写到矿车的
@@ -502,7 +558,16 @@ pub(crate) fn release_local_entity_pool() {
 /// the detached drive, and tests calling this directly, have none and use the
 /// calling thread's own ([`local_entity_pool`]; with `threads = 1` it has no
 /// background thread at all).
+#[cfg(test)]
 pub(crate) fn parallel_entity_ticks(
+    threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> Vec<mc_bamboo_blocks::entity::minecart::CommandActivation> {
+    parallel_entity_ticks_inner::<false>(threads, region, pool)
+}
+
+fn parallel_entity_ticks_inner<const ORDERED: bool>(
     threads: usize,
     region: &mut Region,
     pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
@@ -515,13 +580,27 @@ pub(crate) fn parallel_entity_ticks(
         Some(_) => None,
         None => Some(local_entity_pool(threads)),
     };
-    let executor: &dyn mc_bamboo_blocks::entity::parallel::Executor = pool
+    let executor = pool
         .or(owned_pool.as_deref())
         .expect("上面二选一必有执行器");
 
     region.entities.begin_tick();
     sample_cube_signals(region);
-    let computed = with_entity_view(region, |view, entities| compute(view, entities, executor));
+    let (computed, _melee) = with_entity_view(region, |view, entities| {
+        if ORDERED {
+            let (result, _candidates, _replays) =
+                mc_bamboo_blocks::entity::parallel::compute_with_decisions(
+                    view, entities, executor,
+                );
+            (result, (_candidates, _replays))
+        } else {
+            (compute(view, entities, executor), (0, 0))
+        }
+    });
+    #[cfg(test)]
+    if ORDERED {
+        region.profiler.melee_preflight = _melee;
+    }
     region.profiler.lap(crate::profiler::Phase::EntityCompute);
     let (effects, deferred_paths) = {
         let (mut level, ticks) = region.entity_level();
@@ -941,6 +1020,26 @@ pub(crate) fn on_player_action(
     }
 }
 
+fn send_pending_events(
+    region: &mut Region,
+    events: &(i32, Vec<mc_bamboo_blocks::entity::mob::MobEvent>),
+) {
+    let mut pending = std::mem::take(&mut region.riding_global_effects);
+    crate::entity_tracking::send_mob_events(
+        &mut crate::global_port::GlobalPort::Queued(&mut pending),
+        region,
+        std::slice::from_ref(events),
+    );
+    region.riding_global_effects = pending;
+}
+
+fn end_tracking(region: &mut Region, uid: i32) {
+    if let Some(events) = region.entities.take_departed_events(uid) {
+        send_pending_events(region, &(uid, events));
+    }
+    crate::entity_tracking::remove_tracked(region, uid);
+}
+
 /// 把方块逻辑留下的结果发出去。`initiator` 是发起动作的玩家，计划刻和容器开合没有发起者。
 pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, effects: &[Effect]) {
     // 实体刻、方块刻里生物或方块打死玩家时图腾排下的随机传送，借用交回后在这里落地。
@@ -1150,12 +1249,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
             Effect::FallingBlockLanded { entity, pos, state } => {
-                let update = block_update(pos, state.0);
-                let transient = mc_bamboo_protocol::packet::play::AddTransientBlock(update);
-                for id in region.entity_tracking.tracking_players(entity) {
-                    region.links.send(id, &update);
-                    region.links.send(id, &transient);
-                }
+                region.entity_tracking.remove_with_landing(
+                    entity,
+                    &mut region.links,
+                    Some(block_update(pos, state.0)),
+                );
             }
             Effect::FallingBlockData { pos, ref data } => {
                 crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
@@ -1414,6 +1512,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             Effect::TrailParticle {
                 position,
+                forced,
                 target,
                 color,
                 duration,
@@ -1432,8 +1531,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 mc_bamboo_protocol::codec::write_varint(&mut options, duration);
                 let packet = mc_bamboo_protocol::packet::play::LevelParticles {
                     options: &options,
-                    override_limiter: false,
-                    always_show: false,
+                    override_limiter: forced,
+                    always_show: forced,
                     x: position.x,
                     y: position.y,
                     z: position.z,
@@ -1444,10 +1543,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     count: 1,
                     randomization: mc_bamboo_protocol::packet::play::Randomization::Default,
                 };
-                crate::entity_tracking::send_particle_frames(
+                crate::entity_tracking::send_particle_frames_in_range(
                     region,
                     &encode_frames(&packet),
                     position,
+                    if forced { 512.0 } else { 32.0 },
                 );
             }
             // 音符盒的声音在方块事件里算好了，这里换成音效包。粒子仍靠方块事件。
@@ -1520,6 +1620,12 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 // `sendBlockUpdated`：方块状态没变也要重发这一格和它的方块实体数据。
                 region.block_changes.changed.push(pos);
             }
+            Effect::SpawnerDisabled => {
+                if let Some(id) = initiator {
+                    let content = Component::translate("advMode.notEnabled.spawner", []);
+                    crate::chat::send_system_message(region, id, &content, false);
+                }
+            }
             // `ServerPlayer.sendOverlayMessage` → `sendSystemMessage(message, true)`，
             // overlay 恒发（隐藏聊天也收）。只发给发起动作的那名玩家。
             //
@@ -1582,15 +1688,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StartedRiding { vehicle } => {
                 crate::riding::started_riding_triggers(region, vehicle);
             }
-            Effect::RidingEvents(ref events) => {
-                let mut pending = std::mem::take(&mut region.riding_global_effects);
-                crate::entity_tracking::send_mob_events(
-                    &mut crate::global_port::GlobalPort::Queued(&mut pending),
-                    region,
-                    std::slice::from_ref(events),
-                );
-                region.riding_global_effects = pending;
-            }
+            Effect::RidingEvents(ref events) => send_pending_events(region, events),
+            Effect::EndTracking(uid) => end_tracking(region, uid),
             Effect::PassengerFall {
                 target,
                 distance,
@@ -1637,9 +1736,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 pos,
                 progress,
             } => mining::send_destroy_progress(region, breaker, pos, progress),
-            Effect::LightningFirePlayer { target } => {
+            Effect::LightningFirePlayer { target, bolt } => {
                 if let Some(player) = region.players.get_mut(&PlayerId(target)) {
-                    crate::player_environment::lightning_fire(player);
+                    crate::player_environment::lightning_fire(player, &region.entities.hooks, bolt);
                 }
             }
             Effect::IgnitePlayer { target, ticks } => {
@@ -1751,6 +1850,9 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     amount,
                 );
             }
+            Effect::LocateDolphinTreasure { dolphin, origin } => {
+                crate::dolphin_treasure::request(region, dolphin, origin);
+            }
             Effect::GuardianElderEffect { target, silent } => {
                 use mc_bamboo_protocol::packet::play::GameEvent;
                 let packet = GameEvent {
@@ -1773,12 +1875,8 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     crate::sleep::on_respawn_anchor_set_spawn(region, id, pos);
                 }
             }
-            Effect::RaiderDied {
-                uid,
-                position,
-                killer,
-            } => {
-                crate::raid::raider_died(region, uid, position, killer);
+            Effect::RaiderDied { uid, killer, .. } => {
+                crate::raid::raider_died(region, uid, killer);
             }
             Effect::RaidSetLeader { id, wave, leader } => {
                 crate::raid::set_leader(region, id, wave, leader);
@@ -2092,13 +2190,13 @@ fn send_level_event(
 /// `playSeededSound` 的广播。范围是音效的固定范围，没有就是音量大于 1 时的 16 × 音量，否则 16。
 /// 内联的音效是 `createVariableRangeEvent`，没有固定范围。
 pub(crate) fn send_sound(region: &mut Region, except: Option<PlayerId>, sound: &Sound) {
-    let range = sound_range(sound, None);
-    broadcast_sound(
+    let origin = Vec3::new(sound.x, sound.y, sound.z);
+    send_nearby(
         region,
         except,
-        Vec3::new(sound.x, sound.y, sound.z),
-        range,
-        sound,
+        origin,
+        sound_range(sound, None),
+        &sound.at_range(None),
     );
 }
 
@@ -2117,23 +2215,25 @@ pub(crate) fn entity_sound_packet(
     }
 }
 
+/// 发给听距内的玩家。新投出的三叉戟、刚孵化的幼年快乐恶魂要在声音之前进入客户端。
+/// Clients need a newly thrown trident or hatched ghastling before its sound arrives.
 pub(crate) fn send_entity_sound(
     region: &mut Region,
     event: mc_bamboo_blocks::level::EntitySound,
     seed: i64,
 ) {
-    let packet = entity_sound_packet(event, seed);
-    let range = registered_range(event.sound, event.volume);
-    broadcast_sound(
+    crate::entity_tracking::pair_sound_source(region, event.entity);
+    let range = registered_sound_range(event.sound, event.volume);
+    send_nearby(
         region,
         event.except.map(PlayerId),
         event.origin,
         range,
-        &packet,
+        &entity_sound_packet(event, seed),
     );
 }
 
-fn broadcast_sound(
+fn send_nearby(
     region: &mut Region,
     except: Option<PlayerId>,
     origin: Vec3,
@@ -2145,15 +2245,15 @@ fn broadcast_sound(
             .player_grid
             .near(origin.x, origin.z, range)
             .filter_map(|id| region.players.get(&id));
-        send_audible(nearby, &mut region.links, except, packet, origin, range);
+        send_audible(nearby, &mut region.links, except, origin, range, packet);
     } else {
         send_audible(
             region.players.values(),
             &mut region.links,
             except,
-            packet,
             origin,
             range,
+            packet,
         );
     }
 }
@@ -2179,9 +2279,9 @@ pub(crate) fn send_ranged_sound(
         players.values(),
         links,
         except,
-        &sound.at_range(inline_range),
         Vec3::new(sound.x, sound.y, sound.z),
         sound_range(sound, inline_range),
+        &sound.at_range(inline_range),
     );
 }
 
@@ -2189,24 +2289,26 @@ fn sound_range(sound: &Sound, inline_range: Option<f32>) -> f64 {
     if sound.inline.is_some() {
         f64::from(inline_range.unwrap_or(16.0 * sound.volume.max(1.0)))
     } else {
-        registered_range(sound.sound, sound.volume)
+        registered_sound_range(sound.sound, sound.volume)
     }
 }
 
-fn registered_range(sound: i32, volume: f32) -> f64 {
-    let fixed_range = SOUND_EVENTS
-        .get(sound as usize)
-        .and_then(|event| event.fixed_range);
-    f64::from(fixed_range.unwrap_or(16.0 * volume.max(1.0)))
+fn registered_sound_range(sound: i32, volume: f32) -> f64 {
+    f64::from(
+        SOUND_EVENTS
+            .get(sound as usize)
+            .and_then(|event| event.fixed_range)
+            .unwrap_or(16.0 * volume.max(1.0)),
+    )
 }
 
 fn send_audible<'a>(
     players: impl Iterator<Item = &'a Player>,
     links: &mut crate::links::Links,
     except: Option<PlayerId>,
-    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
     origin: Vec3,
     range: f64,
+    packet: &impl mc_bamboo_protocol::packet::ClientboundPacket,
 ) {
     let mut frames = None;
     for player in players {
@@ -2661,9 +2763,7 @@ fn use_held_item(
         && crate::lodestone::bind(region, id, packet.hand, packet.pos, &held)
     {
         outcome.result = InteractionResult::Success;
-        if let Some(player) = region.players.get_mut(&id)
-            && let Some(cooldown) = crate::ender_pearl::apply_cooldown(player, &held)
-        {
+        if let Some(cooldown) = crate::ender_pearl::apply_cooldown(region, id, &held) {
             region.links.send(id, &cooldown);
         }
     }
@@ -2688,9 +2788,7 @@ fn use_held_item(
         outcome.result = map_result;
         if map_result == InteractionResult::Success {
             crate::item_use_stats::award(region, id, held.item);
-            if let Some(player) = region.players.get_mut(&id) {
-                crate::ender_pearl::apply_cooldown(player, &held);
-            }
+            crate::ender_pearl::apply_cooldown(region, id, &held);
         }
     }
 
@@ -3070,6 +3168,13 @@ pub(crate) fn on_use_item_with_maps(
             return;
         };
         if !fall_flying {
+            return;
+        }
+        if region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_ELYTRA_BOOST)
+            && crate::plugin::refuses_boost(region, id, hand, held.count)
+        {
             return;
         }
         let effects = {
@@ -3620,9 +3725,17 @@ pub(crate) fn on_interact_entity_at(
     // 剪刀在交互里扣耐久，所以交互期间把玩家的手交给方块逻辑。
     // Shears lose durability inside the interaction, so lend the hands to block logic.
     let outcome = crate::durability::run(region, id, hand, |region| {
-        let (mut level, ticks) = region.block_level();
-        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-        world.interact_mob(entity_id, &request)
+        let result = {
+            let (mut level, ticks) = region.block_level();
+            let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world.interact_mob(entity_id, &request)
+        };
+        // 交互直接交回结果，不经过实体阶段的效果队列。
+        // Interactions return their result directly, outside the entity phase's effect queue.
+        if (result.discard || result.shear) && region.entities.public_at(entity_id).is_none() {
+            end_tracking(region, entity_id);
+        }
+        result
     });
     if is_boat && !outcome.result.consumes_action() {
         let is_chest = boat_is_chest;

@@ -35,15 +35,53 @@ use crate::{
 /// `Dolphin.TOTAL_MOISTNESS_LEVEL`。
 pub(super) const TOTAL_MOISTNESS: i32 = 2400;
 
+/// 一次结构定位的结果格：游戏层的后台线程填进去，海豚自己读。跟着海豚走，所以海豚换岛、
+/// 合岛都不丢结果；填之前任务被丢掉（线程没了）时由游戏层的守卫填「没找到」。
+///
+/// The result cell of one structure lookup: the game layer's background thread fills it and
+/// the dolphin reads it. It travels with the dolphin, so moving between or merging islands
+/// loses nothing; if the job is dropped unfilled, the game layer's guard fills "not found".
+#[derive(Debug, Clone, Default)]
+pub struct TreasureSlot(pub std::sync::Arc<std::sync::OnceLock<Option<BlockPos>>>);
+
+impl PartialEq for TreasureSlot {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// 引路去宝藏的结构定位请求走到了哪一步。
+///
+/// How far the treasure goal's structure lookup request has got.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum TreasureSearch {
+    /// 没有在等定位结果。
+    ///
+    /// Not waiting for a lookup.
+    #[default]
+    Idle,
+    /// 请求已经排给游戏层，结果会填进这一格。
+    ///
+    /// The request is queued with the game layer; the result lands in this cell.
+    Pending(TreasureSlot),
+    /// 范围内没有 `#dolphin_located` 结构（或这个世界不生成结构）。
+    ///
+    /// No `#dolphin_located` structure in range (or the level generates none).
+    NotFound,
+}
+
 /// 海豚的专属状态：`GOT_FISH`、`MOISTNESS_LEVEL` 和找宝藏目标的进度。
 ///
 /// Dolphin-only state: `GOT_FISH`, `MOISTNESS_LEVEL` and the treasure goal's fields.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DolphinState {
     pub got_fish: bool,
     pub moistness: i32,
+    /// `Dolphin.treasurePos`：不存档，新的定位没找到时保留旧值。
+    ///
+    /// `Dolphin.treasurePos`: not saved; a failed lookup keeps the old value.
     pub treasure_pos: Option<BlockPos>,
-    pub stuck: bool,
+    pub search: TreasureSearch,
 }
 
 impl DolphinState {
@@ -52,7 +90,17 @@ impl DolphinState {
             got_fish: false,
             moistness: TOTAL_MOISTNESS,
             treasure_pos: None,
-            stuck: false,
+            search: TreasureSearch::Idle,
+        }
+    }
+
+    /// 正在等的定位结果格；没在等时是 `None`。
+    ///
+    /// The result cell being waited on; `None` when not waiting.
+    pub fn pending_slot(&self) -> Option<&TreasureSlot> {
+        match &self.search {
+            TreasureSearch::Pending(slot) => Some(slot),
+            _ => None,
         }
     }
 }
@@ -102,16 +150,11 @@ pub(super) fn malus() -> Malus {
 
 /// `Dolphin.registerGoals` 的十四个目标：优先级、标志位和注册次序照官方。
 /// 通用目标直接复用 `goals.rs` 的变体，海豚专属的放进 `dolphin_goals` 模块。
-/// 结构定位、船 / 鹦鹉螺、掉落物、玩家效果这些仓库没接的设施，`canUse` 照官方
-/// 保住取数次数与顺序、缺少设施时走到返回的那一支（见 `dolphin_goals` 的说明
-/// 和 README 已知差异）。
+/// 寻宝目标把结构定位交给游戏层异步执行。
 ///
 /// `Dolphin.registerGoals`'s fourteen goals: priorities, flags and registration order
 /// follow vanilla. Shared goals reuse the variants in `goals.rs`; the dolphin-specific
-/// ones live in the `dolphin_goals` module. For structures, boats / nautiluses, item
-/// entities and player effects that are not wired here, `canUse` keeps vanilla's random
-/// draw count and order and takes the return-false branch (see `dolphin_goals` and the
-/// README known differences).
+/// goals live in `dolphin_goals`. Treasure lookups run asynchronously in the game layer.
 pub(super) fn goals() -> GoalSelector {
     use super::dolphin_goals::DolphinGoal as D;
     let registered = vec![
@@ -148,8 +191,18 @@ pub(super) fn goals() -> GoalSelector {
         (6, super::goals::melee_attack(1.2, true, "MeleeAttackGoal")),
         (7, Goal::Dolphin(D::MoveToItem { cooldown: 0 })),
         (8, Goal::Dolphin(D::PlayWithItems)),
-        (8, Goal::Dolphin(D::FollowRidden)),
-        (8, Goal::Dolphin(D::FollowRidden)),
+        (
+            8,
+            Goal::Dolphin(D::FollowRidden(super::dolphin_goals::FollowRidden::new(
+                super::dolphin_goals::RiddenKind::Boat,
+            ))),
+        ),
+        (
+            8,
+            Goal::Dolphin(D::FollowRidden(super::dolphin_goals::FollowRidden::new(
+                super::dolphin_goals::RiddenKind::Nautilus,
+            ))),
+        ),
         // `AvoidEntityGoal(Guardian.class, 8.0F, 1.0D, 1.0D)`：守卫者已在模型里，
         // 这一条走通用的 `AvoidEntity` 真行为，不再是保住取数的占位。
         // `AvoidEntityGoal(Guardian.class, 8.0F, 1.0D, 1.0D)`: guardians are

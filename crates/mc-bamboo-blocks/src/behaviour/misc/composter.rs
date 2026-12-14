@@ -59,31 +59,44 @@ pub(crate) fn roll_layers(
     }
 }
 
-/// `addLayer`：没抽中时什么也不改，返回更新后的方块状态。加了层就从 `source`（玩家、村民；
-/// 漏斗是 null）发 `BLOCK_CHANGE`，受影响状态是新状态。
+/// 这次要加的层数：数据包给了规则就按它算，否则按物品自带的分布用世界的随机数抽。
 ///
-/// `addLayer`: nothing changes on a failed roll. A new layer emits `BLOCK_CHANGE` from `source`
-/// (player or villager; null for a hopper) with the new state.
-pub(crate) fn add_layer_state(
+/// The layers to add: the pack's rule when it has one, else a roll of the item's own
+/// distribution on the world random.
+fn layers_to_add(
+    layers: &CompostInput,
     state: BlockState,
-    world: &mut World,
+    world: &World,
     pos: BlockPos,
-    layers: CompostInput,
     source: Option<crate::entity::EntityUid>,
-) -> BlockState {
-    let added = world
+) -> i32 {
+    world
         .level()
         .compost_layers(CompostAttempt {
             pos,
             state,
             source: source.map(CompostSource::Player),
-            input: &layers,
+            input: layers,
         })
         .unwrap_or_else(|| {
-            roll_layers(&layers, state.get(LEVEL_COMPOSTER), |bound| {
+            roll_layers(layers, state.get(LEVEL_COMPOSTER), |bound| {
                 world.random().next_int(bound)
             })
-        });
+        })
+}
+
+/// `addLayer`：没抽中时什么也不改，返回更新后的方块状态。加了层就从 `source`（玩家、村民；
+/// 漏斗是 null）发 `BLOCK_CHANGE`，受影响状态是新状态。
+///
+/// `addLayer`: nothing changes on a failed roll. A new layer emits `BLOCK_CHANGE` from `source`
+/// (player or villager; null for a hopper) with the new state.
+fn add_layer_state(
+    state: BlockState,
+    world: &mut World,
+    pos: BlockPos,
+    added: i32,
+    source: Option<crate::entity::EntityUid>,
+) -> BlockState {
     if added <= 0 {
         return state;
     }
@@ -103,17 +116,6 @@ pub(crate) fn add_layer_state(
         world.schedule_tick(pos, state.block(), READY_DELAY);
     }
     next
-}
-
-/// `addLayer`：没抽中时什么也不改，返回等级有没有变。
-fn add_layer(
-    state: BlockState,
-    world: &mut World,
-    pos: BlockPos,
-    layers: CompostInput,
-    source: Option<crate::entity::EntityUid>,
-) -> bool {
-    add_layer_state(state, world, pos, layers, source) != state
 }
 
 /// `ComposterBlock.extractProduce`：产出骨粉、清零层数并播放清空音效，返回更新后的方块状态。
@@ -144,15 +146,27 @@ pub(crate) fn extract_produce(
 }
 
 /// `addLayer` 再加 `levelEvent(1500)`。玩家右键和漏斗塞东西都走这里。
+///
+/// 抽完层数之后问世界方块事件（Paper 的 `CompostItemEvent`），监听方可以改层数；拒绝时
+/// 什么都不写、不发 1500，返回假。
+///
+/// `addLayer` plus `levelEvent(1500)`, for both a player's click and a hopper. After the
+/// roll the world block event may edit the layers; a veto writes nothing, sends no 1500 and
+/// returns false.
 pub(crate) fn compost_fill(
     state: BlockState,
     world: &mut World,
     pos: BlockPos,
-    layers: CompostInput,
+    (layers, item): (CompostInput, i32),
     source: Option<crate::entity::EntityUid>,
-) {
-    let success = add_layer(state, world, pos, layers, source);
+) -> bool {
+    let mut added = layers_to_add(&layers, state, world, pos, source);
+    if world.vetoes_compost(source, pos, item, &mut added) {
+        return false;
+    }
+    let success = add_layer_state(state, world, pos, added, source) != state;
     world.push_effect(Effect::ComposterFill { pos, success });
+    true
 }
 
 /// `empty`：等级归零。漏斗取走骨粉走这一支，不生成物品，也不取随机数。
@@ -200,7 +214,21 @@ impl Behaviour for Composter {
             return InteractionResult::TryEmptyHandInteraction;
         };
         if level < MAX_LEVEL {
-            compost_fill(state, world, ctx.clicked_pos(), layers, Some(ctx.actor.uid));
+            // 世界方块事件拒绝时什么都没发生：物品不扣，返回失败，免得手上的东西接着被放下。
+            // A vetoed compost changes nothing: nothing is spent, and failing keeps the held
+            // item from being placed instead.
+            if !compost_fill(
+                state,
+                world,
+                ctx.clicked_pos(),
+                (layers, ctx.item),
+                Some(ctx.actor.uid),
+            ) {
+                return InteractionResult::Fail;
+            }
+            // 官方 `itemStack.consume(1, player)`：没抽中也扣，创造模式不扣。
+            // Vanilla `itemStack.consume(1, player)`: spent even on a failed roll, never in
+            // creative.
             world.set_item_exchange(crate::ItemExchange::Shrink);
         }
         InteractionResult::Success

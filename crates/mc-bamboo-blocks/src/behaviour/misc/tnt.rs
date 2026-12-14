@@ -31,7 +31,12 @@ fn prime_if_powered(world: &mut World, pos: BlockPos) {
     //
     // `TntBlock.neighborChanged` calls `removeBlock` only when `prime` succeeds.
     // A false rule draws no random.
-    if world.has_neighbor_signal(pos) && world.spawn_tnt(pos, None) >= 0 {
+    // 世界方块事件拒绝点燃时 TNT 留着。 / A refused prime keeps the TNT.
+    if world.has_neighbor_signal(pos)
+        && world.block_game_rules().tnt_explodes
+        && !world.vetoes_prime(None, pos, crate::block_hooks::PrimeCause::Redstone)
+        && world.spawn_tnt(pos, None) >= 0
+    {
         world.remove_block(pos);
     }
 }
@@ -73,6 +78,12 @@ impl Behaviour for Tnt {
                 second: None,
             });
             return InteractionResult::Pass;
+        }
+        // 世界方块事件拒绝点燃时什么都不做：不出声、不扣物品，返回 `FAIL`。
+        // A refused prime does nothing: no sound, nothing spent, `FAIL`.
+        let cause = crate::block_hooks::PrimeCause::Player;
+        if world.vetoes_prime(Some(ctx.actor.uid), ctx.clicked_pos(), cause) {
+            return InteractionResult::Fail;
         }
         // 官方的 `prime` 先放实体（`spawn_tnt` 里接着放点燃声），再用 11 号标志位把方块换成空气。
         // 打火石 / 火焰弹点着的 TNT 记下点它的玩家当 owner（死亡消息的 `player_explosion` 用它）。

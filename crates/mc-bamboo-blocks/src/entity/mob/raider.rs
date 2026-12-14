@@ -377,6 +377,50 @@ fn view_no_leaves_height(view: &dyn BlockView, x: i32, z: i32) -> i32 {
     )
 }
 
+/// `AbstractIllager.RaiderOpenDoorGoal`（`OpenDoorGoal(mob, false)`）自己的
+/// `DoorInteractGoal` 字段；和破门目标各有一份，不共用生物上的门状态。
+///
+/// The `DoorInteractGoal` fields of `AbstractIllager.RaiderOpenDoorGoal`
+/// (`OpenDoorGoal(mob, false)`), kept apart from the break-door goal's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenDoor {
+    /// `doorPos`，初值 `BlockPos.ZERO`。
+    pub pos: BlockPos,
+    /// `hasDoor`。
+    pub has_door: bool,
+    /// `forgetTime`。
+    pub forget_time: i32,
+}
+
+impl Default for OpenDoor {
+    fn default() -> Self {
+        Self {
+            pos: BlockPos::new(0, 0, 0),
+            has_door: false,
+            forget_time: 0,
+        }
+    }
+}
+
+impl OpenDoor {
+    /// `DoorInteractGoal.setOpen`：有门才交给 `DoorBlock.setOpen`（那边再查方块还是不是门、
+    /// 开关状态是否不同）。
+    ///
+    /// `DoorInteractGoal.setOpen`: only with a door, handing over to `DoorBlock.setOpen`,
+    /// which checks the block and the current state again.
+    fn set_open(&self, me: &mut Entity, ctx: &mut dyn EntityCtx, open: bool) {
+        if self.has_door {
+            ctx.emit(
+                crate::entity::ctx::Command::SetDoorOpen {
+                    pos: self.pos,
+                    open,
+                },
+                me,
+            );
+        }
+    }
+}
+
 /// 掠夺者一支自己的目标。
 ///
 /// The goals of the raider branch.
@@ -414,7 +458,7 @@ pub enum RaiderGoal {
     /// `Raider.RaiderCelebration`（优先级 5）。
     Celebration,
     /// `AbstractIllager.RaiderOpenDoorGoal`（优先级 3，卫道士）。
-    OpenDoor,
+    OpenDoor(OpenDoor),
     /// `Vindicator.VindicatorBreakDoorGoal`（优先级 2）。
     BreakDoor,
     /// `Vindicator.VindicatorJohnnyAttackGoal`（目标优先级 4）。
@@ -476,18 +520,19 @@ impl RaiderGoal {
             | Self::MoveThroughVillage { .. }
             | Self::Celebration => &[Flag::Move],
             // `OpenDoorGoal` 和 `DoorInteractGoal` 都不设标志位。
-            Self::OpenDoor | Self::BreakDoor => &[],
+            Self::OpenDoor(_) | Self::BreakDoor => &[],
             Self::Johnny { .. } => &[Flag::Target],
         }
     }
 
-    /// `requiresUpdateEveryTick`：守阵和弩两个为真。
+    /// `requiresUpdateEveryTick`：守阵、弩和两个门目标（`DoorInteractGoal`）为真。
     ///
-    /// `requiresUpdateEveryTick`: true for hold-ground and the crossbow goal.
+    /// `requiresUpdateEveryTick`: true for hold-ground, the crossbow goal and the two door
+    /// goals (`DoorInteractGoal`).
     pub(super) const fn every_tick(&self) -> bool {
         matches!(
             self,
-            Self::HoldGround { .. } | Self::Crossbow(_) | Self::BreakDoor
+            Self::HoldGround { .. } | Self::Crossbow(_) | Self::BreakDoor | Self::OpenDoor(_)
         )
     }
 
@@ -501,7 +546,7 @@ impl RaiderGoal {
             Self::PathfindToRaid => "PathfindToRaidGoal",
             Self::MoveThroughVillage { .. } => "RaiderMoveThroughVillageGoal",
             Self::Celebration => "RaiderCelebration",
-            Self::OpenDoor => "RaiderOpenDoorGoal",
+            Self::OpenDoor(_) => "RaiderOpenDoorGoal",
             Self::BreakDoor => "VindicatorBreakDoorGoal",
             Self::Johnny { .. } => "VindicatorJohnnyAttackGoal",
         }
@@ -548,9 +593,17 @@ impl RaiderGoal {
                 poi.is_some()
             }
             Self::Celebration => celebration_can_use(me, mob, ctx),
-            Self::OpenDoor => {
-                mob.raider.has_active_raid(ctx.blocks(), me.position)
-                    && super::goals::door_interact_can_use(me, mob, ctx.blocks())
+            // `RaiderOpenDoorGoal.canUse`：先 `OpenDoorGoal.canUse`（写自己的 `doorPos` /
+            // `hasDoor`），再问 `hasActiveRaid()`。
+            // `RaiderOpenDoorGoal.canUse`: `OpenDoorGoal.canUse` (writing its own `doorPos` /
+            // `hasDoor`) before `hasActiveRaid()`.
+            Self::OpenDoor(door) => {
+                let Some((pos, wooden)) = super::goals::scan_door(me, mob, ctx.blocks()) else {
+                    return false;
+                };
+                door.pos = pos;
+                door.has_door = wooden;
+                wooden && mob.raider.has_active_raid(ctx.blocks(), me.position)
             }
             Self::BreakDoor => {
                 mob.raider.has_active_raid(ctx.blocks(), me.position)
@@ -629,10 +682,11 @@ impl RaiderGoal {
                 mob.raider.has_active_raid(ctx.blocks(), me.position)
                     && super::goals::break_door_can_continue(me, mob, ctx.blocks())
             }
-            Self::OpenDoor => {
-                mob.raider.has_active_raid(ctx.blocks(), me.position)
-                    && super::goals::break_door_can_continue(me, mob, ctx.blocks())
-            }
+            // `OpenDoorGoal(mob, closeDoor = false).canContinueToUse`：`closeDoor` 为假，
+            // 开门后下一次检查就停下（`stop` 把门关上）。
+            // `OpenDoorGoal(mob, closeDoor = false).canContinueToUse` is false, so the goal
+            // stops at the next check and `stop` closes the door again.
+            Self::OpenDoor(_) => false,
             Self::Johnny { unseen_ticks, .. } => {
                 goals::target_still_seen(me, mob, ctx, unseen_ticks, 1.0, 60)
             }
@@ -680,9 +734,15 @@ impl RaiderGoal {
                 }
             }
             Self::Celebration => mob.raider.celebrating = true,
-            Self::BreakDoor | Self::OpenDoor => {
+            Self::BreakDoor => {
                 super::goals::break_door_start(me, mob, ctx.blocks());
                 mob.no_action_time = 0;
+            }
+            // `OpenDoorGoal.start` 不调父类：`forgetTime = 20`，`setOpen(true)`。
+            // `OpenDoorGoal.start` skips the superclass: `forgetTime = 20`, `setOpen(true)`.
+            Self::OpenDoor(door) => {
+                door.forget_time = 20;
+                door.set_open(me, ctx, true);
             }
             Self::Johnny {
                 found,
@@ -721,9 +781,8 @@ impl RaiderGoal {
             }
             Self::Celebration => mob.raider.celebrating = false,
             Self::PathfindToRaid => {}
-            Self::BreakDoor | Self::OpenDoor => {
-                super::goals::break_door_stop(me, mob, ctx);
-            }
+            Self::BreakDoor => super::goals::break_door_stop(me, mob, ctx),
+            Self::OpenDoor(door) => door.set_open(me, ctx, false),
             Self::Johnny { found, .. } => {
                 super::enderman::set_target(me, mob, None);
                 *found = None;
@@ -825,7 +884,11 @@ impl RaiderGoal {
                 }
             }
             Self::BreakDoor => super::goals::break_door_tick(me, mob, ctx),
-            Self::OpenDoor => super::goals::break_door_tick(me, mob, ctx),
+            // `OpenDoorGoal.tick`：`forgetTime--`，再按 `DoorInteractGoal.tick` 记有没有走过门；
+            // 开门方向从没被 `start` 设过（还是 0），`passed` 永远是假，这里不再存它。
+            // `OpenDoorGoal.tick`: `forgetTime--`, then `DoorInteractGoal.tick`; the opening
+            // direction is never set by this `start` (still 0), so `passed` stays false.
+            Self::OpenDoor(door) => door.forget_time -= 1,
             Self::Johnny { .. } => {}
         }
     }
@@ -1208,7 +1271,7 @@ pub(crate) fn apply_pick_up_banner(
         return;
     };
     if old.drop {
-        world.spawn_at_location(me.position, old.stack);
+        world.drop_from_entity(me, me.position, old.stack);
     }
     let amount = banner.count;
     super::pickup::on_item_pickup(world, thrower, banner, me.id, kind);
@@ -1429,27 +1492,34 @@ pub(crate) fn apply_patrol_target(world: &mut World, others: &[EntityUid], targe
 
 /// `LookAtPlayerGoal.canUse` 的非玩家分支：`getEntitiesOfClass(Mob.class,
 /// bb.inflate(d, 3, d))` 里过了 `lookAtContext`（非战斗、`d` 格、看得见）的最近一只，
-/// 距离从它的脚量到自己的眼睛。目标身上的隐身效果没有建模。
+/// 距离从它的脚量到自己的眼睛。`d` 格按目标的 `getVisibilityPercent(this)` 缩放
+/// （隐身、潜行、头上戴的同类头颅），下限 2 格。
 ///
 /// The non-player branch of `LookAtPlayerGoal.canUse`: the nearest of
 /// `getEntitiesOfClass(Mob.class, bb.inflate(d, 3, d))` passing `lookAtContext`
-/// (non-combat, `d` blocks, in sight), measured from its feet to this mob's eyes. A
-/// target's invisibility effect is not modelled.
+/// (non-combat, `d` blocks, in sight), measured from its feet to this mob's eyes. The `d`
+/// blocks scale by the target's `getVisibilityPercent(this)` (invisibility, sneaking, a
+/// matching head), with a floor of 2.
 fn nearest_mob(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx, range: f64) -> Option<EntityUid> {
     let eye = Vec3::new(me.position.x, living::eye_y(me, mob), me.position.z);
-    let mut candidates: Vec<(EntityUid, Vec3)> = Vec::new();
+    let observer = Some(mob.mob_type.entity_type());
+    let mut candidates: Vec<(EntityUid, Vec3, f64)> = Vec::new();
     ctx.for_each_other_in(me.bounding_box().inflate(range, 3.0, range), &mut |other| {
         if let KindPublic::Mob(public) = &other.kind
             && !other.removed
             && public.is_alive()
         {
-            candidates.push((other.uid, other.position));
+            candidates.push((
+                other.uid,
+                other.position,
+                public.visibility_percent(observer),
+            ));
         }
     });
-    let limit = mth::java_max(range, 2.0);
     let mut best = -1.0_f64;
     let mut found = None;
-    for (uid, position) in candidates {
+    for (uid, position, visibility) in candidates {
+        let limit = mth::java_max(range * visibility, 2.0);
         if me.position.distance_to_sqr(position) > limit * limit {
             continue;
         }
@@ -1504,6 +1574,127 @@ pub(super) fn alert_same_kind(me: &mut Entity, mob: &Mob, ctx: &mut dyn EntityCt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `LookAtPlayerGoal(Mob.class, d)` 的 `lookAtContext` 是 `forNonCombat().range(d)`：
+    /// 范围乘目标的 `getVisibilityPercent`（下限 2 格）。6 格外的僵尸在 8 格内看得到，
+    /// 隐身后范围缩成 `8 × 0.7 × 0.1 = 0.56`、取下限 2 格，就看不到了。
+    ///
+    /// `lookAtContext` is `forNonCombat().range(d)`: the range scales by the target's
+    /// `getVisibilityPercent` with a 2 block floor. A zombie 6 blocks away is seen within 8
+    /// blocks, but once invisible the range shrinks to `max(8 × 0.7 × 0.1, 2) = 2`.
+    #[test]
+    fn look_at_mob_scales_the_range_by_visibility() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        use mc_bamboo_data::registries::mob_effect;
+        for (invisible, expected) in [(false, true), (true, false)] {
+            let mut level = TestLevel::new();
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut zombie =
+                Entity::by_mob_type(super::super::MobType::Zombie, Vec3::new(6.5, 64.0, 0.5));
+            if invisible {
+                zombie.with_mob(|_, mob| {
+                    mob.effects.add(super::super::effects::EffectInstance::new(
+                        mob_effect::INVISIBILITY,
+                        200,
+                    ));
+                });
+            }
+            let zombie = world.spawn_entity(zombie);
+            let mut me =
+                Entity::by_mob_type(super::super::MobType::Pillager, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 9000;
+            let found = me
+                .with_mob(|me, mob| {
+                    let ctx = PreciseCtx::new(&mut world, me.id);
+                    nearest_mob(me, mob, &ctx, 8.0)
+                })
+                .expect("a pillager is a mob");
+            assert_eq!(found == Some(zombie), expected, "invisible {invisible}");
+        }
+    }
+
+    /// 卫道士的 `RaiderOpenDoorGoal`（`OpenDoorGoal(mob, false)`）：撞墙、路径没走完、
+    /// 头顶是木门、在进行中的袭击里才启动；启动开门，`closeDoor` 为假所以马上不再继续，
+    /// `stop` 再把门关上。破门目标共用的生物门状态不受影响。
+    ///
+    /// The vindicator's `RaiderOpenDoorGoal` (`OpenDoorGoal(mob, false)`): it starts only
+    /// when blocked, with an unfinished path, a wooden door overhead and an active raid;
+    /// `start` opens the door, `closeDoor = false` ends it at the next check and `stop`
+    /// closes the door again. The break-door state on the mob is left alone.
+    #[test]
+    fn raider_open_door_opens_and_closes_the_door() {
+        use crate::{
+            BlockState, BlockTicks, World, entity::ctx::PreciseCtx, entity::mob::path, state,
+            testing::TestLevel,
+        };
+        let mut level = TestLevel::new();
+        level.raid = Some(crate::entity::raid::RaidView {
+            id: 5,
+            center: BlockPos::new(0, 64, 0),
+            has_first_wave_spawned: true,
+            is_between_waves: false,
+            is_victory: false,
+            active: true,
+            is_over: false,
+            is_loss: false,
+            is_stopped: false,
+            enchant_odds: 0.0,
+            leaders: [0; 8],
+            leader_count: 0,
+        });
+        let door = BlockPos::new(0, 65, 0);
+        level.set(door, BlockState(mc_bamboo_data::blocks::OAK_DOOR));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut me =
+            Entity::by_mob_type(super::super::MobType::Vindicator, Vec3::new(0.5, 64.0, 0.5));
+        me.id = crate::entity::FIRST_ENTITY_ID;
+        me.horizontal_collision = true;
+        me.with_mob(|me, mob| {
+            mob.navigation.path = Some(path::Path {
+                nodes: vec![path::Node {
+                    x: 9,
+                    y: 64,
+                    z: 0,
+                    heap_idx: -1,
+                    g: 0.0,
+                    h: 0.0,
+                    f: 0.0,
+                    came_from: None,
+                    closed: false,
+                    walked_distance: 0.0,
+                    cost_malus: 0.0,
+                    path_type: mc_bamboo_data::PathType::Walkable,
+                }],
+                next_node_index: 0,
+                target: BlockPos::new(9, 64, 0),
+                dist_to_target: 0.0,
+                reached: false,
+                debug: None,
+            });
+            let break_state = (mob.door_pos, mob.has_door);
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            let mut goal = RaiderGoal::OpenDoor(OpenDoor::default());
+            assert!(!goal.can_use(me, mob, &mut ctx), "not in the raid");
+            mob.raider.raid_id = Some(5);
+            assert!(goal.can_use(me, mob, &mut ctx));
+            assert!(goal.every_tick());
+            assert_eq!((mob.door_pos, mob.has_door), break_state);
+            goal.start(me, mob, &mut ctx);
+            assert!(ctx.blocks().block_state(door).get(state::OPEN));
+            assert!(!goal.can_continue(me, mob, &mut ctx));
+            goal.tick(me, mob, &mut ctx);
+            assert!(matches!(&goal, RaiderGoal::OpenDoor(d) if d.forget_time == 19));
+            goal.stop(me, mob, &mut ctx);
+            assert!(!ctx.blocks().block_state(door).get(state::OPEN));
+            // 门的上方一格是空气时不启动（头顶不是门）。
+            // Nothing overhead but air: the goal does not start.
+            me.position = Vec3::new(0.5, 66.0, 0.5);
+            assert!(!goal.can_use(me, mob, &mut ctx));
+        })
+        .expect("a vindicator is a mob");
+    }
 
     /// `PatrollingMonster.finalizeSpawn`：巡逻、事件、结构生成三种原因不抽队长，一个随机数都不取；
     /// 命令生成照常 6% 抽。

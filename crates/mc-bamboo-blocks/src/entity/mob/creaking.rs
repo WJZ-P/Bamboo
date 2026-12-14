@@ -68,7 +68,13 @@ impl CreakingState {
 
 /// `setTransient(homePos)`：绑定心。
 pub fn bind(mob: &mut Mob, home: BlockPos) {
+    use mc_bamboo_data::PathType;
     mob.creaking.home_pos = Some(home);
+    for kind in [PathType::Damaging, PathType::PowderSnow, PathType::Lava] {
+        mob.malus.set(kind, 8.0);
+    }
+    mob.malus.set(PathType::Fire, 0.0);
+    mob.malus.set(PathType::FireInNeighbor, 0.0);
 }
 
 /// `isHeartBound()`。
@@ -87,6 +93,22 @@ pub fn home_from_tag(tag: &mc_bamboo_nbt::Tag) -> Option<BlockPos> {
         return None;
     };
     (values.len() == 3).then(|| BlockPos::new(values[0], values[1], values[2]))
+}
+
+fn is_protector(me: &Entity, home: BlockPos, ctx: &dyn EntityCtx) -> bool {
+    use crate::behaviour::misc::creaking_heart_entity::uuid_ints;
+    ctx.blocks().creaking_protector(home) == Some(uuid_ints(&me.uuid))
+}
+
+/// 失去绑定时在普通死亡计时之前清空生命值，不再调用一次 die。
+///
+/// A stale binding sets health to zero before the normal death tick without calling die.
+pub(super) fn tick_before(me: &Entity, mob: &mut Mob, ctx: &dyn EntityCtx) {
+    if let Some(home) = mob.creaking.home_pos
+        && !is_protector(me, home, ctx)
+    {
+        mob.health = 0.0;
+    }
 }
 
 /// `Creaking.hurtServer` 的分流结果。
@@ -139,8 +161,10 @@ fn direct_is_living_or_projectile(source: &DamageSource, ctx: &dyn EntityCtx) ->
     )
 }
 
-/// 受击动画独立于心的反馈。只有玩家归责的命中才触发树脂。
-/// The hit animation is independent of heart feedback. Only player credit triggers resin.
+/// `Creaking.hurtServer`：绑定心时只有无视无敌的伤害会扣血，只有能归责给玩家的命中才让心放树脂。
+///
+/// `Creaking.hurtServer`: a heart-bound creaking takes no damage unless the source bypasses
+/// invulnerability. Only player-attributed hits make the matching heart spread resin.
 pub(super) fn hurt_server(
     me: &mut Entity,
     mob: &mut Mob,
@@ -167,21 +191,23 @@ pub(super) fn hurt_server(
     // a living entity or a projectile: the blame is recorded even for a rejected hit, and a
     // later blast death reads it for the kill credit.
     living::blame_source_for_damage(me, mob, ctx, source);
-    let player_credit = source.attacker_is_player
-        || source.owner_credit.is_some_and(|uuid| {
-            ctx.registered_uid(&uuid)
-                .and_then(|id| ctx.player(id))
-                .is_some()
-        });
+    // 归责可能沿用上一次命中的玩家，或指向驯服狼的主人。
+    // Credit may still belong to a previous player or to a tamed wolf's owner.
+    let mut player_credit = source.attacker_is_player;
+    if !player_credit && let Some(uuid) = mob.last_hurt_by_player_ref {
+        ctx.blocks()
+            .for_each_player(&mut |player| player_credit |= player.uuid == Some(uuid));
+    }
     if !player_credit && !direct_is_living_or_projectile(source, &*ctx) {
         return CreakingHurt::Rejected;
     }
     mob.creaking.invulnerability_animation = 8;
     mob.events.push(super::MobEvent::EntityEvent { event: 66 });
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
-    let protector = ctx.blocks().protects_creaking(home, &me.uuid);
+    let protector = is_protector(me, home, ctx);
     if protector {
-        living::play_sound(me, mob, "minecraft:entity.creaking.sway", 1.0, 1.0);
+        mob.ambient_sound_time = -mob.mob_type.ambient_sound_interval();
+        living::make_sound(me, mob, "minecraft:entity.creaking.sway");
     }
     CreakingHurt::Hurt {
         notify: (protector && player_credit).then_some(home),
@@ -200,18 +226,15 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     let can_move = check_can_move(me, mob, ctx);
     if was != can_move {
         living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
-        mob.events.push(super::MobEvent::Sound {
-            sound: if can_move {
+        living::make_sound(
+            me,
+            mob,
+            if can_move {
                 "minecraft:entity.creaking.unfreeze"
             } else {
                 "minecraft:entity.creaking.freeze"
             },
-            volume: 1.0,
-            pitch: 1.0,
-            position: me.position,
-            hostile: true,
-            seed: None,
-        });
+        );
         if !can_move {
             mob.xxa = 0.0;
             mob.zza = 0.0;
@@ -304,14 +327,7 @@ fn activate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, player: Ent
     }
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.creaking.active = true;
-    mob.events.push(super::MobEvent::Sound {
-        sound: "minecraft:entity.creaking.activate",
-        volume: 1.0,
-        pitch: 1.0,
-        position: Vec3::default(),
-        hostile: true,
-        seed: None,
-    });
+    living::make_sound(me, mob, "minecraft:entity.creaking.activate");
 }
 
 fn deactivate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
@@ -320,14 +336,7 @@ fn deactivate(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     }
     living::own_game_event(me, ctx, crate::game_event::GameEvent::EntityAction);
     mob.creaking.active = false;
-    mob.events.push(super::MobEvent::Sound {
-        sound: "minecraft:entity.creaking.deactivate",
-        volume: 1.0,
-        pitch: 1.0,
-        position: Vec3::default(),
-        hostile: true,
-        seed: None,
-    });
+    living::make_sound(me, mob, "minecraft:entity.creaking.deactivate");
 }
 
 /// `Creaking.doHurtTarget`：非活体返回假；挥击动画 15 刻 + 事件 4，再走
@@ -403,7 +412,7 @@ pub(crate) fn player_is_stuck_in_you(me: &Entity, mob: &mut Mob, world: &crate::
 /// The effects of `Creaking.tearDown()` before `remove(DISCARDED)`: two `block_crumble`
 /// bursts at the bounding-box centre (100 of pale oak wood, 10 of an awake creaking heart,
 /// spread 0.3 times each box side, speed 0), then the death sound.
-pub(crate) fn tear_down_effects(me: &Entity, mob: &mut Mob) {
+pub(crate) fn tear_down_effects(me: &mut Entity, mob: &mut Mob) {
     use crate::state::{BlockState, CREAKING_HEART_STATE, CreakingHeartState};
     use mc_bamboo_core::Axis;
     use mc_bamboo_data::{blocks, registries::particle_type};
@@ -429,7 +438,7 @@ pub(crate) fn tear_down_effects(me: &Entity, mob: &mut Mob) {
             count,
         });
     }
-    living::play_sound(me, mob, "minecraft:entity.creaking.death", 1.0, 1.0);
+    living::make_sound(me, mob, "minecraft:entity.creaking.death");
 }
 
 /// `Creaking.creakingDeathEffects(damageSource)`：`blameSourceForDamage` 记下责任方，
@@ -448,7 +457,7 @@ pub(crate) fn death_effects(
 ) {
     living::blame_source_for_damage(me, mob, ctx, &source);
     living::die(me, mob, ctx, source);
-    living::play_sound(me, mob, "minecraft:entity.creaking.twitch", 1.0, 1.0);
+    living::make_sound(me, mob, "minecraft:entity.creaking.twitch");
 }
 
 /// 逐刻对拍用的状态行。

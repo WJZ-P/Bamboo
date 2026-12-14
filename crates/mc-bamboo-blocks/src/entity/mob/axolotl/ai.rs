@@ -459,11 +459,9 @@ fn validate_play_dead(cx: &mut Cx) -> bool {
     if ticks <= 0 {
         cx.memories.erase(PlayDeadTicks);
         cx.memories.erase(HurtByEntity);
-        // `brain.useDefaultActivity()`：回到 `IDLE`。这一刻随后的 `update_activity`
-        // 会重新挑第一个有效活动，装死记忆已经清掉，结果一致。
-        // `brain.useDefaultActivity()` goes back to `IDLE`; the `update_activity` that
-        // follows this tick re-picks the first valid activity, and the play-dead memory
-        // is already gone, so the outcome is the same.
+        // updateActivity 在装死时跳过选活动，必须在这里恢复。
+        // updateActivity skips selection during play-dead, so resume here.
+        cx.use_default_activity();
     } else {
         cx.memories.set(PlayDeadTicks, MemoryValue::Int(ticks - 1));
     }
@@ -478,38 +476,15 @@ fn validate_play_dead(cx: &mut Cx) -> bool {
 /// `#axolotl_hunt_targets`, and attackable; it becomes `NEAREST_ATTACKABLE`.
 pub(in crate::entity::mob) fn sense_attackables(cx: &mut Cx) {
     let hunting = cx.memories.has(MemoryType::HuntingCooldown);
-    // 先把符合条件的候选挑出来，搜索时只比 uid：`find_closest_visible` 要可变借用。
-    // Collect the qualifying candidates first and match on uid inside the search, which
-    // needs a mutable borrow.
-    let mut candidates: Vec<EntityUid> = Vec::new();
-    if let Some(MemoryValue::Visible(visible)) = cx.memories.get(NearestVisibleLivingEntities) {
-        for &uid in visible.entities.iter() {
-            let Some(other) = cx.ctx.other(uid) else {
-                continue;
-            };
-            // `Mob.isInWater()`：公开快照没有这个字段，按脚下那格是不是水判断。
-            // `Mob.isInWater()`: the public snapshot has no such field, so read the block
-            // at its feet.
-            if !cx
-                .ctx
-                .blocks()
-                .block_state(BlockPos::containing(other.position))
-                .fluid()
-                .is_water()
-            {
-                continue;
-            }
-            let crate::entity::KindPublic::Mob(mob) = &other.kind else {
-                continue;
-            };
-            let hostile = mob.mob_type.in_entity_tag(ALWAYS_HOSTILES_TAG);
-            let hunt = !hunting && mob.mob_type.in_entity_tag(HUNT_TARGETS_TAG);
-            if hostile || hunt {
-                candidates.push(uid);
-            }
-        }
-    }
-    let found = sensor::find_closest_visible(cx, &mut |view| candidates.contains(&view.uid));
+    let position = cx.me.position;
+    let found = sensor::find_closest_visible(cx, &mut |view| {
+        view.in_water
+            && position.distance_to_sqr(view.position) <= 64.0
+            && view.mob_type.is_some_and(|kind| {
+                kind.in_entity_tag(ALWAYS_HOSTILES_TAG)
+                    || (!hunting && kind.in_entity_tag(HUNT_TARGETS_TAG))
+            })
+    });
     cx.memories.set_or_erase(
         MemoryType::NearestAttackable,
         found.map(MemoryValue::Entity),
@@ -629,8 +604,11 @@ fn melee_attack(cx: &mut Cx, cooldown: i32) -> bool {
     );
     crate::entity::mob::swing::attack(cx.me.tick_count, cx.mob);
     living::do_hurt_target(cx.me, cx.mob, cx.ctx, target);
-    cx.memories
-        .set_with_ttl(AttackCoolingDown, MemoryValue::Unit, i64::from(cooldown));
+    cx.memories.set_with_ttl(
+        AttackCoolingDown,
+        MemoryValue::Bool(true),
+        i64::from(cooldown),
+    );
     true
 }
 
@@ -826,5 +804,104 @@ mod tests {
         assert!(brain.memories.is_registered(PlayDeadTicks));
         assert!(brain.memories.is_registered(MemoryType::HuntingCooldown));
         assert!(brain.memories.is_registered(AttackCoolingDown));
+    }
+
+    #[test]
+    fn axolotl_resumes_idle_one_tick_after_the_flag_clears() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx};
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut entity = Entity::by_mob_type(MobType::Axolotl, Vec3::new(0.5, 64.0, 0.5));
+        entity.in_water = true;
+        entity.with_mob(|me, mob| {
+            mob.brain
+                .as_mut()
+                .unwrap()
+                .memories
+                .set(PlayDeadTicks, MemoryValue::Int(2));
+            for (tick, activity, playing) in [
+                (1, Activity::PlayDead, true),
+                (2, Activity::PlayDead, false),
+                (3, Activity::Idle, false),
+            ] {
+                ticks.set_time(tick);
+                let mut world = World::new(&mut level, &mut ticks);
+                custom_server_ai_step(me, mob, &mut PreciseCtx::new(&mut world, me.id));
+                super::super::sync_playing_dead(mob);
+                assert_eq!(mob.axolotl.playing_dead, playing);
+                assert!(mob.brain.as_ref().unwrap().is_active(activity));
+            }
+        });
+    }
+
+    /// 攻击目标被玩家打死：第一刻切进战斗，第二刻 `StopAttackingIfTargetInvalid` 清掉目标并跑
+    /// `onStopAttacking`，给 20 格内的那名玩家 `applySupportingEffects`；伤害来自别的生物时不给。
+    ///
+    /// The attack target was killed by a player: the first tick switches to fight and the
+    /// second erases the target through `StopAttackingIfTargetInvalid`, running
+    /// `onStopAttacking` and `applySupportingEffects` for that player within 20 blocks; no
+    /// effects when the damage came from another mob.
+    #[test]
+    fn a_player_kill_of_the_target_supports_the_player() {
+        use crate::{BlockState, BlockTicks, World, entity::mob::throttle::test_player};
+        const PLAYER: EntityUid = 7;
+        for (by_player, expected) in [(true, 1), (false, 0)] {
+            let mut level = crate::testing::TestLevel::new();
+            for x in -4..=4 {
+                for z in -4..=4 {
+                    level.set(
+                        BlockPos::new(x, 64, z),
+                        BlockState(mc_bamboo_data::blocks::WATER),
+                    );
+                }
+            }
+            level
+                .players
+                .push(test_player(PLAYER, Vec3::new(10.5, 64.0, 0.5)));
+            let mut ticks = BlockTicks::default();
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut fish = Entity::by_mob_type(MobType::Cod, Vec3::new(1.5, 64.0, 0.5));
+            fish.with_mob(|_, mob| {
+                mob.health = 0.0;
+                let mut source = crate::entity::mob::DamageSource::environment(
+                    crate::entity::mob::DamageKind::PlayerAttack,
+                );
+                source.attacker = Some(if by_player { PLAYER } else { 99 });
+                source.attacker_is_player = by_player;
+                mob.last_damage_source = Some(source);
+                mob.last_damage_stamp = 0;
+            });
+            let fish = world.spawn_entity(fish);
+            let mut me = Entity::by_mob_type(MobType::Axolotl, Vec3::new(0.5, 64.0, 0.5));
+            me.id = 900;
+            me.in_water = true;
+            let erased = me
+                .with_mob(|me, mob| {
+                    mob.brain
+                        .as_mut()
+                        .expect("axolotl brain")
+                        .memories
+                        .set(AttackTarget, MemoryValue::Entity(fish));
+                    for _ in 0..2 {
+                        let mut ctx = crate::entity::ctx::PreciseCtx::new(&mut world, me.id);
+                        custom_server_ai_step(me, mob, &mut ctx);
+                    }
+                    !mob.brain
+                        .as_ref()
+                        .expect("axolotl brain")
+                        .memories
+                        .has(AttackTarget)
+                })
+                .expect("an axolotl is a mob");
+            assert!(erased, "the dead target is forgotten");
+            let supported = world
+                .into_effects()
+                .iter()
+                .filter(|effect| {
+                    matches!(effect, crate::Effect::AxolotlSupport { player: PLAYER, .. })
+                })
+                .count();
+            assert_eq!(supported, expected, "by_player = {by_player}");
+        }
     }
 }

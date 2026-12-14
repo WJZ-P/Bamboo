@@ -1505,3 +1505,80 @@ fn entity_packet_ids(frames: Vec<Frame>, uid: i32) -> Vec<i32> {
         })
         .collect()
 }
+
+/// 把主控执行命令和刷包放在两次岛刻之间，模拟收岛后才执行的传送。
+/// Run the command and flush between island ticks, as for a teleport held until hand-back.
+#[test]
+fn command_teleport_confirmed_before_the_next_island_tick() {
+    with_stack(|| {
+        for delay in [false, true] {
+            let mut server = Harness::new_islands(2, crate::island::recommended_island_threads());
+            let client = server.join_and_settle("Traveller");
+            let old = Vec3::new(625.5, 96.0, 0.5);
+            let target = Vec3::new(225.5, 96.0, 0.5);
+            server.move_to_position(&client, old);
+            region_of_player(&mut server.world, client.id)
+                .players
+                .get_mut(&client.id)
+                .unwrap()
+                .permission_level = 4;
+            server.request(&client, PlayRequest::unsigned_command("tp @s 225.5 96 0.5"));
+            assert!(server.world.process_inbox().is_continue());
+            let region = region_of_player(&mut server.world, client.id);
+            region.links.flush();
+            let frames = client.take_frames();
+            let mut positions = frames
+                .iter()
+                .filter(|f| f.id == clientbound::PLAYER_POSITION);
+            let mut reader = Reader::new(&positions.next().unwrap().body);
+            let id = reader.varint().unwrap();
+            assert_eq!(
+                Vec3::new(
+                    reader.f64().unwrap(),
+                    reader.f64().unwrap(),
+                    reader.f64().unwrap()
+                ),
+                target
+            );
+            assert!(positions.next().is_none());
+            let confirm = |id, pos: Vec3| PlayRequest::AcceptTeleportation {
+                id,
+                x: pos.x,
+                y: pos.y,
+                z: pos.z,
+                yaw: 0.0,
+                pitch: 0.0,
+            };
+            let step = |position| PlayRequest::MovePlayer {
+                position: Some(position),
+                rotation: None,
+                on_ground: false,
+                horizontal_collision: false,
+            };
+            server.request(&client, confirm(id - 1, old));
+            server.request(&client, step(old));
+            server.client_tick_end(&client);
+            if delay {
+                server.tick();
+                let player = &region_of_player(&mut server.world, client.id).players[&client.id];
+                assert_eq!(player.teleport.awaiting_position, Some(target));
+                assert_eq!(player.position(), target);
+            }
+            server.request(&client, confirm(id, target));
+            let next = Vec3::new(225.75, 96.0, 0.5);
+            server.request(&client, step(next));
+            server.tick();
+            assert!(!client.is_closed());
+            assert!(
+                !client
+                    .take_frames()
+                    .iter()
+                    .any(|f| f.id == clientbound::PLAYER_POSITION),
+                "不能把确认落点当作移动了 -400 格"
+            );
+            let player = &region_of_player(&mut server.world, client.id).players[&client.id];
+            assert_eq!(player.teleport.awaiting_position, None);
+            assert_eq!(player.position(), next);
+        }
+    });
+}

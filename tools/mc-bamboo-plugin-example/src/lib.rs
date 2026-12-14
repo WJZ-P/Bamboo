@@ -12,6 +12,11 @@ pub mod spawn_guard;
 #[path = "../examples/entity_rules/plugin.rs"]
 pub mod entity_rules;
 
+/// 领地保护示例的静态登记入口。 / Static entry for the land claims example.
+#[cfg(feature = "static-registration")]
+#[path = "../examples/claims/plugin.rs"]
+pub mod claims;
+
 struct Protected {
     dimension: u64,
     min: [i32; 3],

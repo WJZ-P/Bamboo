@@ -26,11 +26,11 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::ClientboundPacket,
     packet::play::{
-        AddEntity, AttributeModifier, AttributeOperation, AttributeSnapshot, BundleDelimiter,
-        ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync, MoveEntityPos, MoveEntityPosRot,
-        MoveEntityRot, PositionDelta, PositionPath, ProjectilePower, RemoveEntities, RotateHead,
-        SetEntityData, SetEntityMotion, SetPassengers, TakeItemEntity, UpdateAttributes, VecDelta,
-        pack_degrees,
+        AddEntity, AddTransientBlock, AttributeModifier, AttributeOperation, AttributeSnapshot,
+        BlockUpdate, BundleDelimiter, ENTITY_FLAG_INVISIBLE_BIT, EntityData, EntityPositionSync,
+        MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PositionDelta, PositionPath,
+        ProjectilePower, RemoveEntities, RotateHead, SetEntityData, SetEntityMotion, SetPassengers,
+        TakeItemEntity, UpdateAttributes, VecDelta, pack_degrees,
     },
 };
 use uuid::Uuid;
@@ -270,6 +270,12 @@ impl EntityTracking {
         }
     }
 
+    pub(crate) fn has_viewers(&self, id: i32) -> bool {
+        self.tracked
+            .get(&id)
+            .is_some_and(|entry| !entry.seen_by.is_empty())
+    }
+
     /// 当前跟踪实体的玩家。 / Players currently tracking this entity.
     pub(crate) fn tracking_players(&self, id: i32) -> impl Iterator<Item = PlayerId> + '_ {
         self.tracked
@@ -410,6 +416,7 @@ pub struct TrackedEntity {
     /// `ServerEntity.tickCount`，每刻加一，周期判定和强制位置同步都用。
     tick_count: i32,
     was_on_ground: bool,
+    was_riding: bool,
     /// 上次发出去的乘客名单。官方 `ServerEntity.lastPassengers`。
     ///
     /// The passenger list last sent, vanilla `ServerEntity.lastPassengers`.
@@ -491,7 +498,8 @@ impl TrackedEntity {
             ticks_since_step: -1,
             tick_count: 0,
             was_on_ground: snapshot.on_ground,
-            last_passengers: snapshot.passengers.to_vec(),
+            was_riding: false,
+            last_passengers: Vec::new(),
             paired_at: None,
             seen_by: BTreeSet::new(),
             last_decor,
@@ -601,7 +609,8 @@ impl TrackedEntity {
         // Vanilla skips empty metadata in `sendPairingData`; keep existing empty-packet behaviour for legacy kinds.
         if !matches!(
             snapshot.data,
-            KindData::Arrow(_)
+            KindData::Boat(_)
+                | KindData::Arrow(_)
                 | KindData::LlamaSpit(_)
                 | KindData::Painting(_)
                 | KindData::ItemFrame(_)
@@ -771,7 +780,7 @@ impl TrackedEntity {
         }
         // `SteppedInterpolationTracker.updateTracking` 每刻都加一，`getPositionPath`
         // 在发位置包时把攒下的刻数记成一步，然后清空。
-        if !snapshot.data.is_projectile() {
+        if !snapshot.data.has_linear_path() {
             self.ticks_since_step += 1;
         }
         if snapshot.sync_position {
@@ -793,13 +802,22 @@ impl TrackedEntity {
             let yaw = pack_degrees(snapshot.yaw);
             let pitch = snapshot.data.mob_x_rot().map_or(0, pack_degrees);
             let rotation_changed = yaw != self.last_yaw || pitch != self.last_pitch;
-            self.teleport_delay += 1;
-            let movement = self.choose_movement(snapshot, rotation_changed);
+            // 乘客只发转向，位置基准随座位更新。下车后第一次常规同步强制发绝对位置。
+            // A rider only turns. Follow its seat for the base and force an absolute sync after dismount.
+            let riding = snapshot.vehicle.is_some();
+            let movement = if riding {
+                self.base = snapshot.position;
+                rotation_changed.then_some(Movement::Rotation)
+            } else {
+                self.teleport_delay += 1;
+                self.choose_movement(snapshot, rotation_changed)
+            };
+            self.was_riding = riding;
             // `trackDelta` 为真、或者生物在滑翔、或者 needsSync 时都查速度。
             // Vanilla checks velocity for trackDelta, fall-flying mobs, or needsSync.
             // 官方：`!needsSync && !trackDelta && !fallFlying` 时才跳过速度检查。
             // Vanilla skips the velocity check only for `!needsSync && !trackDelta && !fallFlying`.
-            if needs_sync || snapshot.track_deltas() || snapshot.fall_flying {
+            if !riding && (needs_sync || snapshot.track_deltas() || snapshot.fall_flying) {
                 let diff = snapshot.delta.distance_to_sqr(self.last_movement);
                 if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0) {
                     self.last_movement = snapshot.delta;
@@ -1085,6 +1103,7 @@ impl TrackedEntity {
     fn choose_movement(&mut self, snapshot: &Snapshot, rotation_changed: bool) -> Option<Movement> {
         if snapshot.precise
             || self.teleport_delay > FORCED_TELEPORT_PERIOD
+            || self.was_riding
             || self.was_on_ground != snapshot.on_ground
         {
             self.was_on_ground = snapshot.on_ground;
@@ -1478,13 +1497,15 @@ impl<'a> KindData<'a> {
         }
     }
 
-    /// `InterpolationHandler.NO_OP` 的弹射物：位置包不带攒下的步数。
-    ///
-    /// Projectiles with a no-op interpolation handler: no stepped position paths.
-    fn is_projectile(&self) -> bool {
+    /// 沿用 `Entity.createInterpolationHandler` 的实体发线性路径，不累计插值步数。
+    /// Entities using the default no-op handler send linear paths without accumulating steps.
+    fn has_linear_path(&self) -> bool {
         matches!(
             self,
-            Self::Arrow(_)
+            Self::FallingBlock { .. }
+                | Self::Item { .. }
+                | Self::Tnt { .. }
+                | Self::Arrow(_)
                 | Self::Egg(_)
                 | Self::LlamaSpit(_)
                 | Self::SplashPotion(_)
@@ -3958,6 +3979,41 @@ fn event_packet(
                 position: *position,
             }
         }
+        MobEvent::AlternativeParticles {
+            particle,
+            spell,
+            position,
+            offset,
+            speed,
+            count,
+        } => {
+            // `SpellParticleOption.STREAM_CODEC`：颜色 `INT`、强度 `FLOAT`。
+            // `SpellParticleOption.STREAM_CODEC`: colour `INT`, power `FLOAT`.
+            let mut options = Vec::new();
+            mc_bamboo_protocol::codec::write_varint(&mut options, *particle);
+            if let Some((color, power)) = *spell {
+                options.extend_from_slice(&color.to_be_bytes());
+                options.extend_from_slice(&power.to_be_bytes());
+            }
+            EventPacket::Particles {
+                body: packet_body(&mc_bamboo_protocol::packet::play::LevelParticles {
+                    options: &options,
+                    override_limiter: false,
+                    always_show: false,
+                    x: position.x,
+                    y: position.y,
+                    z: position.z,
+                    x_dist: offset.x as f32,
+                    y_dist: offset.y as f32,
+                    z_dist: offset.z as f32,
+                    max_speed: *speed,
+                    count: *count,
+                    randomization:
+                        mc_bamboo_protocol::packet::play::Randomization::AlternativeWithSpeed,
+                }),
+                position: *position,
+            }
+        }
         MobEvent::Snowflake(flake) => EventPacket::Particles {
             body: snowflake_body(flake),
             position: flake.position,
@@ -4250,6 +4306,17 @@ pub(crate) fn send_particle_frames(
     frames: &[u8],
     position: mc_bamboo_core::Vec3,
 ) {
+    send_particle_frames_in_range(region, frames, position, 32.0);
+}
+
+/// 距离以接收者所在方块的中心为准，边界本身不算。
+/// Compare against the center of the recipient's block, excluding the boundary.
+pub(crate) fn send_particle_frames_in_range(
+    region: &mut Region,
+    frames: &[u8],
+    position: mc_bamboo_core::Vec3,
+    radius: f64,
+) {
     for player in region.players.values() {
         let block = mc_bamboo_core::BlockPos::containing(player.position());
         let center = mc_bamboo_core::Vec3::new(
@@ -4257,7 +4324,7 @@ pub(crate) fn send_particle_frames(
             f64::from(block.y) + 0.5,
             f64::from(block.z) + 0.5,
         );
-        if center.distance_to_sqr(position) < 32.0 * 32.0 {
+        if center.distance_to_sqr(position) < radius * radius {
             region.links.send_frames(player.id, frames);
         }
     }
@@ -4281,7 +4348,6 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
     // 生物事件（受伤、死亡、音效）先发，再发这一刻的配对和同步包。
     // Mob events go out before this tick's pairing and sync packets.
     flush_mob_events(port, region);
-    remove_missing(region);
     // 新实体的 `TrackedEntity` 用生成那一刻的样子建：官方在实体进世界时建 `ServerEntity`
     // 并当场配对，这时配对包带的是生成时的速度，这一刻的同步再发后来变了的速度。
     // New entities get their `TrackedEntity` from the spawn-time snapshot: vanilla builds
@@ -4294,6 +4360,9 @@ fn prepare_sync(port: &mut crate::global_port::GlobalPort<'_>, region: &mut Regi
             entry.insert(TrackedEntity::new(&snapshot));
         }
     }
+    // 同刻生成又被丢弃的快照也在这里清掉，不能把跟踪状态带到下一刻。
+    // Also retire snapshots for entities that spawned and departed in this tick.
+    remove_missing(region);
     // 没有生成快照的实体（读盘、交付带来的）按现在的样子建。同步期间实体表不变，所以和
     // 走到它时再建是同一个样子。
     // Entities without a spawn snapshot (loaded or delivered) start from how
@@ -4378,18 +4447,8 @@ fn sync_entities(
         .filter(|public| after.is_none_or(|after| public.uid > after));
     for public in resumed {
         let snapshot = Snapshot::of(public);
-        // 两张表都按 uid 升序，准备阶段给每个实体都建了跟踪状态；跟踪表里多出来的只有
-        // 生成以后同一刻又没了的实体，跳过，下一刻再移除。
-        // Both tables ascend by uid and every entity got tracking state while
-        // preparing; the only extras are entities that spawned and left this
-        // tick, skipped here and removed next tick.
-        let tracked = loop {
-            let (&id, state) = states.next().expect("准备阶段给每个实体都建了跟踪状态");
-            if id == public.uid {
-                break state;
-            }
-            debug_assert!(id < public.uid, "跟踪表缺了实体 {}", public.uid);
-        };
+        let (&id, tracked) = states.next().expect("准备阶段给每个实体都建了跟踪状态");
+        debug_assert_eq!(id, public.uid);
         // 标记：`EntityType.MARKER` 的追踪范围是 0，`ChunkMap.addEntity` 根本不建
         // `TrackedEntity`（`Marker.getAddEntityPacket` 直接抛异常），从不配对也从不同步。
         // A marker: its tracking range is 0, so `ChunkMap.addEntity` never tracks it
@@ -4526,11 +4585,96 @@ fn remove_missing(region: &mut Region) {
     }
 }
 
+/// 声音可能早于本刻的首次配对。只提前配对声源，保留正常的可见性和生成快照。
+/// Pair only a new sound source early, using normal visibility and its spawn snapshot.
+pub(crate) fn pair_sound_source(region: &mut Region, id: i32) {
+    let std::collections::btree_map::Entry::Vacant(entry) =
+        region.entity_tracking.tracked.entry(id)
+    else {
+        return;
+    };
+    let entities = &region.entities;
+    let Some(public) = entities.spawn_snapshot(id) else {
+        return;
+    };
+    if entities.public_at(id).is_none() {
+        return;
+    }
+    let snapshot = Snapshot::of(public);
+    let range = region
+        .global
+        .properties
+        .scaled_tracking_range(passenger_tracking_range(&snapshot, entities));
+    let tracked = entry.insert(TrackedEntity::new(&snapshot));
+    update_pairings(
+        &viewer_table(&region.players, region.view_distance),
+        region.chunk_observers.viewers(snapshot.chunk),
+        None,
+        &mut region.links,
+        (&snapshot, range),
+        tracked,
+        entities,
+    );
+}
+
+/// 变为不可见先结束跟踪。只给仍有观察者的行排序，存档的乘客树顺序不受影响。
+/// End tracking at the hidden transition. Sort only watched rows, leaving save order intact.
+pub(crate) fn hide_chunks(region: &mut Region, chunks: &BTreeSet<ChunkPos>) {
+    use mc_bamboo_blocks::entity::store::home_section_key;
+
+    let tracking = &mut region.entity_tracking;
+    if tracking.tracked.is_empty() {
+        return;
+    }
+    let mut visible = Vec::new();
+    for &chunk in chunks {
+        for uid in region.entities.chunk_members(chunk) {
+            if tracking.has_viewers(uid) {
+                if let Some(row) = region.entities.public_at(uid) {
+                    visible.push((
+                        home_section_key(row.position),
+                        region.entities.section_order(uid),
+                        uid,
+                    ));
+                }
+            } else {
+                tracking.tracked.remove(&uid);
+            }
+        }
+        visible.sort_unstable();
+        for (_, _, uid) in visible.drain(..) {
+            tracking.remove(uid, &mut region.links);
+        }
+    }
+}
+
 pub(crate) fn remove_tracked(region: &mut Region, id: i32) {
-    if let Some(tracked) = region.entity_tracking.tracked.remove(&id) {
-        let frames = encode_frames(&RemoveEntities { entity_ids: &[id] });
-        for viewer in tracked.seen_by {
-            region.links.send_frames(viewer, &frames);
+    region.entity_tracking.remove(id, &mut region.links);
+}
+
+impl EntityTracking {
+    pub(crate) fn remove(&mut self, id: i32, links: &mut Links) {
+        self.remove_with_landing(id, links, None);
+    }
+
+    /// 落地的移除早于 onLand 的事件。离表时再来解除配对，记录已经取走。
+    /// Remove before onLand events. The later departure finds no pairing left to remove.
+    pub(crate) fn remove_with_landing(
+        &mut self,
+        id: i32,
+        links: &mut Links,
+        landing: Option<BlockUpdate>,
+    ) {
+        if let Some(tracked) = self.tracked.remove(&id)
+            && !tracked.seen_by.is_empty()
+        {
+            self.frames.clear();
+            if let Some(update) = landing {
+                append_frames(&mut self.frames, &update);
+                append_frames(&mut self.frames, &AddTransientBlock(update));
+            }
+            append_frames(&mut self.frames, &RemoveEntities { entity_ids: &[id] });
+            tracked.send_to_viewers(links, &self.frames);
         }
     }
 }
@@ -5009,6 +5153,8 @@ pub(crate) fn on_leave(region: &mut Region, id: PlayerId) {
 }
 
 mod decor;
+#[cfg(any(test, feature = "oracle-samples"))]
+pub mod merge;
 #[cfg(test)]
 mod reference;
 #[cfg(test)]
@@ -5117,6 +5263,30 @@ mod armour_stand_tests {
         assert_eq!(sound.source, mc_bamboo_data::sounds::HOSTILE);
         assert_eq!((sound.x, sound.y, sound.z), (1.5, 64.5, -2.5));
         assert_eq!((sound.volume, sound.pitch, sound.seed), (0.5, 1.25, 42));
+    }
+
+    /// `LivingEntity.swing(hand, animation, false)` 给跟踪者发 `swing_animation`：
+    /// 实体 ID、手（副手 1）、动画类型（刺 2）、时长。
+    ///
+    /// `LivingEntity.swing` broadcasts `swing_animation`: the entity id, the hand (off
+    /// hand 1), the animation type (stab 2) and the duration.
+    #[test]
+    fn a_mob_swing_becomes_a_swing_animation_packet() {
+        let event = mc_bamboo_blocks::entity::mob::MobEvent::Swing {
+            hand: mc_bamboo_core::Hand::Off,
+            animation: mc_bamboo_protocol::packet::play::SwingAnimationType::Stab,
+            duration: 19,
+        };
+        let EventPacket::Tracking(body) = event_packet(7, &event, &mut || 0) else {
+            panic!("a tracking packet");
+        };
+        let mut expected = Vec::new();
+        mc_bamboo_protocol::codec::write_varint(
+            &mut expected,
+            mc_bamboo_data::packets::play::clientbound::SWING_ANIMATION,
+        );
+        expected.extend([7, 1, 2, 19]);
+        assert_eq!(body, expected);
     }
 
     #[test]

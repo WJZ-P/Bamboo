@@ -154,6 +154,11 @@ pub trait BlockView {
     }
     fn is_face_sturdy(&self, pos: BlockPos, face: Direction, support: SupportType) -> bool;
     fn is_loaded(&self, pos: BlockPos) -> bool;
+    /// `LevelReader.hasChunk` 只看水平区块，不检查候选方块的高度。
+    /// `LevelReader.hasChunk` tests the column independently of the candidate's height.
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.is_loaded(BlockPos::new(chunk.x << 4, self.min_y(), chunk.z << 4))
+    }
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool;
     fn min_y(&self) -> i32;
     fn max_y(&self) -> i32;
@@ -217,10 +222,11 @@ pub trait BlockView {
         false
     }
 
-    /// 该位置是否有绑定这只嘎枝的心，包含读盘后尚未跑过方块实体刻的心。
-    /// Whether the heart here protects this creaking, including immediately after load.
-    fn protects_creaking(&self, _pos: BlockPos, _uuid: &[u8; 16]) -> bool {
-        false
+    /// 心记录的嘎枝 UUID。读档首刻可能还没解析出实体引用。
+    ///
+    /// The heart's saved UUID, including the first tick before its reference resolves.
+    fn creaking_protector(&self, _pos: BlockPos) -> Option<[i32; 4]> {
+        None
     }
 
     /// 官方 `PoiManager.getInRange(#bee_home, center, radius, ANY)` 的全部位置，
@@ -590,6 +596,13 @@ pub trait BlockView {
         None
     }
 
+    /// 这个世界能不能跑 `findNearestMapStructure`。默认不能。
+    ///
+    /// Whether this level can run `findNearestMapStructure`. No by default.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 末地的龙战给龙看的那几个数（`ServerLevel.getDragonFight()`）。缺省没有。
     ///
     /// What the dragon reads from the dragon fight; none by default.
@@ -838,6 +851,12 @@ pub struct PlayerView {
 pub struct PlayerCombat {
     /// 客户端上报的运动与当前载具，用于动能接触。 / Reported movement and mount for kinetic contacts.
     pub known_movement: Vec3,
+    /// 玩家自己的接触状态，供靠近玩家的生物判断。
+    /// The player's contact flags for approaching mobs.
+    pub in_water: bool,
+    /// 玩家当前是否在细雪中。
+    /// Whether the player is in powder snow.
+    pub in_powder_snow: bool,
     pub vehicle: Option<EntityUid>,
     /// 玩家自己的 `tickCount`（两个时间戳都按它记）。
     ///
@@ -962,6 +981,10 @@ impl BlockView for World<'_> {
         World::is_face_sturdy(self, pos, face, support)
     }
 
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.level().chunk_is_loaded(chunk)
+    }
+
     fn is_loaded(&self, pos: BlockPos) -> bool {
         World::is_loaded(self, pos)
     }
@@ -1065,6 +1088,10 @@ impl BlockView for World<'_> {
         self.level().raid_at(pos)
     }
 
+    fn locates_structures(&self) -> bool {
+        self.level().locates_structures()
+    }
+
     fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {
         self.level().dragon_fight_view()
     }
@@ -1085,6 +1112,12 @@ impl BlockView for World<'_> {
         World::game_time(self)
     }
 
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        use crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        self.block_entity::<CreakingHeartEntity>(pos)
+            .and_then(CreakingHeartEntity::creaking_uuid)
+    }
+
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
         World::beehives_near(self, center, radius)
     }
@@ -1092,12 +1125,6 @@ impl BlockView for World<'_> {
     fn beehive_full(&self, pos: BlockPos) -> bool {
         self.block_entity::<crate::behaviour::machines::beehive_entity::BeehiveEntity>(pos)
             .is_some_and(|hive| hive.is_full())
-    }
-
-    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
-        use crate::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
-        self.block_entity::<CreakingHeartEntity>(pos)
-            .is_some_and(|heart| heart.protects_creaking(uuid))
     }
 
     fn has_block_entity(&self, pos: BlockPos) -> bool {
@@ -1651,6 +1678,15 @@ pub enum Command {
     /// The mob (me) gets off: `LivingEntity.stopRiding()`, landing at the vehicle's
     /// `getDismountLocationForPassenger`.
     MobStopRiding,
+    /// 生物（me）在自己的 tick 里已经断开了自己这一侧（`unRide` 后马上换位置的瞬移）：
+    /// 落地时只从载具的乘客名单里摘掉，并在载具位置发 `ENTITY_DISMOUNT`，不再挪位置。
+    ///
+    /// The mob (me) already let go of its own side in its tick (a teleport right after
+    /// `unRide`): drop it from the vehicle's passenger list and post `ENTITY_DISMOUNT` at the
+    /// vehicle, without moving the mob.
+    LeaveVehicle {
+        vehicle: EntityUid,
+    },
     /// `ShoulderRidingEntity.setEntityOnShoulder`：这只鹦鹉（me）落到玩家肩上。
     /// 落地时把整只鹦鹉序列化成 NBT 交给游戏层，随后把鹦鹉从世界移除。
     ///
@@ -1985,7 +2021,7 @@ pub enum Command {
     /// `Shulker.onPeekAmountChange`: the opening lid moves these entities with
     /// `MoverType.SHULKER`.
     ShulkerPush {
-        targets: Vec<EntityUid>,
+        area: Aabb,
         movement: Vec3,
     },
     /// `Shulker.hitByShulkerBullet` 抽中复制：在原位置生成一只同色的潜影贝。
@@ -2043,11 +2079,12 @@ pub enum Command {
     ThrowSplashPotion {
         shot: Box<super::splash_potion::SplashShot>,
     },
-    /// 生物的弩 `CrossbowItem.performShooting`：装着的箭逐支生成、射出。
+    /// 生物的弩 `CrossbowItem.performShooting`：装着的箭和烟花火箭逐支生成、射出。
     ///
-    /// A mob's crossbow `CrossbowItem.performShooting`: spawn and shoot each loaded arrow.
+    /// A mob's crossbow `CrossbowItem.performShooting`: spawn and shoot each loaded arrow or
+    /// firework rocket.
     ShootCrossbow {
-        shots: Vec<super::arrow::ArrowShot>,
+        shots: Vec<super::mob::crossbow::CrossbowShot>,
     },
     /// `Raider.HoldGroundAttackGoal` 的喊话：同伴 `setTarget(target)`，`stop` 那次还
     /// `setAggressive(true)`。
@@ -2304,51 +2341,9 @@ pub enum Command {
     ///
     /// Reset the other parent and spawn offspring and XP; the initiating parent is on cooldown.
     BreedAnimals {
-        variant: i32,
-        /// `AgeableMob.getLoveCause()`：官方把进度判据发给这名玩家。
-        ///
-        /// `AgeableMob.getLoveCause()`: vanilla credits this player's criterion.
-        lover: Option<[u8; 16]>,
-        wool: u8,
         partner: EntityUid,
         position: mc_bamboo_core::Vec3,
-        /// 熊猫父亲的显性 / 隐性基因（落地时父亲不在实体表里）。
-        ///
-        /// The panda father's main and hidden genes (it is not in the table when this lands).
-        father_genes: Option<(u8, u8)>,
-        /// 父亲的种类和兔子品种：落地时父亲正被拆出来跑 tick，读不到。
-        ///
-        /// The father's type and rabbit variant; it is detached while the command lands.
-        kind: super::mob::MobType,
-        father_rabbit: super::mob::rabbit::Variant,
-        /// 父亲的狐狸品种和求爱者：狐狸幼崽要信任两边的求爱者。
-        ///
-        /// The father's fox variant and love cause; a fox kit trusts both causes.
-        father_fox: super::mob::fox::Variant,
-        father_love: Option<[u8; 16]>,
-        /// 父亲的狼状态和驯服状态：幼崽的品种、主人和项圈色要用。
-        ///
-        /// The father's wolf and taming state, for the pup's variant, owner and collar.
-        father_wolf: Box<(super::mob::wolf::Wolf, super::mob::tame::Tamable)>,
-        /// 猫父亲的状态（落地时父亲正被拆出来跑 tick）。
-        ///
-        /// The cat father's state (detached while the command lands).
-        father_cat: super::mob::cat::Cat,
-        /// 父亲是不是尖叫山羊：山羊幼崽可能随它。
-        ///
-        /// Whether the father is a screaming goat; a kid may take after it.
-        father_screaming: bool,
-        /// 父亲的美西螈花色（落地时父亲不在实体表里）。
-        ///
-        /// The axolotl father's variant (it is not in the table when this lands).
-        father_axolotl: i32,
-        /// 嗅探兽这一窝经验球的数值（`mob_drops` 关着是 `None`）：tick 里已经取过，后面紧跟着
-        /// 的落蛋声音高也在 tick 里取，两次实体随机数的先后和官方一样。
-        ///
-        /// The sniffer's experience orb value (`None` with `mob_drops` off), already drawn in
-        /// the tick so the egg-plop pitch that follows can be drawn there too, keeping the
-        /// entity random order of vanilla.
-        sniffer_orb: Option<i32>,
+        parent: Box<super::mob::living::BreedFather>,
     },
     /// `HurtByTargetGoal.alertOthers` 在狼身上：别的狼 `setTarget(target)`。
     ///
@@ -2456,6 +2451,14 @@ pub enum Command {
     ///
     /// `ElderGuardian.customServerAiStep`: send the `GUARDIAN_ELDER_EFFECT` game
     /// event packet to a player who received mining fatigue.
+    /// `DolphinSwimToTreasureGoal.start` 的结构定位请求：
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`。
+    ///
+    /// The structure lookup request from `DolphinSwimToTreasureGoal.start`:
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`.
+    LocateDolphinTreasure {
+        origin: BlockPos,
+    },
     GuardianElderEffect {
         target: EntityUid,
         silent: bool,
@@ -2685,9 +2688,12 @@ pub enum Command {
         pos: mc_bamboo_core::BlockPos,
         grass_below: bool,
     },
-    /// `dropFromGiftLootTable(.., spawnAtLocation)`：鸡下蛋这类礼物表，掉在原点。
+    /// 先求鸡蛋礼物表再决定音效和事件。
+    /// Resolve the egg gift before deciding on sound and events.
+    LayEgg,
+    /// `dropFromGiftLootTable(.., spawnAtLocation)`：普通礼物表，掉在原点。
     ///
-    /// `dropFromGiftLootTable(.., spawnAtLocation)`: gift tables such as egg laying, dropped at
+    /// `dropFromGiftLootTable(.., spawnAtLocation)`: unconditional gift drops, dropped at
     /// the origin.
     DropEntityLoot(super::mob::EntityLootRequest),
     /// `dropFromGiftLootTable(.., (level, stack) -> addFreshEntity(new ItemEntity(level, x, y, z,
@@ -3112,11 +3118,14 @@ pub enum Command {
         pos: BlockPos,
         state: BlockState,
     },
-    /// `UseBonemeal`：`BoneMealItem.growCrop` + `Effect::BoneMealUsed`。
+    /// `UseBonemeal`：`BoneMealItem.growCrop` + `Effect::BoneMealUsed`。`slot` 是计算阶段
+    /// 已经扣掉一个骨粉的那一格，没施成时还回去。
     ///
-    /// `UseBonemeal`: `BoneMealItem.growCrop` + `Effect::BoneMealUsed`.
+    /// `UseBonemeal`: `BoneMealItem.growCrop` + `Effect::BoneMealUsed`. `slot` already gave
+    /// up one bone meal in compute and gets it back when nothing was fertilized.
     GrowCrop {
         pos: BlockPos,
+        slot: usize,
     },
     /// `Entity.spawnAtLocation(level, stack, yOffset)`。
     ///
@@ -3160,6 +3169,9 @@ pub enum Command {
     EndGatewayTransit {
         entry: BlockPos,
     },
+    /// 移动和触块之后处理下落方块的传送与原身落地。
+    /// Process a falling block's portal and source landing after movement and contacts.
+    FinishFallingPortal,
     /// 末地传送门的计时到了，交给游戏层换维度（[`crate::Effect::EndPortalTransit`]）。
     ///
     /// The end portal timer fired; the game layer changes the dimension.
@@ -3339,9 +3351,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::MobStopRiding => world.mob_stop_riding(me),
+        Command::LeaveVehicle { vehicle } => world.leave_vehicle(me, vehicle),
         Command::BoardBoat { passenger, vehicle } => {
             world.with_entity_mut(passenger, &mut |rider| {
                 rider.vehicle = Some(vehicle);
+                super::mob::shulker::on_start_riding(rider);
             });
             world.finish_vehicle_pickup(me.position, passenger, vehicle);
         }
@@ -3440,6 +3454,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::PlaceSnowTrail { cells } => {
             let snow = crate::BlockState(mc_bamboo_data::blocks::SNOW);
             for pos in cells {
+                // 世界方块事件拒绝时这一格不放雪，也不发游戏事件。
+                // A vetoed form places no snow and emits no game event here.
+                if world.vetoes_entity_form(me.id, pos, snow) {
+                    continue;
+                }
                 world.set_block_and_update(pos, snow);
                 // `SnowGolem.aiStep`：每放一格雪就发 `BLOCK_PLACE`（`Context.of(this, snow)`），
                 // 不看 `setBlockAndUpdate` 的返回值。
@@ -3459,7 +3478,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 _,
             >(home, |heart, world| {
                 if heart.protects_creaking(&me.uuid) {
-                    heart.creaking_hurt(world);
+                    heart.creaking_hurt(world, me);
                 }
             });
         }
@@ -3469,7 +3488,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             game_event,
         } => {
             for pos in cells {
-                if world.set_block_and_update(pos, state)
+                // `ReplaceDisk.apply`：`triggerGameEvent` 的来源是穿靴子的实体。
+                // `ReplaceDisk.apply`: the wearer sources `triggerGameEvent`.
+                if !world.vetoes_entity_form(me.id, pos, state)
+                    && world.set_block_and_update(pos, state)
                     && let Some(event) = game_event
                 {
                     world.game_event_at_block(event, pos, Some(me.id), None);
@@ -3532,7 +3554,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::EyeOfEnderFinish(facts) => {
             super::eye_of_ender::apply_finish(me, world, facts);
         }
-        Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, pos),
+        Command::EndCrystalFire { pos } => super::end_crystal::apply_fire(world, me.id, pos),
         Command::WindChargeImpact(hit) => super::wind_charge::impact(me, world, hit),
         Command::WindChargeBurst => super::wind_charge::explode(me, world, me.position),
         Command::ShootWitherSkull(shot) => {
@@ -3543,11 +3565,27 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             world.spawn_dragon_fireball_shot(&shot);
         }
         Command::DragonFireballImpact(hit) => super::dragon_fireball::impact(me, world, hit),
-        Command::DragonBreakBlocks { blocks, event } => {
-            for pos in blocks {
-                world.remove_block(pos);
+        Command::DragonBreakBlocks { mut blocks, event } => {
+            // 世界方块事件：Paper 把末影龙撞碎方块当作实体爆炸，监听方可以删格，删空就不碎。
+            // Paper treats the dragon breaking blocks as an entity explosion; listeners may
+            // drop cells, and an empty list breaks nothing.
+            if world.watches(crate::block_hooks::EXPLODE)
+                && world.vetoes(crate::block_hooks::BlockChange::Explode {
+                    center: me.position,
+                    power: 0.0,
+                    source: Some(me.id),
+                    source_type: Some(me.kind.entity_type()),
+                    blocks: &mut blocks,
+                })
+            {
+                blocks.clear();
             }
-            world.level_event(2008, event, 0);
+            if !blocks.is_empty() {
+                for pos in blocks {
+                    world.remove_block(pos);
+                }
+                world.level_event(2008, event, 0);
+            }
         }
         Command::DragonFlame {
             dragon,
@@ -3557,7 +3595,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::DiscardDragonFlame { dragon } => {
             super::area_effect_cloud::discard_dragon_flame(world, dragon);
         }
-        Command::IgniteEntity { target, ticks } => world.ignite_entity(target, ticks),
+        Command::IgniteEntity { target, ticks } => world.ignite_by_dragon(target, ticks, me.id),
         Command::DragonFightUpdate {
             uuid,
             progress,
@@ -3589,8 +3627,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => super::fishing_hook::hit_block(me, world, hit, delta, position),
         Command::BreezeDeflectSound(id, at) => super::arrow::breeze_deflect_sound(world, id, at),
         Command::ShulkerBulletHit(hit) => super::shulker_bullet::hit(me, world, hit),
-        Command::ShulkerPush { targets, movement } => {
-            super::mob::shulker::push(world, &targets, movement);
+        Command::ShulkerPush { area, movement } => {
+            super::mob::shulker::push(me, world, area, movement);
         }
         Command::DuplicateShulker { position, color } => {
             super::mob::shulker::duplicate(world, position, color);
@@ -3624,7 +3662,14 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::ShootCrossbow { shots } => {
             for shot in shots {
-                world.spawn_arrow_shot(shot);
+                match shot {
+                    super::mob::crossbow::CrossbowShot::Arrow(shot) => {
+                        world.spawn_arrow_shot(shot);
+                    }
+                    super::mob::crossbow::CrossbowShot::Firework(shot) => {
+                        world.spawn_firework(&shot);
+                    }
+                }
             }
         }
         Command::SpawnFangs {
@@ -3725,7 +3770,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::hanging::apply_drop_command(world, me, drop);
         }
         Command::DropItem { stack } => {
-            world.spawn_at_location(me.position, stack);
+            world.drop_from_entity(me, me.position, stack);
         }
         Command::Snowflake(flake) => world.push_effect(crate::Effect::Snowflake(flake)),
         Command::HurtShulkerBullet { pos, silent } => {
@@ -3755,7 +3800,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::ChargedCreeperSkull { creeper, request } => {
-            world.drop_charged_creeper_skull(creeper, request);
+            world.drop_charged_creeper_skull(me, creeper, request);
         }
         Command::CreateWitherRose { pos } => {
             use mc_bamboo_data::{blocks, items};
@@ -3773,11 +3818,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             } else {
                 // `new ItemEntity(level, getX(), getY(), getZ(), stack)`：实体脚底坐标。
                 // `new ItemEntity(level, getX(), getY(), getZ(), stack)`: exact entity position.
-                world.spawn_at_location(me.position, ItemStack::new(items::WITHER_ROSE, 1));
+                world.drop_from_entity(me, me.position, ItemStack::new(items::WITHER_ROSE, 1));
             }
         }
         Command::DropTridentItem { stack } => {
-            world.spawn_at_location(
+            world.drop_from_entity(
+                me,
                 me.position.add(Vec3::new(0.0, f64::from(0.1_f32), 0.0)),
                 stack,
             );
@@ -3835,7 +3881,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 loot.carried_tool = Some(Box::new(tool));
             }
             for stack in world.mob_loot_drops(loot, me) {
-                world.spawn_at_location(me.position, stack);
+                world.drop_from_entity(me, me.position, stack);
             }
         }
         Command::AwardKillScore {
@@ -3910,43 +3956,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::orb::apply_merge(me, &others, value, world)
         }
         Command::BreedAnimals {
-            variant,
-            lover,
-            wool,
             partner,
             position,
-            father_genes,
-            kind,
-            father_rabbit,
-            father_fox,
-            father_love,
-            father_wolf,
-            father_cat,
-            father_screaming,
-            father_axolotl,
-            sniffer_orb,
-        } => super::mob::living::apply_breed(
-            me,
-            partner,
-            position,
-            super::mob::living::BreedFather {
-                kind,
-                variant,
-                wool,
-                rabbit: father_rabbit,
-                fox: father_fox,
-                love: father_love,
-                wolf: father_wolf.0,
-                tame: father_wolf.1,
-                cat: father_cat,
-                screaming: father_screaming,
-                genes: father_genes,
-                axolotl: father_axolotl,
-                sniffer_orb,
-            },
-            lover,
-            world,
-        ),
+            parent,
+        } => super::mob::living::apply_breed(me, partner, position, *parent, world),
         Command::WolfAlert { others, target } => {
             super::mob::wolf_goals::apply_alert(world, &others, target);
         }
@@ -3966,10 +3979,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
         Command::PlayerMeleeTick(plan) | Command::ProjectileTick(plan) => {
-            if world.level().entity_hooks().mask
-                & (super::hooks::HURT | super::hooks::DEATH | super::hooks::TARGET)
-                != 0
-            {
+            if world.level().entity_hooks().mask & super::hooks::DAMAGE_EVENTS != 0 {
                 world
                     .level()
                     .entity_hooks()
@@ -4069,6 +4079,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 from_self.then(|| super::mob::effects::EffectSource::of(me)),
             );
         }
+        Command::LocateDolphinTreasure { origin } => {
+            world.push_effect(crate::Effect::LocateDolphinTreasure {
+                dolphin: me.id,
+                origin,
+            });
+        }
         Command::GuardianElderEffect { target, silent } => {
             world.push_effect(crate::Effect::GuardianElderEffect { target, silent });
         }
@@ -4140,6 +4156,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             });
         }
         Command::BreakDoor { pos } => {
+            // 世界方块事件拒绝时门留着，不出破门声。 / A veto keeps the door, silently.
+            let air = world.fluid_state(pos).legacy_block();
+            if world.vetoes_entity_change(me.id, pos, air) {
+                return;
+            }
             let _ = world.remove_block(pos);
             for (event, data) in [(1021, 0), (2001, world.block_state(pos).0 as i32)] {
                 world.push_effect(crate::Effect::LevelEvent {
@@ -4151,19 +4172,29 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::RemoveMobBlock { pos } => {
-            let _ = world.remove_block(pos);
+            if !world.vetoes_entity_change(me.id, pos, world.fluid_state(pos).legacy_block()) {
+                let _ = world.remove_block(pos);
+            }
         }
         Command::SilverfishBreak { pos } => {
             // `level.destroyBlock(pos, true, silverfish)`：`BLOCK_DESTROY` 的来源是蠹虫。
             // `level.destroyBlock(pos, true, silverfish)`: the silverfish sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
+            if !world.vetoes_entity_change(me.id, pos, world.fluid_state(pos).legacy_block()) {
+                let _ = world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
+            }
         }
         Command::SilverfishReveal { pos, host } => {
-            let _ = world.set_block_and_update(pos, host);
+            if !world.vetoes_entity_change(me.id, pos, host) {
+                let _ = world.set_block_and_update(pos, host);
+            }
         }
         Command::SilverfishMerge { pos } => {
             let state = world.block_state(pos);
-            if let Some(infested) = super::mob::infested::infested_state_by_host(state) {
+            // 钻进方块被拒绝时蠹虫留在外面，不消失。
+            // A vetoed merge leaves the silverfish outside.
+            if let Some(infested) = super::mob::infested::infested_state_by_host(state)
+                && !world.vetoes_entity_change(me.id, pos, infested)
+            {
                 let _ = world.set_block_and_update(pos, infested);
                 // `PathfinderMob.spawnAnim` 发实体事件 20，然后 `discard()`。
                 if let Some(mob) = me.kind.mob_mut() {
@@ -4256,10 +4287,13 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 super::mob::piglin_ai::apply_barter(world, me, mob, request, target);
             });
         }
+        Command::LayEgg => {
+            me.with_mob(|me, mob| super::mob::chicken::lay_egg(me, mob, world));
+        }
         Command::DropEntityLoot(request) => {
             let origin = request.origin;
             for stack in world.entity_loot_drops(request) {
-                world.spawn_at_location(origin, stack);
+                world.drop_from_entity(me, origin, stack);
             }
         }
         Command::DropGiftAt { request, at } => {
@@ -4324,7 +4358,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::EatBlock { pos, grass_below } => {
-            super::mob::living::apply_eat_block(world, pos, grass_below);
+            super::mob::living::apply_eat_block(world, me.id, pos, grass_below);
         }
         Command::ConvertMob {
             from,
@@ -4349,14 +4383,18 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => super::mob::slime::apply_split(me, &from, half_size, &children, leash_drop, world),
         Command::TrialEffect(command) => super::mob::trial_effects::apply(me, world, command),
         Command::TrampleTurtleEgg { pos, chance } => {
-            super::landing::trample_turtle_egg(world, pos, chance);
+            super::landing::trample_turtle_egg(world, me.id, pos, chance);
         }
         Command::TrampleFarmland { pos } => {
             let context = crate::game_event::dispatch::EventContext {
                 source_entity: Some(me.id),
                 ..Default::default()
             };
-            super::landing::turn_farmland_to_dirt(world, pos, context, Some(me));
+            if world.block_state(pos).is(mc_bamboo_data::blocks::FARMLAND)
+                && !world.vetoes_entity_change(me.id, pos, BlockState(mc_bamboo_data::blocks::DIRT))
+            {
+                super::landing::turn_farmland_to_dirt(world, pos, context, Some(me));
+            }
         }
         Command::HoneySlideEffects { source } => {
             if world.random().next_int(5) == 0
@@ -4428,14 +4466,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         } => {
             if world.hurt_mob(target, source, amount) {
                 let poison = mc_bamboo_data::registries::mob_effect::POISON;
-                world.with_entity_mut(target, &mut |entity| {
-                    entity.with_mob(|_, mob| {
-                        super::mob::living::add_effect(
-                            mob,
-                            super::mob::effects::EffectInstance::new(poison, seconds),
-                        )
-                    });
-                });
+                world.give_mob_effect(
+                    target,
+                    super::mob::effects::EffectInstance::new(poison, seconds),
+                );
                 world.play_sound(
                     position,
                     mc_bamboo_data::sound_event("minecraft:entity.puffer_fish.sting"),
@@ -4447,17 +4481,25 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::SchoolFollow { leader, follower } => {
-            world.with_entity_mut(follower, &mut |entity| {
-                entity.with_mob(|_, mob| mob.fish.leader = Some(leader));
-            });
-            world.with_entity_mut(leader, &mut |entity| {
-                entity.with_mob(|_, mob| mob.fish.school_size += 1);
-            });
+            // 当前这条鱼不在实体表中，已由群游目标直接更新。
+            // The ticking fish is outside the store and has been updated by the goal.
+            if follower != me.id {
+                world.with_entity_mut(follower, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.fish.leader = Some(leader));
+                });
+            }
+            if leader != me.id {
+                world.with_entity_mut(leader, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.fish.school_size += 1);
+                });
+            }
         }
         Command::SchoolLeave { leader, follower } => {
-            world.with_entity_mut(follower, &mut |entity| {
-                entity.with_mob(|_, mob| mob.fish.leader = None);
-            });
+            if follower != me.id {
+                world.with_entity_mut(follower, &mut |entity| {
+                    entity.with_mob(|_, mob| mob.fish.leader = None);
+                });
+            }
             world.with_entity_mut(leader, &mut |entity| {
                 entity.with_mob(|_, mob| mob.fish.school_size -= 1);
             });
@@ -4483,6 +4525,11 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         }
         Command::LayFrogspawn { pos } => {
             let state = crate::state::BlockState(mc_bamboo_data::blocks::FROGSPAWN);
+            // 世界方块事件拒绝时不产卵，青蛙照样当作产过（和 Paper 一样）。
+            // A vetoed change lays nothing; the frog still counts as having laid, as in Paper.
+            if world.vetoes_entity_change(me.id, pos, state) {
+                return;
+            }
             world.set_block(pos, state, 3);
             // `TryLaySpawnOnFluidNearLand`：`setBlockAndUpdate` 后发 `BLOCK_PLACE`，
             // `Context.of(body, newState)`。
@@ -4509,8 +4556,10 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             saved_flower,
         } => super::mob::bee_goals::apply_enter_hive(me, world, hive, *occupant, saved_flower),
         Command::BeeGrowCrop { pos, state } => {
-            world.level_event(2011, pos, 15);
-            let _ = world.set_block_and_update(pos, state);
+            if !world.vetoes_entity_change(me.id, pos, state) {
+                world.level_event(2011, pos, 15);
+                let _ = world.set_block_and_update(pos, state);
+            }
         }
         Command::BeeNectarParticles { count } => {
             for _ in 0..count {
@@ -4553,6 +4602,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // `blocks::TURTLE_EGG` is already the default state id, not a block registry index.
             let state = crate::state::BlockState(mc_bamboo_data::blocks::TURTLE_EGG)
                 .with(crate::state::EGGS, eggs);
+            // 世界方块事件拒绝时不放蛋，声音照放，海龟照样当作下过蛋（Paper 同样只挡放蛋）。
+            // A vetoed change places no egg; the sound still plays and the turtle counts as
+            // having laid, as Paper only blocks the placement.
+            if world.vetoes_entity_change(me.id, pos, state) {
+                return;
+            }
             world.set_block(pos, state, 3);
             // `TurtleLayEggGoal.tick`：放蛋后发 `BLOCK_PLACE`，`Context.of(turtle, eggState)`。
             // `TurtleLayEggGoal.tick`: `BLOCK_PLACE` with `Context.of(turtle, eggState)`.
@@ -4637,21 +4692,30 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             // `BLOCK_DESTROY` 的来源是发命令的生物。
             // Villager harvesting, ravagers breaking leaves and the wither breaking blocks all
             // call `destroyBlock(pos, drop, this)`: the emitting mob sources `BLOCK_DESTROY`.
-            let _ = world.destroy_block_by(pos, drop, 512, Some(me));
+            if !world.vetoes_entity_change(me.id, pos, world.fluid_state(pos).legacy_block()) {
+                let _ = world.destroy_block_by(pos, drop, 512, Some(me));
+            }
         }
         Command::CauldronOnFire { pos, state } => {
-            crate::behaviour::misc::handle_entity_on_fire_inside(world, pos, state);
+            crate::behaviour::misc::handle_entity_on_fire_inside(world, me.id, pos, state);
         }
         Command::MeltPowderSnow { pos } => {
             let owner = super::physics::projectile_owner(me);
-            if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos) {
+            if crate::behaviour::misc::projectile_hit::projectile_may_interact(world, owner, pos)
+                && !world.vetoes_entity_change(me.id, pos, BlockState::AIR)
+            {
                 let _ = world.destroy_block(pos, false, 512);
             }
         }
         Command::EntityCauldronOnFire { pos, state, owner } => {
-            super::physics::cauldron_on_fire(world, pos, state, owner);
+            super::physics::cauldron_on_fire(world, me.id, pos, state, owner);
         }
         Command::PlantCrop { pos, state } => {
+            // 世界方块事件拒绝时不种、不发事件、不出声。
+            // A vetoed change plants nothing, with no game event or sound.
+            if world.vetoes_entity_change(me.id, pos, state) {
+                return;
+            }
             let _ = world.set_block_and_update(pos, state);
             // `HarvestFarmland.tick`：种下后、播放音效前发 `BLOCK_PLACE`，
             // `Context.of(body, place)`。
@@ -4672,13 +4736,22 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 false,
             );
         }
-        Command::GrowCrop { pos } => {
-            if crate::item_use::grow_crop(world, pos) {
+        Command::GrowCrop { pos, slot } => {
+            let grew = world.fertilize(None, pos, |world| crate::item_use::grow_crop(world, pos));
+            if grew == Some(true) {
                 world.push_effect(crate::level::Effect::BoneMealUsed { pos });
+            } else {
+                // 官方 `growCrop` 只在成功时 `shrink`；计算阶段先扣了，这里补回。
+                // Vanilla `growCrop` shrinks only on success; return the one compute took.
+                me.with_mob(|_, mob| {
+                    mob.villager
+                        .inventory
+                        .return_one(slot, mc_bamboo_data::items::BONE_MEAL)
+                });
             }
         }
         Command::DropAtLocation { pos, stack } => {
-            world.spawn_at_location(pos, stack);
+            world.drop_from_entity(me, pos, stack);
         }
         Command::SetBedOccupied { pos, occupied } => {
             if occupied {
@@ -4718,11 +4791,26 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 entry,
             });
         }
+        Command::FinishFallingPortal => super::falling::finish_portal(me, world),
         Command::EndPortalTransit => {
             world.push_effect(crate::Effect::EndPortalTransit { entity: me.id });
         }
         Command::EntityInsideBlocks { cells, entity } => {
             for (pos, state) in cells {
+                // `LilyPadBlock.entityInside`：船 `destroyBlock(pos, true, boat)`，船是破坏者。
+                // `LilyPadBlock.entityInside`: a boat calls `destroyBlock(pos, true, boat)`.
+                if entity.boat && state.is(mc_bamboo_data::blocks::LILY_PAD) {
+                    if world.block_state(pos).is(mc_bamboo_data::blocks::LILY_PAD)
+                        && !world.vetoes_entity_change(
+                            me.id,
+                            pos,
+                            world.fluid_state(pos).legacy_block(),
+                        )
+                    {
+                        world.destroy_block_by(pos, true, crate::world::UPDATE_LIMIT, Some(me));
+                    }
+                    continue;
+                }
                 crate::behaviour::entity_inside::entity_inside(world, pos, state, &entity);
             }
         }

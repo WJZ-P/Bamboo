@@ -223,6 +223,17 @@ pub(super) fn attributes() -> Attributes {
     table
 }
 
+/// 捡物和存档都要查当时的主手与冷却记忆。
+/// Both pickup and saving consult the current hand and cooldown memory.
+pub(super) fn can_pick_up_loot(mob: &Mob) -> bool {
+    mob.allay.has_item_in_hand(mob)
+        && !mob.brain.as_ref().is_some_and(|brain| {
+            brain
+                .memories
+                .has(super::brain::memory::MemoryType::ItemPickupCooldownTicks)
+        })
+}
+
 /// 构造函数：`FlyingPathNavigation`（打不开门、能浮水、路径长 48）、
 /// `setCanPickUpLoot(true)` 和两个动态游戏事件监听者。
 pub(super) fn configure(mob: &mut Mob) {

@@ -27,6 +27,7 @@ pub(super) struct WitchThrowCase {
     player_health: i32,
     seed: i64,
     with_extras: bool,
+    ally_health: i32,
     blocks: Vec<[i32; 4]>,
     shots: usize,
     frames: Vec<WitchFrame>,
@@ -65,7 +66,7 @@ struct ExtraEntry {
 impl WitchThrowCase {
     fn level(&self) -> MobLevel {
         MobLevel {
-            raid: None,
+            raid: (self.ally_health > 0).then(|| raid_view_from([0, 64, 0, 0, 1, 1, 1, 1])),
             blocks: self
                 .blocks
                 .iter()
@@ -125,7 +126,28 @@ impl WitchThrowCase {
         let mob = witch.kind.mob_mut().unwrap();
         mob.y_head_rot = 0.0;
         mob.y_body_rot = 0.0;
+        if self.ally_health > 0 {
+            mob.raider.raid_id = Some(1);
+            mob.raider.wave = 1;
+        }
         world.add_prepared_entity(witch);
+        if self.ally_health > 0 {
+            let mut ally = world.prepare_entity(Entity::by_mob_type(
+                MobType::Pillager,
+                Vec3::new(3.5, 64.0, 0.5),
+            ));
+            ally.random = JavaRandom::new(77);
+            ally.y_rot = 0.0;
+            ally.set_uuid(2_u128.to_be_bytes());
+            let mob = ally.kind.mob_mut().unwrap();
+            mob.y_head_rot = 0.0;
+            mob.y_body_rot = 0.0;
+            mob.health = self.ally_health as f32;
+            mob.no_ai = true;
+            mob.raider.raid_id = Some(1);
+            mob.raider.wave = 1;
+            world.add_prepared_entity(ally);
+        }
 
         if self.with_extras {
             let mut cow = world.prepare_entity(Entity::by_mob_type(
@@ -170,6 +192,7 @@ impl Report {
         let mut shots = 0;
         let mut total_events = 0;
         let break_witch = self.break_test.as_deref() == Some("witch_throw");
+        let prefix = if break_witch { "witch_throw: " } else { "" };
         for (tick, expected) in case.frames.iter().enumerate() {
             let mut level_events = Vec::new();
             if tick != 0 {
@@ -233,7 +256,7 @@ impl Report {
                     ));
                 }
             }
-            let label = format!("{} tick {tick}", case.name);
+            let label = format!("{prefix}{} tick {tick}", case.name);
             let potions: Vec<_> = active
                 .iter()
                 .map(|&id| {
@@ -329,7 +352,7 @@ impl Report {
         }
         if shots != case.shots {
             self.mismatch(format!(
-                "{} potions: official {}, bamboo {shots}",
+                "{prefix}{} potions: official {}, bamboo {shots}",
                 case.name, case.shots
             ));
         }

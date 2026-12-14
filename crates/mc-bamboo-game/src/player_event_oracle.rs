@@ -1430,7 +1430,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 // Direct actions precede this tick's packets, as checked above.
                 "remotePearl" => {
                     let home = &mut world.islands.region;
-                    let uid = *home.players[&id]
+                    let uid = home.players[&id]
                         .ender_pearls
                         .iter()
                         .next()
@@ -1460,7 +1460,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 }
                 "pearlCooldown" => {
                     let region = &mut world.islands.region;
-                    let uid = *region.players[&id]
+                    let uid = region.players[&id]
                         .ender_pearls
                         .iter()
                         .next()

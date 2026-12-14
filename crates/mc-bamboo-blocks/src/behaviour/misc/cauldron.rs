@@ -22,6 +22,7 @@ use mc_bamboo_protocol::{
 use super::speleothem::{cauldron_fill_fluid, stalactite_tip_above};
 use crate::{
     behaviour::Behaviour,
+    block_hooks::CauldronReason,
     context::UseContext,
     fluid::Fluid,
     interact::InteractionResult,
@@ -42,12 +43,7 @@ const MAX_FILL_LEVEL: i32 = 3;
 /// `LayeredCauldronBlock.lowerFillLevel`: one level lower (the last level leaves an empty
 /// cauldron), then `gameEvent(BLOCK_CHANGE, pos, Context.of(new state))`.
 fn lower_fill_level(state: BlockState, world: &mut World, pos: BlockPos) {
-    let level = state.get(LEVEL_CAULDRON) - 1;
-    let lowered = if level == 0 {
-        BlockState(blocks::CAULDRON)
-    } else {
-        state.with(LEVEL_CAULDRON, level)
-    };
+    let lowered = lowered(state);
     world.set_block_and_update(pos, lowered);
     world.game_event(
         crate::game_event::GameEvent::BlockChange,
@@ -59,6 +55,37 @@ fn lower_fill_level(state: BlockState, world: &mut World, pos: BlockPos) {
     );
 }
 
+/// 低一层的状态，最后一层变空锅。 / One level lower; the last level leaves an empty cauldron.
+fn lowered(state: BlockState) -> BlockState {
+    let level = state.get(LEVEL_CAULDRON) - 1;
+    if level == 0 {
+        BlockState(blocks::CAULDRON)
+    } else {
+        state.with(LEVEL_CAULDRON, level)
+    }
+}
+
+/// 交互改炼药锅之前问世界方块事件（Paper 的 `CauldronLevelChangeEvent`）。拒绝时官方
+/// 补丁返回 `SUCCESS`，什么都不改。
+///
+/// Ask listeners before an interaction changes a cauldron; a veto returns success and
+/// changes nothing, as Paper does.
+fn vetoed(
+    world: &World,
+    ctx: &UseContext,
+    previous: BlockState,
+    proposed: BlockState,
+    reason: CauldronReason,
+) -> bool {
+    world.vetoes_cauldron(
+        Some(ctx.actor.uid),
+        ctx.clicked_pos(),
+        previous,
+        proposed,
+        reason,
+    )
+}
+
 /// `LayeredCauldronBlock.handleEntityOnFireInside`：着火的实体进了水锅或细雪锅，水位降一层。
 /// 细雪锅（降水类型是雪）先换成同层数的水锅再降。`state` 是 `entityInside` 时读到的那一份，
 /// 官方不重新读。调用方先查过 `isOnFire()` 和 `mayInteract`。
@@ -67,12 +94,30 @@ fn lower_fill_level(state: BlockState, world: &mut World, pos: BlockPos) {
 /// snow cauldron lowers it one level. A powder snow cauldron (snow precipitation) first becomes
 /// a water cauldron of the same level. `state` is the one read at `entityInside`; vanilla does
 /// not read it again. Callers have checked `isOnFire()` and `mayInteract`.
-pub fn handle_entity_on_fire_inside(world: &mut World, pos: BlockPos, state: BlockState) {
+///
+/// 世界方块事件拒绝时水位不变（`entity` 是着火的实体）。
+/// A vetoed change keeps the level; `entity` is the burning entity.
+pub fn handle_entity_on_fire_inside(
+    world: &mut World,
+    entity: crate::entity::EntityUid,
+    pos: BlockPos,
+    state: BlockState,
+) {
+    let previous = state;
     let state = if state.is(blocks::POWDER_SNOW_CAULDRON) {
         BlockState(blocks::WATER_CAULDRON).with(LEVEL_CAULDRON, state.get(LEVEL_CAULDRON))
     } else {
         state
     };
+    if world.vetoes_cauldron(
+        Some(entity),
+        pos,
+        previous,
+        lowered(state),
+        CauldronReason::Extinguish,
+    ) {
+        return;
+    }
     lower_fill_level(state, world, pos);
 }
 
@@ -144,6 +189,14 @@ pub(crate) fn use_bucket(
         },
     ) {
         return Some(InteractionResult::Fail);
+    }
+    let reason = if replacement == items::BUCKET {
+        CauldronReason::BucketEmpty
+    } else {
+        CauldronReason::BucketFill
+    };
+    if vetoed(world, ctx, state, proposed, reason) {
+        return Some(InteractionResult::Success);
     }
     world.set_block_and_update(pos, proposed);
     play_cauldron_sound(world, pos, sound);
@@ -237,14 +290,17 @@ fn pour_potion(
     if !ctx.holds_water_potion() {
         return InteractionResult::TryEmptyHandInteraction;
     }
-    // 官方 `createFilledResult` 的 `limitCreativeStackSize` 用默认的 true。
-    // Vanilla `createFilledResult` keeps the default `limitCreativeStackSize` of true.
-    record_fill(world, ctx, ItemStack::new(items::GLASS_BOTTLE, 1), true);
     let filled = if water {
         state.cycle(LEVEL_CAULDRON)
     } else {
         BlockState(blocks::WATER_CAULDRON)
     };
+    if vetoed(world, ctx, state, filled, CauldronReason::BottleEmpty) {
+        return InteractionResult::Success;
+    }
+    // 官方 `createFilledResult` 的 `limitCreativeStackSize` 用默认的 true。
+    // Vanilla `createFilledResult` keeps the default `limitCreativeStackSize` of true.
+    record_fill(world, ctx, ItemStack::new(items::GLASS_BOTTLE, 1), true);
     world.set_block_and_update(pos, filled);
     // `BOTTLE_EMPTY` 和 `FLUID_PLACE`，在方块换成水之后。
     // `BOTTLE_EMPTY` and `FLUID_PLACE`, after the block becomes water.
@@ -264,6 +320,15 @@ fn fill_bottle(
 ) -> InteractionResult {
     if !state.is(blocks::WATER_CAULDRON) {
         return InteractionResult::TryEmptyHandInteraction;
+    }
+    if vetoed(
+        world,
+        ctx,
+        state,
+        lowered(state),
+        CauldronReason::BottleFill,
+    ) {
+        return InteractionResult::Success;
     }
     record_fill(world, ctx, item_exchange::water_potion_stack(), true);
     lower_fill_level(state, world, pos);
@@ -286,6 +351,9 @@ fn wash_dye(
     if !has_dyed_color(ctx) {
         return InteractionResult::TryEmptyHandInteraction;
     }
+    if vetoed(world, ctx, state, lowered(state), CauldronReason::ArmorWash) {
+        return InteractionResult::Success;
+    }
     if ctx.stack.is_some_and(|stack| !stack.is_empty()) {
         world.set_item_exchange(ItemExchange::RemoveDyedColor);
     }
@@ -305,6 +373,15 @@ fn wash_banner(
     let layers = banner_layers(ctx);
     if layers.is_empty() {
         return InteractionResult::TryEmptyHandInteraction;
+    }
+    if vetoed(
+        world,
+        ctx,
+        state,
+        lowered(state),
+        CauldronReason::BannerWash,
+    ) {
+        return InteractionResult::Success;
     }
     if let Some(stack) = ctx.stack.filter(|stack| !stack.is_empty()) {
         let mut cleaned = stack.clone();
@@ -334,6 +411,15 @@ fn wash_shulker(
     if !is_dyed_shulker_box(item) {
         return InteractionResult::TryEmptyHandInteraction;
     }
+    if vetoed(
+        world,
+        ctx,
+        state,
+        lowered(state),
+        CauldronReason::ShulkerWash,
+    ) {
+        return InteractionResult::Success;
+    }
     if let Some(stack) = ctx.stack.filter(|stack| !stack.is_empty()) {
         let cleaned = item_exchange::transmute_copy(stack, items::SHULKER_BOX, 1);
         record_fill(world, ctx, cleaned, false);
@@ -360,6 +446,9 @@ fn receive_drip(state: BlockState, world: &mut World, pos: BlockPos, fluid: Flui
     } else {
         BlockState(blocks::LAVA_CAULDRON)
     };
+    if world.vetoes_cauldron(None, pos, state, filled, CauldronReason::NaturalFill) {
+        return;
+    }
     world.set_block_and_update(pos, filled);
     // `receiveStalactiteDrip` 之后：`gameEvent(BLOCK_CHANGE, pos, Context.of(新状态))`，再发
     // 滴进水的 1047 或滴进岩浆的 1046 号事件（层叠的水锅只会接水）。

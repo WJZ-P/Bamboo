@@ -245,7 +245,8 @@ impl ClockParts {
 
 /// 世界的一块区域。`players` 和 `links` 是两个字段，遍历玩家时可以写链路。
 pub(crate) struct Region {
-    pub(crate) hook_mask: u64,
+    pub(crate) hook_mask: mc_bamboo_plugin::HookMask,
+    pub(crate) extended_hooks: mc_bamboo_plugin::ExtendedHooks,
     pub(crate) plugins: Option<Box<crate::plugin::IslandPlugins>>,
     /// 这块区域在哪个维度。一个岛只属于一个维度，不同维度的岛永不合并。
     ///
@@ -626,9 +627,15 @@ impl Region {
     ///
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, mut player: Player) {
+        if player.join_order == 0 {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT_JOIN: AtomicU64 = AtomicU64::new(1);
+            player.join_order = NEXT_JOIN.fetch_add(1, Ordering::Relaxed);
+        }
         if player.push_order == 0 {
             player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
+        player.publish_anger_target(&self.entities);
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
             self.chunk_observers.add_view(player.id, view);
@@ -786,6 +793,7 @@ impl Region {
             service_keys,
             clock_millis: None,
             hook_mask: 0,
+            extended_hooks: Default::default(),
             plugins: None,
             global: crate::global::GlobalView::default(),
             broadcast_console_to_ops: true,
@@ -830,6 +838,7 @@ impl Region {
             self.service_keys.clone(),
         );
         blank.hook_mask = self.hook_mask;
+        blank.extended_hooks = self.extended_hooks;
         blank.plugins = self.plugins.as_ref().map(|p| p.blank());
         crate::plugin::bind_entities(&mut blank);
         blank.global = self.global.clone();
@@ -886,8 +895,9 @@ impl Region {
 
     pub(crate) fn advance_tick(&mut self) {
         self.tick.0 += i64::from(self.global.ticking.runs_normally);
-        if let Some(local) = &self.plugins {
+        if let Some(local) = &mut self.plugins {
             local.bridge.set_tick(&self.global);
+            local.count_tick(&mut self.profiler, self.dim);
         }
         // 这一刻交付的区块已经进 region：照官方 `PrepareSpawnTask.tick`
         // 完成挂着的落位搜索，位置包排在下一刻的客户端确认之前。
@@ -1095,7 +1105,7 @@ impl Region {
     ) {
         let entity_rules = self.entity_game_rules();
         let player_side = with_players.then(|| crate::interaction::level::PlayerSide {
-            tracking: &self.entity_tracking,
+            tracking: &mut self.entity_tracking,
             grid: &mut self.player_grid,
             tick: self.tick,
             links: &mut self.links,
@@ -1109,6 +1119,7 @@ impl Region {
         });
         let level = RegionLevel {
             hook_mask: &self.hook_mask,
+            extended_hooks: &self.extended_hooks,
             plugins: &mut self.plugins,
             crafted_maps: &mut self.crafted_maps,
             dragon_fight: self
@@ -1211,6 +1222,12 @@ impl Region {
             inbox,
         } = request;
         self.links.add(id, sink);
+        if self
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
+            self.links.watch_kick(id);
+        }
         self.peer_ips.insert(id, peer_ip);
 
         let login = Login {

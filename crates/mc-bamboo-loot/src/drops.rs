@@ -175,6 +175,49 @@ pub struct EntityDeathParams<'a> {
 }
 
 impl EntityDeathParams<'_> {
+    /// `tool` 是数据包 `enderman_loot_drop` 附魔过的假斧头；没有时用内置的精准采集钻石斧。
+    /// `tool` is the fake axe enchanted by the data pack's `enderman_loot_drop`; without one the
+    /// built-in silk-touch diamond axe is used.
+    fn carried_block_params(&self, state: BlockState, tool: Option<LootStack>) -> LootParams<'_> {
+        let tool = tool.unwrap_or_else(|| {
+            let mut tool = LootStack::new(mc_bamboo_data::items::DIAMOND_AXE, 1);
+            if let Some(silk) = crate::enchantment_id("minecraft:silk_touch") {
+                tool.enchant(silk, 1);
+            }
+            tool
+        });
+        LootParams {
+            level: self.level,
+            origin: Some(self.origin),
+            this_entity: Some(self.entity.clone()),
+            block_state: Some(state),
+            tool: Some(tool),
+            ..LootParams::default()
+        }
+    }
+
+    /// 末影人搬运的方块用独立的方块上下文求值，保留实体和精确死亡位置。
+    /// Evaluate the carried block with a fresh block context at the enderman's exact position.
+    pub fn carried_block_drops(
+        &self,
+        state: BlockState,
+        tool: Option<LootStack>,
+        sequences: Option<&RandomSequences>,
+        fallback: &dyn mc_bamboo_blocks::random::RandomSource,
+    ) -> Result<Vec<LootStack>> {
+        let Some(name) = mc_bamboo_data::loot::block_loot_table(state.block().name) else {
+            return Ok(Vec::new());
+        };
+        let data = match self.level {
+            Some(level) => level.loot_data(),
+            None => crate::LootData::built_in(),
+        };
+        let mut params = self.carried_block_params(state, tool);
+        add_block_dynamic_drops(&mut params);
+        data.table(name)?
+            .get_random_items_with_seed(&params, 0, sequences, fallback)
+    }
+
     /// 组装 `LootContextParamSets.ENTITY` 的参数，顺序和
     /// `LivingEntity.dropFromLootTable` 放进 `LootParams.Builder` 的一样。
     ///
@@ -278,4 +321,25 @@ pub fn chest_loot(
     let table = params.level.loot_data().table(table_name)?;
     let loot_params = params.loot_params();
     table.fill(container, &loot_params, seed, sequences, fallback)
+}
+
+#[test]
+fn carried_block_uses_the_exact_enderman_position_and_no_death_parameters() {
+    let kind = mc_bamboo_data::registries::entity_type::ENDERMAN;
+    let death = EntityDeathParams {
+        entity: EntityView::new(kind),
+        origin: Position::new(-1.125, 64.0, 2.875),
+        damage_source: DamageSourceView::default(),
+        attacking_entity: None,
+        direct_attacking_entity: None,
+        last_damage_player: None,
+        luck: 1.0,
+        level: None,
+    };
+    let params = death.carried_block_params(BlockState(mc_bamboo_data::blocks::GRASS_BLOCK), None);
+    let origin = params.origin.unwrap();
+    assert_eq!((origin.x, origin.y, origin.z), (-1.125, 64.0, 2.875));
+    assert_eq!(params.this_entity.unwrap().entity_type, kind);
+    assert!(params.damage_source.is_none());
+    assert_eq!(params.luck, 0.0);
 }

@@ -9,6 +9,7 @@
 //! packets, and the re-sync after joining or respawning. The state lives in
 //! the shared mob-effect module; this file only translates its events.
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityHooks, Subject};
 use mc_bamboo_blocks::entity::mob::{
     DamageKind, DamageSource,
     effects::{EffectAction, EffectChange, EffectInstance, EffectState},
@@ -17,6 +18,20 @@ use mc_bamboo_data::{registries::mob_effect, sounds};
 use mc_bamboo_protocol::packet::play::{RemoveMobEffect, Sound, UpdateMobEffect};
 
 use crate::{inbound::PlayerId, player::Player, region::Region};
+
+#[inline]
+fn change<R>(hooks: &EntityHooks, player: &mut Player, apply: impl FnOnce(&mut Player) -> R) -> R {
+    if hooks.mask & hooks::POTION == 0 {
+        return apply(player);
+    }
+    let subject = Subject {
+        uid: player.id.0,
+        uuid: *player.uuid.as_bytes(),
+        kind: mc_bamboo_data::registries::entity_type::PLAYER,
+        position: player.position(),
+    };
+    hooks.player_effect_scope(subject, || apply(player))
+}
 
 /// 一次施加效果的动作。`visible` / `ambient` / `show_icon` 由调用方填好。
 ///
@@ -37,7 +52,13 @@ pub(crate) fn give_from(
     source: Option<mc_bamboo_blocks::entity::mob::effects::EffectSource>,
 ) -> bool {
     let effect = instance.effect;
-    let changed = give_in(&mut region.players, &mut region.links, id, instance);
+    let changed = give_in(
+        &region.entities.hooks,
+        &mut region.players,
+        &mut region.links,
+        id,
+        instance,
+    );
     // `MobEffect.onEffectAdded`：三种不祥之兆带 `soundOnAdded`，
     // 按官方 `Level.playSound(null, x, y, z, sound, PLAYERS, 1, 1)` 发一份。
     //
@@ -172,6 +193,7 @@ fn apply_effect_sound(effect: i32) -> Option<&'static str> {
 /// Variant of [`give`] taking split player/link borrows so the precise driver's
 /// `RegionLevel` can apply effects immediately.
 pub(crate) fn give_in(
+    hooks: &EntityHooks,
     players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
@@ -180,7 +202,7 @@ pub(crate) fn give_in(
     let Some(player) = players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.add(instance);
+    let events = change(hooks, player, |player| player.effects.add(instance));
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
     for tick in &events.actions {
@@ -228,6 +250,7 @@ pub(crate) fn holder_set_effects(
 /// `LivingEntity.removeEffect` / `removeAllEffects` (`effect` is `None`) on split borrows,
 /// used by the totem on the hurt path. Returns whether anything was removed.
 pub(crate) fn clear_in(
+    hooks: &EntityHooks,
     players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
@@ -236,10 +259,10 @@ pub(crate) fn clear_in(
     let Some(player) = players.get_mut(&id) else {
         return false;
     };
-    let events = match effect {
+    let events = change(hooks, player, |player| match effect {
         Some(effect) => player.effects.remove(effect),
         None => player.effects.remove_all(),
-    };
+    });
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
     if let Some(player) = players.get_mut(&id) {
@@ -260,10 +283,10 @@ pub(crate) fn clear(region: &mut Region, id: PlayerId, effect: Option<i32>) -> b
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    let events = match effect {
+    let events = change(&region.entities.hooks, player, |player| match effect {
         Some(effect) => player.effects.remove(effect),
         None => player.effects.remove_all(),
-    };
+    });
     let changed = !events.changes.is_empty();
     send_changes(region, id, &events.changes);
     if events.metadata_dirty {
@@ -290,7 +313,9 @@ pub(crate) fn clear_harmful(region: &mut Region, id: PlayerId) -> bool {
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.remove_harmful();
+    let events = change(&region.entities.hooks, player, |player| {
+        player.effects.remove_harmful()
+    });
     let changed = !events.changes.is_empty();
     send_changes(region, id, &events.changes);
     if events.metadata_dirty {
@@ -450,15 +475,30 @@ pub(crate) fn tick(region: &mut Region) {
         if player.post_effects_dirty {
             sync_post_effects(&mut region.links, player);
         }
-        if player.dead || player.spawn_pending.is_some() {
+        if player.dead || player.spawn_pending.is_some() || player.effects.is_empty() {
             continue;
         }
+        // 转换在扣时长之前执行，新插入的效果要留到下一刻再扣。
+        // Conversion precedes the countdown. A newly inserted effect ticks next time.
+        let player = if let Some(amplifier) = player.effects.amplifier(mob_effect::BAD_OMEN) {
+            if crate::raid::bad_omen_check(region, id, amplifier) {
+                continue;
+            }
+            let Some(player) = region.players.get_mut(&id) else {
+                continue;
+            };
+            player
+        } else {
+            player
+        };
         let state = EffectState {
             health: player.health.health,
             max_health: max_health(player),
             absorption: player.health.absorption,
         };
-        let events = player.effects.tick(player.entity_ticks, state);
+        let events = change(&region.entities.hooks, player, |player| {
+            player.effects.tick(player.entity_ticks, state)
+        });
         send_changes(region, id, &events.changes);
         // `tickEffects` 里每次 `onEffectsRemoved`（到期）/ `onEffectUpdated`（600 刻补发、
         // 隐藏效果接上）都让 `ServerPlayer` 触发一次 `EFFECTS_CHANGED`。
@@ -521,10 +561,9 @@ fn apply_action(region: &mut Region, id: PlayerId, effect: i32, action: EffectAc
         EffectAction::AbsorptionEnded => {
             clear(region, id, Some(effect));
         }
-        // 不祥之兆 / 袭击之兆的副作用要访问世界，交给袭击模块。
-        EffectAction::BadOmenCheck(amplifier) => {
-            crate::raid::bad_omen_check(region, id, amplifier);
-        }
+        // 不祥之兆已在效果迭代之前判定。
+        // Bad omen was checked before iterating effects.
+        EffectAction::BadOmenCheck(_) => {}
         EffectAction::RaidOmenTrigger(amplifier) => {
             crate::raid::raid_omen_expire(region, id, amplifier);
         }
@@ -567,7 +606,7 @@ fn add_food_in(
     player: &mut crate::player::Player,
     nutrition: i32,
     saturation: f32,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: i64,
 ) {
@@ -594,7 +633,7 @@ pub(crate) fn eat_in(
     player: &mut crate::player::Player,
     nutrition: i32,
     saturation: f32,
-    mask: u64,
+    mask: mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: i64,
 ) {
@@ -725,6 +764,58 @@ mod tests {
         effects_changed(&mut region);
         assert!(clear(&mut region, id, None));
         assert_eq!(effects_changed(&mut region), 1);
+    }
+
+    /// `Axolotl.applySupportingEffects`：再生没有或 2399 刻内结束时换成
+    /// `min(2400, 100 + 剩余)` 刻的再生 I，更长的不动；挖掘疲劳总是移除。
+    ///
+    /// `Axolotl.applySupportingEffects`: regeneration that is absent or ends within 2399
+    /// ticks becomes `min(2400, 100 + remaining)` ticks of Regeneration I, longer ones stay;
+    /// mining fatigue is always removed.
+    #[test]
+    fn axolotl_support_extends_regeneration_and_clears_mining_fatigue() {
+        for (before, after) in [
+            (None, 100),
+            (Some(50), 150),
+            (Some(2399), 2400),
+            (Some(3000), 3000),
+        ] {
+            let (mut region, id) = region_with_player();
+            if let Some(duration) = before {
+                give(
+                    &mut region,
+                    id,
+                    EffectInstance::new(mob_effect::REGENERATION, duration),
+                );
+            }
+            give(
+                &mut region,
+                id,
+                EffectInstance::new(mob_effect::MINING_FATIGUE, 600),
+            );
+            crate::interaction::send_effects(
+                &mut region,
+                None,
+                &[mc_bamboo_blocks::Effect::AxolotlSupport {
+                    player: id.0,
+                    axolotl: mc_bamboo_blocks::entity::mob::effects::EffectSource {
+                        uid: 7,
+                        kind: mc_bamboo_data::registries::entity_type::AXOLOTL,
+                        owner: None,
+                    },
+                }],
+            );
+            let player = &region.players[&id];
+            assert_eq!(
+                player
+                    .effects
+                    .get(mob_effect::REGENERATION)
+                    .map(|instance| (instance.duration, instance.amplifier)),
+                Some((after, 0)),
+                "regeneration before: {before:?}"
+            );
+            assert!(!player.effects.has(mob_effect::MINING_FATIGUE));
+        }
     }
 
     #[test]

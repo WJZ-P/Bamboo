@@ -107,6 +107,19 @@ pub(crate) fn set_color_uid(
     target: crate::entity::EntityUid,
     color: i32,
 ) {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    let hooks = world.level().entity_hooks();
+    if hooks.mask & hooks::DYE != 0
+        && let Some(row) = world.entity(target)
+        && let Some(mob) = row.kind.mob()
+        && mob.mob_type == super::MobType::Sheep
+        && hooks.notify(
+            Subject::of(&row, mob.mob_type.entity_type()),
+            EntityEvent::Dye(None, self::color(mob).id(), color),
+        )
+    {
+        return;
+    }
     world.with_entity_mut(target, &mut |entity| {
         entity.with_mob(|_, mob| {
             if mob.mob_type == super::MobType::Sheep {
@@ -183,7 +196,16 @@ pub(super) fn spawn_color(climate: Climate, random: &dyn crate::random::RandomSo
 ///
 /// `Sheep.ate`: regrow wool, and a baby that can age up gains 60 seconds.
 pub(super) fn ate(me: &mut Entity, mob: &mut Mob) {
-    set_sheared(mob, false);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if !(hooks::active(hooks::REGROW)
+        && is_sheared(mob)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Regrow,
+        ))
+    {
+        set_sheared(mob, false);
+    }
     if mob.is_baby() && !mob.age_locked {
         super::interact::age_up(me, mob, 60, false);
     }
@@ -242,6 +264,15 @@ pub(super) fn interact_dye(me: &Entity, mob: &mut Mob, req: &MobInteractRequest)
     if mob.is_dead_or_dying() || is_sheared(mob) || color(mob) == dye {
         return MobInteraction::pass();
     }
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::DYE)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Dye(Some(req.player_uid), color(mob).id(), dye.id()),
+        )
+    {
+        return MobInteraction::pass();
+    }
     super::living::entity_sound(
         me,
         mob,
@@ -269,6 +300,7 @@ pub(crate) fn apply_shear(
     entity: &mut Entity,
     dispenser: bool,
     tool: &ItemStack,
+    drops: Option<Vec<ItemStack>>,
 ) {
     let Some(request) = entity.with_mob(|me, mob| {
         super::interact::shear_sound(world, mob, me, "minecraft:entity.sheep.shear", dispenser);
@@ -277,13 +309,15 @@ pub(crate) fn apply_shear(
         return;
     };
     let position = request.origin;
-    let drops = world.entity_loot_drops(request);
+    // 剪毛事件已经算过（也可能改过）掉落时用它，否则这里求表。
+    // Use the drops the shear event computed (and maybe edited); otherwise roll the table.
+    let drops = drops.unwrap_or_else(|| world.entity_loot_drops(request));
     let at = position.add(mc_bamboo_core::Vec3::new(0.0, 1.0, 0.0));
     for drop in drops {
         for _ in 0..drop.count {
             let mut single = drop.clone();
             single.count = 1;
-            let Some(id) = world.spawn_at_location(at, single) else {
+            let Some(id) = world.drop_from_entity(entity, at, single) else {
                 continue;
             };
             let random = &mut entity.random;
@@ -484,8 +518,8 @@ mod tests {
         level.set(pos, crate::BlockState(mc_bamboo_data::blocks::GRASS_BLOCK));
         let mut ticks = crate::BlockTicks::default();
         let mut world = crate::world::World::new(&mut level, &mut ticks);
-        super::super::living::apply_eat_block(&mut world, pos, true);
-        super::super::living::apply_eat_block(&mut world, pos, true);
+        super::super::living::apply_eat_block(&mut world, 0, pos, true);
+        super::super::living::apply_eat_block(&mut world, 0, pos, true);
         assert_eq!(
             world.block_state(pos),
             crate::BlockState(mc_bamboo_data::blocks::DIRT)

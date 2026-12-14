@@ -128,8 +128,10 @@ pub fn igloo(
     );
     piece.bb = outcome.bounding_box;
     if outcome.placed && !template.entities.is_empty() {
-        // 把绕支点旋转多出的平移加到原点，整数和浮点位置共用。雪屋沿用缺省的 finalizeEntities=false。
-        // Fold the pivot translation into the origin for both transforms. Igloos leave finalizeEntities off.
+        // 雪屋绕入口旋转：把绕支点旋转多出的平移加到原点，整数和浮点位置共用。地下室保留模板内的
+        // 村民存档，不再初始化（缺省的 finalizeEntities=false）。
+        // Igloos rotate around the entrance: fold the pivot translation into the origin for both
+        // transforms. The basement villagers keep their saved data (finalizeEntities stays off).
         let (dx, _, dz) = settings.relative((0, 0, 0));
         let [min_x, min_y, min_z, max_x, max_y, max_z] = chunk_bb;
         let bounds = BoundingBox {
@@ -140,17 +142,14 @@ pub fn igloo(
             max_y,
             max_z,
         };
-        let mut entities = place_entities(
+        let entities = place_entities(
             &template,
             (corrected.0 + dx, corrected.1, corrected.2 + dz),
             settings.mirror as u32,
             settings.rotation as u32,
             Some(bounds),
         );
-        for entity in &mut entities {
-            entity.finalize = false;
-        }
-        world.template_entities.extend(entities);
+        world.add_template_entities(entities, false);
     }
 
     if template_name == IGLOO.template {

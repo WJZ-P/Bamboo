@@ -568,11 +568,32 @@ pub(crate) fn arrive(
     }
 }
 
+/// 世界方块事件（Paper 的 `EntityPortalEvent`）：非玩家实体穿传送门离开之前问监听方，
+/// 返回真表示拒绝，实体留在原地。没人听时只测一位。
+///
+/// The world block event: ask before a non-player entity leaves through a portal; true
+/// refuses and the entity stays. Unheard it costs one bit test.
+pub(crate) fn vetoes_portal(region: &mut Region, uid: EntityUid, to: DimId, portal: u8) -> bool {
+    if !region
+        .entities
+        .hooks
+        .watches_block(mc_bamboo_blocks::block_hooks::ENTITY_PORTAL)
+    {
+        return false;
+    }
+    let Some(public) = region.entities.public_at(uid).cloned() else {
+        return false;
+    };
+    let (mut level, ticks) = region.block_level();
+    let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    world.vetoes_entity_portal(&public, to.index() as u32, portal)
+}
+
 /// 非玩家实体换维度的离开那一半（官方 `Entity.teleportCrossDimension` 的
 /// `ejectPassengers` + `removeAfterChangingDimensions`）：先下自己的载具，把整棵树里的
 /// 非玩家实体取出来、并记下树里的玩家乘客及其直接载具（玩家留在源岛上，先摘掉挂钩保证
 /// 源岛骑乘一致性，等目标维度落地时再一起走玩家换维度路径并重新挂回载具）。它当场从这个
-/// 维度消失，看得见它的人在下一次实体同步时收到 `remove_entities`。实体不在这个岛上时返回假。
+/// 维度消失，跨维时原观察者随即收到 `remove_entities`。实体不在这个岛上时返回假。
 ///
 /// The leaving half of a non-player entity changing dimension (vanilla
 /// `Entity.teleportCrossDimension`): dismount any vehicle of its own, take all
@@ -618,6 +639,9 @@ pub(crate) fn send_entity(
     if rows.is_empty() {
         return false;
     }
+    if to != region.dim {
+        untrack_departure(region, &rows);
+    }
     let persistent_data = region
         .entities
         .take_persistent_data(rows.iter().map(|row| row.public.uid));
@@ -629,6 +653,22 @@ pub(crate) fn send_entity(
         target,
     });
     true
+}
+
+// 交接行的父节点总在子节点前。原观察者按 teleportCrossDimension 的递归顺序
+// 先移除各乘客的子树，再移除载具，不能等同步阶段按编号扫掉。
+// Transfer rows put parents first. Follow teleportCrossDimension on the source:
+// remove passenger subtrees in boarding order before their vehicle, regardless of id.
+fn untrack_departure(region: &mut Region, rows: &[EntityRow]) {
+    let Some((root, rest)) = rows.split_first() else {
+        return;
+    };
+    for &rider in root.public.passengers.iter() {
+        if let Some(index) = rest.iter().position(|row| row.public.uid == rider) {
+            untrack_departure(region, &rest[index..]);
+        }
+    }
+    crate::entity_tracking::remove_tracked(region, root.public.uid);
 }
 
 /// 到达时保留实体身份；跨维珍珠拥有新的计时器，并在落点报告登记与传送门票。
@@ -647,6 +687,9 @@ pub(crate) fn admit_travelers(
     let chunk = mc_bamboo_core::ChunkPos::containing(position.x, position.z);
     let mut admitted = Vec::with_capacity(rows.len());
     for (index, mut row) in rows.into_iter().enumerate() {
+        if cross_dimension {
+            mc_bamboo_blocks::entity::mob::leash::defer_after_transfer(&mut row);
+        }
         let uid = row.public.uid;
         let pearl = match &mut row.state.kind {
             KindState::Tnt { used_portal, .. } => {

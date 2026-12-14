@@ -1002,6 +1002,21 @@ struct AttackPlan {
     mace_targets: Vec<MaceTarget>,
 }
 
+/// 在入站阶段用当前碰撞盒核对攻击距离，不实际扣血。
+/// Sample the live attack reach check at inbound without causing damage.
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn check_reach(player: &Player, bounds: Aabb) -> bool {
+    let feet = player.position();
+    let eye = Vec3::new(feet.x, feet.y + player.eye_height(), feet.z);
+    let reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE) as f32;
+    attack_range(player.inventory.held(Hand::Main), reach).is_in_range(
+        eye,
+        bounds,
+        ATTACK_RANGE_BUFFER,
+        player.game_mode == GameMode::Creative,
+    )
+}
+
 /// 客户端左键攻击实体：官方 `ServerGamePacketListenerImpl.handleAttack` + `Player.attack`。
 ///
 /// A client left-click attack, vanilla `ServerGamePacketListenerImpl.handleAttack` +
@@ -2090,6 +2105,7 @@ fn land_attack(
                 &plan.held,
                 target.entity_type,
                 hits_player,
+                plan.source.attacker,
             );
         } else {
             push_sound(
@@ -2140,6 +2156,7 @@ fn land_attack(
         if hit && std::mem::take(&mut player.sync.sync_velocity) {
             if plan.extra_knockback > 0.0 {
                 crate::player_hurt::apply_player_knockback(
+                    &region.entities.hooks,
                     player,
                     f64::from(plan.extra_knockback),
                     knockback_direction(plan.yaw),
@@ -2286,16 +2303,21 @@ fn finish_hit(
         && target.enemy.is_some()
         && let Some(player) = region.players.get_mut(&id)
     {
-        player.carried_save.start_impulse(player.position(), true);
-        player.motion.delta.y = SMASH_IMPULSE_Y;
-        player.motion.travel_active = true;
         player.motion.fall_distance = 0.0;
-        let movement = player.motion.delta;
-        let packet = encode_frames(&SetEntityMotion {
-            entity_id: id.0,
-            movement,
-        });
-        region.links.send_frames(id, &packet);
+        let movement = Vec3 {
+            y: SMASH_IMPULSE_Y,
+            ..player.motion.delta
+        };
+        if !crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+            player.carried_save.start_impulse(player.position(), true);
+            player.motion.delta = movement;
+            player.motion.travel_active = true;
+            let packet = encode_frames(&SetEntityMotion {
+                entity_id: id.0,
+                movement,
+            });
+            region.links.send_frames(id, &packet);
+        }
     }
     // 下砸速度包先发，风爆再给所有命中的玩家叠加冲量。
     // Send the smash velocity first, then apply Wind Burst to every affected player.
@@ -2435,6 +2457,13 @@ fn is_attackable(kind: &mc_bamboo_blocks::entity::KindPublic) -> bool {
 /// `getKnockback + (sprint ? 0.5 : 0)`; a non-living target (vehicle, end crystal, shulker
 /// bullet) takes [`push_non_living`] instead. The attacker's own velocity damp and
 /// sprint cancellation land separately in [`damp_attacker`] after the hit.
+///
+/// `hit` 是 `causeExtraKnockback` 透传给 `LivingEntity.knockback` 的攻击者、伤害量和
+/// `extra`（`attack` 和第二下刺击为真，第一下 0.4 的刺击为假），只有吞了方块的硫磺方块怪读。
+///
+/// `hit` is the attacker, damage and `extra` flag that `causeExtraKnockback` passes on to
+/// `LivingEntity.knockback` (true for `attack` and the second stab push, false for the first
+/// 0.4 stab push); only a sulfur cube holding a block reads them.
 fn apply_extra_knockback(
     world: &mut World<'_>,
     entity_id: i32,
@@ -2673,6 +2702,7 @@ fn do_sweep(
                 spec.held,
                 target.entity_type,
                 target.is_player,
+                source.attacker,
             );
         }
     }
@@ -3342,6 +3372,7 @@ fn stab_hit(
             &setup.held,
             target.entity_type,
             target.is_player,
+            source.attacker,
         );
     }
     hit || setup.spec.deals_knockback
@@ -3398,7 +3429,14 @@ fn stab_vehicle(
         push_non_living(world, target.id, setup.knockback, setup.yaw);
     }
     if hurt {
-        post_attack_effects(world, target.id, &setup.held, target.entity_type, false);
+        post_attack_effects(
+            world,
+            target.id,
+            &setup.held,
+            target.entity_type,
+            false,
+            Some(attacker.0),
+        );
     }
     hurt || knockback
 }
@@ -3777,9 +3815,13 @@ fn apply_self_effect(
             let Some(player) = region.players.get_mut(&id) else {
                 return;
             };
-            player.motion.delta = player.motion.delta.add(impulse);
+            let movement = player.motion.delta.add(impulse);
+            // 插件的速度事件可以拒绝这次冲量。 / The plugin's velocity event may veto the impulse.
+            if crate::player_hurt::rejects_velocity(&region.entities.hooks, player, movement) {
+                return;
+            }
+            player.motion.delta = movement;
             player.carried_save.apply_lunge_grace();
-            let movement = player.motion.delta;
             // `ServerPlayer` 补发 `set_entity_motion`。 / `ServerPlayer` resends the motion.
             let packet = encode_frames(&SetEntityMotion {
                 entity_id: id.0,
@@ -4333,6 +4375,7 @@ fn kinetic_stab_hit(
                 &setup.held,
                 target.entity_type,
                 target.is_player,
+                source.attacker,
             );
         }
         return Some(magic);
@@ -5973,6 +6016,7 @@ mod tests {
                 &sword,
                 mc_bamboo_data::registries::entity_type::SPIDER,
                 false,
+                None,
             );
         }
 

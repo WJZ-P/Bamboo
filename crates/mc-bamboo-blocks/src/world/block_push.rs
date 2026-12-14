@@ -294,7 +294,7 @@ impl World<'_> {
             .collect()
     }
 
-    fn block_push_targets(
+    pub(crate) fn block_push_targets(
         &mut self,
         area: Aabb,
         include_spectators: bool,
@@ -538,11 +538,13 @@ impl World<'_> {
             match follow_up {
                 PushFollowUp::CauldronOnFire { pos, state } => {
                     if self.player_may_interact(uid, pos) {
-                        crate::behaviour::misc::handle_entity_on_fire_inside(self, pos, state);
+                        crate::behaviour::misc::handle_entity_on_fire_inside(self, uid, pos, state);
                     }
                 }
                 PushFollowUp::MeltPowderSnow { pos } => {
-                    if self.player_may_interact(uid, pos) {
+                    if self.player_may_interact(uid, pos)
+                        && !self.vetoes_entity_change(uid, pos, crate::BlockState::AIR)
+                    {
                         let _ = self.destroy_block(pos, false, crate::world::UPDATE_LIMIT);
                     }
                 }
@@ -574,7 +576,11 @@ impl World<'_> {
     /// Block-attached entities take `BlockAttachedEntity.move` (killed and dropped when pushed,
     /// fixed frames ignore it), arrows check `shouldFall` after an outside move, and the rest
     /// move with collisions like `Entity.move`.
-    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, movement: Vec3) {
+    pub(crate) fn move_by_shulker_lid(&mut self, uid: i32, player: bool, movement: Vec3) {
+        if player {
+            self.move_player_from_block(uid, PushSource::ShulkerBox, movement);
+            return;
+        }
         let Some(mut entity) = self.level.take_entity(uid) else {
             return;
         };
@@ -652,6 +658,13 @@ fn move_by_block(
     let mut delta = Vec3::default().relative(dir, distance);
     if move_attached(entity, ctx) {
         return;
+    }
+    // 降频（Bamboo 自己的机制）：被活塞推的生物下一刻必须醒着，落地、卡位和接下来的推挤
+    // 照全速算。
+    // Throttling (Bamboo's own mechanism): a mob pushed by a piston must be awake next tick
+    // so landing, wedging and further pushes run at full rate.
+    if piston && let EntityKind::Mob(mob) = &mut entity.kind {
+        mob.throttle.keep_awake_after_push(now);
     }
     let no_physics = match &entity.kind {
         EntityKind::Mob(mob) => mob.no_physics,

@@ -150,7 +150,12 @@ impl EvokerGoal {
     pub(super) fn start(&mut self, me: &mut Entity, mob: &mut Mob, _ctx: &mut dyn EntityCtx) {
         match self {
             Self::Casting => {
-                mob.navigation.stop();
+                // 施法直接停自己的导航，不能停掉骑乘时借用的坐骑路径。
+                // Casting stops the rider's own navigation field, leaving the borrowed path intact.
+                mob.borrowed_own_navigation
+                    .as_mut()
+                    .unwrap_or(&mut mob.navigation)
+                    .stop();
             }
             Self::AttackSpell { spell } => use_spell_start(
                 me,
@@ -210,21 +215,21 @@ impl EvokerGoal {
             }
             Self::AttackSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     perform_attack(me, mob, ctx);
                     living::play_sound(me, mob, "minecraft:entity.evoker.cast_spell", 1.0, 1.0);
                 }
             }
             Self::SummonSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     perform_summon(me, ctx);
                     living::play_sound(me, mob, "minecraft:entity.evoker.cast_spell", 1.0, 1.0);
                 }
             }
             Self::WololoSpell { spell } => {
                 spell.attack_warmup_delay -= 1;
-                if spell.attack_warmup_delay == 0 {
+                if spell.attack_warmup_delay == 0 && !super::spellcaster::refuses_cast(me, mob) {
                     if let Some(sheep) = mob.evoker.wololo_target {
                         // 改坏确认 `evoker_wololo_color`：把红色（14）改错成白色（0）。
                         // Break check `evoker_wololo_color`: dye white (0) instead of red (14).

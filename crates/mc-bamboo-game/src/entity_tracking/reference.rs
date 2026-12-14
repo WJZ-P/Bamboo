@@ -103,6 +103,11 @@ fn prepare_reference(port: &mut crate::global_port::GlobalPort<'_>, region: &mut
         }
     }
     for public in region.entities.take_spawn_snapshots() {
+        // 生成后同刻离场的实体已经不受跟踪。
+        // An entity that already left on its spawn tick is no longer tracked.
+        if !live.contains(&public.uid) {
+            continue;
+        }
         let tracked = &mut region.entity_tracking.tracked;
         if let std::collections::btree_map::Entry::Vacant(entry) = tracked.entry(public.uid) {
             let snapshot = Snapshot::of(&public);
@@ -232,7 +237,7 @@ impl TrackedEntity {
         }
         // `SteppedInterpolationTracker.updateTracking` 每刻都加一，`getPositionPath`
         // 在发位置包时把攒下的刻数记成一步，然后清空。
-        if !snapshot.data.is_projectile() {
+        if !snapshot.data.has_linear_path() {
             self.ticks_since_step += 1;
         }
         if snapshot.sync_position {
@@ -256,31 +261,44 @@ impl TrackedEntity {
             let yaw = pack_degrees(snapshot.yaw);
             let pitch = snapshot.data.mob_x_rot().map_or(0, pack_degrees);
             let rotation_changed = yaw != self.last_yaw || pitch != self.last_pitch;
-            self.teleport_delay += 1;
-            let movement = self.choose_movement(snapshot, rotation_changed);
-            // `trackDelta` 为真、或者生物在滑翔、或者 needsSync 时都查速度。
-            // Vanilla checks velocity for trackDelta, fall-flying mobs, or needsSync.
-            // 官方：`!needsSync && !trackDelta && !fallFlying` 时才跳过速度检查。
-            // Vanilla skips the velocity check only for `!needsSync && !trackDelta && !fallFlying`.
-            if needs_sync || snapshot.track_deltas() || snapshot.fall_flying {
-                let diff = snapshot.delta.distance_to_sqr(self.last_movement);
-                if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0) {
-                    self.last_movement = snapshot.delta;
-                    packets.push(packet_body(&SetEntityMotion {
+            if snapshot.vehicle.is_some() {
+                if rotation_changed {
+                    packets.push(packet_body(&MoveEntityRot {
                         entity_id: snapshot.id,
-                        movement: snapshot.delta,
+                        yaw,
+                        pitch,
+                        on_ground: snapshot.on_ground,
                     }));
-                }
-            }
-            if let Some(movement) = movement {
-                packets.push(self.reference_movement_body(snapshot, movement, yaw, pitch));
-                if movement.has_position() {
-                    self.base = snapshot.position;
-                }
-                if movement.has_rotation() {
                     self.last_yaw = yaw;
                     self.last_pitch = pitch;
                 }
+                self.base = snapshot.position;
+                self.was_riding = true;
+            } else {
+                self.teleport_delay += 1;
+                let movement = self.choose_movement(snapshot, rotation_changed);
+                if needs_sync || snapshot.track_deltas() || snapshot.fall_flying {
+                    let diff = snapshot.delta.distance_to_sqr(self.last_movement);
+                    if diff > MOTION_TOLERANCE || (diff > 0.0 && snapshot.delta.length_sqr() == 0.0)
+                    {
+                        self.last_movement = snapshot.delta;
+                        packets.push(packet_body(&SetEntityMotion {
+                            entity_id: snapshot.id,
+                            movement: snapshot.delta,
+                        }));
+                    }
+                }
+                if let Some(movement) = movement {
+                    packets.push(self.reference_movement_body(snapshot, movement, yaw, pitch));
+                    if movement.has_position() {
+                        self.base = snapshot.position;
+                    }
+                    if movement.has_rotation() {
+                        self.last_yaw = yaw;
+                        self.last_pitch = pitch;
+                    }
+                }
+                self.was_riding = false;
             }
             // `sendDirtyEntityData` 排在移动包后面；没有移动包时也照样发。
             // `sendDirtyEntityData` follows the movement packet, or stands alone.

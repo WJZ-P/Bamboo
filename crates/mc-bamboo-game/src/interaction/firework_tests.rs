@@ -224,4 +224,9 @@ fn gliding_firework_drops_leashes_and_sounds_lead_break() {
         heard.contains(&(lead_break, i32::from(sounds::NEUTRAL.id()), client.id.0)),
         "播了 LEAD_BREAK 音：{heard:?}"
     );
+    assert!(
+        !frames_with_id(&frames, clientbound::SOUND)
+            .iter()
+            .any(|frame| Reader::new(&frame.body).varint().unwrap() == lead_break + 1)
+    );
 }

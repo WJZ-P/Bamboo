@@ -1413,6 +1413,40 @@ pub(super) fn finalize_spawn(
 mod tests {
     use super::*;
 
+    #[test]
+    fn spawn_tongue_and_eating_sounds_follow_the_frog() {
+        use mc_bamboo_data::sounds::{BLOCKS, NEUTRAL};
+        let mut level = crate::testing::TestLevel::new();
+        level.set(
+            BlockPos::new(1, 63, 0),
+            crate::BlockState(mc_bamboo_data::blocks::WATER),
+        );
+        let target = level
+            .entities_mut_for_test()
+            .spawn(Entity::cow(Vec3::new(1.5, 64.0, 0.5)));
+        let sounds = crate::entity::mob::brain::behavior_sounds(MobType::Frog, &mut level, |cx| {
+            mid_jump_stop(cx);
+            assert!(try_lay_spawn(cx));
+            cx.memories.set(AttackTarget, MemoryValue::Entity(target));
+            let mut tongue = Tongue {
+                state: TongueState::MoveToTarget,
+                ..Tongue::default()
+            };
+            for _ in 0..8 {
+                tongue_tick(&mut tongue, cx);
+            }
+        });
+        assert_eq!(
+            sounds,
+            [
+                ("minecraft:entity.frog.step", NEUTRAL, 2.0),
+                ("minecraft:entity.frog.lay_spawn", BLOCKS, 1.0),
+                ("minecraft:entity.frog.tongue", NEUTRAL, 2.0),
+                ("minecraft:entity.frog.eat", NEUTRAL, 2.0),
+            ]
+        );
+    }
+
     /// 六个活动、五个传感器，初始活动是 core + idle。
     ///
     /// Six activities, five sensors and core + idle to begin with.

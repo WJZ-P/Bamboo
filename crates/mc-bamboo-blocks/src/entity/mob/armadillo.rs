@@ -488,7 +488,7 @@ fn is_scared_by(me: &Entity, mob: &Mob, view: &sensor::LivingView) -> bool {
     if mob.last_hurt_by_mob == Some(view.uid) {
         return true;
     }
-    view.player && !view.spectator && view.sprinting
+    view.player && !view.spectator && (view.sprinting || view.riding_player)
 }
 
 /// `MobSensor` 的 `doTick`：缩得住才扫描，否则清掉危险记忆。
@@ -662,7 +662,7 @@ pub(crate) fn apply_brush(
     };
     let origin = request.origin;
     for stack in world.entity_loot_drops(request) {
-        world.spawn_at_location(origin, stack);
+        world.drop_from_entity(entity, origin, stack);
     }
     entity.with_mob(|me, mob| {
         living::play_sound(me, mob, "minecraft:entity.armadillo.brush", 1.0, 1.0);

@@ -96,6 +96,7 @@ pub(crate) struct AssembleInputs {
     ///
     /// The `SPAWN_MONSTERS` rule value at dispatch, carried like `spawn_mobs`.
     pub(crate) spawn_monsters: bool,
+    pub(crate) generation_time: crate::worldgen_finalize::GenerationTime,
 }
 
 /// 按和原来内联分支完全相同的先后做完整个组装，返回交付盒子。
@@ -132,6 +133,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
         world_gen_config,
         spawn_mobs,
         spawn_monsters,
+        generation_time,
     } = inputs;
 
     // 盘上状态已经跑到 FEATURES 时，方块层是「地物写完之后」的视图，不能拿
@@ -200,6 +202,7 @@ pub(crate) fn assemble(inputs: AssembleInputs) -> Box<RegionColumn> {
             &mut column,
             spawn_mobs,
             spawn_monsters,
+            generation_time,
         );
     }
 

@@ -60,6 +60,9 @@ struct Link {
     buffer: Outgoing,
     /// 关闭之后所有写入都丢弃。
     open: bool,
+    /// 有监听时空切片表示等待踢出，写包后保存原始文本组件至离服回调。
+    /// For subscribed players an empty slice waits for a kick, then retains its component until leave.
+    kick_reason: Option<Box<[u8]>>,
 }
 
 impl Link {
@@ -370,8 +373,23 @@ impl Links {
             sink,
             buffer: Outgoing::default(),
             open: true,
+            kick_reason: None,
         };
         self.links.insert(id, link);
+    }
+
+    pub(crate) fn watch_kick(&mut self, id: PlayerId) {
+        if let Some(link) = self.open_link(id) {
+            link.kick_reason = Some(Box::default());
+        }
+    }
+
+    pub(crate) fn take_kick_reason(&mut self, id: PlayerId) -> Option<Box<[u8]>> {
+        self.links
+            .get_mut(&id)?
+            .kick_reason
+            .take()
+            .filter(|body| !body.is_empty())
     }
 
     /// 连接已经结束，丢掉这名玩家的链路和还没发出去的包。
@@ -588,8 +606,17 @@ impl Links {
         let Some(link) = self.open_link(to) else {
             return;
         };
-        if let Err(error) = append_frame(link.buffer.raw_buffer(), &Disconnect { reason }) {
+        let out = link.buffer.raw_buffer();
+        let start = out.len();
+        if let Err(error) = append_frame(out, &Disconnect { reason }) {
             warn!(%error, player = to.0, "cannot encode the disconnect reason");
+        } else if let Some(body) = &mut link.kick_reason {
+            // 跳过帧长与包号，复用刚写完的组件，避免再次编码。
+            // Skip the frame length and packet id to reuse the encoded component.
+            let mut reader = mc_bamboo_protocol::codec::Reader::new(&out[start..]);
+            if reader.varint().is_ok() && reader.varint().is_ok() {
+                *body = reader.rest().into();
+            }
         }
         let _ = link.flush();
         if link.open {

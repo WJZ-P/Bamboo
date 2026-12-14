@@ -42,19 +42,33 @@ pub(super) fn execute(
     let target = pos.relative(facing);
     let state = world.block_state(target);
     let mut success = true;
+    // 世界方块事件拒绝点火或点燃 TNT 时和点不着一样，走官方失败的那条路：不扣耐久，放失败音效。
+    // A refused ignition or prime takes vanilla's failure path: no durability, failure sound.
+    let cause = crate::block_hooks::IgniteCause::Dispenser;
     if can_be_placed_at(world, target, facing) {
-        world.set_block_and_update(target, state_at(world, target));
-        world.game_event_at_block(GameEvent::BlockPlace, target, None, None);
+        let fire = state_at(world, target);
+        if world.vetoes_ignition(None, target, fire, cause) {
+            success = false;
+        } else {
+            world.set_block_and_update(target, fire);
+            world.game_event_at_block(GameEvent::BlockPlace, target, None, None);
+        }
     } else if can_light(state) {
-        world.set_block_and_update(target, state.with(LIT, true));
-        world.game_event_at_block(GameEvent::BlockChange, target, None, None);
+        if world.vetoes_ignition(None, target, state.with(LIT, true), cause) {
+            success = false;
+        } else {
+            world.set_block_and_update(target, state.with(LIT, true));
+            world.game_event_at_block(GameEvent::BlockChange, target, None, None);
+        }
     } else if state.is_a(BlockAncestor::TntBlock) {
         // `TntBlock.prime` 成功才 `removeBlock`。规则为假时不取朝向的 `nextDouble`。
         // 发射器的来源是 null，冒险模式那一截不会走进去。
         //
         // `removeBlock` runs only when `TntBlock.prime` succeeds. A false rule draws no yaw
         // `nextDouble`. The dispenser source is null, so the adventure-mode check does not run.
-        if world.spawn_tnt(target, None) >= 0 {
+        let refused = world.block_game_rules().tnt_explodes
+            && world.vetoes_prime(None, target, crate::block_hooks::PrimeCause::Dispenser);
+        if !refused && world.spawn_tnt(target, None) >= 0 {
             world.remove_block(target);
         } else {
             success = false;

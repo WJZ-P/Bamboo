@@ -815,7 +815,8 @@ pub(crate) fn apply_drop_command(world: &mut World, me: &mut Entity, drop: Hangi
     }
     match drop.kind {
         HangingDropKind::Cushion(cushion) => {
-            super::cushion::apply_drop(world, drop.position, cushion);
+            let source = world.drop_source(|| super::hooks::drop_subject(me));
+            super::cushion::apply_drop(world, source, drop.position, cushion);
         }
         HangingDropKind::Painting => {
             if !world.block_game_rules().entity_drops {
@@ -830,7 +831,7 @@ pub(crate) fn apply_drop_command(world: &mut World, me: &mut Entity, drop: Hangi
                 false,
             );
             let stack = item_with_custom_name(items::PAINTING, drop.custom_name.as_ref());
-            world.spawn_at_location(drop_position(drop.position, drop.direction), stack);
+            world.drop_from_entity(me, drop_position(drop.position, drop.direction), stack);
         }
         HangingDropKind::ItemFrame {
             glowing,
@@ -857,9 +858,9 @@ pub(crate) fn apply_drop_command(world: &mut World, me: &mut Entity, drop: Hangi
                         items::ITEM_FRAME
                     };
                     let frame_stack = item_with_custom_name(frame_item, drop.custom_name.as_ref());
-                    world.spawn_at_location(pos, frame_stack);
+                    world.drop_from_entity(me, pos, frame_stack);
                     if !item.is_empty() && me.random.next_float() < drop_chance {
-                        world.spawn_at_location(pos, item);
+                        world.drop_from_entity(me, pos, item);
                     }
                 }
             }
@@ -1294,7 +1295,7 @@ fn hurt_painting(world: &mut World, entity: &mut Entity, source: HangingHurt) ->
     );
     if !source.creative_player {
         let stack = item_with_custom_name(items::PAINTING, custom_name.as_ref());
-        world.spawn_at_location(drop_position(position, direction), stack);
+        world.drop_from_entity(entity, drop_position(position, direction), stack);
     }
     true
 }
@@ -1350,6 +1351,21 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
     }
     // 第一下：非爆炸且框里有物品时只打掉框内物品，框留在墙上。
     if !source.is_explosion && has_item {
+        use crate::block_hooks::{BlockChange, FRAME, FrameAction};
+        if world.watches(FRAME)
+            && let Some(player) = source.source_entity
+            && world.level().player_view(player).is_some()
+            && let EntityKind::ItemFrame(f) = &entity.kind
+            && world.vetoes(BlockChange::Frame {
+                player,
+                frame: entity.id,
+                pos,
+                item_id: f.item.item,
+                action: FrameAction::Remove,
+            })
+        {
+            return false;
+        }
         let dropped = if let EntityKind::ItemFrame(f) = &mut entity.kind {
             std::mem::replace(&mut f.item, ItemStack::empty())
         } else {
@@ -1363,7 +1379,7 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
             && !dropped.is_empty()
             && entity.random.next_float() < drop_chance
         {
-            world.spawn_at_location(drop_position(position, direction), dropped);
+            world.drop_from_entity(entity, drop_position(position, direction), dropped);
         }
         emit_block_change(world, position, source.source_entity);
         world.play_sound(
@@ -1406,9 +1422,9 @@ fn hurt_item_frame(world: &mut World, entity: &mut Entity, source: HangingHurt) 
             items::ITEM_FRAME
         };
         let frame_stack = item_with_custom_name(frame_item, custom_name.as_ref());
-        world.spawn_at_location(drop_pos, frame_stack);
+        world.drop_from_entity(entity, drop_pos, frame_stack);
         if !dropped.is_empty() && entity.random.next_float() < drop_chance {
-            world.spawn_at_location(drop_pos, dropped);
+            world.drop_from_entity(entity, drop_pos, dropped);
         }
     }
     emit_block_change(world, position, source.source_entity);
@@ -1467,6 +1483,28 @@ pub fn interact_item_frame_by(
     }
     let has_item = !frame.item.is_empty();
     let has_held = !held.is_empty();
+    use crate::block_hooks::{BlockChange, FRAME, FrameAction};
+    if world.watches(FRAME)
+        && (has_item || has_held)
+        && let Some(player) = player
+        && world.vetoes(BlockChange::Frame {
+            player,
+            frame: uid,
+            pos: frame.pos,
+            item_id: if has_item { frame.item.item } else { held.item },
+            action: if has_item {
+                FrameAction::Rotate
+            } else {
+                FrameAction::Insert
+            },
+        })
+    {
+        world.put_entity_for_hanging(entity);
+        return ItemFrameInteractOutcome {
+            result: InteractionResult::Pass,
+            consume_held: false,
+        };
+    }
     if !has_item {
         if !has_held {
             world.put_entity_for_hanging(entity);
@@ -1622,6 +1660,67 @@ mod tests {
                 .collect();
             assert_eq!(dropped.len(), 1);
         }
+    }
+
+    #[test]
+    fn trigger_veto_preserves_frame_stack_and_comparator() {
+        use crate::block_hooks::{
+            FRAME,
+            tests::{listen, seen},
+        };
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(0, 64, 1);
+        level.set(BlockPos::new(0, 64, 0), BlockState(blocks::STONE));
+        let sink = listen(&mut level, FRAME, None);
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let frame = world.spawn_entity(Entity::item_frame(pos, Direction::South, false));
+        let stone = ItemStack::new(items::STONE, 5);
+        let out = interact_item_frame_by(&mut world, frame, &stone, false, Some(75));
+        assert!(!out.consume_held);
+        assert_eq!(
+            comparator_item_frame_signal(&world, Direction::South, pos),
+            Some(0)
+        );
+        assert!(world.interact_item_frame(frame, &stone, false).consume_held);
+        let out = interact_item_frame_by(&mut world, frame, &ItemStack::empty(), false, Some(75));
+        assert_eq!(out.result, InteractionResult::Pass);
+        assert_eq!(
+            comparator_item_frame_signal(&world, Direction::South, pos),
+            Some(1)
+        );
+        assert_eq!(seen(&sink), [FRAME, FRAME]);
+    }
+
+    #[test]
+    fn drop_veto_does_not_restore_a_frame_or_its_contents() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let id = world.spawn_entity(Entity::item_frame(
+            BlockPos::new(0, 64, 1),
+            Direction::South,
+            false,
+        ));
+        assert!(
+            world
+                .interact_item_frame(id, &ItemStack::new(items::STONE, 1), false)
+                .consume_held
+        );
+        assert!(world.hurt_hanging(id, HangingHurt::player(false)));
+        let EntityKind::ItemFrame(frame) = world.entity(id).unwrap().kind else {
+            panic!()
+        };
+        assert!(frame.item.is_empty());
+        assert!(world.hurt_hanging(id, HangingHurt::player(false)));
+        assert!(world.live_entities().is_empty());
+        assert_eq!(testing::seen(&sink), ["drop_item"; 2]);
+        assert_eq!(
+            testing::kinds(&sink),
+            [mc_bamboo_data::registries::entity_type::ITEM_FRAME; 2]
+        );
     }
 
     #[test]

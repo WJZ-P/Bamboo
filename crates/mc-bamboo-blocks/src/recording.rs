@@ -292,6 +292,7 @@ pub struct Recording<'a> {
     dispatch_depth: Cell<u32>,
     /// 最外层游戏事件开始分发前的记账模式。
     dispatch_mode: Cell<crate::level::RecordMode>,
+    navigation_mode: Cell<crate::level::RecordMode>,
     /// 越界统计开着没有，和 `World::new` 一样构造时问一次：每次转发读写只剩一次布尔判断，
     /// 不再多一次虚调用。
     ///
@@ -370,6 +371,7 @@ impl<'a> Recording<'a> {
             counted: Cell::new(0),
             dispatch_depth: Cell::new(0),
             dispatch_mode: Cell::new(crate::level::RecordMode::Off),
+            navigation_mode: Cell::new(crate::level::RecordMode::Off),
             partition_enabled,
         }
     }
@@ -880,6 +882,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::PageTurned { .. } => 14,
         Effect::DispenserEquipped { .. } => 15,
         Effect::CampfireChanged { .. } => 16,
+        Effect::SpawnerDisabled => 87,
         Effect::Overlay { .. } => 17,
         Effect::OverlayText(_) => 86,
         Effect::OpenCommandBlock { .. } => 18,
@@ -906,6 +909,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::KilledByArrow { .. } => 28,
         Effect::EnderPearlTeleport { .. } => 29,
         Effect::GuardianElderEffect { .. } => 30,
+        Effect::LocateDolphinTreasure { .. } => 89,
         Effect::VibrationParticle { .. } => 31,
         Effect::TrailParticle { .. } => 69,
         Effect::Explode { .. } => 32,
@@ -926,6 +930,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::ShelfChanged { .. } => 79,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
+        Effect::EndTracking(_) => 90,
         Effect::TakeItemEntity { .. } => 81,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
@@ -947,6 +952,12 @@ fn hash_effect(effect: &Effect) -> u64 {
     };
     tag.hash(&mut hasher);
     match *effect {
+        Effect::EndTracking(uid) => uid.hash(&mut hasher),
+        Effect::FallingBlockLanded { entity, pos, state } => {
+            entity.hash(&mut hasher);
+            pos.hash(&mut hasher);
+            state.0.hash(&mut hasher);
+        }
         Effect::RidingEvents(ref batch) => {
             format!("{batch:?}").hash(&mut hasher);
         }
@@ -964,9 +975,6 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::PlayerShoulder { player, ref tag } => {
             player.hash(&mut hasher);
             format!("{tag:?}").hash(&mut hasher);
-        }
-        Effect::FallingBlockLanded { entity, pos, state } => {
-            (entity, pos, state.0).hash(&mut hasher);
         }
         Effect::FallingBlockData { pos, ref data } => {
             pos.hash(&mut hasher);
@@ -1120,7 +1128,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             min.to_bits().hash(&mut hasher);
             max.to_bits().hash(&mut hasher);
         }
-        Effect::LightningFirePlayer { target } => target.hash(&mut hasher),
+        Effect::LightningFirePlayer { target, bolt } => (target, bolt).hash(&mut hasher),
         Effect::IgnitePlayer { target, ticks } => {
             target.hash(&mut hasher);
             ticks.hash(&mut hasher);
@@ -1178,6 +1186,10 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::GuardianElderEffect { target, silent } => {
             target.hash(&mut hasher);
             silent.hash(&mut hasher);
+        }
+        Effect::LocateDolphinTreasure { dolphin, origin } => {
+            dolphin.hash(&mut hasher);
+            origin.hash(&mut hasher);
         }
         Effect::TrialSpawnerTransformBadOmen { player, duration } => {
             player.hash(&mut hasher);
@@ -1286,6 +1298,7 @@ fn hash_effect(effect: &Effect) -> u64 {
             distance.to_bits().hash(&mut hasher);
         }
         Effect::OverlayText(ref text) => text.hash(&mut hasher),
+        Effect::SpawnerDisabled => {}
         Effect::Overlay { key, first, second } => {
             key.hash(&mut hasher);
             first.hash(&mut hasher);
@@ -1316,6 +1329,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         }
         Effect::TrailParticle {
             position,
+            forced,
             target,
             color,
             duration,
@@ -1327,6 +1341,9 @@ fn hash_effect(effect: &Effect) -> u64 {
             }
             color.hash(&mut hasher);
             duration.hash(&mut hasher);
+            if forced {
+                forced.hash(&mut hasher);
+            }
         }
         Effect::Explode {
             center,
@@ -2039,6 +2056,22 @@ impl LevelSideState for Recording<'_> {
 /// 录制包装直接实现实体窄接口（不经过 `EntityTables`）：碰到实体就标记不可缓存，
 /// 每个方法都原样转发，返回值和副作用不变。
 impl LevelEntities for Recording<'_> {
+    // 重放时按当时的路径重新通知，生物和寻路读到的地形不属于红石触发的输入。
+    // Notify current paths on replay. Mobs and terrain read by the search are not trigger inputs.
+    fn begin_navigation_update(&self, pos: BlockPos, old: BlockState, new: BlockState) -> bool {
+        self.runtime_effect(ReplayEffect::Navigation { pos, old, new });
+        if !self.level.entities_table().has_navigators() {
+            return false;
+        }
+        self.navigation_mode
+            .set(self.mode.replace(crate::level::RecordMode::Off));
+        true
+    }
+
+    fn end_navigation_update(&self) {
+        self.mode.set(self.navigation_mode.get());
+    }
+
     fn entity_hooks(&self) -> &crate::entity::hooks::EntityHooks {
         self.level.entity_hooks()
     }
@@ -2293,6 +2326,17 @@ impl LevelEntities for Recording<'_> {
         self.level.for_each_entity_of_types_in(area, types, visit);
     }
 
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        self.note_entities(8);
+        self.write(Write::Effect(stable_hash(&(8_u8, entity.id))));
+        self.level.remove_computed_entity(entity);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.note_entities(15);
+        self.level.keep_final_entity_events(entity);
+    }
+
     fn keep_departed_mob_events(&mut self, entity: &Entity) {
         self.note_entities(15);
         self.level.keep_departed_mob_events(entity);
@@ -2330,6 +2374,22 @@ impl Level for Recording<'_> {
         self.level.sting_player_now(target);
     }
 
+    fn falling_portal_target(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+        passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        self.level.falling_portal_target(kind, passengers)
+    }
+
+    fn has_tracking_players(&self, uid: EntityUid) -> bool {
+        self.level.has_tracking_players(uid)
+    }
+
+    fn on_tracking_end(&mut self, uid: EntityUid, effects: &mut Vec<Effect>) {
+        self.level.on_tracking_end(uid, effects);
+    }
+
     fn stick_arrow_in_player_now(&mut self, target: EntityUid) {
         self.note_entities(54);
         self.level.stick_arrow_in_player_now(target);
@@ -2352,6 +2412,9 @@ impl Level for Recording<'_> {
 
     fn routes_pearl_impacts(&self) -> bool {
         self.level.routes_pearl_impacts()
+    }
+    fn locates_structures(&self) -> bool {
+        self.level.locates_structures()
     }
     #[cfg(any(test, feature = "oracle-samples"))]
     fn records_game_events(&self) -> bool {
@@ -2446,6 +2509,12 @@ impl Level for Recording<'_> {
         self.level.random()
     }
 
+    fn mob_spawn_random(&self) -> &dyn crate::random::RandomSource {
+        self.uncacheable(Uncacheable::Random);
+        self.read(None, K_RANDOM, self.level.random().source().seed());
+        self.level.mob_spawn_random()
+    }
+
     fn next_random_float(&self) -> f32 {
         // 活塞音高取数由 `Observation::PistonPitch` 记成可重放的效果。
         self.level.next_random_float()
@@ -2485,6 +2554,11 @@ impl Level for Recording<'_> {
         let value = self.level.any_player_close_enough_for_spawning(pos);
         self.fact(Some(pos), 45, value);
         value
+    }
+
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        self.note_entities(5);
+        self.level.patrol_players(visit);
     }
 
     /// 玩家名单算「碰了实体」：压力板、绊线的计划刻要数站在上面的玩家，不能缓存。
@@ -2668,6 +2742,12 @@ impl Level for Recording<'_> {
     fn noise_biome_id(&self, pos: BlockPos) -> i32 {
         let value = self.level.noise_biome_id(pos);
         self.read(Some(pos), K_BIOME, (1_u8, value));
+        value
+    }
+
+    fn known_container(&self, pos: BlockPos) -> bool {
+        let value = self.level.known_container(pos);
+        self.fact(Some(pos), 47, value);
         value
     }
 
@@ -2878,6 +2958,18 @@ impl Level for Recording<'_> {
     ) -> Vec<ItemStack> {
         self.uncacheable(Uncacheable::Random);
         self.level.interact_loot(pos, state, table, player, tool)
+    }
+
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        self.uncacheable(Uncacheable::Random);
+        self.level
+            .block_interact_loot(table, state, pos, interacting)
     }
 
     fn brush_loot(
@@ -3559,6 +3651,15 @@ impl Level for Recording<'_> {
         value
     }
 
+    fn trial_spawner_reward_items(
+        &mut self,
+        pos: BlockPos,
+        loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        self.uncacheable(Uncacheable::Random);
+        self.level.trial_spawner_reward_items(pos, loot_table)
+    }
+
     fn trial_spawner_dispensing(
         &mut self,
         pos: BlockPos,
@@ -3966,9 +4067,9 @@ impl Level for Recording<'_> {
         self.level.ignite_player_now(target, ticks)
     }
 
-    fn lightning_fire_player_now(&mut self, target: EntityUid) -> bool {
+    fn lightning_fire_player_now(&mut self, target: EntityUid, bolt: EntityUid) -> bool {
         self.note_entities(45);
-        self.level.lightning_fire_player_now(target)
+        self.level.lightning_fire_player_now(target, bolt)
     }
 
     fn give_player_effect_now(
@@ -4496,6 +4597,16 @@ pub(crate) mod forwarding_tests {
                 "{impl_header} falls back to the trait default for {missing:?}"
             );
         }
+    }
+
+    #[test]
+    fn recording_reports_known_containers_without_opening_them() {
+        let mut level = TestLevel::new();
+        let pos = BlockPos::new(3, 64, 2);
+        level.set_container(pos, vec![ItemStack::empty(); 27]);
+        let recording = Recording::new(&mut level);
+        assert!(recording.known_container(pos));
+        assert!(!recording.known_container(pos.above()));
     }
 
     /// 游戏层覆盖过的值穿过录制包装原样到达方块逻辑：天色、时钟、监守者警告。以前这三个

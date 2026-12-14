@@ -187,6 +187,7 @@ public final class EntityOracle {
             if (options.contains("--include-tick-reentry")) {
                 cases += itemTickOrder(official, out, true);
             }
+            cases += removals(official, out);
             cases += contactScenes(official, out);
             cases += sandOnStone(official, out);
             cases += sandOnTorch(official, out);
@@ -210,6 +211,28 @@ public final class EntityOracle {
             cases += itemCauldronFire(official, out);
             cases += itemMerge(official, out);
             cases += itemMergeIntoLater(official, out);
+            cases += mergeTracking(official, out, false);
+            cases += mergeTracking(official, out, true);
+            if (options.contains("--include-tick-boundaries")) {
+                for (String name : List.of("range", "sand", "pickup", "delay")) {
+                    cases += tickBoundaries(official, out, name);
+                }
+            }
+            if (options.contains("--include-falling-portal")) {
+                cases += fallingPortal(official, out);
+            }
+            cases += netherSand(official, out);
+            cases += fallingBlockTracking(official, out);
+            cases += passengerRange(official, out, true);
+            cases += passengerRange(official, out, false);
+            cases += riddenTransfer(official, out, true);
+            cases += riddenTransfer(official, out, false);
+            for (String name : List.of("attributes_stand", "attributes_leash", "attributes_ridden", "attributes_effect")) {
+                cases += attributeStream(official, out, name);
+            }
+            for (String name : List.of("sand", "item", "tnt", "boat")) {
+                cases += trackingStream(official, out, name);
+            }
             cases += itemHopper(official, out);
             cases += itemAboveHopper(official, out);
             cases += bundleDestroyed(official, out);
@@ -222,9 +245,11 @@ public final class EntityOracle {
             cases += orbPickup(official, out);
             cases += movingPistonCollision(official, out);
             cases += blockEntityPushes(official, out);
+            cases += pistonTracking(official, out, false);
             cases += pushTargetOrder(official, out);
             if (options.contains("--include-piston-reentry")) {
                 cases += pushTargetReentry(official, out);
+                cases += pistonTracking(official, out, true);
             }
             cases += dynamicShapeCollision(official, out);
             cases += minecartStraight(official, out);
@@ -790,6 +815,17 @@ public final class EntityOracle {
         {"text_display_bad_text", "minecraft:text_display", "{UUID:[I;1,2,3,6],text:{bogus:1b},alignment:\"middle\"}", ""},
         {"text_display_merge_unchanged_text", "minecraft:text_display",
             "{UUID:[I;1,2,3,7],text:\"Same\",interpolation_duration:4}", "{start_interpolation:0}"},
+        {"block_display_interpolation_restart", "minecraft:block_display",
+            "{UUID:[I;1,2,4,4],block_state:{id:\"minecraft:stone\"},start_interpolation:5,interpolation_duration:7,teleport_duration:4}",
+            "{start_interpolation:5,interpolation_duration:12,teleport_duration:61,"
+                + "transformation:{translation:[1.5f,-2.0f,0.25f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
+                + "scale:[2.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]}}"},
+        {"item_display_interpolation_reset", "minecraft:item_display",
+            "{UUID:[I;1,2,5,4],item:{id:\"minecraft:apple\"},start_interpolation:-1,interpolation_duration:10,teleport_duration:60,"
+                + "transformation:{translation:[1.0f,0.0f,0.0f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
+                + "scale:[2.0f,1.0f,1.0f],right_rotation:[0.0f,0.0f,0.0f,1.0f]}}",
+            "{start_interpolation:0,interpolation_duration:0,teleport_duration:-1,"
+                + "transformation:{translation:[0.0f,0.0f,0.0f],scale:[1.0f,1.0f,1.0f]}}"},
         {"block_display", "minecraft:block_display",
             "{UUID:[I;1,2,4,1],block_state:{id:\"minecraft:oak_stairs\",properties:{facing:\"east\",half:\"top\"}},"
                 + "transformation:{translation:[-0.5f,0.0f,-0.5f],left_rotation:[0.0f,0.0f,0.0f,1.0f],"
@@ -1143,6 +1179,7 @@ public final class EntityOracle {
         private final net.minecraft.network.ProtocolInfo<net.minecraft.network.protocol.game.ClientGamePacketListener> protocol;
         private final RegistryAccess registries;
         private final List<String> collected = new ArrayList<>();
+        private boolean attributesAndLinks;
 
         DecorPackets(RegistryAccess registries) {
             this.registries = registries;
@@ -1152,13 +1189,21 @@ public final class EntityOracle {
 
         void add(net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener> packet) {
             if (packet instanceof net.minecraft.network.protocol.game.ClientboundBundlePacket bundle) {
-                for (var inner : bundle.subPackets()) {
-                    add(inner);
-                }
-                return;
+                protocol.bundlerInfo().unbundlePacket(bundle, this::encode);
+            } else {
+                encode(packet);
             }
+        }
+
+        @SuppressWarnings("unchecked")
+        private void encode(net.minecraft.network.protocol.Packet<?> packet) {
+            if (attributesAndLinks
+                    && !(packet instanceof net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket)
+                    && !(packet instanceof net.minecraft.network.protocol.game.ClientboundSetEntityLinkPacket)
+                    && !(packet instanceof net.minecraft.network.protocol.game.ClientboundSetPassengersPacket)) return;
             var buffer = new net.minecraft.network.RegistryFriendlyByteBuf(io.netty.buffer.Unpooled.buffer(), registries);
-            protocol.codec().encode(buffer, packet);
+            protocol.codec().encode(buffer, (net.minecraft.network.protocol.Packet<? super
+                    net.minecraft.network.protocol.game.ClientGamePacketListener>) packet);
             byte[] body = new byte[buffer.readableBytes()];
             buffer.readBytes(body);
             collected.add(java.util.Base64.getEncoder().encodeToString(body));
@@ -1854,6 +1899,832 @@ public final class EntityOracle {
         return 1;
     }
 
+    private static EntityPersistentStorage<Entity> emptyStorage() {
+        return storage(null);
+    }
+
+    private static EntityPersistentStorage<Entity> storage(List<Entity> saved) {
+        return new EntityPersistentStorage<>() {
+            public CompletableFuture<ChunkEntities<Entity>> loadEntities(ChunkPos pos) {
+                return CompletableFuture.completedFuture(new ChunkEntities<>(pos, List.of()));
+            }
+            public void storeEntities(ChunkEntities<Entity> rows) {
+                if (saved == null) throw new AssertionError("unexpected save");
+                rows.getEntities().forEach(saved::add);
+            }
+            public void flush(boolean wait) {}
+        };
+    }
+
+    private static final class MergeListener extends net.minecraft.server.network.ServerGamePacketListenerImpl {
+        private MergeListener() {
+            super(null, null, null, null);
+        }
+
+        DecorPackets packets;
+
+        @Override
+        @SuppressWarnings("unchecked")
+        public void send(net.minecraft.network.protocol.Packet<?> packet) {
+            packets.add((net.minecraft.network.protocol.Packet<? super net.minecraft.network.protocol.game.ClientGamePacketListener>) packet);
+        }
+    }
+
+    /** 把一个观察者放进真实跟踪表，移除和跟踪同步共用其收包端。
+     * Use the same tracking observer for removal and regular synchronization. */
+    @SuppressWarnings("unchecked")
+    private static net.minecraft.server.level.ServerEntity watch(FakeLevel level, Entity entity,
+            DecorPackets packets) throws Exception {
+        var connection = allocate(MergeListener.class);
+        connection.packets = packets;
+        var viewer = allocate(ServerPlayer.class);
+        viewer.connection = connection;
+        var type = Class.forName("net.minecraft.server.level.ChunkMap$TrackedEntity");
+        var tracked = allocate(type);
+        set(type, tracked, "seenBy", java.util.Set.of(connection));
+        var map = (Int2ObjectOpenHashMap<Object>) getField(ChunkMap.class,
+                level.getChunkSource().chunkMap, "entityMap");
+        map.put(entity.getId(), tracked);
+        var tracker = new net.minecraft.server.level.ServerEntity(level, entity,
+                net.minecraft.world.entity.UpdateInterval.periodic(entity.getType().updateInterval()),
+                entity.getType().trackDeltas(), packets);
+        tracker.sendPairingData(viewer, packets::add);
+        entity.setLevelCallback(new net.minecraft.world.level.entity.EntityInLevelCallback() {
+            public void onMove() {}
+            public void onRemove(Entity.RemovalReason reason) {
+                entity.setLevelCallback(net.minecraft.world.level.entity.EntityInLevelCallback.NULL);
+                map.remove(entity.getId());
+                tracker.removePairing(viewer);
+            }
+        });
+        return tracker;
+    }
+
+    private static int removals(Official official, Writer out) throws Exception {
+        var reasons = new ArrayList<String>();
+        for (var reason : Entity.RemovalReason.values()) {
+            reasons.add("[" + jsonString(reason.name()) + "," + reason.shouldDestroy() + "," + reason.shouldSave() + "]");
+        }
+        out.write("{\"type\":\"removalKinds\",\"kinds\":[" + String.join(",", reasons) + "]}\n");
+        var names = List.of("transfer_cow", "transfer_boat", "kill_item", "death", "despawn_far", "peaceful", "pickup", "kill_rider", "kill_mount",
+                "leash", "leash_no_drop", "logout", "chunk", "chunk_reentry");
+        for (String name : names) {
+            if (name.startsWith("transfer_")) leashTransfer(official, out, name);
+            else removal(official, out, name);
+            out.flush();
+        }
+        pearlLogout(official, out, "pearls_wrap", 15, 16, 17, 1, 33, 1, -17, 17, 65536);
+        pearlLogout(official, out, "pearls_resize", 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, -3, -5, -4);
+        pearlLogout(official, out, "pearls_tree", 64, 128, 192, 256, 320, 384, 448, 512, 576, 640, 704, 768,
+                832, 896, 960, -256, -64, -128, 1024, -512, -640, -896);
+        return names.size() + 4;
+    }
+
+    /** 正数登记，负数注销。存档和移除顺序分别从真实标签及发给观察者的包读取。
+     * Positive ids register, negative ids deregister. Read save and removal order
+     * independently from the stored tags and the viewer's packets. */
+    private static void pearlLogout(Official official, Writer out, String name, int... offsets) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var owner = allocate(ServerPlayer.class);
+        set(ServerPlayer.class, owner, "enderPearls", new java.util.HashSet<>());
+        var pearls = new java.util.HashMap<Integer, net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl>();
+        var operations = new ArrayList<Integer>();
+        for (int offset : offsets) {
+            int id = FIRST_ITEM_ID + Math.abs(offset);
+            operations.add(offset < 0 ? -id : id);
+            var pearl = pearls.computeIfAbsent(id, key -> {
+                var row = EntityTypes.ENDER_PEARL.create(level, EntitySpawnReason.COMMAND);
+                row.setId(key);
+                row.setUUID(new UUID(0, key));
+                row.setPos(2.5, -60, 0.5);
+                return row;
+            });
+            if (offset < 0) owner.deregisterEnderPearl(pearl);
+            else owner.registerEnderPearl(pearl);
+        }
+        var packets = new DecorPackets(official.registries);
+        for (var pearl : owner.getEnderPearls()) watch(level, pearl, packets).sendChanges();
+        packets.take();
+        var nbt = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+        var save = ServerPlayer.class.getDeclaredMethod("saveEnderPearls", net.minecraft.world.level.storage.ValueOutput.class);
+        save.setAccessible(true);
+        save.invoke(owner, nbt);
+        var list = nbt.buildResult().getList("ender_pearls").orElseThrow();
+        var saved = new ArrayList<Integer>();
+        for (int i = 0; i < list.size(); i++) {
+            saved.add(list.getCompound(i).orElseThrow().getIntArray("UUID").orElseThrow()[3]);
+        }
+        for (var pearl : owner.getEnderPearls()) pearl.setRemoved(Entity.RemovalReason.UNLOADED_WITH_PLAYER);
+        String immediate = jsonStrings(packets.take());
+        if (!owner.getEnderPearls().stream().allMatch(Entity::isRemoved)) throw new AssertionError("pearl");
+        out.write("{\"type\":\"pearlLogout\",\"name\":" + jsonString(name) + ",\"operations\":" + operations
+                + ",\"saved\":" + saved + ",\"steps\":[" + immediate + "," + jsonStrings(packets.take()) + "]}\n");
+    }
+
+    /** 原身活动 200 刻，副本的牵引者在第二刻才出现。
+     * An old source transfers before its holder, which arrives one tick later. */
+    private static void leashTransfer(Official official, Writer out, String name) throws Exception {
+        var source = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var end = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        set(Level.class, end, "dimension", Level.END);
+        var profile = new com.mojang.authlib.GameProfile(new UUID(0, 2), "Holder");
+        var holder = new CushionPlayer(source, profile);
+        holder.setId(2);
+        holder.setPos(4.5, -60, 0.5);
+        var other = new CushionPlayer(end, profile);
+        other.setId(2);
+        other.setPos(4.5, -60, 0.5);
+        end.nextId = FIRST_ITEM_ID;
+        end.tracked = new ArrayList<>();
+        Entity row = name.equals("transfer_cow")
+                ? EntityTypes.COW.create(source, EntitySpawnReason.COMMAND)
+                : new Boat(EntityTypes.OAK_BOAT, source, () -> Items.OAK_BOAT);
+        row.setId(FIRST_ITEM_ID);
+        row.tickCount = 200;
+        row.setUUID(new UUID(0, FIRST_ITEM_ID));
+        row.snapTo(2.5, -60, 0.5, 0, 0);
+        row.setDeltaMovement(Vec3.ZERO);
+        var tethered = (net.minecraft.world.entity.Leashable) row;
+        tethered.setLeashedTo(holder, false);
+        var packets = new DecorPackets(official.registries);
+        watch(source, row, packets);
+        packets.take();
+        Entity copy = row.teleport(new net.minecraft.world.level.portal.TeleportTransition(end,
+                new Vec3(2.5, -60, 0.5), Vec3.ZERO, 0, 0, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+        var steps = new ArrayList<String>();
+        steps.add(jsonStrings(packets.take()));
+        if (copy == null || copy.getId() != FIRST_ITEM_ID || tethered.isLeashed() || !source.fresh.isEmpty()
+                || row.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION) throw new AssertionError("source leash");
+        end.tracked.add(copy);
+        watch(end, copy, packets);
+        steps.add(jsonStrings(packets.take()));
+        if (copy.tickCount != 0) throw new AssertionError("copy age");
+        for (int tick = 1; tick <= 2; tick++) {
+            if (tick == 2) end.tracked.add(other);
+            copy.tickCount++;
+            if (copy instanceof net.minecraft.world.entity.Mob mob) {
+                net.minecraft.world.entity.Leashable.tickLeash(end, mob);
+            } else {
+                net.minecraft.world.entity.Leashable.tickLeash(end, (Boat) copy);
+            }
+            steps.add(jsonStrings(packets.take()));
+        }
+        if (((net.minecraft.world.entity.Leashable) copy).getLeashHolder() != other) throw new AssertionError("dest leash");
+        out.write("{\"type\":\"removal\",\"name\":" + jsonString(name) + ",\"reason\":" + jsonString(row.getRemovalReason().name())
+                + ",\"steps\":[" + String.join(",", steps) + "]}\n");
+    }
+
+    /** 分开收集离表与后续同步。区块隐藏和存盘分两步，离线按已保存玩家的顺序执行。
+     * Separate departure from the next sync. Hide the chunk before storage and start logout after saving. */
+    private static void removal(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        level.live = true;
+        var packets = new DecorPackets(official.registries);
+        var trackers = new java.util.LinkedHashMap<Entity, net.minecraft.server.level.ServerEntity>();
+        var saved = new ArrayList<Entity>();
+        var ticking = new net.minecraft.world.level.entity.EntityTickList();
+        var manager = trackingSections(level, packets, trackers, ticking, saved);
+        var chunk = new ChunkPos(0, 0);
+        manager.updateChunkStatus(chunk, Visibility.TICKING);
+        manager.processPendingLoads();
+        var player = new CushionPlayer(level, new com.mojang.authlib.GameProfile(new UUID(1, 2), "Picker"));
+        player.setId(2);
+        player.setPos(2.5, -60, 0.5);
+        var item = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL, 3));
+        var boat = new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+        var cow = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+        cow.setNoAi(true);
+        List<Entity> rows = switch (name) {
+            case "death" -> List.of(cow);
+            case "despawn_far", "peaceful" -> List.of(EntityTypes.CREEPER.create(level, EntitySpawnReason.COMMAND));
+            case "pickup" -> List.of(item, new ExperienceOrb(level, 2.5, -60, 0.5, 1));
+            case "kill_rider", "kill_mount", "chunk", "chunk_reentry" -> List.of(boat, item);
+            case "logout" -> List.of(boat, item, EntityTypes.ENDER_PEARL.create(level, EntitySpawnReason.COMMAND), player);
+            case "leash", "leash_no_drop" -> List.of(item, cow);
+            default -> List.of(item);
+        };
+        level.tracked = new ArrayList<>(rows);
+        for (int i = 0; i < rows.size(); ++i) {
+            var row = rows.get(i);
+            if (row != player) row.setId(FIRST_ITEM_ID + i);
+            row.snapTo(2.5, -60, 0.5, 0, 0);
+            row.setDeltaMovement(Vec3.ZERO);
+            row.setOnGround(true);
+        }
+        if (rows.contains(boat) && !item.startRiding(boat, true, false)) throw new AssertionError("rider");
+        if (name.equals("logout") && !player.startRiding(boat, true, false)) throw new AssertionError("player");
+        if (name.startsWith("leash")) cow.setLeashedTo(item, false);
+        if (name.equals("chunk_reentry")) boat.setLeashedTo(player, false);
+        for (var row : rows) {
+            if (name.startsWith("chunk")) {
+                if (!manager.addNewEntity(row)) throw new AssertionError("add");
+            } else {
+                trackers.put(row, watch(level, row, packets));
+            }
+        }
+        trackers.values().forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+        packets.take();
+        var steps = new ArrayList<String>();
+        switch (name) {
+            case "kill_item", "kill_rider" -> item.kill(level);
+            case "kill_mount" -> boat.kill(level);
+            case "death" -> {
+                cow.setHealth(0);
+                cow.deathTime = 19;
+                cow.commonTick();
+                cow.tick();
+            }
+            case "peaceful", "despawn_far" -> {
+                level.peaceful = name.equals("peaceful");
+                if (!level.peaceful) player.setPos(131.5, -60, 0.5);
+                level.nearest = player;
+                rows.getFirst().checkDespawn();
+            }
+            case "pickup" -> {
+                var picker = orbPlayer(level, 1, 0, 0, 0, 0);
+                picker.setId(2);
+                picker.containerMenu = new net.minecraft.world.inventory.InventoryMenu(picker.getInventory(), true, picker);
+                for (var row : rows) row.playerTouch(picker);
+            }
+            case "leash", "leash_no_drop" -> {
+                item.kill(level);
+                steps.add(jsonStrings(packets.take()));
+                boolean drops = name.equals("leash");
+                boolean old = official.gameRules.get(GameRules.ENTITY_DROPS);
+                try {
+                    official.gameRules.set(GameRules.ENTITY_DROPS, drops, null);
+                    net.minecraft.world.entity.Leashable.tickLeash(level, cow);
+                    if (cow.isLeashed() || level.fresh.size() != (drops ? 1 : 0)
+                            || drops && !(level.fresh.getFirst() instanceof ItemEntity lead && lead.getItem().is(Items.LEAD))) {
+                        throw new AssertionError("leash");
+                    }
+                } finally {
+                    official.gameRules.set(GameRules.ENTITY_DROPS, old, null);
+                }
+            }
+            case "chunk", "chunk_reentry" -> {
+                if (name.equals("chunk_reentry")) {
+                    boat.setPos(2.5, -43, 0.5);
+                    boat.setPos(2.5, -60, 0.5);
+                }
+                manager.updateChunkStatus(chunk, Visibility.HIDDEN);
+                steps.add(jsonStrings(packets.take()));
+                var nbt = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                if (!boat.save(nbt) || !nbt.buildResult().contains("Passengers")
+                        || nbt.buildResult().contains("leash") != name.equals("chunk_reentry")) {
+                    throw new AssertionError("vehicle tree");
+                }
+                manager.tick();
+                if (!saved.equals(List.of(boat))) throw new AssertionError("chunk save");
+            }
+            case "logout" -> {
+                if (boat.shouldBeSaved() || !boat.hasExactlyOnePlayerPassenger()) throw new AssertionError("root");
+                player.stopRiding();
+                boat.getPassengersAndSelf().forEach(row -> row.setRemoved(Entity.RemovalReason.UNLOADED_WITH_PLAYER));
+                rows.get(2).setRemoved(Entity.RemovalReason.UNLOADED_WITH_PLAYER);
+                player.setRemoved(Entity.RemovalReason.UNLOADED_WITH_PLAYER);
+            }
+        }
+        steps.add(jsonStrings(packets.take()));
+        for (var row : rows) if (!row.isRemoved()) trackers.get(row).sendChanges();
+        steps.add(jsonStrings(packets.take()));
+        var removed = rows.stream().filter(Entity::isRemoved).toList();
+        var reason = removed.getFirst().getRemovalReason();
+        if (removed.stream().anyMatch(e -> e.getRemovalReason() != reason || !reason.shouldSave() && e.shouldBeSaved())) {
+            throw new AssertionError("mixed removal reasons or unexpected save");
+        }
+        out.write("{\"type\":\"removal\",\"name\":" + jsonString(name) + ",\"reason\":" + jsonString(reason.name())
+                + ",\"steps\":[" + String.join(",", steps) + "]}\n");
+    }
+
+    /** 按整刻取包。前一刻的配对和首次同步都已结束。
+     * Capture whole ticks after the initial pairing and synchronization. */
+    private static int tickBoundaries(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var player = new CushionPlayer(level, new com.mojang.authlib.GameProfile(new UUID(1, 2), "Picker"));
+        player.setId(2);
+        player.setPos(2.5, -60, 0.5);
+        Entity entity;
+        if (name.equals("range")) {
+            entity = EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND);
+            entity.snapTo(2.5, -28, 0.5, 0, 0);
+        } else if (name.equals("sand")) {
+            entity = FallingBlockEntity.fall(level, new BlockPos(2, -28, 0), Blocks.SAND.defaultBlockState());
+        } else {
+            var item = new ItemEntity(level, 2.5, name.equals("delay") ? -60 : -28, 0.5, new ItemStack(Items.GRAVEL));
+            item.setPickUpDelay(name.equals("delay") ? 2 : 0);
+            entity = item;
+        }
+        entity.setDeltaMovement(Vec3.ZERO);
+        entity.setYRot(0);
+        entity.setId(FIRST_ITEM_ID);
+        level.live = true;
+        level.tracked = new ArrayList<>(List.of(entity));
+        var packets = new DecorPackets(official.registries);
+        var tracker = watch(level, entity, packets);
+        tracker.sendChanges();
+        packets.take();
+        out.write("{\"type\":\"tickBoundary\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        int ticks = switch (name) {
+            case "delay" -> 4;
+            case "range" -> 29;
+            default -> 45;
+        };
+        for (int tick = 1; tick <= ticks; tick++) {
+            if (tick > 1) out.write(",");
+            long y = entity.isRemoved() ? 0 : Double.doubleToRawLongBits(entity.getY());
+            boolean reach = name.equals("range") && !entity.isRemoved()
+                    && player.isWithinAttackRange(ItemStack.EMPTY, entity.getBoundingBox(), 3.0);
+            if (!entity.isRemoved()) {
+                tracker.sendChanges();
+                entity.commonTick();
+                entity.tick();
+            }
+            if (entity instanceof ItemEntity && !entity.isRemoved()) player.aiStep();
+            out.write("{\"y\":" + y + ",\"reach\":" + reach + ",\"packets\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 两种原编号次序都看旧观察者。乘客先编号时，两维度从同一起点分配，还能逐字节核对新观察者。
+     * Check both source id orders. With rider-first ids both levels allocate in the same
+     * order, so a new viewer's destination pairing can also be compared byte for byte. */
+    private static int riddenTransfer(Official official, Writer out, boolean riderFirst) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var end = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        set(Level.class, end, "dimension", Level.END);
+        var boat = new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+        var rider = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL));
+        Entity[] rows = riderFirst ? new Entity[]{rider, boat} : new Entity[]{boat, rider};
+        var packets = new DecorPackets(official.registries);
+        for (int i = 0; i < rows.length; ++i) {
+            rows[i].setId(FIRST_ITEM_ID + i);
+            rows[i].setUUID(new UUID(0, FIRST_ITEM_ID + i));
+            rows[i].snapTo(2.5, -60, 0.5, 0, 0);
+            rows[i].setDeltaMovement(Vec3.ZERO);
+            watch(level, rows[i], packets);
+        }
+        if (!rider.startRiding(boat, true, false)) throw new AssertionError("unmounted");
+        packets.take();
+        var copy = boat.teleport(new net.minecraft.world.level.portal.TeleportTransition(end,
+                new Vec3(4.5, 50, 0.5), Vec3.ZERO, 0, 0, net.minecraft.world.level.portal.TeleportTransition.DO_NOTHING));
+        if (copy == null || end.fresh.size() != 2 || copy != end.fresh.get(1)
+                || end.fresh.getFirst().getVehicle() != copy) throw new AssertionError("failed to remount");
+        String name = riderFirst ? "transfer_rider_first" : "transfer_vehicle_first";
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[" + jsonStrings(packets.take()));
+        if (riderFirst) {
+            for (var entity : end.fresh) watch(end, entity, packets);
+            out.write("," + jsonStrings(packets.take()));
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 同一已发送的区块，两实体分别在 32 格边界上和边界外。配对与后续广播都经真实跟踪表。
+     * One sent chunk, with the two entities on opposite sides of the 32-block tracking boundary. */
+    private static int passengerRange(Official official, Writer out, boolean vehicleVisible) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var map = level.getChunkSource().chunkMap;
+        set(ChunkMap.class, map, "level", level);
+        set(ChunkMap.class, map, "serverViewDistance", 2);
+        set(ServerLevel.class, level, "debugSynchronizers", new net.minecraft.util.debug.LevelDebugSynchronizers(level));
+        var connection = allocate(MergeListener.class);
+        var packets = new DecorPackets(official.registries);
+        connection.packets = packets;
+        set(net.minecraft.server.network.ServerGamePacketListenerImpl.class, connection, "chunkSender",
+                new net.minecraft.server.network.PlayerChunkSender(false));
+        var viewer = allocate(ServerPlayer.class);
+        viewer.connection = connection;
+        set(Entity.class, viewer, "position", new Vec3(14.5, -60, 0.5));
+        set(ServerPlayer.class, viewer, "requestedViewDistance", 2);
+        viewer.setChunkTrackingView(net.minecraft.server.level.ChunkTrackingView.of(new ChunkPos(0, 0), 2));
+        var boat = new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+        var rider = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL));
+        Entity[] rows = {boat, rider};
+        for (int i = 0; i < rows.length; ++i) {
+            rows[i].setId(FIRST_ITEM_ID + i);
+            rows[i].setUUID(new UUID(0, FIRST_ITEM_ID + i));
+            rows[i].snapTo((i == 0) == vehicleVisible ? 46.5 : 46.75, -60, 0.5, 0, 0);
+            rows[i].setDeltaMovement(Vec3.ZERO);
+        }
+        if (!rider.startRiding(boat, true, false)) throw new AssertionError("unmounted");
+        var type = Class.forName("net.minecraft.server.level.ChunkMap$TrackedEntity");
+        var constructor = type.getDeclaredConstructor(ChunkMap.class, Entity.class, int.class,
+                net.minecraft.world.entity.UpdateInterval.class, boolean.class);
+        constructor.setAccessible(true);
+        var update = type.getDeclaredMethod("updatePlayer", ServerPlayer.class);
+        update.setAccessible(true);
+        var tracked = new ArrayList<Object>();
+        for (Entity row : rows) {
+            var kind = row.getType();
+            tracked.add(constructor.newInstance(map, row, kind.clientTrackingRange() * 16,
+                    net.minecraft.world.entity.UpdateInterval.periodic(kind.updateInterval()), kind.trackDeltas()));
+        }
+        String name = vehicleVisible ? "vehicle_only" : "passenger_only";
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        for (int step = 1; step <= (vehicleVisible ? 4 : 41); step++) {
+            if (step > 1) out.write(",");
+            if (step == 2 || step == 22) rider.stopRiding();
+            if (step == 21) {
+                rider.setYRot(90);
+                rider.setDeltaMovement(0, -0.125, 0);
+                rider.setPos(46.5, -59, 0.5);
+            }
+            if (step == 3 && !rider.startRiding(boat, true, false)) throw new AssertionError("remount");
+            for (Object entry : tracked) {
+                update.invoke(entry, viewer);
+                ((net.minecraft.server.level.ServerEntity) getField(type, entry, "serverEntity")).sendChanges();
+            }
+            out.write(jsonStrings(packets.take()));
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 对齐属性同步点，保留完整的属性、拴绳和乘客包，包括没有更新的刻。
+     * Align sync points and compare attributes, links and riders, including quiet ticks. */
+    private static int attributeStream(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var cow = EntityTypes.COW.create(level, EntitySpawnReason.COMMAND);
+        cow.setNoAi(true);
+        net.minecraft.world.entity.LivingEntity target = name.equals("attributes_stand")
+                ? EntityTypes.ARMOR_STAND.create(level, EntitySpawnReason.COMMAND) : cow;
+        target.setId(FIRST_ITEM_ID);
+        target.snapTo(2.5, -60, 0.5, 0, 0);
+        var other = new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL));
+        other.setId(FIRST_ITEM_ID + 1);
+        other.setDeltaMovement(Vec3.ZERO);
+        level.live = true;
+        level.tracked = new ArrayList<>(List.of(target, other));
+        var packets = new DecorPackets(official.registries);
+        packets.attributesAndLinks = true;
+        var tracker = watch(level, target, packets);
+        tracker.sendChanges();
+        packets.take();
+        if (name.equals("attributes_leash")) cow.setLeashedTo(other, false);
+        if (name.equals("attributes_ridden") && !other.startRiding(cow, true, false)) throw new AssertionError("ride");
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        var speed = net.minecraft.world.effect.MobEffects.SPEED;
+        boolean effects = name.equals("attributes_effect");
+        for (int step = 1; step <= (effects ? 27 : 6); step++) {
+            if (step > 1) out.write(",");
+            if (effects) {
+                switch (step) {
+                    case 6, 18, 21 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(speed, 100));
+                    case 9 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(speed, 200));
+                    case 12 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(speed, 200, 1));
+                    case 15 -> target.removeEffect(speed);
+                    case 24 -> target.addEffect(new net.minecraft.world.effect.MobEffectInstance(
+                            net.minecraft.world.effect.MobEffects.WATER_BREATHING, 60));
+                }
+                if (step == 18) target.removeEffect(speed);
+            }
+            target.commonTick();
+            target.tick();
+            tracker.sendChanges();
+            if (step == 5 && name.equals("attributes_leash")) {
+                tracker.sendPairingData(allocate(ServerPlayer.class), packets::add);
+            }
+            out.write(jsonStrings(packets.take()));
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 直接改变同步点的位置或乘客，不夹进物理更新。第 3 步从新观察者一侧逐实体收配对包。
+     * Feed identical positions or passenger changes without physics. Pair a new observer on boat step three. */
+    private static int trackingStream(Official official, Writer out, String name) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var pos = new BlockPos(2, -28, 0);
+        var packets = new DecorPackets(official.registries);
+        Entity base = switch (name) {
+            case "sand" -> FallingBlockEntity.fall(level, pos, Blocks.SAND.defaultBlockState());
+            case "tnt" -> new PrimedTnt(level, 2.5, -28, 0.5, null);
+            case "boat" -> new Boat(EntityTypes.OAK_BOAT, level, () -> Items.OAK_BOAT);
+            default -> new ItemEntity(level, 2.5, -28, 0.5, new ItemStack(Items.GRAVEL));
+        };
+        List<Entity> rows = new ArrayList<>();
+        rows.add(base);
+        boolean boat = name.equals("boat");
+        if (boat) {
+            rows.add(new ItemEntity(level, 2.5, -28, 0.5, new ItemStack(Items.STONE)));
+            rows.add(new ItemEntity(level, 2.5, -28, 0.5, new ItemStack(Items.GRAVEL)));
+        }
+        var trackers = new ArrayList<net.minecraft.server.level.ServerEntity>();
+        for (var row : rows) {
+            row.setId(FIRST_ITEM_ID + trackers.size());
+            row.setUUID(new UUID(0, row.getId()));
+            row.snapTo(2.5, -28, 0.5, 0, 0);
+            row.setDeltaMovement(Vec3.ZERO);
+            var tracker = watch(level, row, packets);
+            tracker.sendChanges();
+            trackers.add(tracker);
+        }
+        packets.take();
+        out.write("{\"type\":\"trackingStream\",\"name\":" + jsonString(name) + ",\"steps\":[");
+        for (int step = 1; step <= (boat ? 6 : 40); step++) {
+            if (step > 1) out.write(",");
+            if (boat) {
+                if (step <= 2 && !rows.get(3 - step).startRiding(base, true, false)) {
+                    throw new AssertionError("passenger " + step);
+                }
+                if (step == 4 || step == 5) rows.get(6 - step).stopRiding();
+            } else {
+                if (step == 20) base.setPos(2.5, -29, 0.5);
+                if (step == 40) base.setPos(2.5, -39, 0.5);
+            }
+            if (boat && step == 3) {
+                var viewer = allocate(ServerPlayer.class);
+                for (var tracker : trackers) tracker.sendPairingData(viewer, packets::add);
+            } else {
+                trackers.forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+            }
+            out.write(jsonStrings(packets.take()));
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 只固定出口位置，入口判定、计时、传送、原身续刻与观察者通知均走真实逻辑。
+     * Supply only the exit portal. The block, cooldown, transfer, source tick and packets run normally. */
+    private static int netherSand(Official official, Writer out) throws Exception {
+        var cases = List.of("enter", "return", "from_end", "blocked", "air", "cooldown", "cooldown_player", "blocked_air", "drop", "blocked_drop");
+        var owner = net.minecraft.server.MinecraftServer.class;
+        var old = getField(owner, official.server, "levels");
+        var rule = GameRules.ALLOW_ENTERING_NETHER_USING_PORTALS;
+        boolean previous = official.gameRules.get(rule);
+        try {
+            for (String name : cases) {
+                var from = switch (name) {
+                    case "return" -> Level.NETHER;
+                    case "from_end" -> Level.END;
+                    default -> Level.OVERWORLD;
+                };
+                var to = from == Level.NETHER ? Level.OVERWORLD : Level.NETHER;
+                official.gameRules.set(rule, !name.startsWith("blocked") && !name.equals("return"), null);
+                var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+                var target = FakeLevel.create(official, 2);
+                set(Level.class, level, "dimension", from);
+                set(Level.class, target, "dimension", to);
+                var types = official.registries.lookupOrThrow(Registries.DIMENSION_TYPE);
+                set(Level.class, level, "dimensionTypeRegistration", types.getOrThrow(
+                        from == Level.NETHER ? BuiltinDimensionTypes.NETHER :
+                        from == Level.END ? BuiltinDimensionTypes.END : BuiltinDimensionTypes.OVERWORLD));
+                set(Level.class, target, "dimensionTypeRegistration", types.getOrThrow(
+                        to == Level.NETHER ? BuiltinDimensionTypes.NETHER : BuiltinDimensionTypes.OVERWORLD));
+                target.chunkSource = allocate(PortalChunkCache.class);
+                set(ServerLevel.class, target, "chunkSource", target.chunkSource);
+                set(owner, official.server, "levels", java.util.Map.of(from, level, to, target));
+                var exit = new BlockPos(10, 64, 0);
+                var portal = Blocks.NETHER_PORTAL.defaultBlockState();
+                for (int x = 0; x < 2; ++x) {
+                    for (int y = 0; y < 3; ++y) target.blocks.put(exit.offset(x, y, 0).asLong(), portal);
+                }
+                set(ServerLevel.class, target, "portalForcer", new net.minecraft.world.level.portal.PortalForcer(target) {
+                    @Override
+                    public java.util.Optional<BlockPos> findClosestPortalPosition(BlockPos pos, boolean nether, WorldBorder border) {
+                        return java.util.Optional.of(exit);
+                    }
+                });
+                var pos = new BlockPos(2, 64, 0);
+                if (!name.endsWith("air") && !name.startsWith("cooldown")) {
+                    level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+                }
+                if (name.endsWith("drop")) level.blocks.put(pos.asLong(), Blocks.TORCH.defaultBlockState());
+                level.blocks.put(pos.above().asLong(), portal);
+                var sand = FallingBlockEntity.fall(level, pos.above(3), Blocks.SAND.defaultBlockState());
+                sand.setId(FIRST_ITEM_ID);
+                sand.setDeltaMovement(0, -3, 0);
+                if (name.startsWith("cooldown")) sand.setPortalCooldown(3);
+                if (name.equals("cooldown_player")) {
+                    var passenger = allocate(ServerPlayer.class);
+                    passenger.setId(1);
+                    set(Entity.class, sand, "passengers", com.google.common.collect.ImmutableList.of(passenger));
+                }
+                var packets = new DecorPackets(official.registries);
+                watch(level, sand, packets);
+                packets.take();
+                sand.commonTick();
+                sand.tick();
+                if (!target.fresh.isEmpty() && sand.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION) {
+                    throw new AssertionError("portal removal " + sand.getRemovalReason());
+                }
+                var live = target.fresh.isEmpty() ? (sand.isRemoved() ? null : sand) :
+                        (FallingBlockEntity) target.fresh.getFirst();
+                if (live != null && (!live.getBlockState().is(Blocks.SAND) || live.isRemoved())) {
+                    throw new AssertionError("lost sand " + name);
+                }
+                long[] body = live == null ? new long[0] : new long[]{
+                        live.getPortalCooldown(), live.time, Double.doubleToRawLongBits(live.getX()),
+                        Double.doubleToRawLongBits(live.getY()), Double.doubleToRawLongBits(live.getZ()),
+                        Double.doubleToRawLongBits(live.getDeltaMovement().y)};
+                long drops = level.fresh.stream().filter(e -> e instanceof ItemEntity item && item.getItem().is(Items.SAND)).count();
+                out.write("{\"type\":\"netherSand\",\"name\":" + jsonString(name)
+                        + ",\"state\":" + Block.getId(level.getBlockState(pos)) + ",\"copies\":" + target.fresh.size()
+                        + ",\"drops\":" + drops + ",\"body\":" + java.util.Arrays.toString(body) + ",\"packets\":" + jsonStrings(packets.take()) + "}\n");
+            }
+        } finally {
+            set(owner, official.server, "levels", old);
+            official.gameRules.set(rule, previous, null);
+        }
+        return cases.size();
+    }
+
+    private static final class PortalChunkCache extends ServerChunkCache {
+        private PortalChunkCache() {
+            super(null, null, null, null, null, null, 0, 0, false, null);
+        }
+
+        @Override
+        public void addTicketWithRadius(net.minecraft.server.level.TicketType type, ChunkPos pos, int radius) {}
+    }
+
+    /** 穿过门后同刻接地，分别看原身、跨维副本和原身观察者。
+     * Land after crossing a portal in one movement. Check both bodies and the source viewer. */
+    private static int fallingPortal(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var end = FakeLevel.create(official, 2);
+        set(Level.class, end, "dimension", Level.END);
+        end.chunkSource = allocate(PortalChunkCache.class);
+        set(ServerLevel.class, end, "chunkSource", end.chunkSource);
+        var owner = net.minecraft.server.MinecraftServer.class;
+        var old = getField(owner, official.server, "levels");
+        set(owner, official.server, "levels", java.util.Map.of(Level.END, end, Level.OVERWORLD, level));
+        try {
+            var pos = new BlockPos(2, -60, 0);
+            level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+            level.blocks.put(pos.above().asLong(), Blocks.END_PORTAL.defaultBlockState());
+            var sand = FallingBlockEntity.fall(level, pos.above(3), Blocks.SAND.defaultBlockState());
+            sand.setId(FIRST_ITEM_ID);
+            sand.setDeltaMovement(0, -3, 0);
+            var packets = new DecorPackets(official.registries);
+            watch(level, sand, packets);
+            packets.take();
+            sand.commonTick();
+            sand.tick();
+            var sent = packets.take();
+            if (sand.getRemovalReason() != Entity.RemovalReason.CHANGED_DIMENSION
+                    || !level.getBlockState(pos).is(Blocks.SAND) || end.fresh.size() != 1
+                    || !(end.fresh.getFirst() instanceof FallingBlockEntity copy)
+                    || !copy.getBlockState().is(Blocks.SAND) || copy.isRemoved() || sent.size() != 1) {
+                throw new AssertionError("falling portal " + sand.getRemovalReason() + " " + end.fresh.size() + " " + sent);
+            }
+            out.write("{\"type\":\"fallingPortal\",\"state\":" + Block.getId(level.getBlockState(pos))
+                    + ",\"copies\":" + end.fresh.size() + ",\"packets\":" + jsonStrings(sent) + "}\n");
+            return 1;
+        } finally {
+            set(owner, official.server, "levels", old);
+        }
+    }
+
+    /** 真实的下落方块和跟踪者走同一条连接，按发送顺序收下落地包和移除包。 */
+    private static int fallingBlockTracking(Official official, Writer out) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        var pos = new BlockPos(2, -60, 0);
+        level.blocks.put(pos.below().asLong(), Blocks.STONE.defaultBlockState());
+        var sand = FallingBlockEntity.fall(level, pos, Blocks.SAND.defaultBlockState());
+        sand.setId(FIRST_ITEM_ID);
+        var packets = new DecorPackets(official.registries);
+        watch(level, sand, packets);
+        packets.take();
+        sand.commonTick();
+        sand.tick();
+        var sent = packets.take();
+        if (!sand.isRemoved() || !level.getBlockState(pos).is(Blocks.SAND) || sent.size() != 3) {
+            throw new AssertionError("expected landing and removal " + sent);
+        }
+        out.write("{\"type\":\"fallingBlockTracking\",\"packets\":" + jsonStrings(sent) + "}\n");
+        return 1;
+    }
+
+    private static PersistentEntitySectionManager<Entity> trackingSections(FakeLevel level,
+            DecorPackets packets, java.util.Map<Entity, net.minecraft.server.level.ServerEntity> trackers,
+            net.minecraft.world.level.entity.EntityTickList ticking, List<Entity> saved) {
+        var listener = allocate(MergeListener.class);
+        listener.packets = packets;
+        var viewer = allocate(ServerPlayer.class);
+        viewer.connection = listener;
+        return new PersistentEntitySectionManager<>(Entity.class, new LevelCallback<Entity>() {
+            public void onCreated(Entity entity) {}
+            public void onDestroyed(Entity entity) {}
+            public void onSectionChange(Entity entity) {}
+            public void onTickingStart(Entity entity) { ticking.add(entity); }
+            public void onTickingEnd(Entity entity) { ticking.remove(entity); }
+            public void onTrackingStart(Entity entity) {
+                var type = entity.getType();
+                var tracker = new net.minecraft.server.level.ServerEntity(level, entity,
+                        net.minecraft.world.entity.UpdateInterval.periodic(type.updateInterval()),
+                        type.trackDeltas(), packets);
+                trackers.put(entity, tracker);
+                tracker.sendPairingData(viewer, packets::add);
+            }
+            public void onTrackingEnd(Entity entity) {
+                trackers.remove(entity).removePairing(viewer);
+            }
+        }, storage(saved));
+    }
+
+    /** 从一次跟踪同步结束到下一次结束。分开收集 tick 内的移除包和下一次常规同步。 */
+    private static int mergeTracking(Official official, Writer out, boolean orb) throws Exception {
+        var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
+        level.blocks.put(BlockPos.asLong(2, -61, 0), Blocks.STONE.defaultBlockState());
+        var packets = new DecorPackets(official.registries);
+        var ticking = new net.minecraft.world.level.entity.EntityTickList();
+        var trackers = new java.util.LinkedHashMap<Entity, net.minecraft.server.level.ServerEntity>();
+        var manager = trackingSections(level, packets, trackers, ticking, null);
+        manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
+        manager.processPendingLoads();
+        level.live = true;
+        level.tracked = new ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            Entity entity = orb
+                    ? new ExperienceOrb(level, 2.5, -60, 0.5, 7)
+                    : new ItemEntity(level, 2.5, -60, 0.5, new ItemStack(Items.GRAVEL, i + 1));
+            entity.setId(FIRST_ITEM_ID + (orb ? 40 : 1) * i);
+            entity.snapTo(2.5, -60, 0.5, 0, 0);
+            entity.setDeltaMovement(0, 0, 0);
+            entity.setOnGround(true);
+            entity.tickCount = orb ? (i == 0 ? 1 : 19) : (i == 0 ? 0 : 38);
+            level.tracked.add(entity);
+            if (!manager.addNewEntity(entity)) throw new AssertionError("duplicate entity");
+        }
+        trackers.values().forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+        packets.take();
+        out.write("{\"type\":\"mergeTracking\",\"orb\":" + orb + ",\"steps\":[");
+        for (int tick = 1; tick <= 4; tick++) {
+            ticking.forEach(entity -> {
+                if (!entity.isRemoved()) {
+                    entity.commonTick();
+                    entity.tick();
+                }
+            });
+            var immediate = packets.take();
+            int[] counts = new int[2];
+            for (int i = 0; i < counts.length; i++) {
+                Entity row = level.tracked.get(i);
+                counts[i] = row.isRemoved() ? -1 : row instanceof ItemEntity item
+                        ? item.getItem().getCount() : (int) getField(ExperienceOrb.class, row, "count");
+            }
+            if (tick == 2 && level.tracked.getFirst().getRemovalReason() != Entity.RemovalReason.DISCARDED) {
+                throw new AssertionError("merge removal " + level.tracked.getFirst().getRemovalReason());
+            }
+            if (tick == 2 && (counts[0] != -1 || counts[1] != (orb ? 2 : 3) || immediate.size() != 1)) {
+                throw new AssertionError("missing merge " + Arrays.toString(counts) + " " + immediate);
+            }
+            trackers.values().forEach(net.minecraft.server.level.ServerEntity::sendChanges);
+            if (tick > 1) out.write(",");
+            out.write("{\"counts\":" + Arrays.toString(counts) + ",\"immediate\":" + jsonStrings(immediate)
+                    + ",\"sync\":" + jsonStrings(packets.take()) + "}");
+        }
+        out.write("]}\n");
+        return 1;
+    }
+
+    /** 两个展示框被同一个移动面推掉，低编号那个可选先离段再返回。
+     * Break two frames with one moving face, optionally reentering the first frame's section. */
+    private static int pistonTracking(Official official, Writer out, boolean reentered) throws Exception {
+        var scene = Scene.items(official, new Long2ObjectOpenHashMap<>(), false);
+        var level = scene.level;
+        var packets = new DecorPackets(official.registries);
+        var pos = new BlockPos(2, -59, 0);
+        var state = Blocks.MOVING_PISTON.defaultBlockState().setValue(BlockStateProperties.FACING, Direction.EAST);
+        level.blocks.put(pos.asLong(), state);
+        attachPiston(scene, pos, Blocks.STONE.defaultBlockState(), Direction.EAST, true, false, 0);
+        var manager = trackingSections(level, packets, new java.util.LinkedHashMap<>(),
+                new net.minecraft.world.level.entity.EntityTickList(), null);
+        manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
+        manager.updateChunkStatus(new ChunkPos(2, 0), Visibility.TICKING);
+        manager.processPendingLoads();
+        level.sections = manager.getEntityGetter();
+        var first = new net.minecraft.world.entity.decoration.ItemFrame(level, pos, Direction.EAST);
+        var second = new net.minecraft.world.entity.decoration.ItemFrame(level, pos, Direction.EAST);
+        first.setId(FIRST_ITEM_ID);
+        second.setId(FIRST_ITEM_ID + 1);
+        if (!manager.addNewEntity(first) || !manager.addNewEntity(second)) throw new AssertionError("frames");
+        if (reentered) {
+            var at = first.position();
+            first.setPos(at.add(32, 0, 0));
+            first.setPos(at);
+        }
+        packets.take();
+        var piston = (PistonMovingBlockEntity) level.getBlockEntity(pos);
+        level.gameTime = 1;
+        PistonMovingBlockEntity.tick(level, pos, state, piston);
+        var sent = packets.take();
+        if (!first.isRemoved() || !second.isRemoved() || sent.size() != 2) {
+            throw new AssertionError("piston removal " + first.isRemoved() + " " + second.isRemoved() + " " + sent);
+        }
+        out.write("{\"type\":\"pistonTracking\",\"reentered\":" + reentered
+                + ",\"packets\":" + jsonStrings(sent) + "}\n");
+        return 1;
+    }
+
     private static int pushTargetReentry(Official official, Writer out) throws Exception {
         var level = Scene.items(official, new Long2ObjectOpenHashMap<>(), false).level;
         var manager = new PersistentEntitySectionManager<>(Entity.class,
@@ -1865,16 +2736,7 @@ public final class EntityOracle {
                     public void onTrackingStart(Entity row) {}
                     public void onTrackingEnd(Entity row) {}
                     public void onSectionChange(Entity row) {}
-                }, new EntityPersistentStorage<Entity>() {
-                    public CompletableFuture<ChunkEntities<Entity>> loadEntities(ChunkPos pos) {
-                        return CompletableFuture.completedFuture(
-                                new ChunkEntities<>(pos, List.of()));
-                    }
-                    public void storeEntities(ChunkEntities<Entity> rows) {
-                        throw new AssertionError("unexpected save");
-                    }
-                    public void flush(boolean wait) {}
-                });
+                }, emptyStorage());
         manager.updateChunkStatus(new ChunkPos(0, 0), Visibility.TICKING);
         manager.updateChunkStatus(new ChunkPos(2, 0), Visibility.TICKING);
         manager.processPendingLoads();
@@ -4386,6 +5248,7 @@ public final class EntityOracle {
 
         @Override
         public void take(Entity entity, int orgCount) {
+            if (containerMenu != null) super.take(entity, orgCount);
             takeCount += 1;
         }
 
@@ -4477,6 +5340,11 @@ public final class EntityOracle {
             server.rules = rules;
             server.debugSubscribers = new ServerDebugSubscribers(server);
             return server;
+        }
+
+        @Override
+        public int getScaledTrackingDistance(int distance) {
+            return distance;
         }
 
         @Override
@@ -4765,6 +5633,16 @@ public final class EntityOracle {
         }
 
         @Override
+        public LevelData.RespawnData getRespawnData() {
+            return LevelData.RespawnData.DEFAULT;
+        }
+
+        @Override
+        public void addDuringTeleport(Entity entity) {
+            fresh.add(entity);
+        }
+
+        @Override
         public boolean addFreshEntity(Entity entity) {
             // 构造函数里已经调用过 `getNextEntityId`。这里再分配一次会把 ID 错开一号。
             // The constructor already called `getNextEntityId`. Assigning again would shift the id by one.
@@ -4923,9 +5801,17 @@ public final class EntityOracle {
             return official.plains;
         }
 
+        private boolean peaceful;
+        private Player nearest;
+
+        @Override
+        public Player getNearestPlayer(Entity entity, double limit) {
+            return nearest != null ? nearest : super.getNearestPlayer(entity, limit);
+        }
+
         @Override
         public Difficulty getDifficulty() {
-            return Difficulty.NORMAL;
+            return peaceful ? Difficulty.PEACEFUL : Difficulty.NORMAL;
         }
 
         @Override
@@ -5006,8 +5892,11 @@ public final class EntityOracle {
             return List.of();
         }
 
+        private LevelEntityGetter<Entity> sections;
+
         @Override
         protected LevelEntityGetter<Entity> getEntities() {
+            if (sections != null) return sections;
             return new TrackedEntities(tracked, live);
         }
 

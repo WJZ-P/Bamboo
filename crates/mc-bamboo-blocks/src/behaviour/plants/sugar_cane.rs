@@ -65,6 +65,11 @@ impl Behaviour for SugarCane {
         }
         let age = state.get(AGE_15);
         if age == MAX_AGE {
+            // 往上长被拒绝时 `age` 停在 15，下次随机刻再问。
+            // A vetoed growth leaves `age` at 15 and asks again next random tick.
+            if world.vetoes_grow(pos.above(), state.default_state()) {
+                return;
+            }
             world.set_block_and_update(pos.above(), state.default_state());
             world.set_block(pos, state.with(AGE_15, 0), GROWTH_FLAGS);
         } else {

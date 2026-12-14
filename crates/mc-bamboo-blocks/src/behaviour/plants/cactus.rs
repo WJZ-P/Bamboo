@@ -74,10 +74,16 @@ impl Behaviour for Cactus {
             } else {
                 FLOWER_CHANCE
             };
-            if world.random().next_double() <= chance {
+            if world.random().next_double() <= chance
+                && !world.vetoes_grow(above, BlockState(blocks::CACTUS_FLOWER))
+            {
                 world.set_block_and_update(above, BlockState(blocks::CACTUS_FLOWER));
             }
         } else if age == MAX_AGE && height < MAX_HEIGHT {
+            // 往上长被拒绝时 `age` 停在 15。 / A vetoed growth leaves `age` at 15.
+            if world.vetoes_grow(above, state.default_state()) {
+                return;
+            }
             world.set_block_and_update(above, state.default_state());
             let reset = state.with(AGE_15, 0);
             world.set_block(pos, reset, GROWTH_FLAGS);

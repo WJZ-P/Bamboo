@@ -106,11 +106,14 @@ pub struct Transport {
 }
 
 impl Transport {
-    /// `checkExtraStartConditions` / `canStillUse`：拴绳未建模，恒为不拴。
+    /// `canStillUse`：没有搬运冷却、没在惊慌、没被拴住。
+    ///
+    /// `canStillUse`: no transport cooldown, not panicking and not leashed.
     pub fn can_use(&self, cx: &Cx) -> bool {
         !cx.memories.has(MemoryType::TransportItemsCooldownTicks)
             && !cx.memories.has(MemoryType::IsPanicking)
             && cx.mob.mob_type == MobType::CopperGolem
+            && !crate::entity::mob::leash::is_leashed(&*cx.mob)
     }
 
     /// `TransportItemsBetweenContainers.tick`。
@@ -586,9 +589,6 @@ fn is_wanted_block(blocks: &dyn BlockView, mob: &crate::entity::mob::Mob, pos: B
     }
 }
 
-/// `ChestBlock.isChestBlockedAt`：`isBlockedChestByBlock` 这一段（上方一格是
-/// 红石导体）。`isCatSittingOnChest` 那一段没有猫的坐下位置表，按官方对拍夹具
-/// 的「没有猫」处理，见 README。
 /// `ChestBlock.isChestBlockedAt`：`isBlockedChestByBlock`（上方是红石导体）
 /// 或 `isCatSittingOnChest`（箱子上方一格盒内有坐下姿势的猫）。
 fn is_target_blocked(cx: &Cx, pos: BlockPos) -> bool {

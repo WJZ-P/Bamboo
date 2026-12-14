@@ -80,7 +80,7 @@ impl Behaviour for SnowLayer {
     ///
     /// Melts when the block light is above 11: `dropResources`, then `removeBlock`.
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
-        if world.block_light(pos) > MELT_BRIGHTNESS {
+        if world.block_light(pos) > MELT_BRIGHTNESS && !world.vetoes_fade(pos, BlockState::AIR) {
             world.drop_resources(state, pos);
             world.remove_block(pos);
             // `SnowLayerBlock.randomTick`：化掉后发无源的 `BLOCK_DESTROY`。

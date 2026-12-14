@@ -1550,9 +1550,7 @@ pub(crate) fn use_empty_map(
         crate::inventory::give_or_drop(region, id, filled);
     }
 
-    if let Some(player) = region.players.get_mut(&id) {
-        crate::ender_pearl::apply_cooldown(player, &held);
-    }
+    crate::ender_pearl::apply_cooldown(region, id, &held);
     true
 }
 
@@ -2689,24 +2687,20 @@ mod tests {
         while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).unwrap() {
             let end = bounds.header_len + bounds.payload_len;
             let mut r = Reader::new(&rest[bounds.header_len..end]);
-            // `playSound(null, player, ..)`：挂在玩家身上的 `sound_entity`，音源 PLAYERS。
-            // Attached to the player: `sound_entity` with the PLAYERS source.
-            if r.varint().unwrap() == clientbound::SOUND_ENTITY {
-                let sound = r.varint().unwrap() - 1;
-                let source = r.varint().unwrap();
-                let entity = r.varint().unwrap();
+            let kind = r.varint().unwrap();
+            if kind == clientbound::SOUND_ENTITY {
                 assert_eq!(
-                    (sound, source, entity),
-                    (
-                        i32::from(sounds::sound_event(
-                            "minecraft:ui.cartography_table.take_result"
-                        )),
-                        i32::from(sounds::PLAYERS.id()),
-                        p_id.0,
-                    )
+                    r.varint().unwrap(),
+                    1 + i32::from(sounds::sound_event(
+                        "minecraft:ui.cartography_table.take_result"
+                    ))
                 );
+                assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
+                assert_eq!(r.varint().unwrap(), p_id.0);
+                assert!(!saw_sound);
                 saw_sound = true;
             }
+            assert_ne!(kind, clientbound::SOUND);
             rest = &rest[end..];
         }
         assert!(saw_sound, "should play cartography take_result sound");

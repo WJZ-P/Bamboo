@@ -169,11 +169,7 @@ fn spread_sideways(state: BlockState, world: &mut World, pos: BlockPos, directio
     if world.block_state(test_pos).is_air() {
         spread_into_air(state, world, pos, direction);
     } else if is_acceptable_neighbour(world, test_pos, direction) {
-        world.set_block(
-            pos,
-            state.with(pipe_property(direction), true),
-            UPDATE_CLIENTS,
-        );
+        grow(world, pos, pos, state.with(pipe_property(direction), true));
     }
 }
 
@@ -190,39 +186,43 @@ fn spread_into_air(state: BlockState, world: &mut World, pos: BlockPos, directio
     let fresh = state.default_state();
     let opposite = direction.opposite();
     if has_clockwise && is_acceptable_neighbour(world, clockwise_pos, clockwise) {
-        world.set_block(
+        grow(
+            world,
+            pos,
             test_pos,
             fresh.with(pipe_property(clockwise), true),
-            UPDATE_CLIENTS,
         );
     } else if has_counter && is_acceptable_neighbour(world, counter_pos, counter) {
-        world.set_block(
+        grow(
+            world,
+            pos,
             test_pos,
             fresh.with(pipe_property(counter), true),
-            UPDATE_CLIENTS,
         );
     } else if has_clockwise
         && world.is_empty_block(clockwise_pos)
         && is_acceptable_neighbour(world, pos.relative(clockwise), opposite)
     {
-        world.set_block(
+        grow(
+            world,
+            pos,
             clockwise_pos,
             fresh.with(pipe_property(opposite), true),
-            UPDATE_CLIENTS,
         );
     } else if has_counter
         && world.is_empty_block(counter_pos)
         && is_acceptable_neighbour(world, pos.relative(counter), opposite)
     {
-        world.set_block(
+        grow(
+            world,
+            pos,
             counter_pos,
             fresh.with(pipe_property(opposite), true),
-            UPDATE_CLIENTS,
         );
     } else if f64::from(world.random().next_float()) < CLIMB_UP_CHANCE
         && is_acceptable_neighbour(world, test_pos.above(), Direction::Up)
     {
-        world.set_block(test_pos, fresh.with(UP, true), UPDATE_CLIENTS);
+        grow(world, pos, test_pos, fresh.with(UP, true));
     }
 }
 
@@ -230,7 +230,7 @@ fn spread_into_air(state: BlockState, world: &mut World, pos: BlockPos, directio
 /// 上面不是空气时返回假，官方接着试往下长；别的情况这次随机刻都做完了。
 fn grow_up(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
     if can_support_at_face(state, world, pos, Direction::Up) {
-        world.set_block(pos, state.with(UP, true), UPDATE_CLIENTS);
+        grow(world, pos, pos, state.with(UP, true));
         return true;
     }
     let above_pos = pos.above();
@@ -249,7 +249,7 @@ fn grow_up(state: BlockState, world: &mut World, pos: BlockPos) -> bool {
         }
     }
     if has_horizontal_connection(above) {
-        world.set_block(above_pos, above, UPDATE_CLIENTS);
+        grow(world, pos, above_pos, above);
     }
     true
 }
@@ -268,7 +268,21 @@ fn grow_down(state: BlockState, world: &mut World, pos: BlockPos) {
     };
     let after = copy_random_faces(state, before, world);
     if before != after && has_horizontal_connection(after) {
-        world.set_block(below_pos, after, UPDATE_CLIENTS);
+        grow(world, pos, below_pos, after);
+    }
+}
+
+/// 藤蔓随机刻的一次写：长在自己这一格是生长，长到别的格是蔓延，拒绝时不写。
+///
+/// One vine random tick write: growth on its own cell, spread elsewhere; skipped on veto.
+fn grow(world: &mut World, pos: BlockPos, target: BlockPos, state: BlockState) {
+    let vetoed = if target == pos {
+        world.vetoes_grow(target, state)
+    } else {
+        world.vetoes_spread(pos, target, state)
+    };
+    if !vetoed {
+        world.set_block(target, state, UPDATE_CLIENTS);
     }
 }
 

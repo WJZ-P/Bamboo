@@ -558,15 +558,21 @@ impl crate::chunk_generator::ChunkGenerator for GatedGenerator {
         center: Option<Box<crate::region::RegionColumn>>,
         center_snapshot: crate::chunk_generator::CenterSnapshot,
         neighbors: crate::chunk_generator::NeighborView<'_>,
+        generation_time: crate::worldgen_finalize::GenerationTime,
     ) -> crate::worldgen_features::GenerateOutput {
         use std::sync::atomic::Ordering;
         if std::thread::current().id() == self.world_thread {
             self.on_world_thread.fetch_add(1, Ordering::SeqCst);
             // 不卡死世界线程，立刻返回让断言直接报出在世界线程上跑了。
             // Never deadlock the world thread; return so assertions fail immediately.
-            return self
-                .inner
-                .generate(stage, pos, center, center_snapshot, neighbors);
+            return self.inner.generate(
+                stage,
+                pos,
+                center,
+                center_snapshot,
+                neighbors,
+                generation_time,
+            );
         }
         self.off_thread_started.fetch_add(1, Ordering::SeqCst);
         let (lock, cvar) = &*self.gate;
@@ -579,8 +585,14 @@ impl crate::chunk_generator::ChunkGenerator for GatedGenerator {
         }
         drop(_guard);
         self.off_thread_finished.fetch_add(1, Ordering::SeqCst);
-        self.inner
-            .generate(stage, pos, center, center_snapshot, neighbors)
+        self.inner.generate(
+            stage,
+            pos,
+            center,
+            center_snapshot,
+            neighbors,
+            generation_time,
+        )
     }
 }
 

@@ -8,6 +8,7 @@
 //! Applies one player hurt: state, packets, knockback and the per-tick
 //! food / regeneration countdowns. Health reaching zero runs the death flow.
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::entity::{JavaRandom, mob::DamageSource};
 use mc_bamboo_blocks::level::{AcceptedHit, PendingGameEvent, PlayerHit, PlayerHurtNow};
 use mc_bamboo_core::Vec3;
@@ -212,7 +213,7 @@ fn tick_food(
     difficulty: i32,
     natural_regen: bool,
     max_health: f32,
-    mask: &u64,
+    mask: &mc_bamboo_plugin::HookMask,
     plugins: &mut Option<Box<crate::plugin::IslandPlugins>>,
     now: &i64,
 ) -> bool {
@@ -283,7 +284,8 @@ fn hurt_from_starvation(region: &mut Region, id: PlayerId) {
 /// The slice of region state the hurt path needs, so a mob's hit can run it from
 /// inside the entity loop where the region is already split up.
 pub(crate) struct HurtParts<'a> {
-    pub hook_mask: &'a u64,
+    pub hook_mask: &'a mc_bamboo_plugin::HookMask,
+    pub extended_hooks: &'a mc_bamboo_plugin::ExtendedHooks,
     pub plugins: &'a mut Option<Box<crate::plugin::IslandPlugins>>,
     pub now: &'a i64,
     /// 玩家所在的维度（死亡地点 `LastDeathLocation` 带它）。
@@ -400,6 +402,7 @@ impl Region {
         let has_game_event_observers = self.has_game_event_observers();
         HurtParts {
             hook_mask: &self.hook_mask,
+            extended_hooks: &self.extended_hooks,
             plugins: &mut self.plugins,
             now: &self.global.time.0,
             dim: self.dim,
@@ -623,15 +626,18 @@ pub(crate) fn knock_back_player(
     direction: (f64, f64),
 ) -> Option<Vec3> {
     let player = parts.players.get_mut(&id)?;
-    let movement = apply_player_knockback(player, strength, direction)?;
+    let movement = apply_player_knockback(&parts.entities.hooks, player, strength, direction)?;
     player.motion.travel_active = true;
     Some(movement)
 }
 
-/// 只计算击退，近战主目标在所有击退叠加之后只给自己发一次速度。
+/// 只计算击退，近战主目标在所有击退叠加之后只给自己发一次速度。插件的击退或速度事件
+/// 拒绝时速度不变，返回 `None`。
 ///
 /// Apply the impulse without sending. The primary melee target receives one combined velocity.
+/// A plugin vetoing the knockback or velocity event leaves the velocity alone and returns `None`.
 pub(crate) fn apply_player_knockback(
+    hooks: &hooks::EntityHooks,
     player: &mut Player,
     strength: f64,
     (mut dx, mut dz): (f64, f64),
@@ -651,23 +657,32 @@ pub(crate) fn apply_player_knockback(
     } else {
         delta.y
     };
-    player.sync.needs_sync = true;
-    player.motion.delta = Vec3::new(
+    let velocity = Vec3::new(
         delta.x / 2.0 - dx / length * strength,
         dy,
         delta.z / 2.0 - dz / length * strength,
     );
-    Some(player.motion.delta)
+    if rejects_knockback(hooks, player, strength, velocity) {
+        return None;
+    }
+    player.sync.needs_sync = true;
+    player.motion.delta = velocity;
+    Some(velocity)
 }
 
-/// `Entity.push` 叠加冲量，追踪器在下次同步时发送合成速度。
-/// Entity.push accumulates impulses for the next tracker update.
+/// `Entity.push` 叠加冲量，追踪器在下次同步时发送合成速度。插件的速度事件可以拒绝。
+/// Entity.push accumulates impulses for the next tracker update; the plugin's velocity
+/// event may veto it.
 pub(crate) fn push_player(parts: &mut HurtParts<'_>, id: PlayerId, push: Vec3) -> Option<Vec3> {
     let player = parts.players.get_mut(&id)?;
-    player.motion.delta = player.motion.delta.add(push);
+    let next = player.motion.delta.add(push);
+    if rejects_velocity(&parts.entities.hooks, player, next) {
+        return None;
+    }
+    player.motion.delta = next;
     player.motion.travel_active = true;
     player.sync.needs_sync = true;
-    Some(player.motion.delta)
+    Some(next)
 }
 
 fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSource) {
@@ -676,7 +691,11 @@ fn apply_arrow_push(parts: &mut HurtParts<'_>, id: PlayerId, source: &DamageSour
     };
     let resistance = knockback_resistance(player);
     if let Some(push) = source.arrow_push(resistance) {
-        player.motion.delta = player.motion.delta.add(push);
+        let next = player.motion.delta.add(push);
+        if rejects_velocity(&parts.entities.hooks, player, next) {
+            return;
+        }
+        player.motion.delta = next;
         let packet = crate::links::encode_frames(&SetEntityMotion {
             entity_id: id.0,
             movement: player.motion.delta,
@@ -752,13 +771,28 @@ pub(crate) fn start_hit(
     amount: f32,
     settle: impl FnOnce(&mut HurtParts<'_>, AcceptedHit) -> PlayerHurtNow,
 ) -> PlayerHit {
-    // 火矢先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
-    // Flaming arrows ignite before damage; rejection restores only the fire timer, not freezing.
+    // 火矢和小火球先点燃，再伤害；拒绝伤害时只恢复火焰刻数，不恢复冰冻。
+    // Flaming arrows and small fireballs ignite before damage; rejection restores only the fire timer, not freezing.
     let previous_fire = if source.arrow_ignite_ticks > 0 {
-        parts.players.get_mut(&id).map(|player| {
+        parts.players.get_mut(&id).and_then(|player| {
+            if crate::player_environment::rejects_combust(
+                &parts.entities.hooks,
+                player,
+                if source.direct_type()
+                    == Some(mc_bamboo_data::registries::entity_type::SMALL_FIREBALL)
+                {
+                    mc_bamboo_blocks::entity::hooks::CombustCause::Fireball
+                } else {
+                    mc_bamboo_blocks::entity::hooks::CombustCause::Arrow
+                },
+                source.direct,
+                source.arrow_ignite_ticks,
+            ) {
+                return None;
+            }
             let previous = player.environment.remaining_fire_ticks;
             crate::player_environment::ignite_player(player, source.arrow_ignite_ticks);
-            previous
+            Some(previous)
         })
     } else {
         None
@@ -1012,7 +1046,7 @@ fn hurt_player_damage(
         // 之后才播死亡 / 受伤音效；挡下的那一下击退照推，但不 `indicateDamage`。
         if outcome.knockback {
             let player = parts.players.get_mut(&id).expect("玩家刚才还在");
-            knockback(player, &source, position, random);
+            knockback(&parts.entities.hooks, player, &source, position, random);
             if !shield_blocked {
                 parts.links.send(
                     id,
@@ -1333,6 +1367,7 @@ pub(crate) fn hurt_yaw(player: &Player) -> f32 {
 /// `LivingEntity.knockback`：0.4 强度，方向是来源位置减玩家位置。
 /// 方向退化成 0 时从玩家随机源取两对数，和官方一致。
 fn knockback(
+    hooks: &hooks::EntityHooks,
     player: &mut Player,
     source: &DamageSource,
     position: Vec3,
@@ -1367,9 +1402,37 @@ fn knockback(
     } else {
         delta.y
     };
-    player.sync.needs_sync = true;
-    player.motion.travel_active = true;
-    player.motion.delta = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
+    let velocity = Vec3::new(delta.x / 2.0 - push_x, dy, delta.z / 2.0 - push_z);
+    if !rejects_knockback(hooks, player, strength, velocity) {
+        player.sync.needs_sync = true;
+        player.motion.travel_active = true;
+        player.motion.delta = velocity;
+    }
+}
+
+#[inline]
+pub(crate) fn rejects_velocity(
+    hooks: &hooks::EntityHooks,
+    player: &Player,
+    velocity: Vec3,
+) -> bool {
+    hooks.mask & hooks::VELOCITY != 0
+        && hooks.notify(player.entity_subject(), EntityEvent::Velocity(velocity))
+}
+
+#[inline]
+fn rejects_knockback(
+    hooks: &hooks::EntityHooks,
+    player: &Player,
+    strength: f64,
+    velocity: Vec3,
+) -> bool {
+    hooks.mask & hooks::KNOCKBACK != 0
+        && hooks.notify(
+            player.entity_subject(),
+            EntityEvent::Knockback(strength, velocity),
+        )
+        || rejects_velocity(hooks, player, velocity)
 }
 
 /// 官方 `ServerGamePacketListenerImpl.handleAttack` → `Player.attack` 的入口。
@@ -1450,7 +1513,13 @@ mod tests {
         player.motion.delta = Vec3::new(0.0, 0.0, 0.0);
         let source = DamageSource::environment(DamageKind::MobAttack)
             .with_position(Vec3::new(2.0, 0.0, 0.0));
-        knockback(&mut player, &source, Vec3::default(), &mut None);
+        knockback(
+            &Default::default(),
+            &mut player,
+            &source,
+            Vec3::default(),
+            &mut None,
+        );
         assert_eq!(player.motion.delta.x, -f64::from(0.4_f32));
         assert_eq!(player.motion.delta.z, 0.0);
     }

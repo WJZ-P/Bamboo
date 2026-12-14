@@ -128,7 +128,9 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             "shuffle" => replay_shuffle(&value, options.break_self_test && first)?,
             "origin" => replay_origin(&value)?,
             "chunk_distance" => replay_chunk_distance(&value)?,
-            "dimension_spawn" => dimension_spawns.replay_dimension(value)?,
+            "dimension_spawn" => {
+                dimension_spawns.replay_dimension(value, options.break_self_test)?
+            }
             "portal_spawn" => dimension_spawns.replay_portal(value)?,
             "dark" => {
                 let broken = options.break_self_test && first_dark;

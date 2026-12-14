@@ -49,8 +49,8 @@ impl ClientboundPacket for BlockUpdate {
     }
 }
 
-/// 下落实体放好方块后的短暂显示，与单格更新使用相同的负载。
-/// Briefly display a landed falling block with the same payload as a single block update.
+/// 下落方块落地时紧跟方块更新，包体和该更新相同。
+/// Sent immediately after a falling block lands, with the same body as its block update.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddTransientBlock(pub BlockUpdate);
 
@@ -330,6 +330,7 @@ mod tests {
             ..stone
         };
         assert_eq!(body(&oak_log), hex("00 00 02 00 00 00 8f c4 8c 01"));
+        assert_eq!(body(&AddTransientBlock(oak_log)), body(&oak_log));
     }
 
     #[test]

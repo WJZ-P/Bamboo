@@ -1195,6 +1195,105 @@ fn hash_map_capacity(keys: usize) -> usize {
     capacity
 }
 
+/// 单独驱动行为，检查它们实际排进队列的实体音效。静音只拦普通位置音效。
+/// Drive individual behaviours with a silent mob and collect their attached sounds.
+#[cfg(test)]
+pub(super) fn behavior_sounds(
+    kind: super::MobType,
+    level: &mut crate::testing::TestLevel,
+    run: impl FnOnce(&mut Cx),
+) -> Vec<(&'static str, mc_bamboo_data::SoundSource, f32)> {
+    use crate::{BlockTicks, World, entity::ctx::PreciseCtx};
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(level, &mut ticks);
+    let mut entity = Entity::by_mob_type(kind, mc_bamboo_core::Vec3::new(0.5, 64.0, 0.5));
+    entity.on_ground = true;
+    entity
+        .with_mob(|me, mob| {
+            mob.silent = true;
+            let mut brain = mob.brain.take().unwrap();
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            run(&mut Cx {
+                me,
+                mob,
+                ctx: &mut ctx,
+                memories: &mut brain.memories,
+                activity: ActivityState {
+                    template: &brain.template,
+                    active: &mut brain.active,
+                    start_bucket: &mut brain.start_bucket,
+                    default_activity: &mut brain.default_activity,
+                    schedule: &mut brain.schedule,
+                    last_schedule_update: &mut brain.last_schedule_update,
+                    switched: false,
+                },
+                time: 40,
+                refresh_requested: false,
+            });
+            mob.events
+                .iter()
+                .filter_map(|event| match *event {
+                    super::MobEvent::EntitySound(sound) => {
+                        assert_eq!(sound.origin, me.position);
+                        assert_eq!(sound.except, None);
+                        let name = mc_bamboo_data::sounds::SOUND_EVENTS[sound.sound as usize].name;
+                        Some((name, sound.source, sound.volume))
+                    }
+                    super::MobEvent::Sound { sound, .. } => {
+                        panic!("unexpected positional sound {sound}")
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap()
+}
+
+#[cfg(test)]
+impl Brain {
+    /// 测试用：借出这份大脑的记忆和活动状态组成一个 [`Cx`]，直接调一个传感器或行为函数。
+    ///
+    /// Test helper: lend this brain's memories and activity state as a [`Cx`] to call one
+    /// sensor or behaviour function directly.
+    pub(crate) fn with_cx<R>(
+        &mut self,
+        me: &mut Entity,
+        mob: &mut Mob,
+        ctx: &mut dyn EntityCtx,
+        run: impl FnOnce(&mut Cx) -> R,
+    ) -> R {
+        let time = ctx.blocks().game_time();
+        let Self {
+            template,
+            memories,
+            active,
+            start_bucket,
+            default_activity,
+            schedule,
+            last_schedule_update,
+            ..
+        } = self;
+        let mut cx = Cx {
+            me,
+            mob,
+            ctx,
+            memories,
+            activity: ActivityState {
+                template,
+                active,
+                start_bucket,
+                default_activity,
+                schedule,
+                last_schedule_update,
+                switched: false,
+            },
+            time,
+            refresh_requested: false,
+        };
+        run(&mut cx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

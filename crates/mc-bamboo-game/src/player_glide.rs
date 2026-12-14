@@ -1,9 +1,10 @@
 //! 玩家滑翔的开始条件与每刻更新。
 //! Player glide eligibility and tick updates.
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::{
     World,
-    durability::{damage_of, hurt_and_break, next_damage_will_break},
+    durability::{EquipmentDamage, next_damage_will_break},
     game_event::{GameEvent, dispatch::EventContext},
 };
 use mc_bamboo_core::BlockPos;
@@ -132,6 +133,12 @@ pub(crate) fn try_start(region: &mut Region, id: PlayerId) -> bool {
     if player.sync.is_fall_flying() || !can_glide(player) || in_liquid(player, &blocks) {
         return false;
     }
+    let hooks = &region.entities.hooks;
+    if hooks.mask & hooks::GLIDE != 0
+        && hooks.notify(player.entity_subject(), EntityEvent::Glide(true))
+    {
+        return false;
+    }
     player.sync.set_fall_flying(true);
     true
 }
@@ -184,7 +191,12 @@ fn update_fall_flying(region: &mut Region, id: PlayerId) -> bool {
     }
     // `LivingEntity.updateFallFlying` 服务端只看 `canGlide()`。
     // Server-side `LivingEntity.updateFallFlying` only checks `canGlide()`.
-    if !player.sync.is_fall_flying() || !can_glide(player) {
+    let hooks = &region.entities.hooks;
+    if !player.sync.is_fall_flying()
+        || (!can_glide(player)
+            && !(hooks.mask & hooks::GLIDE != 0
+                && hooks.notify(player.entity_subject(), EntityEvent::Glide(false))))
+    {
         player.sync.set_fall_flying(false);
         player.fall_fly_ticks = 0;
         return false;
@@ -225,27 +237,34 @@ fn damage_glider(region: &mut Region, id: PlayerId) {
         return;
     }
     let menu_slot = player.inventory.equipment_index(equipment);
+    let Some(EquipmentDamage {
+        before,
+        after,
+        broke,
+    }) = crate::durability::hurt_equipped(
+        player,
+        equipment,
+        1,
+        None,
+        &region.random,
+        region.hook_mask,
+        &region.plugins,
+    )
+    else {
+        return;
+    };
     let Some(stack) = player.inventory.equipment_mut(equipment) else {
         return;
     };
-    let before = damage_of(stack);
-    let damaged = hurt_and_break(stack.clone(), 1, region.random.source());
-    if damaged.matches(stack) {
-        return;
-    }
-    let after = damage_of(&damaged);
     let item = items::ITEMS.get(stack.item as usize).map(|item| item.name);
-    let broke = damaged.count < stack.count;
     let broken_item = stack.item;
-    *stack = if damaged.is_empty() {
-        ItemStack::empty()
-    } else {
-        damaged
-    };
+    if stack.is_empty() {
+        *stack = ItemStack::empty();
+    }
     if let Some(slot) = menu_slot {
         crate::player_weapon::sync_slots(region, id, [slot]);
     }
-    if let Some((before, after)) = before.zip(after).filter(|(before, after)| before != after) {
+    if before != after {
         crate::advancement_triggers::record(
             region,
             id,

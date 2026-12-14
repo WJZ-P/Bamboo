@@ -195,7 +195,14 @@ pub fn resume_chunk(
             ChunkStatus::Terrain => generate_terrain_stage(config, case.pos.x, case.pos.z)?,
             ChunkStatus::Features => {
                 let empty: Vec<(ChunkPos, Option<Arc<GeneratedChunk>>)> = Vec::new();
-                generate_features_stage(config, case.pos.x, case.pos.z, partial.clone(), &empty)?
+                generate_features_stage(
+                    config,
+                    case.pos.x,
+                    case.pos.z,
+                    partial.clone(),
+                    &empty,
+                    Default::default(),
+                )?
             }
             ChunkStatus::Light => {
                 let empty: Vec<(ChunkPos, Option<Arc<GeneratedChunk>>)> = Vec::new();

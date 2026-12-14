@@ -246,12 +246,43 @@ pub(crate) fn entry_at(
     entry_in(&mut region.containers, pos, kind)
 }
 
-/// `isBlockedChestByBlock`：上面一格是红石导体时箱子、末影箱开不了（猫另看 [`cat_sitting_on`]）。
+/// 上面一格是红石导体时开不了：末影箱的 `useWithoutItem`、箱子的 `isBlockedChestByBlock`
+/// （箱子另看坐着的猫，见 [`cat_sitting_on`]）。
+///
+/// Blocked by a redstone conductor above: the ender chest's `useWithoutItem` and the
+/// chest's `isBlockedChestByBlock` (a chest also checks for a sitting cat, see
+/// [`cat_sitting_on`]).
 pub(crate) fn blocked(chunks: &ChunkStore, pos: BlockPos) -> bool {
     let above = pos.above();
     chunks
         .block(above)
         .is_some_and(|state| BlockState(state).is_redstone_conductor())
+}
+
+/// `ChestBlock.isCatSittingOnChest`：箱子上方 `(x, y+1, z)–(x+1, y+2, z+1)` 盒里有摆着坐姿的猫。
+///
+/// `ChestBlock.isCatSittingOnChest`: a cat in the sitting pose inside the box
+/// `(x, y+1, z)–(x+1, y+2, z+1)` above the chest.
+pub(crate) fn cat_sitting_on(entities: &mc_bamboo_blocks::entity::Entities, pos: BlockPos) -> bool {
+    let area = Aabb::new(
+        f64::from(pos.x),
+        f64::from(pos.y + 1),
+        f64::from(pos.z),
+        f64::from(pos.x + 1),
+        f64::from(pos.y + 2),
+        f64::from(pos.z + 1),
+    );
+    // 找到一只就够了。 One is enough.
+    let mut found = false;
+    entities.for_each_in_limited(area, 1, &mut |public| {
+        let sitting = !public.removed
+            && matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob)
+                if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Cat
+                    && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_SITTING != 0);
+        found |= sitting;
+        sitting
+    });
+    found
 }
 
 /// 双箱里另一半的方向，官方 `ChestBlock.getConnectedDirection`。
@@ -273,64 +304,35 @@ pub(crate) struct DoubleChest {
 
 /// 这个箱子能不能开，能开的话告诉调用方是单箱还是双箱。官方 `ChestBlock.combine`。
 ///
-/// 返回 `Ok(None)` 表示是单箱，`Ok(Some(..))` 是双箱，`Err(())` 表示开不了：两半里任何一半
-/// 上面压着红石导体或者坐着猫（`isChestBlockedAt`）。方块在这一刻已经确认是箱子。
+/// 返回 `Ok(None)` 表示是单箱，`Ok(Some(..))` 是双箱，`Err(())` 表示开不了。
+/// 方块在这一刻已经确认是箱子。两半各自按 `isChestBlockedAt` 查上方的红石导体和坐着的猫。
 pub(crate) fn chest_shape(
     chunks: &ChunkStore,
     entities: &mc_bamboo_blocks::entity::Entities,
     pos: BlockPos,
 ) -> Result<Option<DoubleChest>, ()> {
-    if cat_sitting_on(entities, pos) {
-        return Err(());
-    }
-    let shape = chest_shape_with(chunks, pos, false)?;
-    if let Some(chest) = &shape {
-        let other = if chest.first == pos {
-            chest.second
-        } else {
-            chest.first
-        };
-        if cat_sitting_on(entities, other) {
-            return Err(());
-        }
-    }
-    Ok(shape)
-}
-
-/// `ChestBlock.isCatSittingOnChest`：箱子上面那一格的盒子里有摆着坐姿的猫。
-///
-/// `ChestBlock.isCatSittingOnChest`: a cat in the sitting pose inside the box one block
-/// above the chest.
-pub(crate) fn cat_sitting_on(entities: &mc_bamboo_blocks::entity::Entities, pos: BlockPos) -> bool {
-    let area = Aabb::new(
-        f64::from(pos.x),
-        f64::from(pos.y + 1),
-        f64::from(pos.z),
-        f64::from(pos.x + 1),
-        f64::from(pos.y + 2),
-        f64::from(pos.z + 1),
-    );
-    let mut found = false;
-    entities.for_each_in_limited(area, 1, &mut |public| {
-        let sitting = !public.removed
-            && matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob)
-                if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Cat
-                    && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_SITTING != 0);
-        found |= sitting;
-        sitting
-    });
-    found
+    chest_shape_by(chunks, pos, &|at| {
+        blocked(chunks, at) || cat_sitting_on(entities, at)
+    })
 }
 
 /// 见 [`chest_shape`]。`ignore_blocked` 是官方的 `ignoreBeingBlocked`：漏斗取物品时是 `true`，
-/// 比较器读信号时是 `false`。
+/// 比较器读信号时是 `false`；要查是否被挡的调用方走 [`chest_shape`]，这里只看方块。
 pub(crate) fn chest_shape_with(
     chunks: &ChunkStore,
     pos: BlockPos,
     ignore_blocked: bool,
 ) -> Result<Option<DoubleChest>, ()> {
+    chest_shape_by(chunks, pos, &|at| !ignore_blocked && blocked(chunks, at))
+}
+
+fn chest_shape_by(
+    chunks: &ChunkStore,
+    pos: BlockPos,
+    blocked: &dyn Fn(BlockPos) -> bool,
+) -> Result<Option<DoubleChest>, ()> {
     // 方块实体不存在或者上方被压住时官方返回 NONE。
-    if !ignore_blocked && blocked(chunks, pos) {
+    if blocked(pos) {
         return Err(());
     }
     let Some(state) = chunks.block(pos).map(BlockState) else {
@@ -346,7 +348,7 @@ pub(crate) fn chest_shape_with(
     if !neighbour_combines(chunks, neighbour, state) {
         return Ok(None);
     }
-    if !ignore_blocked && blocked(chunks, neighbour) {
+    if blocked(neighbour) {
         return Err(());
     }
     let (first, second) = if first_is_here {

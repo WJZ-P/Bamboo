@@ -1345,6 +1345,9 @@ impl World {
             // 「岛的随机源」第 4 条、8.2 第 6 条），不碰任何岛的。
             // With several islands the weather (its cycle and `/weather`
             // durations) uses the master's own random source (plan 3.3, 8.2 item 6).
+            world.master.global.spawners = Some(crate::village_spawn::Schedule::new(
+                crate::region::unique_seed(),
+            ));
             world.master.global.weather_random = Some(mc_bamboo_blocks::random::LevelRandom::new(
                 crate::region::unique_seed(),
             ));
@@ -3060,6 +3063,14 @@ impl World {
         self.other_dimension_preludes();
         if !self.master.global.plugin_world_effects.is_empty() {
             self.drain_plugin_world_events();
+        }
+        if simulate && self.master.global.spawners.is_some() {
+            let rules = self.master.global.rules().block_snapshot();
+            let clock = self.master.global.clock().total_ticks;
+            let bright = self.master.global.sky_darken_of(DimId::Overworld) < 4;
+            if let Some(schedule) = &mut self.master.global.spawners {
+                schedule.advance(&self.islands, rules, clock, bright);
+            }
         }
         // 天气、跳早和时间推进完再发布一次，这一刻的方块逻辑读它。
         // Publish again after weather, skip and time; this tick's block logic reads it.
@@ -4857,7 +4868,7 @@ impl World {
     /// 连接任务还没发 `Join` 就结束时走的就是这条路。
     fn on_leave(&mut self, id: PlayerId) {
         self.collect_pearl_events();
-        self.snapshot_owned_pearls(id);
+        let pearls = self.snapshot_owned_pearls(id);
         self.master
             .refused_inboxes
             .retain(|(refused, _)| *refused != id);
@@ -4868,11 +4879,15 @@ impl World {
             // 片尾中的玩家不在任何岛上（多维度设计稿 8.2）。
             // A player in the credits is on no island (dimension design 8.2).
             self.leave_credits(id);
-            self.unload_owned_pearls(id);
+            self.unload_owned_pearls(id, pearls);
             return;
         };
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0 {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_QUIT) != 0
+            || region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_KICK)
+        {
             crate::plugin::quit(region, id);
             self.finish_plugin_borrow(island);
         }
@@ -4893,7 +4908,6 @@ impl World {
             crate::stats::on_leave(port, region, id);
         });
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
-        entity_sync::on_leave(region, id);
         entity_tracking::on_leave(region, id);
         // 官方 `Player.remove`：光标和合成格、输入格里的东西掉在地上（见 `menu::on_removed`）。
         // Official `Player.remove`: carried and input stacks drop on the ground.
@@ -4905,42 +4919,14 @@ impl World {
         // / `saveAll` ignore `noSave`, so a leave during `/save-off` still saves.
         // `saveEnderPearls` 用当下还在飞的珍珠，先把快照刷到这一刻。
         self.save_one_player(id);
-        self.unload_owned_pearls(id);
+        let region = &mut self.islands.get_mut(island).expect("在表里").region;
+        crate::riding::unload_player_vehicle(region, id);
+        self.unload_owned_pearls(id, pearls);
         let region = &mut self.islands.get_mut(island).expect("在表里").region;
         // 存完之后按 `UNLOADED_WITH_PLAYER` 把珍珠从世界里移除。
         crate::ender_pearl::remove_on_leave(region, id);
         crate::player_fishing::remove_on_leave(region, id);
-        // 官方 `PlayerList.remove`：只有一名玩家乘客时先 `stopRiding`，再把根载具
-        // 和整棵树按 `UNLOADED_WITH_PLAYER` 移除；存档里已经留了 `RootVehicle`。
-        if let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle) {
-            let root = crate::riding::root_vehicle(region, vehicle);
-            if crate::riding::player_passenger_count(region, root) == 1 {
-                crate::riding::dismount_with_reason(
-                    region,
-                    id,
-                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
-                );
-                let mut tree = vec![root];
-                let mut all = Vec::new();
-                while let Some(uid) = tree.pop() {
-                    all.push(uid);
-                    tree.extend(
-                        crate::riding::passengers(region, uid)
-                            .into_iter()
-                            .filter(|&p| p >= mc_bamboo_blocks::entity::FIRST_ENTITY_ID),
-                    );
-                }
-                for uid in all {
-                    region.entities.unload(uid);
-                }
-            } else {
-                crate::riding::remove_vehicle_with_reason(
-                    region,
-                    id,
-                    mc_bamboo_blocks::entity::hooks::RideReason::PassengerRemoved,
-                );
-            }
-        }
+        entity_sync::on_leave(region, id);
         if let Some(player) = region.remove_player(id) {
             region.entities.release_uuid(*player.uuid.as_bytes(), id.0);
         }
@@ -5379,9 +5365,24 @@ impl World {
         id: PlayerId,
         information: ClientInformation,
     ) {
-        let Some(player) = self.region_of(island).players.get_mut(&id) else {
+        use mc_bamboo_plugin::abi;
+        let region = self.region_of(island);
+        let Some(player) = region.players.get_mut(&id) else {
             return;
         };
+        let hooks = &region.extended_hooks;
+        if hooks.contains(abi::CLIENT_OPTIONS)
+            | hooks.contains(abi::LOCALE_CHANGE)
+            | hooks.contains(abi::PLAYER_CHANGED_MAIN_HAND)
+        {
+            crate::plugin::client_options(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                &information,
+                hooks,
+            );
+        }
         player.client = information;
 
         let show = player.shows_hat();
@@ -6035,6 +6036,14 @@ fn run_island_simulation(
     run_island_players(island, master, entity_pool);
 }
 
+/// 对拍以完整岛刻为界，复用正式的世界段和玩家段。
+/// Keep both live simulation segments in the same measured island tick.
+#[cfg(any(test, feature = "oracle-samples"))]
+pub(crate) fn replay_island_tick(island: &mut Island) {
+    island.region.advance_tick();
+    run_island_simulation(island, None, None);
+}
+
 /// 岛一刻的世界段（多维度设计稿 3.2）：函数、跳早叫醒、划分、计划刻、袭击和
 /// `chunkSource.tick`、方块事件、实体、方块实体。对上官方一个 `ServerLevel.tick`。
 ///
@@ -6167,6 +6176,8 @@ fn run_island_world(
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
     entity_sync::before_entity_ticks(region);
+    #[cfg(test)]
+    let entity_start = Instant::now();
     let precise_entities = {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -6174,6 +6185,10 @@ fn run_island_world(
         };
         interaction::run_island_entities(&mut port, entity_threads, region, entity_pool)
     };
+    #[cfg(test)]
+    {
+        region.profiler.entity_window = Some((entity_start, Instant::now(), precise_entities));
+    }
     pearls::land_local_hits(region);
     // 乘客的 `rideTick`：载具这一刻的位置定了，骑手的位置跟上来，要下车的在这里下车。
     // 官方把乘客紧跟在载具后面 tick，这里放在实体阶段之后、玩家自己的 tick 之前。
@@ -6451,14 +6466,19 @@ impl Master {
             .global
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MOBS);
-        self.host.set_spawn_mobs(spawn_mobs);
         // 生成期炽足兽的僵尸猪灵骑手看 `SPAWN_MONSTERS`（`isSpawningMonsters`）。
         // Generation-time strider jockeys read `SPAWN_MONSTERS` (`isSpawningMonsters`).
         let spawn_monsters = self
             .global
             .rules()
             .bool(mc_bamboo_data::gamerules::SPAWN_MONSTERS);
-        self.host.set_spawn_monsters(spawn_monsters);
+        let generation_time = crate::worldgen_finalize::GenerationTime {
+            difficulty: self.global.state().difficulty as i32,
+            clock: self.global.clock().total_ticks,
+            game_time: self.global.time().0,
+        };
+        self.host
+            .set_generation_spawning(spawn_mobs, spawn_monsters, generation_time);
         self.host.tick(
             island,
             self.director_tick,
@@ -6470,8 +6490,7 @@ impl Master {
         if self.host.has_others() {
             for host in self.host.others_mut() {
                 host.set_saves_enabled(saves_enabled);
-                host.set_spawn_mobs(spawn_mobs);
-                host.set_spawn_monsters(spawn_monsters);
+                host.set_generation_spawning(spawn_mobs, spawn_monsters, generation_time);
                 host.tick(
                     island,
                     self.director_tick,

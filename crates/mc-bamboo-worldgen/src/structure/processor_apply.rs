@@ -98,6 +98,14 @@ fn settings_random(explicit: Option<&Random>, pos: (i32, i32, i32)) -> Random {
     }
 }
 
+// 同一状态在模板和规则中可能以不同顺序列出属性。
+// Templates and rules can list the same state's properties in different orders.
+fn same_state(a: &BlockStateSpec, b: &BlockStateSpec) -> bool {
+    a.name == b.name
+        && a.properties.len() == b.properties.len()
+        && a.properties.iter().all(|p| b.properties.contains(p))
+}
+
 /// `RuleTest.test(state, pos, random)`。
 ///
 /// `RuleTest.test(state, pos, random)`.
@@ -110,7 +118,7 @@ fn rule_test_matches(
     match test {
         RuleTest::AlwaysTrue => true,
         RuleTest::BlockMatch { block } => state.name == *block,
-        RuleTest::BlockStateMatch { block_state } => state == block_state,
+        RuleTest::BlockStateMatch { block_state } => same_state(state, block_state),
         RuleTest::TagMatch { tag } => {
             level.in_block_set(state, &BlockSetRef::Tag(format!("#{tag}")))
         }
@@ -122,7 +130,7 @@ fn rule_test_matches(
         RuleTest::RandomBlockStateMatch {
             block_state,
             probability,
-        } => state == block_state && random.next_float() < *probability,
+        } => same_state(state, block_state) && random.next_float() < *probability,
     }
 }
 

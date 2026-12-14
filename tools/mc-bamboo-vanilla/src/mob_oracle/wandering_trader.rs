@@ -33,6 +33,10 @@ pub(super) struct SpawnerCase {
     name: String,
     seed: i64,
     enabled: bool,
+    player: bool,
+    ground: bool,
+    bells: Vec<i32>,
+    spawned: Vec<Vec<i64>>,
     frames: Vec<[i32; 2]>,
 }
 
@@ -65,6 +69,7 @@ const TRADER_SAVE_KEYS: &[&str] = &[
 
 impl Report {
     pub(super) fn replay_wandering_trader_spawner(&mut self, case: &SpawnerCase) {
+        let before = self.mismatches.len();
         self.cases += 1;
         let mut level = MobLevel {
             blocks: std::collections::HashMap::new(),
@@ -96,7 +101,53 @@ impl Report {
             shoulder: Default::default(),
             raid: None,
         };
+        if case.ground {
+            for x in -80..=80 {
+                for z in -80..=80 {
+                    level.blocks.insert(
+                        BlockPos::new(x, 63, z),
+                        BlockState(mc_bamboo_data::blocks::STONE),
+                    );
+                }
+            }
+        }
+        for &x in &case.bells {
+            let pos = BlockPos::new(x, 64, 0);
+            level
+                .blocks
+                .insert(pos, BlockState(mc_bamboo_data::blocks::BELL));
+            level
+                .poi
+                .add(pos, mc_bamboo_data::poi::poi_type_id("meeting").unwrap());
+        }
+        let player = [Vec3::new(0.5, 64.0, 0.5)];
+        let players = if case.player { &player[..] } else { &[] };
         let mut ticks = BlockTicks::new();
+        let at = BlockPos::new(-7, 66, 6);
+        if self.break_test.as_deref() != Some("wt_space") {
+            if case.name.ends_with("_piston") {
+                level
+                    .blocks
+                    .insert(at, BlockState(mc_bamboo_data::blocks::MOVING_PISTON));
+                if !case.name.ends_with("_empty_piston") {
+                    World::new(&mut level, &mut ticks).replay_piston_moving(
+                        mc_bamboo_blocks::world::PistonReplayFacts {
+                            pos: at,
+                            moved_state: BlockState(mc_bamboo_data::blocks::STONE),
+                            direction: mc_bamboo_core::Direction::East.id() as u8,
+                            extending: true,
+                            source: false,
+                            progress: 0,
+                            progress_o: 0,
+                        },
+                    );
+                }
+            } else if case.name.ends_with("_shulker") {
+                level
+                    .blocks
+                    .insert(at, BlockState(mc_bamboo_data::blocks::SHULKER_BOX));
+            }
+        }
         let mut spawner = spawner::WanderingTraderSpawner::with_random_seed(
             spawner::WanderingTraderData::default(),
             spawner::TICK_DELAY,
@@ -106,12 +157,50 @@ impl Report {
         for tick in 0..24_000 {
             {
                 let mut world = World::new(&mut level, &mut ticks);
-                // 假世界没有玩家；Bamboo 侧也传空表，`spawn` 因此恒返回 true。
-                spawner.tick(&mut world, &[], case.enabled);
+                spawner.tick(&mut world, players, case.enabled);
             }
             if tick % spawner::TICK_DELAY == spawner::TICK_DELAY - 1 {
                 ours.push([spawner.data.spawn_delay, spawner.data.spawn_chance]);
             }
+        }
+        let mut trader = None;
+        let mut spawned = Vec::new();
+        for public in level.entities.iter_public() {
+            let Some(entity) = level.entities.get(public.uid) else {
+                continue;
+            };
+            let Some(mob) = entity.kind.mob() else {
+                continue;
+            };
+            let mut entry = vec![
+                i64::from(mob.mob_type.entity_type()),
+                public.position.x.to_bits() as i64,
+                public.position.y.to_bits() as i64,
+                public.position.z.to_bits() as i64,
+            ];
+            if mob.mob_type == MobType::WanderingTrader {
+                trader = Some(public.uid);
+                if let Some((pos, radius)) = mob.home {
+                    entry.extend([pos.pack(), i64::from(radius)]);
+                }
+                if let Some(target) = mob.wandering_trader.wander_target {
+                    entry.push(target.pack());
+                }
+                entry.push(i64::from(mob.wandering_trader.despawn_delay));
+            } else if mob.mob_type == MobType::TraderLlama {
+                let holder = mc_bamboo_blocks::entity::mob::leash::leash_holder(mob);
+                entry.extend([
+                    i64::from(trader.is_some() && holder == trader),
+                    i64::from(mob.age),
+                ]);
+            }
+            spawned.push(entry);
+        }
+        if spawned != case.spawned {
+            self.mismatch(format!(
+                "{} spawned: official {:?}, Bamboo {spawned:?}",
+                case.name, case.spawned
+            ));
         }
         match self.break_test.as_deref() {
             // 三处改坏确认：spawnDelay / spawnChance / 存档键都必须被抓到。
@@ -133,6 +222,15 @@ impl Report {
                 case.name, case.seed, case.frames
             ));
         }
+        self.label_break(
+            before,
+            &[
+                ("wt_space", "wandering_trader_spawner_"),
+                ("wt_spawner_delay", "wandering_trader_spawner"),
+                ("wt_spawner_chance", "wandering_trader_spawner"),
+            ],
+            &case.name,
+        );
         self.steps += ours.len();
     }
 
@@ -262,6 +360,10 @@ struct SceneFrame {
     llama1: Option<EntityFrame>,
     llama1_gone: bool,
     llama1_delay: i32,
+    /// 每只羊驼的牵引者、攻击目标和保护商人目标是否运行。
+    ///
+    /// Each llama's holder, attack target and active defence goal.
+    llama_links: Option<[[i32; 3]; 2]>,
     #[serde(default)]
     zombie: Option<EntityFrame>,
 }
@@ -314,8 +416,11 @@ impl SceneCase {
                 );
             }
         }
-        let players = if self.name == "wt_trade" {
+        let players = if matches!(self.name.as_str(), "wt_trade" | "wt_defend" | "wt_releash") {
             let mut player = super::bat::player_view(self.trader_id + 1024, [1.5, 64.0, 0.5]);
+            if self.name == "wt_defend" {
+                player.position.z = 5.5;
+            }
             player.uuid = Some(((1_u128 << 64) | 2_u128).to_be_bytes());
             vec![player]
         } else {
@@ -371,7 +476,11 @@ impl SceneCase {
             e.set_uuid(1_u128.to_be_bytes());
             if let Some(mob) = e.kind.mob_mut() {
                 mob.wandering_trader.despawn_delay =
-                    if self.name == "wt_despawn" { 40 } else { 48000 };
+                    if matches!(self.name.as_str(), "wt_despawn" | "wt_releash") {
+                        40
+                    } else {
+                        48000
+                    };
                 if self.name == "wt_wander" {
                     mob.wandering_trader.wander_target = Some(BlockPos::new(8, 64, 0));
                 }
@@ -447,6 +556,7 @@ fn add_invisibility(mob: &mut mc_bamboo_blocks::entity::mob::Mob) {
 impl Report {
     pub(super) fn replay_wandering_trader_scene(&mut self, case: &SceneCase) {
         self.cases += 1;
+        let before = self.mismatches.len();
         // 改坏确认走生产代码的 `set_oracle_tamper`，不是改对拍输出。
         wandering_trader::set_oracle_tamper(self.break_test.as_deref().unwrap_or(""));
         let mut level = case.level();
@@ -461,6 +571,25 @@ impl Report {
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
                 // 夜里 / 白天切换：`MobLevel` 的注入天色。
+                if case.name == "wt_defend" {
+                    if tick == 18 || tick == 26 {
+                        level.players[0].position.z = 3.5;
+                        for x in 0..=4 {
+                            for y in 64..=66 {
+                                let pos = BlockPos::new(x, y, 2);
+                                if tick == 18 {
+                                    level
+                                        .blocks
+                                        .insert(pos, BlockState(mc_bamboo_data::blocks::STONE));
+                                } else {
+                                    level.blocks.remove(&pos);
+                                }
+                            }
+                        }
+                    } else if tick == 65 {
+                        level.players[0].position.z = 64.5;
+                    }
+                }
                 if case.name == "wt_drink_night" && tick == 1 {
                     level.facts.bright_outside = false;
                 }
@@ -484,6 +613,25 @@ impl Report {
                             mob.no_ai = true;
                         }
                     });
+                }
+                if tick == 10 && self.break_test.as_deref() != Some(case.name.as_str()) {
+                    let player = case.trader_id + 1024;
+                    if case.name == "wt_defend" {
+                        world.with_entity_mut(case.trader_id, &mut |e| {
+                            let mob = e.kind.mob_mut().unwrap();
+                            mob.last_hurt_by_mob = Some(player);
+                            mob.last_hurt_by_mob_timestamp = e.tick_count;
+                        });
+                    } else if case.name == "wt_releash" {
+                        use mc_bamboo_blocks::entity::mob::leash;
+                        world.with_entity_mut(llamas[0], &mut |e| {
+                            leash::set_leashed_to(
+                                e.kind.mob_mut().unwrap(),
+                                player,
+                                leash::LeashDelayed::Entity(((1_u128 << 64) | 2).to_be_bytes()),
+                            );
+                        });
+                    }
                 }
                 // 交易场景：第 10 刻打开交易，第 20 刻完成一笔，第 30 刻关闭交易。
                 if case.name == "wt_trade" && tick == 10 {
@@ -557,6 +705,23 @@ impl Report {
                 offers,
                 main_hand,
                 events,
+                llama_links: matches!(case.name.as_str(), "wt_defend" | "wt_releash").then(|| {
+                    llamas.map(|uid| {
+                        let Some(e) = level.entities.get(uid).filter(|e| !e.removed) else {
+                            return [0; 3];
+                        };
+                        let mob = e.kind.mob().unwrap();
+                        [
+                            mc_bamboo_blocks::entity::mob::leash::leash_holder(mob).unwrap_or(0),
+                            mob.target.unwrap_or(0),
+                            i32::from(
+                                mob.target_goals
+                                    .running_names_of(mob)
+                                    .contains(&"TraderLlamaDefendWanderingTraderGoal"),
+                            ),
+                        ]
+                    })
+                }),
                 llama0: llama_frames[0].0.clone(),
                 llama0_gone: llama_frames[0].1,
                 llama0_delay: llama_frames[0].2,
@@ -576,6 +741,11 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[("wt_defend", "wt_defend"), ("wt_releash", "wt_releash")],
+            &case.name,
+        );
         println!(
             "{}: {} ticks (case ticks {})",
             case.name,

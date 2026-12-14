@@ -10,9 +10,7 @@
 //! 生物自己的随机源（构造时的 `UUID`、朝向，猪灵的 `createSpawnWeapon`）官方不带种子，
 //! 这里按世界种子和区块派生，可重放。
 //!
-//! 生成期不读世界的难度和时钟：区域难度固定按普通难度、第 0 刻算（特殊倍率 0）。官方用
-//! 生成那一刻的难度和时钟；差别只在困难难度或开服很久以后，堡垒猪灵、炽足兽的僵尸猪灵骑手
-//! 少了一点点带附魔装备、捡东西的概率，玩家感觉不到。
+//! 难度和主世界时钟取生成任务派发时的快照，居住时间为零。
 //!
 //! The `finalizeSpawn` of generation-time mobs: structure template mobs
 //! (`StructureTemplate.placeEntities`, `finalizeSpawn(level, difficulty,
@@ -24,10 +22,8 @@
 //! `LegacyRandom` and serves directly as the [`World`]'s level random: the mobs'
 //! existing `finalize_spawn` code draws exactly what vanilla draws. Entity
 //! randoms (constructor UUID / yaw, the piglin's `createSpawnWeapon`) are
-//! unseeded in vanilla and derived here from the world seed and chunk. The
-//! regional difficulty is fixed at normal and tick 0 (special multiplier 0)
-//! instead of the live difficulty and clock; this only removes a sliver of
-//! enchanted-gear odds on hard difficulty or long-running worlds.
+//! unseeded in vanilla and derived here from the world seed and chunk. Difficulty and the
+//! overworld clock travel with the dispatched task. Inhabited time is zero.
 
 use mc_bamboo_blocks::{
     Aabb, BlockEntities, BlockEvents, BlockState, BlockTicks, EntityStore, EntityTables, Level,
@@ -53,6 +49,27 @@ use mc_bamboo_worldgen::{
 
 use crate::{world_options::WorldGenConfig, worldgen::with_generator};
 
+/// 派发生成任务时的世界难度、主世界时钟和游戏刻，不参与地形缓存。
+/// Difficulty, overworld clock and game time at dispatch, outside the terrain cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GenerationTime {
+    pub(crate) difficulty: i32,
+    pub(crate) clock: i64,
+    /// 骆驼的站姿起点读游戏刻，调昼夜时间不改变它。
+    /// Camels date their standing pose by game time, independent of daylight changes.
+    pub(crate) game_time: i64,
+}
+
+impl Default for GenerationTime {
+    fn default() -> Self {
+        Self {
+            difficulty: 2,
+            clock: 0,
+            game_time: 0,
+        }
+    }
+}
+
 /// 生成期区域：只有区域随机源、维度事实和一张临时实体表（骑手要先进表才能骑上去）。
 /// 方块按空气读（这几种生物的 `finalizeSpawn` 不读方块），群系按生成器重算。
 ///
@@ -64,6 +81,9 @@ struct RegionLevel<'a> {
     height: LevelHeight,
     generator: &'a Generator,
     random: LevelRandom,
+    region_random: Option<Random>,
+    hut_cat: bool,
+    time: GenerationTime,
     rules: BlockGameRules,
     block_entities: BlockEntities,
     block_events: BlockEvents,
@@ -83,6 +103,7 @@ impl<'a> RegionLevel<'a> {
         chunk: ChunkPos,
         first_uid: EntityUid,
         salt: i64,
+        time: GenerationTime,
     ) -> Self {
         let facts = DimensionFacts::of(config.dimension);
         // 编号不能落进玩家那一段（`FIRST_ENTITY_ID` 以下），写条目时乘客会被当成玩家跳过。
@@ -95,11 +116,18 @@ impl<'a> RegionLevel<'a> {
                 ^ i64::from(chunk.x).wrapping_mul(0x2F0F_1F25_37C5_4E1B)
                 ^ i64::from(chunk.z).wrapping_mul(0x5851_F42D_4C95_7F2D),
         ));
+        let (random, region_random) = match generator.region_random_at(chunk.x, chunk.z) {
+            Random::Legacy(source) => (LevelRandom::from_source(source), None),
+            source @ Random::Xoroshiro(_) => (LevelRandom::new(0), Some(source)),
+        };
         Self {
             facts,
             height: LevelHeight::of(facts),
             generator,
-            random: region_random(generator, chunk),
+            random,
+            region_random,
+            hut_cat: false,
+            time,
             rules: BlockGameRules::vanilla(),
             block_entities: BlockEntities::default(),
             block_events: BlockEvents::default(),
@@ -137,20 +165,6 @@ fn strip_uuids(fields: &mut Vec<(String, Tag)>) {
                 }
             }
         }
-    }
-}
-
-/// `WorldGenRegion.random`：下界、末地是 `LegacyRandomSource`，原样当世界随机源；主世界是
-/// Xoroshiro，世界随机源只能是 `LegacyRandom`，就用它的第一个 `long` 当种子（取数和官方不同，
-/// 分布相同）。
-///
-/// `WorldGenRegion.random`: a `LegacyRandomSource` in the nether and end, used
-/// as is; the overworld's is Xoroshiro, which the level random cannot hold, so
-/// its first `long` seeds one (different draws, same distribution).
-fn region_random(generator: &Generator, chunk: ChunkPos) -> LevelRandom {
-    match generator.region_random_at(chunk.x, chunk.z) {
-        Random::Legacy(source) => LevelRandom::from_source(source),
-        Random::Xoroshiro(source) => LevelRandom::new(source.next_long()),
     }
 }
 
@@ -223,6 +237,38 @@ impl Level for RegionLevel<'_> {
         &self.random
     }
 
+    fn mob_spawn_random(&self) -> &dyn mc_bamboo_blocks::RandomSource {
+        match &self.region_random {
+            Some(source) => source,
+            None => self.random.source(),
+        }
+    }
+
+    fn cats_spawn_as_black(&self, _pos: BlockPos) -> bool {
+        self.hut_cat
+    }
+
+    fn enchant_mob_spawn_equipment(
+        &self,
+        stack: &mut mc_bamboo_protocol::item::ItemStack,
+        special: f32,
+    ) {
+        crate::interaction::level::enchant_spawn_gear(
+            mc_bamboo_loot::LootData::built_in(),
+            stack,
+            special,
+            self.mob_spawn_random(),
+        );
+    }
+
+    fn difficulty_id(&self) -> i32 {
+        self.time.difficulty
+    }
+
+    fn clock_ticks(&self) -> i64 {
+        self.time.clock
+    }
+
     fn block_game_rules(&self) -> BlockGameRules {
         self.rules
     }
@@ -293,24 +339,11 @@ pub fn template_entity_entries(
     structure_entity_entries(config, cx, cz, &[], entities).1
 }
 
-/// 区块 `(cx, cz)` 跑 FEATURES 时结构放下的生物：结构件代码直接建的（远古守卫者、女巫小屋的
-/// 女巫和猫、林地府邸的唤魔者 / 卫道士 / 悦灵、海底废墟的溺尸）先依次跑
-/// `finalizeSpawn(STRUCTURE)` 写成实体条目，模板实体（[`template_entity_entries`]）接在后面，
-/// 共用这一区块的区域随机源。末地城的潜影贝官方不跑 `finalizeSpawn`，和游戏层不认识的种类
-/// 一起原样还给调用方（第一项）。
+/// 按结构件实际放置顺序交错处理直接生成的生物和模板实体，共用区块的区域随机源。
+/// 不调用 `finalizeSpawn` 的末地城潜影贝和未识别的类型原样返回在首项。
 ///
-/// 两类在官方是按各结构件 `addFreshEntityWithPassengers` 的先后交错的；这里先结构件生物、后
-/// 模板实体，只在同一区块里两类都有、而且区域随机源要逐位对上时才看得出差别（主世界的区域
-/// 随机源本来就对不上，见 [`region_random`]；下界、末地没有前一类生物）。
-///
-/// The mobs structures place while chunk `(cx, cz)` runs FEATURES. Those
-/// built by piece code (elder guardians, the swamp hut's witch and cat, the
-/// mansion's evokers / vindicators / allays, ocean ruin drowned) run
-/// `finalizeSpawn(STRUCTURE)` in turn and become entries, followed by the
-/// template entities, sharing the chunk's region random. End city shulkers
-/// skip `finalizeSpawn` in vanilla and come back unchanged (first item) with
-/// unmodelled kinds. Vanilla interleaves both kinds in piece order; only a
-/// chunk holding both, with a bit-exact region random, could tell.
+/// Interleave piece-created mobs and template entities in placement order on one
+/// region random. Return end city shulkers and unknown types unchanged in the first list.
 pub fn structure_entity_entries(
     config: &WorldGenConfig,
     cx: i32,
@@ -318,44 +351,80 @@ pub fn structure_entity_entries(
     mobs: &[GeneratedEntity],
     templates: &[PlacedEntity],
 ) -> (Vec<GeneratedEntity>, Vec<Tag>) {
-    let (finalized, kept): (Vec<_>, Vec<_>) = mobs.iter().partition(|mob| {
+    structure_entries_at(config, cx, cz, mobs, templates, GenerationTime::default())
+}
+
+pub(crate) fn structure_entries_at(
+    config: &WorldGenConfig,
+    cx: i32,
+    cz: i32,
+    mobs: &[GeneratedEntity],
+    templates: &[PlacedEntity],
+    time: GenerationTime,
+) -> (Vec<GeneratedEntity>, Vec<Tag>) {
+    let finalize = |mob: &GeneratedEntity| {
         MobType::by_entity_type(mob.entity_type).is_some_and(|kind| kind != MobType::Shulker)
-    });
-    let kept: Vec<GeneratedEntity> = kept.into_iter().copied().collect();
-    if finalized.is_empty() && templates.is_empty() {
-        return (kept, Vec::new());
+    };
+    if templates.is_empty() && !mobs.iter().any(finalize) {
+        return (mobs.to_vec(), Vec::new());
     }
-    let entries: Vec<Tag> = templates
-        .iter()
-        .map(crate::worldgen_entities::template_entity_tag)
-        .collect();
     let built = with_generator(config, |generator| {
         let chunk = ChunkPos::new(cx, cz);
-        let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, TEMPLATE_SALT);
-        let mut ticks = BlockTicks::new();
-        let mut out = Vec::with_capacity(finalized.len() + entries.len());
-        out.extend(
-            finalized
-                .iter()
-                .filter_map(|mob| finalize_structure_mob(&mut level, &mut ticks, mob)),
+        let mut level = RegionLevel::new(
+            config,
+            generator,
+            chunk,
+            FIRST_ENTITY_ID,
+            TEMPLATE_SALT,
+            time,
         );
-        for (template, entry) in templates.iter().zip(&entries) {
-            if !template.finalize {
-                out.push(entry.clone());
-                continue;
+        let mut ticks = BlockTicks::new();
+        ticks.set_time(time.game_time);
+        let mut out = Vec::with_capacity(mobs.len() + templates.len());
+        let mut kept = Vec::new();
+        let mut pending = templates.iter().peekable();
+        for i in 0..=mobs.len() {
+            while let Some(template) = pending.next_if(|t| t.preceding_mobs <= i || i == mobs.len())
+            {
+                let entry = crate::worldgen_entities::template_entity_tag(template);
+                // `finalizeMobs` 关掉的模板（冰屋地下室）不建实体、不取随机数，条目原样写出。
+                // Templates placed without `finalizeMobs` (the igloo basement) build no entity and
+                // draw nothing; the entry is written as is.
+                if !template.finalize {
+                    out.push(entry);
+                    continue;
+                }
+                out.push(finalize_entry(&mut level, &mut ticks, &entry).unwrap_or(entry));
             }
-            out.push(
-                finalize_entry(&mut level, &mut ticks, entry).unwrap_or_else(|| entry.clone()),
-            );
+            if let Some(mob) = mobs.get(i) {
+                if finalize(mob) {
+                    // 府邸标记先取悦灵数量，再逐只初始化，下一件沿用同一随机源。
+                    // Draw the mansion group size before finalizing each allay on the same stream.
+                    let count = if mob.entity_type == mc_bamboo_data::registries::entity_type::ALLAY
+                    {
+                        level.mob_spawn_random().next_int(3) + 1
+                    } else {
+                        1
+                    };
+                    for _ in 0..count {
+                        out.extend(finalize_structure_mob(&mut level, &mut ticks, mob));
+                    }
+                } else {
+                    kept.push(*mob);
+                }
+            }
         }
-        Ok(out)
+        Ok((kept, out))
     });
-    match built {
-        Ok(out) => (kept, out),
-        // 生成器建不出来时（不会发生）退回旧做法：模板条目原样、结构件生物不 finalize。
-        // Should the generator fail (it does not), fall back to the old path.
-        Err(_) => (mobs.to_vec(), entries),
-    }
+    built.unwrap_or_else(|_| {
+        (
+            mobs.to_vec(),
+            templates
+                .iter()
+                .map(crate::worldgen_entities::template_entity_tag)
+                .collect(),
+        )
+    })
 }
 
 /// 结构件代码建的一只生物：`create(STRUCTURE)` → 持久 / 满血 →
@@ -373,6 +442,9 @@ fn finalize_structure_mob(
     let kind = MobType::by_entity_type(mob.entity_type)?;
     let (x, y, z) = mob.pos;
     let at = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+    // 只有女巫小屋直接生成猫，变种池仍须取一次 nextInt(1)。
+    // Only huts create a cat in piece code. Its singleton variant pool still draws nextInt(1).
+    level.hut_cat = kind == MobType::Cat;
     let uid = {
         let mut world = World::new(level, ticks);
         let mut entity = world.prepare_entity(Entity::by_mob_type(kind, at));
@@ -389,24 +461,11 @@ fn finalize_structure_mob(
             }
         });
         spawn::finalize_spawn(&mut world, kind, &mut entity, SpawnReason::Structure);
-        if kind == MobType::Cat {
-            // 结构件直接建的猫只有女巫小屋那一只。`cat_variant/all_black` 的生成条件里
-            // `#cats_spawn_as_black`（女巫小屋）的优先级是 1，高过其余所有花色，所以官方小屋里
-            // 的猫必定是黑猫；猫的 `finalize_spawn` 不查结构，这里照数据补上。
-            // The only cat piece code builds is the swamp hut's. `all_black` has
-            // the structure condition `#cats_spawn_as_black` at priority 1, above
-            // every other variant, so vanilla's hut cat is always black; the cat's
-            // `finalize_spawn` does not look at structures, so set it here.
-            if let Some(black) =
-                mc_bamboo_blocks::entity::mob::cat::variant_id("minecraft:all_black")
-            {
-                entity.with_mob(|_, mob| mob.cat.variant = black);
-            }
-        }
         let uid = world.add_prepared_entity(entity);
         world.finish_jockeys(uid);
         uid
     };
+    level.hut_cat = false;
     let top = topmost_vehicle(&level.entities, uid);
     let tag = level.entry(top);
     for uid in level.entities.ids() {
@@ -496,8 +555,9 @@ pub(crate) fn generation_spawn_rows(
     spawned: &[GenerationSpawn],
     spawn_monsters: bool,
     first_uid: EntityUid,
+    time: GenerationTime,
 ) -> Vec<EntityRow> {
-    let mut level = RegionLevel::new(config, generator, chunk, first_uid, SPAWN_SALT);
+    let mut level = RegionLevel::new(config, generator, chunk, first_uid, SPAWN_SALT, time);
     spawn_generation_mobs(&mut level, spawned, spawn_monsters);
     level
         .entities
@@ -517,7 +577,14 @@ pub fn generation_spawn_entries(
     spawn_monsters: bool,
 ) -> Result<Vec<Tag>, String> {
     with_generator(config, |generator| {
-        let mut level = RegionLevel::new(config, generator, chunk, FIRST_ENTITY_ID, SPAWN_SALT);
+        let mut level = RegionLevel::new(
+            config,
+            generator,
+            chunk,
+            FIRST_ENTITY_ID,
+            SPAWN_SALT,
+            GenerationTime::default(),
+        );
         let roots = spawn_generation_mobs(&mut level, spawned, spawn_monsters);
         Ok(roots
             .into_iter()
@@ -577,6 +644,238 @@ mod tests {
     use super::*;
     use crate::world_options::LevelType;
 
+    #[test]
+    fn template_and_direct_mobs_share_placement_order() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(42);
+        let direct = GeneratedEntity {
+            entity_type: entity_type::IRON_GOLEM,
+            pos: (2, 65, 2),
+            persistence_required: true,
+            full_health: false,
+        };
+        let mut middle = PlacedEntity {
+            preceding_mobs: 1,
+            finalize: true,
+            block_pos: direct.pos,
+            x: 2.5,
+            y: 65.,
+            z: 2.5,
+            y_rot: 0.,
+            x_rot: 0.,
+            raw_y_rot: 0.,
+            tag: Tag::Compound(vec![
+                ("id".into(), Tag::String("minecraft:iron_golem".into())),
+                ("PersistenceRequired".into(), Tag::Byte(1)),
+                ("anger_end_time".into(), Tag::Long(0)),
+            ]),
+        };
+        let last = GeneratedEntity {
+            pos: (4, 65, 4),
+            ..direct
+        };
+        let reference = structure_entity_entries(&config, 0, 0, &[direct, direct, last], &[]).1;
+        let mixed =
+            |template| structure_entity_entries(&config, 0, 0, &[direct, last], &[template]).1;
+        assert_eq!(mixed(middle.clone()), reference);
+        middle.finalize = false;
+        let unfinalized = mixed(middle);
+        assert!(!summary(&unfinalized[1]).contains("bonus=true"));
+        assert_eq!(
+            unfinalized[2],
+            structure_entity_entries(&config, 0, 0, &[direct, last], &[]).1[1]
+        );
+    }
+
+    #[test]
+    fn structure_mobs_draw_from_the_region_source_without_reseeding() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(42);
+        with_generator(&config, |generator| {
+            let mut ticks = BlockTicks::new();
+            let mut level = RegionLevel::new(
+                &config,
+                generator,
+                ChunkPos::new(-71, -16),
+                FIRST_ENTITY_ID,
+                TEMPLATE_SALT,
+                GenerationTime::default(),
+            );
+            let expected = generator.region_random_at(-71, -16);
+            assert!(matches!(expected, Random::Xoroshiro(_)));
+            for i in 0..3 {
+                let mob = GeneratedEntity {
+                    entity_type: entity_type::ELDER_GUARDIAN,
+                    pos: (-1136 + i, 50, -256),
+                    persistence_required: true,
+                    full_health: true,
+                };
+                let entry = finalize_structure_mob(&mut level, &mut ticks, &mob).unwrap();
+                let bonus =
+                    (expected.next_double() - expected.next_double()) * 0.114_850_000_000_000_01;
+                let left = expected.next_float() < 0.05;
+                assert_eq!(
+                    field(&entry, "LeftHanded"),
+                    Some(&Tag::Byte(i8::from(left)))
+                );
+                assert_eq!(follow_bonus(&entry), Some(&Tag::Double(bonus)));
+            }
+            assert_eq!(level.mob_spawn_random().next_long(), expected.next_long());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn structure_camel_pose_uses_elapsed_ticks_independently_of_daylight() {
+        let camel = GeneratedEntity {
+            entity_type: mc_bamboo_data::registries::entity_type::CAMEL,
+            pos: (2, 64, 3),
+            persistence_required: true,
+            full_health: true,
+        };
+        let (_, entries) = structure_entries_at(
+            &overworld(101),
+            0,
+            0,
+            &[camel],
+            &[],
+            GenerationTime {
+                game_time: 12345,
+                clock: 96000,
+                ..Default::default()
+            },
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(field(&entries[0], "LastPoseTick"), Some(&Tag::Long(12292)));
+    }
+
+    #[test]
+    fn mixed_structure_pieces_keep_their_placement_and_random_order() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = overworld(101);
+        let piece = GeneratedEntity {
+            entity_type: entity_type::ELDER_GUARDIAN,
+            pos: (2, 50, 3),
+            persistence_required: true,
+            full_health: true,
+        };
+        let template = |preceding_mobs| PlacedEntity {
+            preceding_mobs,
+            finalize: true,
+            block_pos: (1, 50, 1),
+            x: 1.5,
+            y: 50.0,
+            z: 1.5,
+            y_rot: 0.0,
+            x_rot: 0.0,
+            raw_y_rot: 0.0,
+            tag: Tag::Compound(vec![(
+                "id".into(),
+                Tag::String("minecraft:guardian".into()),
+            )]),
+        };
+        let (kept, entries) = structure_entity_entries(
+            &config,
+            0,
+            0,
+            &[piece; 2],
+            &[template(0), template(1), template(1)],
+        );
+        assert!(kept.is_empty());
+        let elder = "minecraft:elder_guardian";
+        let guard = "minecraft:guardian";
+        assert_eq!(
+            entries.iter().map(|e| string(e, "id")).collect::<Vec<_>>(),
+            [guard, elder, guard, guard, elder]
+        );
+        with_generator(&config, |generator| {
+            let random = generator.region_random_at(0, 0);
+            for entry in &entries {
+                let amount =
+                    (random.next_double() - random.next_double()) * 0.114_850_000_000_000_01;
+                assert_eq!(follow_bonus(entry), Some(&Tag::Double(amount)));
+                assert_eq!(
+                    field(entry, "LeftHanded"),
+                    Some(&Tag::Byte(i8::from(random.next_float() < 0.05)))
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn hard_nether_spawn_equipment_uses_the_enchantment_provider() {
+        use mc_bamboo_data::registries::entity_type;
+        let config = nether(42);
+        let mobs = (0..64)
+            .map(|i| GeneratedEntity {
+                entity_type: entity_type::ZOMBIFIED_PIGLIN,
+                pos: (i % 16, 65, i / 16),
+                persistence_required: true,
+                full_health: false,
+            })
+            .collect::<Vec<_>>();
+        let enchanted = |time| {
+            let (_, entries) = structure_entries_at(&config, 0, 0, &mobs, &[], time);
+            assert_eq!(entries.len(), mobs.len());
+            entries
+                .iter()
+                .filter(|entry| {
+                    field(entry, "equipment")
+                        .and_then(|gear| field(gear, "mainhand"))
+                        .and_then(|stack| field(stack, "components"))
+                        .and_then(|components| field(components, "minecraft:enchantments"))
+                        .is_some()
+                })
+                .count()
+        };
+        assert_eq!(enchanted(GenerationTime::default()), 0);
+        assert!(
+            enchanted(GenerationTime {
+                difficulty: 3,
+                clock: 1_920_000,
+                ..Default::default()
+            }) > 0
+        );
+    }
+
+    #[test]
+    fn generation_difficulty_uses_overworld_time_and_zero_inhabited_ticks() {
+        use mc_bamboo_blocks::entity::ctx::BlockView;
+        for (config, clock, difficulty, expected) in [
+            (overworld(3), 0, 2, 1.5),
+            (overworld(3), 0, 3, 2.25),
+            (overworld(3), 68 * 24_000, 3, 3.0),
+            (nether(3), 68 * 24_000, 3, 3.75),
+            (nether(3), 68 * 24_000, 0, 0.0),
+        ] {
+            with_generator(&config, |generator| {
+                let mut level = RegionLevel::new(
+                    &config,
+                    generator,
+                    ChunkPos::new(0, 0),
+                    FIRST_ENTITY_ID,
+                    SPAWN_SALT,
+                    GenerationTime {
+                        difficulty,
+                        clock,
+                        ..Default::default()
+                    },
+                );
+                let mut ticks = BlockTicks::new();
+                let world = World::new(&mut level, &mut ticks);
+                assert_eq!(
+                    BlockView::effective_difficulty(&world, BlockPos::new(1, 64, 1)),
+                    expected
+                );
+                Ok(())
+            })
+            .unwrap();
+        }
+    }
+
     /// 下界的生成配置（带结构）。 A nether generation config with structures.
     fn nether(seed: i64) -> WorldGenConfig {
         WorldGenConfig {
@@ -595,6 +894,22 @@ mod tests {
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, value)| value)
+    }
+
+    fn follow_bonus(tag: &Tag) -> Option<&Tag> {
+        let Tag::List(attributes) = field(tag, "attributes")? else {
+            return None;
+        };
+        let range = attributes
+            .iter()
+            .find(|attr| string(attr, "id") == "minecraft:follow_range")?;
+        let Tag::List(modifiers) = field(range, "modifiers")? else {
+            return None;
+        };
+        let bonus = modifiers
+            .iter()
+            .find(|modifier| string(modifier, "id") == "minecraft:random_spawn_bonus")?;
+        field(bonus, "amount")
     }
 
     fn string(tag: &Tag, key: &str) -> String {
@@ -742,6 +1057,7 @@ mod tests {
                         &spawned,
                         spawn_monsters,
                         FIRST_ENTITY_ID,
+                        GenerationTime::default(),
                     );
                     let mobs: Vec<(EntityUid, Option<EntityUid>, Mob)> = rows
                         .into_iter()

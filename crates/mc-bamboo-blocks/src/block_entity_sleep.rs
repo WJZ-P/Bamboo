@@ -649,7 +649,7 @@ fn machine_snapshot(level: &TestLevel) -> Vec<String> {
 }
 
 /// 官方 `PotionContents.createItemStack(Items.POTION, Potions.WATER)`。
-fn water_bottle() -> ItemStack {
+pub(crate) fn water_bottle() -> ItemStack {
     let mut patch = ComponentPatch::new();
     patch.put(
         kinds::POTION_CONTENTS,

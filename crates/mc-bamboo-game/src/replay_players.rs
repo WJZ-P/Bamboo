@@ -30,7 +30,7 @@ pub struct ReplayPlayerSetup {
 }
 
 #[derive(Clone, Default)]
-struct Capture(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Capture(Arc<Mutex<Vec<u8>>>);
 
 impl crate::inbound::PlayerSink for Capture {
     fn send(&mut self, frames: crate::outgoing::Outgoing) -> bool {
@@ -859,8 +859,14 @@ impl ReplayPlayers {
         let Some((_, capture)) = self.captures.iter().find(|(id, _)| id.0 == target) else {
             return Vec::new();
         };
+        capture.take_packets()
+    }
+}
+
+impl Capture {
+    pub(crate) fn take_packets(&self) -> Vec<Vec<u8>> {
         let bytes = std::mem::take(
-            &mut *capture
+            &mut *self
                 .0
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),

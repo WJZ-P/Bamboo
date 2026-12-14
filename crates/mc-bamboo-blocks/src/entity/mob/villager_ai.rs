@@ -4,15 +4,15 @@
 //! 农民的 `WORK` 包里 `WorkAtComposter`、`HarvestFarmland`（权重 2）和 `UseBonemeal`
 //! （权重 4）与其余职业（`WorkAtPoi`、权重 5 和 7）不同，所以拆出单独模板。
 //!
-//! 期 3 完整挂载全部 11 个包的结构表（优先级、活动、类名、入口条件、退出清理记忆）和
-//! 9 个传感器，并真实现核心移动、恐慌、冷静、日程切换、袭击随机数抽取与环顾；其余
-//! POI / 职业 / 睡觉 / 繁殖 / 交易行为先以 [`Stub`] 占位，第 4 期起逐项接通。
+//! 挂载全部 11 个包的结构表（优先级、活动、类名、入口条件、退出清理记忆）和 9 个传感器；
+//! 核心移动、恐慌、冷静、日程切换、袭击、POI、职业、睡觉、繁殖、交易、开门、展示交易物、
+//! 送礼、小孩玩耍和分食物都按官方行为类实现。
 //!
 //! Villager brain: vanilla `Villager.BRAIN_PROVIDER` and the 11 packages of
 //! `VillagerGoalPackages`. Three cached `BrainTemplate`s cover baby, default adult and
-//! farmer adult villagers. Phase 3 mounts the complete structure table and 9 sensors,
-//! implements the core movement, panic, calm-down, schedule, raid RNG and look
-//! behaviours, and stubs Phase 4+ behaviours via [`Stub`].
+//! farmer adult villagers. The complete structure table and 9 sensors are mounted, and
+//! movement, panic, calm-down, schedule, raid, POI, profession, sleep, breeding, trading,
+//! doors, showing trades, gifts, child play and food sharing follow the vanilla classes.
 
 use std::collections::BTreeMap;
 
@@ -609,9 +609,9 @@ impl Default for GiftState {
     }
 }
 
-/// 村民专属行为与未接通占位。
+/// 村民专属行为。
 ///
-/// Villager-specific behaviours and remaining placeholders.
+/// Villager-specific behaviours.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Behavior {
     /// `VillagerPanicTrigger`：`Behavior(60, 60)`，受伤或身边有敌对时切到 `PANIC`。
@@ -1592,7 +1592,7 @@ pub(super) fn trigger_stroll_around_poi(
     next_ok_start: &mut i64,
     cx: &mut Cx,
 ) -> bool {
-    let Some(gp) = cx.memories.global_pos(memory).cloned() else {
+    let Some(gp) = cx.memories.global_pos(memory) else {
         return false;
     };
     if gp.dimension != cx.dimension_key()
@@ -1999,7 +1999,8 @@ fn bonemeal_tick(state: &mut UseBonemealState, cx: &mut Cx) {
         && bonemeal_valid_pos(cx.ctx.blocks(), pos)
     {
         cx.mob.villager.inventory.shrink_slot(slot_idx, 1);
-        cx.ctx.emit(Command::GrowCrop { pos }, cx.me);
+        let slot = slot_idx;
+        cx.ctx.emit(Command::GrowCrop { pos, slot }, cx.me);
         state.crop_pos = pick_bonemeal_target(cx);
         set_bonemeal_crop_target(state.crop_pos, cx);
         state.next_work_cycle = cx.time + 40;
@@ -2216,24 +2217,16 @@ fn trigger_inside_brownian_walk(speed: f32, cx: &mut Cx) -> bool {
 }
 
 fn trigger_meet_gate(state: &mut MeetGateState, cx: &mut Cx) -> bool {
-    // `ShufflingList.shuffle` 洗出两个触发（StrollAroundPoi w2、SocializeAtBell w2）的顺序，
-    // 先命中的那个停止。
+    // 两个行为都只要求 WALK_TARGET 已注册。有目标也能改道，闲逛冷却中仍算触发。
+    // Both behaviors require a registered walk target. They may redirect a walk,
+    // and strolling on cooldown still counts as a successful trigger.
     let socialize_first = shuffle_first(&mut state.order, &mut state.random, [2, 2]) == 1;
-    if socialize_first {
-        if trigger_socialize_at_bell(cx) {
-            return true;
-        }
-        if !cx.memories.has(WalkTarget) && cx.memories.has(MeetingPoint) {
-            let _ = trigger_stroll_around_poi(MeetingPoint, 0.4, 40, &mut state.stroll_next_ok, cx);
-        }
-    } else {
-        if !cx.memories.has(WalkTarget)
-            && cx.memories.has(MeetingPoint)
-            && trigger_stroll_around_poi(MeetingPoint, 0.4, 40, &mut state.stroll_next_ok, cx)
-        {
-            return true;
-        }
-        let _ = trigger_socialize_at_bell(cx);
+    if socialize_first && trigger_socialize_at_bell(cx) {
+        return true;
+    }
+    let strolled = trigger_stroll_around_poi(MeetingPoint, 0.4, 40, &mut state.stroll_next_ok, cx);
+    if !socialize_first && !strolled {
+        trigger_socialize_at_bell(cx);
     }
     true
 }
@@ -2456,7 +2449,7 @@ fn trigger_socialize_at_bell(cx: &mut Cx) -> bool {
     {
         return false;
     }
-    let Some(gp) = cx.memories.global_pos(MeetingPoint).cloned() else {
+    let Some(gp) = cx.memories.global_pos(MeetingPoint) else {
         return false;
     };
     if cx.level_next_int(100) != 0 {
@@ -2824,6 +2817,16 @@ fn trigger_acquire_poi(state: &mut AcquirePoiState, cx: &mut Cx) -> bool {
     true
 }
 
+#[inline]
+fn refuses_career(me: &crate::entity::Entity, previous: i32, proposed: i32) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::CAREER)
+        && hooks::detached(
+            Subject::of(me, super::MobType::Villager.entity_type()),
+            EntityEvent::Career(previous, proposed),
+        )
+}
+
 fn trigger_assign_profession(cx: &mut Cx) -> bool {
     let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned() else {
         return false;
@@ -2831,18 +2834,25 @@ fn trigger_assign_profession(cx: &mut Cx) -> bool {
     if !closer_to_center_than(gp.pos, cx.me.position, 2.0) {
         return false;
     }
-    cx.memories.erase(PotentialJobSite);
-    cx.memories.set(JobSite, MemoryValue::GlobalPos(gp.clone()));
-    cx.mob.events.push(MobEvent::EntityEvent { event: 14 });
     let none_id = facts::profession_id(facts::NONE_PROFESSION).unwrap_or(0);
-    if cx.mob.villager.profession != none_id {
-        return true;
-    }
-    if gp.dimension == cx.dimension_key()
-        && let Some(poi_kind) = cx.ctx.blocks().poi_type_at(gp.pos)
-        && let Some(new_prof) = villager::profession_for_poi(poi_kind)
+    let next = if cx.mob.villager.profession == none_id && gp.dimension == cx.dimension_key() {
+        cx.ctx
+            .blocks()
+            .poi_type_at(gp.pos)
+            .and_then(villager::profession_for_poi)
+    } else {
+        None
+    };
+    if let Some(prof) = next
+        && refuses_career(cx.me, none_id, prof)
     {
-        cx.mob.villager.set_profession(new_prof);
+        return false;
+    }
+    cx.memories.erase(PotentialJobSite);
+    cx.memories.set(JobSite, MemoryValue::GlobalPos(gp));
+    cx.mob.events.push(MobEvent::EntityEvent { event: 14 });
+    if let Some(prof) = next {
+        cx.mob.villager.set_profession(prof);
         cx.request_brain_refresh();
     }
     true
@@ -3020,6 +3030,7 @@ fn can_other_villager_reach(
         ..EvaluatorFlags::default()
     };
     let request = PathRequest {
+        fly_start: None,
         mob: PathMob {
             position: other.position,
             on_ground: other.on_ground,
@@ -3048,6 +3059,9 @@ fn trigger_reset_profession(cx: &mut Cx) -> bool {
     let prof = cx.mob.villager.profession;
     if prof != none_id && prof != nitwit_id && cx.mob.villager.xp == 0 && cx.mob.villager.level <= 1
     {
+        if refuses_career(cx.me, prof, none_id) {
+            return false;
+        }
         cx.mob.villager.set_profession(none_id);
         cx.request_brain_refresh();
         true
@@ -5239,6 +5253,27 @@ mod tests {
 
     /// 受伤触发 `VillagerPanicTrigger` 立即切到 `PANIC` 并清理旧移动/注视记忆；
     /// 伤害消失后 `VillagerCalmDown` 切回日程活动。
+    #[test]
+    fn profession_veto_filters_assignment_and_loss() {
+        use crate::entity::{
+            Entity,
+            hooks::{CAREER, testing},
+        };
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, CAREER, true);
+        let mut ticks = crate::BlockTicks::new();
+        let world = crate::World::new(&mut level, &mut ticks);
+        let entity = Entity::by_mob_type(
+            crate::entity::mob::MobType::Villager,
+            mc_bamboo_core::Vec3::default(),
+        );
+        world.level().entity_hooks().scope(|| {
+            assert!(refuses_career(&entity, 0, 1));
+            assert!(refuses_career(&entity, 1, 0));
+        });
+        assert_eq!(testing::seen(&sink), ["career", "career"]);
+    }
+
     #[test]
     fn panic_trigger_and_calm_down_switch_activities() {
         let mut level = TestLevel::new();

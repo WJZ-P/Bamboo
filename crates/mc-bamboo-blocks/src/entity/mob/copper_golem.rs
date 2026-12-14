@@ -405,9 +405,9 @@ impl Behavior {
         false
     }
 
-    /// `checkExtraStartConditions`：`!isLeashed`（拴绳未建模）。
+    /// `checkExtraStartConditions`：`!isLeashed`。
     pub(super) fn extra_start(&mut self, cx: &mut Cx) -> bool {
-        cx.mob.mob_type == MobType::CopperGolem
+        cx.mob.mob_type == MobType::CopperGolem && !super::leash::is_leashed(&*cx.mob)
     }
 
     /// `start`：`GroundPathNavigation.setCanPathToTargetsBelowSurface(true)`。
@@ -555,11 +555,13 @@ pub(crate) fn apply_statue(
     // `createStatue` copies the golem's custom name into the statue's components.
     let custom_name = me.kind.mob().and_then(|mob| mob.custom_name.clone());
     world.set_statue_custom_name(pos, custom_name);
+    let source = world
+        .drop_source(|| crate::entity::hooks::Subject::of(me, MobType::CopperGolem.entity_type()));
     if let Some(mob) = me.kind.mob_mut() {
         for slot in [EquipmentSlot::MainHand, EquipmentSlot::Saddle] {
             let stack = mob.equipment.get(slot).clone();
             if !stack.is_empty() {
-                world.spawn_at_location(me.position, stack);
+                world.drop_from_snapshot(source, me.position, stack);
                 mob.equipment.set(slot, ItemStack::empty());
             }
         }
@@ -825,7 +827,11 @@ fn take_antenna(mob: &mut Mob) -> ItemStack {
 /// `shear(level, BLOCKS, item)`. The shear sound plays at the golem; taking the antenna emits
 /// `UNEQUIP` unless it is the first tick; the antenna drops 1.5 blocks up. The dispenser
 /// emits the `SHEAR` game event at the block centre afterwards.
-pub(crate) fn dispense_shear(world: &mut crate::world::World, entity: &mut Entity) {
+pub(crate) fn dispense_shear(
+    world: &mut crate::world::World,
+    entity: &mut Entity,
+    drops: Option<Vec<ItemStack>>,
+) {
     let Some((antenna, first_tick)) = entity.with_mob(|me, mob| {
         super::interact::shear_sound(world, mob, me, SHEAR_SOUND, true);
         (take_antenna(mob), me.first_tick)
@@ -840,10 +846,12 @@ pub(crate) fn dispense_shear(world: &mut crate::world::World, entity: &mut Entit
             None,
         );
     }
-    world.spawn_at_location(
-        entity.position.add(Vec3::new(0.0, SHEAR_DROP_HEIGHT, 0.0)),
-        antenna,
-    );
+    // 剪毛事件给了掉落时按它掉（可能清空或换掉），否则掉天线。
+    // The shear event's drops, possibly cleared or replaced, else the antenna.
+    let at = entity.position.add(Vec3::new(0.0, SHEAR_DROP_HEIGHT, 0.0));
+    for stack in drops.unwrap_or_else(|| vec![antenna]) {
+        world.drop_from_entity(entity, at, stack);
+    }
 }
 
 /// `CopperGolem.thunderHit`：同一道闪电只处理一次，非 `UNAFFECTED` 时退一级氧化。
@@ -1176,6 +1184,48 @@ mod transport_tests {
         entity
     }
 
+    /// `TransportItemsBetweenContainers.checkExtraStartConditions` 要求 `!isLeashed()`：
+    /// 拴着的铜傀儡不开始搬运。没拴时它开始搬运、附近找不到箱子，于是进 140 刻冷却；
+    /// 拴着时一直不开始，冷却也就一直没有。
+    ///
+    /// `checkExtraStartConditions` requires `!isLeashed()`. A free golem starts, finds no
+    /// container and enters the 140-tick cooldown; a leashed one never starts, so the
+    /// cooldown never appears.
+    #[test]
+    fn a_leashed_golem_does_not_start_transporting() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        // 第一刻 `customServerAiStep` 才把活动切到 `IDLE`，所以每次跑两刻。
+        // The first `customServerAiStep` switches to `IDLE`, so run two ticks each time.
+        let cooled_down = |leashed: bool, world: &mut World| {
+            let mut entity = golem(crate::entity::FIRST_ENTITY_ID);
+            entity
+                .with_mob(|me, mob| {
+                    if leashed {
+                        mob.leash = Some(super::super::leash::LeashData::new(
+                            5,
+                            super::super::leash::LeashDelayed::Entity([7; 16]),
+                        ));
+                    }
+                    let mut ctx = ctx::PreciseCtx::new(world, me.id);
+                    custom_server_ai_step(me, mob, &mut ctx);
+                    custom_server_ai_step(me, mob, &mut ctx);
+                    let brain = mob.brain.as_ref().expect("copper golems have a brain");
+                    brain.memories.has(MemoryType::TransportItemsCooldownTicks)
+                })
+                .expect("a copper golem is a mob")
+        };
+        assert!(
+            cooled_down(false, &mut world),
+            "a free golem starts and cools down"
+        );
+        assert!(
+            !cooled_down(true, &mut world),
+            "a leashed golem never starts"
+        );
+    }
+
     /// 两条取物命令冲突时按 uid 顺序落地：先到的拿走，后到的读到空箱子，什么都不做。
     #[test]
     fn conflicting_pickups_are_first_come_first_served() {
@@ -1384,7 +1434,11 @@ mod shear_tests {
         let golem = world.spawn_entity(with_poppy());
         world.drain_effects();
         let front = BlockPos::new(1, 64, 0);
-        assert!(world.shear_for_dispenser(front, &ItemStack::new(items::SHEARS, 1)));
+        assert!(world.shear_for_dispenser(
+            BlockPos::new(0, 64, 0),
+            front,
+            &ItemStack::new(items::SHEARS, 1)
+        ));
         let entity = world.entity(golem).expect("铜傀儡还在");
         let mob = entity.kind.mob().expect("铜傀儡");
         assert!(world.drain_effects().contains(&crate::Effect::EntitySound(
@@ -1406,6 +1460,10 @@ mod shear_tests {
             vec![(Vec3::new(1.5, 65.5, 0.5), ItemStack::new(items::POPPY, 1))]
         );
         // 没有天线了：再剪什么都不做。
-        assert!(!world.shear_for_dispenser(front, &ItemStack::new(items::SHEARS, 1)));
+        assert!(!world.shear_for_dispenser(
+            BlockPos::new(0, 64, 0),
+            front,
+            &ItemStack::new(items::SHEARS, 1)
+        ));
     }
 }

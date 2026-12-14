@@ -1504,6 +1504,88 @@ fn entity_sounds_follow_the_entity_and_skip_the_excepted_player() {
     assert!(received(3).is_empty(), "正好 32 格听不到（严格小于）");
 }
 
+#[test]
+fn attached_sounds_follow_the_mob_but_use_range_and_player_exclusion() {
+    use mc_bamboo_blocks::entity::mob::MobEvent;
+    use mc_bamboo_data::sounds;
+    use mc_bamboo_protocol::packet::play::SoundEntity;
+    let mut region = Region::new(2, 20, false);
+    let mut sinks = BTreeMap::new();
+    for (id, x) in [(1, 0.5), (2, 16.4), (3, 16.5), (4, 32.5)] {
+        let sink = Arc::new(Mutex::new(Vec::new()));
+        region
+            .links
+            .add(PlayerId(id), Box::new(RecordingSink(sink.clone())));
+        region.insert_player(player(id, x, 0.5, 2));
+        sinks.insert(id, sink);
+    }
+    let uid = mc_bamboo_blocks::entity::FIRST_ENTITY_ID;
+    let position = Vec3::new(0.5, -60.0, 0.5);
+    let mut expected = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut global = crate::global::Global::default();
+    let seeds = mc_bamboo_blocks::LevelRandom::new(42);
+    region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(42);
+    for (sound, source, volume, except, audience) in [
+        (
+            "minecraft:item.dye.use",
+            sounds::PLAYERS,
+            1.0,
+            Some(1),
+            &[2][..],
+        ),
+        (
+            "minecraft:entity.allay.item_given",
+            sounds::NEUTRAL,
+            2.0,
+            Some(1),
+            &[2, 3],
+        ),
+        (
+            "minecraft:entity.sheep.shear",
+            sounds::PLAYERS,
+            1.0,
+            None,
+            &[1, 2],
+        ),
+    ] {
+        let event = MobEvent::EntitySound(mc_bamboo_blocks::level::EntitySound {
+            volume,
+            except,
+            ..mc_bamboo_blocks::level::EntitySound::new(
+                uid,
+                position,
+                sounds::sound_event(sound),
+                source,
+            )
+        });
+        send_mob_events(
+            &mut crate::global_port::GlobalPort::Direct(&mut global),
+            &mut region,
+            &[(uid, vec![event])],
+        );
+        let bytes = encode_frames(&SoundEntity {
+            sound: i32::from(sounds::sound_event(sound)),
+            inline: None,
+            source,
+            entity_id: uid,
+            volume,
+            pitch: 1.0,
+            seed: seeds.source().next_long(),
+        });
+        for &id in audience {
+            expected[id - 1].extend_from_slice(&bytes);
+        }
+    }
+    region.links.flush();
+    for (id, sink) in sinks {
+        assert_eq!(
+            *sink.lock().unwrap(),
+            expected[id as usize - 1],
+            "viewer {id}"
+        );
+    }
+}
+
 /// 从致死伤害到两个玩家连接的完整聊天帧。
 /// Follow lethal damage through to the complete chat frame on both connections.
 #[test]
@@ -1793,7 +1875,6 @@ fn passenger_list_changes_send_exactly_one_set_passengers() {
     let mut tracked = TrackedEntity::new(&snapshot);
     tracked.seen_by.insert(PlayerId(1));
     // 从「空名单」到「玩家 + 生物」：发一次，内容含两份乘客。
-    tracked.last_passengers.clear();
     send_changes(&snapshot, &mut tracked, &mut links, &mut Vec::new());
     links.flush();
     let bytes = sink.0.lock().unwrap().clone();
@@ -2662,6 +2743,43 @@ fn outside_pushes_sync_between_update_intervals() {
     );
     push(&mut pair, uid, true);
     assert!(motion_sent(&mut pair), "a counted push syncs at once");
+}
+
+#[test]
+fn late_bat_knockback_reaches_the_next_tracking_pass_once() {
+    use mc_bamboo_blocks::entity::{Entity, mob::MobType};
+    let mut pair = Pair::new(2, &[(1, 0.5, 0.5, 2)]);
+    pair.settle_chunks();
+    let uid = pair.spawn_entity(Entity::by_mob_type(
+        MobType::Bat,
+        Vec3::new(1.5, -60.0, 0.5),
+    ));
+    pair.step();
+    pair.step();
+    let movement = Vec3::new(0.25, 0.4, -0.5);
+    pair.edit(uid, |entity| {
+        entity.delta = movement;
+        entity.kind.mob_mut().unwrap().knockback_sync = true;
+    });
+    assert_eq!(
+        pair.step().0[0].1,
+        encode_frames(&SetEntityMotion {
+            entity_id: uid,
+            movement
+        })
+    );
+    assert!(
+        !pair
+            .new
+            .entities
+            .get(uid)
+            .unwrap()
+            .kind
+            .mob()
+            .unwrap()
+            .knockback_sync
+    );
+    assert!(pair.step().0[0].1.is_empty());
 }
 
 #[test]

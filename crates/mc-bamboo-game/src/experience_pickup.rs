@@ -31,6 +31,7 @@ pub(crate) fn repair_player_items(
     player: &mut Player,
     amount: i32,
     changed: &mut Vec<usize>,
+    listener: Option<(&crate::plugin::IslandPlugins, i32)>,
 ) -> i32 {
     let mut candidates = Vec::new();
     for slot in EQUIPMENT_SLOTS {
@@ -59,7 +60,7 @@ pub(crate) fn repair_player_items(
     // `Util.getRandom` draws one `nextInt(size)` whenever the list is not empty,
     // even if the pickup cooldown later rejects the touch.
     let chosen = candidates[player.random.next_int_bounded(candidates.len() as i32) as usize];
-    let Some(stack) = player.inventory.equipment_mut(chosen) else {
+    let Some(stack) = player.inventory.equipment(chosen) else {
         return amount;
     };
     let mut patch = stack.patch();
@@ -74,9 +75,19 @@ pub(crate) fn repair_player_items(
     // `EnchantmentHelper.modifyDurabilityToRepairFromXp`：物品上的每个附魔都跑一遍。
     // `EnchantmentHelper.modifyDurabilityToRepairFromXp`: every enchantment on the item runs.
     let repair_amount = repair_from_xp(stack, amount);
-    let repair = repair_amount.min(damage);
-    if repair > 0 {
-        let updated = damage.wrapping_sub(repair).clamp(0, max_damage);
+    let original = repair_amount.min(damage);
+    if original > 0 {
+        let mut repair = original;
+        if let Some((local, orb)) = listener
+            && (crate::plugin::mend(local, player, orb, chosen, stack.item, amount, &mut repair)
+                || repair == 0)
+        {
+            return amount;
+        }
+        let Some(stack) = player.inventory.equipment_mut(chosen) else {
+            return amount;
+        };
+        let updated = damage.wrapping_sub(repair).clamp(0, max_damage.max(0));
         if updated == 0 {
             patch.put(kinds::DAMAGE, PatchEntry::Removed);
         } else {
@@ -96,8 +107,13 @@ pub(crate) fn repair_player_items(
                 .wrapping_mul(amount)
                 .wrapping_div(repair_amount.max(1)),
         );
+        // 缩小修补量时把余数给玩家，避免整除后经验不减而反复抽中同一格。
+        // Return the balance on a reduced repair. Integer rounding can leave all XP and the same candidate.
+        if repair < original {
+            return leftover;
+        }
         if leftover > 0 {
-            return repair_player_items(player, leftover, changed);
+            return repair_player_items(player, leftover, changed, listener);
         }
     }
     0
@@ -136,10 +152,16 @@ pub(crate) fn pickup_orb(region: &mut Region, id: PlayerId, uid: i32) {
     // `LivingEntity.take` 的配对包：看得见这颗球的玩家和拾取者本人都收到。
     entity_tracking::broadcast_take(region, uid, id, 1);
     let mut changed = Vec::new();
+    let listener = if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_ITEM_MEND) != 0 {
+        region.plugins.as_deref().map(|local| (local, uid))
+    } else {
+        None
+    };
     let points = repair_player_items(
         region.players.get_mut(&id).expect("玩家还在"),
         value,
         &mut changed,
+        listener,
     );
     if points > 0 {
         crate::experience::Change::AddPoints(points).on_player(region, id);
@@ -151,7 +173,11 @@ pub(crate) fn pickup_orb(region: &mut Region, id: PlayerId, uid: i32) {
     }
     // 官方在加经验之后才减 `count`。
     // Official decrements `count` after awarding the experience.
-    region.entities.with_mut(uid, |entity| {
+    if region.edit_entity(uid, |entity| {
         let _ = take_orb(entity);
-    });
+        entity.removed
+    }) == Some(true)
+    {
+        entity_tracking::remove_tracked(region, uid);
+    }
 }

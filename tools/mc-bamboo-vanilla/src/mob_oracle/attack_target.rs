@@ -48,7 +48,9 @@ fn scene_kind(kind: i32) -> MobType {
         52 => MobType::Drowned,
         53 => MobType::Pillager,
         54 => MobType::Vindicator,
-        82 => MobType::Creaking,
+        55 => MobType::Ravager,
+        63 => MobType::Evoker,
+        65 => MobType::Illusioner,
         60 => MobType::Turtle,
         70 => MobType::Villager,
         71 => MobType::IronGolem,
@@ -57,6 +59,8 @@ fn scene_kind(kind: i32) -> MobType {
         75 => MobType::TropicalFish,
         80 => MobType::Dolphin,
         81 => MobType::Guardian,
+        82 => MobType::Creaking,
+        83 => MobType::WanderingTrader,
         _ => unreachable!("unknown attack-target kind {kind}"),
     }
 }
@@ -184,6 +188,11 @@ impl AttackTargetCase {
         let attacker = self.spawn_one(level, ticks, &self.attacker);
         let victim = self.spawn_one(level, ticks, &self.victim);
         match break_test {
+            Some("ravager_child") if self.name == "attack_target_ravager_baby_villager" => {
+                level.entities.with_mut(victim, |entity| {
+                    entity.kind.mob_mut().unwrap().age = 0;
+                });
+            }
             // 改坏确认：把村民目标换成玩家目标，等价于搜索返回 None。
             // Deliberate breakage: turn the villager goal into a player goal, so it
             // finds nothing (the official side still finds the villager).
@@ -403,6 +412,15 @@ impl Report {
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
         let (attacker, victim) = case.spawn(&mut level, &mut ticks, self.break_test.as_deref());
+        let before = self.mismatches.len();
+        if case.name.starts_with("attack_target_trader_")
+            && !case
+                .frames
+                .iter()
+                .any(|frame| frame.attacker.target == victim)
+        {
+            self.mismatch(format!("{}: trader was never targeted", case.name));
+        }
         if case.name.starts_with("attack_target_illager_")
             && case.frames.iter().any(|frame| frame.attacker.avoiding)
                 != case.name.ends_with("_near")
@@ -450,6 +468,14 @@ impl Report {
                 return;
             }
         }
+        self.label_break(
+            before,
+            &[
+                ("villager_target_none", "attack_target_trader_"),
+                ("ravager_child", "attack_target_ravager_"),
+            ],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

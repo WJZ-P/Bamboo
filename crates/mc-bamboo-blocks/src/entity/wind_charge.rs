@@ -409,7 +409,7 @@ fn find_hit(
 }
 
 /// [`Command::WindChargeImpact`] 的落地：1 点 `wind_charge` 伤害 + TRIGGER 爆炸。
-pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
+pub fn impact(me: &mut Entity, world: &mut World<'_>, hit: WindChargeHit) {
     let EntityKind::WindCharge(charge) = &me.kind else {
         return;
     };
@@ -475,10 +475,9 @@ pub fn impact(me: &Entity, world: &mut World<'_>, hit: WindChargeHit) {
                     super::post_attack::Victim::Player(target),
                 )
             } else {
-                (
-                    world.hurt_mob(target, damage, 1.0),
-                    super::post_attack::Victim::Mob(target),
-                )
+                let hurt = world.hurt_mob(target, damage, 1.0);
+                world.finish_dragon_ignition(me);
+                (hurt, super::post_attack::Victim::Mob(target))
             };
             // 打中活体之后、爆炸之前 `doPostAttackEffects`：被打者的荆棘反打扔出它的人。末影龙的
             // 分体不是活体，不跑。

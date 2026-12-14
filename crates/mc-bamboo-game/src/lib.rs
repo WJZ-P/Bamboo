@@ -71,6 +71,7 @@ pub mod diagnostics;
 mod dimension_change;
 mod director_host;
 mod director_thread;
+mod dolphin_treasure;
 #[doc(hidden)]
 pub mod dragon_fight;
 mod drops;
@@ -773,7 +774,7 @@ pub fn replay_orb_pickup(
                 take_count += 1;
                 let mut changed = Vec::new();
                 let points =
-                    experience_pickup::repair_player_items(&mut player, value, &mut changed);
+                    experience_pickup::repair_player_items(&mut player, value, &mut changed, None);
                 if points > 0 {
                     player.give_experience_points(points);
                 }

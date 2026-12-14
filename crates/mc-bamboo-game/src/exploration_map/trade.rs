@@ -557,7 +557,7 @@ impl World {
                 id
             })
             .collect();
-        let offers: Vec<_> = generated
+        let mut offers: Vec<_> = generated
             .offers
             .into_iter()
             .filter_map(|mut offer| {
@@ -573,6 +573,15 @@ impl World {
                 crate::merchant::generated_offer_to_merchant(&offer)
             })
             .collect();
+        use mc_bamboo_blocks::entity::hooks::{self, Subject};
+        if region.entities.hooks.mask & hooks::ACQUIRE != 0
+            && let Some(merchant) = region.entities.public_at(request.villager)
+        {
+            region
+                .entities
+                .hooks
+                .filter_offers(Subject::published(merchant), &mut offers);
+        }
         let mut next_tier = None;
         region.entities.with_mut(request.villager, |entity| {
             if let EntityKind::Mob(mob) = &mut entity.kind {
@@ -862,7 +871,14 @@ mod tests {
         for dim in [DimId::Overworld, DimId::Nether, DimId::End] {
             let config = config.for_dimension(dim);
             let generator = NoiseGenerator::new(config.clone());
-            let output = generator.generate(ChunkStatus::StructureStarts, pos, None, None, &[]);
+            let output = generator.generate(
+                ChunkStatus::StructureStarts,
+                pos,
+                None,
+                None,
+                &[],
+                Default::default(),
+            );
             let column = output.column.chunk_column();
             assert!(
                 column

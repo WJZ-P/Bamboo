@@ -118,6 +118,11 @@ pub trait BlockSource {
     /// not call `run`, and the driver uses the shared view.
     fn with_batch_source(&self, _run: &mut dyn FnMut(&dyn BlockView)) {}
     fn facts(&self) -> ViewFacts;
+    /// 查询视图是否提供该区块，默认视图覆盖全域。
+    /// Whether this source supplies the chunk. Views cover all chunks by default.
+    fn chunk_loaded(&self, _chunk: ChunkPos) -> bool {
+        true
+    }
     /// 岛级的方块变更版本戳，默认 0（缓存不命中）。
     ///
     /// Island-level block-change stamp; 0 by default (the cache never hits).
@@ -152,12 +157,6 @@ pub trait BlockSource {
 
     /// 这一格是否还有方块实体。 / Whether the cell still has a block entity.
     fn has_block_entity(&self, _pos: BlockPos) -> bool {
-        false
-    }
-
-    /// 该位置是否有绑定这只嘎枝的心，包含读盘后尚未跑过方块实体刻的心。
-    /// Whether the heart here protects this creaking, including immediately after load.
-    fn protects_creaking(&self, _pos: BlockPos, _uuid: &[u8; 16]) -> bool {
         false
     }
 
@@ -268,6 +267,13 @@ pub trait BlockSource {
         _section_z: i32,
     ) -> bool {
         false
+    }
+
+    /// 心记录的嘎枝 UUID。读档首刻可能还没解析出实体引用。
+    ///
+    /// The heart's saved UUID, including the first tick before its reference resolves.
+    fn creaking_protector(&self, _pos: BlockPos) -> Option<[i32; 4]> {
+        None
     }
 
     /// 官方 `PoiManager.getInRange(#bee_home, ...)` 的全部位置，供
@@ -434,6 +440,14 @@ pub trait BlockSource {
     /// compute phase, see [`crate::entity::raid::view_near`].
     fn raid_at(&self, _pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         None
+    }
+
+    /// 这个世界能不能跑 `findNearestMapStructure`（生成结构）。默认不能。
+    ///
+    /// Whether this level can run `findNearestMapStructure` (it generates structures). No by
+    /// default.
+    fn locates_structures(&self) -> bool {
+        false
     }
 
     /// 末地龙战的快照。缺省没有；游戏层的只读视图用算阶段开头拷出的那份覆盖它。
@@ -698,11 +712,16 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         state.is_face_sturdy(face, support)
     }
 
+    fn has_chunk(&self, chunk: ChunkPos) -> bool {
+        self.0.chunk_loaded(chunk)
+    }
+
     fn is_loaded(&self, pos: BlockPos) -> bool {
         let facts = self.0.facts();
         (facts.min_y..=facts.max_y).contains(&pos.y)
             && (pos.x >> 4).abs() <= 2_097_061
             && (pos.z >> 4).abs() <= 2_097_061
+            && self.0.chunk_loaded(ChunkPos::new(pos.x >> 4, pos.z >> 4))
     }
 
     fn is_in_world_bounds(&self, pos: BlockPos) -> bool {
@@ -859,10 +878,6 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.facts().game_time
     }
 
-    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
-        self.0.protects_creaking(pos, uuid)
-    }
-
     fn has_block_entity(&self, pos: BlockPos) -> bool {
         self.0.has_block_entity(pos)
     }
@@ -873,6 +888,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
         self.0.best_own_or_neighbour_signal(pos)
+    }
+
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        self.0.creaking_protector(pos)
     }
 
     fn beehives_near(&self, center: BlockPos, radius: i32) -> Vec<BlockPos> {
@@ -931,6 +950,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<crate::entity::raid::RaidView> {
         self.0.raid_at(pos)
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.0.locates_structures()
     }
 
     fn dragon_fight(&self) -> Option<crate::entity::mob::ender_dragon::FightView> {

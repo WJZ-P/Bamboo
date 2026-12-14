@@ -763,7 +763,7 @@ fn place_single_pool_element(
     // Template entities (villagers, bastion piglins / hoglins, ...) are handed out with
     // the placement; creating them, `finalizeSpawn` and chunk ownership are up to the
     // caller.
-    world.template_entities.extend(placed.entities);
+    world.add_template_entities(placed.entities, true);
     Ok(())
 }
 
@@ -1192,6 +1192,12 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
         self.world.set_block_entity(x, y, z, nbt);
     }
 
+    // 每组只记一次，等前一组逐只初始化后才从同一随机源抽数量。
+    // Record one marker and draw the group size after the preceding mobs have finalized.
+    fn mansion_allay_count(&self) -> i32 {
+        1
+    }
+
     fn add_generated_entity(&mut self, entity: crate::feature::GeneratedEntity) {
         self.world.entities.push(entity);
     }
@@ -1280,6 +1286,20 @@ impl processor_apply::ProcessorLevel for FeatureProcessorLevel {
 }
 
 impl FeatureWorld<'_> {
+    pub(crate) fn add_template_entities(
+        &mut self,
+        entities: Vec<crate::structure::jigsaw::place::PlacedEntity>,
+        finalize: bool,
+    ) {
+        let preceding_mobs = self.entities.len();
+        self.template_entities
+            .extend(entities.into_iter().map(|mut entity| {
+                entity.preceding_mobs = preceding_mobs;
+                entity.finalize = finalize;
+                entity
+            }));
+    }
+
     /// 给 processor 链建一份只读快照（见 [`FeatureWorldView`]）。
     ///
     /// Snapshot the world for the processor chain (see `FeatureWorldView`).

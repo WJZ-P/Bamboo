@@ -196,10 +196,6 @@ pub(super) fn spawn_egg(
     if kind.is_some_and(|kind| !kind.allowed_in_peaceful() && world.difficulty_id() == 0) {
         return Shot::plain(stack);
     }
-    let custom_name = match defaults::resolve(stack.item, &patch, kinds::CUSTOM_NAME) {
-        Some(ComponentValue::CustomName(name)) => Some(name.tag().clone()),
-        _ => None,
-    };
     // `EntityType.spawn(..., DISPENSER, facing != UP, false)`：前方一格，`shouldOffsetY`
     // 除朝上外都为真，`offsetMore` 恒假。
     //
@@ -211,14 +207,18 @@ pub(super) fn spawn_egg(
             kind,
             pos.relative(facing),
             facing != Direction::Up,
-            custom_name,
+            spawn::StackComponents {
+                item: stack.item,
+                patch: &patch,
+            },
             &data.tag,
         );
     } else {
         let egg = crate::item_use::spawn_egg::Egg {
             entity_type: data.kind,
             data: data.tag.clone(),
-            custom_name,
+            item: stack.item,
+            patch: patch.clone(),
         };
         if !egg.spawn_nonmob(
             world,

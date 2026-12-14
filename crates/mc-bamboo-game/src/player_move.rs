@@ -11,6 +11,7 @@
 
 mod emission;
 
+use mc_bamboo_blocks::entity::hooks::{self, EntityEvent};
 use mc_bamboo_blocks::entity::{
     self, TravelSegment, enclosed_in_air,
     mob::{DamageKind, DamageSource},
@@ -76,7 +77,7 @@ const METRES_PER_TICK: f32 = 100.0;
 #[derive(Debug, Clone)]
 pub(crate) struct Motion {
     steps: emission::Steps,
-    was_touching_water: bool,
+    pub(crate) was_touching_water: bool,
     /// 只在起跳或受力后积分速度，落稳后回到静止快路径。
     /// Integrate a jump or impulse until it settles, then resume the idle path.
     pub(crate) travel_active: bool,
@@ -350,7 +351,7 @@ pub(crate) fn on_move_player(
         horizontal_collision,
         allow_flight: region.global.properties.allow_flight,
     };
-    let landing = apply_change(region, id, attempt);
+    let landing = apply_change::<false>(region, id, attempt);
     if let Some(landing) = landing {
         crate::player_environment::on_land(region, id, landing);
     }
@@ -411,7 +412,7 @@ pub(crate) fn on_accept_teleportation(
         horizontal_collision: false,
         allow_flight: region.global.properties.allow_flight,
     };
-    apply_change(region, id, attempt);
+    apply_change::<true>(region, id, attempt);
 }
 
 /// `handleClientTickEnd`：清掉“这一客户端 tick 已经收过位置”的标记。
@@ -548,7 +549,7 @@ fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, insid
                 .is_some_and(|public| {
                     matches!(public.kind, mc_bamboo_blocks::entity::KindPublic::Boat(_))
                 });
-            update_swimming(player, &sample, in_boat)
+            update_swimming(player, &sample, in_boat, &entities.hooks)
         } else {
             false
         }
@@ -1428,6 +1429,7 @@ pub(super) fn wither_rose(parts: &mut crate::player_hurt::HurtParts<'_>, id: Pla
     // `addEffect` has no source; a change fires `EffectsChangedTrigger` as in
     // `onEffectAdded/Updated`.
     if crate::player_effects::give_in(
+        &parts.entities.hooks,
         parts.players,
         parts.links,
         id,
@@ -1649,6 +1651,7 @@ fn inside_entity(
         ignores_triggers: false,
         arrow: false,
         falling_block: false,
+        boat: false,
         context: mc_bamboo_blocks::game_event::dispatch::EventContext {
             sneaking: player.sync.shift_key_down,
             source_player: Some(id.0),
@@ -1702,7 +1705,11 @@ struct Attempt {
     allow_flight: bool,
 }
 
-fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Option<Landing> {
+fn apply_change<const CONFIRM: bool>(
+    region: &mut Region,
+    id: PlayerId,
+    mut change: Attempt,
+) -> Option<Landing> {
     let player = region.players.get_mut(&id)?;
     change.target = clamp_position(change.target);
     // 睡眠时只核对本刻起点。一格以内连朝向也不更新，不占用本刻移动包计数。
@@ -1741,6 +1748,26 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     let from_last = change.target.subtract(player.motion.last_good);
     let moved_up = from_last.y > 0.0;
     if player.on_ground && !change.on_ground && moved_up {
+        if !CONFIRM
+            && region
+                .extended_hooks
+                .contains(mc_bamboo_plugin::abi::PLAYER_JUMP)
+            && crate::plugin::player_jump(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                change.target,
+            )
+        {
+            movement::teleport(
+                player,
+                &mut region.links,
+                &mut region.player_grid,
+                region.tick,
+                start,
+            );
+            return None;
+        }
         jump_from_ground(player);
     }
     let stands = player.motion.vertical_collision_below;
@@ -1841,6 +1868,23 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
         );
     let accept = player.motion.no_physics || (!fail || !old_clear) && !newly;
     let crossed = BlockPos::containing(start) != BlockPos::containing(change.target);
+    if !CONFIRM
+        && accept
+        && region
+            .extended_hooks
+            .contains(mc_bamboo_plugin::abi::PLAYER_MOVE)
+        && crate::plugin::player_move(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            change.target,
+            (change.yaw, change.pitch),
+            change.on_ground,
+        )
+    {
+        movement::teleport(player, links, grid, now, start);
+        return check_fall(player, blocks, Vec3::default(), change.on_ground);
+    }
     if !accept
         || (crossed
             && region.hook_mask
@@ -2446,7 +2490,12 @@ pub(crate) fn update_body(player: &mut Player, blocks: &PlayerBlocks<'_>) {
 /// water; entering requires the eye under water too. The flag is computed from the
 /// position at the end of this tick (the start of the next one), which is what the
 /// entity phase sees at vanilla's `baseTick` moment.
-fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool) -> bool {
+fn update_swimming(
+    player: &mut Player,
+    blocks: &PlayerBlocks<'_>,
+    in_boat: bool,
+    hooks: &hooks::EntityHooks,
+) -> bool {
     let prev = player.motion.was_touching_water;
     // `Entity.updateInWaterStateAndDoWaterCurrentPushing`：坐在船里不记浸水也不溅水；
     // 否则从非浸水进入浸水且非首刻时调 `doWaterSplashEffect()` → `SPLASH`。
@@ -2478,6 +2527,12 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool
             sprinting && !passenger && in_water && fluid_is_water(blocks, eye)
         }
     };
+    if hooks.mask & hooks::SWIM != 0
+        && swimming != player.motion.swimming
+        && hooks.notify(player.entity_subject(), EntityEvent::Swim(swimming))
+    {
+        return splashed;
+    }
     player.motion.swimming = swimming;
     splashed
 }

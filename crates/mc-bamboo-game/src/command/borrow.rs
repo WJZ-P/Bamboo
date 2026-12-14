@@ -683,7 +683,7 @@ impl Planner<'_> {
                                 player
                                     .ender_pearls
                                     .iter()
-                                    .any(|&uid| i.region.entities.public_at(uid).is_some())
+                                    .any(|uid| i.region.entities.public_at(uid).is_some())
                             })
                             .map(|i| i.id),
                     );

@@ -1259,7 +1259,14 @@ fn finish_move(
     // included), then `isInLava()`: one more ignite and burn, and half the fall distance.
     let in_lava = update_fluids(me, ctx) && !me.first_tick;
     if in_lava {
-        me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
+        if !super::hooks::rejects_combust(
+            me,
+            me.kind.entity_type(),
+            super::hooks::CombustCause::Lava,
+            LAVA_FIRE_TICKS,
+        ) {
+            me.remaining_fire_ticks = me.remaining_fire_ticks.max(LAVA_FIRE_TICKS);
+        }
         me.fall_distance *= 0.5;
     }
     me.first_tick = false;
@@ -1388,6 +1395,7 @@ fn collide_with_entity(
                     return false;
                 }
                 other.vehicle = Some(me.id);
+                super::mob::shulker::on_start_riding(other);
                 super::riding::add_passenger(&mut me.passengers, other.id, false);
                 return true;
             }
@@ -1607,6 +1615,14 @@ fn tick_tnt(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let radius = (f64::from(power)
         + f64::from(factor) * me.random.next_double() * 1.5 * speed_sqr.sqrt().min(5.0))
         as f32;
+    // 插件事件（Paper 的 `ExplosionPrimeEvent`）：拒绝时照 Paper 把引信熄掉（-1），矿车留着。
+    // The plugin event: refused, the fuse goes out (-1) and the cart stays, as in Paper.
+    if super::hooks::rejects_explosion(me, me.kind.entity_type(), radius, false) {
+        if let EntityKind::Minecart(cart) = &mut me.kind {
+            cart.fuse = -1;
+        }
+        return;
+    }
     let source = Box::new(me.clone().split().public);
     me.discard();
     ctx.emit(
@@ -1658,6 +1674,43 @@ fn activate_minecart(cart: &mut Minecart, active: bool, ctx: &dyn EntityCtx) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lava_combust_is_separate_from_cart_and_cushion_damage() {
+        use crate::entity::hooks::{COMBUST, CombustCause, testing};
+        let mut level = crate::testing::TestLevel::new();
+        let sink = testing::listen(&mut level, COMBUST, true);
+        level.set(
+            BlockPos::new(0, 63, 0),
+            BlockState(blocks::STONE).default_state(),
+        );
+        level.set(
+            BlockPos::new(0, 64, 0),
+            BlockState(blocks::LAVA).default_state(),
+        );
+        let mut ticks = crate::BlockTicks::new();
+        let mut world = crate::World::new(&mut level, &mut ticks);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let mut cart = Entity::minecart(MinecartKind::Rideable, at);
+        cart.first_tick = false;
+        let mut cushion = Entity::cushion(at, 4);
+        if let EntityKind::Cushion(data) = &mut cushion.kind {
+            data.base.invulnerable = true;
+            data.ticks_since_last_check = 100;
+        }
+        let hooks = world.level().entity_hooks().clone();
+        for entity in [cart, cushion] {
+            let id = world.spawn_entity(entity);
+            let result = hooks.scope(|| world.tick_one_entity_kept(id)).unwrap();
+            assert!(result.remaining_fire_ticks <= 0);
+            let mut log = sink.ignitions.lock().unwrap();
+            assert!(
+                log.contains(&(id, CombustCause::Lava, None, 300)),
+                "{id} {log:?}"
+            );
+            log.clear();
+        }
+    }
 
     #[test]
     fn an_old_cart_does_not_replay_a_previous_move_through_a_cobweb() {

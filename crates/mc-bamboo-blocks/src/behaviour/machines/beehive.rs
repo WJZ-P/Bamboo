@@ -53,16 +53,28 @@ impl Behaviour for Beehive {
             let pos = ctx.clicked_pos();
             // 剪刀先 `dropHoneycomb`。战利品表是常量 3 个蜜脾，走自己的 `random_sequence`，
             // 不碰 `level.random`；`Block.popResource` 为该堆取三次位置偏移，然后生成物品实体。
-            // 接着放剪刀声、扣耐久，再 `releaseBeesAndResetHoneyLevel`（这里只把蜜清零）。
+            // 接着放剪刀声、扣耐久，再按营火的烟决定是否放蜂（见下面），最后把蜜清零。
             // 玻璃瓶不掉蜜脾，先把瓶子的消耗和蜜瓶交给游戏层，再放装瓶声，同样清零。
             //
             // Shears call `dropHoneycomb` first. The constant three honeycomb use their own
             // `random_sequence`, not `level.random`; `Block.popResource` draws three position
-            // offsets and spawns the item. Then the shear sound, `hurtAndBreak(1)`, and
-            // `releaseBeesAndResetHoneyLevel` (which here only clears the honey). A glass bottle
-            // drops no honeycomb: record the bottle exchange, then play the fill sound and clear.
+            // offsets and spawns the item. Then the shear sound, `hurtAndBreak(1)`, the smoke
+            // check that decides whether bees are released (below), and the honey reset. A glass
+            // bottle drops no honeycomb: record the bottle exchange, then play the fill sound and
+            // clear.
             if ctx.item == items::SHEARS {
-                world.pop_resource(pos, ItemStack::new(items::HONEYCOMB, 3));
+                // 世界方块事件（Paper 的 `PlayerHarvestBlockEvent`）可以改或清空蜜脾；拒绝时
+                // 什么都不做（不出声、不扣耐久、蜜不清零），仍算成功。没人听时只测一位。
+                //
+                // The world block event may edit or clear the honeycomb; a refusal does nothing
+                // at all and still succeeds. Unheard it costs one bit test.
+                let mut combs = vec![ItemStack::new(items::HONEYCOMB, 3)];
+                if world.vetoes_harvest(ctx.actor.uid, pos, state, ctx.hand, &mut combs) {
+                    return InteractionResult::Success;
+                }
+                for stack in combs {
+                    world.pop_resource(pos, stack);
+                }
                 world.play_sound(
                     ctx.actor.position,
                     sound_event("minecraft:block.beehive.shear"),

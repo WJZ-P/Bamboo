@@ -349,7 +349,10 @@ impl LocationSite for PlayerSite<'_> {
         let id = self.id;
         self.with_world(|world| {
             for pos in cells {
-                if world.set_block_and_update(pos, disk.state)
+                // 插件的实体结冰事件（冰霜行者）可以逐格拒绝。
+                // The plugin's entity block-form event (frost walker) may veto each cell.
+                if !world.vetoes_entity_form(id.0, pos, disk.state)
+                    && world.set_block_and_update(pos, disk.state)
                     && let Some(event) = disk.game_event
                 {
                     world.game_event_at_block(event, pos, Some(id.0), None);

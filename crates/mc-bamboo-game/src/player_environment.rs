@@ -16,6 +16,7 @@
 use mc_bamboo_blocks::{
     BlockState, Effect, World,
     entity::{
+        hooks::{CombustCause, EntityHooks, Subject},
         inside_effects::{InsideEffect, StepCollector},
         landing,
         mob::{DamageKind, DamageSource, equipment::is_armor_slot},
@@ -128,8 +129,23 @@ pub(crate) fn ignite_player(player: &mut Player, ticks: i32) {
 /// 闪电先增加一刻，结果恰为零时才按 8 秒点燃并清除冻结。
 ///
 /// Lightning adds one tick, igniting for eight seconds and clearing freeze when the result is zero.
-pub(crate) fn lightning_fire(player: &mut Player) {
+pub(crate) fn lightning_fire(player: &mut Player, hooks: &EntityHooks, bolt: i32) {
     let ticks = player.environment.remaining_fire_ticks.wrapping_add(1);
+    if ticks >= 0
+        && rejects_combust(
+            hooks,
+            player,
+            CombustCause::Lightning,
+            Some(bolt),
+            if ticks == 0 {
+                8 * FIRE_TICKS_PER_SECOND
+            } else {
+                1
+            },
+        )
+    {
+        return;
+    }
     set_player_fire_ticks(player, ticks);
     if player.environment.remaining_fire_ticks == 0 {
         ignite_player(player, 8 * FIRE_TICKS_PER_SECOND);
@@ -445,6 +461,7 @@ impl PushEffects {
 pub(crate) fn run_pushed_actions(
     player: &mut Player,
     random: &mc_bamboo_blocks::LevelRandom,
+    hooks: &EntityHooks,
     mut collector: InsideCollector,
 ) -> Vec<mc_bamboo_blocks::world::block_push::PushFollowUp> {
     use mc_bamboo_blocks::world::block_push::PushFollowUp;
@@ -455,7 +472,7 @@ pub(crate) fn run_pushed_actions(
             break;
         }
         match action {
-            InsideAction::Effect(effect) => player_effect(player, random, effect),
+            InsideAction::Effect(effect) => player_effect(player, hooks, random, effect),
             InsideAction::HurtInFire(_) | InsideAction::LavaHurt => {}
             InsideAction::CauldronOnFire(pos, state) => {
                 if is_on_fire(player) {
@@ -528,11 +545,36 @@ fn ignite_player_for_seconds(player: &mut Player, seconds: f32) {
     ignite_player(player, ticks);
 }
 
+/// 和生物共用点火事件，伤害仍由各自的受伤路径结算。
+/// Share ignition with mobs while leaving damage to the respective hit paths.
+#[inline]
+pub(crate) fn rejects_combust(
+    hooks: &EntityHooks,
+    player: &Player,
+    cause: CombustCause,
+    source: Option<i32>,
+    ticks: i32,
+) -> bool {
+    hooks.rejects_combust(|| Some(player.entity_subject()), cause, source, ticks)
+}
+
+impl Player {
+    pub(crate) fn entity_subject(&self) -> Subject {
+        Subject {
+            uid: self.id.0,
+            uuid: *self.uuid.as_bytes(),
+            kind: entity_type::PLAYER,
+            position: self.position(),
+        }
+    }
+}
+
 /// 收集器的五种效果落在玩家身上。
 ///
 /// The collector's five effects applied to a player.
 fn player_effect(
     player: &mut Player,
+    hooks: &EntityHooks,
     random: &mc_bamboo_blocks::LevelRandom,
     effect: InsideEffect,
 ) {
@@ -562,12 +604,20 @@ fn player_effect(
             } else {
                 random.source().next_int_between(1, 3)
             };
-            set_player_fire_ticks(player, remaining + step);
+            let next = remaining.wrapping_add(step);
+            if next >= 0 && rejects_combust(hooks, player, CombustCause::Fire, None, 160) {
+                return;
+            }
+            set_player_fire_ticks(player, next);
             if player.environment.remaining_fire_ticks >= 0 {
                 ignite_player_for_seconds(player, 8.0);
             }
         }
-        InsideEffect::LavaIgnite => ignite_player_for_seconds(player, 15.0),
+        InsideEffect::LavaIgnite => {
+            if !rejects_combust(hooks, player, CombustCause::Lava, None, 300) {
+                ignite_player_for_seconds(player, 15.0);
+            }
+        }
         InsideEffect::Extinguish => clear_player_fire(player),
     }
 }
@@ -579,7 +629,7 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
                 players, random, ..
             } = region;
             if let Some(player) = players.get_mut(&id) {
-                player_effect(player, random, effect);
+                player_effect(player, &region.entities.hooks, random, effect);
             }
         }
         InsideAction::HurtInFire(damage) => hurt(region, id, DamageKind::InFire, damage),
@@ -616,7 +666,7 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
                 let mut world = World::new(&mut level, ticks);
                 if world.player_may_interact(id.0, pos) {
                     mc_bamboo_blocks::behaviour::misc::handle_entity_on_fire_inside(
-                        &mut world, pos, state,
+                        &mut world, id.0, pos, state,
                     );
                 }
                 world.into_effects()
@@ -632,7 +682,9 @@ fn run_inside_action(region: &mut Region, id: PlayerId, action: InsideAction) {
             let effects = {
                 let (mut level, ticks) = region.block_level();
                 let mut world = World::new(&mut level, ticks);
-                if world.player_may_interact(id.0, pos) {
+                if world.player_may_interact(id.0, pos)
+                    && !world.vetoes_entity_change(id.0, pos, BlockState::AIR)
+                {
                     world.destroy_block(pos, false, 512);
                 }
                 world.into_effects()
@@ -779,11 +831,12 @@ pub(crate) fn on_land(region: &mut Region, id: PlayerId, impact: Landing) {
                 if f64::from(roll) < distance - 0.5
                     && !protected
                     && landing::can_trample_farmland(width, height)
+                    && !world.vetoes_entity_change(id.0, pos, BlockState(blocks::DIRT))
                 {
                     landing::turn_farmland_to_dirt(&mut world, pos, context, None);
                 }
             } else if !protected {
-                landing::trample_turtle_egg(&mut world, pos, 3);
+                landing::trample_turtle_egg(&mut world, id.0, pos, 3);
             }
             let effects = world.into_effects();
             crate::interaction::send_effects(region, Some(id), &effects);

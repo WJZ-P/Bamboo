@@ -125,14 +125,21 @@ pub fn bind_player_mobs(world: &mut World, player: EntityUid, pos: BlockPos) -> 
     let now = world.game_time();
     let mut tied = false;
     for uid in mobs {
+        if world.watches(crate::block_hooks::LEASH)
+            && can_attach_to(world, uid, knot_position(pos), 0.5)
+            && world.vetoes_leash(player, uid, knot, knot_position(pos), true)
+        {
+            continue;
+        }
+        let controlled = leash::has_mob_rider(world.level(), uid);
         let mut attached = false;
         world.with_entity_mut(uid, &mut |entity| {
             let position = entity.position;
             let height = entity.dimensions.1;
-            entity.with_leashable(|me, mob| {
+            entity.with_leashable(|_, mob| {
                 if leash::can_have_a_leash_attached_to(
                     mob,
-                    &me.passengers,
+                    controlled,
                     position,
                     height,
                     knot_position(pos),
@@ -182,8 +189,13 @@ pub fn interact(
     // 第一圈：`leashableLeashedTo(player)` 里 `canHaveALeashAttachedTo(knot)` 的 → 结。
     // First pass: each of `leashableLeashedTo(player)` that `canHaveALeashAttachedTo(knot)`.
     let mut tied = false;
+    let mut refused = false;
     for uid in leash::leashed_to(world.level(), player) {
         if can_attach_to(world, uid, knot_position(pos), 0.5) {
+            if world.vetoes_leash(player, uid, knot, knot_position(pos), true) {
+                refused = true;
+                continue;
+            }
             world.with_entity_mut(uid, &mut |e| {
                 e.with_leashable(|_, m| {
                     leash::set_leashed_to(m, knot, leash::LeashDelayed::Knot(pos))
@@ -193,13 +205,15 @@ pub fn interact(
         }
     }
     let mut untied = false;
-    if !tied && !sneaking {
+    if !tied && !sneaking && !refused {
         // 第二圈：`leashableLeashedTo(knot)` 里 `canHaveALeashAttachedTo(player)` 的 → 玩家。
         // Second pass: each of `leashableLeashedTo(knot)` that
         // `canHaveALeashAttachedTo(player)` goes back to the player.
         if let Some(view) = world.level().player_view(player) {
             for uid in leash::leashed_to(world.level(), knot) {
-                if !can_attach_to(world, uid, view.position, view.height) {
+                if !can_attach_to(world, uid, view.position, view.height)
+                    || world.vetoes_leash(player, uid, player, knot_position(pos), true)
+                {
                     continue;
                 }
                 world.with_entity_mut(uid, &mut |e| {
@@ -246,14 +260,19 @@ pub fn interact(
 /// `Leashable.canHaveALeashAttachedTo(holder)` for the leashable `uid` against a holder
 /// standing at `holder_position` with height `holder_height`. Clones this one
 /// candidate only.
-fn can_attach_to(world: &World, uid: EntityUid, holder_position: Vec3, holder_height: f32) -> bool {
+pub(crate) fn can_attach_to(
+    world: &World,
+    uid: EntityUid,
+    holder_position: Vec3,
+    holder_height: f32,
+) -> bool {
     let Some(entity) = world.entity(uid) else {
         return false;
     };
     leash::of(&entity.kind).is_some_and(|mob| {
         leash::can_have_a_leash_attached_to(
             mob,
-            &entity.passengers,
+            leash::has_mob_rider(world.level(), uid),
             entity.position,
             entity.dimensions.1,
             holder_position,
@@ -287,10 +306,23 @@ fn is_knot(world: &World, uid: EntityUid) -> bool {
 /// `Leashable.leashableLeashedTo(holder)` 里的每个生物 `dropLeash()`，返回有没有掉。
 /// 剪刀剪结和烟花的 `dropAllLeashConnections(null)` 都用它。
 pub fn drop_all_leashed_to(world: &mut World, holder: EntityUid) -> bool {
+    cut_leads(world, holder, None).unwrap_or(false)
+}
+
+pub(crate) fn cut_leads(
+    world: &mut World,
+    holder: EntityUid,
+    player: Option<(EntityUid, Vec3)>,
+) -> Option<bool> {
+    let mut refused = false;
     let mobs = leash::leashed_to(world.level(), holder);
     // `with_entity_mut` 借着 `world`，掉落物 / 结的移除要等闭包返回后再落地。
     let mut drops = Vec::new();
     for uid in mobs {
+        if player.is_some_and(|(id, at)| world.vetoes_leash(id, uid, holder, at, false)) {
+            refused = true;
+            continue;
+        }
         let mut drop = None;
         world.with_entity_mut(uid, &mut |entity| {
             entity.with_leashable(|me, mob| {
@@ -305,7 +337,7 @@ pub fn drop_all_leashed_to(world: &mut World, holder: EntityUid) -> bool {
     for drop in drops {
         leash::finish_drop_leash(world, drop);
     }
-    dropped
+    (dropped || !refused).then_some(dropped)
 }
 
 /// `Entity.dropAllLeashConnections(player)` 收尾的 `gameEvent(GameEvent.SHEAR, player)`。
@@ -407,6 +439,61 @@ mod tests {
     }
 
     #[test]
+    fn leash_veto_keeps_the_old_holder_and_skips_shear_fallback() {
+        use crate::block_hooks::{
+            LEASH, UNLEASH,
+            tests::{listen, seen},
+        };
+        let at = Vec3::new(0.5, 64., 0.5);
+        let mut level = level_with_player(at);
+        let sink = listen(&mut level, LEASH | UNLEASH, None);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut request = shear_request();
+        request.player_uid = PLAYER;
+        request.held = ItemStack::new(items::LEAD, 1);
+        let free = world.spawn_entity(Entity::by_mob_type(MobType::Cow, at));
+        assert_eq!(
+            world.interact_mob(free, &request).result,
+            InteractionResult::Pass
+        );
+        assert_eq!(holder_of(&world, free), None);
+        let cow = leashed_cow(&mut world, PLAYER, leash::LeashDelayed::Entity([7; 16]), at);
+        request.held = ItemStack::empty();
+        assert_eq!(
+            world.interact_mob(cow, &request).result,
+            InteractionResult::Pass
+        );
+        request.held = ItemStack::new(items::SHEARS, 1);
+        let cut = world.interact_mob(cow, &request);
+        assert_eq!(cut.result, InteractionResult::Pass);
+        assert!(!cut.damage_held);
+        let pos = BlockPos::new(2, 64, 0);
+        assert_eq!(
+            bind_player_mobs(&mut world, PLAYER, pos),
+            InteractionResult::Pass
+        );
+        assert_eq!(get(&world, pos), None);
+        let knot = create(&mut world, pos);
+        let other = leashed_cow(&mut world, knot, leash::LeashDelayed::Knot(pos), at);
+        assert_eq!(
+            interact(&mut world, knot, pos, PLAYER, [7; 16], false),
+            InteractionResult::Pass
+        );
+        assert_eq!(
+            world.interact_knot(knot, PLAYER, [7; 16], &request.held, Hand::Main, false),
+            InteractionResult::Pass
+        );
+        assert_eq!(holder_of(&world, cow), Some(PLAYER));
+        assert_eq!(holder_of(&world, other), Some(knot));
+        assert_eq!(lead_count(&world), 0);
+        assert_eq!(
+            seen(&sink),
+            vec![LEASH, UNLEASH, UNLEASH, LEASH, LEASH, UNLEASH]
+        );
+    }
+
+    #[test]
     fn shears_on_a_knot_drop_one_lead_per_leashed_mob() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::default();
@@ -429,6 +516,42 @@ mod tests {
             InteractionResult::Success
         );
         assert_eq!(lead_count(&world), 2, "两头牛各掉一根拴绳");
+    }
+
+    #[test]
+    fn drop_veto_keeps_both_ends_of_a_sheared_chain_detached() {
+        use crate::entity::hooks::{self, testing};
+        let mut level = TestLevel::new();
+        let sink = testing::listen(&mut level, hooks::DROP_ITEM, true);
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let pos = BlockPos::new(8, 64, 0);
+        let knot = create(&mut world, pos);
+        let first = leashed_cow(
+            &mut world,
+            knot,
+            leash::LeashDelayed::Knot(pos),
+            Vec3::new(0.5, 64., 0.5),
+        );
+        let second = leashed_cow(
+            &mut world,
+            first,
+            leash::LeashDelayed::Entity([1; 16]),
+            Vec3::new(1.5, 64., 0.5),
+        );
+        assert_eq!(
+            world.interact_mob(first, &shear_request()).result,
+            InteractionResult::Success
+        );
+        assert_eq!(
+            (holder_of(&world, first), holder_of(&world, second)),
+            (None, None)
+        );
+        assert_eq!(lead_count(&world), 0);
+        assert_eq!(
+            testing::kinds(&sink),
+            [mc_bamboo_data::registries::entity_type::COW; 2]
+        );
     }
 
     #[test]

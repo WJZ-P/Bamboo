@@ -334,6 +334,13 @@ mod tests {
     ///
     /// A chested, saddled donkey next to the player.
     fn stage(tame: bool) -> (Harness, Client, i32) {
+        stage_with_saddle(tame, ItemStack::new(items::SADDLE, 1))
+    }
+
+    /// 同上，鞍位放 `saddle`。
+    ///
+    /// The same, with `saddle` in the saddle slot.
+    fn stage_with_saddle(tame: bool, saddle: ItemStack) -> (Harness, Client, i32) {
         let mut server = Harness::new(2);
         let client = server.join("Rider");
         server.tick();
@@ -344,8 +351,7 @@ mod tests {
             state.tame = tame;
             state.chested = true;
             state.chest_items = vec![ItemStack::empty(); 15];
-            mob.equipment
-                .set(EquipmentSlot::Saddle, ItemStack::new(items::SADDLE, 1));
+            mob.equipment.set(EquipmentSlot::Saddle, saddle);
         });
         let uid = server.spawn_entity(donkey);
         let (mut level, ticks) = server.region().block_level();
@@ -419,6 +425,51 @@ mod tests {
         assert_eq!(saddle_of(&mut server, uid).item, items::SADDLE);
         assert!(server.region().players[&client.id].inventory.slots[44].is_empty());
         assert_eq!(saddle_sounds(&mut server, uid), 2);
+    }
+
+    /// 鞍位是 `HorseInventoryMenu` 的匿名 `ArmorSlot`：带绑定诅咒的鞍在生存模式下
+    /// `mayPickup` 为假，Shift 点它什么都不动。
+    ///
+    /// The saddle slot is one of `HorseInventoryMenu`'s anonymous `ArmorSlot`s: a
+    /// binding-cursed saddle cannot be picked up in survival, so shift-clicking it does nothing.
+    #[test]
+    fn a_binding_cursed_saddle_stays_on_the_mount() {
+        let binding = mc_bamboo_data::registries::SYNCED_REGISTRIES
+            .iter()
+            .find(|registry| registry.name == "minecraft:enchantment")
+            .and_then(|registry| {
+                registry
+                    .entries
+                    .iter()
+                    .position(|entry| *entry == "minecraft:binding_curse")
+            })
+            .expect("binding_curse id") as i32;
+        let mut patch = mc_bamboo_protocol::components::ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            mc_bamboo_protocol::components::PatchEntry::Set(
+                mc_bamboo_protocol::components::ComponentValue::Enchantments(vec![(binding, 1)]),
+            ),
+        );
+        let (added, removed) = patch.to_opaque();
+        let cursed = ItemStack {
+            item: items::SADDLE,
+            count: 1,
+            added,
+            removed,
+            bundle_selected: None,
+        };
+        let (mut server, client, uid) = stage_with_saddle(true, cursed);
+        server
+            .region()
+            .players
+            .get_mut(&client.id)
+            .unwrap()
+            .game_mode = mc_bamboo_protocol::packet::play::GameMode::Survival;
+        crate::interaction::on_interact_entity(server.region(), client.id, uid, Hand::Main, true);
+        click(&mut server, &client, 0, ContainerInput::QuickMove);
+        assert_eq!(saddle_of(&mut server, uid).item, items::SADDLE, "鞍还在");
+        assert!(server.region().players[&client.id].inventory.slots[44].is_empty());
     }
 
     /// 没驯服的驴潜行右键不开菜单。

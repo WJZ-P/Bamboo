@@ -463,6 +463,7 @@ pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode
     };
     player.previous_game_mode = Some(player.game_mode);
     player.game_mode = protocol;
+    player.publish_anger_target(&region.entities);
     if protocol == GameMode::Creative {
         player.carried_save.reset_impulse_context();
     }

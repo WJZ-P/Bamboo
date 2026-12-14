@@ -59,6 +59,7 @@ pub(crate) trait ChunkGenerator: Send + Sync {
         center: Option<Box<RegionColumn>>,
         center_snapshot: CenterSnapshot,
         neighbors: NeighborView<'_>,
+        generation_time: crate::worldgen_finalize::GenerationTime,
     ) -> GenerateOutput;
 }
 
@@ -106,6 +107,7 @@ impl ChunkGenerator for FlatGenerator {
         center: Option<Box<RegionColumn>>,
         _center_snapshot: CenterSnapshot,
         _neighbors: NeighborView<'_>,
+        _generation_time: crate::worldgen_finalize::GenerationTime,
     ) -> GenerateOutput {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
@@ -206,6 +208,7 @@ impl ChunkGenerator for NoiseGenerator {
         center: Option<Box<RegionColumn>>,
         center_snapshot: CenterSnapshot,
         neighbors: NeighborView<'_>,
+        generation_time: crate::worldgen_finalize::GenerationTime,
     ) -> GenerateOutput {
         // `ChunkStatus.LIGHT`：把官方 `initializeLight` + `light` 合成一步纯函数，
         // 读 3×3 邻居视图算出中心柱的天空光 + 方块光，装进 `GenerateOutput.light`
@@ -249,9 +252,14 @@ impl ChunkGenerator for NoiseGenerator {
             ChunkStatus::Terrain => generate_terrain_stage(&self.config, pos.x, pos.z),
             // `ChunkStatus.FEATURES`：3×3 视图 + `Generator::features()`。
             // `ChunkStatus.FEATURES`: 3×3 view + `Generator::features()`.
-            ChunkStatus::Features => {
-                generate_features_stage(&self.config, pos.x, pos.z, center_snapshot, neighbors)
-            }
+            ChunkStatus::Features => generate_features_stage(
+                &self.config,
+                pos.x,
+                pos.z,
+                center_snapshot,
+                neighbors,
+                generation_time,
+            ),
             _ => return self.passthrough(center),
         };
         match result {
@@ -289,7 +297,7 @@ mod tests {
         let pos = ChunkPos::new(2, -3);
         let mut column: Option<Box<RegionColumn>> = None;
         for stage in ChunkStatus::ALL {
-            let output = generator.generate(stage, pos, column, None, &[]);
+            let output = generator.generate(stage, pos, column, None, &[], Default::default());
             column = Some(output.column);
         }
         let column = column.expect("pipeline produced a final column");
@@ -330,7 +338,7 @@ mod tests {
         let pos = ChunkPos::new(2, -3);
         let mut column: Option<Box<RegionColumn>> = None;
         for stage in ChunkStatus::ALL {
-            let output = generator.generate(stage, pos, column, None, &[]);
+            let output = generator.generate(stage, pos, column, None, &[], Default::default());
             let status = output.column.chunk_column().chunk().archive().status;
             if stage.is_after_terrain() && stage != ChunkStatus::Full {
                 assert_eq!(

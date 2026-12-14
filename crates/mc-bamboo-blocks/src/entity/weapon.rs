@@ -45,6 +45,7 @@ pub fn post_attack_effects(
     held: &ItemStack,
     entity_type: i32,
     is_player: bool,
+    attacker: Option<super::EntityUid>,
 ) {
     let mut site = WorldSite {
         world,
@@ -52,6 +53,7 @@ pub fn post_attack_effects(
         victim_is_player: is_player,
         victim_position: None,
         cause: None,
+        attacker,
     };
     crate::enchantment::attack::attacker_post_attack(
         held,
@@ -85,6 +87,7 @@ pub fn projectile_post_attack(
         victim_is_player,
         victim_position: Some(victim_position),
         cause,
+        attacker: cause,
     };
     crate::enchantment::attack::attacker_post_attack(weapon, hit, &mut site);
 }
@@ -305,6 +308,8 @@ struct WorldSite<'w, 'a> {
     /// The victim position the caller knows (a hit block-attached entity has left the table).
     victim_position: Option<Vec3>,
     cause: Option<i32>,
+    /// 点燃事件报给监听方的攻击者。 / The attacker reported with a combust event.
+    attacker: Option<super::EntityUid>,
 }
 
 impl WorldSite<'_, '_> {
@@ -401,11 +406,15 @@ impl PostAttackSite for WorldSite<'_, '_> {
         if affected != Target::Victim {
             return;
         }
-        if self.victim_is_player {
-            self.world.ignite_player_from_mob(self.victim, ticks);
-        } else {
-            self.world.ignite_mob(self.victim, ticks);
-        }
+        // 监听方可以单独否决这次点燃，伤害照常结算。
+        // A listener may veto the ignition on its own; the damage still lands.
+        self.world.ignite_after_hit(
+            self.victim,
+            self.victim_is_player,
+            ticks,
+            super::hooks::CombustCause::Enchantment,
+            self.attacker,
+        );
     }
 
     fn add_effect(&mut self, affected: Target, effect: i32, duration: i32, amplifier: i32) {

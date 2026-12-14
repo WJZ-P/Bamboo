@@ -127,7 +127,7 @@ impl Bytes {
 mod layout;
 
 /// 已定义的事件种数。 / Number of defined event kinds.
-pub const EVENT_COUNT: usize = PLUGIN_MESSAGE as usize + 1;
+pub const EVENT_COUNT: usize = PLAYER_FLOWER_POT_MANIPULATE as usize + 1;
 
 /// 事件可以采用监听器返回的取消位。 / Whether listeners may veto this event.
 pub const fn cancellable(kind: u16) -> bool {
@@ -148,6 +148,24 @@ pub const fn cancellable(kind: u16) -> bool {
                 | TIME_JUMP
                 | WORLD_SAVE
                 | DATAPACK_RELOAD
+                | BLOCK_EXP
+                | BLOCK_DROP_ITEM
+                | BLOCK_DAMAGE_ABORT
+                | BLOCK_CAN_BUILD
+                | PLAYER_BED_LEAVE
+                | PLAYER_ITEM_BREAK
+                | COOK_START
+                | FURNACE_EXTRACT
+                | CLIENT_OPTIONS
+                | LOCALE_CHANGE
+                | RESOURCE_PACK_STATUS
+                | PLAYER_INPUT
+                | PLAYER_KICK
+                | ADVANCEMENT_DONE
+                | ENTITY_UNLEASH
+                | PLAYER_ARMOR_CHANGE
+                | PLAYER_CHANGED_MAIN_HAND
+                | PLAYER_STOP_USING_ITEM
         )
 }
 
@@ -156,13 +174,53 @@ pub const fn supports_minor(host: u16, required: u16) -> bool {
     host >= required
 }
 
-/// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
-pub const PRECISE_ENTITY_EVENTS: u64 = (1 << ENTITY_HURT)
-    | (1 << ENTITY_DEATH)
-    | (1 << ENTITY_REMOVE)
-    | (1 << ENTITY_SPAWN)
-    | (1 << ENTITY_TAME)
-    | (1 << ENTITY_BREED)
+/// 并行计算中由持岛线程同步答复的事件。 / Events answered by the island during parallel compute.
+pub const ORDERED_DAMAGE_EVENTS: u128 = (1 << ENTITY_HURT) | (1 << ENTITY_DEATH);
+
+/// 在持岛线程通过实体表裁决。 / Decisions through the live table on the owner.
+pub const ENTITY_TABLE_EVENTS: u128 = (1 << ENTITY_REMOVE) | (1 << ENTITY_SPAWN);
+
+/// 并行驱动中需绑定的低区监听。 / Low listeners bound during parallel ticks.
+pub const ORDERED_ENTITY_EVENTS: u128 = ORDERED_DAMAGE_EVENTS
     | (1 << PROJECTILE_HIT)
+    | (1 << EXPLOSION_PRIME)
+    | (1 << ENTITY_COMBUST)
+    | (1 << ENTITY_RESURRECT);
+
+/// 并行驱动中需绑定的高区监听。 / High listeners bound during parallel ticks.
+pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_POTION_EFFECT - 128))
+    | (1 << (ENTITY_KNOCKBACK - 128))
+    | (1 << (ENTITY_DROP_ITEM - 128));
+
+/// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
+pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_TAME)
+    | (1 << ENTITY_BREED)
     | (1 << TARGET_CHANGE)
-    | (1 << ENTITY_RIDE);
+    | (1 << ENTITY_RIDE)
+    | (1 << ENTITY_PICKUP_ITEM)
+    | (1 << ENTITY_TELEPORT)
+    | (1 << ITEM_DESPAWN)
+    | (1 << ITEM_MERGE)
+    | (1 << PLAYER_FISH);
+
+/// 高编号事件需要精确驱动的位，从 128 起算。 / Precise entity event bits relative to 128.
+pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
+    | (1 << (ENTITY_TOGGLE_GLIDE - 128))
+    | (1 << (ENTITY_TOGGLE_SWIM - 128))
+    | (1 << (POTION_SPLASH - 128))
+    | (1 << (LINGERING_POTION_SPLASH - 128))
+    | (1 << (AREA_EFFECT_CLOUD_APPLY - 128))
+    | (1 << (EXP_BOTTLE - 128))
+    | (1 << (FIREWORK_EXPLODE - 128))
+    | (1 << (SHEEP_DYE_WOOL - 128))
+    | (1 << (SHEEP_REGROW_WOOL - 128))
+    | (1 << (SLIME_SPLIT - 128))
+    | (1 << (CREEPER_POWER - 128))
+    | (1 << (PIG_ZAP - 128))
+    | (1 << (STRIDER_TEMPERATURE_CHANGE - 128))
+    | (1 << (BAT_TOGGLE_SLEEP - 128))
+    | (1 << (PIGLIN_BARTER - 128))
+    | (1 << (VILLAGER_CAREER_CHANGE - 128))
+    | (1 << (VILLAGER_ACQUIRE_TRADE - 128))
+    | (1 << (VILLAGER_REPLENISH_TRADE - 128))
+    | (1 << (ENTITY_SPELL_CAST - 128));

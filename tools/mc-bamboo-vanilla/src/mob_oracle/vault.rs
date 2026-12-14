@@ -241,6 +241,7 @@ impl Report {
             off,
             infinite_materials: case.creative && broken != "vault_consume_creative",
             broken: Vec::new(),
+            holder: None,
         };
 
         for (index, expected) in case.frames.iter().enumerate() {

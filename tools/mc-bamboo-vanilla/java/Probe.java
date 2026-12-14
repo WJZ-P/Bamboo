@@ -513,6 +513,7 @@ public final class Probe {
             "handleServerData",
             "handleTagQueryPacket",
             "handleAddEntity",
+            "handleAddTransientBlockPacket",
             "handleAddObjective",
             "handleAddTransientBlockPacket",
             "handleDebugBlockValue",
@@ -1044,6 +1045,9 @@ public final class Probe {
             Join kitten = connect(PLAYER, HumanoidArm.LEFT, true);
             section("first player", () -> {
                 await("join: " + PLAYER + " got the spawn chunks and walked", JOIN_TIMEOUT_MILLIS, kitten::walkDone);
+                check("tick: join synchronizes rate and remaining steps",
+                        kitten.tickState != null && !kitten.tickState.isFrozen()
+                                && kitten.tickState.tickRate() == 20.0F && kitten.tickSteps == 0);
             });
 
             Join mochi = connect(SECOND_PLAYER, HumanoidArm.RIGHT, false);
@@ -2575,21 +2579,10 @@ public final class Probe {
                 actor.syncIfIdle();
                 pumpAll();
             }
-            // 地上两堆相同物品合并：数量多的那堆在自己这一刻把先 tick 过的、ID 小的那堆并空。
-            // Bamboo 里被并空的那件留到下一刻才离表，这一刻的同步会把它的 index 8 发回默认值；
-            // 官方槽位 8 是 ITEM_STACK，旧代码按牛兜底发 BYTE 标志，原版客户端断线。
-            // 摆法是确定的：先冻结，两件同一刻开始 tick。ID 小的 1 个沙砾静止（不跨格，
-            // 每 40 刻才查一次合并）；ID 大的 2 个沙砾带 x 向速度 0.04，第 2 刻跨过方块边界，
-            // 按 `tickCount % 2` 当场查合并，把 1 个的那堆并进来。
-            // Two ground stacks merge: the larger one, on its own tick, empties the smaller one
-            // with the lower ID that already ticked. In Bamboo the emptied item stays in the table
-            // until the next tick, so this tick's sync sends its index 8 back to the default;
-            // vanilla slot 8 is ITEM_STACK, and the old cow fallback sent a BYTE flag that made
-            // the vanilla client disconnect. The layout is deterministic: freeze first so both
-            // start ticking on the same tick. The lower-ID single gravel rests (it crosses no
-            // block boundary, so it only looks for merges every 40 ticks); the higher-ID pair
-            // moves at 0.04 along x, crosses a block boundary on its second tick and, by
-            // `tickCount % 2`, merges the single one into itself right there.
+            // 小编号的沙砾先 tick。大编号的两件第 2 刻跨格并掉它，先移除小堆，
+            // 再同步大堆的 3 件。只走两刻，免得多留一刻也能过。
+            // The pair crosses a block boundary on tick two, after the single has ticked.
+            // Step exactly twice and require removal before the combined stack update.
             int mergeX = (int) Math.floor(actor.position.x) + 4;
             double mergeZ = Math.floor(actor.position.z) + 0.5;
             int beforeMerge = observer.itemIds.size();
@@ -2606,12 +2599,19 @@ public final class Probe {
             List<Integer> mergeIds = gravelItemsSince(observer, beforeMerge);
             int single = Math.min(mergeIds.get(0), mergeIds.get(1));
             int pair = Math.max(mergeIds.get(0), mergeIds.get(1));
-            actor.send(new ServerboundChatCommandPacket("tick unfreeze"));
-            await("items: unfreeze after laying out the merge", () -> !actor.tickState.isFrozen());
-            await("items: merging two ground stacks produces a combined stack", 8_000,
-                    () -> hasStackCount(observer, pair, Items.GRAVEL, 3));
-            await("items: merging removes the absorbed ground item", 8_000,
-                    () -> !observer.remotes.containsKey(single));
+            actor.send(new ServerboundChatCommandPacket("tick step 2"));
+            try {
+                await("items: merging two ground stacks produces a combined stack", 8_000,
+                        () -> hasStackCount(observer, pair, Items.GRAVEL, 3));
+                await("items: merging removes the absorbed ground item", 8_000,
+                        () -> !observer.remotes.containsKey(single));
+                check("items: the absorbed stack is removed before the survivor syncs, without an empty stack update",
+                        observer.eventIndex("remove " + single) < observer.eventIndex("stack " + pair + " 3")
+                                && hasStackCount(observer, single, Items.GRAVEL, 1));
+            } finally {
+                actor.send(new ServerboundChatCommandPacket("tick unfreeze"));
+                await("items: unfreeze after laying out the merge", () -> !actor.tickState.isFrozen());
+            }
             actor.send(new ServerboundChatCommandPacket(
                     "kill @e[type=minecraft:item,x=" + mergeX + ",y=-60,z=" + mergeZ + ",distance=..4]"));
             await("items: merged gravel cleanup removes the survivor", 5_000,
@@ -2966,6 +2966,10 @@ public final class Probe {
             await("falling: the entity is removed", 10_000, () -> !observer.remotes.containsKey(fallingId));
             check("falling: the landing update precedes a matching transient block",
                     sand.equals(observer.transientBlocks.get(landing)));
+            String placed = landing.toShortString() + " " + Block.getId(sand);
+            check("falling: update and transient block precede removal at the landing position",
+                    java.util.Collections.indexOfSubList(observer.events, List.of(
+                            "block " + placed, "transient " + placed, "remove " + fallingId)) >= 0);
             actor.edits.add(new Edit(landing, sand));
 
             BlockPos tntGround = feet.offset(0, -1, 20);
@@ -4113,9 +4117,6 @@ public final class Probe {
          * <p>Parse with the command tree the client received, then send a few commands for real.
          */
         private void commands(Join actor, Join observer, Join late) throws IOException {
-            check("tick: join synchronizes rate and remaining steps",
-                    actor.tickState != null && !actor.tickState.isFrozen()
-                            && actor.tickState.tickRate() == 20.0F && actor.tickSteps == 0);
             actor.send(new ServerboundChatCommandPacket("tick freeze"));
             await("tick: freeze reaches operator and observer",
                     () -> actor.tickState.isFrozen() && observer.tickState.isFrozen());
@@ -6322,6 +6323,7 @@ public final class Probe {
             });
             handlers.put("handleAddTransientBlockPacket", value -> {
                 ClientboundAddTransientBlockPacket block = (ClientboundAddTransientBlockPacket) value;
+                events.add("transient " + block.getPos().toShortString() + " " + Block.getId(block.getBlockState()));
                 if (block.getBlockState().equals(blocks.get(block.getPos()))) {
                     transientBlocks.put(block.getPos(), block.getBlockState());
                 }
@@ -6872,6 +6874,9 @@ public final class Probe {
                 EntityDataSerializer<?>[] schema = entityDataSchema(entityType);
                 for (SynchedEntityData.DataValue<?> value : values) {
                     int slot = value.id();
+                    if (entityType == EntityTypes.ITEM && slot == 8 && value.value() instanceof ItemStack stack) {
+                        events.add("stack " + packet.id() + " " + stack.getCount());
+                    }
                     boolean slotKnown = schema != null && slot >= 0 && slot < schema.length && schema[slot] != null;
                     check("metadata: every entity data item matches the official serializer for its entity type",
                             slotKnown && value.serializer().equals(schema[slot]),

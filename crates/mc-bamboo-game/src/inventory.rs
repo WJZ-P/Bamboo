@@ -595,10 +595,10 @@ pub(crate) fn on_set_carried_item(region: &mut Region, id: PlayerId, slot: i16) 
 
 /// `set_creative_mode_slot`：改了一个槽。`blocks-inventory.md` 8.2、8.3。
 ///
-/// 不回包。负数的槽是拖出界面，生成物品实体。
+/// 只有插件拒绝写槽时回发原格。负数的槽是拖出界面，生成物品实体。
 /// 槽 0 是合成结果，它和超出范围、数量超限的包一样静默忽略。
 ///
-/// No inventory reply. A negative slot drops the stack as an item entity.
+/// Only a refused write resends the original slot. A negative slot drops the stack as an item entity.
 /// Slot 0 is the crafting result and is ignored, same as an out-of-range or oversized stack.
 pub(crate) fn on_set_creative_mode_slot(
     region: &mut Region,
@@ -617,13 +617,25 @@ pub(crate) fn on_set_creative_mode_slot(
     // A negative slot is a drag outside the screen. The throttle lives in
     // [`crate::drops::creative_drop_outside`].
     if slot < 0 {
-        crate::drops::creative_drop_outside(region, id, stack);
+        crate::drops::creative_drop_outside(region, id, slot, stack);
         return;
     }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
     if (1..MENU_SLOTS as i16).contains(&slot) {
+        if region.hook_mask & (1 << mc_bamboo_plugin::abi::INVENTORY_CREATIVE) != 0
+            && crate::plugin::inventory_creative(
+                &mut region.plugins,
+                region.global.time.0,
+                player,
+                slot,
+                &stack,
+            )
+        {
+            send_slot(player, &mut region.links, slot as usize);
+            return;
+        }
         player.inventory.slots[slot as usize] = stack;
     }
 }
@@ -650,6 +662,24 @@ pub(crate) fn swap_hands(region: &mut Region, id: PlayerId) {
     };
     let main_hand = player.inventory.hand_slot(Hand::Main);
     if player.inventory.slots[main_hand] == player.inventory.slots[OFF_HAND] {
+        return;
+    }
+    // 插件事件 `PlayerSwapHands`（Paper 的 `PlayerSwapHandItemsEvent`）：拒绝时两只手不动，
+    // 把两格发回去。没人听时只测一位。
+    //
+    // The `PlayerSwapHands` plugin event: a refusal keeps both hands and resends the two
+    // slots. Unheard it costs one bit test.
+    if region.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_SWAP_HANDS) != 0
+        && crate::plugin::swap_hands(
+            &mut region.plugins,
+            region.global.time.0,
+            player,
+            main_hand,
+            OFF_HAND,
+        )
+    {
+        send_slot(player, &mut region.links, main_hand);
+        send_slot(player, &mut region.links, OFF_HAND);
         return;
     }
     player.inventory.slots.swap(main_hand, OFF_HAND);

@@ -33,15 +33,17 @@ pub(crate) fn tick(region: &mut Region) {
         return;
     }
     let rules = region.global.block_rules;
-    let spawn = SpawnerRules {
-        spawn_mobs: rules.spawn_mobs,
-        spawn_monsters: rules.spawn_monsters,
-        spawn_phantoms: rules.spawn_phantoms,
-        // 主世界 `DimensionType.hasSkyLight()` 恒真；自定义刷怪器只登记在主世界。
-        // The overworld's `DimensionType.hasSkyLight()` is always true; the custom
-        // spawner is only registered there.
-        has_sky_light: true,
+    let due = match region.global.spawn_plan {
+        Some(plan) => {
+            plan.phantom && rules.spawn_mobs && rules.spawn_monsters && rules.spawn_phantoms
+        }
+        None => region
+            .phantom_spawner
+            .advance(region.random.source(), spawner_rules(rules)),
     };
+    if !due || region.global.sky_darken < 5 {
+        return;
+    }
     let players: Vec<SpawnerPlayer> = region
         .players
         .values()
@@ -51,15 +53,20 @@ pub(crate) fn tick(region: &mut Region) {
             time_since_rest: player.time_since_rest(),
         })
         .collect();
-    let mut next_tick = region.phantom_spawner.next_tick;
     let effects = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
-        let mut spawner = phantom_spawner::PhantomSpawner { next_tick };
-        spawner.tick(&mut world, &players, spawn);
-        next_tick = spawner.next_tick;
+        phantom_spawner::PhantomSpawner::try_spawn(&mut world, &players, true);
         world.into_effects()
     };
-    region.phantom_spawner.next_tick = next_tick;
     crate::interaction::send_effects(region, None, &effects);
+}
+
+pub(crate) fn spawner_rules(rules: mc_bamboo_blocks::BlockGameRules) -> SpawnerRules {
+    SpawnerRules {
+        spawn_mobs: rules.spawn_mobs,
+        spawn_monsters: rules.spawn_monsters,
+        spawn_phantoms: rules.spawn_phantoms,
+        has_sky_light: true,
+    }
 }

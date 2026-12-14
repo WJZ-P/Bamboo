@@ -52,6 +52,9 @@ pub(crate) struct Player {
     /// 玩家和普通实体共用最近一次入段的顺序。
     /// Order of the last section entry, shared with non-player entities.
     pub(crate) push_order: u64,
+    /// 玩家列表的加入次序，跨岛迁移时保留。编号可能在登录完成前分配。
+    /// Player list insertion order, retained across island transfers. IDs may predate login.
+    pub(crate) join_order: u64,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
@@ -269,13 +272,14 @@ pub(crate) struct Player {
     /// `Player.cooldowns`：右键使用后的物品冷却。
     pub(crate) cooldowns: crate::item_cooldowns::ItemCooldowns,
     /// `ServerPlayer.enderPearls`：这名玩家扔出、还在飞的珍珠实体号。
-    pub(crate) ender_pearls: std::collections::BTreeSet<i32>,
+    pub(crate) ender_pearls: mc_bamboo_core::java_set::JavaSet<i32>,
     /// `Player.fishing`：这名玩家当前抛出的浮漂实体号（不存档）。
     ///
     /// `Player.fishing`: entity id of the player's currently cast fishing bobber (not saved).
     pub(crate) fishing: Option<i32>,
     /// `saveEnderPearls` 的 NBT 快照；`runtime_player_data` 是 `&Player` 的纯函数，
-    /// 每刻由 `ender_pearl::tick` 从实体表刷新。
+    /// 保存玩家前按登记集合的迭代顺序刷新。
+    /// Refreshed in registration set order before saving the player.
     pub(crate) saved_ender_pearls: Vec<mc_bamboo_nbt::Tag>,
     /// 读盘带来、运行时没有建模的存档内容（重生点、配方书等），下一次存盘原样写回。
     ///
@@ -437,6 +441,17 @@ impl Player {
         }
     }
 
+    /// 只发布生成时解析仇恨需要的状态，不共享玩家表。
+    /// Publish only the eligibility needed for spawn-time anger references.
+    pub(crate) fn publish_anger_target(&self, entities: &mc_bamboo_blocks::entity::Entities) {
+        entities.update_player_target(
+            self.uuid.as_bytes(),
+            self.id.0,
+            !self.health.is_dead_or_dying()
+                && !matches!(self.game_mode, GameMode::Spectator | GameMode::Creative),
+        );
+    }
+
     pub(crate) fn new(
         id: PlayerId,
         uuid: Uuid,
@@ -458,6 +473,7 @@ impl Player {
             in_block_state: Default::default(),
             id,
             push_order: 0,
+            join_order: 0,
             uuid,
             name,
             profile_properties: Vec::new(),
@@ -522,7 +538,7 @@ impl Player {
             last_main_hand_item: ItemStack::empty(),
             item_use_stats: Default::default(),
             cooldowns: crate::item_cooldowns::ItemCooldowns::default(),
-            ender_pearls: std::collections::BTreeSet::new(),
+            ender_pearls: Default::default(),
             fishing: None,
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),
@@ -804,6 +820,8 @@ impl Player {
             pitch: self.pitch,
             combat: mc_bamboo_blocks::entity::ctx::PlayerCombat {
                 known_movement: self.motion.known_movement,
+                in_water: self.motion.was_touching_water,
+                in_powder_snow: self.environment.in_powder_snow,
                 vehicle: self.riding.vehicle,
                 ..self.combat_memory.view(self.entity_ticks)
             },

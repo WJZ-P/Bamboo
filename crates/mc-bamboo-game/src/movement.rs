@@ -299,6 +299,10 @@ pub(crate) fn teleport_command(
             relative: motion.relative,
         },
     );
+    // 同维度的 ServerPlayer.teleport 也立刻 resetPosition。确认可能早于下一次连接刻。
+    // ServerPlayer.teleport resets both positions even within a dimension. The reply
+    // can precede the next connection tick.
+    player.motion.sync_goods(motion.absolute);
 }
 
 /// 处理四种移动包。线上没有的字段是 `None`，保持玩家当前的值。
@@ -381,8 +385,14 @@ pub(crate) fn invalid_position(position: Vec3, (yaw, pitch): (f32, f32)) -> bool
 }
 
 pub(crate) fn set_rotation(player: &mut Player, yaw: f32, pitch: f32) {
-    player.yaw = wrap_degrees(yaw);
-    player.pitch = wrap_degrees(pitch).clamp(-MAX_PITCH, MAX_PITCH);
+    (player.yaw, player.pitch) = normalized_rotation(yaw, pitch);
+}
+
+pub(crate) fn normalized_rotation(yaw: f32, pitch: f32) -> (f32, f32) {
+    (
+        wrap_degrees(yaw),
+        wrap_degrees(pitch).clamp(-MAX_PITCH, MAX_PITCH),
+    )
 }
 
 /// `use_item` 带来的朝向。官方的 `setYRot`、`setXRot` 分别丢弃不是有限值的角度，不算非法包。

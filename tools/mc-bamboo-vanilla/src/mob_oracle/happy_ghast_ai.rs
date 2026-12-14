@@ -149,7 +149,9 @@ impl HappyGhastAiCase {
                     // reflection, so the synced flag stays false at tick 0.
                     mob.happy_ghast.still_timeout = 10;
                 }
-                if self.name == "happy_ghast_ai_ride" {
+                if self.name == "happy_ghast_ai_ride"
+                    || self.name == "happy_ghast_ai_tempt_harnessed"
+                {
                     mob.equipment.set(
                         EquipmentSlot::Body,
                         mc_bamboo_protocol::item::ItemStack::new(self.harness, 1),
@@ -239,6 +241,7 @@ fn oracle_player(uid: i32, position: Vec3, item: i32, tempt: bool) -> PlayerView
 impl Report {
     pub(super) fn replay_happy_ghast_ai(&mut self, case: &HappyGhastAiCase) {
         self.cases += 1;
+        let before = self.mismatches.len();
         let break_test = self.break_test.clone();
         let mut level = case.level();
         let mut ticks = BlockTicks::default();
@@ -259,6 +262,17 @@ impl Report {
         for (tick, expected) in case.frames.iter().enumerate() {
             if tick > 0 {
                 ticks.set_time(case.start_time + tick as i64);
+                if case.name.starts_with("happy_ghast_ai_tempt") {
+                    let pos = level.entities.get(id).unwrap().position;
+                    let player = &mut level.players[0];
+                    player.position =
+                        Vec3::new(pos.x + if tick < 12 { 4.0 } else { 11.0 }, 72.0, pos.z);
+                    player.main_hand = match tick {
+                        1..=29 if break_test.as_deref() != Some("ghast_tempt") => case.harness,
+                        38.. => case.snowball,
+                        _ => 0,
+                    };
+                }
                 if case.name == "happy_ghast_ai_ride" {
                     if tick == 2 {
                         let player_uid =
@@ -298,9 +312,14 @@ impl Report {
             }
             self.steps += 1;
             if self.mismatches.len() >= self.show {
-                return;
+                break;
             }
         }
+        self.label_break(
+            before,
+            &[("ghast_tempt", "happy_ghast_ai_tempt")],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

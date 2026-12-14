@@ -510,6 +510,7 @@ pub(crate) struct DirectorHost {
     /// Snapshot of the `SPAWN_MONSTERS` rule, refreshed each tick; read by the
     /// `isSpawningMonsters` of world-generation spawning (strider jockeys).
     spawn_monsters: bool,
+    generation_time: crate::worldgen_finalize::GenerationTime,
     /// 外发簿：Director 线程窗口里产生的 `ToRegion` 效果，等世界线程按序重放。
     /// 开关关着时始终为空，不分配、不参与任何判断。
     ///
@@ -657,6 +658,7 @@ impl DirectorHost {
             saves_enabled: true,
             spawn_mobs: true,
             spawn_monsters: true,
+            generation_time: Default::default(),
             outbound: Vec::new(),
             is_placeholder: false,
             world_data: Arc::default(),
@@ -1178,18 +1180,18 @@ impl DirectorHost {
         self.saves_enabled = enabled;
     }
 
-    /// 每刻由 `World` 按游戏规则 `SPAWN_MOBS` 刷新。
-    /// Refreshed each tick by `World` from the `SPAWN_MOBS` rule.
-    pub(crate) fn set_spawn_mobs(&mut self, enabled: bool) {
+    /// 同步生成任务派发时读取的刷怪规则、难度和主世界时钟。
+    /// Update spawning rules, difficulty and the overworld clock for task dispatch.
+    pub(crate) fn set_generation_spawning(
+        &mut self,
+        spawn_mobs: bool,
+        spawn_monsters: bool,
+        time: crate::worldgen_finalize::GenerationTime,
+    ) {
         self.assert_real_host();
-        self.spawn_mobs = enabled;
-    }
-
-    /// 每刻由 `World` 按游戏规则 `SPAWN_MONSTERS` 刷新。
-    /// Refreshed each tick by `World` from the `SPAWN_MONSTERS` rule.
-    pub(crate) fn set_spawn_monsters(&mut self, enabled: bool) {
-        self.assert_real_host();
-        self.spawn_monsters = enabled;
+        self.spawn_mobs = spawn_mobs;
+        self.spawn_monsters = spawn_monsters;
+        self.generation_time = time;
     }
 
     /// 登记一次 `/save-all`：它排进去的快照全部交给 IO 之后才排自己的栅栏。
@@ -3305,6 +3307,7 @@ impl DirectorHost {
             world_gen_config: self.world_gen_config.clone(),
             spawn_mobs: self.spawn_mobs,
             spawn_monsters: self.spawn_monsters,
+            generation_time: self.generation_time,
         }
     }
 
@@ -3432,6 +3435,7 @@ impl DirectorHost {
                         pos,
                         generation,
                         ChunkWork::Generate {
+                            generation_time: self.generation_time,
                             stage,
                             center: column,
                             center_snapshot,
@@ -3443,9 +3447,14 @@ impl DirectorHost {
                 }
                 // 内联执行器：当场跑，增量由 `merge_generated` 合并（同一世界线程）。
                 // Inline: run now; `merge_generated` merges deltas on this thread.
-                let output =
-                    self.generator
-                        .generate(stage, pos, column, center_snapshot, &snapshots);
+                let output = self.generator.generate(
+                    stage,
+                    pos,
+                    column,
+                    center_snapshot,
+                    &snapshots,
+                    self.generation_time,
+                );
                 self.merge_generated(pos, &output);
                 TaskResult::Generated {
                     stage,

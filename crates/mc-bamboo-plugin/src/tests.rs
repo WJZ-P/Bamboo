@@ -145,6 +145,17 @@ fn registration_is_transactional_and_disable_continues_in_reverse_order() {
 }
 
 #[test]
+fn extended_hook_bits_are_disjoint_and_bounded() {
+    let mut bits = ExtendedHooks::default();
+    for k in [128, 191, 193, 255] {
+        bits.insert(k);
+    }
+    for k in 0..=u16::MAX {
+        assert_eq!(bits.contains(k), matches!(k, 128 | 191 | 193 | 255));
+    }
+}
+
+#[test]
 fn frozen_event_ranges_include_only_committed_registrations() {
     unsafe extern "C" fn register(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
         let (id, _) = current_callback().unwrap();
@@ -559,5 +570,172 @@ fn callback_time_is_sampled_and_a_sampled_outer_excludes_unsampled_inner_calls()
         timing(0),
         (outer_nanos, calls),
         "the outer plugin is untouched"
+    );
+}
+
+/// 爆炸列表：前一个监听器收窄后，后一个读到收窄后的列表；观察监听器和失败返回的修改不提交；
+/// 不在列表里或重复的格被拒绝。
+///
+/// Explosion edits: a later listener reads the narrowed list; monitor and failed edits are
+/// discarded; cells outside the list or repeated are refused.
+#[test]
+fn explosion_edits_commit_per_accepted_listener() {
+    thread_local! { static SEEN: RefCell<Vec<(u64, Vec<i32>)>> = const { RefCell::new(Vec::new()) }; }
+    static HOST: std::sync::OnceLock<(abi::EventBlocksFn, abi::SetEventBlocksFn)> =
+        std::sync::OnceLock::new();
+    fn pos(x: i32) -> abi::BlockPos {
+        abi::BlockPos { x, y: 64, z: 0 }
+    }
+    unsafe extern "C" fn listener(_: *mut abi::EventHeader, user: u64) -> Status {
+        let (read, write) = *HOST.get().unwrap();
+        let mut count = 0;
+        assert_eq!(
+            unsafe { read(std::ptr::null_mut(), 0, &mut count) },
+            Status::TOO_OLD
+        );
+        let mut cells = vec![abi::BlockPos::default(); count as usize];
+        assert_eq!(
+            unsafe { read(cells.as_mut_ptr(), count, &mut count) },
+            Status::OK
+        );
+        SEEN.with_borrow_mut(|seen| seen.push((user, cells.iter().map(|p| p.x).collect())));
+        let outside = [pos(99)];
+        assert_eq!(unsafe { write(outside.as_ptr(), 1) }, Status::INVALID);
+        let twice = [cells[0], cells[0]];
+        assert_eq!(unsafe { write(twice.as_ptr(), 2) }, Status::INVALID);
+        // 每个监听器都去掉第一格；失败返回的那一个不算数。
+        let status = unsafe { write(cells[1..].as_ptr(), count - 1) };
+        if user == 2 {
+            return Status::PANICKED;
+        }
+        status
+    }
+    unsafe extern "C" fn load(host: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        let host = unsafe { &*host };
+        HOST.get_or_init(|| (host.event_blocks.unwrap(), host.set_event_blocks.unwrap()));
+        // 失败的监听器会停用自己的插件，所以每个插件只登记一个。
+        // A failing listener disables its plugin, so each plugin registers one.
+        let (priority, cookie) = match current_callback().unwrap().0.as_str() {
+            "a" => (abi::LOW, 1),
+            "b" => (abi::NORMAL, 2),
+            "c" => (abi::HIGH, 3),
+            _ => (abi::MONITOR, 4),
+        };
+        unsafe { host.listen.unwrap()(abi::BLOCK_EXPLODE, priority, 0, Some(listener), cookie) }
+    }
+    struct Blast {
+        cells: Vec<abi::BlockPos>,
+        pending: Option<Vec<abi::BlockPos>>,
+    }
+    impl Context for Blast {
+        fn event_block_count(&self) -> Result<usize, Status> {
+            Ok(self.pending.as_ref().unwrap_or(&self.cells).len())
+        }
+        fn event_block(&self, index: usize) -> Option<abi::BlockPos> {
+            self.pending
+                .as_ref()
+                .unwrap_or(&self.cells)
+                .get(index)
+                .copied()
+        }
+        fn set_event_blocks(&mut self, kept: &[abi::BlockPos]) -> Status {
+            let current = self.pending.as_ref().unwrap_or(&self.cells);
+            let same = |a: &abi::BlockPos, b: &abi::BlockPos| (a.x, a.y, a.z) == (b.x, b.y, b.z);
+            for (i, p) in kept.iter().enumerate() {
+                if !current.iter().any(|c| same(c, p)) || kept[..i].iter().any(|c| same(c, p)) {
+                    return Status::INVALID;
+                }
+            }
+            self.pending = Some(kept.to_vec());
+            Status::OK
+        }
+        fn finish_block_listener(&mut self, accept: bool) {
+            if let Some(kept) = self.pending.take().filter(|_| accept) {
+                self.cells = kept;
+            }
+        }
+    }
+    let mut loader = Loader::default();
+    for id in ["a", "b", "c", "d"] {
+        unsafe {
+            loader.register(
+                id,
+                Path::new("."),
+                &abi::PluginDescriptor {
+                    on_load: Some(load),
+                    ..DESCRIPTOR
+                },
+            )
+        }
+        .unwrap();
+    }
+    let table = loader.freeze().unwrap();
+    let mut ctx = Blast {
+        cells: (0..5).map(pos).collect(),
+        pending: None,
+    };
+    let mut event = abi::BlockExplode::default();
+    event.header.kind = abi::BLOCK_EXPLODE;
+    assert_eq!(
+        unsafe { table.dispatch_listed(&mut event, &mut ctx, None) },
+        Status::OK
+    );
+    assert_eq!(ctx.cells.iter().map(|p| p.x).collect::<Vec<_>>(), [2, 3, 4]);
+    SEEN.with_borrow(|seen| {
+        assert_eq!(
+            *seen,
+            [
+                (1, vec![0, 1, 2, 3, 4]),
+                (2, vec![1, 2, 3, 4]),
+                (3, vec![1, 2, 3, 4]),
+                (4, vec![2, 3, 4]),
+            ]
+        )
+    });
+}
+
+/// 只有抽中的回调把未放大的自身耗时记给上下文，下标是插件的装载序。
+/// Only sampled callbacks charge their unscaled exclusive time, by load index.
+#[test]
+fn sampled_callbacks_charge_the_island_context() {
+    struct Charges(Vec<(usize, u64)>);
+    impl Context for Charges {
+        fn charge(&mut self, plugin: usize, nanos: u64) {
+            self.0.push((plugin, nanos));
+        }
+    }
+    extern "C" fn sleepy(_: *mut abi::EventHeader, _: u64) -> Status {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        Status::OK
+    }
+    unsafe extern "C" fn load(h: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        unsafe { (*h).listen.unwrap()(abi::PLAYER_JOIN, abi::NORMAL, 0, Some(sleepy), 0) }
+    }
+    unsafe extern "C" fn idle(_: *const abi::HostTable, _: *const abi::LoadInfo) -> Status {
+        Status::OK
+    }
+    let mut loader = Loader::default();
+    for (id, load) in [("idle", idle as abi::LoadFn), ("sleepy", load)] {
+        let descriptor = abi::PluginDescriptor {
+            on_load: Some(load),
+            ..DESCRIPTOR
+        };
+        unsafe { loader.register(id, Path::new("."), &descriptor) }.unwrap();
+    }
+    let hooks = loader.freeze().unwrap();
+    let mut charges = Charges(Vec::new());
+    for _ in 0..=TIMING_SAMPLE {
+        unsafe { hooks.dispatch(&mut abi::PlayerJoin::default(), &mut charges, None) };
+    }
+    assert_eq!(charges.0.len(), 2, "calls 0 and 32 are sampled");
+    for &(plugin, nanos) in &charges.0 {
+        assert_eq!(plugin, 1);
+        assert!((2_000_000..2_000_000 * TIMING_SAMPLE).contains(&nanos));
+    }
+    let (estimate, calls) = hooks.plugins()[1].timing();
+    assert_eq!(calls, TIMING_SAMPLE + 1);
+    assert_eq!(
+        estimate,
+        charges.0.iter().map(|&(_, n)| n).sum::<u64>() * TIMING_SAMPLE
     );
 }

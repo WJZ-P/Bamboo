@@ -686,6 +686,16 @@ pub trait LevelEntities {
         &self.entities_table().hooks
     }
 
+    /// 记录导航通知，返回是否有候选路径。返回真时配对调用 `end_navigation_update`。
+    /// Record the notification. Pair a true result with `end_navigation_update`.
+    fn begin_navigation_update(&self, _pos: BlockPos, _old: BlockState, _new: BlockState) -> bool {
+        self.entities_table().has_navigators()
+    }
+
+    /// 导航通知结束，恢复方块逻辑记账。
+    /// Resume accounting for block logic after notifying navigators.
+    fn end_navigation_update(&self) {}
+
     /// 岛交回时处理的珍珠状态变化。 / A pearl change for island hand-back.
     fn pearl_event(&mut self, _event: crate::entity::thrown_egg::PearlEvent) {}
 
@@ -896,6 +906,10 @@ pub trait LevelEntities {
         _sections: std::collections::HashSet<(i32, i32, i32)>,
     ) {
     }
+    /// 发布时移除算阶段丢弃的行。 / Detach a computed discard at publication.
+    fn remove_computed_entity(&mut self, entity: &Entity);
+    /// 末次命令后通知一次并保存同步事件。 / Report removal once and save packets after the last command.
+    fn keep_final_entity_events(&mut self, entity: &Entity);
 }
 
 /// 用一整张 [`EntityStore`] 存实体的世界。实现它就自动得到 [`LevelEntities`]。
@@ -1029,6 +1043,19 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         self.entities_table_mut().keep_departed_events(entity);
     }
 
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        if let Some(public) = self.entities_table().public_at(entity.id) {
+            self.mark_chunk_dirty(public.chunk_position());
+        }
+        self.entities_table_mut()
+            .remove_without_notification(entity.id);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.entities_table().notify_removed(entity);
+        self.entities_table_mut().keep_departed_packets(entity);
+    }
+
     fn discard_entity(&mut self, uid: EntityUid) -> bool {
         if let Some(public) = self.entities_table().public_at(uid) {
             self.mark_chunk_dirty(public.chunk_position());
@@ -1127,6 +1154,8 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         // Publishing is a batch of take-and-put: mark both the old and the new chunk.
         // Marking only adds to a set, so interleaving it with each row and adding a
         // shared old/new chunk once leaves the same set as marking everything first.
+        let mut orders =
+            crate::entity::store::SectionOrders::new(entities.size_hint().1.unwrap_or(1024));
         for (row, entity) in entities {
             let new_chunk = entity.block_position().chunk();
             if let Some(old) = self.entities_table().row_at(row) {
@@ -1138,7 +1167,8 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
             } else {
                 self.mark_chunk_dirty(new_chunk);
             }
-            self.entities_table_mut().publish_entity(row, entity);
+            self.entities_table_mut()
+                .publish_entity(row, entity, &mut orders);
         }
         self.entities_table().end_publish();
     }
@@ -1157,6 +1187,15 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
 /// 世界的存储和世界外的一切。`mc-bamboo-game` 和 oracle 各有一个实现。
 pub trait Level: LevelSideState + LevelEntities {
+    /// 这个世界能不能跑 `findNearestMapStructure`（游戏层开了结构生成）。为假时海豚找
+    /// 宝藏当场按「没找到」处理。
+    ///
+    /// Whether this level can run `findNearestMapStructure` (the game layer generates
+    /// structures). When false, a dolphin's treasure lookup is answered "not found" at once.
+    fn locates_structures(&self) -> bool {
+        false
+    }
+
     /// 重锤着地点所需的玩家脚下状态。 / Player footing for a mace impact.
     fn player_footing(&self, _uid: i32) -> (bool, Option<BlockPos>) {
         (false, None)
@@ -1165,9 +1204,36 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 给被蜇的玩家加一根蜂针。 / Embed a stinger in the player.
     fn sting_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
-    /// 给中箭的玩家多插一支箭（`setArrowCount(getArrowCount() + 1)`）。
+    /// 下落方块触门后的目标维度，规则或乘客阻止传送时返回空。
+    /// Destination of a falling block unless a rule or a passenger prevents transfer.
+    fn falling_portal_target(
+        &self,
+        kind: crate::portal_travel::PortalKind,
+        _passengers: &[i32],
+    ) -> Option<mc_bamboo_core::DimId> {
+        use crate::portal_travel::PortalKind;
+        use mc_bamboo_core::DimId;
+        let from = self.dimension().dim;
+        Some(match kind {
+            PortalKind::EndGateway => from,
+            PortalKind::Nether if from != DimId::Nether => DimId::Nether,
+            PortalKind::End if from != DimId::End => DimId::End,
+            _ => DimId::Overworld,
+        })
+    }
+
+    /// 是否有玩家正跟踪这个实体。 / Is any player tracking this entity?
+    fn has_tracking_players(&self, _uid: EntityUid) -> bool {
+        false
+    }
+
+    /// 实体离表时解除配对，排在已经产生的事件之后。
+    /// End pairing on departure, after any effects already emitted.
+    fn on_tracking_end(&mut self, _uid: EntityUid, _effects: &mut Vec<Effect>) {}
+
+    /// 不穿透的箭射中玩家：身上插着的箭加一（`setArrowCount(getArrowCount() + 1)`）。
     ///
-    /// Stick one more arrow in the player (`setArrowCount(getArrowCount() + 1)`).
+    /// A non-piercing arrow hit the player: one more arrow stuck in the body.
     fn stick_arrow_in_player_now(&mut self, _target: crate::entity::EntityUid) {}
 
     /// 在伤害包之前广播监守者的攻击动画和声音。
@@ -1262,6 +1328,12 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 只有包改过提供器时才查世界表。 / Only worlds with changed providers need a lookup.
     fn enchantment_providers(&self) -> Option<&dyn crate::enchantment::EnchantmentProviders> {
         None
+    }
+
+    /// 生物初始化用的随机源。主世界生成区域使用独立的区域随机源。
+    /// Mob initialization draws from the region source during overworld generation.
+    fn mob_spawn_random(&self) -> &dyn crate::random::RandomSource {
+        self.random().source()
     }
 
     /// 通过游戏层的附魔表执行生成装备附魔。
@@ -1695,6 +1767,12 @@ pub trait Level: LevelSideState + LevelEntities {
         true
     }
 
+    /// 不打开物品栏就能确认的普通容器。返回假时仍需按原规则查找。
+    /// A regular container known without opening it. False still needs normal lookup.
+    fn known_container(&self, _pos: BlockPos) -> bool {
+        false
+    }
+
     /// 这一格的物品栏，对应官方的 `getBlockContainer`（摆在方块里的那个）。
     ///
     /// 双箱已经按官方 `CompoundContainer` 的顺序合并成一张表。这一格不是容器方块时
@@ -1923,6 +2001,24 @@ pub trait Level: LevelSideState + LevelEntities {
         }
     }
 
+    /// `Block.dropFromBlockInteractLootTable` 的求值部分：按 `block_interact` 参数集（方块中心、
+    /// 状态、可选的方块实体和交互实体，没有工具）求一张表，走表自己的随机序列。缺省没有
+    /// 收获物，和对拍里清空的表一致。
+    ///
+    /// The evaluation part of `Block.dropFromBlockInteractLootTable` with the `block_interact`
+    /// parameters (centre, state, optional block entity and interacting entity, no tool), using
+    /// the table's random sequence. No items by default, matching the oracle's emptied tables.
+    fn block_interact_loot(
+        &mut self,
+        table: &str,
+        state: BlockState,
+        pos: BlockPos,
+        interacting: Option<crate::entity::EntityUid>,
+    ) -> Vec<ItemStack> {
+        let _ = (table, state, pos, interacting);
+        Vec::new()
+    }
+
     /// 求值一张考古战利品表，返回第一个物品堆。
     /// Evaluate an archaeology loot table and return its first stack.
     fn brush_loot(
@@ -1979,7 +2075,18 @@ pub trait Level: LevelSideState + LevelEntities {
         None
     }
 
-    /// 世界里的玩家，按加入顺序。生物的 AI 读它。
+    /// 巡逻队先在全员中抽签，再检查旁观和村庄。首列为加入次序。
+    /// Patrols draw from the entire list before checking spectator and village status.
+    /// The first field is the join order.
+    fn patrol_players(&self, visit: &mut dyn FnMut(u64, mc_bamboo_core::Vec3, bool)) {
+        let mut index = 0;
+        self.for_each_player(&mut |p| {
+            visit(index, p.position, p.spectator);
+            index += 1;
+        });
+    }
+
+    /// 世界里的玩家，供生物 AI 查询。
     fn for_each_player(&self, _visit: &mut dyn FnMut(&crate::entity::ctx::PlayerView)) {}
 
     /// 按 uid 找 [`Self::for_each_player`] 名单里的一名玩家。缺省逐个比；游戏层的世界
@@ -2131,6 +2238,19 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 默认不弹。
     fn trial_spawner_eject_reward(&mut self, _pos: BlockPos, _loot_table: &str) -> bool {
         false
+    }
+
+    /// [`Self::trial_spawner_eject_reward`] 的战利品部分：只算出要弹的物品，不生成实体。
+    /// 表不存在时是 `None`。世界方块事件有人听时由 [`World`] 自己生成实体。
+    ///
+    /// The loot half of [`Self::trial_spawner_eject_reward`]: the items only, no entities.
+    /// `None` when the table is missing. With a world block listener [`World`] spawns them.
+    fn trial_spawner_reward_items(
+        &mut self,
+        _pos: BlockPos,
+        _loot_table: &str,
+    ) -> Option<Vec<ItemStack>> {
+        None
     }
 
     /// `TrialSpawnerStateData.getDispensingItems`：按战利品表和 lowResolutionPosition
@@ -2668,7 +2788,7 @@ pub trait Level: LevelSideState + LevelEntities {
     /// `Entity.thunderHit` 写玩家火刻。返回 `false` 时改由游戏层落地。
     ///
     /// Update a player's fire timer for `Entity.thunderHit`. Returns `false` to defer to the game layer.
-    fn lightning_fire_player_now(&mut self, _target: EntityUid) -> bool {
+    fn lightning_fire_player_now(&mut self, _target: EntityUid, _bolt: EntityUid) -> bool {
         false
     }
 
@@ -4127,8 +4247,8 @@ pub enum Effect {
     /// the game layer sends it to the end platform, or from the end back to
     /// the world spawn (`EndPortalBlock.getPortalDestination`).
     EndPortalTransit { entity: crate::entity::EntityUid },
-    /// 落地成功且还未调用落地回调时的方块状态，发给跟踪下落实体的玩家。
-    /// State after placement but before the landing callback, for players tracking the entity.
+    /// 落地成功，先给原观察者发放置结果、临时方块和移除包，再处理落地回调。
+    /// Send placement, transient block and removal to the old viewers before onLand.
     FallingBlockLanded {
         entity: EntityUid,
         pos: BlockPos,
@@ -4149,6 +4269,9 @@ pub enum Effect {
     SpearDismountPlayer { target: EntityUid },
     /// 向正在跟踪的玩家同步实体事件。 / Send an entity event to its viewers.
     EntityEvent { entity: EntityUid, event: u8 },
+    /// 离场前还有待发的事件，按发生顺序发完再解除配对。
+    /// Deliver outstanding events in order before ending the pairing.
+    EndTracking(EntityUid),
     /// `LivingEntity.take(item, amount)`：生物捡起掉落物，发给跟踪这件掉落物的玩家
     /// `take_item_entity`（拾取动画）。
     ///
@@ -4194,10 +4317,12 @@ pub enum Effect {
         travel: i32,
     },
     /// `sendParticles(TrailParticleOption(target, color, duration), x, y, z, 1, 0, 0, 0, 0)`：
-    /// 眼眸花开合时飘出的那一缕。游戏层发给 32 格内的玩家。
+    /// 眼眸花只发 32 格，嘎枝之心同时打开两个显示标志，范围 512 格。
     ///
-    /// The eyeblossom's transform trail, sent to players within 32 blocks.
+    /// Eyeblossoms use 32 blocks. Creaking hearts set both visibility flags and use 512.
     TrailParticle {
+        /// 同时设置 overrideLimiter 与 alwaysShow。 / Set both visibility flags.
+        forced: bool,
         position: mc_bamboo_core::Vec3,
         target: mc_bamboo_core::Vec3,
         color: i32,
@@ -4306,7 +4431,9 @@ pub enum Effect {
         slot: SignTextSlot,
         filtering: bool,
     },
-    /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。
+    /// `playSound` / `playSeededSound`：坐标乘 8 截断后发给范围内的玩家。挂在实体上的音效走
+    /// [`Effect::EntitySound`]。
+    /// Sent to the players in range; sounds attached to an entity use [`Effect::EntitySound`].
     Sound {
         /// `sound_event` 注册表 ID。
         sound: i32,
@@ -4464,6 +4591,10 @@ pub enum Effect {
     ///
     /// Food on a campfire changed. `CampfireBlockEntity.getUpdateTag` has to be sent again.
     CampfireChanged { pos: BlockPos },
+    /// 刷怪笼被禁用，给点击的玩家发系统消息。
+    ///
+    /// Tell the interacting player that spawners are disabled.
+    SpawnerDisabled,
     /// 快捷栏上方的提示。`key` 是翻译键，参数是已经序列化好的文本。
     ///
     /// An action-bar message. `key` is the translation key and the arguments are already text.
@@ -4541,7 +4672,7 @@ pub enum Effect {
     /// `Zombie.doHurtTarget` 的着火传染打到玩家：`igniteForTicks(ticks)`。
     IgnitePlayer { target: EntityUid, ticks: i32 },
     /// 闪电命中玩家的火刻更新。 / Fire timer update from a lightning hit on a player.
-    LightningFirePlayer { target: EntityUid },
+    LightningFirePlayer { target: EntityUid, bolt: EntityUid },
     /// 药水箭 / 光灵箭命中玩家：`LivingEntity.addEffect`。瞬间效果由游戏层当场结算。
     ///
     /// A tipped or spectral arrow hit a player: `LivingEntity.addEffect`.
@@ -4603,6 +4734,17 @@ pub enum Effect {
     /// `ElderGuardian.customServerAiStep`: send the `GUARDIAN_ELDER_EFFECT` game event
     /// packet only to the player who received mining fatigue.
     GuardianElderEffect { target: EntityUid, silent: bool },
+    /// 海豚 `DolphinSwimToTreasureGoal` 的定位请求：游戏层在后台线程跑
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)`，结果填进这只海豚的
+    /// [`TreasureSlot`](crate::entity::mob::dolphin::TreasureSlot)。
+    ///
+    /// A dolphin's `DolphinSwimToTreasureGoal` lookup: the game layer runs
+    /// `findNearestMapStructure(#dolphin_located, origin, 50, false)` on a background thread
+    /// and fills the dolphin's `TreasureSlot`.
+    LocateDolphinTreasure {
+        dolphin: EntityUid,
+        origin: BlockPos,
+    },
     /// `transformBadOmenIntoTrialOmen`：把玩家的不祥之兆换成试炼之兆。游戏层按
     /// `player` 找玩家、移除 `BAD_OMEN`、加上 `TRIAL_OMEN`（时长 `duration`）。
     ///

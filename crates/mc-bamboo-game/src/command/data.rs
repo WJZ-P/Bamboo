@@ -1040,6 +1040,61 @@ mod tests {
     }
 
     #[test]
+    fn slime_resize_underwater_uses_live_state() {
+        use mc_bamboo_blocks::entity::{
+            JavaRandom,
+            mob::{MobEvent, MobType},
+        };
+        for (water, seed, expected) in [(true, 0, true), (true, 1, false), (false, 0, false)] {
+            let (mut global, mut region, id) = world();
+            let at = Vec3::new(2.5, -60.0, 2.5);
+            let uid = region
+                .entities
+                .spawn(Entity::by_mob_type(MobType::Slime, at));
+            region.entities.with_mut_dyn(uid, &mut |e| {
+                e.random = JavaRandom::new(seed);
+                e.first_tick = false;
+                e.in_water = water;
+            });
+            #[cfg(feature = "oracle-samples")]
+            {
+                region.game_event_listeners.observed = Some(Vec::new());
+            }
+            on_command(
+                &mut global,
+                &mut region,
+                id,
+                "data merge entity @e[type=slime,limit=1] {Size:3}",
+                None,
+            );
+            let entity = region.entities.get(uid).unwrap();
+            assert_eq!(entity.in_water, water);
+            let mob = entity.kind.mob().unwrap();
+            assert_eq!(mob.cube.size, 4);
+            assert_eq!(
+                mob.events.iter().any(
+                    |event| matches!(event, MobEvent::Sound{sound,..} if sound.ends_with("splash"))
+                ),
+                expected
+            );
+            #[cfg(feature = "oracle-samples")]
+            {
+                use mc_bamboo_blocks::game_event::GameEvent;
+                let events = region.game_event_listeners.observed.as_ref().unwrap();
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|(event, pos, ctx)| *event == GameEvent::Splash
+                            && *pos == at
+                            && ctx.source_entity == Some(uid))
+                        .count(),
+                    usize::from(expected)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn entity_merge_uses_the_archive_codec() {
         let (mut global, mut region, id) = world();
         let uid = region
@@ -1054,6 +1109,41 @@ mod tests {
         );
         let cow = region.entities.get(uid).expect("牛还在");
         assert_eq!(cow.kind.mob().expect("牛").health, 3.0);
+    }
+
+    #[test]
+    fn entity_merge_rebuilds_cached_attributes_after_an_effect() {
+        use mc_bamboo_blocks::entity::KindPublic;
+        use mc_bamboo_data::registries::attribute;
+
+        let (mut global, mut region, id) = world();
+        let uid = region
+            .entities
+            .spawn(Entity::cow(Vec3::new(2.5, -60.0, 2.5)));
+        for command in [
+            "effect give @e[type=cow,limit=1] minecraft:slowness 5",
+            "data merge entity @e[type=cow,limit=1] {Health:3.0f}",
+            "data modify entity @e[type=cow,limit=1] active_effects[0].amplifier set value 1b",
+        ] {
+            on_command(&mut global, &mut region, id, command, None);
+        }
+        let entity = region.entities.get(uid).unwrap();
+        let mob = entity.kind.mob().unwrap();
+        let KindPublic::Mob(snapshot) = &region.entities.public_at(uid).unwrap().kind else {
+            panic!("cow");
+        };
+        assert_eq!(snapshot.health, 3.0);
+        assert_eq!(
+            mob.attributes
+                .get(attribute::MOVEMENT_SPEED)
+                .unwrap()
+                .modifiers
+                .len(),
+            1
+        );
+        assert_eq!(mob.effects.entries()[0].amplifier, 1);
+        assert_eq!(snapshot.status_effects.entries(), mob.effects.entries());
+        assert_eq!(snapshot.attributes.entries, mob.attributes.entries);
     }
 
     /// 官方 `EntityDataAccessor.setData` 只 `load` 再换回 UUID：骑乘关系两头都不动，

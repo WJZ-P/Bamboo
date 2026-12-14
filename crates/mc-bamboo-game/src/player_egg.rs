@@ -102,9 +102,7 @@ pub(crate) fn throw(region: &mut Region, id: PlayerId, hand: Hand) -> bool {
     crate::item_use_stats::award(region, id, item);
     consume_one(region, id, hand);
     // `ItemStack.use` 成功后 `UseCooldown.apply` 挂冷却；`setOwner` 时注册到玩家。
-    if let Some(player) = region.players.get_mut(&id)
-        && let Some(packet) = crate::ender_pearl::apply_cooldown(player, &stack)
-    {
+    if let Some(packet) = crate::ender_pearl::apply_cooldown(region, id, &stack) {
         region.links.send(id, &packet);
     }
     if projectile == ThrowableKind::EnderPearl {

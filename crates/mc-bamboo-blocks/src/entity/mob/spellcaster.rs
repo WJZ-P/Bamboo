@@ -155,6 +155,16 @@ pub(crate) fn oracle_tamper() -> Tamper {
     ORACLE_TAMPER.with(|cell| cell.get())
 }
 
+#[inline]
+pub(super) fn refuses_cast(me: &crate::entity::Entity, mob: &Mob) -> bool {
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    hooks::active(hooks::SPELL)
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Spell(mob.spellcaster.current_spell.id()),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

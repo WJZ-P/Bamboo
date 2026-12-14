@@ -57,12 +57,10 @@ pub(super) fn attributes() -> Attributes {
     table
 }
 
-/// `Zombie.registerGoals` + `Drowned.addBehaviourGoals`，按注册顺序。
-/// 没建模的目标占着位置（`Unavailable`），保证标志位锁的顺序和官方一致。
+/// `Zombie.registerGoals` + `Drowned.addBehaviourGoals`，按注册顺序，标志位锁的顺序和官方一致。
 ///
-/// `Zombie.registerGoals` plus `Drowned.addBehaviourGoals`, in registration order.
-/// Goals that are not modelled keep their slot as `Unavailable` so the flag locking order
-/// matches vanilla.
+/// `Zombie.registerGoals` plus `Drowned.addBehaviourGoals`, in registration order, so the
+/// flag locking order matches vanilla.
 pub(super) fn goals(navigation: &mut Navigation) -> GoalSelector {
     let goals = vec![
         (4, Goal::TurtleEgg { speed: 1.0 }),
@@ -194,6 +192,16 @@ pub(super) fn wants_to_swim(mob: &Mob, target_in_water: bool) -> bool {
 pub(super) fn update_swimming(me: &Entity, mob: &mut Mob, target_in_water: bool) {
     let under_water = mob.was_eye_in_water && me.is_in_water();
     let swimming = !mob.no_ai && under_water && wants_to_swim(mob, target_in_water);
+    use crate::entity::hooks::{self, EntityEvent, Subject};
+    if hooks::active(hooks::SWIM)
+        && swimming != mob.swimming
+        && hooks::detached(
+            Subject::of(me, mob.mob_type.entity_type()),
+            EntityEvent::Swim(swimming),
+        )
+    {
+        return;
+    }
     mob.swimming = swimming;
 }
 
@@ -314,7 +322,7 @@ pub(super) fn tick_drowning(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn Entity
 ///
 /// `Drowned.populateDefaultEquipmentSlots`: on `nextFloat() > 0.9`, a `nextInt(16)` below
 /// ten gives a trident and otherwise a fishing rod. It does not call `super`, so no armour.
-pub(super) fn populate_equipment(mob: &mut Mob, random: &crate::random::LegacyRandom) {
+pub(super) fn populate_equipment(mob: &mut Mob, random: &dyn crate::random::RandomSource) {
     if random.next_float() <= 0.9 {
         return;
     }
@@ -474,7 +482,7 @@ pub(super) fn after_zombie_finalize(
     entity: &mut Entity,
     reason: SpawnReason,
 ) {
-    let random = world.random();
+    let random = world.level().mob_spawn_random();
     let mut place_shell = false;
     entity.with_mob(|_, mob| {
         if mob.equipment.get(EquipmentSlot::OffHand).is_empty() && random.next_float() < 0.03 {

@@ -16,6 +16,7 @@ use mc_bamboo_protocol::item::ItemStack;
 
 use crate::{
     block_entity::{BlockEntity, Watch, block_entity_clock},
+    block_hooks::{BlockChange, ItemMove, SEARCH},
     container::{
         CONTAINER_STACK_LIMIT, Container, Slots, item_max, remove_item, same_item_same_components,
     },
@@ -355,7 +356,15 @@ pub fn push_items_tick(world: &mut World, pos: BlockPos, entity: &mut HopperEnti
         let facing = state.get(FACING_HOPPER);
         // 只有「没事可做、也没有部分吸入 / 送出」的漏斗才睡到外部叫醒。
         // 冷却期、失败的搬运、被红石锁住都按官方的逐刻推进留在醒着的集合。
-        let idle = !changed && world.content_writes() == writes && !world.hopper_has_items(pos);
+        // 世界方块事件拒绝搬运时设了冷却，要按冷却醒来再问，不能睡到外部叫醒；
+        // 官方没搬成时冷却总是零，这一条不改官方路径。
+        //
+        // A vetoed move sets a cooldown and must wake to ask again; vanilla's cooldown is
+        // always zero after a failed move, so this leaves the vanilla path unchanged.
+        let idle = !changed
+            && !entity.is_on_cooldown()
+            && world.content_writes() == writes
+            && !world.hopper_has_items(pos);
         entity.note_idle(idle, pos, facing);
     }
 }
@@ -400,6 +409,45 @@ fn inventory_full(world: &mut World, pos: BlockPos) -> bool {
     .unwrap_or(false)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Search {
+    Pull(Option<i32>),
+    Push,
+    Dropper,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Found {
+    Block,
+    Entity(Option<i32>),
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn deny_search(
+    world: &World,
+    origin: BlockPos,
+    target: BlockPos,
+    kind: Search,
+    found: Found,
+) -> bool {
+    world.vetoes(BlockChange::Search {
+        origin,
+        target,
+        cart: match kind {
+            Search::Pull(cart) => cart,
+            _ => None,
+        },
+        container: match found {
+            Found::Entity(uid) => uid,
+            _ => None,
+        },
+        found: !matches!(found, Found::Entity(None)),
+        pull: matches!(kind, Search::Pull(_)),
+        dropper: matches!(kind, Search::Dropper),
+    })
+}
+
 /// `ejectItems`：把朝向那一格的容器塞满一个物品。
 fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> bool {
     let facing = world.block_state(pos).get(FACING_HOPPER);
@@ -409,12 +457,35 @@ fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> b
     let destination_entity = match query(world, destination, &mut |container| {
         is_full_container(container, Some(direction))
     }) {
-        Some(true) => return false,
-        Some(false) => None,
+        Some(full) => {
+            if world.watches(SEARCH)
+                && deny_search(world, pos, destination, Search::Push, Found::Block)
+            {
+                entity.set_cooldown(MOVE_ITEM_SPEED);
+                return false;
+            }
+            if full {
+                return false;
+            }
+            None
+        }
         None => {
             // `getContainerAt` 先选方块容器，只有缺失时才抽一次实体容器。
             // `getContainerAt` chooses the block container first and only draws an entity if absent.
-            let Some(uid) = pick_entity_container(world, block_cell(destination), None) else {
+            let selected = pick_entity_container(world, block_cell(destination), None);
+            if world.watches(SEARCH)
+                && deny_search(
+                    world,
+                    pos,
+                    destination,
+                    Search::Push,
+                    Found::Entity(selected),
+                )
+            {
+                entity.set_cooldown(MOVE_ITEM_SPEED);
+                return false;
+            }
+            let Some(uid) = selected else {
                 return false;
             };
             world.unpack_entity_container_loot_table(uid);
@@ -435,6 +506,20 @@ fn eject_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) -> b
         };
         if item.is_empty() {
             continue;
+        }
+        // 世界方块事件（Paper 的 `InventoryMoveItemEvent`）：拒绝时这次不送，冷却 8 刻再试。
+        // A vetoed push gives up this tick and cools down for eight ticks, as Paper does.
+        if world.vetoes_move(|| ItemMove {
+            from: pos,
+            to: destination,
+            from_entity: None,
+            to_entity: destination_entity,
+            item: item.item,
+            count: 1,
+            source_initiated: true,
+        }) {
+            entity.set_cooldown(MOVE_ITEM_SPEED);
+            return false;
         }
         // 官方先 `removeItem(1)` 再 `addItem`，失败时靠同一个对象把整堆放回去。
         // 这里两侧都是静默写：内容真变了才叫醒关注这两格的睡眠漏斗。
@@ -609,6 +694,10 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
         return suck_from_entity_container(world, pos, entity)
             .unwrap_or_else(|| suck_ground_items(world, pos, entity));
     };
+    if world.watches(SEARCH) && deny_search(world, pos, above, Search::Pull(None), Found::Block) {
+        entity.set_cooldown(MOVE_ITEM_SPEED);
+        return false;
+    }
     // 上面的容器也是漏斗时，`from instanceof HopperBlockEntity` 成立。
     let mut from_ticked_game_time = None;
     let above_is_hopper = world.block_state(above).is_a(BlockAncestor::HopperBlock);
@@ -651,7 +740,22 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
         if !can_take {
             continue;
         }
+        // 世界方块事件：拒绝时这次不吸，冷却 8 刻再试。
+        // A vetoed pull gives up this tick and cools down for eight ticks.
+        if world.vetoes_move(|| ItemMove {
+            from: above,
+            to: pos,
+            from_entity: None,
+            to_entity: None,
+            item: item.item,
+            count: 1,
+            source_initiated: false,
+        }) {
+            entity.set_cooldown(MOVE_ITEM_SPEED);
+            return false;
+        }
 
+        let source_state = world.block_state(above);
         let mut taken = ItemStack::empty();
         let taken_ok = world.silent_container(above, &mut |container| {
             taken = remove_item(container, slot, 1);
@@ -693,11 +797,15 @@ fn suck_in_items(world: &mut World, pos: BlockPos, entity: &mut HopperEntity) ->
                 world.defer_block_entity_read(DeferredRead::OutputSignal { pos: above, block });
             } else {
                 set_changed(world, above);
+                crate::composter::source_changed_again(world, above, source_state);
             }
             return true;
         }
 
+        // 放回去是对同一个官方容器 `setItem`，输出容器的 `setChanged` 又会清空一次。
+        // Putting it back is `setItem` on the same vanilla container, whose output `setChanged` empties again.
         world.silent_container(above, &mut |container| container.set(slot, item.clone()));
+        crate::composter::source_changed_again(world, above, source_state);
     }
     false
 }
@@ -733,19 +841,46 @@ pub(crate) fn with_entity_container(
     ran
 }
 
-/// 投掷器的 `getContainerAt` 后半段加 `addItem`：前方那一格没有方块容器时，在那一格里随机挑
-/// 一个容器实体，把 `stack` 塞进去。那一格没有容器实体时是 `None`，调用方照常把物品抛出去。
-///
-/// The second half of the dropper's `getContainerAt` plus `addItem`: with no block container in
-/// front, insert `stack` into a random container entity in that cell. `None` when the cell has
-/// no container entity, so the caller throws the item as before.
+/// 投掷器搜索被取消时返回错误，避免把物品抛出或更新比较器。
+/// A cancelled lookup skips both ejection and comparator updates.
+pub(crate) fn dropper_target(
+    world: &mut World,
+    source: BlockPos,
+    pos: BlockPos,
+) -> Result<Option<i32>, ()> {
+    let selected = pick_entity_container(world, block_cell(pos), None);
+    if world.watches(SEARCH)
+        && deny_search(world, source, pos, Search::Dropper, Found::Entity(selected))
+    {
+        return Err(());
+    }
+    Ok(selected)
+}
+
+/// 往已选中的实体容器放入一件。 / Insert one item into the chosen entity container.
 pub(crate) fn add_item_to_entity_container(
     world: &mut World,
-    pos: BlockPos,
+    (source, pos): (BlockPos, BlockPos),
+    uid: i32,
     stack: ItemStack,
     direction: Direction,
-) -> Option<Added> {
-    let uid = entity_container_at(world, pos)?;
+) -> Added {
+    world.unpack_entity_container_loot_table(uid);
+    // 世界方块事件拒绝时当成一件都塞不进去。 / A veto counts as nothing fitting.
+    if world.vetoes_move(|| ItemMove {
+        from: source,
+        to: pos,
+        from_entity: None,
+        to_entity: Some(uid),
+        item: stack.item,
+        count: stack.count,
+        source_initiated: true,
+    }) {
+        return Added {
+            remaining: stack,
+            was_empty: false,
+        };
+    }
     let mut stack = Some(stack);
     let mut added = None;
     with_entity_container(world, uid, &mut |container| {
@@ -753,10 +888,10 @@ pub(crate) fn add_item_to_entity_container(
             added = Some(add_item(container, stack, Some(direction)));
         }
     });
-    Some(added.unwrap_or_else(|| Added {
+    added.unwrap_or_else(|| Added {
         remaining: stack.take().unwrap_or_default(),
         was_empty: false,
-    }))
+    })
 }
 
 fn entity_container_slots(entity: &mut Entity) -> Option<Slots<'_>> {
@@ -817,7 +952,20 @@ fn suck_from_entity_container(
     pos: BlockPos,
     entity: &mut HopperEntity,
 ) -> Option<bool> {
-    let container_entity = pick_entity_container(world, block_cell(pos.above()), None)?;
+    let selected = pick_entity_container(world, block_cell(pos.above()), None);
+    if world.watches(SEARCH)
+        && deny_search(
+            world,
+            pos,
+            pos.above(),
+            Search::Pull(None),
+            Found::Entity(selected),
+        )
+    {
+        entity.set_cooldown(MOVE_ITEM_SPEED);
+        return Some(false);
+    }
+    let container_entity = selected?;
     // `unpackChestVehicleLootTable(null)`：漏斗读的是容器接口，没有玩家 / 幸运值。
     world.unpack_entity_container_loot_table(container_entity);
     let mut items = match world.entity(container_entity).map(|found| found.kind) {
@@ -847,6 +995,18 @@ fn suck_from_entity_container(
             into_max,
         ) {
             continue;
+        }
+        if world.vetoes_move(|| ItemMove {
+            from: pos.above(),
+            to: pos,
+            from_entity: Some(container_entity),
+            to_entity: None,
+            item: item.item,
+            count: 1,
+            source_initiated: false,
+        }) {
+            entity.set_cooldown(MOVE_ITEM_SPEED);
+            return Some(false);
         }
         let taken = remove_item(&mut Slots::new(&mut items), slot, 1);
         let mut inserted = None;
@@ -904,7 +1064,12 @@ pub(crate) fn suck_minecart(world: &mut World, me: &mut Entity) {
         return;
     }
     if suck_minecart_from_above(world, me_uid, pos, &mut cart.items)
-        || suck_items_in_area_into_cart(world, inflate_area, &mut cart.items)
+        || suck_items_in_area_into_cart(
+            world,
+            inflate_area,
+            (me_uid, BlockPos::containing(pos)),
+            &mut cart.items,
+        )
     {
         cart.consumed_item_this_frame = true;
     }
@@ -929,6 +1094,17 @@ fn suck_minecart_from_above(
             <[usize]>::to_vec,
         )
     }) {
+        if world.watches(SEARCH)
+            && deny_search(
+                world,
+                BlockPos::containing(pos),
+                above,
+                Search::Pull(Some(me_uid)),
+                Found::Block,
+            )
+        {
+            return false;
+        }
         let into_slots = cart_items.to_vec();
         for slot in slots {
             let Some(item) = query(world, above, &mut |container| container.get(slot)) else {
@@ -951,6 +1127,19 @@ fn suck_minecart_from_above(
             if !can_take {
                 continue;
             }
+            // 世界方块事件拒绝时这一刻不吸。 / A veto skips this tick's pull.
+            if world.vetoes_move(|| ItemMove {
+                from: above,
+                to: BlockPos::containing(pos),
+                from_entity: None,
+                to_entity: Some(me_uid),
+                item: item.item,
+                count: 1,
+                source_initiated: false,
+            }) {
+                return false;
+            }
+            let source_state = world.block_state(above);
             let mut taken = ItemStack::empty();
             if world
                 .silent_container(above, &mut |container| {
@@ -963,9 +1152,13 @@ fn suck_minecart_from_above(
             let inserted = add_item(&mut Slots::new(cart_items), taken, None);
             if inserted.remaining.is_empty() {
                 set_changed(world, above);
+                crate::composter::source_changed_again(world, above, source_state);
                 return true;
             }
+            // 放回去是对同一个官方容器 `setItem`，输出容器的 `setChanged` 又会清空一次。
+            // Putting it back is `setItem` on the same vanilla container, whose output `setChanged` empties again.
             world.silent_container(above, &mut |container| container.set(slot, item.clone()));
+            crate::composter::source_changed_again(world, above, source_state);
         }
         return false;
     }
@@ -979,7 +1172,19 @@ fn suck_minecart_from_above(
         above_y + 0.5,
         pos.z + 0.5,
     );
-    if let Some(container_entity) = pick_entity_container(world, entity_cell, Some(me_uid)) {
+    let selected = pick_entity_container(world, entity_cell, Some(me_uid));
+    if world.watches(SEARCH)
+        && deny_search(
+            world,
+            BlockPos::containing(pos),
+            above,
+            Search::Pull(Some(me_uid)),
+            Found::Entity(selected),
+        )
+    {
+        return false;
+    }
+    if let Some(container_entity) = selected {
         world.unpack_entity_container_loot_table(container_entity);
         let mut items = match world.entity(container_entity).map(|found| found.kind) {
             Some(EntityKind::Boat(data)) => match data.chest {
@@ -1004,6 +1209,17 @@ fn suck_minecart_from_above(
                 CONTAINER_STACK_LIMIT,
             ) {
                 continue;
+            }
+            if world.vetoes_move(|| ItemMove {
+                from: above,
+                to: BlockPos::containing(pos),
+                from_entity: Some(container_entity),
+                to_entity: Some(me_uid),
+                item: item.item,
+                count: 1,
+                source_initiated: false,
+            }) {
+                return false;
             }
             let taken = remove_item(&mut Slots::new(&mut items), slot, 1);
             let inserted = add_item(&mut Slots::new(cart_items), taken, None);
@@ -1040,7 +1256,12 @@ fn suck_minecart_from_above(
         pos.y + 2.0,
         pos.z + 0.5,
     );
-    suck_items_in_area_into_cart(world, above_area, cart_items)
+    suck_items_in_area_into_cart(
+        world,
+        above_area,
+        (me_uid, BlockPos::containing(pos)),
+        cart_items,
+    )
 }
 
 /// 在 `area` 里按 `HopperBlockEntity.addItem(Container, ItemEntity)` 依次吸活着的物品实体。
@@ -1051,6 +1272,7 @@ fn suck_minecart_from_above(
 fn suck_items_in_area_into_cart(
     world: &mut World,
     area: Aabb,
+    (cart, cell): (i32, BlockPos),
     cart_items: &mut [ItemStack],
 ) -> bool {
     let mut ids = Vec::new();
@@ -1071,6 +1293,9 @@ fn suck_items_in_area_into_cart(
         }) else {
             continue;
         };
+        if world.vetoes_pickup(cell, Some(cart), id, &stack) {
+            continue;
+        }
         let added = add_item(&mut Slots::new(cart_items), stack, None);
         if added.remaining.is_empty() {
             world.with_listed_entity_mut(id, &mut |entity| {
@@ -1209,6 +1434,11 @@ fn absorb_stack(
     id: i32,
     stack: ItemStack,
 ) -> bool {
+    // 世界方块事件（Paper 的 `InventoryPickupItemEvent`）拒绝时这一件不吸，接着看下一件。
+    // A vetoed pickup skips this item entity and moves on to the next.
+    if world.vetoes_pickup(pos, None, id, &stack) {
+        return false;
+    }
     let added = insert_into_hopper(world, pos, hopper, stack);
     let Some(added) = added else {
         return false;
@@ -1235,6 +1465,9 @@ fn absorb_held(
     item: &mut Entity,
     stack: ItemStack,
 ) -> bool {
+    if world.vetoes_pickup(pos, None, item.id, &stack) {
+        return false;
+    }
     let added = insert_into_hopper(world, pos, hopper, stack);
     let Some(added) = added else {
         return false;
@@ -1410,12 +1643,13 @@ pub fn set_changed(world: &mut World, pos: BlockPos) {
             continue;
         }
         // 堆肥桶的容器不是方块实体：官方 `InputContainer` / `OutputContainer` 的 `setChanged`
-        // 只加层或清空（在 [`crate::composter`] 里已经做过），再调一次时槽已空或状态没变，
-        // 不会通知比较器。等级变化引起的通知走的是 `setBlock`。
+        // 只加层或清空，不通知比较器，等级变化引起的通知走的是 `setBlock`。漏斗取骨粉后的
+        // 第二次 `setChanged` 见 [`crate::composter::source_changed_again`]。
         // A composter's container is not a block entity: vanilla `InputContainer` /
-        // `OutputContainer.setChanged` only adds a layer or empties it (already done in
-        // [`crate::composter`]); a second call finds the slot empty or the state unchanged and
-        // notifies no comparator. Level changes reach comparators through `setBlock`.
+        // `OutputContainer.setChanged` only adds a layer or empties it and notifies no
+        // comparator; level changes reach comparators through `setBlock`. The second
+        // `setChanged` after a hopper takes the bone meal is
+        // [`crate::composter::source_changed_again`].
         if state.is_a(BlockAncestor::ComposterBlock) {
             continue;
         }

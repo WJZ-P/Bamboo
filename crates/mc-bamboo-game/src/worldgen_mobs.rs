@@ -1,15 +1,13 @@
 //! 生成期刷怪接进 Director：`ChunkStatus.SPAWN` 的 `ChunkGenerator.spawnOriginalMobs`。
 //!
-//! Director 的计算线程在 `spawn` 阶段还拿不到最终方块和光照（它们在世界线程完工组装时
-//! 才合成），所以这一步在组装好交付盒子之后、同一个世界线程上跑：读这一柱的方块、
+//! 在完工组装阶段拿到最终方块和光照后，读这一柱的方块、
 //! 高度图和生成期光照，按 `NoiseBasedChunkGenerator.spawnOriginalMobs` 建两个随机源，
 //! 调 [`spawn_mobs_for_chunk_generation`]，生成的生物放进盒子的实体表，随区块交付和存盘。
 //! 一个区块大约只取一两个随机数，开销很小。
 //!
 //! World-generation spawning in the Director: `ChunkGenerator.spawnOriginalMobs` of
 //! `ChunkStatus.SPAWN`. Compute threads do not have the final blocks and light at the
-//! `spawn` stage (the world thread assembles them on completion), so this runs on the
-//! world thread right after assembly: it reads the column's blocks, heightmap and
+//! `spawn` stage. Final assembly reads the column's blocks, heightmap and
 //! generation light, builds the two randoms of `spawnOriginalMobs`, calls
 //! [`spawn_mobs_for_chunk_generation`] and puts the mobs in the box's entity table, so
 //! they are delivered and saved with the chunk. A chunk draws one or two numbers on
@@ -46,7 +44,7 @@ pub(crate) fn spawn_original_mobs(
     column: &mut RegionColumn,
     spawn_mobs: bool,
 ) {
-    spawn_original_mobs_with_rules(config, pos, column, spawn_mobs, true);
+    spawn_original_mobs_with_rules(config, pos, column, spawn_mobs, true, Default::default());
 }
 
 /// 同 [`spawn_original_mobs`]，另带 `SPAWN_MONSTERS` 规则（下界炽足兽的
@@ -61,6 +59,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
     column: &mut RegionColumn,
     spawn_mobs: bool,
     spawn_monsters: bool,
+    generation_time: crate::worldgen_finalize::GenerationTime,
 ) {
     if !spawn_mobs || config.noise_settings_id().is_none() {
         return;
@@ -72,7 +71,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
     // striders), then run `finalizeSpawn` on the region random
     // (`worldgen_finalize`).
     if config.dimension != mc_bamboo_core::DimId::Overworld {
-        spawn_in_dimension(config, pos, column, spawn_monsters);
+        spawn_in_dimension(config, pos, column, spawn_monsters, generation_time);
         return;
     }
     // `WorldGenRegion.getSeaLevel()` 是生成器的海平面，和运行时自然刷怪读的是同一个值。
@@ -96,6 +95,7 @@ pub(crate) fn spawn_original_mobs_with_rules(
             column,
             sea_level,
             &world,
+            generation_time,
         ))
     });
     match rows {
@@ -117,6 +117,7 @@ fn spawn_in_dimension(
     pos: ChunkPos,
     column: &mut RegionColumn,
     spawn_monsters: bool,
+    generation_time: crate::worldgen_finalize::GenerationTime,
 ) {
     let first_uid = column
         .entities()
@@ -156,6 +157,7 @@ fn spawn_in_dimension(
             &spawned,
             spawn_monsters,
             first_uid,
+            generation_time,
         ))
     });
     match rows {
@@ -174,6 +176,7 @@ fn spawn_in_column(
     column: &RegionColumn,
     sea_level: i32,
     world_data: &mc_bamboo_data::world_data::Carried,
+    time: crate::worldgen_finalize::GenerationTime,
 ) -> Vec<mc_bamboo_blocks::entity::EntityRow> {
     let min_x = pos.x * 16;
     let min_z = pos.z * 16;
@@ -187,8 +190,9 @@ fn spawn_in_column(
         .set_decoration_seed(seed, min_x, min_z);
     let random = mc_bamboo_blocks::LegacyRandom::new(decoration);
     let region_random = generator.region_random_at(pos.x, pos.z);
-    let mut level = GenSpawnLevel::new(generator, seed, pos, column);
+    let mut level = GenSpawnLevel::new(generator, seed, pos, column, time);
     let mut ticks = BlockTicks::new();
+    ticks.set_time(time.game_time);
     let mut world = World::new(&mut level, &mut ticks);
     let _world_data = world_data.bind();
     spawn_mobs_for_chunk_generation(
@@ -216,6 +220,7 @@ fn spawn_in_column(
 /// biomes; no entities, players or block entities. Cells outside the center read as
 /// air (`spawn` only needs neighbors at `biomes`, which are mostly empty in vanilla too).
 struct GenSpawnLevel<'a> {
+    time: crate::worldgen_finalize::GenerationTime,
     generator: &'a chunk::Generator,
     pos: ChunkPos,
     column: &'a RegionColumn,
@@ -238,6 +243,7 @@ impl<'a> GenSpawnLevel<'a> {
         seed: i64,
         pos: ChunkPos,
         column: &'a RegionColumn,
+        time: crate::worldgen_finalize::GenerationTime,
     ) -> Self {
         let mut entities = EntityStore::new();
         let chunk_seed = seed
@@ -245,6 +251,7 @@ impl<'a> GenSpawnLevel<'a> {
             ^ i64::from(pos.z).wrapping_mul(0x5851_F42D_4C95_7F2D);
         entities.set_entity_seed_source(JavaRandom::new(chunk_seed));
         Self {
+            time,
             generator,
             pos,
             column,
@@ -325,6 +332,14 @@ impl Level for GenSpawnLevel<'_> {
 
     fn max_y(&self) -> i32 {
         LevelHeight::OVERWORLD.max_y()
+    }
+
+    fn difficulty_id(&self) -> i32 {
+        self.time.difficulty
+    }
+
+    fn clock_ticks(&self) -> i64 {
+        self.time.clock
     }
 
     fn random(&self) -> &LevelRandom {
@@ -415,6 +430,7 @@ mod tests {
                         &column,
                         63,
                         &world,
+                        Default::default(),
                     ))
                 })
                 .unwrap();
@@ -426,6 +442,7 @@ mod tests {
                         &column,
                         63,
                         &world,
+                        Default::default(),
                     ))
                 })
                 .unwrap();
@@ -449,6 +466,12 @@ mod tests {
                         entity_type::ARMADILLO,
                         entity_type::GOAT,
                         entity_type::FROG,
+                        entity_type::CAMEL,
+                        entity_type::MOOSHROOM,
+                        entity_type::PANDA,
+                        entity_type::PARROT,
+                        entity_type::POLAR_BEAR,
+                        entity_type::TURTLE,
                     ];
                     assert!(modelled.contains(&row.public.kind.entity_type()));
                     assert_eq!(
@@ -488,5 +511,73 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn generated_parrots_on_leaves_and_camels_on_sand_reach_the_column() {
+        use crate::worldgen_finalize::GenerationTime;
+        use mc_bamboo_blocks::entity::KindPublic;
+        use mc_bamboo_data::blocks;
+
+        let config = WorldGenConfig {
+            seed: 1234,
+            level_type: LevelType::Normal,
+            ..Default::default()
+        };
+        let animals = |pos, floor, game_time| {
+            let mut column = RegionColumn::from_template();
+            let chunk = column.column_mut().chunk_mut();
+            for x in 0..16 {
+                for z in 0..16 {
+                    chunk.set_block(x, 90, z, floor);
+                }
+            }
+            spawn_original_mobs_with_rules(
+                &config,
+                pos,
+                &mut column,
+                true,
+                true,
+                GenerationTime {
+                    game_time,
+                    clock: 96_000,
+                    ..Default::default()
+                },
+            );
+            column
+        };
+        let jungle = animals(ChunkPos::new(1239, 3778), blocks::OAK_LEAVES, 12345);
+        // 鹦鹉落在树叶上，随后两组熊猫忽略树叶，落在下方模板草地上。
+        // Parrots land on leaves. The next two panda groups ignore leaves and land on grass.
+        let rows = jungle.entities().rows();
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.public.kind.entity_type(), row.public.position.y))
+                .collect::<Vec<_>>(),
+            [
+                (entity_type::PARROT, 91.0),
+                (entity_type::PARROT, 91.0),
+                (entity_type::PANDA, -60.0),
+                (entity_type::PANDA, -60.0),
+                (entity_type::PANDA, -60.0)
+            ]
+        );
+        for (row, expected) in rows.iter().zip([2, 3]) {
+            let KindPublic::Mob(mob) = &row.public.kind else {
+                panic!("expected a parrot");
+            };
+            assert_eq!(mob.parrot.variant, expected);
+        }
+        for (time, expected) in [(52, 0), (54, 1), (12345, 12292)] {
+            let desert = animals(ChunkPos::new(3222, 1048), blocks::SAND, time);
+            let rows = desert.entities().rows();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].public.kind.entity_type(), entity_type::CAMEL);
+            assert_eq!(rows[0].public.position.y, 91.0);
+            let KindPublic::Mob(mob) = &rows[0].public.kind else {
+                panic!("expected a camel");
+            };
+            assert_eq!(mob.camel.last_pose_change_tick, expected);
+        }
     }
 }

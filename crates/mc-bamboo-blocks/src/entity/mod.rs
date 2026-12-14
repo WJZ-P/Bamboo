@@ -553,10 +553,11 @@ impl EntityKind {
     ///
     /// Kinds whose box is not the dimensions box: the shulker's (opening
     /// direction, physical peek).
-    pub fn box_override(&self) -> Option<(mc_bamboo_core::Direction, f32)> {
+    pub fn box_override(&self) -> Option<BoxOverride> {
         match self {
             Self::Mob(mob) if mob.mob_type == mob::MobType::Shulker => {
-                Some(mob.shulker.box_override())
+                let (direction, peek) = mob.shulker.box_override();
+                Some(BoxOverride::Shulker(direction, peek))
             }
             _ => None,
         }
@@ -613,6 +614,16 @@ pub struct OutsideSync {
     pub hurt: u16,
 }
 
+/// 与按当前坐标和尺寸构造的盒子不同的碰撞箱。
+/// Collision boxes that differ from the current position and dimensions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BoxOverride {
+    /// 张开方向和物理开合量。 / Opening direction and physical peek.
+    Shulker(mc_bamboo_core::Direction, f32),
+    /// 倒挂前的盒底。 / Bottom of the box before hanging.
+    Bat(f64),
+}
+
 /// 一个实体。
 ///
 /// 官方 `Entity` 里和这两种实体有关的字段都在这里。方向、乘客、载具、火这些没有。
@@ -630,13 +641,9 @@ pub struct Entity {
     ///
     /// The (width, height) of `Entity.dimensions`; stored because mobs change size.
     pub dimensions: (f32, f32),
-    /// 碰撞箱不按尺寸算的实体：潜影贝的（张开方向，物理开合量），见
-    /// [`mob::shulker::progress_aabb`]。和 `dimensions` 一样存在实体上，拼回来时按 `kind` 重算。
-    ///
-    /// A bounding box not derived from the dimensions: the shulker's (opening
-    /// direction, physical peek), see [`mob::shulker::progress_aabb`]. Stored like
-    /// `dimensions` and recomputed from `kind` when the halves are joined.
-    pub box_override: Option<(mc_bamboo_core::Direction, f32)>,
+    /// 实体刻中种类数据暂时拆出时仍要读到的碰撞箱。
+    /// Collision shape while the kind is detached during a tick.
+    pub box_override: Option<BoxOverride>,
     pub position: Vec3,
     pub delta: Vec3,
     /// 上一 tick 的位置，官方的 `xo`、`yo`、`zo`。
@@ -928,7 +935,15 @@ impl Entity {
         match &self.kind {
             EntityKind::Painting(p) => p.bounding_box(),
             EntityKind::ItemFrame(f) => f.bounding_box(),
-            _ => self.make_bounding_box_at(self.position),
+            _ => {
+                let mut feet = self.position;
+                if let Some(BoxOverride::Bat(y)) = self.box_override
+                    && feet.y == mob::bat::hanging_y(y, self.dimensions.1)
+                {
+                    feet.y = y;
+                }
+                self.make_bounding_box_at(feet)
+            }
         }
     }
 
@@ -1210,6 +1225,9 @@ impl Entity {
             let countdown = mob::fox::sleep_countdown(&mut self.random);
             mob::fox::set_sleep_countdown(mob, countdown);
         }
+        if mob::fish::is_schooling(mob.mob_type) {
+            mob::fish::init_flock(mob, &mut self.random);
+        }
         if mob.mob_type == mob::MobType::Chicken {
             // `Chicken` 构造函数最后的 `eggTime = nextInt(6000) + 6000`。
             // The `Chicken` constructor's trailing `eggTime = nextInt(6000) + 6000`.
@@ -1294,8 +1312,10 @@ impl Entity {
         let result = match &mut kind {
             EntityKind::Boat(boat) => Some(f(self, boat.as_mut())),
             EntityKind::Mob(mob) => {
-                let _actor = hooks::active(hooks::TARGET)
-                    .then(|| hooks::bind_actor(self, mob.mob_type.entity_type()));
+                let _actor = hooks::active(
+                    hooks::TARGET | hooks::POTION | hooks::DROP_ITEM | hooks::REPLENISH,
+                )
+                .then(|| hooks::bind_actor(self, mob.mob_type.entity_type()));
                 Some(f(self, mob.as_mut()))
             }
             _ => None,

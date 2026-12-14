@@ -240,13 +240,6 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
         i32::from(self.chunks.light_value(layer, pos))
     }
 
-    fn protects_creaking(&self, pos: BlockPos, uuid: &[u8; 16]) -> bool {
-        use mc_bamboo_blocks::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
-        self.block_entities
-            .get::<CreakingHeartEntity>(pos)
-            .is_some_and(|heart| heart.protects_creaking(uuid))
-    }
-
     fn has_block_entity(&self, pos: BlockPos) -> bool {
         self.block_entities.contains(pos)
     }
@@ -391,6 +384,13 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
             .collect()
     }
 
+    fn creaking_protector(&self, pos: BlockPos) -> Option<[i32; 4]> {
+        use mc_bamboo_blocks::behaviour::misc::creaking_heart_entity::CreakingHeartEntity;
+        self.block_entities
+            .get::<CreakingHeartEntity>(pos)
+            .and_then(CreakingHeartEntity::creaking_uuid)
+    }
+
     fn container_open_count(&self, pos: BlockPos) -> i32 {
         self.container_open_counts
             .binary_search_by_key(&pos, |(at, _)| *at)
@@ -440,6 +440,10 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
                 })
             })
         })
+    }
+
+    fn chunk_loaded(&self, chunk: ChunkPos) -> bool {
+        self.chunks.is_loaded(chunk)
     }
 
     fn chunk_ticks_entities(&self, chunk: ChunkPos) -> bool {
@@ -513,6 +517,10 @@ impl<R: BlockReads> BlockSource for WorldReads<'_, '_, R> {
 
     fn raid_at(&self, pos: BlockPos) -> Option<mc_bamboo_blocks::entity::raid::RaidView> {
         mc_bamboo_blocks::entity::raid::view_near(&self.raids, pos)
+    }
+
+    fn locates_structures(&self) -> bool {
+        self.global.world_gen.generate_structures
     }
 
     fn dragon_fight(&self) -> Option<mc_bamboo_blocks::entity::mob::ender_dragon::FightView> {

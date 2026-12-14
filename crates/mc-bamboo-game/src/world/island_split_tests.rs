@@ -1603,7 +1603,14 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
             .world
             .install_plugins(mc_bamboo_plugin::noop(), false);
         let mask = island(&mut scene).region.hook_mask;
-        assert_eq!(mask, (1_u64 << mc_bamboo_plugin::abi::EVENT_COUNT) - 1);
+        assert_eq!(mask, u128::MAX);
+        let extended = island(&mut scene).region.extended_hooks;
+        for k in 128..=256 {
+            assert_eq!(
+                extended.contains(k),
+                usize::from(k) < mc_bamboo_plugin::abi::EVENT_COUNT
+            );
+        }
         use mc_bamboo_plugin::{Context, abi::Status};
         let read = |r: &mut Region| {
             crate::plugin::scoped(r, |_, call, _| call.island_value(0, 29)).unwrap()
@@ -1626,13 +1633,16 @@ fn split_and_merge_keep_hook_mask_and_empty_due_queue() {
         assert_ne!(parent_stream, child_stream);
         write(&mut child.region, "child");
         assert_eq!(child.region.hook_mask, mask);
+        assert_eq!(child.region.extended_hooks, extended);
         assert!(child.region.plugins.as_ref().unwrap().due.is_empty());
         assert_eq!(child.region.blank_like().hook_mask, mask);
+        assert_eq!(child.region.blank_like().extended_hooks, extended);
         let parent = island(&mut scene);
         assert!(parent.region.plugins.as_ref().unwrap().due.is_empty());
         parent.absorb_island(child, 0);
         assert_eq!(read(&mut parent.region).unwrap(), "parent");
         assert_eq!(parent.region.hook_mask, mask);
+        assert_eq!(parent.region.extended_hooks, extended);
         assert!(parent.region.plugins.as_ref().unwrap().due.is_empty());
     });
 }

@@ -113,7 +113,7 @@ impl KillCredit {
             Self::Player { display, id, .. } => (id.0, display),
             Self::Mob { display, id, .. } => (*id, display),
         };
-        current_attacker_name(parts, uid).unwrap_or_else(|| recorded.clone())
+        current_attacker_name(parts, uid, None).unwrap_or_else(|| recorded.clone())
     }
 
     /// 官方 `LivingEntity.baseTick`：
@@ -352,7 +352,7 @@ fn fall_message(
     // An assist may predate a team change. Fall back to the recorded name if the attacker left.
     let entry_display = parts
         .zip(entry.attacker_id)
-        .and_then(|(parts, uid)| current_attacker_name(parts, uid))
+        .and_then(|(parts, uid)| current_attacker_name(parts, uid, None))
         .or_else(|| entry.attacker.clone());
     let differs = entry_display
         .as_ref()
@@ -539,6 +539,7 @@ pub(crate) fn die_in(
     if player.dead || player.health.health > 0.0 {
         return None;
     }
+    player.publish_anger_target(parts.entities);
     if *parts.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_DEATH) != 0 {
         crate::plugin::death(parts.plugins, *parts.now, player, &source);
     }
@@ -566,6 +567,9 @@ pub(crate) fn die_in(
         });
     }
     let position = player.position();
+    // Entity.getEyeY 把当前姿势的 float 眼高提升到 double 后再加到坐标上。
+    // Entity.getEyeY widens the current pose's float eye height before adding it to Y.
+    let eye_height = f64::from(player.eye_height() as f32);
     let name = player.name.clone();
     let uuid = *player.uuid.as_bytes();
     let in_combat = player.in_combat;
@@ -725,7 +729,7 @@ pub(crate) fn die_in(
     // 拾取延迟 40 和经验球拆分都在 `World::spawn_player_death_drops` 里。
     let drops = PlayerDeathDrops {
         position,
-        eye_height: 1.62,
+        eye_height,
         items: drops,
         experience: reward,
     };
@@ -977,7 +981,10 @@ pub(crate) fn record_combat(
 ) {
     // 先只读地把显示组件查出来，再借 `players` 写状态。
     let uid = source.attacker.or(source.direct);
-    let attacker = uid.and_then(|uid| current_attacker_name(parts, uid));
+    // 正在 tick 的攻击者在快照里可能只剩占位，类型从伤害来源取。
+    // A ticking attacker may be a placeholder in the snapshot; its type comes from the source.
+    let borrowed = source.attacker_type.filter(|_| source.attacker == uid);
+    let attacker = uid.and_then(|uid| current_attacker_name(parts, uid, borrowed));
     let weapon = named_weapon(parts.players, source);
     let fall_distance = parts
         .players
@@ -1073,13 +1080,18 @@ fn has_vanishing_curse(stack: &ItemStack) -> bool {
     mc_bamboo_blocks::enchantment::item::prevents_equipment_drop(stack)
 }
 
-fn current_attacker_name(parts: &HurtParts<'_>, uid: i32) -> Option<Component> {
+fn current_attacker_name(
+    parts: &HurtParts<'_>,
+    uid: i32,
+    borrowed: Option<i32>,
+) -> Option<Component> {
     attacker_name(
         parts.scoreboard,
         parts.players,
         parts.entities,
         parts.attacker,
         uid,
+        borrowed,
     )
 }
 
@@ -1091,6 +1103,7 @@ fn attacker_name(
     entities: &Entities,
     ticking: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     uid: i32,
+    borrowed: Option<i32>,
 ) -> Option<Component> {
     use mc_bamboo_nbt::Tag;
     if let Some(player) = players.get(&PlayerId(uid)) {
@@ -1123,14 +1136,15 @@ fn attacker_name(
     }
     // 官方 `Entity.getDisplayName()` 给的富文本组件：
     // insertion 是 UUID 文本，hover 里 name 又是同一段翻译组件。
-    let key = mc_bamboo_data::registries::entity_type::NAMES
-        .get(public.kind.entity_type() as usize)
-        .map(|name| name.replace("minecraft:", "entity.minecraft."))
-        .unwrap_or_else(|| "entity.minecraft.cow".to_owned());
-    let entity_id = mc_bamboo_data::registries::entity_type::NAMES
-        .get(public.kind.entity_type() as usize)
-        .copied()
-        .unwrap_or("minecraft:cow");
+    // 生物执行自身逻辑时，with_mob 暂借出本体，快照里可能只剩 TNT 占位。
+    // During with_mob the ticking snapshot can contain a TNT placeholder for the borrowed mob.
+    let kind = match (&public.kind, borrowed) {
+        (mc_bamboo_blocks::entity::KindPublic::Tnt { .. }, Some(kind)) => kind,
+        _ => public.kind.entity_type(),
+    };
+    let entity_id =
+        mc_bamboo_data::registries::entity_type::name_of(kind).unwrap_or("minecraft:cow");
+    let key = entity_id.replace("minecraft:", "entity.minecraft.");
     let uuid = public.uuid;
     let ints: Vec<i32> = (0..4)
         .map(|index| {
@@ -1340,6 +1354,7 @@ mod tests {
             &scene.region.entities,
             None,
             uid,
+            None,
         )
         .unwrap();
         let tag = name.tag().to_snbt();

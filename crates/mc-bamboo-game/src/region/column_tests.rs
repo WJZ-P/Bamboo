@@ -2322,6 +2322,95 @@ fn loaded_raiders_rejoin_their_raid() {
 }
 
 #[test]
+fn summoned_anger_reads_the_remote_players_current_mode() {
+    use crate::PlayerId;
+    use crate::{
+        command::{self, CommandWorld},
+        global::Global,
+        player::Player,
+    };
+    use mc_bamboo_blocks::EntityIds;
+    use mc_bamboo_core::{DimId, Vec3};
+    use mc_bamboo_protocol::packet::play::GameMode;
+    let ids = EntityIds::new();
+    let mut home = Region::new(2, 20, false);
+    let mut nether = Region::new(2, 20, false);
+    home.use_entity_ids(ids.clone());
+    nether.use_entity_ids(ids.clone());
+    crate::island::relabel_dimension(&mut nether, DimId::Nether);
+    let uuid = uuid::Uuid::from_u128(77);
+    ids.claim_player(DimId::Nether, *uuid.as_bytes(), 2)
+        .unwrap();
+    nether.insert_player(Player::new(
+        PlayerId(2),
+        uuid,
+        "Remote".into(),
+        GameMode::Survival,
+        Default::default(),
+        Vec3::new(0.5, 65.0, 0.5),
+    ));
+    for (mode, target) in [
+        (GameMode::Survival, Some(2)),
+        (GameMode::Creative, None),
+        (GameMode::Adventure, Some(2)),
+        (GameMode::Spectator, None),
+    ] {
+        command::set_mode(&mut nether, PlayerId(2), mode);
+        command::console::on_console_command_in(
+            &mut Global::default(),
+            &mut CommandWorld::single(&mut home),
+            "summon minecraft:zombified_piglin 1 -60 1 {angry_at:[I;0,0,0,77],AngerTime:145}",
+        );
+        let mob = home.entities.iter().max_by_key(|e| e.id).unwrap();
+        assert_eq!(mob.kind.mob().unwrap().target, target, "{mode:?}");
+    }
+}
+
+#[test]
+fn legacy_owner_survives_reclaim_until_the_world_can_resolve_it() {
+    use mc_bamboo_storage::chunk_content::EntityFile;
+    use uuid::Uuid;
+    let chunk = super::chunk_content::encode(&RegionColumn::from_template(), CHUNK)
+        .unwrap()
+        .chunk;
+    let offline = "b50ad385-829d-3141-a216-7e7d7539ba7f";
+    let named = "e7433f21-7a21-4374-aa6b-c0a323a4f215";
+    for (online, name, expected) in [
+        (false, "Notch", Some(offline)),
+        (true, named, Some(named)),
+        (true, "unknown", None),
+        (false, "", None),
+        (false, "not-a-valid-player-name", None),
+    ] {
+        let mut file = EntityFile::empty(CHUNK);
+        file.entities.push(
+            mc_bamboo_nbt::parse_snbt(&format!(
+                r#"{{id:"minecraft:wolf",Pos:[1d,65d,1d],Owner:"{name}",Sitting:1b}}"#
+            ))
+            .unwrap(),
+        );
+        let decoded = super::chunk_content::decode(CHUNK, &chunk, file.encode().as_ref()).unwrap();
+        assert!(decoded.column.has_pending_reads());
+        let saved = super::chunk_content::encode(&decoded.column, CHUNK).unwrap();
+        let column = super::chunk_content::decode(CHUNK, &saved.chunk, saved.entities.as_ref())
+            .unwrap()
+            .column;
+        let mut world = Region::new(2, 20, online);
+        world.insert_column(CHUNK, column).unwrap();
+        let entity = world.entities.iter().next().unwrap();
+        let mob = entity.kind.mob().unwrap();
+        assert_eq!(
+            mob.tame.owner,
+            expected.map(|s| Uuid::parse_str(s).unwrap().into_bytes()),
+            "{name}"
+        );
+        assert_eq!(mob.tame.is_tame(), expected.is_some());
+        assert!(mob.tame.ordered_to_sit && mob.tame.in_sitting_pose());
+        assert!(!mob.passthrough.iter().any(|(key, _)| key == "Owner"));
+    }
+}
+
+#[test]
 fn disk_anger_resolves_an_entity_in_another_dimension_before_publication() {
     use crate::command::command_world::CommandWorld;
     use mc_bamboo_blocks::entity::{Entity, mob::MobType};
