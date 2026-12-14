@@ -2265,6 +2265,13 @@ impl Level for Recording<'_> {
         });
     }
 
+    /// 录制时保留外圈：调色板判断不产生读记录，跳过的格子就进不了守卫。
+    /// Keep the margin while recording: the palette check records no read, so
+    /// a skipped cell would be missing from the guards.
+    fn needs_collision_margin(&self, _min: BlockPos, _max: BlockPos) -> bool {
+        true
+    }
+
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
         let old = self.level.block_state(pos);
         let applied = self.level.write_block(pos, state, flags);

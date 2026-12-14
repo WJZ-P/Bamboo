@@ -732,6 +732,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.block_collisions(box_, context)
     }
 
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.inner.append_block_colliders(bounds, context, out);
+    }
+
     fn find_supporting_block(
         &self,
         position: Vec3,
