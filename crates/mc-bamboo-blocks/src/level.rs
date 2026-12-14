@@ -1710,7 +1710,7 @@ pub trait Level: LevelSideState + LevelEntities {
         pos: BlockPos,
         category: mc_bamboo_data::spawning::MobCategory,
     ) -> &[mc_bamboo_data::spawning::MobSpawnerDef] {
-        mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).mobs_to_spawn(category)
+        mc_bamboo_data::spawning::mobs_for_biome_id(self.biome_id(pos), category)
     }
 
     /// 按当前位置的完整群系查询自然刷怪代价。
@@ -1721,6 +1721,16 @@ pub trait Level: LevelSideState + LevelEntities {
         entity_type: i32,
     ) -> Option<mc_bamboo_data::spawning::MobSpawnCostDef> {
         mc_bamboo_data::spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type)
+    }
+
+    /// 本世界有没有哪个群系（或刷怪时间线）给这种生物记了自然刷怪代价。为假时
+    /// [`Self::natural_spawn_cost`] 处处为空，调用方可以不查群系。只看世界的配置，不看位置。
+    ///
+    /// Whether any biome (or spawn timeline) of this world charges a natural spawn cost for
+    /// this entity type. When false, [`Self::natural_spawn_cost`] is empty everywhere and
+    /// callers may skip the biome lookup. Depends on the world's configuration only.
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        mc_bamboo_data::spawning::any_spawn_cost(entity_type)
     }
 
     /// `ChunkGenerator.getMobsAt` 的结构刷怪覆盖：位置落在某结构的覆盖盒里时，用

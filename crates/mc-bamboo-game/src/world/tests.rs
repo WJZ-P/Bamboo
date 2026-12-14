@@ -307,11 +307,8 @@ impl Harness {
         )
     }
 
-    /// 同上，额外打开缺省关闭的 Director 线程开关（并强制 `assemble_in_pool`）。
-    /// 给「计算池 + Director 线程」逐字节对拍用。
-    ///
-    /// As above but with the default-off Director thread switch on (which also
-    /// forces `assemble_in_pool`). For "pool + Director thread" byte parity.
+    /// 在计算池的基础上开 Director 线程，做逐字节对拍。
+    /// Add a Director thread to the compute pool for byte parity tests.
     pub(crate) fn new_loaded_with_save_threads_drive_and_director(
         view_distance: i32,
         root: &std::path::Path,

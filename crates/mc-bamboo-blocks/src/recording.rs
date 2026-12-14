@@ -3491,6 +3491,12 @@ impl Level for Recording<'_> {
         cost
     }
 
+    // 只取决于世界的配置，一刻之内不变，不记事实。
+    // Depends only on the world's configuration, fixed within a tick, so no fact is kept.
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        self.level.charges_natural_spawn_cost(entity_type)
+    }
+
     fn structure_spawn_override(
         &self,
         pos: BlockPos,

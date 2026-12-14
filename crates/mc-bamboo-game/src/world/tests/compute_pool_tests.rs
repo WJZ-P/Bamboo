@@ -96,6 +96,33 @@ fn force(server: &mut Harness, positions: &[ChunkPos], forced: bool) {
     }
 }
 
+#[test]
+fn catch_up_recalls_the_director_before_landing_each_owed_tick() {
+    use mc_bamboo_world::director::HOME_REGION;
+
+    for threaded in [false, true] {
+        let tmp = TempWorld::new("catch-up");
+        let mut server = Harness::new_islands_hybrid_with_save(2, &tmp.0, 1, 1, threaded);
+        server.tick();
+        let world = &mut server.world;
+        let _bound = world.bind_data();
+        world.master.director_recall_waits.clear();
+
+        assert!(world.catch_up().is_continue());
+        assert!(world.master.director_recall_waits.is_empty());
+
+        world.islands.slot_mut(HOME_REGION).unwrap().debt = 2;
+        assert!(world.catch_up().is_continue());
+        assert!(world.islands.all_parked());
+        assert_eq!(world.islands.debt(HOME_REGION), 0);
+        assert_eq!(world.master.host.compute_in_flight(), 0);
+        assert_eq!(
+            world.master.director_recall_waits.len(),
+            if threaded { 2 } else { 0 }
+        );
+    }
+}
+
 /// 多岛 + 混合驱动 + 计算池的排空：等池子空、各岛邮筒都投完。`settle` 只看家岛
 /// 的信箱计数器，多岛下交付会投到别的岛的 `posts`，必须一起看。
 ///
@@ -182,11 +209,11 @@ fn disk_contents(root: &std::path::Path) -> BTreeMap<(String, i32, i32), Vec<u8>
 }
 
 /// 一个覆盖生成、解析、序列化、停放、重新加载的场景，返回关服后盘上的内容。
-/// `assemble_in_pool` 打开缺省关闭的组装进池开关：磁盘字节必须和内联逐字节相同。
+/// `assemble_in_pool` 仅供测试比较池内组装和内联组装：磁盘字节必须和内联逐字节相同。
 ///
 /// A scenario covering generation, decode, encode, parking and reload; returns
-/// the on-disk content after shutdown. `assemble_in_pool` opens the default-off
-/// switch; the disk bytes must be byte-identical to the inline path.
+/// the on-disk content after shutdown. `assemble_in_pool` compares the two paths.
+/// The disk bytes must be byte-identical to the inline path.
 fn run_scenario(
     threads: usize,
     drive: IslandDrive,
@@ -241,9 +268,6 @@ fn run_scenario_reloading(
     } else {
         Harness::new_loaded_with_save_threads_and_drive(2, &tmp.0, threads, drive)
     };
-    // Director 线程开局已强制 `assemble_in_pool`，这里对齐成 `true` 不再覆盖。
-    // The Director thread forces `assemble_in_pool` at startup; align to `true`
-    // here so we do not turn it back off.
     server
         .world
         .master

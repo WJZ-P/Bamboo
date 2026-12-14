@@ -1612,12 +1612,60 @@ impl mc_bamboo_data::variant::SpawnContext for FixedSpawnContext {
 }
 
 pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
-    mc_bamboo_data::active_tags()
-        .groups
-        .iter()
-        .filter(|group| group.registry == "minecraft:worldgen/biome")
-        .flat_map(|group| group.tags.iter())
-        .any(|tag| tag.name == name && tag.ids.contains(&biome))
+    mc_bamboo_data::in_tag("minecraft:worldgen/biome", name, biome)
+}
+
+#[test]
+fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
+    use mc_bamboo_data::{TagSet, WorldData, registries::biome, tag_set::built_in_table};
+
+    const GROUP: &str = "minecraft:worldgen/biome";
+    const NAME: &str = "minecraft:reduce_water_ambient_spawns";
+    let check = || {
+        let tags = mc_bamboo_data::active_tags();
+        for tag in &tags.group(GROUP).unwrap().tags {
+            for id in (-1..=biome::NAMES.len() as i32).chain([i32::MAX]) {
+                assert_eq!(
+                    biome_tag_contains(&tag.name, id),
+                    tag.ids.contains(&id),
+                    "{} {id}",
+                    tag.name
+                );
+            }
+        }
+        assert!(!biome_tag_contains("test:missing", biome::PLAINS));
+    };
+    let _built_in = WorldData::built_in().bind();
+    check();
+    assert!(biome_tag_contains(NAME, biome::RIVER));
+    assert!(biome_tag_contains(NAME, biome::FROZEN_RIVER));
+    assert!(!biome_tag_contains(NAME, biome::OCEAN));
+    let original = biome_tag_contains(NAME, biome::PLAINS);
+    let mut table = built_in_table();
+    let group = table
+        .iter_mut()
+        .find(|(registry, _)| registry == GROUP)
+        .unwrap();
+    let changed = if original {
+        Vec::new()
+    } else {
+        vec![biome::PLAINS]
+    };
+    if let Some((_, ids)) = group.1.iter_mut().find(|(name, _)| name == NAME) {
+        *ids = changed;
+    } else {
+        group.1.push((NAME.to_owned(), changed));
+    }
+    {
+        let _custom = WorldData {
+            tags: std::sync::Arc::new(TagSet::from_table(table).unwrap()),
+            registries: None,
+        }
+        .into_bound();
+        assert_ne!(biome_tag_contains(NAME, biome::PLAINS), original);
+        check();
+    }
+    assert_eq!(biome_tag_contains(NAME, biome::PLAINS), original);
 }
 
 #[cfg(test)]

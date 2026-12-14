@@ -146,6 +146,57 @@ fn one_two_and_eight_threads_produce_bit_identical_results() {
     }
 }
 
+#[test]
+fn splitting_state_into_more_jobs_only_allocates_the_closures() {
+    // 在同一线程反向跑各份，计数覆盖所有任务，也能查出按领活顺序配错的行。
+    // Run jobs in reverse on one thread to count all allocations and catch misplaced rows.
+    struct Reverse(usize);
+    impl Executor for Reverse {
+        fn parallelism(&self) -> usize {
+            self.0
+        }
+
+        fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+            for job in jobs.into_iter().rev() {
+                job();
+            }
+        }
+    }
+
+    let blocks = SourceView::new(GatedSource {
+        floor_y: 64,
+        frozen: ChunkPos::new(0, 0),
+    });
+    let run = |width| {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..127 {
+            let mut item = Entity::ground_item(Vec3::new(0.5, 70.0, 0.5), ItemStack::new(1, 1));
+            item.tick_count = index;
+            world.spawn_entity(item);
+        }
+        world.begin_entity_tick();
+        let (computed, allocations) = crate::alloc_count::allocations(|| {
+            compute(&blocks, level.entities_mut_for_test(), &Reverse(width))
+        });
+        assert_eq!(computed.uids().len(), 127);
+        for (index, row) in computed.results.iter().enumerate() {
+            let entity = row.entity.as_ref().unwrap();
+            assert_eq!(entity.tick_count, index as i32);
+            assert_eq!(entity.id, computed.uids()[index]);
+        }
+        allocations
+    };
+    // 预热线程局部表。127 行分成 4 份和 8 份，最后一份都短一行。
+    // Warm thread-local tables. Both the four and eight jobs end one row short.
+    run(1);
+    let four = run(1);
+    let eight = run(8);
+    println!("four={four} eight={eight}");
+    assert!(eight <= four + 4, "four={four}, eight={eight}");
+}
+
 /// 两段式接口：算和落地之间调用方重新构造 `World`，结果和一体式包装逐位相同。
 /// 顺便钉住 `Computed` 的 uid 名单、命令条数和移除标记。
 #[test]
@@ -934,6 +985,43 @@ fn the_push_cap_does_not_change_cramming_damage() {
     assert!(off_hurt > 0, "没上限时挤压伤害生效");
     assert!(on_hurt > 0, "有上限时挤压伤害照样生效");
     assert_eq!(off_hurt, on_hurt, "上限不该改伤害判定的结果");
+}
+
+#[test]
+fn only_unclaimed_jobs_need_another_worker() {
+    use std::sync::atomic::Ordering;
+
+    let jobs = (0..3)
+        .map(|_| Box::new(|| {}) as Box<dyn FnOnce() + Send>)
+        .collect();
+    let batch = super::SharedBatch::new(jobs);
+    // 已领未完成的任务不能再分。领空时游标还可能越过末尾。
+    // In-flight jobs cannot be shared again. The cursor can overshoot the end.
+    for claimed in 0..=4 {
+        batch.next.store(claimed, Ordering::Relaxed);
+        assert_eq!(batch.has_parallel_work(), claimed < 2);
+    }
+}
+
+/// 短批派活的固定工作量。检查派活线程和后台线程合起来恰好处理每一份。
+/// Fixed work for short batches. Check every job ran exactly once across all threads.
+#[test]
+#[ignore = "压力基准，手工跑"]
+fn short_batch_dispatch_cost() {
+    let pool = WorkerPool::new("short-batch", 8).expect("起实体线程池");
+    let mut counts = [0_u32; 14];
+    let started = std::time::Instant::now();
+    for round in 0..20000 {
+        let len = if round % 2 == 0 { 8 } else { 14 };
+        let jobs = counts[..len]
+            .iter_mut()
+            .map(|count| Box::new(move || *count += 1) as Box<dyn FnOnce() + Send + '_>)
+            .collect();
+        pool.run(jobs);
+    }
+    println!("batches=20000 jobs=220000 elapsed={:?}", started.elapsed());
+    assert_eq!(&counts[..8], &[20000; 8]);
+    assert_eq!(&counts[8..], &[10000; 6]);
 }
 
 /// 一条后台线程拿到了这一批却迟迟排不上（CPU 被占满）：别的线程把全部任务领走做完，
@@ -3045,4 +3133,68 @@ fn a_rider_teleporting_off_in_its_tick_is_not_pulled_back() {
             "threads {threads}"
         );
     }
+}
+
+#[test]
+fn a_locked_mailbox_never_stalls_the_dispatcher() {
+    let pool = WorkerPool::new("preempted", 2).unwrap();
+    let held = pool.workers[0].slot.lock();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut counts = [0; 8];
+            pool.run(
+                counts
+                    .iter_mut()
+                    .map(|n| Box::new(move || *n += 1) as Box<dyn FnOnce() + Send + '_>)
+                    .collect(),
+            );
+            tx.send(counts).unwrap();
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(held);
+        assert_eq!(result.unwrap(), [1; 8]);
+    });
+}
+
+#[test]
+fn only_light_entity_work_stays_local() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountDispatches(AtomicUsize);
+    impl Executor for CountDispatches {
+        fn parallelism(&self) -> usize {
+            7
+        }
+
+        fn run<'a>(&self, jobs: Vec<Box<dyn FnOnce() + Send + 'a>>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            InlineExecutor.run(jobs);
+        }
+    }
+
+    let dispatches = |count: usize, mobs: bool, first_tick: bool| {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for index in 0..count {
+            let pos = Vec3::new(8.0 * index as f64, 65.0, 0.5);
+            let mut entity = if mobs {
+                Entity::cow(pos)
+            } else {
+                Entity::ground_item(pos, ItemStack::new(1, 1))
+            };
+            entity.first_tick = first_tick;
+            world.spawn_entity(entity);
+        }
+        let executor = CountDispatches(AtomicUsize::new(0));
+        let result = compute(&flat_blocks(), level.entities_mut_for_test(), &executor);
+        assert_eq!(result.uids().len(), count);
+        executor.0.load(Ordering::Relaxed)
+    };
+    assert_eq!(dispatches(16, false, true), 0);
+    assert_eq!(dispatches(16, true, false), 1);
+    assert_eq!(dispatches(8, true, false), 0);
+    assert_eq!(dispatches(8, true, true), 1);
+    assert_eq!(dispatches(64, false, false), 1);
 }

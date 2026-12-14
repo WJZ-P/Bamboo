@@ -38,6 +38,10 @@ pub(crate) enum ChunkWork {
     /// and whether it has sky light).
     Decode {
         bytes: Vec<u8>,
+        /// 要不要顺手预热这个区块引用的结构起点（生成结构、会刷怪的噪声世界才带）。
+        /// Whether to warm the structure starts this chunk references (only for
+        /// noise worlds that generate structures and spawn mobs).
+        warmup: Option<crate::structure_spawn::SpawnStartWarmup>,
         facts: &'static DimensionFacts,
     },
     /// 把中心推进到 `stage`。`center_snapshot` 和 `neighbors` 是只读的
@@ -57,15 +61,16 @@ pub(crate) enum ChunkWork {
         seq: SaveSeq,
         column: Box<RegionColumn>,
     },
-    /// 完工组装：把 `AssembleInputs` 里的全部输入合成交付柱子。`Option` 只是
-    /// 让 `run(&mut self)` 能把输入按值取走（任务 panic 时 `finish` 仍要能造回执）。
-    /// 只有计算池路径用它，且只在 `director_mode = thread` 时打开（缺省不开）。
-    ///
-    /// Final assembly: fold all `AssembleInputs` into the delivered column. The
-    /// `Option` lets `run(&mut self)` take the inputs by value while `finish`
-    /// can still build a reply after a panic. Only the compute-pool path uses
-    /// it, and only under `director_mode = thread` (off by default).
-    Assemble { inputs: Option<AssembleInputs> },
+    /// 生成的末尾阶段和组装共用一份任务。取消时仍能取回原盒子。
+    /// The final generation stages and assembly share one job. Cancellation
+    /// can still return the original column.
+    Assemble {
+        column: Option<Box<RegionColumn>>,
+        generate: Option<(ChunkStatus, Arc<dyn ChunkGenerator>)>,
+        // 装箱让任务枚举保持小，组装输入只在开跑时取出一次。
+        // Boxed so the job enum stays small; the inputs are taken once at run.
+        inputs: Option<Box<AssembleInputs>>,
+    },
 }
 
 /// 计算的产物，`ChunkJob::run` 的输出。
@@ -123,9 +128,7 @@ pub(crate) fn decode_packed(
     facts: &'static DimensionFacts,
 ) -> Result<DecodedColumn, chunk_content::Error> {
     let started = Instant::now();
-    let result = PackedChunk::unpack(bytes)
-        .map_err(chunk_content::Error::Decode)
-        .and_then(|packed| DimensionCodec(facts).decode_for_load(pos, &packed));
+    let result = DimensionCodec(facts).decode_for_load(pos, bytes);
     crate::director_host::record_codec(started);
     result
 }
@@ -145,7 +148,11 @@ impl PoolJob for ChunkJob {
     fn run(&mut self) -> ChunkOutput {
         let pos = self.pos;
         match &mut self.work {
-            ChunkWork::Decode { bytes, facts } => {
+            ChunkWork::Decode {
+                bytes,
+                facts,
+                warmup,
+            } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.decode");
                 ChunkOutput::Decoded(decode_packed(pos, bytes, facts).map(|mut decoded| {
                     // 已完工区块在计算池里顺手预编码网络包体，交付后直接进缓存。
@@ -153,8 +160,17 @@ impl PoolJob for ChunkJob {
                     // decoded chunks so delivery can populate the cache directly.
                     if decoded.persisted_status == ChunkStatus::Full {
                         decoded.column.preencode_body();
+                        // 它引用的外部结构起点也趁现在算好，免得自然刷怪在岛线程上重算。
+                        // Generate the external structure starts it references now, so
+                        // natural spawning does not recompute them on the island thread.
+                        if let Some(warmup) = warmup
+                            && let Some(tag) =
+                                &decoded.column.chunk_column().chunk().archive().structures
+                        {
+                            warmup.run(pos, tag);
+                        }
                     }
-                    (decoded, bytes.to_vec())
+                    (decoded, std::mem::take(bytes))
                 }))
             }
             ChunkWork::Generate {
@@ -191,15 +207,40 @@ impl PoolJob for ChunkJob {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.save");
                 ChunkOutput::Encoded(encode_column(pos, column))
             }
-            ChunkWork::Assemble { inputs } => {
-                // `run` 只在任务真正开始跑时被调用，此时输入必在；取走后
-                // `finish` 不再需要它（成功时柱子在 `ChunkOutput` 里）。
-                // `run` is called only when the job really starts, so the inputs
-                // are present; after taking them, `finish` does not need them
-                // (on success the column lives in `ChunkOutput`).
+            ChunkWork::Assemble {
+                column,
+                generate,
+                inputs,
+            } => {
                 let _scope = mc_bamboo_core::scope_profile::scope("job.assemble_other");
-                let inputs = inputs.take().expect("assemble inputs present at run");
-                let mut column = assemble(inputs);
+                let inputs = *inputs.take().expect("assemble inputs present at run");
+                if let Some((first, generator)) = generate {
+                    // Spawn 的依赖已满足。它和 Full 只传递中心盒子，实际刷怪在装光后做。
+                    // Spawn dependencies are ready. Spawn and Full only pass the
+                    // center through. Actual spawning follows light installation.
+                    let _built_in = mc_bamboo_data::world_data::bind_built_in();
+                    for stage in [ChunkStatus::Spawn, ChunkStatus::Full] {
+                        if stage == ChunkStatus::Spawn && *first == ChunkStatus::Full {
+                            continue;
+                        }
+                        let output = generator.generate(
+                            stage,
+                            pos,
+                            column.take(),
+                            inputs.carvers.clone(),
+                            &[],
+                            inputs.generation_time,
+                        );
+                        debug_assert!(
+                            output.terrain.is_none()
+                                && output.deltas.is_empty()
+                                && output.light.is_none()
+                                && output.structures.is_none()
+                        );
+                        *column = Some(output.column);
+                    }
+                }
+                let mut column = assemble(column.take().expect("完工阶段已交回盒子"), inputs);
                 let _scope = mc_bamboo_core::scope_profile::scope("job.preencode");
                 // 组装完成在计算池里顺手预编码网络包体，避免岛线程发包尖峰。
                 // Pre-encode the network body on the compute pool right after
@@ -290,12 +331,7 @@ impl PoolJob for ChunkJob {
             // pure-recomputable (CARVERS snapshot / deltas / light / structures
             // tag / two flags / rule value), so dropping them on cancellation
             // loses nothing unrecoverable (see the report's open questions).
-            ChunkWork::Assemble { inputs } => {
-                let inputs = inputs.expect("assemble inputs present when cancelled before run");
-                ChunkOutcome::Cancelled {
-                    column: Some(inputs.column),
-                }
-            }
+            ChunkWork::Assemble { column, .. } => ChunkOutcome::Cancelled { column },
         };
         ChunkReply {
             pos: self.pos,
@@ -320,6 +356,29 @@ mod bench_tests {
         compute_pool::ComputePool,
         region::{RegionColumn, RegionColumnParts},
     };
+
+    #[test]
+    fn decoded_reply_returns_the_original_container() {
+        let pos = ChunkPos::new(-2, 3);
+        let packed = encode_column(pos, &edited_column(7)).unwrap();
+        let bytes = packed.pack();
+        let original = bytes.as_ptr();
+        let mut job = ChunkJob {
+            pos,
+            generation: 5,
+            work: ChunkWork::Decode {
+                warmup: None,
+                bytes,
+                facts: DimensionFacts::of(mc_bamboo_core::DimId::Overworld),
+            },
+        };
+        let output = job.run();
+        let ChunkOutcome::Decoded(Ok((_, bytes))) = job.finish(Ok(output)).outcome else {
+            panic!("区块解码失败");
+        };
+        assert_eq!(bytes.as_ptr(), original);
+        assert_eq!(PackedChunk::unpack(&bytes).unwrap(), packed);
+    }
 
     /// 一个改过方块的区块：几层石头里散着几种方块，让调色板和 NBT 都不是模板那份。
     fn edited_column(seed: i32) -> Box<RegionColumn> {
@@ -435,6 +494,7 @@ mod bench_tests {
                     pos: ChunkPos::new(i as i32, 0),
                     generation: 1,
                     work: ChunkWork::Decode {
+                        warmup: None,
                         bytes: bytes.clone(),
                         facts: &mc_bamboo_data::dimension::OVERWORLD,
                     },

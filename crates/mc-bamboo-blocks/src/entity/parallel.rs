@@ -123,6 +123,15 @@ impl<'a> SharedBatch<'a> {
         }
     }
 
+    // 只剩一份时派活线程自己就能领。这里只决定要不要多叫醒一条线程，
+    // 读到旧游标至多多叫醒一条，实际认领仍走同一个原子游标。
+    // The dispatcher can take the last job itself. A stale hint can only wake
+    // an extra worker. Claims still go through the same atomic cursor.
+    fn has_parallel_work(&self) -> bool {
+        let claimed = self.next.load(std::sync::atomic::Ordering::Relaxed);
+        self.jobs.len().saturating_sub(claimed) > 1
+    }
+
     /// 在当前线程上领任务跑，直到没有可领的。`background` 为真（后台线程）时这一批期间
     /// 绑上派活线程的那个世界，跑完就放；派活线程自己本来就绑着。醒得晚、已经没有可领的
     /// 后台线程连世界都不绑，直接返回。
@@ -160,6 +169,7 @@ impl<'a> SharedBatch<'a> {
                 .unfinished
                 .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
                 == 1
+                && background
             {
                 let _finished = lock_ignoring_poison(&self.finished);
                 self.all_done.notify_all();
@@ -171,14 +181,18 @@ impl<'a> SharedBatch<'a> {
     /// Wait until every job finished (jobs, not background threads) and take the first
     /// panic's payload.
     fn wait_finished(&self) -> Option<PanicPayload> {
-        let mut finished = lock_ignoring_poison(&self.finished);
-        while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
-            finished = self
-                .all_done
-                .wait(finished)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // 自己收尾时无需通知自己。后台线程已归零时也不必等它放下通知锁。
+        // The dispatcher need not notify itself or wait for a worker that has
+        // already published the last result to release the notification lock.
+        if self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            let mut finished = lock_ignoring_poison(&self.finished);
+            while self.unfinished.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                finished = self
+                    .all_done
+                    .wait(finished)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
         }
-        drop(finished);
         lock_ignoring_poison(&self.first_panic).take()
     }
 }
@@ -365,10 +379,22 @@ impl Executor for WorkerPool {
         let active = self.workers.len().min(count - 1);
         let batch = std::sync::Arc::new(SharedBatch::new(erased));
         for worker in &self.workers[..active] {
-            let mut guard = worker.slot.lock();
-            *guard = Some(std::sync::Arc::clone(&batch));
-            worker.slot.ready.notify_all();
+            if !batch.has_parallel_work() {
+                break;
+            }
+            // 工作线程可能拿着信箱锁被抢占。派活线程可以自己领，不必等这把锁。
+            // A worker can be preempted with its mailbox locked. The dispatcher
+            // can claim jobs itself instead of waiting for this worker.
+            let mut guard = match worker.slot.state.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => continue,
+            };
+            let wake = guard.replace(std::sync::Arc::clone(&batch)).is_none();
             drop(guard);
+            if wake {
+                worker.slot.ready.notify_one();
+            }
         }
         // 当前线程和后台线程一起抢任务，然后只等任务跑完。
         // The current thread claims jobs alongside, then waits for the jobs only.
@@ -1240,6 +1266,32 @@ fn compute_chunk_size(count: usize, parallelism: usize) -> usize {
     }
 }
 
+// 固定场景下，掉落物约 0.8 微秒，稳定运行的生物约 3 微秒。不到约
+// 40 微秒的活在本线程做。首刻可能有昂贵的 AI 初始化，未知类型也保留并行资格。
+// In fixed scenes an item costs about 0.8 us and a settled mob about 3 us.
+// Keep roughly 40 us of work local. First ticks can initialize expensive AI,
+// and unmeasured kinds also stay eligible for parallel execution.
+fn light_entity_batch(states: &[Option<EntityState>], plans: &[ThrottlePlan]) -> bool {
+    const BUDGET: usize = 48;
+    if states.len() > BUDGET {
+        return false;
+    }
+    let mut work = 0;
+    for (index, state) in states.iter().enumerate() {
+        let Some(state) = state else { return false };
+        work += match state.kind {
+            KindState::Item(_) => 1,
+            KindState::Mob(_) if plans.get(index).is_some_and(|plan| plan.tier.is_sleep()) => 1,
+            KindState::Mob(_) if !state.first_tick => 4,
+            _ => return false,
+        };
+        if work > BUDGET {
+            return false;
+        }
+    }
+    true
+}
+
 fn compute_timed<const ORDERED: bool>(
     blocks: &(dyn BlockView + Sync),
     entities: &mut EntityStore,
@@ -1252,7 +1304,7 @@ fn compute_timed<const ORDERED: bool>(
     crate::entity::mob::timing::new_tick!();
     let clone_start = Instant::now();
     // 降频开着时按 uid 升序算好这一刻的计划；和精确驱动共用 `plans_for_tick`。
-    // 算阶段只能读快照，所以这一步在 `take_states_for_tick` 之前改实体表。
+    // 算阶段只能读快照，所以这一步在取出私有状态之前改实体表。
     let rules = blocks.block_game_rules();
     let config = throttle::Config::of(&rules);
     let mut players = Vec::new();
@@ -1266,8 +1318,8 @@ fn compute_timed<const ORDERED: bool>(
     entities.begin_path_tick();
     let lone_player = (players.len() == 1).then(|| &players[0]);
     let mut replay = ordered::Replays::default();
-    let (uids, rows, starting_state) = if ORDERED {
-        let (uids, rows) = entities.tick_rows();
+    let (uids, rows) = entities.tick_rows();
+    if ORDERED {
         let snapshot = Shared {
             replayed: Default::default(),
             melee_replays: &[],
@@ -1277,15 +1329,12 @@ fn compute_timed<const ORDERED: bool>(
             entities,
         };
         replay = ordered::predict(blocks, &snapshot, &plans);
-        let states = rows
-            .iter()
-            .map(|&row| entities.take_state(row).expect("indexed row is live"))
-            .collect();
-        (uids, rows, states)
-    } else {
-        entities.take_states_for_tick()
-    };
+    }
     let replays = replay.uids.as_slice();
+    // 按名单一次取出。骑乘树按行号拿走状态，普通任务直接借不相交的切片。
+    // Gather once in tick order. Riding trees take indexed slots and independent
+    // jobs borrow disjoint slices of the same buffer.
+    let mut state_slots: Vec<_> = rows.iter().map(|&row| entities.take_state(row)).collect();
     times.clone = clone_start.elapsed();
 
     let shared = Shared {
@@ -1302,10 +1351,17 @@ fn compute_timed<const ORDERED: bool>(
     let mut results: Vec<RowResult> = (0..count).map(|_| RowResult::default()).collect();
 
     if count > 0 {
+        // 只换执行线程，分块、批视图和后面的独立寻路阶段不变。
+        // Only change who runs the jobs. Keep partitions, batch views and the
+        // subsequent pathfinding phase unchanged.
+        let batches: &dyn Executor =
+            if count > chunk_target && light_entity_batch(&state_slots, &plans) {
+                &InlineExecutor
+            } else {
+                batches
+            };
         if let Some(groups) = riding::riding_groups(&uids, &rows, entities) {
             // 存在骑乘树：按树分组拼成约 32–48 个实体的小块，一棵树不拆开。
-            let mut state_slots: Vec<Option<EntityState>> =
-                starting_state.into_iter().map(Some).collect();
             let mut tree_batches: Vec<Vec<Vec<TreeRow>>> = Vec::new();
             let mut current_batch: Vec<Vec<TreeRow>> = Vec::new();
             let mut current_entities = 0usize;
@@ -1359,28 +1415,24 @@ fn compute_timed<const ORDERED: bool>(
                 }
             }
         } else {
-            // 无实体乘客快路径：按 32–48 个实体连续切片，直接移动私有状态并写入不相交的结果切片。
-            // Fast path without entity passengers: slice into 32–48 entity chunks,
-            // moving states and writing directly into disjoint result slices.
-            let mut state_iter = starting_state.into_iter();
             let shared_ref: &Shared<'_> = &shared;
             let plans_ref: &[ThrottlePlan] = &plans;
             let mut jobs: Vec<Box<dyn FnOnce() + Send + '_>> =
                 Vec::with_capacity(count.div_ceil(chunk_target));
-            let mut start = 0usize;
-            for result_chunk in results.chunks_mut(chunk_target) {
-                let len = result_chunk.len();
-                let states: Vec<EntityState> = state_iter.by_ref().take(len).collect();
-                let base = start;
-                start += len;
+            for (batch, (states, result_chunk)) in state_slots
+                .chunks_mut(chunk_target)
+                .zip(results.chunks_mut(chunk_target))
+                .enumerate()
+            {
+                let base = batch * chunk_target;
                 jobs.push(Box::new(move || {
                     with_batch_blocks(blocks, |blocks| {
                         for (offset, (state, result)) in
-                            states.into_iter().zip(result_chunk.iter_mut()).enumerate()
+                            states.iter_mut().zip(result_chunk).enumerate()
                         {
                             run_single_entity::<ORDERED>(
                                 base + offset,
-                                state,
+                                state.take().expect("indexed row is live"),
                                 plans_ref
                                     .get(base + offset)
                                     .copied()

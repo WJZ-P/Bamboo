@@ -242,22 +242,16 @@ impl LightColumn {
     }
 
     fn sky_light_value(&self, section_y: i32, x: usize, y: usize, z: usize) -> u8 {
-        let lowest = self.lowest_stored_section();
-        if lowest == i32::MAX {
-            return FULL_LIGHT;
-        }
-        let top = self.top_section_y(lowest);
-        if section_y >= top {
-            return FULL_LIGHT;
-        }
-        if let Some(data) = self.layer(section_y) {
-            return data.get(x, y, z);
-        }
-        // 从世界最低的光照段起往上找，段以下的坐标直接跳过，免得走到很远的负数高度。
-        for above in (section_y + 1).max(MIN_LIGHT_SECTION)..top {
-            if let Some(data) = self.layer(above) {
-                return data.get(x, 0, z);
+        // 本段有光照就读原高度。缺段只找上方最近一层的底面，不必先扫描柱的两端。
+        // Read the local height if present. A gap inherits the next stored layer's
+        // bottom face, so there is no need to scan both ends of the column first.
+        let offset = section_y.saturating_sub(MIN_LIGHT_SECTION);
+        let mut local_y = if offset < 0 { 0 } else { y };
+        for layer in self.layers.iter().skip(offset.max(0) as usize) {
+            if let Some(data) = layer {
+                return data.get(x, local_y, z);
             }
+            local_y = 0;
         }
         FULL_LIGHT
     }
@@ -1108,6 +1102,34 @@ mod tests {
         storage.mark_new_inconsistencies();
 
         assert_eq!(storage.stored_level(BlockPos::new(1, -60, 1)), 7);
+    }
+
+    #[test]
+    fn sky_samples_the_local_height_or_the_nearest_bottom_face() {
+        let mut column = LightColumn::empty();
+        assert_eq!(column.sky_light_value(0, 3, 9, 7), FULL_LIGHT);
+        for (section, bottom, inside) in [(MIN_LIGHT_SECTION, 2, 3), (2, 5, 6), (7, 8, 9)] {
+            let mut layer = DataLayer::EMPTY;
+            layer.set(3, 0, 7, bottom);
+            layer.set(3, 9, 7, inside);
+            column.layers[slot(section).unwrap()] = Some(layer);
+        }
+        for (section, expected) in [
+            (i32::MIN, 2),
+            (MIN_LIGHT_SECTION, 3),
+            (MIN_LIGHT_SECTION + 1, 5),
+            (2, 6),
+            (3, 8),
+            (7, 9),
+            (8, FULL_LIGHT),
+            (i32::MAX, FULL_LIGHT),
+        ] {
+            assert_eq!(
+                column.sky_light_value(section, 3, 9, 7),
+                expected,
+                "{section}"
+            );
+        }
     }
 
     #[test]

@@ -111,6 +111,7 @@ fn random_tick_phase_cost() {
     let (mut region, chunks) = region_with_chunks(side);
     let mut legacy = Vec::new();
     let mut batched = Vec::new();
+    let mut samples = Vec::new();
     for _ in 0..rounds {
         let started = Instant::now();
         for _ in 0..ticks {
@@ -119,7 +120,9 @@ fn random_tick_phase_cost() {
         legacy.push(started.elapsed().as_nanos() as f64 / (ticks * chunks.len()) as f64);
         let started = Instant::now();
         for _ in 0..ticks {
+            let tick_start = Instant::now();
             batched_phase(&mut region, &chunks);
+            samples.push(tick_start.elapsed());
         }
         batched.push(started.elapsed().as_nanos() as f64 / (ticks * chunks.len()) as f64);
     }
@@ -135,5 +138,12 @@ fn random_tick_phase_cost() {
         "median ns/chunk: legacy {:.1} batched {:.1}",
         median(legacy),
         median(batched)
+    );
+    samples.sort_unstable();
+    let p99 = samples[(samples.len() * 99).div_ceil(100) - 1];
+    println!(
+        "batched p99 {:.3} ms, seed={}",
+        p99.as_secs_f64() * 1000.0,
+        region.random.source().seed()
     );
 }

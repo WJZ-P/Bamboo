@@ -142,6 +142,45 @@ pub fn for_biome_id(id: i32) -> MobSpawnSettings {
         .unwrap_or(EMPTY)
 }
 
+/// 有没有哪个群系给这种实体记了刷怪代价（官方只有几个下界群系记了）。没有时
+/// `getMobSpawnCost` 在哪儿都是空的，调用方不用先查群系。
+///
+/// Whether any biome charges a spawn cost for this entity type (vanilla charges
+/// only in a few Nether biomes). When none does, `getMobSpawnCost` is empty
+/// everywhere and callers can skip the biome lookup.
+#[inline]
+pub fn any_spawn_cost(entity_type: i32) -> bool {
+    static CHARGED: std::sync::LazyLock<Vec<i32>> = std::sync::LazyLock::new(|| {
+        let mut types: Vec<i32> = BIOME_MOB_SPAWNS
+            .iter()
+            .flat_map(|biome| biome.costs.iter().map(|cost| cost.entity_type))
+            .collect();
+        types.sort_unstable();
+        types.dedup();
+        types
+    });
+    CHARGED.contains(&entity_type)
+}
+
+/// 按群系和类别取内置刷怪表。保留原切片和条目顺序，未知群系返回空表。
+///
+/// Return the original ordered spawn list for a built-in biome and category,
+/// or an empty list for unknown biomes.
+#[inline]
+pub fn mobs_for_biome_id(id: i32, category: MobCategory) -> &'static [MobSpawnerDef] {
+    type Lists = [&'static [MobSpawnerDef]; MobCategory::ALL.len()];
+    static LISTS: std::sync::LazyLock<[Lists; registries::biome::TOTAL as usize]> =
+        std::sync::LazyLock::new(|| {
+            std::array::from_fn(|id| {
+                let settings = for_biome_id(id as i32);
+                MobCategory::ALL.map(|category| settings.mobs_to_spawn(category))
+            })
+        });
+    LISTS
+        .get(id as usize)
+        .map_or(&[], |lists| lists[category.index()])
+}
+
 /// `StructureSpawnOverride.BoundingBoxType`，由官方数据包生成。
 ///
 /// `StructureSpawnOverride.BoundingBoxType`, generated from the vanilla data pack.
@@ -217,10 +256,19 @@ pub fn structure_spawn_override_row(
 ///
 /// Whether any structure overrides this category; if not, the caller can skip the
 /// whole structure lookup.
+#[inline]
 pub fn has_structure_spawn_override(category: MobCategory) -> bool {
-    STRUCTURE_SPAWN_OVERRIDES
-        .iter()
-        .any(|row| row.category == category)
+    const PRESENT: [bool; MobCategory::ALL.len()] = {
+        let rows = crate::generated::mob_spawns::STRUCTURE_SPAWN_OVERRIDES;
+        let mut present = [false; MobCategory::ALL.len()];
+        let mut i = 0;
+        while i < rows.len() {
+            present[rows[i].category as usize] = true;
+            i += 1;
+        }
+        present
+    };
+    PRESENT[category.index()]
 }
 
 #[cfg(test)]
@@ -281,6 +329,46 @@ mod tests {
             .expect("ghast cost");
         assert!(cost.charge > 0.0);
         assert!(cost.energy_budget > 0.0);
+    }
+
+    #[test]
+    fn entity_types_without_any_spawn_cost_have_none_in_every_biome() {
+        let types = (-1..=registries::entity_type::TOTAL as i32).chain([i32::MIN, i32::MAX]);
+        let biomes = || (-1..=registries::biome::TOTAL as i32).chain([i32::MIN, i32::MAX]);
+        let mut charged = 0;
+        for entity_type in types {
+            let somewhere = biomes().any(|id| for_biome_id(id).spawn_cost(entity_type).is_some());
+            assert_eq!(any_spawn_cost(entity_type), somewhere, "{entity_type}");
+            charged += usize::from(somewhere);
+        }
+        // 恶魂、末影人、骷髅、炽足兽在下界群系里有代价。
+        assert!(charged >= 4, "{charged}");
+        assert!(any_spawn_cost(registries::entity_type::GHAST));
+        assert!(!any_spawn_cost(registries::entity_type::ZOMBIE));
+    }
+
+    #[test]
+    fn indexed_spawn_lists_preserve_every_biome_and_category_slice() {
+        for id in (-1..=registries::biome::TOTAL as i32).chain([i32::MIN, i32::MAX]) {
+            for category in MobCategory::ALL {
+                let expected = for_biome_id(id).mobs_to_spawn(category);
+                let indexed = mobs_for_biome_id(id, category);
+                assert!(std::ptr::eq(indexed, expected), "{id} {category:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn override_categories_include_empty_replacement_lists() {
+        for category in MobCategory::ALL {
+            assert_eq!(
+                has_structure_spawn_override(category),
+                STRUCTURE_SPAWN_OVERRIDES
+                    .iter()
+                    .any(|row| row.category == category),
+                "{category:?}",
+            );
+        }
     }
 
     #[test]

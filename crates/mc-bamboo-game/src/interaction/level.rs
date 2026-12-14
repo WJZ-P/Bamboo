@@ -1648,6 +1648,28 @@ impl Level for RegionLevel<'_> {
         mc_bamboo_data::spawning::for_biome_id(id).spawn_cost(entity_type)
     }
 
+    // 时间线只看有没有哪一帧给它记了代价（比按维度、按刻采样宽），够判断能不能跳过群系查询。
+    // Timelines count when any frame charges the type (wider than sampling by dimension and
+    // tick), which is enough to decide whether the biome lookup can be skipped.
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        if let Some(set) = self.spawn_timelines()
+            && set.timelines.iter().any(|timeline| {
+                timeline.spawns.iter().any(|frame| {
+                    frame
+                        .costs
+                        .iter()
+                        .any(|cost| cost.entity_type == entity_type)
+                })
+            })
+        {
+            return true;
+        }
+        match self.world_gen.biomes() {
+            Some(table) => table.charges_spawn_cost(entity_type),
+            None => mc_bamboo_data::spawning::any_spawn_cost(entity_type),
+        }
+    }
+
     fn fire_burnout_base(&self, pos: BlockPos) -> bool {
         let id = self.noise_biome_id(pos);
         let base = self.dimension().attributes.increased_fire_burnout;

@@ -660,14 +660,37 @@ impl PalettedContainer {
         let mut remap = vec![u32::MAX; 1usize << self.bits];
         let mut palette = Vec::new();
         let mut identity = states.is_some();
-        for_each_packed(&self.data, self.bits, entries, |stored| {
-            let slot = &mut remap[stored as usize];
-            if *slot == u32::MAX {
-                identity &= stored as usize == palette.len();
-                *slot = palette.len() as u32;
-                palette.push(states.map_or(stored, |states| states[stored as usize]));
+        // 只找首次出现的下标。相邻相同的字不会贡献新下标，末字即使只有
+        // 前几格有效也一样。局部表全部出现过就能结束，重排时仍读完整数据。
+        // Only first occurrences matter. A repeated word contributes no new
+        // indices, even for a partial last word. Stop once all local indices
+        // are known. Repacking below still visits every cell.
+        let per_word = values_per_word(self.bits);
+        let mask = (1u64 << self.bits) - 1;
+        let mut previous = None;
+        let mut left = entries;
+        for &word in &self.data {
+            let take = per_word.min(left);
+            left -= take;
+            if previous == Some(word) {
+                continue;
             }
-        });
+            previous = Some(word);
+            let mut word = word;
+            for _ in 0..take {
+                let stored = (word & mask) as u32;
+                word >>= self.bits;
+                let slot = &mut remap[stored as usize];
+                if *slot == u32::MAX {
+                    identity &= stored as usize == palette.len();
+                    *slot = palette.len() as u32;
+                    palette.push(states.map_or(stored, |states| states[stored as usize]));
+                }
+            }
+            if states.is_some_and(|states| states.len() == palette.len()) {
+                break;
+            }
+        }
         let bits = disk_bits(palette.len(), entries == BIOMES_PER_SECTION);
         if bits == 0 {
             return (palette, Vec::new());
@@ -1059,6 +1082,24 @@ mod tests {
             counts[read_packed(&container.data, container.bits, index) as usize] += 1;
         }
         counts
+    }
+
+    #[test]
+    fn repeated_disk_words_keep_the_first_and_last_distinct_indices() {
+        let mut blocks = PalettedContainer::blocks(blocks::AIR);
+        blocks.set(BLOCKS_PER_SECTION - 1, blocks::STONE);
+        for i in 128..256 {
+            blocks.set(i, blocks::GRASS_BLOCK);
+        }
+        for first in [blocks::AIR, blocks::STONE, blocks::GRASS_BLOCK] {
+            blocks.set(0, first);
+            assert_eq!(blocks.packed_for_disk(), reference_packed_for_disk(&blocks));
+        }
+        for i in 128..256 {
+            blocks.set(i, blocks::AIR);
+        }
+        blocks.set(0, blocks::AIR);
+        assert_eq!(blocks.packed_for_disk(), reference_packed_for_disk(&blocks));
     }
 
     /// 按整字的磁盘打包、计数和读档检查，和逐格老写法逐字节一致：覆盖新下标恒等

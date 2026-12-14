@@ -88,6 +88,13 @@ impl Coverage {
             .find(|category| category.facts().name == case.category)
             .ok_or_else(|| format!("unknown category {}", case.category))?;
         let [cx, cz] = case.chunk;
+        // 水域场景跑 1024 刻，别的 256 刻。
+        // Water scenes run 1024 ticks, the others 256.
+        let expected = if case.floor == mc_bamboo_data::blocks::WATER {
+            1024
+        } else {
+            256
+        };
         let steps = replay_dimension_spawns(&DimensionSpawnScene {
             dim: dimension(&case.dimension)?,
             biome,
@@ -105,9 +112,9 @@ impl Coverage {
             seed: case.seed,
             steps: case.steps.len(),
         })?;
-        if steps.len() != 256 || steps.len() != case.steps.len() {
+        if steps.len() != expected || steps.len() != case.steps.len() {
             return Err(format!(
-                "{}: expected 256 ticks, got {}/{}",
+                "{}: expected {expected} ticks, got {}/{}",
                 case.name,
                 case.steps.len(),
                 steps.len()
@@ -185,6 +192,9 @@ impl Coverage {
             "hut_piece",
             "end_main",
             "end_outer",
+            "river",
+            "frozen_river",
+            "ocean",
         ] {
             if self.dimensions.get(name).is_none_or(Vec::is_empty) {
                 return Err(format!("dimension spawn fixture {name} had no spawns"));

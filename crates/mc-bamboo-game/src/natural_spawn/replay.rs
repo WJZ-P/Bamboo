@@ -147,6 +147,11 @@ pub fn replay_dimension_spawns(
     scene: &DimensionSpawnScene,
 ) -> Result<Vec<NaturalSpawnSample>, String> {
     let mut region = region(scene.dim, scene.seed);
+    if scene.dim == DimId::Overworld {
+        // 水域场景从空柱铺水，海平面为 63。门的单格场景仍用超平坦模板。
+        // Water scenes start with empty columns at sea level 63. The portal keeps its flat template.
+        region.global.world_gen.level_type = crate::world_options::LevelType::Normal;
+    }
     region.global.difficulty = Difficulty::Normal;
     let chunk = scene.chunk;
     let x0 = chunk.x * 16;
@@ -202,9 +207,13 @@ pub fn replay_dimension_spawns(
     for x in x0 - 32..x0 + 48 {
         for z in z0 - 32..z0 + 48 {
             if scene.dim == DimId::Overworld {
-                // 去掉超平坦模板的四层地面，随后只铺场景指定的生成面。
-                // Clear the four flat layers before laying the fixture floors.
-                for y in -64..=-61 {
+                // 去掉超平坦模板地表以下的方块，随后只铺场景指定的生成面。
+                // Clear the flat template below its surface before laying the fixture floors.
+                let surface = region
+                    .chunks
+                    .world_surface_y(BlockPos::new(x, 0, z))
+                    .unwrap();
+                for y in region.chunks.height().min_y()..surface {
                     region.chunks.set_block(BlockPos::new(x, y, z), blocks::AIR);
                 }
             }
@@ -270,6 +279,30 @@ pub fn replay_dimension_spawns(
     Ok(samples)
 }
 
+/// 在竹林里分别检查熊猫的放置和自然生成规则。
+/// Check panda placement and natural spawn rules in a bamboo jungle.
+pub fn replay_panda_spawn_checks(grass: bool, water: bool) -> [bool; 2] {
+    let mut region = region(DimId::Overworld, 42);
+    load_column(
+        &mut region,
+        ChunkPos::new(0, 0),
+        biome::BAMBOO_JUNGLE as u32,
+        None,
+    );
+    let pos = BlockPos::new(8, 64, 8);
+    let floor = if grass {
+        blocks::GRASS_BLOCK
+    } else {
+        blocks::AIR
+    };
+    region.chunks.set_block(pos.below(), floor);
+    region
+        .chunks
+        .set_block(pos, if water { blocks::WATER } else { blocks::AIR });
+    let (mut level, ticks) = region.block_level();
+    natural::sample_spawn_checks(&World::new(&mut level, ticks), MobType::Panda, pos, 63)
+}
+
 /// 经方块行为分派重放传送门随机刻。
 ///
 /// Replay a portal random tick through block behaviour dispatch.
@@ -308,5 +341,24 @@ pub fn replay_portal_spawn(scene: &PortalSpawnScene) -> NaturalSpawnSample {
         random,
         count: spawned.len() as i32 - i32::from(scene.chicken),
         spawned,
+    }
+}
+
+/// 在相邻帧之间保留玩家距离追踪器。 / Keep the player distance tracker across frames.
+#[derive(Default)]
+pub struct SpawnOrderReplay(super::SpawnOrder);
+
+impl SpawnOrderReplay {
+    /// 按玩家编号更新位置，重排已筛选的区块，返回筛选前的候选数。
+    /// Update players by index, order filtered chunks and return the unfiltered count.
+    pub fn order(&mut self, centers: &[[i32; 2]], chunks: &mut Vec<ChunkPos>) -> usize {
+        let count = self.0.sync(
+            centers
+                .iter()
+                .enumerate()
+                .map(|(id, &[x, z])| (PlayerId(id as i32), ChunkPos::new(x, z))),
+        );
+        self.0.reorder(chunks);
+        count
     }
 }

@@ -54,6 +54,9 @@ use crate::{
     players::{AddPlayerError, OnlinePlayer},
 };
 
+#[cfg(target_os = "macos")]
+mod process_policy;
+
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 const EVENT_BUFFER_LEN: usize = 256;
 const SERVER_BRAND: &str = "Bamboo";
@@ -924,6 +927,9 @@ impl Server {
         shutdown: impl Future<Output = ()>,
         restartable: bool,
     ) -> crate::dev_restart::Stopped {
+        #[cfg(target_os = "macos")]
+        process_policy::prepare();
+
         // 进度树和世界线程一起开始准备，第一个进服的玩家不在世界线程上等它解析。
         // The advancement tree is prepared alongside the world thread so the
         // first player to join does not wait for it to parse on the world thread.

@@ -17,7 +17,7 @@ use std::{
 
 use flate2::{
     Compression as ZlibLevel,
-    read::{GzDecoder, ZlibDecoder},
+    bufread::{GzDecoder, ZlibDecoder},
     write::{GzEncoder, ZlibEncoder},
 };
 use mc_bamboo_core::ChunkPos;
@@ -64,22 +64,25 @@ impl RegionCompression {
     /// 按这种方式解压一段字节，解出来超过 `limit` 字节就报错（`RegionFile.read` 的那一步）。
     /// Decompress bytes this way, failing past `limit` bytes (the step inside `RegionFile.read`).
     pub fn decompress(self, input: &[u8], limit: usize) -> Result<Vec<u8>, AnvilError> {
-        let bounded = input.take((limit as u64).saturating_add(1));
-        let decoder: Box<dyn Read> = match self {
-            Self::Gzip => Box::new(GzDecoder::new(bounded)),
-            Self::Zlib => Box::new(ZlibDecoder::new(bounded)),
-            Self::None => {
-                if input.len() > limit {
-                    return Err(AnvilError::TooLarge(input.len()));
-                }
-                return Ok(input.to_vec());
-            }
-        };
-        let mut out = Vec::new();
-        decoder
-            .take(limit as u64 + 1)
-            .read_to_end(&mut out)
-            .map_err(|error| AnvilError::Io(error.to_string()))?;
+        if self == Self::None {
+            return if input.len() > limit {
+                Err(AnvilError::TooLarge(input.len()))
+            } else {
+                Ok(input.to_vec())
+            };
+        }
+        let bound = (limit as u64).saturating_add(1);
+        let bounded = input.take(bound);
+        // 输入切片已经有缓冲。按常见区块的压缩比预留，避免小实体文件和坏数据占满配额。
+        // The input slice is already buffered. Cap the typical chunk expansion estimate
+        // so small entity files and corrupt streams never reserve the entire quota.
+        let mut out = Vec::with_capacity(input.len().saturating_mul(16).min(96 * 1024).min(limit));
+        if self == Self::Gzip {
+            GzDecoder::new(bounded).take(bound).read_to_end(&mut out)
+        } else {
+            ZlibDecoder::new(bounded).take(bound).read_to_end(&mut out)
+        }
+        .map_err(|error| AnvilError::Io(error.to_string()))?;
         if out.len() > limit {
             return Err(AnvilError::TooLarge(out.len()));
         }
@@ -891,6 +894,37 @@ mod tests {
         assert!(sector_count(offset) >= 1);
         assert_eq!(timestamp, 0x1122_3344);
         assert_eq!(header.len(), HEADER_BYTES);
+    }
+
+    #[test]
+    fn slice_inflation_preserves_limits_and_buffered_reader_results() {
+        let bytes: Vec<_> = (0..160_000).map(|i| (i * 17 + i / 211) as u8).collect();
+        for compression in [RegionCompression::Zlib, RegionCompression::Gzip] {
+            let mut data = compression.compress(&bytes).unwrap();
+            assert_eq!(compression.decompress(&data, bytes.len()).unwrap(), bytes);
+            for limit in [4096, bytes.len() - 1] {
+                assert!(matches!(compression.decompress(&data, limit),
+                    Err(AnvilError::TooLarge(size)) if size == limit + 1));
+            }
+            data.extend_from_slice(&[1, 2, 3]);
+            for cut in [0, 1, 2, data.len() / 2, data.len() - 5, data.len()] {
+                let input = &data[..cut];
+                let mut previous = Vec::new();
+                let result = match compression {
+                    RegionCompression::Gzip => {
+                        flate2::read::GzDecoder::new(input).read_to_end(&mut previous)
+                    }
+                    _ => flate2::read::ZlibDecoder::new(input).read_to_end(&mut previous),
+                };
+                let actual = compression.decompress(input, bytes.len());
+                match result {
+                    Ok(_) => assert_eq!(actual.unwrap(), previous),
+                    Err(e) => assert!(
+                        matches!(actual, Err(AnvilError::Io(message)) if message == e.to_string())
+                    ),
+                }
+            }
+        }
     }
 
     #[test]

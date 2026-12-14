@@ -17,7 +17,10 @@
 //! Every spawned mob is removed after each tick so each tick stays below the cap and
 //! measures the stage actually searching positions, asking biomes and drawing tables.
 
-use std::time::{Duration, Instant};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    time::{Duration, Instant},
+};
 
 use mc_bamboo_core::{ChunkPos, Vec3};
 use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
@@ -125,8 +128,8 @@ fn percentile(sorted: &[Duration], fraction: f64) -> Duration {
 #[ignore = "手工基准：cargo test -p mc-bamboo-game --release --lib natural_spawn_stage_timing -- --ignored --nocapture"]
 fn natural_spawn_stage_timing() {
     let seed = env_or("STAGE_BENCH_SEED", 20_261_130_i64);
-    let rounds = env_or("STAGE_BENCH_ROUNDS", 5_usize);
-    let ticks = env_or("STAGE_BENCH_TICKS", 400_usize);
+    let rounds = env_or("STAGE_BENCH_ROUNDS", 5_usize).max(1);
+    let ticks = env_or("STAGE_BENCH_TICKS", 400_usize).max(1);
     let center = center();
     let config = WorldGenConfig {
         seed,
@@ -135,6 +138,9 @@ fn natural_spawn_stage_timing() {
     };
     let started = Instant::now();
     let mut region = noise_region(&config, center, RADIUS);
+    // 地形种子不会设置岛的随机源。固定两者才能逐刻对照生成结果。
+    // The terrain seed does not seed the island RNG. Fix both for reproducible spawns.
+    region.random = mc_bamboo_blocks::LevelRandom::new(seed);
     add_player(&mut region, center);
     println!(
         "seed {seed} centre {center:?}: {} chunks in {:.1?}",
@@ -172,11 +178,24 @@ fn natural_spawn_stage_timing() {
     for round in 0..rounds {
         let mut samples = Vec::with_capacity(ticks);
         let mut spawned = 0_usize;
+        let mut signature = DefaultHasher::new();
         for tick in 0..ticks + 20 {
             region.tick = region.tick.plus(1);
             let before = Instant::now();
             super::tick(&mut region);
             let elapsed = before.elapsed();
+            region.random.source().seed().hash(&mut signature);
+            for entity in region.entities.iter_public() {
+                let pos = entity.position;
+                (
+                    entity.uid,
+                    entity.kind.entity_type(),
+                    pos.x.to_bits(),
+                    pos.y.to_bits(),
+                    pos.z.to_bits(),
+                )
+                    .hash(&mut signature);
+            }
             spawned += clear_entities(&mut region);
             if tick >= 20 {
                 samples.push(elapsed);
@@ -185,9 +204,11 @@ fn natural_spawn_stage_timing() {
         samples.sort();
         let median = percentile(&samples, 0.5);
         let p90 = percentile(&samples, 0.9);
+        let p99 = percentile(&samples, 0.99);
         println!(
-            "round {round}: median {median:.1?} p90 {p90:.1?} spawned {spawned} over {} ticks",
-            ticks + 20
+            "round {round}: median {median:.1?} p90 {p90:.1?} p99 {p99:.1?} spawned {spawned} over {} ticks signature={:016x}",
+            ticks + 20,
+            signature.finish()
         );
         medians.push(median);
         p90s.push(p90);

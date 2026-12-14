@@ -29,6 +29,8 @@ pub struct BiomeGameplay {
 pub struct BiomeRegistry {
     entries: Vec<(String, BiomeClimate)>,
     gameplay: Vec<BiomeGameplay>,
+    /// 有群系记了刷怪代价的实体类型，升序。 / Entity types some biome charges, ascending.
+    charged: Vec<i32>,
     ids: HashMap<String, u32>,
     tags: HashMap<String, Vec<i32>>,
 }
@@ -62,6 +64,7 @@ impl BiomeRegistry {
             ids,
             tags,
             gameplay: Vec::new(),
+            charged: Vec::new(),
         })
     }
 
@@ -70,8 +73,21 @@ impl BiomeRegistry {
         if gameplay.len() != self.entries.len() {
             return Err("missing biome gameplay settings".into());
         }
+        let mut charged: Vec<i32> = gameplay
+            .iter()
+            .flat_map(|biome| biome.costs.iter().map(|cost| cost.entity_type))
+            .collect();
+        charged.sort_unstable();
+        charged.dedup();
+        self.charged = charged;
         self.gameplay = gameplay;
         Ok(self)
+    }
+
+    /// 有没有哪个群系给这种实体记了刷怪代价。
+    /// Whether any biome charges a spawn cost for this entity type.
+    pub fn charges_spawn_cost(&self, entity_type: i32) -> bool {
+        self.charged.binary_search(&entity_type).is_ok()
     }
 
     /// 按编号借用游戏属性。 / Borrow the settings of a biome by id.

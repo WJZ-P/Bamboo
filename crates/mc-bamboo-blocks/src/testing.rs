@@ -577,6 +577,12 @@ impl Level for TestLevel {
             .or_else(|| spawning::for_biome_id(self.biome_id(pos)).spawn_cost(entity_type))
     }
 
+    fn charges_natural_spawn_cost(&self, entity_type: i32) -> bool {
+        self.spawn_cost
+            .is_some_and(|cost| cost.entity_type == entity_type)
+            || spawning::any_spawn_cost(entity_type)
+    }
+
     fn structure_spawn_override(
         &self,
         _pos: BlockPos,

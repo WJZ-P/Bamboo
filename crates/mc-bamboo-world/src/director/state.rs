@@ -1291,7 +1291,14 @@ impl<C: ChunkBundle> Director<C> {
                     self.advance_stage(out, pos, generation, Some(column));
                 }
             }
-            TaskResult::Assembled { column } => self.deliver(out, pos, generation, column),
+            TaskResult::Assembled { column } => {
+                // 计算池可以把末尾的生成阶段和组装合在一份回执里。
+                // A pool reply can combine the final generation stages with assembly.
+                if let Some(record) = self.chunks.get_mut(&pos) {
+                    record.stage = ChunkStatus::Full;
+                }
+                self.deliver(out, pos, generation, column);
+            }
             TaskResult::Generated { stage, column } => {
                 if let Some(record) = self.chunks.get_mut(&pos) {
                     record.stage = stage;

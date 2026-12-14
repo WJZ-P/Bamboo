@@ -339,6 +339,8 @@ pub(crate) struct Region {
     pub(crate) remote_poi_releases: Vec<mc_bamboo_blocks::entity::mob::villager::RememberedPoi>,
     /// 每个已交付区块的等级档位和由此算出的 tick 集合。只从 Director 的消息更新。
     pub(crate) tick_levels: TickLevels,
+    /// 自然刷怪的玩家距离表。 / Player distances for natural spawning.
+    pub(crate) spawn_order: crate::natural_spawn::SpawnOrder,
     /// 没改过的区块共用的编码结果。
     pub(crate) template_body: Vec<u8>,
     /// 改过的区块的编码结果，区块变了就重新编码。
@@ -739,6 +741,7 @@ impl Region {
             sound_effects: Vec::new(),
             snowflakes: Vec::new(),
             tick_levels: TickLevels::new(chunks.is_loaded_mode()),
+            spawn_order: Default::default(),
             chunks,
             poi: PoiStore::new(),
             remote_poi_releases: Vec::new(),

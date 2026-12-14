@@ -698,6 +698,8 @@ impl Region {
             chunks: new_chunks,
             poi,
             tick_levels,
+            // 新岛下一次刷怪按自己的玩家重建。 / The new island rebuilds from its own players.
+            spawn_order: Default::default(),
             template_body: self.template_body.clone(),
             chunk_cache: ChunkCache::default(),
             block_changes,
@@ -951,6 +953,7 @@ impl Region {
             chunks,
             poi,
             tick_levels,
+            spawn_order: _,
             template_body: _,
             chunk_cache: _,
             block_changes,

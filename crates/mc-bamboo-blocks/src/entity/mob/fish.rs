@@ -891,7 +891,7 @@ pub(super) fn check_spawn_rules(
             .block_state(pos.above())
             .is(mc_bamboo_data::blocks::WATER);
     if kind == MobType::TropicalFish
-        && super::natural::biome_tag_contains(
+        && super::spawn::biome_tag_contains(
             "minecraft:allows_tropical_fish_spawns_at_any_height",
             world.biome_id(pos),
         )

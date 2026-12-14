@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import net.minecraft.SharedConstants;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.LayeredRegistryAccess;
@@ -42,6 +43,9 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.resources.RegistryDataLoader;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.RegistryLayer;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.DistanceManager;
+import net.minecraft.server.level.ChunkHolder;
 import net.minecraft.server.level.ChunkMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.packs.PackType;
@@ -54,7 +58,13 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.util.random.WeightedList;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.level.TicketStorage;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.NaturalSpawner;
@@ -112,6 +122,8 @@ public final class NaturalSpawnOracle {
                         .applyModifier(EnvironmentAttributes.NATURAL_MOB_SPAWNS, MobSpawnSettings.EMPTY);
                 for (MobCategory category : MobCategory.values()) {
                     WeightedList<MobSpawnSettings.SpawnerData> spawns = settings.getMobsToSpawn(category);
+                    out.write(tableCase(name, category, spawns).toString());
+                    out.write('\n');
                     if (spawns.isEmpty()) {
                         continue;
                     }
@@ -126,10 +138,91 @@ public final class NaturalSpawnOracle {
                 out.write('\n');
             }
             writeStructureOverrideCases(out, registries);
+            writePandaCases(out, biomes);
             writePositionCases(out);
             writeDarkCases(out, registries);
             MobOracle.writeDimensionSpawnCases(resources, out);
             out.flush();
+        }
+    }
+
+    // 只走玩家距离追踪，不调度区块加载。
+    // Drive the player distance tracker without scheduling chunk loads.
+    private static final class SpawnDistances extends DistanceManager {
+        SpawnDistances() {
+            super(new TicketStorage(), Runnable::run, Runnable::run);
+        }
+
+        @Override protected boolean isChunkToRemove(long key) { return false; }
+        @Override protected ChunkHolder getChunk(long key) { return null; }
+        @Override protected ChunkHolder updateChunkScheduling(long key, int level, ChunkHolder old, int previous) {
+            throw new AssertionError("unexpected chunk scheduling");
+        }
+    }
+
+    private static void writeOrderCases(Writer out, Unsafe unsafe, Method distance) throws Exception {
+        int[][][] frames = {
+            {{0, 0}}, {{1, 0}}, {{1, 1}}, {{-1, -1}}, {{-1, -1}, {3, 2}},
+            {{0, 0}, {0, 0}}, {{0, 0}, {-3, 4}}, {{1, -1}, {-4, 3}, {13, 19}},
+            {{40, 67}, {-41, 1}, {3, 88}, {32, -60}}, {{40, 67}}, {},
+            {{-49, -6}}, {{0, 0}, {12, 0}}, {{1, 2}, {11, 2}}, {{1, 2}, {11, 2}},
+            {{11, 2}, {1, 2}}, {{0, 0}}, {}
+        };
+        SpawnDistances tracker = new SpawnDistances();
+        ServerPlayer[] players = new ServerPlayer[4];
+        SectionPos[] previous = new SectionPos[players.length];
+        for (int i = 0; i < players.length; i++) {
+            players[i] = (ServerPlayer) unsafe.allocateInstance(ServerPlayer.class);
+            players[i].setId(100 + i);
+        }
+        for (int step = 0; step < frames.length; step++) {
+            int[][] frame = frames[step];
+            List<Vec3> positions = new ArrayList<>();
+            JsonArray centers = new JsonArray();
+            for (int i = 0; i < players.length; i++) {
+                SectionPos next = null;
+                if (i < frame.length) {
+                    int x = frame[i][0], z = frame[i][1];
+                    next = SectionPos.of(x, 0, z);
+                    positions.add(new Vec3(x * 16 + 8, 0, z * 16 + 8));
+                    JsonArray center = new JsonArray();
+                    center.add(x);
+                    center.add(z);
+                    centers.add(center);
+                }
+                if (java.util.Objects.equals(previous[i], next)) continue;
+                if (previous[i] != null) tracker.removePlayer(previous[i], players[i]);
+                if (next != null) tracker.addPlayer(next, players[i]);
+                previous[i] = next;
+            }
+            JsonObject line = new JsonObject();
+            line.addProperty("type", "spawn_order");
+            line.addProperty("step", step);
+            line.add("centers", centers);
+            line.addProperty("count", tracker.getNaturalSpawnChunkCount());
+            List<Long> chunks = new ArrayList<>();
+            var candidates = tracker.getSpawnCandidateChunks();
+            while (candidates.hasNext()) {
+                long key = candidates.nextLong();
+                ChunkPos chunk = ChunkPos.unpack(key);
+                if (Math.floorMod(chunk.x() * 31 + chunk.z(), 5) == 1) continue;
+                for (Vec3 player : positions) {
+                    if ((double) distance.invoke(null, chunk, player) < 16384.0) {
+                        chunks.add(key);
+                        break;
+                    }
+                }
+            }
+            JsonArray before = new JsonArray();
+            chunks.forEach(before::add);
+            line.add("before", before);
+            RandomSource random = RandomSource.create(42L + step);
+            Util.shuffle(chunks, random);
+            JsonArray shuffled = new JsonArray();
+            chunks.forEach(shuffled::add);
+            line.add("shuffled", shuffled);
+            line.addProperty("after", seedAfter(random));
+            out.write(line + "\n");
         }
     }
 
@@ -147,6 +240,7 @@ public final class NaturalSpawnOracle {
         origin.setAccessible(true);
         Method distance = ChunkMap.class.getDeclaredMethod("euclideanDistanceSquared", ChunkPos.class, Vec3.class);
         distance.setAccessible(true);
+        writeOrderCases(out, unsafe, distance);
         chunk.pos = new ChunkPos(-3, 2);
         for (boolean empty : new boolean[]{true, false}) {
             chunk.empty = empty;
@@ -274,6 +368,57 @@ public final class NaturalSpawnOracle {
         }
     }
 
+    // 放置类型和生成规则分别比，悬空时后者会拒绝。
+    // Check placement separately from the rules, which reject an unsupported panda.
+    private static void writePandaCases(Writer out, Registry<Biome> biomes) throws Exception {
+        Biome jungle = biomes.getValue(Identifier.withDefaultNamespace("bamboo_jungle"));
+        var spawns = jungle.getAttributes()
+                .applyModifier(EnvironmentAttributes.NATURAL_MOB_SPAWNS, MobSpawnSettings.EMPTY)
+                .getMobsToSpawn(MobCategory.CREATURE);
+        var panda = spawns.unwrap().stream().map(entry -> entry.value().type())
+                .filter(type -> type == EntityTypes.PANDA).findFirst().orElseThrow();
+        Field singleton = Unsafe.class.getDeclaredField("theUnsafe");
+        singleton.setAccessible(true);
+        Unsafe unsafe = (Unsafe) singleton.get(null);
+        PandaLevel level = (PandaLevel) unsafe.allocateInstance(PandaLevel.class);
+        BlockPos pos = new BlockPos(8, 64, 8);
+        for (boolean grass : new boolean[]{true, false}) {
+            for (boolean water : new boolean[]{false, true}) {
+                level.grass = grass;
+                level.water = water;
+                JsonObject row = new JsonObject();
+                row.addProperty("type", "bamboo_jungle_panda");
+                row.addProperty("grass", grass);
+                row.addProperty("water", water);
+                row.addProperty("placement", SpawnPlacements.isSpawnPositionOk(panda, level, pos));
+                row.addProperty("rules", SpawnPlacements.checkSpawnRules(panda, level,
+                        EntitySpawnReason.NATURAL, pos, RandomSource.create(42L)));
+                out.write(row + "\n");
+            }
+        }
+    }
+
+    private static final class PandaLevel extends ServerLevel {
+        boolean grass;
+        boolean water;
+
+        private PandaLevel() {
+            super(null, null, null, null, null, null, false, 0L, null, false);
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            if (pos.getY() == 63 && grass) return Blocks.GRASS_BLOCK.defaultBlockState();
+            if (pos.getY() == 64 && water) return Blocks.WATER.defaultBlockState();
+            return Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public int getRawBrightness(BlockPos pos, int darken) {
+            return 15 - darken;
+        }
+    }
+
     private static final class PositionLevel extends ServerLevel {
         private PositionLevel() {
             super(null, null, null, null, null, null, false, 0L, null, false);
@@ -351,6 +496,31 @@ public final class NaturalSpawnOracle {
                 }
             }
         }
+    }
+
+    // 连低权重、抽样里没被选中的条目也要核对。
+    // Include rare entries missed by the weighted draws.
+    private static JsonObject tableCase(Identifier biome, MobCategory category,
+            WeightedList<MobSpawnSettings.SpawnerData> spawns) {
+        RandomSource random = RandomSource.create(42L);
+        JsonArray entries = new JsonArray();
+        for (var entry : spawns.unwrap()) {
+            var data = entry.value();
+            JsonArray row = new JsonArray();
+            row.add(net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getKey(data.type()).toString());
+            row.add(entry.weight());
+            row.add(data.count().minInclusive());
+            row.add(data.count().maxInclusive());
+            row.add(data.count().sample(random));
+            entries.add(row);
+        }
+        JsonObject line = new JsonObject();
+        line.addProperty("type", "biome_table");
+        line.addProperty("biome", biome.toString());
+        line.addProperty("category", category.getName());
+        line.add("entries", entries);
+        line.addProperty("after", seedAfter(random));
+        return line;
     }
 
     private static JsonObject pickCase(Identifier biome, MobCategory category,

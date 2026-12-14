@@ -11339,6 +11339,12 @@ public final class MobOracle {
                 Blocks.END_STONE, null, false, MobCategory.MONSTER);
         writeDimensionSpawns(out, official, "end_outer", "end_highlands", Level.END, new ChunkPos(81, -13),
                 Blocks.END_STONE, null, false, MobCategory.MONSTER);
+        // 河流和冻河限制水生环境生物，海洋作为不带标签的对照。
+        // River and frozen river reduce water ambient spawns. Ocean is the untagged control.
+        for (String biome : List.of("river", "frozen_river", "ocean")) {
+            writeDimensionSpawns(out, official, biome, biome, Level.OVERWORLD, new ChunkPos(0, 0),
+                    Blocks.WATER, null, false, MobCategory.WATER_AMBIENT);
+        }
         writePortalSpawns(out, official);
     }
 
@@ -11374,11 +11380,17 @@ public final class MobOracle {
         boolean nether = dim == Level.NETHER;
         boolean overworld = dim == Level.OVERWORLD;
         boolean underwater = fixture != null && fixture.key() == BuiltinStructures.OCEAN_MONUMENT;
+        // 水域场景在海平面下铺 15 层水、露天、没有顶；其余主世界场景在地下，有基岩顶。
+        // Water scenes lay 15 water layers below sea level, open to the sky with no roof; the
+        // other overworld scenes are underground under a bedrock roof.
+        boolean water = floor == Blocks.WATER;
+        boolean roofed = nether || overworld && !water;
         int[] floors = nether ? new int[] {32, 48, 64, 80, 96, 112}
                 : underwater ? new int[] {-63}
+                : water ? java.util.stream.IntStream.rangeClosed(49, 63).toArray()
                 : overworld ? new int[] {-63, -59, -55, -51, -47} : new int[] {63};
         int roof = nether ? 127 : -43;
-        if (overworld) level.injectedCanSeeSky = false;
+        if (overworld && !water) level.injectedCanSeeSky = false;
         int bottom = floors[0] + 1;
         for (int x = x0 - 32; x < x0 + 48; x++) {
             for (int z = z0 - 32; z < z0 + 48; z++) {
@@ -11388,7 +11400,7 @@ public final class MobOracle {
                         level.blocks.put(BlockPos.asLong(x, y, z), Blocks.WATER.defaultBlockState());
                     }
                 }
-                if (nether || overworld) level.blocks.put(BlockPos.asLong(x, roof, z), Blocks.BEDROCK.defaultBlockState());
+                if (roofed) level.blocks.put(BlockPos.asLong(x, roof, z), Blocks.BEDROCK.defaultBlockState());
             }
         }
         var references = new JsonArray();
@@ -11429,7 +11441,8 @@ public final class MobOracle {
         long seed = 42;
         level.getRandom().setSeed(seed);
         var ticks = new JsonArray();
-        for (int step = 0; step < 256; step++) {
+        int steps = water ? 1024 : 256;
+        for (int step = 0; step < steps; step++) {
             level.spawned.clear();
             var state = NaturalSpawner.createState(289, level,
                     (key, consumer) -> consumer.accept(level.chunkSource.getChunkNow(ChunkPos.getX(key), ChunkPos.getZ(key))),
@@ -11447,7 +11460,7 @@ public final class MobOracle {
         row.add("chunk", spawnInts(here.x(), here.z()));
         row.addProperty("floor", Block.getId(floor.defaultBlockState()));
         row.add("floors", spawnInts(floors));
-        if (nether || overworld) row.addProperty("roof", roof);
+        if (roofed) row.addProperty("roof", roof);
         if (fixture != null) row.addProperty("structure", fixture.key().identifier().toString());
         row.addProperty("underwater", underwater);
         row.add("pieces", references);

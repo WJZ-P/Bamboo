@@ -463,9 +463,9 @@ pub enum MobType {
 }
 
 impl MobType {
-    /// 全部已建模的种类，按名字或注册表 ID 查找时遍历它。
+    /// 全部已建模的种类，也是注册表 ID 索引的来源。
     ///
-    /// Every modelled kind; lookups by name or registry id walk this list.
+    /// Every modelled kind, also used to build the registry id index.
     pub const ALL: [Self; 92] = [
         Self::Cow,
         Self::Mooshroom,
@@ -2521,9 +2521,18 @@ impl MobType {
     /// Looks a kind up by `minecraft:entity_type` registry id; `None` for types
     /// Bamboo does not model.
     pub fn by_entity_type(entity_type: i32) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.entity_type() == entity_type)
+        const TYPES: usize = mc_bamboo_data::registries::entity_type::NAMES.len();
+        static BY_ID: [Option<MobType>; TYPES] = {
+            let mut kinds = [None; TYPES];
+            let mut i = 0;
+            while i < MobType::ALL.len() {
+                let kind = MobType::ALL[i];
+                kinds[kind.entity_type() as usize] = Some(kind);
+                i += 1;
+            }
+            kinds
+        };
+        BY_ID.get(entity_type as usize).copied().flatten()
     }
 
     /// `EntityType.getCategory()`。
@@ -7013,6 +7022,17 @@ mod tests {
     use super::*;
     use crate::entity::Entity;
     use mc_bamboo_data::registries::attribute;
+
+    #[test]
+    fn mob_lookup_matches_the_registry_including_unmodelled_types() {
+        let count = mc_bamboo_data::registries::entity_type::NAMES.len() as i32;
+        for id in (0..=count).chain([i32::MIN, -1, i32::MAX]) {
+            let expected = MobType::ALL
+                .into_iter()
+                .find(|kind| kind.entity_type() == id);
+            assert_eq!(MobType::by_entity_type(id), expected, "id={id}");
+        }
+    }
 
     /// `DamageKind` 的每个 `#xxx` 判断都读生成的官方标签：各挑几个在 / 不在标签里的例子。
     ///

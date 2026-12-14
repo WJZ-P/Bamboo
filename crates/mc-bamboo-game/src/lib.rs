@@ -271,8 +271,8 @@ pub use menu::replay::{Replay, ReplayShape, ReplayWorld, Snapshot};
 pub use menu::station::{PlacePacket, replay_pack_menu};
 #[cfg(feature = "oracle-samples")]
 pub use natural_spawn::replay::{
-    DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnedMob, replay_dimension_spawns,
-    replay_portal_spawn,
+    DimensionSpawnScene, NaturalSpawnSample, PortalSpawnScene, SpawnOrderReplay, SpawnedMob,
+    replay_dimension_spawns, replay_panda_spawn_checks, replay_portal_spawn,
 };
 pub use natural_spawn::spawning_chunk_candidates;
 pub use outgoing::{Outgoing, Segment, SharedFrames};

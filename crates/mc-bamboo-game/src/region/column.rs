@@ -142,12 +142,15 @@ pub struct RegionColumn {
     entities_changed: bool,
     pending_reads: Option<Box<PendingEntityReads>>,
     /// 计算池预编码好的网络区块包体（仅缓存提示，不进存档也不影响原样判定）。
-    /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`。
+    /// 交付装表后若 `rebind_area` 未补建光照段，直接按当前版本号放进 `chunk_cache`，
+    /// 有没有观察者都放：区块多半先在视距外圈交付，玩家进视距后第一次发送就用它。
     ///
     /// Pre-encoded network chunk body computed on the compute pool (cache hint
     /// only; excluded from disk saves and pristine checks). Inserted into
     /// `chunk_cache` under the current revision on delivery if `rebind_area`
-    /// left the column's light layers untouched.
+    /// left the column's light layers untouched, observed or not: most chunks
+    /// are delivered in the ring outside every view and first sent from it once
+    /// a player comes close.
     preencoded_body: Option<Box<[u8]>>,
 }
 
@@ -1025,7 +1028,7 @@ impl Region {
         self.block_changes
             .changed
             .retain(|pos| !chunks.contains(&pos.chunk()));
-        self.chunk_cache.retain(|pos| !chunks.contains(&pos));
+        self.chunk_cache.forget(chunks);
         drop(caches_scope);
         self.profiler.end_sub();
 
@@ -1162,10 +1165,7 @@ impl Region {
             .changed
             .retain(|changed| changed.chunk() != pos);
         self.chunk_cache.remove_pos(pos);
-        if rebind_untouched
-            && self.chunk_observers.has_any(pos)
-            && let Some(body) = preencoded_body
-        {
+        if rebind_untouched && let Some(body) = preencoded_body {
             debug_assert_eq!(
                 &*body,
                 &*crate::chunk_encoding::encode_chunk(&self.chunks, pos),

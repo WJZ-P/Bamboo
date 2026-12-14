@@ -336,6 +336,12 @@ pub(crate) mod imp {
         });
     }
 
+    /// 当前线程尚未汇总的结构刷怪覆盖查询数。
+    /// Structure spawn lookups pending on this thread.
+    pub(crate) fn local_structure_queries() -> u64 {
+        STATE.with(|state| state.borrow().counters.structure_queries)
+    }
+
     /// 一次结构刷怪覆盖查询及其耗时（纳秒）。
     pub(crate) fn record_structure_query(nanos: u64) {
         STATE.with(|state| {
