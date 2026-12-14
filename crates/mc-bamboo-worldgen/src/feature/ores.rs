@@ -67,11 +67,15 @@ pub fn place(
 struct OreScratch {
     mask: Vec<bool>,
     spheres: Vec<[f64; 4]>,
+    /// 当前椭球在 y、z 两个轴上每一格的归一化距离平方（见 [`for_sphere_cells`]）。
+    /// The current sphere's squared normalized distance per cell along y and z
+    /// (see [`for_sphere_cells`]).
+    squares: [Vec<f64>; 2],
 }
 
 thread_local! {
     static SCRATCH: Cell<OreScratch> = const { Cell::new(OreScratch {
-        mask: Vec::new(), spheres: Vec::new(),
+        mask: Vec::new(), spheres: Vec::new(), squares: [Vec::new(), Vec::new()],
     }) };
 }
 
@@ -151,7 +155,11 @@ fn do_place(
         .saturating_mul(size_y.max(0) as usize)
         .saturating_mul(size_xz.max(0) as usize);
     let mut scratch = OreScratch::take(bit_len, size);
-    let OreScratch { mask, spheres } = &mut scratch;
+    let OreScratch {
+        mask,
+        spheres,
+        squares,
+    } = &mut scratch;
 
     // 29-185：每条椭球半径。
     for (i, sphere) in spheres.iter_mut().enumerate() {
@@ -199,83 +207,118 @@ fn do_place(
         VeinMatches::new(rule)
     });
     let mut placed = 0usize;
+    let level = (world.min_y, world.min_y + world.height);
     for sphere in spheres.iter().take(size) {
-        let radius = sphere[3];
-        if radius < 0.0 {
+        if sphere[3] < 0.0 {
             continue;
         }
-        let cx = sphere[0];
-        let cy = sphere[1];
-        let cz = sphere[2];
-        // 字节码 483-571：六个边界，Mth.floor 后和包围盒取 max。
-        let x0 = (cx - radius).floor() as i32;
-        let y0 = (cy - radius).floor() as i32;
-        let z0 = (cz - radius).floor() as i32;
-        let x1 = (cx + radius).floor() as i32;
-        let y1 = (cy + radius).floor() as i32;
-        let z1 = (cz + radius).floor() as i32;
-        let x0 = x0.max(min_x);
-        let y0 = y0.max(min_y);
-        let z0 = z0.max(min_z);
-        let x1 = x1.max(x0);
-        let y1 = y1.max(y0);
-        let z1 = z1.max(z0);
-
-        for x in x0..=x1 {
-            // 字节码 584-606：dx = ((x+0.5)-cx)/radius，dx² >= 1 就跳过整列。
-            let dx = (x as f64 + 0.5 - cx) / radius;
-            if dx * dx >= 1.0 {
-                continue;
+        for_sphere_cells(sphere, (min_x, min_y, min_z), level, squares, |x, y, z| {
+            // 713-758：BitSet 下标；用 saturating 计算防止异常尺寸 panic。
+            let index = (x - min_x) as i64
+                + (y - min_y) as i64 * size_xz as i64
+                + (z - min_z) as i64 * size_xz as i64 * size_y as i64;
+            if index < 0 || index as usize >= mask.len() {
+                return;
             }
-            for y in y0..=y1 {
-                let dy = (y as f64 + 0.5 - cy) / radius;
-                if dx * dx + dy * dy >= 1.0 {
-                    continue;
-                }
-                for z in z0..=z1 {
-                    let dz = (z as f64 + 0.5 - cz) / radius;
-                    if dx * dx + dy * dy + dz * dz >= 1.0 {
-                        continue;
+            let index = index as usize;
+            if mask[index] {
+                return;
+            }
+            mask[index] = true;
+            // 773-786：ensureCanWrite（3×3 之外）。
+            if !world.can_write(x, y, z) {
+                return;
+            }
+            let state = world.get_block(x, y, z);
+            for (i, (rule, replacement)) in ore.targets.iter().enumerate() {
+                let accepted = match matches.get_mut(i) {
+                    Some(Some(cache)) => cache.test(state, (x, y, z), random),
+                    _ => rule.test(state, x, y, z, random),
+                };
+                if accepted && passes_air_check(ore, world, random, x, y, z) {
+                    if world.set_block(x, y, z, *replacement) {
+                        placed += 1;
                     }
-                    // 699：isOutsideBuildHeight(y)。
-                    if y < world.min_y || y >= world.min_y + world.height {
-                        continue;
-                    }
-                    // 713-758：BitSet 下标；用 saturating 计算防止异常尺寸 panic。
-                    let index = (x - min_x) as i64
-                        + (y - min_y) as i64 * size_xz as i64
-                        + (z - min_z) as i64 * size_xz as i64 * size_y as i64;
-                    if index < 0 || index as usize >= mask.len() {
-                        continue;
-                    }
-                    let index = index as usize;
-                    if mask[index] {
-                        continue;
-                    }
-                    mask[index] = true;
-                    // 773-786：ensureCanWrite（3×3 之外）。
-                    if !world.can_write(x, y, z) {
-                        continue;
-                    }
-                    let state = world.get_block(x, y, z);
-                    for (i, (rule, replacement)) in ore.targets.iter().enumerate() {
-                        let accepted = match matches.get_mut(i) {
-                            Some(Some(cache)) => cache.test(state, (x, y, z), random),
-                            _ => rule.test(state, x, y, z, random),
-                        };
-                        if accepted && passes_air_check(ore, world, random, x, y, z) {
-                            if world.set_block(x, y, z, *replacement) {
-                                placed += 1;
-                            }
-                            break;
-                        }
-                    }
+                    break;
                 }
             }
-        }
+        });
     }
     SCRATCH.set(scratch);
     placed > 0
+}
+
+/// 按官方三重循环的先后（x、y、z）走一个椭球 `[cx, cy, cz, radius]` 的包围盒，
+/// 对落在球内、高度在 `level`（最低层, 最高层之上）里的每一格调 `visit`。
+///
+/// 字节码 483-571 是六个边界（`Mth.floor` 后和包围盒下界取 max），584-699 是三层
+/// 归一化距离判断和 `isOutsideBuildHeight(y)`。某一格在 y、z 轴上的归一化距离只跟
+/// 这一格和椭球有关，先各算一遍平方存起来，内层就不用每格再除一次；求和的先后
+/// 仍是 `(dx² + dy²) + dz²`，和逐格现算是同一个浮点结果。高度判断原本在最内层、
+/// 在它之前没有别的副作用，提到 y 这一层是一样的。
+///
+/// Walk the bounding box of one sphere `[cx, cy, cz, radius]` in the official
+/// loop order (x, y, z) and call `visit` for every cell inside the sphere whose
+/// height lies in `level` (lowest layer, one past the highest).
+///
+/// A cell's normalized distance along y or z depends only on that cell and the
+/// sphere, so the squares are computed once per axis and the inner loops stop
+/// dividing per cell; the sum is still `(dx² + dy²) + dz²`, the same floating
+/// point result as computing each term in place. The build height check used to
+/// sit in the innermost loop with no side effect before it, so testing it once
+/// per y is equivalent.
+fn for_sphere_cells(
+    sphere: &[f64; 4],
+    min: (i32, i32, i32),
+    level: (i32, i32),
+    squares: &mut [Vec<f64>; 2],
+    mut visit: impl FnMut(i32, i32, i32),
+) {
+    let [cx, cy, cz, radius] = *sphere;
+    let x0 = (cx - radius).floor() as i32;
+    let y0 = (cy - radius).floor() as i32;
+    let z0 = (cz - radius).floor() as i32;
+    let x1 = (cx + radius).floor() as i32;
+    let y1 = (cy + radius).floor() as i32;
+    let z1 = (cz + radius).floor() as i32;
+    let x0 = x0.max(min.0);
+    let y0 = y0.max(min.1);
+    let z0 = z0.max(min.2);
+    let x1 = x1.max(x0);
+    let y1 = y1.max(y0);
+    let z1 = z1.max(z0);
+    let square = |cell: i32, center: f64| {
+        let distance = (cell as f64 + 0.5 - center) / radius;
+        distance * distance
+    };
+    let [ys, zs] = squares;
+    ys.clear();
+    ys.extend((y0..=y1).map(|y| square(y, cy)));
+    zs.clear();
+    zs.extend((z0..=z1).map(|z| square(z, cz)));
+    for x in x0..=x1 {
+        // 字节码 584-606：dx = ((x+0.5)-cx)/radius，dx² >= 1 就跳过整列。
+        let dx2 = square(x, cx);
+        if dx2 >= 1.0 {
+            continue;
+        }
+        for (y, &dy2) in (y0..=y1).zip(ys.iter()) {
+            let xy = dx2 + dy2;
+            if xy >= 1.0 {
+                continue;
+            }
+            // 699：isOutsideBuildHeight(y)。
+            if y < level.0 || y >= level.1 {
+                continue;
+            }
+            for (z, &dz2) in (z0..=z1).zip(zs.iter()) {
+                if xy + dz2 >= 1.0 {
+                    continue;
+                }
+                visit(x, y, z);
+            }
+        }
+    }
 }
 
 /// `Mth.lerp(alpha, p0, p1)` 的 double 版本：`p0 + alpha*(p1-p0)`。
@@ -409,6 +452,87 @@ mod tests {
                 rule.test(state, 2, y, 5, &rng)
             );
         }
+    }
+
+    /// 官方的三重循环，逐格现算三个归一化距离；用来核对 [`for_sphere_cells`]。
+    /// The official triple loop computing all three distances per cell, as the
+    /// reference for [`for_sphere_cells`].
+    fn reference_cells(
+        sphere: &[f64; 4],
+        min: (i32, i32, i32),
+        level: (i32, i32),
+    ) -> Vec<(i32, i32, i32)> {
+        let [cx, cy, cz, radius] = *sphere;
+        let x0 = ((cx - radius).floor() as i32).max(min.0);
+        let y0 = ((cy - radius).floor() as i32).max(min.1);
+        let z0 = ((cz - radius).floor() as i32).max(min.2);
+        let x1 = ((cx + radius).floor() as i32).max(x0);
+        let y1 = ((cy + radius).floor() as i32).max(y0);
+        let z1 = ((cz + radius).floor() as i32).max(z0);
+        let mut cells = Vec::new();
+        for x in x0..=x1 {
+            let dx = (x as f64 + 0.5 - cx) / radius;
+            if dx * dx >= 1.0 {
+                continue;
+            }
+            for y in y0..=y1 {
+                let dy = (y as f64 + 0.5 - cy) / radius;
+                if dx * dx + dy * dy >= 1.0 {
+                    continue;
+                }
+                for z in z0..=z1 {
+                    let dz = (z as f64 + 0.5 - cz) / radius;
+                    if dx * dx + dy * dy + dz * dz >= 1.0 {
+                        continue;
+                    }
+                    if y < level.0 || y >= level.1 {
+                        continue;
+                    }
+                    cells.push((x, y, z));
+                }
+            }
+        }
+        cells
+    }
+
+    #[test]
+    fn sphere_cells_match_the_per_cell_loop() {
+        use crate::random::Algorithm;
+        let rng = WorldgenRandom::new(Algorithm::Xoroshiro.new_instance(0x0ce1_15));
+        let mut squares = [Vec::new(), Vec::new()];
+        let mut visited = 0;
+        let mut cut_by_level = 0;
+        for round in 0..20_000 {
+            // 半径从贴近 0.5 的下限到大矿团的 4.5；中心带小数，有的贴着世界上下沿，
+            // 有的包围盒下界把球切掉一部分。
+            // Radii from the 0.5 floor up to 4.5 for the largest blobs; fractional
+            // centers, some next to the world's bottom or top, some clipped by the
+            // lower bounds of the box.
+            let radius = 0.5 + rng.next_double() * 4.0;
+            let cx = rng.next_double() * 64.0 - 32.0;
+            let cz = rng.next_double() * 64.0 - 32.0;
+            let cy = match round % 4 {
+                0 => -64.0 + rng.next_double() * 6.0 - 3.0,
+                1 => 320.0 + rng.next_double() * 6.0 - 3.0,
+                _ => rng.next_double() * 300.0 - 60.0,
+            };
+            let clip = |center: f64| (center - radius).floor() as i32 + rng.next_int(4) - 1;
+            let min = (clip(cx), clip(cy), clip(cz));
+            let sphere = [cx, cy, cz, radius];
+            let level = (-64, 320);
+            let mut cells = Vec::new();
+            for_sphere_cells(&sphere, min, level, &mut squares, |x, y, z| {
+                cells.push((x, y, z));
+            });
+            let expected = reference_cells(&sphere, min, level);
+            assert_eq!(cells, expected, "round {round}: {sphere:?} from {min:?}");
+            visited += cells.len();
+            cut_by_level += usize::from(
+                reference_cells(&sphere, min, (i32::MIN, i32::MAX)).len() != expected.len(),
+            );
+        }
+        assert!(visited > 1_000_000, "{visited}");
+        assert!(cut_by_level > 1_000, "{cut_by_level}");
     }
 
     #[test]
