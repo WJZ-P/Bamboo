@@ -197,7 +197,7 @@ impl SpawnState {
                 continue;
             }
             let pos = BlockPos::containing(public.position);
-            if let Some(cost) = settings_at(world, pos).spawn_cost(kind.entity_type()) {
+            if let Some(cost) = spawn_cost_at(world, pos, kind) {
                 state.add_charge(pos, cost.charge);
             }
             state.add_mob(chunk_at(pos), category);
@@ -291,7 +291,7 @@ impl SpawnState {
     fn can_spawn(&mut self, world: &World, kind: MobType, pos: BlockPos) -> bool {
         self.last_checked_pos = Some(pos);
         self.last_checked_type = Some(kind);
-        let Some(cost) = settings_at(world, pos).spawn_cost(kind.entity_type()) else {
+        let Some(cost) = spawn_cost_at(world, pos, kind) else {
             self.last_charge = 0.0;
             return true;
         };
@@ -304,9 +304,7 @@ impl SpawnState {
         let charge = if self.last_checked_pos == Some(pos) && self.last_checked_type == Some(kind) {
             self.last_charge
         } else {
-            settings_at(world, pos)
-                .spawn_cost(kind.entity_type())
-                .map_or(0.0, |cost| cost.charge)
+            spawn_cost_at(world, pos, kind).map_or(0.0, |cost| cost.charge)
         };
         self.add_charge(pos, charge);
         let category = kind.mob_category();
@@ -628,6 +626,20 @@ fn structure_spawn_override_timed(
 /// `NATURAL_MOB_SPAWNS` uses the full-resolution biome.
 fn settings_at(world: &World, pos: BlockPos) -> MobSpawnSettings {
     spawning::for_biome_id(world.biome_id(pos))
+}
+
+/// `getRoughBiome(pos).getMobSettings().getMobSpawnCost(type)`。哪个群系都没给这种
+/// 生物记代价时不查群系：`createState` 每刻每只生物都要问一次，查群系没有副作用。
+///
+/// Vanilla's per-biome spawn cost. Skip the biome lookup for types no biome
+/// charges: `createState` asks for every mob every tick, and the lookup has no
+/// side effects.
+fn spawn_cost_at(world: &World, pos: BlockPos, kind: MobType) -> Option<spawning::MobSpawnCostDef> {
+    let entity_type = kind.entity_type();
+    if !spawning::any_spawn_cost(entity_type) {
+        return None;
+    }
+    settings_at(world, pos).spawn_cost(entity_type)
 }
 
 /// `NaturalSpawner.getRandomSpawnMobAt`：先抽完整刷怪表，再由调用方决定能否生成。

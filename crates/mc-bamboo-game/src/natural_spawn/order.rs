@@ -6,6 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use mc_bamboo_core::ChunkPos;
+use mc_bamboo_world::ticket::ChunkHasherBuilder;
 
 use crate::inbound::PlayerId;
 
@@ -81,9 +82,11 @@ impl SpawnOrder {
 
 #[derive(Default)]
 struct Tracker {
-    sources: HashMap<ChunkPos, usize>,
+    // 两张表只按坐标单点查，从不遍历，用便宜哈希。
+    // Point lookups only, never iterated: use the cheap chunk hasher.
+    sources: HashMap<ChunkPos, usize, ChunkHasherBuilder>,
     levels: Levels,
-    pending: HashMap<ChunkPos, (u8, usize)>,
+    pending: HashMap<ChunkPos, (u8, usize), ChunkHasherBuilder>,
     queues: [VecDeque<(ChunkPos, usize)>; OUTSIDE as usize],
     serial: usize,
     selected: Vec<u64>,
