@@ -77,6 +77,7 @@ import net.minecraft.world.level.biome.BiomeResolver;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.biome.MultiNoiseBiomeSourceParameterLists;
 import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainerFactory;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
@@ -366,7 +367,58 @@ public final class BiomeLookupOracle {
         }
         line.add("palette", names);
         line.addProperty("cells", cells.toString());
+        line.add("regionSamples", regionSamples(level, center, ys));
         return line;
+    }
+
+    /**
+     * 在中心区块西北角两侧记录官方真正读到的段内格子，再按同一顺序单点查群系。
+     * 两侧从空的 R 树历史开始，这样坐标和群系都可严格比较。
+     * Record the section cells actually read on either side of the center chunk's northwest
+     * corner. Resolve those points in order with the same empty initial R-tree history.
+     */
+    private static JsonArray regionSamples(ServerLevel level, ChunkPos center, int[] ys) {
+        BlockPos.MutableBlockPos sampled = new BlockPos.MutableBlockPos();
+        for (ChunkAccess chunk : LOADED.values()) {
+            var sections = chunk.getSections();
+            int baseX = QuartPos.fromBlock(chunk.getPos().getMinBlockX());
+            int baseZ = QuartPos.fromBlock(chunk.getPos().getMinBlockZ());
+            for (int i = 0; i < sections.length; i++) {
+                int baseY = QuartPos.fromSection(chunk.getSectionYFromSectionIndex(i));
+                var section = sections[i];
+                sections[i] = new LevelChunkSection(section.getStates(), section.getBiomes()) {
+                    @Override
+                    public Holder<Biome> getNoiseBiome(int x, int y, int z) {
+                        sampled.set(baseX + x, baseY + y, baseZ + z);
+                        return super.getNoiseBiome(x, y, z);
+                    }
+                };
+            }
+        }
+        clearLastResult();
+        var registry = registries.lookupOrThrow(Registries.BIOME);
+        JsonArray samples = new JsonArray();
+        for (int y : ys) {
+            for (int dx = -2; dx <= 3; dx++) {
+                for (int dz = -2; dz <= 3; dz++) {
+                    int x = center.getMinBlockX() + dx;
+                    int z = center.getMinBlockZ() + dz;
+                    sampled.set(0, Integer.MIN_VALUE, 0);
+                    level.getBiome(new BlockPos(x, y, z));
+                    if (sampled.getY() == Integer.MIN_VALUE) {
+                        throw new IllegalStateException("region sample missed loaded chunks");
+                    }
+                    var biome = level.getUncachedNoiseBiome(sampled.getX(), sampled.getY(), sampled.getZ());
+                    JsonArray row = new JsonArray();
+                    for (int v : new int[] {x, y, z, sampled.getX(), sampled.getY(), sampled.getZ(),
+                            registry.getId(biome.value())}) {
+                        row.add(v);
+                    }
+                    samples.add(row);
+                }
+            }
+        }
+        return samples;
     }
 
     /**

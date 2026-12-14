@@ -284,9 +284,10 @@ pub fn parse_wandering_trader(
     spawner::WanderingTraderData::from_tag(delay, chance)
 }
 
-/// `WeatherData.CODEC`：五个必填字段。
+/// `WeatherData.CODEC`：五个必填字段，按 codec 的顺序写
+/// `clear_weather_time` / `rain_time` / `thunder_time` / `raining` / `thundering`。
 ///
-/// `WeatherData.CODEC`: five required fields.
+/// `WeatherData.CODEC`: five required fields in codec order.
 pub(crate) fn weather_tag(weather: &crate::world_state::Weather) -> Tag {
     Tag::Compound(vec![
         (
@@ -301,35 +302,6 @@ pub(crate) fn weather_tag(weather: &crate::world_state::Weather) -> Tag {
             Tag::Byte(i8::from(weather.thundering)),
         ),
     ])
-}
-
-/// 解 `weather.dat`，再照 `ServerLevel.prepareWeather` 定起始强度：下着雨时雨强 1，
-/// 同时打雷时雷强 1。缺字段或类型不对时整份作废（官方 `computeIfAbsent` 换成全 0 的默认值）。
-///
-/// Decode `weather.dat`, then set the starting levels like `ServerLevel.prepareWeather`:
-/// rain level 1 while raining, thunder level 1 when also thundering. A missing or mistyped
-/// field voids the whole file (vanilla's `computeIfAbsent` falls back to all zeros).
-pub(crate) fn parse_weather(tag: &Tag) -> crate::world_state::Weather {
-    let read = || -> Option<crate::world_state::Weather> {
-        let raining = number(get(tag, "raining")?)? as i8 != 0;
-        let thundering = number(get(tag, "thundering")?)? as i8 != 0;
-        let mut weather = crate::world_state::Weather {
-            raining,
-            rain_time: number(get(tag, "rain_time")?)? as i32,
-            thundering,
-            thunder_time: number(get(tag, "thunder_time")?)? as i32,
-            clear_time: number(get(tag, "clear_weather_time")?)? as i32,
-            ..Default::default()
-        };
-        if raining {
-            weather.rain_level = 1.0;
-            if thundering {
-                weather.thunder_level = 1.0;
-            }
-        }
-        Some(weather)
-    };
-    read().unwrap_or_default()
 }
 
 /// `RandomSequences.CODEC`：`salt` 必填，两个开关缺省为真、等于缺省时不写，`sequences` 是
@@ -434,6 +406,60 @@ fn number(tag: &Tag) -> Option<i64> {
         Tag::Double(v) => *v as i64,
         _ => return None,
     })
+}
+
+/// `NbtOps.getNumberValue(...).intValue()`：任何数值标签都认，长整数按 Java 的 `(int)` 截断，
+/// 浮点按 `(int)` 饱和取整。
+///
+/// `NbtOps.getNumberValue(...).intValue()`: any numeric tag; longs wrap like Java's `(int)`
+/// and floats saturate.
+fn numeric_int(tag: &Tag, key: &str) -> Option<i32> {
+    Some(match get(tag, key)? {
+        Tag::Byte(v) => i32::from(*v),
+        Tag::Short(v) => i32::from(*v),
+        Tag::Int(v) => *v,
+        Tag::Long(v) => *v as i32,
+        Tag::Float(v) => *v as i32,
+        Tag::Double(v) => *v as i32,
+        _ => return None,
+    })
+}
+
+/// `Codec.BOOL` 从 NBT 读：数值标签的 `byteValue() != 0`。
+///
+/// `Codec.BOOL` from NBT: a numeric tag's `byteValue() != 0`.
+fn numeric_bool(tag: &Tag, key: &str) -> Option<bool> {
+    numeric_int(tag, key).map(|value| value as i8 != 0)
+}
+
+/// 解 `weather.dat`；字段全是必填，缺一个或类型不对时官方 codec 读失败，
+/// `SavedDataStorage` 按默认构造（全 0、不下雨），这里返回 `None` 让调用方用默认值。
+///
+/// Decode `weather.dat`. Every field is required; a missing or mistyped one fails the
+/// official codec and `SavedDataStorage` falls back to the default (all zero, clear), so
+/// this returns `None` and the caller keeps the default.
+fn parse_weather(tag: &Tag) -> Option<crate::world_state::Weather> {
+    Some(crate::world_state::Weather {
+        clear_time: numeric_int(tag, "clear_weather_time")?,
+        rain_time: numeric_int(tag, "rain_time")?,
+        thunder_time: numeric_int(tag, "thunder_time")?,
+        raining: numeric_bool(tag, "raining")?,
+        thundering: numeric_bool(tag, "thundering")?,
+        ..crate::world_state::Weather::default()
+    })
+}
+
+/// 启动时按 `ServerLevel.prepareWeather` 初始化当前强度，上一刻的值保持为零。
+/// Initialize current levels at startup as in `ServerLevel.prepareWeather`, leaving previous levels at zero.
+pub(crate) fn restore_weather(tag: &Tag) -> crate::world_state::Weather {
+    let mut weather = parse_weather(tag).unwrap_or_default();
+    if weather.raining {
+        weather.rain_level = 1.0;
+        if weather.thundering {
+            weather.thunder_level = 1.0;
+        }
+    }
+    weather
 }
 
 /// 把世界边界设置编成 `world_border.dat` 的 `data` 复合标签（九个必填字段）。
@@ -743,16 +769,16 @@ pub(crate) struct StartupData {
     pub(crate) maps: crate::map::MapStore,
     /// 全局 `data/minecraft/wandering_trader.dat` 的 `data` 复合标签。
     pub(crate) wandering_trader: Option<Tag>,
+    /// 全局 `data/minecraft/weather.dat` 的 `data` 复合标签（`WeatherData.TYPE`）。
+    ///
+    /// The `data` compound of the global `data/minecraft/weather.dat` (`WeatherData.TYPE`).
+    pub(crate) weather: Option<Tag>,
     /// 每个命名空间一份 `command_storage.dat` 的 `data` 复合标签。
     pub(crate) command_storage: Vec<(String, Tag)>,
     /// 全局 `data/minecraft/stopwatches.dat` 的 `data` 复合标签。
     ///
     /// The `data` compound of the global `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: Option<Tag>,
-    /// 全局 `data/minecraft/weather.dat` 的 `data` 复合标签。
-    ///
-    /// The `data` compound of the global `data/minecraft/weather.dat`.
-    pub(crate) weather: Option<Tag>,
     /// 全局 `data/minecraft/scoreboard.dat` 的 `data` 复合标签（计分板和队伍）。
     ///
     /// The `data` compound of the global `data/minecraft/scoreboard.dat` (scoreboard and
@@ -822,6 +848,9 @@ impl StartupData {
                 global.restore_clock(name, state);
             }
         }
+        if let Some(tag) = &self.weather {
+            global.state_mut().weather = restore_weather(tag);
+        }
         if let Some(tag) = &self.wandering_trader {
             // `GlobalView` 是全服一份的权威副本，启动时读档只改它。
             // `GlobalView` is the authoritative global copy; loading changes it.
@@ -837,9 +866,6 @@ impl StartupData {
                 tag,
                 crate::command::stopwatch::current_time(),
             );
-        }
-        if let Some(tag) = &self.weather {
-            global.state_mut().weather = parse_weather(tag);
         }
         if let Some(tag) = &self.scoreboard {
             *global.scoreboard_mut() = crate::scoreboard::Scoreboard::from_saved_tag(tag);
@@ -1071,6 +1097,68 @@ mod tests {
         for tag in bad {
             assert!(parse_world_clocks(&tag).is_none(), "坏档 {tag:?}");
         }
+    }
+
+    /// `weather.dat` 的五个字段照 `WeatherData.CODEC` 写读；缺一个字段或类型不对时整份按
+    /// 默认（不读）。整数和布尔照 `NbtOps` 认任何数值标签。
+    ///
+    /// `weather.dat`'s five fields round-trip per `WeatherData.CODEC`; a missing or
+    /// mistyped field drops the whole file. Ints and booleans take any numeric tag as
+    /// `NbtOps` does.
+    #[test]
+    fn weather_round_trips_and_rejects_partial_files() {
+        let weather = crate::world_state::Weather {
+            raining: true,
+            rain_time: 321,
+            thundering: false,
+            thunder_time: 45,
+            clear_time: 6000,
+            rain_level: 0.5,
+            ..crate::world_state::Weather::default()
+        };
+        let tag = weather_tag(&weather);
+        let Tag::Compound(entries) = &tag else {
+            panic!("weather is a compound");
+        };
+        let keys: Vec<&str> = entries.iter().map(|(key, _)| key.as_str()).collect();
+        assert_eq!(
+            keys,
+            [
+                "clear_weather_time",
+                "rain_time",
+                "thunder_time",
+                "raining",
+                "thundering"
+            ]
+        );
+        let parsed = parse_weather(&tag).expect("五个字段齐全");
+        assert_eq!(
+            (parsed.clear_time, parsed.rain_time, parsed.thunder_time),
+            (6000, 321, 45)
+        );
+        assert!(parsed.raining && !parsed.thundering);
+        assert_eq!(parsed.rain_level, 0.0, "强度不存档");
+
+        let mut partial = entries.clone();
+        partial.retain(|(key, _)| key != "thundering");
+        assert_eq!(parse_weather(&Tag::Compound(partial)), None);
+        let mut mistyped = entries.clone();
+        mistyped[0].1 = Tag::String("6000".to_owned());
+        assert_eq!(parse_weather(&Tag::Compound(mistyped)), None);
+        let numeric = Tag::Compound(vec![
+            ("clear_weather_time".to_owned(), Tag::Long(7)),
+            ("rain_time".to_owned(), Tag::Short(8)),
+            ("thunder_time".to_owned(), Tag::Double(9.9)),
+            ("raining".to_owned(), Tag::Int(256)),
+            ("thundering".to_owned(), Tag::Int(2)),
+        ]);
+        let parsed = parse_weather(&numeric).expect("数值标签都认");
+        assert_eq!(
+            (parsed.clear_time, parsed.rain_time, parsed.thunder_time),
+            (7, 8, 9)
+        );
+        // `byteValue()`：256 截成 0。
+        assert!(!parsed.raining && parsed.thundering);
     }
 
     #[test]

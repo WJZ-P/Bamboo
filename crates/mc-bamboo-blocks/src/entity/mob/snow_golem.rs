@@ -347,6 +347,28 @@ mod tests {
     }
 
     #[test]
+    fn snow_support_follows_the_moving_collision_face() {
+        use crate::{
+            BlockState, BlockTicks, PistonMoving, World, entity::ctx::BlockView, testing::TestLevel,
+        };
+        use mc_bamboo_core::Direction;
+        use mc_bamboo_data::blocks;
+
+        let pos = BlockPos::new(0, 63, 0);
+        let mut level = TestLevel::new();
+        level.set(pos, BlockState(blocks::MOVING_PISTON));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        for (progress, supported) in [(0.5, false), (1.0, true)] {
+            let mut moving =
+                PistonMoving::new(pos, BlockState(blocks::STONE), Direction::Up, true, false);
+            moving.set_archive_progress(progress);
+            world.set_block_entity(Box::new(moving));
+            assert_eq!(world.snow_layer_can_survive(pos.above()), supported);
+        }
+    }
+
+    #[test]
     fn four_trail_cells_are_the_official_offsets() {
         let offsets: Vec<_> = (0..4_i32)
             .map(|i| {

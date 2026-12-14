@@ -1,6 +1,6 @@
 //! 方块实体刻中的玩家移动。 / Player movement within a block entity tick.
 
-use mc_bamboo_blocks::world::block_push::{PushBody, PushFollowUp, PushPlayers};
+use mc_bamboo_blocks::world::block_push::{PlayerPushed, PushBody, PushFollowUp, PushPlayers};
 use mc_bamboo_core::Direction;
 
 use super::*;
@@ -20,7 +20,7 @@ pub(super) fn push_bounds(player: &Player) -> Aabb {
 }
 
 impl PushPlayers for RegionLevel<'_> {
-    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, i32)) {
+    fn visit(&self, area: Aabb, include_spectators: bool, visit: &mut dyn FnMut(i32, Vec3, u64)) {
         let Some(side) = &self.player_side else {
             return;
         };
@@ -64,13 +64,15 @@ impl PushPlayers for RegionLevel<'_> {
         source: PushSource,
         now: i64,
         mut delta: Vec3,
-    ) -> Vec<entity::InsideVisit> {
+    ) -> PlayerPushed {
         let Some(side) = &mut self.player_side else {
-            return Vec::new();
+            return PlayerPushed::default();
         };
-        let Some(player) = self.players.players_mut().get_mut(&PlayerId(uid)) else {
-            return Vec::new();
+        let id = PlayerId(uid);
+        let Some(player) = self.players.players_mut().get_mut(&id) else {
+            return PlayerPushed::default();
         };
+        let mut emission = None;
         let piston = matches!(source, PushSource::Piston { .. });
         // `moveEntityByPiston` 推完接着 `applyEffectsFromBlocks(old, new)`；`noPhysics`（旁观者）
         // 的 `isAffectedByBlocks()` 为假，整段跳过。
@@ -99,6 +101,7 @@ impl PushPlayers for RegionLevel<'_> {
                     &blocks,
                     &self.world_border,
                     Some(source),
+                    false,
                 );
                 let end = start.add(simulated.movement);
                 player.set_position(side.grid, end);
@@ -106,13 +109,29 @@ impl PushPlayers for RegionLevel<'_> {
                 player.motion.client_horizontal_collision =
                     (simulated.attempted.x - simulated.movement.x).abs() >= 1.0e-5
                         || (simulated.attempted.z - simulated.movement.z).abs() >= 1.0e-5;
+                // `Entity.move` 在服务端对任何移动方式都走 `applyMovementEmissionAndPlaySound`：
+                // 被推也算走路，攒步距、够了出脚步声和 `STEP`。
+                // On the server `Entity.move` runs `applyMovementEmissionAndPlaySound` for every
+                // mover type: being pushed counts as walking, building up the step distance
+                // for step sounds and `STEP`.
+                if simulated.sets_on_ground {
+                    emission::check_support(player, &blocks, end, simulated.movement);
+                }
+                emission = emission::step(
+                    player,
+                    &blocks,
+                    end,
+                    simulated.movement,
+                    simulated.emission_velocity,
+                )
+                .map(|step| (step, end, player.sync.shift_key_down));
 
                 if !piston {
                     remember_inside(player, start, end, simulated.attempted, end);
                 }
             }
         }
-        if side.push_effects.is_some() {
+        let visits = if side.push_effects.is_some() {
             inside_visits(
                 &self.chunks,
                 player,
@@ -125,7 +144,40 @@ impl PushPlayers for RegionLevel<'_> {
             )
         } else {
             Vec::new()
-        }
+        };
+        let step = emission.and_then(|(step, at, sneaking)| {
+            let (sounds, event) = step.into_parts();
+            for (sound, volume, pitch) in sounds {
+                let packet = mc_bamboo_protocol::packet::play::Sound {
+                    sound: i32::from(sound),
+                    inline: None,
+                    source: mc_bamboo_data::sounds::PLAYERS,
+                    x: at.x,
+                    y: at.y,
+                    z: at.z,
+                    volume,
+                    pitch,
+                    seed: side.sound_seeds.source().next_long(),
+                };
+                crate::interaction::send_sound_to(
+                    self.players.players_mut(),
+                    side.links,
+                    Some(id),
+                    &packet,
+                );
+            }
+            event.map(|(event, affected_state)| {
+                let context = mc_bamboo_blocks::game_event::dispatch::EventContext {
+                    source_entity: Some(uid),
+                    source_player: Some(uid),
+                    affected_state,
+                    sneaking,
+                    ..Default::default()
+                };
+                (event, at, context)
+            })
+        });
+        PlayerPushed { step, visits }
     }
 
     fn contact(&mut self, uid: i32, now: i64, visit: entity::InsideVisit) -> PlayerContact {
@@ -307,6 +359,29 @@ mod tests {
     };
 
     #[test]
+    fn piston_player_order_tracks_the_feet_section() {
+        let mut region = Region::new(2, 2, false);
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        for n in [1, 2] {
+            region.insert_player(Player::new(
+                PlayerId(n),
+                Uuid::from_u128(n as u128),
+                format!("Walker{n}"),
+                GameMode::Survival,
+                Default::default(),
+                at,
+            ));
+        }
+        let order = region.players[&PlayerId(2)].push_order;
+        let player = region.players.get_mut(&PlayerId(1)).unwrap();
+        player.set_position(&mut region.player_grid, Vec3::new(1.5, 64.0, 0.5));
+        assert!(player.push_order < order);
+        player.set_position(&mut region.player_grid, Vec3::new(1.5, 63.99, 0.5));
+        player.set_position(&mut region.player_grid, at);
+        assert!(player.push_order > order);
+    }
+
+    #[test]
     fn piston_moves_the_player_grid_and_presses_the_plate_before_player_tick() {
         for (spectator, contact, sleeping) in [
             (false, blocks::OAK_PRESSURE_PLATE, false),
@@ -406,6 +481,68 @@ mod tests {
                 BlockState(region.chunks.block(plate).unwrap()).get(POWERED),
                 !spectator
             );
+        }
+    }
+
+    /// 活塞往东把玩家推进下界传送门：`moveEntityByPiston` 的 `applyEffectsFromBlocks` 跑到
+    /// `NetherPortalBlock.entityInside`，`ServerPlayer.canUsePortal(false)` 放行，于是
+    /// `setAsInsidePortal` 记下这一格、计时从 0 开始。
+    ///
+    /// A piston pushes a player east into a nether portal: `moveEntityByPiston`'s
+    /// `applyEffectsFromBlocks` reaches `NetherPortalBlock.entityInside`, `canUsePortal(false)`
+    /// lets the player through and `setAsInsidePortal` records the cell with the timer at 0.
+    #[test]
+    fn a_piston_pushes_a_player_into_a_nether_portal() {
+        {
+            let mut region = Region::new(2, 2, false);
+            let id = PlayerId(1);
+            let pos = BlockPos::new(63, 80, 0);
+            let portal = pos.offset(1, 0, 0);
+            let mut player = Player::new(
+                id,
+                Uuid::nil(),
+                "Pushed".into(),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(63.72, 80.0, 0.5),
+            );
+            player.on_ground = true;
+            player.motion.mark_loaded();
+            region.insert_player(player);
+            region.chunks.set_block(portal.below(), blocks::OBSIDIAN);
+            region.chunks.set_block(
+                portal,
+                BlockState(blocks::NETHER_PORTAL)
+                    .with(
+                        mc_bamboo_blocks::state::HORIZONTAL_AXIS,
+                        mc_bamboo_core::Axis::X,
+                    )
+                    .0,
+            );
+            let moving = BlockState(blocks::MOVING_PISTON).with(FACING, Direction::East);
+            region.chunks.set_block(pos, moving.0);
+            {
+                let (mut level, ticks) = region.block_level();
+                World::new(&mut level, ticks).set_block_entity(Box::new(PistonMoving::from_facts(
+                    pos,
+                    BlockState(blocks::STONE),
+                    Direction::East.id() as u8,
+                    true,
+                    false,
+                    0.5_f32.to_bits(),
+                    0,
+                )));
+            }
+            crate::interaction::run_block_entity_ticks(&mut region);
+            let player = &region.players[&id];
+            assert!(player.position().x > 64.0, "{:?}", player.position());
+            let process = player.portal.process.expect("推进了传送门");
+            assert_eq!(
+                process.kind,
+                mc_bamboo_blocks::portal_travel::PortalKind::Nether
+            );
+            assert_eq!(process.entry, portal);
+            assert_eq!(process.time, 0);
         }
     }
 

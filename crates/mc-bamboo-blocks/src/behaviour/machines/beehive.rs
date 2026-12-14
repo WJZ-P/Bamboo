@@ -83,6 +83,16 @@ impl Behaviour for Beehive {
                     true,
                 );
             }
+            let event = if ctx.item == items::SHEARS {
+                crate::game_event::GameEvent::Shear
+            } else {
+                crate::game_event::GameEvent::FluidPickup
+            };
+            world.game_event(
+                event,
+                crate::world::block_center_public(pos),
+                crate::game_event::dispatch::EventContext::for_actor(ctx.actor, None),
+            );
             // 官方 `BeehiveBlock.useItemOn`：营火不冒烟时先 `angerNearbyBees`
             // （巢里有蜂才调），再 `releaseBeesAndResetHoneyLevel`；冒烟时只清蜜。
             // `player` 是这次右键的玩家本身，不是附近玩家里挑出来的。

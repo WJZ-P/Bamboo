@@ -169,6 +169,7 @@ mod player_grid;
 pub mod player_health;
 mod player_horn;
 pub mod player_hurt;
+mod player_knowledge_book;
 mod player_move;
 pub mod player_potion;
 pub mod player_respawn;
@@ -895,6 +896,23 @@ pub fn replay_criteria_values(total: i32, level: i32) -> [i32; 6] {
 /// saved-data` official-codec comparison. Exposes only public [`Tag`]s with
 /// fixed values so the tool can assert the expected decoded values. Gated
 /// behind the `oracle-samples` feature so production builds omit it.
+/// `mc-bamboo-vanilla saved-data` 用的一份固定 `weather.dat` 示例：在下雨、没打雷，
+/// 三个计时各不相同。值固定，官方 `WeatherData.CODEC` 解出后逐项断言。
+///
+/// A fixed `weather.dat` sample for the official-codec comparison: raining without
+/// thunder, with three distinct timers.
+#[cfg(feature = "oracle-samples")]
+pub fn rain_sample() -> mc_bamboo_nbt::Tag {
+    crate::save_data::weather_tag(&crate::world_state::Weather {
+        raining: true,
+        rain_time: 4_321,
+        thundering: false,
+        thunder_time: 98_765,
+        clear_time: 17,
+        ..crate::world_state::Weather::default()
+    })
+}
+
 /// `mc-bamboo-vanilla saved-data` 用的一份固定 `raids.dat` 示例：两场不同状态
 /// 和等级的袭击、各带一名英雄 UUID。值固定，官方 codec 解出后逐项断言。
 ///
@@ -2821,8 +2839,10 @@ fn feedback_hash(bytes: &[u8]) -> i32 {
     hash as i32
 }
 
-/// 发射器剪毛与上鞍后的实体、掉落、声音和物品耐久。
-/// Mob state, drops, sounds and durability after one dispenser activation.
+/// 发射器剪毛、上鞍、给狼穿铠、给僵尸戴头盔、给驴装箱子和剪铜傀儡后的实体、掉落、声音
+/// 和物品耐久。
+/// Mob state, drops, sounds and durability after one dispenser activation: shearing,
+/// saddling, wolf armour, a zombie helmet, a donkey chest or a copper golem antenna.
 #[cfg(feature = "oracle-samples")]
 pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     use mc_bamboo_blocks::{
@@ -2838,6 +2858,14 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     let mut region = region::Region::new(2, 20, false);
     let kind = if name.contains("horse") {
         MobType::Horse
+    } else if name.contains("wolf") {
+        MobType::Wolf
+    } else if name.contains("zombie") {
+        MobType::Zombie
+    } else if name.contains("donkey") {
+        MobType::Donkey
+    } else if name.contains("copper_golem") {
+        MobType::CopperGolem
     } else if name.contains("mooshroom") {
         MobType::Mooshroom
     } else {
@@ -2846,26 +2874,43 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     let (id, left, effects) = {
         let (mut level, ticks) = region.block_level();
         let mut world = World::new(&mut level, ticks);
+        // 官方场景只跑构造函数、不读存档，铜傀儡的构造函数 `setPersistenceRequired()`；
+        // 这里读存档会覆盖它，所以照抄进来。
+        // The vanilla scene only runs the constructor, and the copper golem constructor calls
+        // `setPersistenceRequired()`; loading the tag here would clear it, so it is mirrored.
         let nbt = mc_bamboo_nbt::parse_snbt(&format!(
-            "{{Tame:{}b,Age:{},Sheared:{}b}}",
+            "{{Tame:{}b,Age:{},Sheared:{}b,CanPickUpLoot:{}b,PersistenceRequired:{}b}}",
             i32::from(!name.ends_with("wild")),
             if name.ends_with("baby") || name.ends_with("foal") {
                 -200
             } else {
                 0
             },
-            i32::from(name.ends_with("shorn"))
+            i32::from(name.ends_with("shorn")),
+            i32::from(name.ends_with("loot")),
+            i32::from(kind == MobType::CopperGolem)
         ))
         .unwrap();
         let id = summon_mob(&mut world, kind, Vec3::new(1.5, 64., 0.5), Some(&nbt)).unwrap();
-        if name == "dispenser_mob_horse" {
+        if name == "dispenser_mob_horse" || name.contains("ticked") {
             world.with_entity_mut(id, &mut |e| e.first_tick = false);
         }
+        world.with_entity_mut(id, &mut |entity| {
+            entity.with_mob(|_, mob| match kind {
+                MobType::Wolf => mc_bamboo_blocks::entity::mob::tame::set_tame(mob, true, false),
+                MobType::CopperGolem => mob
+                    .equipment
+                    .set(EquipmentSlot::Saddle, ItemStack::new(items::POPPY, 1)),
+                _ => {}
+            });
+        });
         let stack = ItemStack::new(
-            if kind == MobType::Horse {
-                items::SADDLE
-            } else {
-                items::SHEARS
+            match kind {
+                MobType::Horse => items::SADDLE,
+                MobType::Wolf => items::WOLF_ARMOR,
+                MobType::Zombie => items::IRON_HELMET,
+                MobType::Donkey => items::CHEST,
+                _ => items::SHEARS,
             },
             1,
         );
@@ -2879,15 +2924,24 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
     };
     let entity = region.entities.get(id);
     let mob = entity.as_ref().and_then(|e| e.kind.mob());
+    let slot = match kind {
+        MobType::Wolf => EquipmentSlot::Body,
+        MobType::Zombie => EquipmentSlot::Head,
+        _ => EquipmentSlot::Saddle,
+    };
     let mut out = vec![
         left.count,
         mc_bamboo_blocks::durability::damage_of(&left).unwrap_or(0),
         i32::from(entity.as_ref().is_none_or(|e| e.removed)),
         i32::from(mob.is_some_and(|m| m.mob_type == MobType::Sheep && sheep::is_sheared(m))),
-        mob.map_or(0, |m| m.equipment.get(EquipmentSlot::Saddle).count),
+        mob.map_or(0, |m| m.equipment.get(slot).count),
         i32::from(mob.is_some_and(|m| m.persistence_required)),
-        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(EquipmentSlot::Saddle) > 1.0)),
+        i32::from(mob.is_some_and(|m| m.equipment.drop_chance(slot) > 1.0)),
     ];
+    let chested = i32::from(
+        mob.and_then(|m| m.equine.as_ref())
+            .is_some_and(|state| state.chested),
+    );
     out.push(
         region
             .entities
@@ -2922,6 +2976,28 @@ pub fn replay_dispenser_mob(name: &str) -> Vec<i32> {
             _ => {}
         }
     }
+    // 哞菇剪毛后声音事件由新牛携带，不能只查原实体。
+    // The replacement cow carries the sheared mooshroom's sound event.
+    for (_, events) in region.entities.take_mob_events() {
+        for event in events {
+            if let Some((sound, source, ..)) = event.heard() {
+                out.extend([
+                    i32::from(mc_bamboo_data::sounds::sound_event(sound)),
+                    i32::from(source.id()),
+                    match event {
+                        mc_bamboo_blocks::entity::mob::MobEvent::EntitySound(e)
+                            if e.entity == id =>
+                        {
+                            1
+                        }
+                        mc_bamboo_blocks::entity::mob::MobEvent::EntitySound(_) => -1,
+                        _ => 0,
+                    },
+                ]);
+            }
+        }
+    }
+    out.push(chested);
     out
 }
 
@@ -3048,6 +3124,10 @@ pub struct ReplayPlayerEffects {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlayerEffectStep {
     pub hp: i32,
+    /// 生命上限的原始位。 / Raw maximum health bits.
+    pub max_hp: i32,
+    /// 幸运值的原始位。 / Raw luck attribute bits.
+    pub luck: i64,
     pub abs: i32,
     pub ht: i32,
     pub hd: i32,
@@ -3158,6 +3238,11 @@ pub fn replay_player_effects(
     let step_of = |player: &player::Player| -> PlayerEffectStep {
         PlayerEffectStep {
             hp: player.health.health.to_bits() as i32,
+            max_hp: player_effects::max_health(player).to_bits() as i32,
+            luck: player
+                .attributes
+                .value(mc_bamboo_data::registries::attribute::LUCK)
+                .to_bits() as i64,
             abs: player.health.absorption.to_bits() as i32,
             ht: player.health.hurt_time,
             hd: player.health.hurt_duration,
@@ -4910,7 +4995,7 @@ pub fn weather_sample() -> mc_bamboo_nbt::Tag {
 /// compound with Bamboo and write it back. Gated behind `oracle-samples`.
 #[cfg(feature = "oracle-samples")]
 pub fn weather_round_trip(tag: &mc_bamboo_nbt::Tag) -> mc_bamboo_nbt::Tag {
-    save_data::weather_tag(&save_data::parse_weather(tag))
+    save_data::weather_tag(&save_data::restore_weather(tag))
 }
 
 /// 供 `mc-bamboo-vanilla saved-data` 对拍：几根 Boss 栏编成的 `custom_boss_events.dat` `data`

@@ -58,6 +58,9 @@ pub(crate) struct Environment {
     pub remaining_fire_ticks: i32,
     /// `Entity.airSupply`。
     pub air_supply: i32,
+    /// 这一刻装备修饰符更新前的氧气加成，仅供本次环境刻读取。
+    /// Oxygen bonus before the equipment refresh, consumed by this environment tick.
+    pub oxygen_before_equipment: Option<f64>,
     /// `Entity.ticksFrozen`（细雪）。
     pub ticks_frozen: i32,
     /// 这一刻眼睛是否在细雪里（`inPowderSnow`），下一刻清零。
@@ -76,6 +79,7 @@ impl Default for Environment {
         Self {
             remaining_fire_ticks: 0,
             air_supply: MAX_AIR,
+            oxygen_before_equipment: None,
             ticks_frozen: 0,
             in_powder_snow: false,
             froze_this_tick: false,
@@ -102,17 +106,18 @@ impl Environment {
     }
 }
 
-/// `Entity.igniteForTicks`：只在现有剩余刻数更短时延长。
-///
-/// `Entity.igniteForTicks`: only extends a shorter remaining burn.
+/// 以刻数点燃玩家。 / Ignite a player for a duration in ticks.
 pub(crate) fn ignite_for_ticks(region: &mut Region, id: PlayerId, ticks: i32) {
     if let Some(player) = region.players.get_mut(&id) {
         ignite_player(player, ticks);
     }
 }
 
-/// `Entity.igniteForTicks` 落在一名玩家上：剩余刻数更短才延长，然后 `clearFreeze`。
+/// `LivingEntity.igniteForTicks` 先按属性缩放并向上取整，再交给 Entity 延长燃烧、清除冻结。
+/// Scale and round up before extending the burn and clearing freeze.
 pub(crate) fn ignite_player(player: &mut Player, ticks: i32) {
+    let burning = player.attributes.value(attribute::BURNING_TIME);
+    let ticks = mc_bamboo_core::mth::ceil(f64::from(ticks) * burning);
     if player.environment.remaining_fire_ticks < ticks {
         set_player_fire_ticks(player, ticks);
     }
@@ -343,10 +348,13 @@ fn can_freeze(player: &Player) -> bool {
         )
 }
 
-/// 在方块效果之前，判断本刻需要等冻结结算再推进 `FoodData`。
-///
-/// Before block effects, checks if `FoodData` needs to wait for possible freezing damage.
-pub(crate) fn may_take_freeze_damage(player: &Player) -> bool {
+/// 燃烧或冻伤都可能在本刻让饱食回血计时重新开始。
+/// Burning or freezing can restart the food regeneration timer on the same tick.
+pub(crate) fn defer_food_for_damage(player: &Player) -> bool {
+    let fire = player.environment.remaining_fire_ticks;
+    if fire > 0 && fire % FIRE_TICKS_PER_SECOND == 0 {
+        return true;
+    }
     player.entity_ticks % FREEZE_DAMAGE_INTERVAL == 0
         && !matches!(player.game_mode, GameMode::Creative | GameMode::Spectator)
         && player_move::max_freeze_gain(player)
@@ -517,11 +525,7 @@ fn in_rain(region: &mut Region, [feet, top]: [BlockPos; 2]) -> bool {
 /// rounded up, then `Entity.igniteForTicks`.
 fn ignite_player_for_seconds(player: &mut Player, seconds: f32) {
     let ticks = mc_bamboo_core::mth::floor_f32(seconds * 20.0);
-    let burning = player.attributes.value(attribute::BURNING_TIME);
-    ignite_player(
-        player,
-        mc_bamboo_core::mth::ceil(f64::from(ticks) * burning),
-    );
+    ignite_player(player, ticks);
 }
 
 /// 收集器的五种效果落在玩家身上。
@@ -869,10 +873,20 @@ pub(crate) fn cause_fall_damage(
             .item_use_stats
             .award_custom(custom_stat::FALL_ONE_CM, centimeters);
     }
+    // 统计仍用完整落差。冲量只保护起点以上的部分。
+    // Statistics retain the full fall. Only the distance above the impulse origin is protected.
+    let mut distance = distance;
+    if let Some(origin) = player.carried_save.impulse_impact {
+        distance = distance.min(origin.y - player.position().y);
+        if distance <= 0.0 || player.carried_save.impulse_grace == 0 {
+            player.carried_save.reset_impulse_context();
+        }
+    }
     let amount = calculate_fall_damage(player, distance, multiplier);
     if amount == 0 {
         return false;
     }
+    player.carried_save.reset_impulse_context();
     let pos = landing::fall_sound_pos(player.position());
     let state = BlockState(region.chunks.block(pos).unwrap_or(blocks::VOID_AIR));
     play_player_fall_sound(region, id, amount > 4);
@@ -939,12 +953,20 @@ fn play_landing_sound(region: &mut Region, id: PlayerId, sound: u16, volume: f32
 /// One environment tick: the equivalent split of the two official base ticks.
 pub(crate) fn tick_environment(region: &mut Region) {
     let ids: Vec<PlayerId> = region.players.keys().copied().collect();
-    tick_environment_players(region, &ids);
+    for id in ids {
+        tick_player(region, id);
+        // LivingEntity.baseTick 在 Entity.baseTick 的燃烧伤害之后才减 hurtTime。
+        // LivingEntity.baseTick decrements hurtTime after the fire damage in Entity.baseTick.
+        if let Some(player) = region.players.get_mut(&id) {
+            player.health.tick_hurt_time();
+        }
+    }
 }
 
 /// 只推进给定玩家（对拍假世界里的观察者不参与）。
 ///
 /// Advances only the given players (an oracle observer does not take part).
+#[cfg(any(test, feature = "oracle-samples"))]
 pub(crate) fn tick_environment_players(region: &mut Region, ids: &[PlayerId]) {
     for &id in ids {
         tick_player(region, id);
@@ -1096,7 +1118,11 @@ fn tick_player(region: &mut Region, id: PlayerId) {
         let Some(player) = region.players.get_mut(&id) else {
             return;
         };
-        let bonus = player.attributes.value(attribute::OXYGEN_BONUS);
+        let bonus = player
+            .environment
+            .oxygen_before_equipment
+            .take()
+            .unwrap_or_else(|| player.attributes.value(attribute::OXYGEN_BONUS));
         let has_wb = player.effects.has(mob_effect::WATER_BREATHING);
         let has_conduit = player.effects.has(mob_effect::CONDUIT_POWER);
         let has_nautilus = player.effects.has(mob_effect::BREATH_OF_THE_NAUTILUS);
@@ -1138,6 +1164,18 @@ fn tick_player(region: &mut Region, id: PlayerId) {
     if drown {
         // `damageSources().drown()` 2 点。
         hurt(region, id, DamageKind::Drown, 2.0);
+    }
+    // 同一支里 `isPassenger() && getVehicle().dismountsUnderwater()` 就 `stopRiding`。
+    // In the same branch, `isPassenger() && getVehicle().dismountsUnderwater()` dismounts.
+    if in_water_eye
+        && !bubble
+        && let Some(vehicle) = region.players.get(&id).and_then(|p| p.riding.vehicle)
+        && region.entities.public_at(vehicle).is_some_and(|public| {
+            matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob)
+                if mob.mob_type.dismounts_underwater())
+        })
+    {
+        crate::riding::stop_riding(region, id);
     }
     // 卡墙 / 仙人掌 / 岩浆块。甜浆果丛的伤害要看位移，在 `player_move` 的
     // `applyEffectsFromBlocks` 里逐格分发。
@@ -1325,6 +1363,7 @@ mod tests {
         region.players.get_mut(&id).unwrap().environment = Environment {
             remaining_fire_ticks: 200,
             air_supply: 137,
+            oxygen_before_equipment: None,
             ticks_frozen: 77,
             in_powder_snow: true,
             froze_this_tick: true,

@@ -117,20 +117,24 @@ const WORLD_BOUND: i32 = 30_000_000;
 const VALID_CHUNK_BOUND: i32 = 2_097_061;
 
 /// `ItemStack.causeUseVibration` 的组件判定：`use_effects` 存在且 `interact_vibrations` 为真。
+/// 空栈的 `getComponents` 是空表（空气的原型里也有 `use_effects`，但读不到），所以不发。
 ///
-/// The component check in `ItemStack.causeUseVibration`.
+/// The component check in `ItemStack.causeUseVibration`. An empty stack's `getComponents`
+/// is the empty map (air's prototype has `use_effects`, but it is never read), so nothing
+/// is emitted.
 pub fn use_vibrations(stack: &mc_bamboo_protocol::item::ItemStack) -> bool {
-    matches!(
-        mc_bamboo_protocol::components::defaults::resolve(
-            stack.item,
-            &stack.patch(),
-            mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
-        ),
-        Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
-            interact_vibrations: true,
-            ..
-        })
-    )
+    !stack.is_empty()
+        && matches!(
+            mc_bamboo_protocol::components::defaults::resolve(
+                stack.item,
+                &stack.patch(),
+                mc_bamboo_data::registries::data_component_type::USE_EFFECTS,
+            ),
+            Some(mc_bamboo_protocol::components::ComponentValue::UseEffects {
+                interact_vibrations: true,
+                ..
+            })
+        )
 }
 
 /// 官方 `Level.playSound(null, pos, ...)` 用的坐标：方块的中心。
@@ -1239,12 +1243,45 @@ impl<'a> World<'a> {
         }
     }
 
+    pub(crate) fn try_teleport_player(
+        &mut self,
+        target: EntityUid,
+        position: Vec3,
+        portal_cooldown: bool,
+    ) -> bool {
+        let Some(result) = self
+            .level
+            .teleport_player_now(target, position, portal_cooldown)
+        else {
+            return false;
+        };
+        if let Some(at) = result.dismounted_at {
+            if result.cushion_sound {
+                self.play_sound(
+                    at,
+                    mc_bamboo_data::sounds::sound_event("minecraft:entity.cushion.get_up"),
+                    mc_bamboo_data::sounds::NEUTRAL,
+                    1.0,
+                    1.0,
+                    false,
+                );
+            }
+            self.game_event_with_entity(
+                crate::game_event::GameEvent::EntityDismount,
+                at,
+                Some(target),
+                None,
+            );
+        }
+        true
+    }
+
     /// 末影珍珠把主人放到 `position`：能当场做就当场做，否则记成延后的效果。
     ///
     /// An ender pearl putting its owner at `position`: at once when the level can,
     /// otherwise a deferred effect.
     pub fn teleport_player(&mut self, target: crate::entity::EntityUid, position: Vec3) -> bool {
-        if self.level.teleport_player_now(target, position) {
+        if self.try_teleport_player(target, position, false) {
             return true;
         }
         self.push_effect(Effect::EnderPearlTeleport { target, position });
@@ -3053,6 +3090,11 @@ impl<'a> World<'a> {
         self.level.player_views()
     }
 
+    /// 玩家快捷栏九格，见 [`crate::level::Level::player_hotbar`]。
+    pub(crate) fn player_hotbar(&self, uid: crate::entity::EntityUid) -> Option<[ItemStack; 9]> {
+        self.level.player_hotbar(uid)
+    }
+
     /// `Entity.isInWaterOrRain()`，见 [`crate::level::Level::player_in_water_or_rain`]。
     pub fn player_in_water_or_rain(&self, player: &crate::entity::ctx::PlayerView) -> bool {
         self.level.player_in_water_or_rain(player)
@@ -3143,6 +3185,7 @@ impl<'a> World<'a> {
                             MobType::Mooshroom => !mob.is_baby(),
                             MobType::Bogged => !mob.bogged_sheared,
                             MobType::SnowGolem => mob.snow_golem.has_pumpkin(),
+                            MobType::CopperGolem => mob::copper_golem::ready_for_shearing(mob),
                             // `SulfurCube.readyForShearing` 只看 BODY 有没有东西。
                             // `SulfurCube.readyForShearing` only checks BODY.
                             MobType::SulfurCube => mob::sulfur_cube::has_body_item(mob),
@@ -4113,6 +4156,21 @@ impl<'a> World<'a> {
     pub fn set_jukebox_playing(&mut self, pos: BlockPos, playing: bool) {
         self.note_access(pos, true);
         self.level.set_jukebox_playing(pos, playing);
+    }
+
+    /// 在放的唱片机和各自的 `ticksSinceSongStarted`，按位置排好。
+    ///
+    /// Playing jukeboxes with their `ticksSinceSongStarted`, sorted by position.
+    pub fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        self.level.playing_jukeboxes()
+    }
+
+    /// 写一台在放的唱片机的 `ticksSinceSongStarted`。
+    ///
+    /// Write a playing jukebox's `ticksSinceSongStarted`.
+    pub fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.note_access(pos, true);
+        self.level.set_jukebox_ticks(pos, ticks);
     }
 
     /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
@@ -5257,7 +5315,20 @@ impl<'a> World<'a> {
         pos: BlockPos,
         range: f64,
     ) -> Vec<crate::level::TrialSpawnerPlayer> {
-        self.level.trial_spawner_players(pos, range)
+        let mut players = self.level.trial_spawner_players(pos, range);
+        // 游戏层在这批方块实体跑完后才落地效果。后一个笼子要看到前一个笼子已转换的试炼之兆。
+        // Effects are applied after this batch. A later spawner must see an earlier conversion.
+        for player in &mut players {
+            if player.bad_omen_amplifier.is_some()
+                && self.effects.iter().rev().any(|effect| {
+                    matches!(effect, Effect::TrialSpawnerTransformBadOmen { player: uuid, .. } if *uuid == player.uuid)
+                })
+            {
+                player.bad_omen_amplifier = None;
+                player.trial_omen = true;
+            }
+        }
+        players
     }
 
     /// `SpawnData.entityToSpawn` 一步到位的路径（试炼刷怪笼用）：按 `entity_tag`
@@ -6059,18 +6130,17 @@ impl<'a> World<'a> {
                 {
                     mob.persistence_required = true;
                 }
-                // `Mob.interact`：活着时先走 `checkAndHandleImportantInteractions` 的
-                // 刷怪蛋分支（`spawnOffspringFromSpawnEgg`），再到 `Entity.interact` 的
-                // 拴绳分支，最后 `mobInteract`。
-                // `Mob.interact`: while alive, the spawn-egg branch of
-                // `checkAndHandleImportantInteractions` (`spawnOffspringFromSpawnEgg`)
-                // runs first, then the leash branch of `Entity.interact`, then
-                // `mobInteract`.
-                if crate::dispense::is_spawn_egg(request.held.item)
+                // 命名牌和刷怪蛋先于拴绳处理。
+                // Mob.checkAndHandleImportantInteractions runs before leash interactions.
+                let naming = request.held.item == mc_bamboo_data::items::NAME_TAG;
+                if (naming || crate::dispense::is_spawn_egg(request.held.item))
                     && let Some(mob) = mob.mob_mut()
                     && crate::entity::mob::living::is_alive(me, mob)
-                    && let Some(outcome) =
+                    && let Some(outcome) = if naming {
+                        crate::entity::mob::interact::name_tag(mob, request)
+                    } else {
                         crate::entity::mob::spawn::spawn_from_egg(self, me, mob, request)
+                    }
                 {
                     self.game_event(
                         crate::game_event::GameEvent::EntityInteract,
@@ -7369,6 +7439,7 @@ impl<'a> World<'a> {
             self.level.entities_table_mut().note_departed_vehicle(
                 vehicle.id,
                 crate::entity::DepartedVehicle {
+                    y: vehicle.position.y,
                     effects: Vec::new(),
                     passengers: list.clone(),
                 },
@@ -8412,6 +8483,7 @@ mod tests {
                 | Effect::DispenserEquipped { .. }
                 | Effect::CampfireChanged { .. }
                 | Effect::ConduitChanged { .. }
+                | Effect::ShelfChanged { .. }
                 | Effect::Overlay { .. }
                 | Effect::OpenCommandBlock { .. }
                 | Effect::RidingEvents(_)

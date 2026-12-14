@@ -246,7 +246,7 @@ pub(crate) fn entry_at(
     entry_in(&mut region.containers, pos, kind)
 }
 
-/// 潜影盒上面有红石导体或者坐着猫时开不了盖子。这里只看红石导体。
+/// `isBlockedChestByBlock`：上面一格是红石导体时箱子、末影箱开不了（猫另看 [`cat_sitting_on`]）。
 pub(crate) fn blocked(chunks: &ChunkStore, pos: BlockPos) -> bool {
     let above = pos.above();
     chunks
@@ -273,10 +273,53 @@ pub(crate) struct DoubleChest {
 
 /// 这个箱子能不能开，能开的话告诉调用方是单箱还是双箱。官方 `ChestBlock.combine`。
 ///
-/// 返回 `Ok(None)` 表示是单箱，`Ok(Some(..))` 是双箱，`Err(())` 表示开不了。
-/// 方块在这一刻已经确认是箱子。
-pub(crate) fn chest_shape(chunks: &ChunkStore, pos: BlockPos) -> Result<Option<DoubleChest>, ()> {
-    chest_shape_with(chunks, pos, false)
+/// 返回 `Ok(None)` 表示是单箱，`Ok(Some(..))` 是双箱，`Err(())` 表示开不了：两半里任何一半
+/// 上面压着红石导体或者坐着猫（`isChestBlockedAt`）。方块在这一刻已经确认是箱子。
+pub(crate) fn chest_shape(
+    chunks: &ChunkStore,
+    entities: &mc_bamboo_blocks::entity::Entities,
+    pos: BlockPos,
+) -> Result<Option<DoubleChest>, ()> {
+    if cat_sitting_on(entities, pos) {
+        return Err(());
+    }
+    let shape = chest_shape_with(chunks, pos, false)?;
+    if let Some(chest) = &shape {
+        let other = if chest.first == pos {
+            chest.second
+        } else {
+            chest.first
+        };
+        if cat_sitting_on(entities, other) {
+            return Err(());
+        }
+    }
+    Ok(shape)
+}
+
+/// `ChestBlock.isCatSittingOnChest`：箱子上面那一格的盒子里有摆着坐姿的猫。
+///
+/// `ChestBlock.isCatSittingOnChest`: a cat in the sitting pose inside the box one block
+/// above the chest.
+pub(crate) fn cat_sitting_on(entities: &mc_bamboo_blocks::entity::Entities, pos: BlockPos) -> bool {
+    let area = Aabb::new(
+        f64::from(pos.x),
+        f64::from(pos.y + 1),
+        f64::from(pos.z),
+        f64::from(pos.x + 1),
+        f64::from(pos.y + 2),
+        f64::from(pos.z + 1),
+    );
+    let mut found = false;
+    entities.for_each_in_limited(area, 1, &mut |public| {
+        let sitting = !public.removed
+            && matches!(&public.kind, mc_bamboo_blocks::entity::KindPublic::Mob(mob)
+                if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Cat
+                    && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_SITTING != 0);
+        found |= sitting;
+        sitting
+    });
+    found
 }
 
 /// 见 [`chest_shape`]。`ignore_blocked` 是官方的 `ignoreBeingBlocked`：漏斗取物品时是 `true`，

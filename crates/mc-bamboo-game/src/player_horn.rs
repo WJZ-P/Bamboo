@@ -161,9 +161,10 @@ fn start_using(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack,
         remaining: ticks,
         total: ticks,
         bundle: false,
+        consume_particles: false,
     });
     player.sync.metadata_dirty = true;
-    crate::player_consume::use_vibration(region, id, stack, GameEvent::ItemInteractStart);
+    crate::player_consume::announce_start(region, id, hand, stack);
 }
 
 /// `InstrumentItem.play`：`level.playSound(player, player, sound, RECORDS, range / 16, 1)`，

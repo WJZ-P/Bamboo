@@ -31,6 +31,13 @@ pub struct DiskFeature {
 
 impl DiskFeature {
     pub fn parse(config: &Value) -> Result<Self, String> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Result<Self, String> {
         let object = config.as_object().ok_or("disk feature must be an object")?;
         Ok(Self {
             radius: IntProvider::parse(object.get("radius").ok_or("disk has no radius")?)?,
@@ -39,10 +46,11 @@ impl DiskFeature {
                 .and_then(Value::as_i64)
                 .ok_or("disk has no half_height")? as i32,
             target: BlockPredicate::parse(object.get("target").ok_or("disk has no target")?),
-            state_provider: StateProvider::parse(
+            state_provider: StateProvider::parse_with(
                 object
                     .get("state_provider")
                     .ok_or("disk has no state_provider")?,
+                lookup,
             )
             .ok_or("disk has an unported state_provider")?,
         })

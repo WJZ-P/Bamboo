@@ -780,6 +780,24 @@ fn metadata_dirty_starts_a_cycle_on_an_odd_tick_even_without_movement() {
     assert!(!stage.player().sync.metadata_dirty);
 }
 
+/// 身上多插一支箭：`DATA_ARROW_COUNT_ID`（12 号，INT）照常进下一轮的元数据。
+///
+/// One more stuck arrow: `DATA_ARROW_COUNT_ID` (12, INT) goes out with the next cycle's
+/// metadata.
+#[test]
+fn a_stuck_arrow_is_sent_as_the_arrow_count() {
+    let mut stage = Stage::at(POSITION);
+    stage.skip_first_cycle();
+
+    stage.player().arrows.add();
+    stage.step();
+
+    assert_eq!(
+        stage.take_received(),
+        [frame(clientbound::SET_ENTITY_DATA, "07 0c 01 01 ff")]
+    );
+}
+
 #[test]
 fn metadata_that_went_back_to_the_sent_value_sends_nothing() {
     let mut stage = Stage::at(POSITION);
@@ -880,6 +898,7 @@ fn using_an_item_sets_the_living_flags_for_observers() {
         remaining: 140,
         total: 140,
         bundle: false,
+        consume_particles: false,
     };
 
     stage.player().use_item = Some(using(Hand::Main));
@@ -1191,7 +1210,18 @@ fn fall_flying_starts_and_sends_the_shared_flag_to_observers() {
         )],
     );
     let stopped_pair = parse_frames(&pairing_frames(stage.player()));
-    assert_eq!(standing_pair[1], stopped_pair[1]);
+    // 取消滑翔只改姿势，后加入的观察者仍收到上次同步的速度。
+    // Leaving the glide pose keeps the last tracked velocity for newly paired viewers.
+    let cached = format!(
+        "07 06 9a 79 f4 44 e9 47 26 a5 be fc a9 0e 38 aa f5 9f 01 {POSITION_HEX} f1 ff 7f fe ff ff 00 00 00 00"
+    );
+    assert_eq!(stopped_pair[1], frame(clientbound::ADD_ENTITY, &cached));
+    stage.player().motion.delta = Vec3::default();
+    stage.player().sync.needs_sync = true;
+    before_entity_ticks(&mut stage.region);
+    stage.step();
+    let settled_pair = parse_frames(&pairing_frames(stage.player()));
+    assert_eq!(standing_pair[1], settled_pair[1]);
 }
 
 #[test]
@@ -1453,6 +1483,46 @@ fn equipment_change_matches_official_bytes() {
              05 01 bc 08 00 00"
         )]
     );
+    assert!(stage.flush_own().is_empty());
+}
+
+#[test]
+fn start_using_sends_the_active_hand_immediately_without_consuming_the_equipment_diff() {
+    let mut stage = Stage::at(POSITION);
+    stage.player().inventory.slots[OFF_HAND_SLOT] =
+        ItemStack::new(mc_bamboo_data::items::SHIELD, 1);
+    let off = frame(clientbound::SET_EQUIPMENT, "07 01 01 a6 0b 00 00");
+    assert!(crate::player_shield::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Off
+    ));
+    assert_eq!(stage.flush_watcher(), std::slice::from_ref(&off));
+    assert!(stage.flush_own().is_empty());
+    assert!(crate::player_shield::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Off
+    ));
+    assert!(stage.flush_watcher().is_empty());
+    send_equipment_changes(&mut stage.region);
+    assert_eq!(stage.flush_watcher(), [off]);
+
+    crate::player_consume::stop_using_item(&mut stage.region, STEVE);
+    stage.player().inventory.slots[HOTBAR_SLOT] = ItemStack::new(mc_bamboo_data::items::APPLE, 2);
+    send_equipment_changes(&mut stage.region);
+    stage.flush_watcher();
+    assert!(crate::player_consume::start(
+        &mut stage.region,
+        STEVE,
+        Hand::Main
+    ));
+    assert_eq!(
+        stage.flush_watcher(),
+        [frame(clientbound::SET_EQUIPMENT, "07 00 02 ef 07 00 00")]
+    );
+    send_equipment_changes(&mut stage.region);
+    assert!(stage.flush_watcher().is_empty());
     assert!(stage.flush_own().is_empty());
 }
 

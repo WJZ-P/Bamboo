@@ -55,6 +55,8 @@ mod brain;
 mod breeze;
 mod catalyst_followups;
 mod combat;
+#[cfg(test)]
+mod combat_items;
 mod copper_golem;
 mod creaking;
 mod death_loot;
@@ -2128,12 +2130,10 @@ impl Level for MobLevel {
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
         position: Vec3,
-    ) -> bool {
-        let Some(game) = self.game.as_mut() else {
-            return false;
-        };
-        game.teleport(target, position);
-        true
+        _portal_cooldown: bool,
+    ) -> Option<mc_bamboo_blocks::entity::thrown_egg::PearlTeleport> {
+        self.game.as_mut()?.teleport(target, position);
+        Some(Default::default())
     }
 
     fn sky_darken(&self) -> i32 {
@@ -3572,7 +3572,17 @@ impl Report {
             return;
         }
         if case.effect_scene.is_some() {
+            let before = self.mismatches.len();
             self.replay_player_effects(case);
+            self.label_break(
+                before,
+                &[
+                    ("effect_duration", "effect_"),
+                    ("effect_flags", "effect_"),
+                    ("effect_clear", "effect_"),
+                ],
+                &case.name,
+            );
             return;
         }
         if case.env_scene.is_some() {
@@ -6829,6 +6839,8 @@ struct EffectScene {
 #[derive(Debug, Deserialize, PartialEq)]
 struct PlayerEffectStepJson {
     hp: i32,
+    max_hp: i32,
+    luck: i64,
     abs: i32,
     ht: i32,
     hd: i32,
@@ -6845,6 +6857,8 @@ struct PlayerEffectStepJson {
 impl PartialEq<mc_bamboo_game::PlayerEffectStep> for PlayerEffectStepJson {
     fn eq(&self, other: &mc_bamboo_game::PlayerEffectStep) -> bool {
         self.hp == other.hp
+            && self.max_hp == other.max_hp
+            && self.luck == other.luck
             && self.abs == other.abs
             && self.ht == other.ht
             && self.hd == other.hd

@@ -14,11 +14,15 @@ use std::{fs, path::Path, process::Command};
 
 use mc_bamboo_data::version;
 use mc_bamboo_game::world_options::{LevelType, WorldGenConfig};
-use mc_bamboo_worldgen::{dimension::Dimension, structure::world::StructureWorld};
+use mc_bamboo_worldgen::{
+    beardifier::{Beardifier, Box3, TerrainAdjustment},
+    dimension::Dimension,
+    structure::world::StructureWorld,
+};
 use serde_json::Value;
 
 const USAGE: &str = "usage: structure-pipeline <java> [--seeds N] [--chunks N] [--show N] [--break-self-test] \
-     [--dimension overworld|nether|end]";
+     [--dimension overworld|nether|end] [--only beardifier]";
 
 /// 覆盖村庄 / 前哨 / 要塞 / 矿井 / 沉船 / 海底遗迹 / 试炼密室等结构的种子与区块。
 /// 种子 42 的 -20..20 扫描已知有矿井 / 试炼密室 / 废弃传送门；其余种子覆盖更多结构。
@@ -55,9 +59,32 @@ const QUERIES: &[(i64, i32, i32)] = &[
     (-98765432123, 7, -13),
 ];
 
+// 五种村庄、跨区块引用、前哨、古城、试炼密室、古迹废墟、要塞和空对照。
+// Five villages, adjacent references, an outpost, ancient city, trial chambers,
+// trail ruins, stronghold and an empty control.
+const BEARD_QUERIES: &[(i64, i32, i32)] = &[
+    (42, -383, -289),
+    (42, -382, -289),
+    (42, -383, -290),
+    (42, -366, -319),
+    (42, -393, -227),
+    (42, 364, -29),
+    (42, -351, 378),
+    (42, -379, -303),
+    (42, -165, 80),
+    (42, 17, 7),
+    (42, -405, 273),
+    (42, -121, 96),
+    (42, -121, 97),
+    (42, -375, -22),
+    (42, -374, -22),
+    (0, 0, 0),
+];
+
 #[derive(Debug, Default)]
 struct Options {
     show: usize,
+    beard_only: bool,
     /// 故意改坏一个引用，确认对拍会报不一致（自检）。
     break_self_test: bool,
     /// `--dimension nether|end`：Bamboo 侧走 `StructureWorld`，另比每个结构件的完整
@@ -78,6 +105,7 @@ impl Options {
             match arg {
                 "--show" => options.show = args.next().ok_or(USAGE)?.parse().map_err(|_| USAGE)?,
                 "--break-self-test" => options.break_self_test = true,
+                "--only" if args.next() == Some(&"beardifier") => options.beard_only = true,
                 "--dimension" => {
                     let value = args.next().ok_or(USAGE)?;
                     let dimension = Dimension::parse(value).ok_or(USAGE)?;
@@ -89,6 +117,9 @@ impl Options {
                 }
                 _ => return Err(USAGE.to_owned()),
             }
+        }
+        if options.beard_only && options.dimension.is_some() {
+            return Err(USAGE.to_owned());
         }
         Ok(options)
     }
@@ -117,12 +148,16 @@ struct Stats {
     /// 逐方块比过的 terrain 格数。
     terrain_blocks: u64,
     terrain_chunks: usize,
+    rigids: usize,
+    junctions: usize,
+    empty_beards: usize,
 }
 
 pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Result<(), String> {
     let options = Options::parse(options)?;
     let queries = match options.dimension {
         Some(dimension) => dimension_queries(dimension)?,
+        None if options.beard_only => BEARD_QUERIES.to_vec(),
         None => QUERIES.to_vec(),
     };
     let text = queries
@@ -131,6 +166,9 @@ pub fn run(mut command: Command, queries_path: &Path, options: &[&str]) -> Resul
         .collect::<String>();
     fs::write(queries_path, text).map_err(|e| format!("cannot write queries: {e}"))?;
     command.arg(queries_path);
+    if options.beard_only {
+        command.arg("--beard-only");
+    }
     if let Some(dimension) = options.dimension {
         command.args(["--dimension", dimension.name()]);
     }
@@ -191,20 +229,33 @@ fn compare(stdout: &str, options: &Options) -> Result<(), String> {
         pieces,
         terrain_blocks,
         terrain_chunks,
+        rigids,
+        junctions,
+        empty_beards,
         mismatches,
         piece_tags,
     } = stats;
     println!(
         "structure-pipeline: {rows} rows, {comparisons} comparisons, {starts} starts, \
          {references} references, {pieces} pieces, {piece_tags} piece tags, \
+         {rigids} rigids, {junctions} junctions, {empty_beards} empty beardifiers, \
          {terrain_chunks} terrain chunks / \
          {terrain_blocks} blocks, {} mismatches",
         mismatches.len()
     );
+    if options.beard_only
+        && (rows != BEARD_QUERIES.len() || rigids == 0 || junctions == 0 || empty_beards == 0)
+    {
+        return Err("incomplete coverage of the Beardifier queries".to_owned());
+    }
     if options.break_self_test {
+        if options.beard_only && (mismatches.len() != 1 || !mismatches[0].contains("beard.rigids"))
+        {
+            return Err("expected exactly one changed Beardifier rigid".to_owned());
+        }
         if mismatches.is_empty() {
             return Err(
-                "self-test broke a reference but the oracle reported 0 mismatches".to_owned(),
+                "self-test changed the inputs but the oracle reported 0 mismatches".to_owned(),
             );
         }
         println!(
@@ -369,7 +420,7 @@ fn on_row(value: &Value, options: &Options, stats: &mut Stats) -> Result<(), Str
     rust_refs.sort();
     let mut want_refs = java.references.clone();
     want_refs.sort();
-    if options.break_self_test {
+    if options.break_self_test && !options.beard_only {
         if let Some((_, key)) = rust_refs.first_mut() {
             *key = key.wrapping_add(1);
         } else {
@@ -433,9 +484,13 @@ fn on_row(value: &Value, options: &Options, stats: &mut Stats) -> Result<(), Str
     want_pieces.sort();
     stats.comparisons += 1;
     stats.pieces += rust_pieces.len();
+    if options.dimension.is_none() {
+        let beard = beard_in_reference_order(value, &config, x, z, &data.references)?;
+        compare_beard(value, &beard, (seed, x, z), options, stats)?;
+    }
     // 覆盖统计：跑一遍游戏里的完整流水线，报告这个区块实际放置的结构类型（只有主世界）。
     // Coverage: run the full game pipeline and report what was placed (overworld only).
-    if options.dimension.is_none() {
+    if options.dimension.is_none() && !options.beard_only {
         let pipeline = mc_bamboo_game::worldgen_features::game_pipeline(&config, x, z)
             .map_err(|e| format!("game_pipeline failed for ({seed},{x},{z}): {e}"))?;
         if !pipeline.placed_pieces.is_empty() {
@@ -455,6 +510,119 @@ fn on_row(value: &Value, options: &Options, stats: &mut Stats) -> Result<(), Str
                 want_pieces.len()
             ),
         );
+    }
+    Ok(())
+}
+
+// 官方的结构类型键来自 HashMap。同一类型内起点、结构件和连接点的顺序都参与比较。
+// The outer structure map uses identity hashes. Compare every start, piece and
+// junction in order within each type, using the observed traversal of the keys.
+fn beard_in_reference_order(
+    value: &Value,
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    references: &mc_bamboo_worldgen::structure::References,
+) -> Result<Beardifier, String> {
+    use mc_bamboo_game::worldgen_structures::beardifier_for_chunk;
+
+    let all = beardifier_for_chunk(config, x, z, references)?.unwrap_or_else(Beardifier::empty);
+    let order: Vec<String> = serde_json::from_value(value["referenceOrder"].clone())
+        .map_err(|e| format!("invalid structure reference order: {e}"))?;
+    if order.iter().eq(references.keys()) {
+        return Ok(all);
+    }
+    // 先核对按类型拼回的结果与一次收集全部引用完全一致，再按官方输入顺序重放。
+    // Check the complete production result before replaying the official key order.
+    let mut groups = std::collections::BTreeMap::new();
+    for (name, keys) in references {
+        let one = [(name.clone(), keys.clone())].into();
+        let group = beardifier_for_chunk(config, x, z, &one)?.unwrap_or_else(Beardifier::empty);
+        groups.insert(name, group);
+    }
+    if !groups
+        .values()
+        .flat_map(Beardifier::rigids)
+        .eq(all.rigids())
+        || !groups
+            .values()
+            .flat_map(Beardifier::junctions)
+            .eq(all.junctions())
+    {
+        return Err(format!("({x},{z}) inconsistent Beardifier groups"));
+    }
+    let mut rigids = Vec::new();
+    let mut junctions = Vec::new();
+    for name in order {
+        let group = groups
+            .remove(&name)
+            .ok_or_else(|| format!("({x},{z}) unexpected reference to {name}"))?;
+        rigids.extend_from_slice(group.rigids());
+        junctions.extend_from_slice(group.junctions());
+    }
+    let replay = Beardifier::from_parts(rigids, junctions);
+    if !groups.is_empty() || replay.affected_box() != all.affected_box() {
+        return Err(format!("({x},{z}) incomplete Beardifier groups"));
+    }
+    Ok(replay)
+}
+
+fn compare_beard(
+    value: &Value,
+    beard: &Beardifier,
+    (seed, x, z): (i64, i32, i32),
+    options: &Options,
+    stats: &mut Stats,
+) -> Result<(), String> {
+    let expected = value.get("beard").ok_or("missing Beardifier inputs")?;
+    let bounds = |b: Box3| [b.min_x, b.min_y, b.min_z, b.max_x, b.max_y, b.max_z];
+    let mut rigids: Vec<_> = beard
+        .rigids()
+        .iter()
+        .map(|piece| {
+            let adjustment = match piece.terrain_adjustment {
+                TerrainAdjustment::None => "none",
+                TerrainAdjustment::Bury => "bury",
+                TerrainAdjustment::BeardThin => "beard_thin",
+                TerrainAdjustment::BeardBox => "beard_box",
+                TerrainAdjustment::Encapsulate => "encapsulate",
+            };
+            (bounds(piece.box_), adjustment, piece.ground_level_delta)
+        })
+        .collect();
+    if options.beard_only
+        && options.break_self_test
+        && stats.rigids == 0
+        && let Some(first) = rigids.first_mut()
+    {
+        first.2 = first.2.wrapping_add(1);
+    }
+    let junctions: Vec<_> = beard
+        .junctions()
+        .iter()
+        .map(|j| [j.source_x, j.source_ground_y, j.source_z])
+        .collect();
+    stats.rigids += rigids.len();
+    stats.junctions += junctions.len();
+    stats.empty_beards += usize::from(beard.affected_box().is_none());
+    for (key, ours) in [
+        ("rigids", serde_json::json!(rigids)),
+        ("junctions", serde_json::json!(junctions)),
+        (
+            "affected",
+            serde_json::json!(beard.affected_box().map(bounds)),
+        ),
+    ] {
+        stats.comparisons += 1;
+        let official = expected
+            .get(key)
+            .ok_or_else(|| format!("missing beard.{key}"))?;
+        if &ours != official {
+            push(
+                stats,
+                format!("({seed},{x},{z}) beard.{key}: ours {ours} vs {official}"),
+            );
+        }
     }
     Ok(())
 }

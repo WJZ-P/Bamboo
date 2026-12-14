@@ -217,6 +217,14 @@ fn a_player_walks_into_the_end_onto_the_platform() {
                 tick_until_in(&mut server, client.id, DimId::End, 20),
                 "玩家到了末地"
             );
+            let frames = client.take_frames();
+            let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
+            let body = &positions.last().expect("末地平台落点").body;
+            // Relative.DELTA 和 X_ROT，偏航绝对朝西。 / Relative.DELTA and X_ROT, absolute west yaw.
+            assert_eq!(
+                i32::from_be_bytes(body[body.len() - 4..].try_into().unwrap()),
+                0x1f0
+            );
             // 进度事件在下一刻玩家段末尾结算。 / Triggers settle at the next player phase.
             server.tick();
             let player = player_mut(&mut server, client.id);

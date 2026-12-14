@@ -1841,6 +1841,51 @@ mod tests {
     use super::*;
     use crate::world_options::LevelType;
 
+    #[test]
+    fn generated_trial_spawner_keeps_resolved_config_across_chunk_save() {
+        use crate::region::chunk_content;
+        use mc_bamboo_blocks::{archive::field, behaviour::trial_spawner::TrialSpawnerBlockEntity};
+
+        let mut chunk = flat_chunk(&WorldGenConfig::default());
+        chunk.blocks[(64 - MIN_Y) as usize][3 * WIDTH + 5] = blocks::TRIAL_SPAWNER;
+        let key = Tag::String("minecraft:trial_chamber/breeze/normal".into());
+        chunk.block_entities.push((
+            (3, 64, 5),
+            Tag::Compound(vec![
+                ("normal_config".into(), key.clone()),
+                (
+                    "ominous_config".into(),
+                    Tag::String("minecraft:missing".into()),
+                ),
+                ("unknown".into(), Tag::Int(7)),
+            ]),
+        ));
+        let check = |column: &RegionColumn| {
+            let entities = column.parts().block_entities.entities();
+            let trial = entities[0]
+                .as_any()
+                .downcast_ref::<TrialSpawnerBlockEntity>()
+                .unwrap()
+                .trial_spawner();
+            assert_eq!(trial.config.normal.total_mobs, 2.0);
+            assert_eq!(trial.config.normal.spawn_potentials.len(), 1);
+            assert!(trial.config.ominous.spawn_potentials.is_empty());
+        };
+        let column = build_region_column(&chunk).unwrap();
+        check(&column);
+        let pos = ChunkPos::new(0, 0);
+        let saved = chunk_content::encode(&column, pos).unwrap();
+        let Some(Tag::List(entries)) = field(&saved.chunk, "block_entities") else {
+            panic!("缺少方块实体")
+        };
+        assert_eq!(field(&entries[0], "normal_config"), Some(&key));
+        assert_eq!(field(&entries[0], "ominous_config"), None);
+        assert_eq!(field(&entries[0], "unknown"), Some(&Tag::Int(7)));
+        let loaded = chunk_content::decode(pos, &saved.chunk, None).unwrap();
+        assert!(loaded.problems.is_empty());
+        check(&loaded.column);
+    }
+
     /// 末地城 `Sentry` 标记交出来的 `SHULKER` 描述符落成游戏层的潜影贝：钉在方块中心、
     /// 缺省贴下面、关着壳。
     ///

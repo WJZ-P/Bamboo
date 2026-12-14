@@ -1166,9 +1166,16 @@ impl<'a> Generator<'a> {
     /// then clamp its quart y into the chunk height as `ChunkAccess.getNoiseBiome` does.
     /// Used by world-generation spawning.
     pub fn region_biome(&self, x: i32, y: i32, z: i32) -> u32 {
+        let (qx, qy, qz) = self.region_biome_quart(x, y, z);
+        self.uncached_noise_biome(qx, qy, qz)
+    }
+
+    /// 生成期查群系实际采样的 quart 坐标。
+    /// The quart coordinates sampled by a world-generation biome lookup.
+    pub fn region_biome_quart(&self, x: i32, y: i32, z: i32) -> (i32, i32, i32) {
         let zoom = crate::biome_manager::obfuscate_seed(self.seed);
-        let (quart_x, quart_y, quart_z) = crate::biome_manager::fiddled_corner(zoom, x, y, z);
-        self.region_noise_biome(quart_x, quart_y, quart_z)
+        let (qx, qy, qz) = crate::biome_manager::fiddled_corner(zoom, x, y, z);
+        (qx, self.clamp_quart_y(qy), qz)
     }
 
     /// `ChunkAccess.getNoiseBiome(quartX, quartY, quartZ)`：quart y 夹进区块高度再问群系源。
@@ -1176,17 +1183,13 @@ impl<'a> Generator<'a> {
     /// `ChunkAccess.getNoiseBiome(quartX, quartY, quartZ)`: clamp the quart y into the
     /// chunk height, then ask the biome source.
     pub fn region_noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u32 {
+        self.uncached_noise_biome(quart_x, self.clamp_quart_y(quart_y), quart_z)
+    }
+
+    fn clamp_quart_y(&self, y: i32) -> i32 {
         let min = self.level_min_y >> 2;
-        let max = ((self.level_min_y + self.level_height) >> 2) - 1;
-        let quart_y = quart_y.clamp(min, max);
-        let mut context = Context::new(self.cache_count);
-        crate::biome_manager::BiomeManager::new(self.biomes, self.seed).noise_biome(
-            &self.router,
-            &mut context,
-            quart_x,
-            quart_y,
-            quart_z,
-        )
+        let max = min + (self.level_height >> 2) - 1;
+        y.clamp(min, max)
     }
 
     /// `ServerLevel.getUncachedNoiseBiome(quartX, quartY, quartZ)`：区块没加载时

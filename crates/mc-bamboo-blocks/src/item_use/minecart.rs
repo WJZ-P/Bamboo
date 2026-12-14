@@ -55,8 +55,8 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     world.add_prepared_entity(entity);
     world.game_event(
         GameEvent::EntityPlace,
-        position,
-        EventContext::for_actor(ctx.actor, None),
+        crate::world::block_center_public(pos),
+        EventContext::for_actor(ctx.actor, Some(world.block_state(pos.below()))),
     );
     world.set_item_exchange(ItemExchange::Shrink);
     InteractionResult::Success

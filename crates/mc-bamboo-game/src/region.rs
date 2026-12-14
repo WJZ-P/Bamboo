@@ -270,6 +270,13 @@ pub(crate) struct Region {
     /// 这一刻里方块侧 / 实体侧记下的进度触发事件，在玩家 tick 末尾统一 dispatch。
     /// 借用被拆开的地方（比如 `HurtParts`）只往这里压事件，不另起一套事件系统。
     pub(crate) pending_triggers: Vec<crate::advancement_triggers::PendingEvent>,
+    /// 受伤链路里自定义 `death_protection` 要做的随机传送 `(玩家, 直径, 是否发 2017)`：
+    /// 受伤借用拿不到区块，借用交回后由 [`crate::player_totem::land_teleports`] 落地。
+    ///
+    /// Random teleports a custom `death_protection` asks for on the hurt path
+    /// `(player, diameter, level event 2017)`: the hurt borrow has no chunks, so
+    /// [`crate::player_totem::land_teleports`] lands them once the borrow is back.
+    pub(crate) pending_totem_teleports: Vec<(PlayerId, f32, bool)>,
     /// 等待提交的生物队色击杀分。 / Mob kills awaiting team-colour scores.
     pub(crate) team_kill_victims: Vec<([u8; 16], String)>,
     /// 等主控转给附近岛的玩家死亡通知。 / Player deaths to forward to nearby islands.
@@ -301,11 +308,11 @@ pub(crate) struct Region {
     /// whole riding tree, root first), collected by the master at the tick tail.
     pub(crate) dimension_departures: Vec<crate::dimension_change::EntityDeparture>,
     /// 这一刻发出去的音效效果，对拍回放逐刻取走比较。只在单测和 `oracle-samples`
-    /// 构建里由 `send_effects` 累加、由回放清空；正式构建一直是空的。
+    /// 构建里记录位置音效和实体音效，由回放清空；正式构建一直是空的。
     ///
     /// Sound effects emitted this tick; the oracle replay drains them for
     /// per-tick comparison. Only unit tests and `oracle-samples` builds fill it
-    /// in `send_effects`; in production builds it stays empty.
+    /// with positional and entity sounds. In production builds it stays empty.
     #[cfg_attr(
         not(any(test, feature = "oracle-samples")),
         allow(dead_code, reason = "only unit tests and oracle replays read it")
@@ -619,7 +626,7 @@ impl Region {
     /// Puts a player into the world: the player table, the grid, and the chunk-observer index.
     pub(crate) fn insert_player(&mut self, mut player: Player) {
         if player.push_order == 0 {
-            player.push_order = self.entities.ids_handle().peek();
+            player.push_order = mc_bamboo_blocks::entity::store::next_section_order();
         }
         self.player_grid.place(player.id, player.position());
         if let Some(view) = player.chunks.view() {
@@ -710,6 +717,7 @@ impl Region {
             chunk_observers: chunk_tracking::ChunkObservers::default(),
             links: Links::default(),
             pending_triggers: Vec::new(),
+            pending_totem_teleports: Vec::new(),
             team_kill_victims: Vec::new(),
             neutral_deaths: Vec::new(),
             pending_global_sounds: Vec::new(),
@@ -1095,6 +1103,7 @@ impl Region {
             rules: &self.global.rules,
             neutral_deaths: &mut self.neutral_deaths,
             pending_triggers: &mut self.pending_triggers,
+            totem_teleports: &mut self.pending_totem_teleports,
             push_effects: None,
         });
         let level = RegionLevel {
@@ -1289,7 +1298,16 @@ impl Region {
             // 预加载按方块选区块，入场时仍用存档的完整坐标。
             // Only chunk selection uses a block position. Joining uses the exact saved coordinates.
             let [x, y, z] = data.position;
-            (Vec3::new(x, y, z), None)
+            let position = if data.position.iter().all(|value| value.is_finite()) {
+                Vec3::new(x, y, z)
+            } else {
+                Vec3::new(
+                    f64::from(spawn.pos.x) + 0.5,
+                    f64::from(spawn.pos.y),
+                    f64::from(spawn.pos.z) + 0.5,
+                )
+            };
+            (position, None)
         } else {
             match crate::spawn_landing::start_world_spawn(self, true) {
                 Ok(landing) => (landing.position, None),

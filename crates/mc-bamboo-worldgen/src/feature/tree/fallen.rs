@@ -37,18 +37,31 @@ pub struct FallenTreeFeature {
 }
 
 impl FallenTreeFeature {
+    /// 用共享注册表解析树木配置。
+    ///
+    /// Parse the tree configuration with the shared registry.
     pub fn parse(config: &Value) -> Option<Self> {
+        Self::parse_with(config, &super::shared_provider)
+    }
+
+    /// 按当前世界的注册表解析方块状态提供器。
+    ///
+    /// Resolve block state providers against the current world's registry.
+    pub(in crate::feature) fn parse_with<'a>(
+        config: &Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Option<Self> {
         let object = config.as_object()?;
         let decorators = |name: &str| {
             object
                 .get(name)?
                 .as_array()?
                 .iter()
-                .map(Decorator::parse)
+                .map(|entry| Decorator::parse_with(entry, lookup))
                 .collect::<Option<Vec<_>>>()
         };
         Some(Self {
-            trunk_provider: StateProvider::parse(object.get("trunk_provider")?)?,
+            trunk_provider: StateProvider::parse_with(object.get("trunk_provider")?, lookup)?,
             log_length: IntProvider::parse(object.get("log_length")?).ok()?,
             stump_decorators: decorators("stump_decorators")?,
             log_decorators: decorators("log_decorators")?,
@@ -120,7 +133,7 @@ impl FallenTreeFeature {
         pos: Pos,
         axis: Option<&str>,
     ) {
-        let Some(mut state) = self.trunk_provider.get_state(random) else {
+        let Some(mut state) = self.trunk_provider.get_state_at(place.world, random, pos) else {
             return;
         };
         if let Some(axis) = axis {

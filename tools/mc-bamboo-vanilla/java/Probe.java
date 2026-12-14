@@ -207,6 +207,7 @@ import net.minecraft.network.protocol.game.ClientboundSetBorderWarningDelayPacke
 import net.minecraft.network.protocol.game.ClientboundSetBorderWarningDistancePacket;
 import net.minecraft.network.protocol.game.ClientboundSetChunkCacheCenterPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundTakeItemEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
@@ -629,6 +630,9 @@ public final class Probe {
             "handleUpdateAttributes");
 
     private static final Map<String, Boolean> CHECKS = new LinkedHashMap<>();
+    // 迟到的观察者按其他客户端在起跳和滑翔时收到的速度核对配对包。
+    // Late observers check pairing against the velocity other clients saw on jumps and glides.
+    private static final Map<UUID, Vec3> PLAYER_MOVEMENT = new HashMap<>();
     /** 第一个玩家进来时世界还没改过，它的第一个区块一定要对一次光照的答案。 */
     private static volatile boolean flatLightChecked;
     private static volatile String statusMotd;
@@ -1099,6 +1103,7 @@ public final class Probe {
             section("late joiner", () -> {
                 await("join: " + LATE_PLAYER + " got the spawn chunks", JOIN_TIMEOUT_MILLIS, late::spawnChunksDone);
                 checkEditedChunks(kitten, mochi, late);
+                parkObserver(late, kitten, 0, -4);
             });
             section("commands", () -> commands(kitten, mochi, late));
             section("pushed player", () -> pushedPlayer(kitten, mochi));
@@ -4059,6 +4064,17 @@ public final class Probe {
             return values;
         }
 
+        // 多个观察者都停在出生点会互相推挤。各自站定，避免跨连接比较到不同刻的速度。
+        // Keep idle observers apart so pushes cannot change velocity between two clients' reads.
+        private void parkObserver(Join client, Join witness, int dx, int dz) throws IOException {
+            Vec3 at = client.position.add(dx, 0, dz);
+            client.moveTo(at, true);
+            await("pairing: " + client.player + " stands clear of spawn", () -> {
+                Remote remote = witness.remotes.get(client.entityId);
+                return remote != null && near(remote.position, at);
+            });
+        }
+
         /** 后来的玩家看到的区块要有之前所有的改动，方块实体也要在列表里。 */
         private void checkEditedChunks(Join first, Join second, Join late) throws IOException {
             await("late: the tab list holds three players", () -> late.tab.size() == 3);
@@ -4477,6 +4493,7 @@ public final class Probe {
         private void gamerules(Join op) throws IOException {
             Join visitor = connect(VISITOR, HumanoidArm.RIGHT, false);
             await("gamerules: the visitor got the spawn chunks", JOIN_TIMEOUT_MILLIS, visitor::spawnChunksDone);
+            parkObserver(visitor, op, 0, 4);
             visitor.gameRuleValuesArrived = false;
             visitor.gameModeParam = Float.NaN;
             visitor.send(new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.REQUEST_GAMERULE_VALUES));
@@ -5288,6 +5305,7 @@ public final class Probe {
                     newcomer::spawnChunksDone);
             await("worldborder: a later player got initialize_border",
                     () -> newcomer.initializeBorder != null);
+            parkObserver(newcomer, admin, -4, 0);
             ClientboundInitializeBorderPacket init = newcomer.initializeBorder;
             check("worldborder: initialize_border carries the current border",
                     init.getNewCenterX() == 20.5
@@ -6232,7 +6250,15 @@ public final class Probe {
             handlers.put("handleChunkBatchFinished",
                     value -> onBatchFinished((ClientboundChunkBatchFinishedPacket) value));
             handlers.put("handleSetEntityMotion", value -> {
-                if (((net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket) value).id() == entityId) selfMotionPackets++;
+                var packet = (ClientboundSetEntityMotionPacket) value;
+                if (packet.id() == entityId) {
+                    selfMotionPackets++;
+                } else {
+                    Remote remote = remotes.get(packet.id());
+                    if (remote != null && remote.type == EntityTypes.PLAYER) {
+                        PLAYER_MOVEMENT.put(remote.uuid, packet.movement());
+                    }
+                }
             });
             handlers.put("handleSetEntityData", value -> onEntityData((ClientboundSetEntityDataPacket) value));
             handlers.put("handleUpdateAttributes",
@@ -6467,6 +6493,7 @@ public final class Probe {
         private void onLogin(ClientboundLoginPacket packet) {
             var spawn = packet.commonPlayerSpawnInfo();
             entityId = packet.playerId();
+            PLAYER_MOVEMENT.remove(uuid);
             // 进服时 `PlayerList.placeNewPlayer` 也发一遍物品栏（容器 0），和换维度一样。
             // Joining, `PlayerList.placeNewPlayer` also sends the inventory (container 0), as a
             // dimension change does.
@@ -7074,7 +7101,14 @@ public final class Probe {
             }
             if (player) {
                 check("entity: add_entity comes after the tab entry", tab.containsKey(packet.getUUID()));
-                check("entity: no initial movement", packet.getMovement().equals(Vec3.ZERO));
+                Vec3 tracked = PLAYER_MOVEMENT.get(packet.getUUID());
+                if (tracked == null) {
+                    check("entity: no initial movement", packet.getMovement().equals(Vec3.ZERO),
+                            () -> describeAdd(packet));
+                } else {
+                    check("entity: pairing carries the last tracked player movement", packet.getMovement().equals(tracked),
+                            () -> describeAdd(packet) + ", last tracked movement " + tracked);
+                }
                 check("entity: data is zero", packet.getData() == 0);
             }
             remotes.put(packet.getId(), new Remote(packet));

@@ -82,6 +82,7 @@ impl Behaviour for Campfire {
         if item_is_tagged(ctx.item, item_tags::DOUSES_CAMPFIRES) && state.get(LIT) {
             // 官方的 `levelEvent(null, 1009, ...)` 在灭掉之前。
             world.level_event(1009, ctx.clicked_pos(), 0);
+            douse(world, ctx.clicked_pos(), Some(ctx.actor.uid));
             world.set_block_and_update(ctx.clicked_pos(), state.with(LIT, false));
             // `hurtAndBreak(1)` 在熄灭之后。1009 音效没有随机数。
             //
@@ -119,12 +120,28 @@ impl Behaviour for Campfire {
                 1.0,
                 1.0,
             );
+            douse(world, pos, None);
         }
         let doused = state.with(WATERLOGGED, true).with(LIT, false);
         world.set_block_and_update(pos, doused);
         world.schedule_fluid_tick(pos, fluid.fluid());
         true
     }
+}
+
+/// 官方 `CampfireBlock.douse(entity, ...)` 的服务端那一半：`gameEvent(entity, BLOCK_CHANGE,
+/// pos)`，只带源实体、不带方块状态。熄灭本身由调用方换状态。
+///
+/// The server half of vanilla `CampfireBlock.douse(entity, ...)`: `gameEvent(entity,
+/// BLOCK_CHANGE, pos)` with only the source entity and no block state. The caller changes
+/// the state.
+pub(crate) fn douse(world: &mut World, pos: BlockPos, source: Option<crate::entity::EntityUid>) {
+    world.game_event_with_entity(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        source,
+        None,
+    );
 }
 
 /// 官方 `useItemOn` 里 `CAMPFIRE_INPUT` 那一支。
@@ -153,7 +170,7 @@ fn place_food(state: BlockState, world: &mut World, ctx: &UseContext) -> Interac
     };
     let placed = world
         .with_block_entity::<CampfireEntity, _>(pos, |entity, world| {
-            entity.place_food(world, stack)
+            entity.place_food(world, stack, Some(ctx.actor.uid))
         })
         .unwrap_or(false);
     if !placed {

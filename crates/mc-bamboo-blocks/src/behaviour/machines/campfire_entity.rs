@@ -177,7 +177,16 @@ impl CampfireEntity {
     /// Vanilla `placeFood`. The recipe comes from `getRecipeFor`, not the cook-tick cache.
     ///
     /// The caller consumes the held stack. This keeps a count-1 copy.
-    pub fn place_food(&mut self, world: &mut World, stack: &ItemStack) -> bool {
+    /// `placeFood`：`source` 是放东西的实体，`BLOCK_CHANGE` 游戏事件以它为源。
+    ///
+    /// `placeFood`: `source` is the entity placing the food and the source of the
+    /// `BLOCK_CHANGE` game event.
+    pub fn place_food(
+        &mut self,
+        world: &mut World,
+        stack: &ItemStack,
+        source: Option<crate::entity::EntityUid>,
+    ) -> bool {
         self.materialize(block_entity_clock().saturating_sub(1));
         if stack.is_empty() {
             return false;
@@ -196,6 +205,15 @@ impl CampfireEntity {
         let mut placed = stack.clone();
         placed.count = 1;
         self.items[slot] = placed;
+        // `gameEvent(BLOCK_CHANGE, pos, Context.of(entity, state))`，然后 `markUpdated`。
+        // `gameEvent(BLOCK_CHANGE, pos, Context.of(entity, state))`, then `markUpdated`.
+        let state = world.block_state(self.pos);
+        world.game_event_at_block(
+            crate::game_event::GameEvent::BlockChange,
+            self.pos,
+            source,
+            Some(state),
+        );
         world.push_effect(Effect::CampfireChanged { pos: self.pos });
         set_changed(world, self.pos);
         true
@@ -240,6 +258,17 @@ impl CampfireEntity {
             // a result that `isItemEnabled` rejects.
             drop_item_stack(world, self.pos, &result);
             self.items[slot] = ItemStack::empty();
+            // 每烤好一格 `sendBlockUpdated`（合到最后一次）再 `gameEvent(BLOCK_CHANGE,
+            // Context.of(state))`，没有源实体。
+            // Each finished slot calls `sendBlockUpdated` (merged into the last one) and then
+            // `gameEvent(BLOCK_CHANGE, Context.of(state))` with no source entity.
+            let state = world.block_state(self.pos);
+            world.game_event_at_block(
+                crate::game_event::GameEvent::BlockChange,
+                self.pos,
+                None,
+                Some(state),
+            );
             finished = true;
         }
         if finished {
@@ -400,7 +429,7 @@ mod tests {
         let mut world = World::new(&mut level, &mut ticks);
         let placed = world
             .with_block_entity::<CampfireEntity, _>(POS, |entity, world| {
-                entity.place_food(world, &ItemStack::new(items::POTATO, 3))
+                entity.place_food(world, &ItemStack::new(items::POTATO, 3), None)
             })
             .expect("the placed campfire has an entity");
         assert!(placed);
@@ -411,6 +440,117 @@ mod tests {
         assert!(entity.items[1].is_empty());
         assert_eq!(entity.cooking_time[0], 600);
         assert_eq!(entity.progress[0], 0);
+    }
+
+    /// `placeFood` 以放东西的人为源、`cookTick` 每烤好一格无源，各发一次 `BLOCK_CHANGE`，
+    /// 上下文都是营火的方块状态。
+    ///
+    /// `placeFood` (sourced by the placer) and each finished slot in `cookTick` (no source)
+    /// emit `BLOCK_CHANGE` with the campfire's state as context.
+    #[test]
+    fn placing_and_finishing_food_emit_block_change() {
+        use crate::{LevelTables, game_event::GameEvent};
+
+        let mut level = TestLevel::new();
+        lit_campfire(&mut level);
+        LevelTables::game_event_listeners_mut(&mut level)
+            .unwrap()
+            .observed = Some(Vec::new());
+        let campfire = level.get(POS);
+        let mut ticks = BlockTicks::new();
+        {
+            let mut world = World::new(&mut level, &mut ticks);
+            world.with_block_entity::<CampfireEntity, _>(POS, |entity, world| {
+                assert!(entity.place_food(world, &ItemStack::new(items::POTATO, 1), Some(7)));
+                entity.set_item(1, ItemStack::new(items::BEEF, 1));
+                entity.set_data(0, 599);
+                entity.set_data(1, 599);
+                entity.set_data(4, 600);
+                entity.set_data(5, 600);
+            });
+            world.tick_block_entities();
+        }
+        let observed: Vec<_> = LevelTables::game_event_listeners_mut(&mut level)
+            .unwrap()
+            .observed
+            .take()
+            .unwrap()
+            .into_iter()
+            .map(|(event, _, ctx)| (event, ctx.source_entity, ctx.affected_state))
+            .collect();
+        assert_eq!(
+            observed,
+            vec![
+                (GameEvent::BlockChange, Some(7), Some(campfire)),
+                (GameEvent::BlockChange, None, Some(campfire)),
+                (GameEvent::BlockChange, None, Some(campfire)),
+            ]
+        );
+    }
+
+    /// `CampfireBlock.douse`：铲子灭火以玩家为源、进水灭火无源，各发一次不带方块状态的
+    /// `BLOCK_CHANGE`；已经灭了的营火进水不发。
+    ///
+    /// `CampfireBlock.douse`: a shovel (sourced by the player) and water (no source) each emit
+    /// one `BLOCK_CHANGE` without a block state; water into an unlit campfire emits nothing.
+    #[test]
+    fn dousing_emits_block_change() {
+        use crate::{LevelTables, game_event::GameEvent};
+
+        let observed = |level: &mut TestLevel| -> Vec<_> {
+            LevelTables::game_event_listeners_mut(level)
+                .unwrap()
+                .observed
+                .replace(Vec::new())
+                .unwrap()
+                .into_iter()
+                .map(|(event, _, ctx)| (event, ctx.source_entity, ctx.affected_state))
+                .collect()
+        };
+        let mut level = TestLevel::new();
+        lit_campfire(&mut level);
+        LevelTables::game_event_listeners_mut(&mut level)
+            .unwrap()
+            .observed = Some(Vec::new());
+        let mut ticks = BlockTicks::new();
+        let actor = actor_holding(items::IRON_SHOVEL);
+        let outcome = use_item_on_with_stack(
+            &mut level,
+            &mut ticks,
+            &actor,
+            Hand::Main,
+            &top_hit(POS),
+            &ItemStack::new(items::IRON_SHOVEL, 1),
+        );
+        assert_eq!(outcome.result, InteractionResult::Success);
+        assert!(!level.get(POS).get(LIT));
+        let shovel: Vec<_> = observed(&mut level)
+            .into_iter()
+            .filter(|(event, ..)| *event == GameEvent::BlockChange)
+            .collect();
+        assert_eq!(
+            shovel,
+            vec![(GameEvent::BlockChange, Some(actor.uid), None)]
+        );
+
+        let water = BlockState(blocks::WATER).fluid();
+        for (lit, expected) in [(true, 1), (false, 0)] {
+            let state = BlockState(blocks::CAMPFIRE).with(LIT, lit);
+            level.set(POS, state);
+            {
+                let mut world = World::new(&mut level, &mut ticks);
+                assert!(state.place_liquid(&mut world, POS, water));
+            }
+            let events = observed(&mut level);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| **event == (GameEvent::BlockChange, None, None))
+                    .count(),
+                expected,
+                "lit {lit}: {events:?}"
+            );
+        }
     }
 
     #[test]

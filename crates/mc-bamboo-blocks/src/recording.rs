@@ -894,7 +894,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::HurtPlayerBetween { .. } => 68,
         Effect::SleepInBed { .. } => 19,
         Effect::IgnitePlayer { .. } => 21,
-        Effect::LightningFirePlayer { .. } => 71,
+        Effect::LightningFirePlayer { .. } => 77,
         Effect::PlayerEffect { .. } => 22,
         Effect::AxolotlSupport { .. } => 72,
         Effect::HealPlayer { .. } => 23,
@@ -914,15 +914,16 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::RaidSetLeader { .. } => 36,
         Effect::Particles { .. } => 37,
         Effect::BlockParticles { .. } => 60,
-        Effect::Snowflake(_) => 70,
+        Effect::Snowflake(_) => 78,
         Effect::Firework { .. } => 38,
         Effect::SpearDismountPlayer { .. } => 61,
-        Effect::BoatBubbleEvent { .. } => 39,
+        Effect::BoatBubbleEvent { .. } => 80,
         Effect::ConstructBeacon { .. } => 40,
         Effect::ConduitChanged { .. } => 41,
+        Effect::ShelfChanged { .. } => 79,
         Effect::RunMinecartCommand(_) => 42,
         Effect::EntityEvent { .. } => 43,
-        Effect::TakeItemEntity { .. } => 60,
+        Effect::TakeItemEntity { .. } => 81,
         Effect::PushPlayerUp { .. } => 44,
         Effect::KillScore { .. } => 45,
         Effect::FallingBlockLanded { .. } => 76,
@@ -937,8 +938,8 @@ fn hash_effect(effect: &Effect) -> u64 {
         Effect::EnderDragonUpdated { .. } => 54,
         Effect::DragonRespawnTry => 59,
         Effect::EndPortalTransit { .. } => 58,
-        Effect::EndGatewayTransit { .. } => 59,
-        Effect::Advancement { .. } => 60,
+        Effect::EndGatewayTransit { .. } => 82,
+        Effect::Advancement { .. } => 83,
         Effect::ResolveThrownPickup { .. } => 62,
     };
     tag.hash(&mut hasher);
@@ -984,6 +985,7 @@ fn hash_effect(effect: &Effect) -> u64 {
         | Effect::PageTurned { pos }
         | Effect::CampfireChanged { pos }
         | Effect::ConduitChanged { pos }
+        | Effect::ShelfChanged { pos }
         | Effect::OpenCommandBlock { pos }
         | Effect::StructureBlockPlaced { pos }
         | Effect::TestBlockLog { pos } => pos.hash(&mut hasher),
@@ -1678,31 +1680,46 @@ impl LevelSideState for Recording<'_> {
         self.level.set_jukebox_playing(pos, playing);
     }
 
+    fn playing_jukeboxes(&self) -> Vec<(BlockPos, i64)> {
+        let value = self.level.playing_jukeboxes();
+        self.read(None, K_REDSTONE, (12_u8, &value));
+        value
+    }
+
+    fn set_jukebox_ticks(&mut self, pos: BlockPos, ticks: i64) {
+        self.redstone_write(Some(pos), 13, (13_u8, ticks));
+        self.level.set_jukebox_ticks(pos, ticks);
+    }
+
     fn is_test_block_powered(&self, pos: BlockPos) -> bool {
         let value = self.level.is_test_block_powered(pos);
-        self.read(Some(pos), K_REDSTONE, (2_u8, value));
-        self.guarded_read(ReadMethod::Redstone(Some(pos), 2), Some(pos), (2_u8, value));
+        self.read(Some(pos), K_REDSTONE, (14_u8, value));
+        self.guarded_read(
+            ReadMethod::Redstone(Some(pos), 14),
+            Some(pos),
+            (14_u8, value),
+        );
         value
     }
 
     fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
-        self.redstone_write(Some(pos), 2, (2_u8, powered));
+        self.redstone_write(Some(pos), 14, (14_u8, powered));
         self.level.set_test_block_powered(pos, powered);
     }
 
     fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
         let value = self.level.is_test_block_triggered(pos);
-        self.read(Some(pos), K_REDSTONE, (12_u8, value));
+        self.read(Some(pos), K_REDSTONE, (15_u8, value));
         self.guarded_read(
-            ReadMethod::Redstone(Some(pos), 12),
+            ReadMethod::Redstone(Some(pos), 15),
             Some(pos),
-            (12_u8, value),
+            (15_u8, value),
         );
         value
     }
 
     fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
-        self.redstone_write(Some(pos), 12, (12_u8, triggered));
+        self.redstone_write(Some(pos), 15, (15_u8, triggered));
         self.level.set_test_block_triggered(pos, triggered);
     }
 
@@ -1778,7 +1795,7 @@ impl LevelSideState for Recording<'_> {
     }
 
     fn forget_torch_toggles_before(&mut self, when: i64) {
-        self.redstone_write(None, 10, (10_u8, self.relative_time(when)));
+        self.redstone_write(None, 16, (16_u8, self.relative_time(when)));
         self.level.forget_torch_toggles_before(when);
     }
 
@@ -2271,6 +2288,11 @@ impl Level for Recording<'_> {
         self.level.sting_player_now(target);
     }
 
+    fn stick_arrow_in_player_now(&mut self, target: EntityUid) {
+        self.note_entities(54);
+        self.level.stick_arrow_in_player_now(target);
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,
@@ -2440,6 +2462,11 @@ impl Level for Recording<'_> {
     fn player_visibility_equipment(&self, uid: EntityUid) -> [Option<&ItemStack>; 8] {
         self.note_entities(5);
         self.level.player_visibility_equipment(uid)
+    }
+
+    fn player_hotbar(&self, uid: EntityUid) -> Option<[ItemStack; 9]> {
+        self.note_entities(5);
+        self.level.player_hotbar(uid)
     }
 
     fn brightness(&self, layer: LightLayer, pos: BlockPos) -> i32 {
@@ -3385,6 +3412,16 @@ impl Level for Recording<'_> {
         self.level.player_in_water_or_rain(player)
     }
 
+    fn player_section_order(&self, uid: EntityUid) -> u64 {
+        self.note_entities(20);
+        self.level.player_section_order(uid)
+    }
+
+    fn player_is_op(&self, uid: EntityUid) -> bool {
+        self.note_entities(20);
+        self.level.player_is_op(uid)
+    }
+
     fn player_sleeping(&self, uid: EntityUid) -> bool {
         self.note_entities(20);
         self.level.player_sleeping(uid)
@@ -3791,9 +3828,15 @@ impl Level for Recording<'_> {
         self.level.player_random_float_now(target)
     }
 
-    fn teleport_player_now(&mut self, target: EntityUid, position: mc_bamboo_core::Vec3) -> bool {
+    fn teleport_player_now(
+        &mut self,
+        target: EntityUid,
+        position: mc_bamboo_core::Vec3,
+        portal_cooldown: bool,
+    ) -> Option<crate::entity::thrown_egg::PearlTeleport> {
         self.note_entities(34);
-        self.level.teleport_player_now(target, position)
+        self.level
+            .teleport_player_now(target, position, portal_cooldown)
     }
 
     fn knock_back_player_now(
@@ -4279,6 +4322,48 @@ pub(crate) mod forwarding_tests {
             }
         }
         names
+    }
+
+    // 读、写各有独立的编号空间。检查录制时真正混进散列的标签，写入还要核对重放编号。
+    // Reads and writes have separate tag spaces. Check the actual hashed tags and replay ids.
+    #[test]
+    fn recording_tags_are_unique() {
+        let source = code_only(include_str!("recording.rs"));
+        let hash = block_after(&source, "fn hash_effect(");
+        let mut effects = BTreeSet::new();
+        for arm in block_after(hash, "let tag = match effect").split_terminator(',') {
+            if arm.trim().is_empty() {
+                continue;
+            }
+            let (name, tag) = arm.split_once("=>").unwrap();
+            let tag = tag.trim().trim_end_matches("_u8").parse::<u8>().unwrap();
+            assert!(effects.insert(tag), "duplicate effect tag {tag} at {name}");
+        }
+        assert!(!effects.is_empty());
+
+        let side = block_after(&source, "impl LevelSideState for Recording");
+        let mut reads = BTreeSet::new();
+        let mut writes = BTreeSet::new();
+        for name in top_level_fns(side) {
+            let body = block_after(side, &format!("fn {name}("));
+            let body = body.split_whitespace().collect::<String>();
+            if let Some((_, args)) = body.split_once("K_REDSTONE,(") {
+                let tag = args.split_once("_u8").unwrap().0.parse::<u8>().unwrap();
+                assert!(reads.insert(tag), "duplicate read tag {tag} at {name}");
+            }
+            if let Some((_, args)) = body.split_once("self.redstone_write(") {
+                let mut args = args.splitn(3, ',').skip(1);
+                let tag = args.next().unwrap().parse::<u8>().unwrap();
+                let value = args.next().unwrap().trim_start_matches('(');
+                assert_eq!(
+                    value.split_once("_u8").unwrap().0.parse::<u8>().unwrap(),
+                    tag,
+                    "{name}"
+                );
+                assert!(writes.insert(tag), "duplicate write tag {tag} at {name}");
+            }
+        }
+        assert!(!reads.is_empty() && !writes.is_empty());
     }
 
     /// 录制包装覆盖 `Level`、`LevelSideState`、`LevelEntities` 的每一个方法。trait 里新加

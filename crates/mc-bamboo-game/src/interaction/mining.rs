@@ -131,6 +131,19 @@ fn miner_of(level: &dyn Level, snapshot: &Snapshot) -> Miner {
     }
 }
 
+/// 逐刻读取正式挖掘路径的工具、落地、浸水和效果输入。
+/// Sample the mining path's tool, grounding, submersion and effect inputs each tick.
+#[cfg(feature = "oracle-samples")]
+pub(crate) fn speed_for_oracle(region: &mut Region, id: PlayerId, pos: BlockPos) -> Option<f32> {
+    let snapshot = snapshot(region, id)?;
+    let state = block_state(region, pos);
+    let (level, _) = region.block_level();
+    Some(block_mining::destroy_speed(
+        state.0,
+        miner_of(&level, &snapshot),
+    ))
+}
+
 /// 官方在 `incrementDestroyProgress` 里把进度换成裂纹阶段：`(int)(progress * 10.0F)`。
 fn crack_state(progress: f32) -> i32 {
     (progress * 10.0) as i32

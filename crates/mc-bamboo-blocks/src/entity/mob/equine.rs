@@ -25,6 +25,7 @@ mod death;
 mod goals;
 pub(super) mod horse;
 pub(super) mod interact;
+pub(crate) use interact::dispense_chest;
 pub(in crate::entity::mob) use interact::{equip_on_target, equippable, equipped_events};
 pub mod inventory;
 mod life;

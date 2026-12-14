@@ -98,7 +98,7 @@ pub fn resave_additional(id: &str, state: BlockState, raw: &Tag) -> Option<Resav
         "minecraft:trial_spawner" => (
             TrialSpawner::read(raw, state.get(TRIAL_SPAWNER_STATE), state.get(OMINOUS))
                 .additional(),
-            &[][..],
+            crate::behaviour::trial_spawner::TRIAL_SPAWNER_KEYS,
         ),
         "minecraft:sign" | "minecraft:hanging_sign" => (sign(raw), SIGN_OMIT),
         // 蜂巢由活方块实体读写；重存走同一条 `read` → `saveAdditional` 路径，

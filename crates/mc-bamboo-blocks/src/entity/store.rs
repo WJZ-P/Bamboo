@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicI32, AtomicI64, Ordering},
+        atomic::{AtomicI32, AtomicI64, AtomicU64, Ordering},
     },
 };
 
@@ -1594,6 +1594,7 @@ impl ChunkEntities {
 #[derive(Debug, Clone)]
 struct TakenSlot {
     row: usize,
+    section: i64,
     uuid: [u8; 16],
     mob_public: Option<Box<super::mob::MobPublic>>,
 }
@@ -1610,6 +1611,9 @@ struct TakenSlot {
 /// longer in the table, so it reads this record instead.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DepartedVehicle {
+    /// 离表前的脚底高度，用于乘客下车落位。
+    /// Feet height at removal for the passenger's dismount.
+    pub y: f64,
     /// 那时载具身上的效果（`getActiveEffects()` 的顺序）。杀死和丢弃（`KILLED` /
     /// `DISCARDED`）在 `LivingEntity.remove` 里先 `triggerOnDeathMobEffects` 清空效果，
     /// 再 `setRemoved`，所以只有卸载才留着。
@@ -1778,6 +1782,9 @@ fn same_box(a: &Aabb, b: &Aabb) -> bool {
 /// The few fields of a row that range queries filter on, see `EntityStore::boxes`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RowBox {
+    // 玩家和非玩家共用入段次序。岛拆合保留次序，借出再放回不算进段。
+    // Players and other entities share entry order across island splits and row checkouts.
+    section_order: u64,
     pub(crate) bounds: Aabb,
     pub(crate) uid: EntityUid,
     pub(crate) entity_type: i32,
@@ -1785,13 +1792,15 @@ pub(crate) struct RowBox {
 
 impl RowBox {
     const EMPTY: Self = Self {
+        section_order: 0,
         bounds: Aabb::new(0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         uid: EntityUid::MIN,
         entity_type: -1,
     };
 
-    fn of(public: &EntityPublic, bounds: Aabb) -> Self {
+    fn of(public: &EntityPublic, bounds: Aabb, section_order: u64) -> Self {
         Self {
+            section_order,
             bounds,
             uid: public.uid,
             entity_type: public.kind.entity_type(),
@@ -2348,6 +2357,7 @@ impl EntityStore {
         let row = *self.index.get(&uid)?;
         let entry = self.slots[row].take()?;
         let old_chunk = entry.public.chunk_position();
+        let old_y = entry.public.position.y.floor() as i32 >> 4;
         let old_type = entry.public.kind.type_index();
         let old_hard = is_hard_colliding(&entry.public);
         let old_sections = section_range(&self.cached_box(row, &entry.public));
@@ -2409,7 +2419,13 @@ impl EntityStore {
             self.grid_remove_range(row, old_sections);
             self.grid_insert_range(row, new_sections);
         }
-        self.boxes[row] = RowBox::of(&new.public, new_box);
+        let order = if old_chunk != new_chunk || old_y != new.public.position.y.floor() as i32 >> 4
+        {
+            next_section_order()
+        } else {
+            self.boxes[row].section_order
+        };
+        self.boxes[row] = RowBox::of(&new.public, new_box, order);
         self.slots[row] = Some(new);
         Some(result)
     }
@@ -2965,6 +2981,7 @@ impl EntityStore {
             "第 {row} 行记着的碰撞箱、uid 或类型和现在的不一样"
         );
         let old_chunk = entry.public.chunk_position();
+        let old_y = entry.public.position.y.floor() as i32 >> 4;
         let old_type = entry.public.kind.type_index();
         let old_hard = is_hard_colliding(&entry.public);
         let old_sections = section_range(&recorded.bounds);
@@ -3010,7 +3027,13 @@ impl EntityStore {
             self.grid_remove_range(row, old_sections);
             self.grid_insert_range(row, new_sections);
         }
-        self.boxes[row] = RowBox::of(&new.public, new_box);
+        let order = if old_chunk != new_chunk || old_y != new.public.position.y.floor() as i32 >> 4
+        {
+            next_section_order()
+        } else {
+            self.boxes[row].section_order
+        };
+        self.boxes[row] = RowBox::of(&new.public, new_box, order);
         self.slots[row] = Some(new);
     }
 
@@ -3055,7 +3078,7 @@ impl EntityStore {
         debug_assert_eq!(rows.len(), public.len());
         debug_assert_eq!(rows.len(), state.len());
         for ((row, public), state) in rows.iter().copied().zip(public).zip(state) {
-            self.replace_row(row, EntityRow { public, state }, true);
+            self.replace_row(row, EntityRow { public, state }, true, None);
         }
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
@@ -3309,18 +3332,18 @@ impl EntityStore {
         if !self.watched_sections.is_empty() {
             self.note_entity_change(row.public.bounding_box());
         }
-        self.insert_row_quietly(row);
+        self.insert_row_quietly(row, next_section_order());
     }
 
     /// 放进一行，不报告位置事件：岛的拆合只是换了张表，实体没有出现也没有动。
-    fn insert_row_quietly(&mut self, row: EntityRow) {
+    fn insert_row_quietly(&mut self, row: EntityRow, order: u64) {
         let row_index = self.allocate_slot();
         self.index_sub(row.public.uid, &row.public);
         self.index.insert(row.public.uid, row_index);
         self.chunk_index_add(row.public.uid, row.public.chunk_position());
         let bounds = row.public.bounding_box();
         self.grid_insert_range(row_index, section_range(&bounds));
-        self.boxes[row_index] = RowBox::of(&row.public, bounds);
+        self.boxes[row_index] = RowBox::of(&row.public, bounds, order);
         self.slots[row_index] = Some(row);
     }
 
@@ -3344,6 +3367,12 @@ impl EntityStore {
             "第 {row} 行记着的碰撞箱、uid 或类型和现在的不一样"
         );
         recorded.bounds
+    }
+
+    pub(crate) fn section_order(&self, uid: EntityUid) -> u64 {
+        self.index
+            .get(&uid)
+            .map_or(0, |&row| self.boxes[row].section_order)
     }
 
     /// 范围查询用：这一行记着的碰撞箱、uid 和类型。只对活行有意义，调用方访问时再核对槽位。
@@ -3518,6 +3547,7 @@ impl EntityStore {
         );
         let uuid = entry.public.uuid;
         let vehicle = entry.public.vehicle;
+        let vehicle_y = entry.public.position.y;
         let passengers = std::mem::take(&mut entry.public.passengers);
         let caravan = match &entry.public.kind {
             KindPublic::Mob(mob) => mob.equine.map(|e| e.caravan),
@@ -3543,7 +3573,7 @@ impl EntityStore {
         self.grid_remove_range(row, sections);
         self.free.push(row);
         self.release_uuid(uuid, uid);
-        self.cut_departed_links(uid, vehicle, &passengers, caravan, effects);
+        self.cut_departed_links(uid, vehicle_y, vehicle, &passengers, caravan, effects);
     }
 
     /// [`Self::with_mut`] 的回调把实体标成 removed：这一行当场离表。行已经从槽位里
@@ -3599,7 +3629,14 @@ impl EntityStore {
             .mob()
             .and_then(|mob| mob.equine.as_ref())
             .map(|equine| equine.caravan);
-        self.cut_departed_links(uid, entity.vehicle, &entity.passengers, caravan, Vec::new());
+        self.cut_departed_links(
+            uid,
+            entity.position.y,
+            entity.vehicle,
+            &entity.passengers,
+            caravan,
+            Vec::new(),
+        );
         if let Some(log) = &mut self.departure_log {
             log.push(entity.clone());
         }
@@ -3661,6 +3698,7 @@ impl EntityStore {
     fn cut_departed_links(
         &mut self,
         uid: EntityUid,
+        y: f64,
         vehicle: Option<EntityUid>,
         passengers: &crate::entity::riding::Passengers,
         caravan: Option<super::mob::equine::caravan::Links>,
@@ -3697,6 +3735,7 @@ impl EntityStore {
             self.note_departed_vehicle(
                 uid,
                 DepartedVehicle {
+                    y,
                     effects,
                     passengers: passengers.to_vec(),
                 },
@@ -3783,7 +3822,7 @@ impl EntityStore {
 
     /// [`Self::take_row`] 的另一半：原样插入一张新表，不分配新 ID、不取新种子。
     pub fn insert_row_preserving(&mut self, row: super::EntityRow) {
-        self.insert_row_quietly(row);
+        self.insert_row_quietly(row, next_section_order());
     }
 
     /// 离开维度时取出实体并释放身份。 / Remove an entity and release its dimension claim.
@@ -3824,6 +3863,7 @@ impl EntityStore {
             TakenSlot {
                 row,
                 uuid: entity.uuid,
+                section: home_section_key(entity.position),
                 mob_public,
             },
         );
@@ -3844,6 +3884,7 @@ impl EntityStore {
             TakenSlot {
                 row,
                 uuid: entry.public.uuid,
+                section: home_section_key(entry.public.position),
                 mob_public,
             },
         );
@@ -3888,15 +3929,15 @@ impl EntityStore {
                 false
             });
         }
-        let (row, mob_public) = match self.taken.remove(&uid) {
+        let (row, mob_public, section) = match self.taken.remove(&uid) {
             Some(slot) => {
                 // 取出期间（对拍夹具的整行修改）换了身份时，登记表跟着换。
                 // A changed identity while taken (an oracle fixture's whole-row edit)
                 // moves the registry claim.
                 self.follow_uuid_change(slot.uuid, &mut entity);
-                (slot.row, slot.mob_public)
+                (slot.row, slot.mob_public, Some(slot.section))
             }
-            None => (self.allocate_slot(), None),
+            None => (self.allocate_slot(), None, None),
         };
         let split = entity.split_reusing(mob_public);
         if let Some(before) = self.taken_snapshots.remove(&uid) {
@@ -3905,7 +3946,7 @@ impl EntityStore {
                 self.note_entity_change(after.0);
             }
         }
-        self.replace_row(row, split, false);
+        self.replace_row(row, split, false, section);
         self.index_sub_from_row(uid, row);
         self.index.insert(uid, row);
         if let Some(chunk) = self.slots[row]
@@ -3916,7 +3957,7 @@ impl EntityStore {
         }
     }
 
-    fn replace_row(&mut self, row: usize, new: EntityRow, note: bool) {
+    fn replace_row(&mut self, row: usize, new: EntityRow, note: bool, taken_section: Option<i64>) {
         let old = self.slots[row].take();
         // 这一行在主索引里（uid 指向的就是这一行）。行和 uid 一一对应，所以和「有没有哪个
         // uid 指向这一行」是一回事，只是不用扫整张索引。
@@ -3965,7 +4006,14 @@ impl EntityStore {
             }
             self.grid_insert_range(row, new_sections);
         }
-        self.boxes[row] = RowBox::of(&new.public, new_box);
+        let section =
+            taken_section.or_else(|| old.as_ref().map(|e| home_section_key(e.public.position)));
+        let order = if section == Some(home_section_key(new.public.position)) {
+            self.boxes[row].section_order
+        } else {
+            next_section_order()
+        };
+        self.boxes[row] = RowBox::of(&new.public, new_box, order);
         self.slots[row] = Some(new);
     }
 
@@ -4628,7 +4676,7 @@ impl EntityStore {
             self.chunk_index_remove(uid, entry.public.chunk_position());
             self.grid_remove(row, &entry.public);
             self.free.push(row);
-            out.insert_row_quietly(entry);
+            out.insert_row_quietly(entry, self.boxes[row].section_order);
         }
         // 寻路阶段里属于搬走生物的请求、结果和失败计数跟着走。
         let moved_set: BTreeSet<EntityUid> = moved.iter().copied().collect();
@@ -4709,7 +4757,7 @@ impl EntityStore {
         for row in rows {
             let entry = other.slots[row].take().expect("indexed row is live");
             debug_assert!(!self.index.contains_key(&entry.public.uid), "实体 ID 重复");
-            self.insert_row_quietly(entry);
+            self.insert_row_quietly(entry, other.boxes[row].section_order);
         }
         self.pearl_events.append(&mut other.pearl_events);
         self.destroyed_holders.append(&mut other.destroyed_holders);
@@ -5057,6 +5105,13 @@ fn note_grid_rows_read(count: usize) {
     let _ = count;
 }
 
+/// 与玩家共享的入段序号。只在加入或跨段时取号，不占用实体编号。
+/// Allocate a shared order only on admission or a section change, without consuming entity ids.
+pub fn next_section_order() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// 实体脚下方块所在段的排序键。 / The section order key of the entity's feet.
 pub fn home_section_key(position: Vec3) -> i64 {
     let block = BlockPos::containing(position);
@@ -5132,6 +5187,45 @@ mod tests {
             original.remaining_fire_ticks = 5;
             assert_eq!(original.clone().split().into_entity(), original);
         }
+    }
+
+    #[test]
+    fn piston_section_order_only_changes_on_entry_and_survives_island_transfer() {
+        let mut store = EntityStore::new();
+        let at = Vec3::new(0.1, 64.0, 0.5);
+        let [a, b] =
+            [1, 2].map(|count| store.spawn(Entity::ground_item(at, ItemStack::new(1, count))));
+        let first = store.section_order(a);
+        assert!(first < store.section_order(b));
+        store.with_mut(a, |e| e.position.x = 0.5);
+        let entity = store.take(a).unwrap();
+        store.put(entity);
+        assert_eq!(store.section_order(a), first);
+
+        for y in [63.999, 64.0] {
+            let mut entity = store.take(a).unwrap();
+            entity.position.y = y;
+            store.put(entity);
+        }
+        assert!(store.section_order(b) < store.section_order(a));
+        for x in [-0.1, 0.1] {
+            let mut entity = store.get(b).unwrap();
+            entity.position.x = x;
+            store.publish_entity(store.index[&b], entity);
+        }
+        assert!(store.section_order(a) < store.section_order(b));
+        for z in [16.0, 0.5] {
+            store.with_mut(a, |e| e.position.z = z);
+        }
+        let order = [store.section_order(a), store.section_order(b)];
+        assert!(order[0] > order[1]);
+        let split = store
+            .split_off(&BTreeSet::from([ChunkPos::new(0, 0)]), 7)
+            .unwrap();
+        assert_eq!([split.section_order(a), split.section_order(b)], order);
+        store.absorb(split);
+        assert_eq!([store.section_order(a), store.section_order(b)], order);
+        assert_eq!(store.ids(), [a, b]);
     }
 
     #[test]

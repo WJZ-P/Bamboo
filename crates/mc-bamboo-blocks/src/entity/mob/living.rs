@@ -233,6 +233,9 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.spear_charge.is_some() && !me.removed {
         super::spear::use_tick(me, mob, ctx);
     }
+    // `LivingEntity.tick`：先箭后蜂针，各自按 `20 * (30 - 根数)` 刻掉一根。
+    // `LivingEntity.tick`: arrows then stingers, each dropping one per `20 * (30 - count)`.
+    mob.arrows.tick();
     mob.stingers.tick();
     detect_equipment_updates(me, mob, ctx);
     // `LivingEntity.tick`：睡在床上但床没了时立刻起床。
@@ -287,9 +290,11 @@ fn tick_mob(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, plan: Throt
     if mob.mob_type.climbs_walls() && !me.removed {
         super::spider::tick(me, mob);
     }
-    // `AbstractNautilus.tick` 在 `super.tick()` 之后：冲刺冷却、气泡取数。
-    // `AbstractNautilus.tick` runs after `super.tick()`: dash cooldown and bubbles.
+    // `AbstractNautilus.tick` 在 `super.tick()` 之后：给骑手续鹦鹉螺之息、冲刺冷却、气泡取数。
+    // `AbstractNautilus.tick` runs after `super.tick()`: the rider's breath of the
+    // nautilus, the dash cooldown and bubbles.
     if super::nautilus::is_nautilus(mob.mob_type) && !me.removed {
+        super::nautilus::apply_effects(me, ctx);
         super::nautilus::tick(me, mob);
     }
     // `tickHeadTurn` → `Mob` 改成 `BodyRotationControl.clientTick`。
@@ -538,18 +543,19 @@ pub(crate) fn is_alive(me: &Entity, mob: &Mob) -> bool {
 /// 控制坐骑的玩家两手都能持控制物品。 / Either hand can hold the mount's steering item.
 fn rider_movement(kind: MobType, uid: EntityUid, ctx: &dyn EntityCtx) -> Option<Vec3> {
     let rider = ctx.player(uid)?;
+    rider_can_steer(kind, [rider.main_hand, rider.off_hand]).then_some(rider.combat.known_movement)
+}
+
+/// 已满足鞍具和座位条件时，控制者的手持物是否允许操纵这种坐骑。
+/// Check held items after the saddle and seat requirements for this mount are met.
+pub fn rider_can_steer(kind: MobType, hands: [i32; 2]) -> bool {
     let stick = match kind {
         MobType::Pig => mc_bamboo_data::items::CARROT_ON_A_STICK,
         MobType::Strider => mc_bamboo_data::items::WARPED_FUNGUS_ON_A_STICK,
-        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => {
-            return Some(rider.combat.known_movement);
-        }
-        kind if kind.is_equine() => return Some(rider.combat.known_movement),
-        _ => return None,
+        MobType::HappyGhast | MobType::Nautilus | MobType::ZombieNautilus => return true,
+        _ => return kind.is_equine(),
     };
-    [rider.main_hand, rider.off_hand]
-        .contains(&stick)
-        .then_some(rider.combat.known_movement)
+    hands.contains(&stick)
 }
 
 /// 活坐骑的 `getKnownMovement` 优先读控制者最近上报的位移。
@@ -1013,18 +1019,18 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
                 .block_state(eye)
                 .is(mc_bamboo_data::blocks::BUBBLE_COLUMN)
         {
-            // `#undead` 和水生生物都在 `#can_breathe_under_water` 里，水呼吸效果同理不消耗
-            // 空气，反而按官方补气；海豚 / 美西螈的最大氧气和补气方式按类型分派。
-            // `#undead` and aquatic mobs are in `#can_breathe_under_water`, and the
-            // water-breathing effect refills air as vanilla does; dolphins and axolotls
-            // override the max and refill by kind.
+            // `#undead` 和水生生物都在 `#can_breathe_under_water` 里；`hasWaterBreathing`
+            // 的三种效果同样不耗空气。不耗空气时按 `shouldEffectsRefillAirsupply` 补气
+            // （只有鹦鹉螺之息就停住不补）；海豚 / 美西螈的最大氧气和补气方式按类型分派。
+            // `#undead` and aquatic mobs are in `#can_breathe_under_water`; the three
+            // `hasWaterBreathing` effects also spare the air. Without air loss the air refills
+            // per `shouldEffectsRefillAirsupply` (breath of the nautilus alone holds it);
+            // dolphins and axolotls override the max and refill by kind.
             let can_breathe = mob.mob_type.can_breathe_under_water()
-                || mob
-                    .effects
-                    .has(mc_bamboo_data::registries::mob_effect::WATER_BREATHING);
+                || super::effects::has_water_breathing(&mob.effects);
             let max_air = mob.mob_type.max_air_supply();
             if can_breathe {
-                if mob.air_supply < max_air {
+                if mob.air_supply < max_air && super::effects::effects_refill_air(&mob.effects) {
                     mob.air_supply = mob.mob_type.increase_air_supply(mob.air_supply);
                 }
             } else {
@@ -1049,6 +1055,18 @@ fn mob_base_tick(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) -> boo
                         2.0,
                     );
                 }
+            }
+            // 同一支里 `isPassenger() && getVehicle().dismountsUnderwater()`：载具在
+            // `#dismounts_underwater`（马科、猪、蜘蛛、鸡等）里就 `stopRiding`。
+            // In the same branch, `isPassenger() && getVehicle().dismountsUnderwater()`: a
+            // vehicle in `#dismounts_underwater` (equines, pigs, spiders, chickens...) is left.
+            if let Some(vehicle) = me.vehicle
+                && ctx.other(vehicle).is_some_and(|public| {
+                    matches!(&public.kind, crate::entity::KindPublic::Mob(ridden)
+                        if ridden.mob_type.dismounts_underwater())
+                })
+            {
+                ctx.emit(crate::entity::ctx::Command::MobStopRiding, me);
             }
         } else if mob.air_supply < mob.mob_type.max_air_supply() {
             mob.air_supply = mob.mob_type.increase_air_supply(mob.air_supply);
@@ -1578,6 +1596,30 @@ pub(crate) fn play_sound(me: &Entity, mob: &mut Mob, sound: &'static str, volume
         position: me.position,
         hostile: mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob),
         seed: None,
+    });
+}
+
+/// [`play_sound`] 放一个内联音效（自定义可消耗物品的 `sound` 不在注册表里时）。
+///
+/// [`play_sound`] for an inline sound event (a custom consumable `sound` outside the
+/// registry).
+pub(crate) fn play_inline_sound(
+    me: &Entity,
+    mob: &mut Mob,
+    event: &mc_bamboo_protocol::components::value::SoundEvent,
+    volume: f32,
+    pitch: f32,
+) {
+    if mob.silent {
+        return;
+    }
+    mob.events.push(MobEvent::InlineSound {
+        location: event.location.clone(),
+        fixed_range: event.fixed_range,
+        volume,
+        pitch,
+        position: me.position,
+        hostile: mob.mob_type.sound_is_hostile() || super::rabbit::is_evil(mob),
     });
 }
 
@@ -3765,7 +3807,7 @@ impl PushTeams {
     /// 对方在 `their` 队时推不推得动。
     ///
     /// Whether an entity in team `their` can be pushed.
-    fn allows(&self, their: Option<u32>, view: &dyn BlockView) -> bool {
+    pub(in crate::entity) fn allows(&self, their: Option<u32>, view: &dyn BlockView) -> bool {
         if !self.restricted {
             return true;
         }
@@ -3835,6 +3877,170 @@ mod wither_immunity_tests {
             let mob = entity.kind.mob_mut().expect("a mob");
             assert_eq!(add_effect(mob, effect.clone()), taken, "{kind:?}");
             assert_eq!(mob.effects.has(effect.effect), taken, "{kind:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod water_breathing_tests {
+    use mc_bamboo_core::{BlockPos, Vec3};
+    use mc_bamboo_data::{blocks, registries::mob_effect};
+
+    use crate::{
+        BlockState, BlockTicks, World,
+        entity::{
+            Entity,
+            mob::{MobType, effects::EffectInstance},
+        },
+        testing::TestLevel,
+    };
+
+    /// 一头不动的猪泡在水里，挂上 `effects` 从 100 点氧气起跑一刻，返回剩下的氧气。
+    fn air_after_one_tick(effects: &[i32]) -> i32 {
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for y in 63..=67 {
+                for z in -2..=2 {
+                    level.set(BlockPos::new(x, y, z), BlockState(blocks::WATER));
+                }
+            }
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut pig = Entity::by_mob_type(MobType::Pig, Vec3::new(0.5, 64.0, 0.5));
+        pig.with_mob(|_, mob| {
+            mob.no_ai = true;
+            mob.air_supply = 100;
+            for &effect in effects {
+                assert!(super::add_effect(mob, EffectInstance::new(effect, 100)));
+            }
+        });
+        let pig = world.spawn_entity(pig);
+        world.tick_entities();
+        world
+            .entity(pig)
+            .and_then(|entity| Some(entity.kind.mob()?.air_supply))
+            .expect("猪还在")
+    }
+
+    /// `MobEffectUtil.hasWaterBreathing` 的三种效果都不耗氧气；不耗时补不补看
+    /// `shouldEffectsRefillAirsupply`：只有鹦鹉螺之息就停在原处。
+    ///
+    /// All three `hasWaterBreathing` effects spare the air; whether it refills follows
+    /// `shouldEffectsRefillAirsupply`, so breath of the nautilus alone holds it.
+    #[test]
+    fn every_water_breathing_effect_spares_the_air() {
+        assert_eq!(air_after_one_tick(&[]), 99);
+        assert_eq!(air_after_one_tick(&[mob_effect::WATER_BREATHING]), 104);
+        assert_eq!(air_after_one_tick(&[mob_effect::CONDUIT_POWER]), 104);
+        assert_eq!(
+            air_after_one_tick(&[mob_effect::BREATH_OF_THE_NAUTILUS]),
+            100
+        );
+        assert_eq!(
+            air_after_one_tick(&[
+                mob_effect::BREATH_OF_THE_NAUTILUS,
+                mob_effect::CONDUIT_POWER
+            ]),
+            104
+        );
+    }
+
+    /// 僵尸骑蜘蛛跑一刻，返回僵尸还骑着没有；`water` 为真时整片泡在水里。
+    fn still_riding_after_one_tick(water: bool) -> bool {
+        let mut level = TestLevel::new();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+                if water {
+                    for y in 64..=68 {
+                        level.set(BlockPos::new(x, y, z), BlockState(blocks::WATER));
+                    }
+                }
+            }
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut spider = Entity::by_mob_type(MobType::Spider, Vec3::new(0.5, 64.0, 0.5));
+        spider.with_mob(|_, mob| mob.no_ai = true);
+        let spider = world.spawn_entity(spider);
+        let mut zombie = Entity::by_mob_type(MobType::Zombie, Vec3::new(0.5, 64.0, 0.5));
+        zombie.with_mob(|_, mob| mob.no_ai = true);
+        let zombie = world.spawn_entity(zombie);
+        assert!(world.start_riding(zombie, spider));
+        world.tick_entities();
+        world.entity(zombie).expect("僵尸还在").vehicle.is_some()
+    }
+
+    /// `LivingEntity.baseTick`：眼睛进水（不是气泡柱）、载具在 `#dismounts_underwater`
+    /// 里（蜘蛛在）就 `stopRiding`；僵尸能在水下呼吸也一样下来。岸上照骑。
+    ///
+    /// `LivingEntity.baseTick`: eyes under water (not a bubble column) on a vehicle in
+    /// `#dismounts_underwater` (spiders are) means `stopRiding`, even for a zombie that
+    /// breathes under water. On land the rider stays.
+    #[test]
+    fn a_rider_leaves_a_dismounts_underwater_vehicle_in_water() {
+        assert!(MobType::Spider.dismounts_underwater());
+        assert!(!MobType::SkeletonHorse.dismounts_underwater());
+        assert!(still_riding_after_one_tick(false));
+        assert!(!still_riding_after_one_tick(true));
+    }
+}
+
+#[cfg(test)]
+mod death_use_tests {
+    use super::die;
+    use crate::{
+        entity::{
+            Entity,
+            ctx::PreciseCtx,
+            mob::{DamageKind, DamageSource, Mob, MobType},
+        },
+        game_event::GameEvent,
+    };
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
+
+    /// `LivingEntity.die` 的 `stopUsingItem()`：拉着弓死去的骷髅先发 `ITEM_INTERACT_FINISH`
+    /// 再发 `ENTITY_DIE`，使用位清掉；没在用的骷髅只发 `ENTITY_DIE`。
+    ///
+    /// `stopUsingItem()` in `LivingEntity.die`: a skeleton dying mid-draw emits
+    /// `ITEM_INTERACT_FINISH` ahead of `ENTITY_DIE` and clears the using bit; an idle one
+    /// only emits `ENTITY_DIE`.
+    #[test]
+    fn dying_while_drawing_a_bow_stops_using_it() {
+        for drawing in [true, false] {
+            let mut level = crate::testing::TestLevel::new();
+            level.enable_game_event_log();
+            let mut ticks = crate::BlockTicks::default();
+            let mut me = Entity::by_mob_type(MobType::Skeleton, Vec3::new(0.5, 64.0, 0.5));
+            let mut mob = Mob::new(MobType::Skeleton);
+            mob.equipment
+                .set(EquipmentSlot::MainHand, ItemStack::new(items::BOW, 1));
+            mob.using_item_flags = u8::from(drawing);
+            {
+                let mut world = crate::World::new(&mut level, &mut ticks);
+                let mut ctx = PreciseCtx::new(&mut world, me.id);
+                die(
+                    &mut me,
+                    &mut mob,
+                    &mut ctx,
+                    DamageSource::environment(DamageKind::Generic),
+                );
+            }
+            let events: Vec<_> = level
+                .take_game_event_log()
+                .into_iter()
+                .map(|(event, _, _)| event)
+                .collect();
+            let expected = if drawing {
+                vec![GameEvent::ItemInteractFinish, GameEvent::EntityDie]
+            } else {
+                vec![GameEvent::EntityDie]
+            };
+            assert_eq!(events, expected, "drawing {drawing}");
+            assert_eq!(mob.using_item_flags & 1, 0);
         }
     }
 }
@@ -3914,8 +4120,8 @@ pub(crate) fn public_team(other: &crate::EntityPublic, view: &dyn BlockView) -> 
     }
 }
 
-/// 玩家在自己的 aiStep 里推开碰撞盒相交的生物。
-/// Push intersecting mobs during the player's own aiStep.
+/// 玩家在自己的移动后推挤相交的生物和船，受力位置是临时落点。
+/// Push intersecting mobs and boats at the player's temporary travel endpoint.
 pub fn push_mobs_from_player(
     world: &mut crate::World,
     player: EntityUid,
@@ -3923,6 +4129,7 @@ pub fn push_mobs_from_player(
     bounds: crate::Aabb,
     vehicle: Option<EntityUid>,
     team: Option<u32>,
+    pushable: bool,
 ) {
     let mut pushes = Vec::new();
     {
@@ -3935,35 +4142,47 @@ pub fn push_mobs_from_player(
             bounds,
             if cap == 0 { usize::MAX } else { cap },
             &mut |other| {
-                let KindPublic::Mob(mob) = &other.kind else {
-                    return false;
-                };
                 if other.removed
-                    || !other.passengers.is_empty()
-                    || mob.no_physics
-                    || mob.mob_type == super::MobType::Shulker
+                    || !matches!(other.kind, KindPublic::Mob(_) | KindPublic::Boat(_))
                     || !crate::entity::minecart::is_pushable(other, view)
                     || !teams.allows_entity(other, view)
                     || root_vehicle(other.uid, other.vehicle, &ctx) == root
                 {
                     return false;
                 }
+                match &other.kind {
+                    KindPublic::Mob(mob)
+                        if mob.no_physics || mob.mob_type == super::MobType::Shulker =>
+                    {
+                        return true;
+                    }
+                    KindPublic::Boat(_) if bounds.min_y > other.bounding_box().min_y => {
+                        return true;
+                    }
+                    _ => {}
+                }
                 if let Some((dx, dz)) = push_amount(other.position, position) {
-                    pushes.push((other.uid, Vec3::new(-dx, 0.0, -dz)));
+                    pushes.push((other.uid, Vec3::new(dx, 0.0, dz)));
                 }
                 true
             },
         );
     }
-    for (uid, velocity) in pushes {
+    for (uid, impulse) in pushes {
+        let mut contact = false;
         world.with_entity_mut(uid, &mut |entity| {
-            entity.with_mob(|entity, mob| {
-                if !is_sleeping_for_push(mob) {
-                    entity.delta = entity.delta.add(velocity);
-                    mob.needs_sync = true;
-                }
-            });
+            if entity.kind.mob().is_some_and(is_sleeping_for_push) {
+                return;
+            }
+            contact = true;
+            if entity.passengers.is_empty() {
+                entity.delta = entity.delta.subtract(impulse);
+                entity.with_mob(|_, mob| mob.needs_sync = true);
+            }
         });
+        if contact && pushable {
+            world.push_player(player, impulse);
+        }
     }
 }
 
@@ -4054,13 +4273,10 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         }
         false
     });
-    // `getPushableEntities` 也收玩家（旁观者除外）；玩家那一侧的推力服务端不生效，
-    // 这里只算生物自己被推开的那一半。跳过自己的乘客和这一刻刚甩掉的骑手。
-    // Players count as pushable too (not spectators); only the mob's half applies.
+    // 跳过自己的乘客和这一刻刚甩掉的骑手。
     // Skip own passengers and a rider just ejected this tick.
     let ejected = mob.ejected_passenger.take();
     let mut players = Vec::new();
-    let mut pushed_players = Vec::new();
     ctx.blocks().for_each_player(&mut |player| {
         if player.alive
             && !player.spectator
@@ -4070,8 +4286,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
             && !ctx.blocks().player_on_climbable(player)
             && teams.allows(player.team, ctx.blocks())
         {
-            players.push(player.position);
-            pushed_players.push((player.uid, player.position));
+            players.push((player.uid, player.position));
         }
     });
     // `maxEntityCramming` 的伤害判定用的是**没截断**的名单：Paper 的
@@ -4117,7 +4332,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     // `Warden.doPush` runs before the pushes, in the entity-then-player iteration order.
     if mob.mob_type == super::MobType::Warden {
         let mut pushed: Vec<_> = others.iter().map(|(uid, pos)| (*uid, *pos)).collect();
-        pushed.extend_from_slice(&pushed_players);
+        pushed.extend_from_slice(&players);
         super::warden_ai::do_push(me, mob, &pushed, ctx);
     }
     // `Entity.push(Entity)` 只有 `!entity.isVehicle()` 才推得动自己这一半；载具和它的
@@ -4146,7 +4361,7 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
         });
     // `Parrot.doPush` 碰到玩家直接返回：鹦鹉不被玩家推开。
     // `Parrot.doPush` returns early for players: a parrot is not pushed away from them.
-    let pushed_by_players = pushable_self && mob.mob_type != super::MobType::Parrot;
+    let touches_players = mob.mob_type != super::MobType::Parrot;
     // 玩家排在生物后面（官方先实体后玩家）；上限只保留前面的名额。
     let mut handled = 0;
     // `IronGolem.doPush` 在挤压伤害那次取数之后、逐个推开时取 `nextInt(20)`；
@@ -4157,15 +4372,22 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     for (uid, public) in golem_pushed.iter().take(golem_limit) {
         super::iron_golem::do_push(me, mob, public, *uid);
     }
-    for position in players {
+    for (uid, position) in players {
         if handled >= remaining {
             break;
         }
-        if pushed_by_players && let Some((dx, dz)) = push_amount(position, me.position) {
-            me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
-            // `Entity.push(Entity)` 推开自己那一半时也置 `needsSync`。
-            // The self half of `Entity.push(Entity)` also sets `needsSync`.
-            mob.needs_sync = true;
+        if touches_players && let Some((dx, dz)) = push_amount(position, me.position) {
+            ctx.emit(
+                Command::ContactPush {
+                    target: uid,
+                    push: Vec3::new(-dx, 0.0, -dz),
+                },
+                me,
+            );
+            if pushable_self {
+                me.delta = me.delta.add(Vec3::new(dx, 0.0, dz));
+                mob.needs_sync = true;
+            }
         }
         handled += 1;
     }
@@ -4217,7 +4439,8 @@ fn push_entities(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
 }
 
 /// `Entity.push(Entity)` 的数学部分：返回推开的水平量。
-pub(crate) fn push_amount(from: Vec3, to: Vec3) -> Option<(f64, f64)> {
+/// The horizontal impulse in an entity collision.
+pub fn push_amount(from: Vec3, to: Vec3) -> Option<(f64, f64)> {
     let mut dx = to.x - from.x;
     let mut dz = to.z - from.z;
     let mut max = dx.abs().max(dz.abs());
@@ -4339,6 +4562,24 @@ pub(crate) fn hurt_server(
                 },
                 me,
             );
+        }
+        // 吞着方块时 `#sulfur_cube_with_block_immune_to` 里的伤害（箭、近战、摔落、爆炸……）
+        // 不掉血，只照 `dealDefaultKnockback` 击退（`#no_knockback` 的不退），并返回真。
+        // While holding a block, damage in `#sulfur_cube_with_block_immune_to` (arrows, melee,
+        // falls, explosions...) deals nothing; it only knocks back through
+        // `dealDefaultKnockback` (not for `#no_knockback`) and returns true.
+        if super::sulfur_cube::has_body_item(mob)
+            && source
+                .kind
+                .in_tag("minecraft:sulfur_cube_with_block_immune_to")
+        {
+            if !source.kind.no_knockback() {
+                let (dx, dz) = source
+                    .knockback_direction(me.position)
+                    .unwrap_or((0.0, 0.0));
+                knockback(me, mob, f64::from(0.4_f32), dx, dz);
+            }
+            return true;
         }
     }
     // `WitherBoss.hurtServer`：半血护甲弹箭、无敌期、亡灵攻击者一律无效；
@@ -4806,7 +5047,60 @@ pub(super) fn apply_consume_effect(
                 *directional_particles,
             );
         }
-        ConsumeEffect::RemoveEffects { .. } | ConsumeEffect::PlaySound { .. } => {}
+        // `RemoveStatusEffectsConsumeEffect`：集合里每个效果各 `removeEffect` 一次。
+        // `RemoveStatusEffectsConsumeEffect`: `removeEffect` for each effect in the set.
+        ConsumeEffect::RemoveEffects { effects } => {
+            use mc_bamboo_protocol::components::cursor::HolderSet;
+            match effects {
+                HolderSet::Ids(ids) => {
+                    for &effect in ids {
+                        remove_effect(mob, effect);
+                    }
+                }
+                HolderSet::Tag(name) => {
+                    let total = mc_bamboo_data::registries::mob_effect::TOTAL;
+                    for effect in 0..i32::try_from(total).unwrap_or(0) {
+                        if mc_bamboo_data::in_tag("minecraft:mob_effect", name, effect) {
+                            remove_effect(mob, effect);
+                        }
+                    }
+                }
+            }
+        }
+        // `PlaySoundConsumeEffect`：`level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)`，在方块中心；内联音效按标识符和固定范围原样发。
+        // `PlaySoundConsumeEffect`: `level.playSound(null, blockPosition(), sound,
+        // getSoundSource(), 1, 1)` at the block centre; inline sounds go out by identifier and
+        // fixed range.
+        ConsumeEffect::PlaySound { sound } => {
+            use mc_bamboo_protocol::components::cursor::Holder;
+            let block = me.block_position();
+            let position = Vec3::new(
+                f64::from(block.x) + 0.5,
+                f64::from(block.y) + 0.5,
+                f64::from(block.z) + 0.5,
+            );
+            let hostile = mob.mob_type.sound_is_hostile();
+            if let Holder::Inline(event) = sound {
+                mob.events.push(MobEvent::InlineSound {
+                    location: event.location.clone(),
+                    fixed_range: event.fixed_range,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    position,
+                    hostile,
+                });
+            } else if let Some(sound) = registered_sound_name(sound) {
+                mob.events.push(MobEvent::Sound {
+                    sound,
+                    volume: 1.0,
+                    pitch: 1.0,
+                    position,
+                    hostile,
+                    seed: None,
+                });
+            }
+        }
     }
 }
 
@@ -4910,10 +5204,31 @@ fn actually_hurt(
     if mob.tame.owner.is_some() && super::tame::is_tamable(mob.mob_type) {
         super::tame::combat::record(me, mob, ctx.blocks(), source, amount);
     }
+    #[cfg(feature = "oracle-samples")]
+    {
+        mob.combat_damage_bits = amount.to_bits();
+    }
     mob.health = mth::clamp_f32(mob.health - amount, 0.0, max);
     // 扣血之后 `this.gameEvent(ENTITY_DAMAGE)`：来源是自己，在自己的位置。
     // `this.gameEvent(ENTITY_DAMAGE)` after the health drops: from this mob at its position.
     own_game_event(me, ctx, crate::game_event::GameEvent::EntityDamage);
+}
+
+/// `ItemStack.causeUseVibration(this, event)`：栈带 `use_effects` 且 `interact_vibrations`
+/// 为真（空栈读不到组件）时，以生物自己为源发 `ITEM_INTERACT_START` / `FINISH`。
+///
+/// `ItemStack.causeUseVibration(this, event)`: with `use_effects` and `interact_vibrations`
+/// set (an empty stack has no components), emit `ITEM_INTERACT_START` / `FINISH` from the
+/// mob itself.
+pub(crate) fn cause_use_vibration(
+    me: &mut Entity,
+    ctx: &mut dyn EntityCtx,
+    stack: &mc_bamboo_protocol::item::ItemStack,
+    event: crate::game_event::GameEvent,
+) {
+    if crate::world::use_vibrations(stack) {
+        own_game_event(me, ctx, event);
+    }
 }
 
 /// `Entity.gameEvent(event)`：来源是自己、在自己当前的位置。
@@ -5107,6 +5422,46 @@ pub(crate) fn knockback(me: &mut Entity, mob: &mut Mob, strength: f64, dx: f64, 
         },
         delta.z / 2.0 - push.z,
     );
+}
+
+/// 对拍直接触发攻击，跳过选敌和寻路。
+/// Trigger an attack without target selection or pathfinding.
+#[cfg(feature = "oracle-samples")]
+pub fn attack_for_oracle(me: &mut Entity, ctx: &mut dyn EntityCtx, target: i32) {
+    me.with_mob(|me, mob| {
+        let Some(player) = super::goals::player_by_uid(ctx.blocks(), target) else {
+            return;
+        };
+        let victim = super::goals::CombatTarget::player(player, true);
+        match mob.mob_type {
+            MobType::Creeper => mob.creeper.ignited = true,
+            MobType::Evoker => ctx.emit(
+                Command::SpawnFangs {
+                    position: victim.position,
+                    y_rot: 0.0,
+                    delay: 0,
+                    owner: me.id,
+                    owner_uuid: me.uuid,
+                },
+                me,
+            ),
+            MobType::Guardian | MobType::ElderGuardian => {
+                mob.set_attack_target(Some(target));
+                mob.guardian.attack_time = super::guardian::attack_duration(mob.mob_type) - 1;
+                super::goals::tick_goal(&mut super::goals::Goal::GuardianAttack, me, mob, ctx);
+            }
+            MobType::Warden => {
+                super::warden_ai::sonic_boom_damage(me, mob, ctx, target, victim.eye_position())
+            }
+            MobType::IronGolem => super::iron_golem::do_hurt_target(me, mob, ctx, victim),
+            MobType::Skeleton | MobType::Stray => {
+                if let Some(slot) = super::skeleton::bow_slot(mob) {
+                    super::skeleton::shoot(me, mob, ctx, victim, slot);
+                }
+            }
+            _ => do_hurt_target(me, mob, ctx, target),
+        }
+    });
 }
 
 /// `Mob.doHurtTarget`：ATTACK_DAMAGE 加空手的伤害修正，再走玩家/生物的伤害入口。
@@ -5513,6 +5868,7 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
         source.attacker_type == Some(mc_bamboo_data::registries::entity_type::WITHER);
     let rose_pos = me.block_position();
     award_kill_score(me, mob, ctx, &source);
+    stop_using_on_death(me, mob, ctx);
     die_impl(me, mob, ctx, source);
     // `LivingEntity.createWitherRose(getKillCredit())`：击杀者是凋灵 Boss 时，
     // 在掉落之后于脚下生成凋灵玫瑰。
@@ -5521,6 +5877,36 @@ pub(super) fn die(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, sourc
     // wither boss, grow a wither rose at the feet after the drops.
     if killed_by_wither {
         ctx.emit(Command::CreateWitherRose { pos: rose_pos }, me);
+    }
+}
+
+/// `LivingEntity.die` 在记分之后、`dead = true` 之前的 `stopUsingItem()`：正在用的东西停下，
+/// 对它 `causeUseVibration(ITEM_INTERACT_FINISH)`；弩的装填、商人喝药和举矛一并清掉，死了的
+/// 生物不再接着用。
+///
+/// The `stopUsingItem()` in `LivingEntity.die`, after the kill score and before
+/// `dead = true`: the item in use stops with `causeUseVibration(ITEM_INTERACT_FINISH)`, and
+/// crossbow loading, a trader's drink and a raised spear are cleared so a dead mob does not
+/// keep using them.
+fn stop_using_on_death(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+    if mob.using_item_flags & 1 == 0 {
+        return;
+    }
+    if mob.spear_charge.is_some() {
+        super::spear::stop_using(me, mob, ctx);
+        return;
+    }
+    let hand = if mob.using_item_flags & 2 != 0 {
+        mc_bamboo_protocol::packet::play::EquipmentSlot::OffHand
+    } else {
+        mc_bamboo_protocol::packet::play::EquipmentSlot::MainHand
+    };
+    mob.using_item_flags &= !1;
+    mob.crossbow.remaining = 0;
+    mob.wandering_trader.drink = super::wandering_trader::Drink::None;
+    let held = mob.equipment.get(hand);
+    if crate::world::use_vibrations(held) {
+        own_game_event(me, ctx, crate::game_event::GameEvent::ItemInteractFinish);
     }
 }
 

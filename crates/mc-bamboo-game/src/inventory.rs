@@ -287,6 +287,21 @@ impl Inventory {
                 }
                 ItemStack::empty()
             }
+            ItemExchange::Replace(stack) => {
+                let slot = self.hand_slot(hand);
+                self.slots[slot] = stack.clone();
+                ItemStack::empty()
+            }
+            ItemExchange::Hotbar(writes) => {
+                for (slot, stack) in writes {
+                    if let Some(stored) = self.slots.get_mut(HOTBAR_START + slot)
+                        && *slot < HOTBAR_SIZE
+                    {
+                        *stored = stack.clone();
+                    }
+                }
+                ItemStack::empty()
+            }
         };
         let changed = self
             .slots
@@ -624,9 +639,15 @@ pub(crate) fn swap_hands(region: &mut Region, id: PlayerId) {
     if player.game_mode == GameMode::Spectator {
         return;
     }
-    if player.weapon_use.take().is_some() {
-        player.sync.metadata_dirty = true;
-    }
+    // 官方换完手（相同的两堆也照换）最后 `stopUsingItem`：吃喝、刷子、盾牌、武器都停，在用
+    // 的那一堆振动 `ITEM_INTERACT_FINISH`。这里先停再换，振动取的还是原来那只手里的同一堆。
+    // Vanilla swaps (identical stacks too) and then calls `stopUsingItem`: eating, brushing,
+    // shields and weapons all stop, and the stack in use vibrates `ITEM_INTERACT_FINISH`.
+    // Stopping first reads that same stack from its original hand.
+    crate::player_consume::stop_using_item(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
     let main_hand = player.inventory.hand_slot(Hand::Main);
     if player.inventory.slots[main_hand] == player.inventory.slots[OFF_HAND] {
         return;

@@ -221,6 +221,38 @@ mod tests {
     }
 
     #[test]
+    fn command_cart_pauses_pick_up_once_after_item_ticks() {
+        use mc_bamboo_data::items;
+        use mc_bamboo_protocol::item::ItemStack;
+
+        let mut scene = Scene::new(&[("Op", 2)]);
+        let id = scene.id(0);
+        let region = &mut scene.region;
+        let cart = ready_cart(region, "setblock 6 -60 6 stone");
+        let player = region.players.get_mut(&id).unwrap();
+        player.take_xp_delay = 3;
+        let stack = ItemStack::new(items::EMERALD, 1);
+        let mut drop =
+            Entity::ground_item_with_delta(player.position(), stack.clone(), Vec3::default());
+        let EntityKind::Item(item) = &mut drop.kind else {
+            unreachable!()
+        };
+        item.set_pickup_delay(1);
+        region.entities.spawn(drop);
+        region.advance_tick();
+        crate::interaction::run_island_entities(
+            &mut GlobalPort::Direct(&mut scene.global),
+            0,
+            region,
+            None,
+        );
+        assert_eq!(command_block(&scene, cart).success_count, 1);
+        let player = &scene.region.players[&id];
+        assert_eq!(player.take_xp_delay, 2);
+        assert!(player.inventory.slots.contains(&stack));
+    }
+
+    #[test]
     fn command_cart_on_a_vehicle_resumes_the_remaining_passengers_once() {
         let mut scene = Scene::new(&[("Op", 2)]);
         let region = &mut scene.region;

@@ -293,6 +293,7 @@ pub(crate) fn raid_omen_expire(region: &mut Region, id: PlayerId, amplifier: i32
     let Some(pos) = region
         .players
         .get(&id)
+        .filter(|player| player.game_mode != GameMode::Spectator)
         .and_then(|player| player.raid_omen_position)
     else {
         return;

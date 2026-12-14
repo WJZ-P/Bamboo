@@ -3,14 +3,14 @@
 //! [`World::tick_unpaced`](crate::World::tick_unpaced)，再读这一刻世界里发出的游戏事件。
 //!
 //! 场景（方块、玩家、实体、动作）由官方一侧的 `MobOracle.PlayerEvents` 写出来，这里照着摆。
-//! 只有「世界给玩家的直接伤害」和「直接挪玩家」不是客户端包，各自调游戏层的正式入口。
+//! 直接伤害、生物攻击和移动等世界动作走各自的正式入口。
 //!
 //! The Bamboo side of the player game event oracle: a whole [`World`](crate::World) where
 //! player actions arrive as client packets ([`PlayRequest`]) on the player's own inbound
 //! queue, like the connection layer sends them; every tick runs the full
 //! [`World::tick_unpaced`](crate::World::tick_unpaced), then the game events of that tick are
 //! read. The scene (blocks, players, entities, actions) is written by `MobOracle.PlayerEvents`
-//! on the official side. Only direct damage from the world and directly moving a player are
+//! on the official side. World actions such as hits, mob attacks and teleports are
 //! not client packets; those call the game layer's production entries.
 
 use std::{
@@ -64,7 +64,32 @@ pub struct PlayerEvent {
 /// sounds.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PlayerEventTick {
+    /// 挖掘速度、氧气及七项装备属性的原始位。
+    /// Mining speed, air and the raw bits of seven equipment attributes.
+    pub gear: Option<[i64; 9]>,
+    /// 使用状态、手中物品、头盔、饥饿、冷却和两种效果。
+    /// Use state, held stack, helmet, hunger, cooldown and two effects.
+    pub item_step: Option<[i32; 10]>,
+    /// 乘客标记、钻石、总经验、钻石矿石和工具损伤。
+    /// Passenger flag, diamonds, total experience, diamond ore and tool damage.
+    pub pickup: Option<[i32; 5]>,
+    /// 袭击之兆剩余刻、记录的 X、袭击数、中心和等级。
+    /// Raid omen ticks, stored X, raid count, center and level.
+    pub raid: Option<[i32; 7]>,
+    /// 主手物品、数量、损伤及场中实体类型和掉落堆。
+    /// Main hand, count, damage and the scene's entity types and dropped stacks.
+    pub block_use: Vec<i32>,
+    /// 拉弓刻、装填量、弹药、损伤，随后每支箭的属性、坐标和速度。
+    /// Draw ticks, load, ammo and wear followed by each arrow's flags, position and velocity.
+    pub shot: Vec<i64>,
     pub events: Vec<PlayerEvent>,
+    /// 场景有 `tracePositions` 时每名玩家 `[x, y, z 的原始位, 维度]`，随后每个场景实体
+    /// `[x, y, z 的原始位, 0]`（移除了的全 0），否则为空。维度 0 主世界、1 下界、2 末地。
+    ///
+    /// With `tracePositions`, every player's `[x, y, z bits, dimension]` followed by every
+    /// scene entity's `[x, y, z bits, 0]` (all zero once removed), empty otherwise. Dimension
+    /// 0 is the overworld, 1 the nether, 2 the end.
+    pub trace: Vec<[i64; 4]>,
     /// 场景有 `watch` 时每名玩家的 `remainingFireTicks`，否则为空。
     /// Each player's `remainingFireTicks` when the scene has `watch`, empty otherwise.
     pub fires: Vec<i32>,
@@ -73,12 +98,35 @@ pub struct PlayerEventTick {
     pub frozens: Vec<i32>,
     /// `freezeTrace` 场景的逐刻血量。 / Health per tick in a `freezeTrace` scene.
     pub healths: Vec<f32>,
+    /// 每名玩家的血量位、受伤时间、伤害冷却、速度三轴原始位、上次伤害位、格挡、盾牌冷却、减伤后的伤害位。
+    /// Each player's health bits, hurt time, damage cooldown, velocity bits, last hit bits, blocking, shield cooldown and damage bits after mitigation.
+    /// 后七项为五种伤害统计、骑乘标记和传送门冷却。
+    /// Five damage statistics followed by passenger status and portal cooldown.
+    pub melee_states: Vec<[i64; 17]>,
+    /// 生物血量、受击量、实际伤害、计时、缓慢、速度。 / Mob health, incoming and applied damage, timers, slowness and motion.
+    pub mob_hits: Vec<[i64; 11]>,
+    /// 物品编号和数量（经验球用 -1 和经验值），再接位置和速度的原始位。
+    /// Item id and count (-1 and value for an orb), then raw position and velocity bits.
+    pub mob_drops: Vec<[i64; 8]>,
+    /// 玩家速度包，每包为收件人下标、目标下标和速度编码。
+    /// Each motion packet as recipient index, target index and encoded velocity.
+    pub motion_packets: Vec<Vec<u8>>,
+    /// 玩家收到的伤害、受击动画、效果、进入战斗和爆炸包。
+    /// Damage, hurt animation, effect, combat entry and explosion packets to players.
+    pub hit_packets: Vec<Vec<i32>>,
+    /// 饥饿、缓慢、凋零的剩余时间和等级。 / Remaining duration and amplifier of hunger, slowness and wither.
+    pub hit_effects: Vec<[i32; 6]>,
+    /// 每位玩家的全部战斗记录伤害位，含同刻多段伤害。
+    /// Raw combat entry amounts per player, including multiple hits in one tick.
+    pub hit_damage: Vec<Vec<u32>>,
     /// `freezeTrace` 中每位收件人收到的 [玩家下标, 包类型（0 伤害，1 冻结数据）, 值]。
     /// For each recipient in `freezeTrace`: [player index, packet kind (0 damage, 1 freeze data), value].
     pub freeze_packets: Vec<Vec<[i32; 3]>>,
     /// `watch` 里每格的方块状态。
     /// The block state of every `watch` cell.
     pub watched: Vec<u32>,
+    /// 世界随机源此刻的内部状态。 / Internal level random state at the end of the tick.
+    pub level_seed: i64,
     /// 场景有 `watch` 时这一刻的 `entity.generic.extinguish_fire`、`entity.generic.burn`、
     /// `block.big_dripleaf.tilt_down` / `tilt_up` 和 `block.honey_block.slide`，每条是
     /// `[声音 ID, 声源序号, x, y, z, 音量, 音高]`，数值都是原始位。
@@ -160,6 +208,69 @@ impl crate::inbound::PlayerSink for Capture {
     }
 
     fn close(&mut self) {}
+}
+
+fn collect_player_motion(
+    out: &mut Vec<Vec<u8>>,
+    hits: &mut Vec<Vec<i32>>,
+    attacker: Option<i32>,
+    frames: &[u8],
+    players: &[(PlayerId, PlayerSender)],
+    recipient: usize,
+) -> Result<(), String> {
+    let mut cursor = Cursor::new(frames);
+    while !cursor.remaining().is_empty() {
+        let length = cursor.varint().map_err(|e| e.to_string())?;
+        let body = cursor.bytes(length as usize).map_err(|e| e.to_string())?;
+        let mut packet = Cursor::new(body);
+        let packet_id = packet.varint().map_err(|e| e.to_string())?;
+        if packet_id == clientbound::SET_ENTITY_MOTION {
+            let id = packet.varint().map_err(|e| e.to_string())?;
+            let Some(target) = players.iter().position(|(player, _)| player.0 == id) else {
+                continue;
+            };
+            let mut bytes = vec![
+                u8::try_from(recipient).map_err(|e| e.to_string())?,
+                u8::try_from(target).map_err(|e| e.to_string())?,
+            ];
+            bytes.extend_from_slice(packet.remaining());
+            out.push(bytes);
+        } else if let Some(attacker) = attacker {
+            let kind = match packet_id {
+                clientbound::DAMAGE_EVENT => 1,
+                clientbound::HURT_ANIMATION => 2,
+                clientbound::UPDATE_MOB_EFFECT => 3,
+                clientbound::REMOVE_MOB_EFFECT => 4,
+                clientbound::PLAYER_COMBAT_ENTER => 5,
+                clientbound::EXPLODE => 6,
+                _ => continue,
+            };
+            let mut hit = vec![recipient as i32, kind];
+            if kind < 5 {
+                let id = packet.varint().map_err(|e| e.to_string())?;
+                let Some(index) = players.iter().position(|(player, _)| player.0 == id) else {
+                    continue;
+                };
+                hit.push(index as i32);
+            }
+            if packet_id == clientbound::DAMAGE_EVENT {
+                hit.push(packet.varint().map_err(|e| e.to_string())?);
+                for _ in 0..2 {
+                    let source = packet.varint().map_err(|e| e.to_string())?;
+                    hit.push(if source == 0 {
+                        0
+                    } else if source == attacker.wrapping_add(1) {
+                        1
+                    } else {
+                        2
+                    });
+                }
+            }
+            hit.extend(packet.remaining().iter().map(|&value| i32::from(value)));
+            hits.push(hit);
+        }
+    }
+    Ok(())
 }
 
 fn freeze_packets(
@@ -333,8 +444,39 @@ fn hand(action: &Value) -> Result<Hand, String> {
     })
 }
 
+fn spawn_data(data: Option<&mc_bamboo_nbt::Tag>) -> [i32; 2] {
+    use mc_bamboo_blocks::archive::field;
+    use mc_bamboo_nbt::Tag;
+    let entity = data.and_then(|v| field(v, "entity"));
+    let kind = match entity.and_then(|v| field(v, "id")) {
+        Some(Tag::String(name)) => MobType::by_name(name).map_or(-1, MobType::entity_type),
+        _ => -1,
+    };
+    let age = match entity.and_then(|v| field(v, "Age")) {
+        Some(Tag::Int(value)) => *value,
+        _ => 0,
+    };
+    [kind, age]
+}
+
 fn stack(item: &Value) -> Result<ItemStack, String> {
+    if item.get("mapId").is_some() {
+        return Ok(crate::map::make_filled_map(int(item, "mapId")?));
+    }
     let mut stack = ItemStack::new(int(item, "item")?, int(item, "count")?);
+    if item.get("cowAge").is_some() {
+        let mut patch = ComponentPatch::new();
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENTITY_DATA,
+            PatchEntry::Set(ComponentValue::EntityData(
+                mc_bamboo_protocol::components::TypedEntityData {
+                    kind: mc_bamboo_data::registries::entity_type::COW,
+                    tag: vec![("Age".into(), mc_bamboo_nbt::Tag::Int(int(item, "cowAge")?))],
+                },
+            )),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
     let potion = int(item, "potion")?;
     if potion >= 0 {
         let mut patch = ComponentPatch::new();
@@ -350,6 +492,49 @@ fn stack(item: &Value) -> Result<ItemStack, String> {
         let (added, removed) = patch.to_opaque();
         stack.added = added;
         stack.removed = removed;
+    }
+    if let Some(label) = item.get("label").and_then(Value::as_str) {
+        let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
+            PatchEntry::Set(ComponentValue::CustomName(
+                mc_bamboo_protocol::text::Component::text(label),
+            )),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
+    if item.get("blindnessTicks").is_some() || item.get("omenLevel").is_some() {
+        use mc_bamboo_data::registries::{data_component_type as kind, mob_effect};
+        let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
+        let (key, value) = if item.get("blindnessTicks").is_some() {
+            (
+                kind::SUSPICIOUS_STEW_EFFECTS,
+                ComponentValue::SuspiciousStewEffects(vec![
+                    mc_bamboo_protocol::components::value::StewEffect {
+                        effect: mob_effect::BLINDNESS,
+                        duration: int(item, "blindnessTicks")?,
+                    },
+                ]),
+            )
+        } else {
+            (
+                kind::OMINOUS_BOTTLE_AMPLIFIER,
+                ComponentValue::OminousBottleAmplifier(int(item, "omenLevel")?),
+            )
+        };
+        patch.put(key, PatchEntry::Set(value));
+        (stack.added, stack.removed) = patch.to_opaque();
+    }
+    if item.get("enchantmentId").is_some() {
+        let mut patch = ComponentPatch::from_opaque(&stack).map_err(|e| e.to_string())?;
+        patch.put(
+            mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
+            PatchEntry::Set(ComponentValue::Enchantments(vec![(
+                int(item, "enchantmentId")?,
+                int(item, "level")?,
+            )])),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
     }
     let damage = int(item, "damage")?;
     if damage > 0 {
@@ -367,6 +552,14 @@ fn entity(spec: &Value) -> Result<Entity, String> {
             if let Some(health) = spec.get("health").and_then(Value::as_f64) {
                 mob.health = health as f32;
             }
+            if let Some(hand) = spec.get("hand").and_then(Value::as_i64) {
+                mob.equipment
+                    .set(EquipmentSlot::MainHand, ItemStack::new(hand as i32, 1));
+            }
+            if let Some(chest) = spec.get("chest").and_then(Value::as_i64) {
+                mob.equipment
+                    .set(EquipmentSlot::Chest, ItemStack::new(chest as i32, 1));
+            }
             if let Some(body) = spec.get("body").and_then(Value::as_i64) {
                 mc_bamboo_blocks::entity::mob::sulfur_cube::collect_equipment_changes(
                     mob,
@@ -380,6 +573,19 @@ fn entity(spec: &Value) -> Result<Entity, String> {
         return Ok(entity);
     }
     Ok(match kind {
+        "map_frame" => Entity::item_frame(BlockPos::new(4, 64, 0), Direction::West, false),
+        "diamond" | "delayed_diamond" => {
+            let mut drop = Entity::ground_item_with_delta(
+                at,
+                ItemStack::new(mc_bamboo_data::items::DIAMOND, 1),
+                Vec3::default(),
+            );
+            if kind == "delayed_diamond" {
+                drop.ground_mut().ok_or("missing drop")?.set_pickup_delay(5);
+            }
+            drop
+        }
+        "orb" => Entity::experience_orb(at, 7),
         "oak_boat" => Entity::boat(mc_bamboo_data::registries::entity_type::OAK_BOAT, at),
         "minecart" => Entity::minecart(MinecartKind::Rideable, at),
         // 马和猪都不带 AI：站着不动，只等玩家来骑。
@@ -557,6 +763,13 @@ fn make_baby(me: &mut Entity, mob: &mut mc_bamboo_blocks::entity::mob::Mob) {
     mob.eye_height = eye;
 }
 
+fn current_player(world: &crate::World, id: PlayerId) -> Option<&Player> {
+    world
+        .islands
+        .parked()
+        .find_map(|island| island.region.players.get(&id))
+}
+
 /// 客户端对位置同步的回应：官方 `ClientPacketListener.handleMovePlayer` 收到
 /// `player_position` 就回 `accept_teleportation`。服务端在第 `t` 刻发出的同步，客户端在第
 /// `t + delay` 刻开头确认（`delay` 是 0 时永远不确认），坐标用服务端等着的位置，朝向用玩家
@@ -596,7 +809,7 @@ impl ClientTeleports {
             }
             *due = None;
             let id = PlayerId(1 + index as i32);
-            let Some((at, yaw, pitch)) = world.islands.region.players.get(&id).and_then(|player| {
+            let Some((at, yaw, pitch)) = current_player(world, id).and_then(|player| {
                 Some((player.teleport.awaiting_position?, player.yaw, player.pitch))
             }) else {
                 continue;
@@ -620,12 +833,7 @@ impl ClientTeleports {
     /// At the end of the tick, note any new position sync waiting for confirmation.
     fn receive(&mut self, world: &crate::World, tick: i32) {
         for (index, (teleport, due)) in self.seen.iter_mut().enumerate() {
-            let Some(player) = world
-                .islands
-                .region
-                .players
-                .get(&PlayerId(1 + index as i32))
-            else {
+            let Some(player) = current_player(world, PlayerId(1 + index as i32)) else {
                 continue;
             };
             if player.teleport.awaiting_position.is_none() || player.teleport.latest_id == *teleport
@@ -644,14 +852,31 @@ impl ClientTeleports {
 /// (index 0 is tick 1).
 pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, String> {
     let (inbox, receiver) = crate::inbound::channel();
-    let mut world = crate::World::new_infinite_flat_for_tests(
-        crate::WorldConfig {
-            islands: false,
-            island_threads: 0,
-            ..Default::default()
-        },
-        receiver,
-    );
+    let nether_blocks = match scene.get("netherBlocks") {
+        Some(_) => Some(list(scene, "netherBlocks")?),
+        None => None,
+    };
+    let end = scene.get("end").and_then(Value::as_bool) == Some(true);
+    let split = scene.get("splitPearl").and_then(Value::as_bool) == Some(true);
+    let mut world = match (nether_blocks, end) {
+        (None, false) if !split => crate::World::new_infinite_flat_for_tests(
+            crate::WorldConfig {
+                islands: false,
+                island_threads: 0,
+                entity_threads: if scene.get("parallel").and_then(Value::as_bool) == Some(true) {
+                    2
+                } else {
+                    0
+                },
+                ..Default::default()
+            },
+            receiver,
+        ),
+        (cells, end) => dimension_world(receiver, cells, end, split)?,
+    };
+    // 夹具直接在岛里放玩家，不经过登录。长场景也要跑过空服暂停的默认时限。
+    // Fixture players bypass login. Keep long replays running past the empty server timeout.
+    world.master.global.properties.pause_when_empty_seconds = 0;
     world
         .master
         .global
@@ -699,6 +924,19 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         .global
         .rules_mut()
         .assign(mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0");
+    if scene.get("noPvp").and_then(Value::as_bool) == Some(true) {
+        let _ = world
+            .master
+            .global
+            .rules_mut()
+            .assign(mc_bamboo_data::gamerules::PVP, "false");
+    }
+    if let Some(allowed) = scene.get("friendlyFire").and_then(Value::as_bool) {
+        let board = world.master.global.scoreboard_mut();
+        board.insert_team("PlayerEvent0", 0);
+        board.insert_team("PlayerEvent1", 0);
+        board.set_team_friendly_fire("t0", allowed, &mut world.islands.region);
+    }
     if flag(scene, "keepInventory")? {
         let _ = world
             .master
@@ -741,9 +979,32 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             ..Default::default()
         });
     }
+    let use_kind = scene
+        .get("blockUseKind")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if use_kind.starts_with("map_") {
+        let map = crate::map::MapItemSavedData::create_fresh(
+            0.0,
+            0.0,
+            0,
+            true,
+            false,
+            "minecraft:overworld",
+        );
+        world.master.global.maps_mut().insert(7, map.locked());
+    }
     world.master.global.restore_game_time(START_TIME);
     let time = world.master.global.time();
-    world.islands.region.start_clock(time);
+    for island in world.islands.parked_mut() {
+        island.region.start_clock(time);
+        if scene.get("traceShots").and_then(Value::as_bool) == Some(true) {
+            island
+                .region
+                .entities
+                .set_entity_seeds(mc_bamboo_blocks::entity::ENTITY_RANDOM_SEED);
+        }
+    }
     world.publish_global();
 
     // 场景有 `hear` 时逐刻比实体年龄、两只手和 0 号玩家收到的这几种声音。
@@ -766,10 +1027,59 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         ),
         None => None,
     };
+    let incoming = scene.get("incoming").and_then(Value::as_bool) == Some(true);
+    let melee_trace = scene.get("meleeTrace").and_then(Value::as_bool) == Some(true);
     let freeze_trace = scene.get("freezeTrace").and_then(Value::as_bool) == Some(true);
+    let trace_positions = scene.get("tracePositions").and_then(Value::as_bool) == Some(true);
     let mut captures = Vec::new();
     let mut senders: Vec<(PlayerId, PlayerSender)> = Vec::new();
     let mut uids: Vec<EntityUid> = Vec::new();
+    for cell in list(scene, "blocks")? {
+        let [x, y, z, state] = ints::<4>(cell)?;
+        let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
+        let pos = BlockPos::new(x, y, z);
+        let region = if split {
+            let island = world
+                .islands
+                .island_of_chunk(pos.chunk())
+                .ok_or("missing scene chunk")?;
+            &mut world
+                .islands
+                .get_mut(island)
+                .ok_or("missing scene island")?
+                .region
+        } else {
+            &mut world.islands.region
+        };
+        region.chunks.set_block(pos, state);
+        if scene.get("traceBlockUse").is_some() {
+            use mc_bamboo_blocks::behaviour::{
+                machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
+            };
+            use mc_bamboo_data::blocks;
+            let block = mc_bamboo_blocks::BlockState(state);
+            if let Some(kind) = mc_bamboo_world::poi::poi_for_state(state) {
+                region.poi.add(pos, kind);
+            }
+            if block.is(blocks::SPAWNER) {
+                region
+                    .block_entities
+                    .insert(Box::new(SpawnerBlockEntity::new(pos)));
+            } else if block.is(blocks::TRIAL_SPAWNER) {
+                region
+                    .block_entities
+                    .insert(Box::new(TrialSpawnerBlockEntity::new(
+                        pos,
+                        Default::default(),
+                    )));
+            } else if block.is_a(mc_bamboo_data::BlockAncestor::SignBlock) {
+                let mut sign = mc_bamboo_core::sign::SignContent::default();
+                sign.front.messages[0] = mc_bamboo_nbt::Tag::String("A".to_owned());
+                sign.front.glowing = flag(scene, "glowingSign")?;
+                region.chunks.set_sign(pos, sign);
+            }
+        }
+    }
     {
         let region = &mut world.islands.region;
         // 官方假世界的 `Level.random` 是 `RandomSource.create(1)`，`soundSeedGenerator` 是
@@ -777,11 +1087,6 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         // The vanilla fake level seeds `Level.random` with 1 and `soundSeedGenerator` with 12345.
         region.random = mc_bamboo_blocks::LevelRandom::new(1);
         region.sound_seed_generator = mc_bamboo_blocks::LevelRandom::new(12345);
-        for cell in list(scene, "blocks")? {
-            let [x, y, z, state] = ints::<4>(cell)?;
-            let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
-            region.chunks.set_block(BlockPos::new(x, y, z), state);
-        }
         for (index, spec) in list(scene, "players")?.iter().enumerate() {
             let id = PlayerId(1 + index as i32);
             let mut player = Player::new(
@@ -818,6 +1123,7 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             // enough for the official side's `LevelBasedPermissionSet.GAMEMASTER` as well.
             if spec.get("op").is_some() && flag(spec, "op")? {
                 player.permission_level = 4;
+                player.is_op = true;
             }
             for item in list(spec, "items")? {
                 use mc_bamboo_blocks::entity::mob::equipment::{SLOTS, slot_name};
@@ -845,6 +1151,27 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     *slot = stack(item)?;
                 }
             }
+            if spec.get("invulnerable").is_some() {
+                player.health.invulnerable_time = i32::MAX;
+            }
+            if spec.get("raidX").is_some() {
+                player.raid_omen_position = Some(BlockPos::new(int(spec, "raidX")?, 67, -3));
+            }
+            if let Some(value) = spec.get("bounciness").and_then(Value::as_f64) {
+                player
+                    .attributes
+                    .set_base(mc_bamboo_data::registries::attribute::BOUNCINESS, value);
+            }
+            if spec.get("effectId").is_some() {
+                player.effects.add(
+                    mc_bamboo_blocks::entity::mob::effects::EffectInstance::with_amplifier(
+                        int(spec, "effectId")?,
+                        spec.get("duration").and_then(Value::as_i64).unwrap_or(200) as i32,
+                        spec.get("amplifier").and_then(Value::as_i64).unwrap_or(0) as i32,
+                    ),
+                );
+                crate::player_attributes::rebuild_player(&mut player, false);
+            }
             player.motion.mark_loaded();
             if !definitions.is_empty() {
                 player
@@ -853,12 +1180,29 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             }
             let (sender, player_inbox) = inbox.player_channel();
             player.inbox = player_inbox;
-            if freeze_trace || index == 0 && hear.is_some() {
+            if melee_trace || freeze_trace || index == 0 && hear.is_some() {
                 let capture = Capture::default();
                 region.links.add(id, Box::new(capture.clone()));
                 captures.push(capture);
             } else {
                 region.links.add(id, Box::new(Sink));
+            }
+            if melee_trace {
+                // 珍珠命中按全局在线名单里的 UUID 找主人。
+                // Pearl impacts resolve the owner by UUID in the global roster.
+                world.master.global.add_player(
+                    id,
+                    crate::global::RosterEntry {
+                        uuid: player.uuid,
+                        name: player.name.clone(),
+                        properties: Vec::new(),
+                        game_mode: player.game_mode,
+                        latency: 0,
+                        permission_level: player.permission_level,
+                        show_hat: true,
+                        chat_session: None,
+                    },
+                );
             }
             region.insert_player(player);
             senders.push((id, sender));
@@ -878,6 +1222,9 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     row.random = mc_bamboo_blocks::entity::JavaRandom::new(seed);
                 }
                 row.y_rot = 0.0;
+                if spec["kind"] == "orb" {
+                    row.delta = Vec3::default();
+                }
                 row.with_mob(|_, mob| {
                     mob.y_head_rot = 0.0;
                     mob.y_head_rot_o = 0.0;
@@ -890,6 +1237,12 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         region.game_event_listeners.observed = Some(Vec::new());
         region.sound_effects.clear();
         region.snowflakes.clear();
+    }
+    // 别的维度的岛也录游戏事件：玩家换过去以后他的事件在那边。
+    // Record game events on the other dimensions' islands too: a player who moved there
+    // posts their events there.
+    for island in world.islands.parked_mut() {
+        island.region.game_event_listeners.observed = Some(Vec::new());
     }
 
     let quota = Arc::new(AtomicUsize::new(0));
@@ -937,7 +1290,10 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 continue;
             }
             let kind = text(action, "kind")?;
-            let direct = matches!(kind, "hurt" | "teleport");
+            let direct = matches!(
+                kind,
+                "hurt" | "mobAttack" | "pearlCooldown" | "remotePearl" | "teleport" | "setBlock"
+            );
             if direct && sent {
                 return Err(format!(
                     "tick {tick}: a direct action ({kind}) must come before this tick's packets"
@@ -988,12 +1344,8 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     send(player, PlayRequest::ContainerClose { container_id })?;
                 }
                 "useItem" => {
-                    let (yaw, pitch) = world
-                        .islands
-                        .region
-                        .players
-                        .get(&id)
-                        .map_or((0.0, 0.0), |player| (player.yaw, player.pitch));
+                    let actor = current_player(&world, id).ok_or("missing item user")?;
+                    let (yaw, pitch) = (actor.yaw, actor.pitch);
                     sequence += 1;
                     send(
                         player,
@@ -1018,6 +1370,19 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     player,
                     PlayRequest::SetCarriedItem {
                         slot: int(action, "slot")? as i16,
+                    },
+                )?,
+                "drop" => send(
+                    player,
+                    PlayRequest::PlayerAction {
+                        action: if action.get("all").and_then(Value::as_bool) == Some(true) {
+                            PlayerActionKind::DropAllItems
+                        } else {
+                            PlayerActionKind::DropItem
+                        },
+                        pos: BlockPos::new(0, 0, 0),
+                        face: Direction::Down,
+                        sequence: 0,
                     },
                 )?,
                 "interact" => {
@@ -1060,11 +1425,71 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                         .ok_or("no such entity")?;
                     send(player, PlayRequest::Attack { entity_id: target })?;
                 }
-                // 这两种不是客户端包：伤害来自世界，挪动是场景自己的。脚本里它们排在这一刻的
+                // 直接动作不经过客户端包。脚本里它们排在这一刻的
                 // 包之前（上面检查过）。
-                // These two are no client packets: the damage comes from the world and the
-                // move is the scene's own. The script lists them before this tick's packets
-                // (checked above).
+                // Direct actions precede this tick's packets, as checked above.
+                "remotePearl" => {
+                    let home = &mut world.islands.region;
+                    let uid = *home.players[&id]
+                        .ender_pearls
+                        .iter()
+                        .next()
+                        .ok_or("no pearl")?;
+                    home.entities
+                        .with_mut(uid, |entity| {
+                            entity.teleport_preserving_motion(
+                                entity.position.add(Vec3::new(2048.0, 0.0, 0.0)),
+                            );
+                        })
+                        .ok_or("missing pearl")?;
+                    if split {
+                        let wall = BlockPos::new(2053, 65, 4);
+                        let pearl = home.entities.take_row(uid).ok_or("missing pearl row")?;
+                        let target = world
+                            .islands
+                            .island_of_chunk(wall.chunk())
+                            .filter(|&i| i != mc_bamboo_world::director::HOME_REGION)
+                            .ok_or("pearl and thrower must be on separate islands")?;
+                        let remote = &mut world
+                            .islands
+                            .get_mut(target)
+                            .ok_or("missing remote island")?
+                            .region;
+                        remote.entities.insert_row_preserving(pearl);
+                    }
+                }
+                "pearlCooldown" => {
+                    let region = &mut world.islands.region;
+                    let uid = *region.players[&id]
+                        .ender_pearls
+                        .iter()
+                        .next()
+                        .ok_or("no thrown pearl")?;
+                    region
+                        .entities
+                        .with_mut(uid, |entity| entity.portal_cooldown = 8)
+                        .ok_or("missing pearl")?;
+                }
+                "mobAttack" => {
+                    let attacker = *uids.first().ok_or("no attacker")?;
+                    let region = &mut world.islands.region;
+                    let (mut level, ticks) = region.entity_level();
+                    let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    let mut entity = blocks
+                        .take_entity_for_oracle(attacker)
+                        .ok_or("missing attacker")?;
+                    entity.random = mc_bamboo_blocks::entity::JavaRandom::new(7351);
+                    let mut ctx =
+                        mc_bamboo_blocks::entity::ctx::PreciseCtx::new(&mut blocks, attacker);
+                    mc_bamboo_blocks::entity::mob::living::attack_for_oracle(
+                        &mut entity,
+                        &mut ctx,
+                        id.0,
+                    );
+                    blocks.put_entity_for_oracle(entity);
+                    let effects = blocks.into_effects();
+                    crate::interaction::send_effects(region, None, &effects);
+                }
                 "hurt" => {
                     let kind = match int(action, "source")? {
                         1 => DamageKind::Magic,
@@ -1095,6 +1520,34 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 // 客户端一刻的移动：带坐标的移动包，再 `client_tick_end`。
                 // One client tick of movement: a move packet with a position, then
                 // `client_tick_end`.
+                "setBlock" => {
+                    // 直接写一格方块，flags 3（带邻居更新），和官方一侧一样排在这一刻的包之前。
+                    // Write one cell directly with flags 3 (neighbour updates), before this
+                    // tick's packets as on the official side.
+                    let [x, y, z] = ints::<3>(field(action, "pos")?)?;
+                    let state = u32::try_from(int(action, "state")?)
+                        .map_err(|_| "bad block state".to_owned())?;
+                    let region = &mut world.islands.region;
+                    let (mut level, ticks) = region.block_level();
+                    let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+                    blocks.set_block(
+                        BlockPos::new(x, y, z),
+                        mc_bamboo_blocks::BlockState(state),
+                        3,
+                    );
+                }
+                "moveVehicle" => {
+                    send(
+                        player,
+                        PlayRequest::MoveVehicle {
+                            position: position(action)?,
+                            yaw: number(action, "yaw")? as f32,
+                            pitch: 0.0,
+                            on_ground: flag(action, "onGround")?,
+                        },
+                    )?;
+                    send(player, PlayRequest::Other(serverbound::CLIENT_TICK_END))?;
+                }
                 "move" => {
                     send(
                         player,
@@ -1107,13 +1560,17 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     )?;
                     send(player, PlayRequest::Other(serverbound::CLIENT_TICK_END))?;
                 }
-                "destroy" => {
+                "destroy" | "finishDestroy" => {
                     let [x, y, z] = ints::<3>(field(action, "pos")?)?;
                     sequence += 1;
                     send(
                         player,
                         PlayRequest::PlayerAction {
-                            action: PlayerActionKind::StartDestroyBlock,
+                            action: if kind == "finishDestroy" {
+                                PlayerActionKind::StopDestroyBlock
+                            } else {
+                                PlayerActionKind::StartDestroyBlock
+                            },
                             pos: BlockPos::new(x, y, z),
                             face: Direction::from_id(int(action, "face")?),
                             sequence,
@@ -1127,10 +1584,14 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                     },
                 )?,
                 "loaded" => send(player, PlayRequest::Other(serverbound::PLAYER_LOADED))?,
-                "openInventory" => send(
+                "openInventory" | "startSprint" => send(
                     player,
                     PlayRequest::PlayerCommand {
-                        action: PlayerCommandKind::OpenInventory,
+                        action: if kind == "startSprint" {
+                            PlayerCommandKind::StartSprinting
+                        } else {
+                            PlayerCommandKind::OpenInventory
+                        },
                         data: 0,
                     },
                 )?,
@@ -1164,19 +1625,67 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         }
         world.tick_unpaced();
         client.receive(&world, tick);
+        // 位置轨迹按玩家现在所在的岛找（换了维度就在那个维度的岛上）。
+        // The position trace looks each player up on the island they are on now (the other
+        // dimension's island after a change).
+        let trace = if trace_positions {
+            let mut rows: Vec<[i64; 4]> = senders
+                .iter()
+                .map(|(id, _)| {
+                    world
+                        .islands
+                        .parked()
+                        .find_map(|island| {
+                            let player = island.region.players.get(id)?;
+                            let dimension = match crate::island::dim_of(island.id) {
+                                mc_bamboo_core::DimId::Overworld => 0,
+                                mc_bamboo_core::DimId::Nether => 1,
+                                mc_bamboo_core::DimId::End => 2,
+                            };
+                            let [x, y, z] = position_bits(player.position());
+                            Some([x, y, z, dimension])
+                        })
+                        .unwrap_or([0; 4])
+                })
+                .collect();
+            let home = &world.islands.region;
+            rows.extend(uids.iter().map(|&uid| {
+                home.entities.get(uid).map_or([0; 4], |entity| {
+                    let [x, y, z] = position_bits(entity.position);
+                    [x, y, z, 0]
+                })
+            }));
+            rows
+        } else {
+            Vec::new()
+        };
+        // 家岛之外的岛这一刻录下的游戏事件排在家岛的之后。
+        // Game events the other islands recorded this tick come after home's.
+        let mut elsewhere = Vec::new();
+        for island in world.islands.parked_mut() {
+            if island.id == mc_bamboo_world::director::HOME_REGION {
+                continue;
+            }
+            if let Some(events) = island.region.game_event_listeners.observed.as_mut() {
+                elsewhere.append(events);
+            }
+        }
         let region = &mut world.islands.region;
-        let seen = region
+        let mut seen = region
             .game_event_listeners
             .observed
             .replace(Vec::new())
             .unwrap_or_default();
+        seen.append(&mut elsewhere);
         let heard = std::mem::take(&mut region.sound_effects);
+        let level_seed = region.random.source().seed();
         let sounds = if watch.is_empty() {
             Vec::new()
         } else {
             heard.iter().filter_map(fire_sound).collect()
         };
         let flakes = std::mem::take(&mut region.snowflakes);
+        let region = &world.islands.region;
         let snowflakes = if watch.is_empty() {
             Vec::new()
         } else {
@@ -1243,6 +1752,93 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
             .map(|(id, _)| region.menus.get(id).map_or(0, |menu| menu.container_id))
             .collect();
         let frames: Vec<_> = captures.iter().map(Capture::take).collect();
+        let mut melee_states = Vec::new();
+        let mut motion_packets = Vec::new();
+        let mut hit_packets = Vec::new();
+        let mut hit_effects = Vec::new();
+        let mut hit_damage = Vec::new();
+        if melee_trace {
+            use mc_bamboo_data::registries::custom_stat;
+            for (index, (id, _)) in senders.iter().enumerate() {
+                let player_region = if split {
+                    &world
+                        .islands
+                        .parked()
+                        .find(|i| i.region.players.contains_key(id))
+                        .ok_or("missing player")?
+                        .region
+                } else {
+                    region
+                };
+                let player = &player_region.players[id];
+                let (delta, _) = crate::player_move::melee_motion(&player_region.chunks, player);
+                melee_states.push([
+                    i64::from(player.health.health.to_bits()),
+                    i64::from(player.health.hurt_time),
+                    i64::from(player.health.damage_cooldown),
+                    delta.x.to_bits() as i64,
+                    delta.y.to_bits() as i64,
+                    delta.z.to_bits() as i64,
+                    i64::from(player.health.last_hurt.to_bits()),
+                    i64::from(crate::player_shield::blocking_item(player).is_some()),
+                    i64::from(
+                        player
+                            .cooldowns
+                            .is_on_cooldown(mc_bamboo_data::items::SHIELD, None),
+                    ),
+                    i64::from(
+                        player
+                            .combat_entries
+                            .last()
+                            .map_or(0, |entry| entry.damage.to_bits()),
+                    ),
+                    i64::from(player.item_use_stats.custom(custom_stat::DAMAGE_DEALT)),
+                    i64::from(player.item_use_stats.custom(custom_stat::DAMAGE_TAKEN)),
+                    i64::from(
+                        player
+                            .item_use_stats
+                            .custom(custom_stat::DAMAGE_BLOCKED_BY_SHIELD),
+                    ),
+                    i64::from(player.item_use_stats.custom(custom_stat::DAMAGE_RESISTED)),
+                    i64::from(
+                        player
+                            .item_use_stats
+                            .custom(custom_stat::DAMAGE_DEALT_RESISTED),
+                    ),
+                    i64::from(player.riding.is_passenger()),
+                    i64::from(player.portal.cooldown),
+                ]);
+                if incoming {
+                    use mc_bamboo_data::registries::mob_effect;
+                    let mut effects = [0; 6];
+                    for (entry, effect) in effects.as_chunks_mut::<2>().0.iter_mut().zip([
+                        mob_effect::HUNGER,
+                        mob_effect::SLOWNESS,
+                        mob_effect::WITHER,
+                    ]) {
+                        if let Some(active) = player.effects.get(effect) {
+                            *entry = [active.duration, active.amplifier];
+                        }
+                    }
+                    hit_effects.push(effects);
+                    hit_damage.push(
+                        player
+                            .combat_entries
+                            .iter()
+                            .map(|entry| entry.damage.to_bits())
+                            .collect(),
+                    );
+                }
+                collect_player_motion(
+                    &mut motion_packets,
+                    &mut hit_packets,
+                    uids.first().copied().filter(|_| incoming),
+                    &frames[index],
+                    &senders,
+                    index,
+                )?;
+            }
+        }
         let (healths, freeze_packets) = if freeze_trace {
             let healths = senders
                 .iter()
@@ -1318,6 +1914,54 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 })
                 .collect()
         };
+        let mut mob_hits = Vec::new();
+        let mut mob_drops = Vec::new();
+        if scene.get("traceDrops").and_then(Value::as_bool) == Some(true) {
+            for entity in region.entities.iter() {
+                use mc_bamboo_blocks::entity::EntityKind;
+                let (kind, count) = match &entity.kind {
+                    EntityKind::Item(item) => (item.stack.item, item.stack.count),
+                    EntityKind::ExperienceOrb(orb) => (-1, orb.value),
+                    _ => continue,
+                };
+                mob_drops.push([
+                    i64::from(kind),
+                    i64::from(count),
+                    entity.position.x.to_bits() as i64,
+                    entity.position.y.to_bits() as i64,
+                    entity.position.z.to_bits() as i64,
+                    entity.delta.x.to_bits() as i64,
+                    entity.delta.y.to_bits() as i64,
+                    entity.delta.z.to_bits() as i64,
+                ]);
+            }
+        }
+        if scene.get("traceMobHits").and_then(Value::as_bool) == Some(true) {
+            for &uid in &uids {
+                let Some(entity) = region.entities.get(uid) else {
+                    continue;
+                };
+                let Some(mob) = entity.kind.mob() else {
+                    continue;
+                };
+                let slow = mob
+                    .effects
+                    .get(mc_bamboo_data::registries::mob_effect::SLOWNESS);
+                mob_hits.push([
+                    i64::from(mob.health.to_bits()),
+                    i64::from(mob.last_hurt.to_bits()),
+                    i64::from(mob.combat_damage_bits),
+                    i64::from(mob.hurt_time),
+                    i64::from(mob.damage_cooldown),
+                    i64::from(entity.remaining_fire_ticks),
+                    slow.map_or(0, |effect| i64::from(effect.duration)),
+                    slow.map_or(0, |effect| i64::from(effect.amplifier)),
+                    entity.delta.x.to_bits() as i64,
+                    entity.delta.y.to_bits() as i64,
+                    entity.delta.z.to_bits() as i64,
+                ]);
+            }
+        }
         let mut mob_states = Vec::new();
         if scene.get("traceMobs").and_then(Value::as_bool) == Some(true) {
             let only_offspring = scene.get("onlyOffspring").and_then(Value::as_bool) == Some(true);
@@ -1343,14 +1987,327 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
                 ])
             }));
         }
+        let mut shot = Vec::new();
+        if scene.get("traceShots").and_then(Value::as_bool) == Some(true) {
+            let id = senders.first().ok_or("missing shooter")?.0;
+            let region = &world
+                .islands
+                .parked()
+                .find(|island| island.region.players.contains_key(&id))
+                .ok_or("missing shooter island")?
+                .region;
+            let player = &region.players[&id];
+            let held = player.inventory.held(Hand::Main);
+            let charged = match held
+                .patch()
+                .get(mc_bamboo_data::registries::data_component_type::CHARGED_PROJECTILES)
+            {
+                Some(ComponentValue::ChargedProjectiles(stacks)) => stacks.len(),
+                _ => 0,
+            };
+            shot.extend([
+                player
+                    .weapon_use
+                    .as_ref()
+                    .map_or(0, |using| i64::from(using.time_held())),
+                charged as i64,
+                i64::from(player.inventory.held(Hand::Off).count),
+                i64::from(mc_bamboo_blocks::durability::damage_of(held).unwrap_or(0)),
+            ]);
+            if region.dim == mc_bamboo_core::DimId::End {
+                shot.push(i64::from(player.on_ground));
+                shot.extend(position_bits(crate::player_weapon::known_movement(
+                    region, player,
+                )));
+                shot.extend(position_bits(player.motion.delta));
+            }
+            for entity in region.entities.iter() {
+                if let mc_bamboo_blocks::entity::EntityKind::Arrow(arrow) = &entity.kind {
+                    shot.extend([
+                        i64::from(arrow.pierce),
+                        arrow.pickup as i64,
+                        i64::from(entity.remaining_fire_ticks),
+                        i64::from(arrow.critical),
+                    ]);
+                    shot.extend(position_bits(entity.position));
+                    shot.extend(position_bits(entity.delta));
+                }
+            }
+        }
+        let mut block_use = Vec::new();
+        if scene.get("traceBlockUse").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing user")?.0];
+            let hand = player.inventory.held(Hand::Main);
+            block_use.extend([
+                if hand.is_empty() {
+                    mc_bamboo_data::items::AIR
+                } else {
+                    hand.item
+                },
+                hand.count,
+                mc_bamboo_blocks::durability::damage_of(hand).unwrap_or(0),
+            ]);
+            for entity in region.entities.iter() {
+                block_use.push(entity.kind.entity_type());
+                if let mc_bamboo_blocks::entity::EntityKind::Item(drop) = &entity.kind {
+                    block_use.extend([drop.stack.item, drop.stack.count]);
+                }
+            }
+            match use_kind {
+                "jukebox_finish" => {
+                    let elapsed = region
+                        .redstone
+                        .playing_jukeboxes()
+                        .into_iter()
+                        .find_map(|(pos, ticks)| (pos == BlockPos::new(5, 64, 0)).then_some(ticks))
+                        .unwrap_or(-1);
+                    block_use.push(elapsed as i32);
+                }
+                "compass" => {
+                    use mc_bamboo_data::registries::data_component_type::LODESTONE_TRACKER;
+                    if let Some(ComponentValue::LodestoneTracker { tracked, target }) =
+                        hand.patch().get(LODESTONE_TRACKER)
+                    {
+                        block_use.push(i32::from(*tracked));
+                        if let Some(at) = target {
+                            block_use.extend([
+                                i32::from(at.dimension == "minecraft:overworld"),
+                                at.pos.x,
+                                at.pos.y,
+                                at.pos.z,
+                            ]);
+                        }
+                    } else {
+                        block_use.push(0);
+                    }
+                }
+                "lead" | "name" | "name_creative" | "name_blank" => {
+                    let entity = region
+                        .entities
+                        .get(*uids.first().ok_or("missing cow")?)
+                        .ok_or("cow vanished")?;
+                    let cow = entity.kind.mob().ok_or("not a cow")?;
+                    let holder = match mc_bamboo_blocks::entity::mob::leash::leash_holder(cow) {
+                        None => 0,
+                        Some(uid) if uid == player.id.0 => 1,
+                        Some(uid)
+                            if region.entities.public_at(uid).is_some_and(|entity| {
+                                entity.kind.entity_type()
+                                    == mc_bamboo_data::registries::entity_type::LEASH_KNOT
+                            }) =>
+                        {
+                            2
+                        }
+                        _ => -1,
+                    };
+                    let name = mc_bamboo_protocol::text::Component::text("Fern");
+                    block_use.extend([
+                        holder,
+                        i32::from(cow.custom_name.as_ref() == Some(name.tag())),
+                        i32::from(cow.persistence_required),
+                    ]);
+                }
+                "map_frame" => {
+                    let entity = region
+                        .entities
+                        .get(*uids.first().ok_or("missing frame")?)
+                        .ok_or("frame vanished")?;
+                    let mc_bamboo_blocks::entity::EntityKind::ItemFrame(frame) = entity.kind else {
+                        return Err("not a frame".into());
+                    };
+                    block_use.extend([
+                        crate::map::stack_map_id(&frame.item).unwrap_or(-1),
+                        frame.rotation,
+                    ]);
+                }
+                "map_banner" => {
+                    let markers = world
+                        .master
+                        .global
+                        .maps()
+                        .get(7)
+                        .ok_or("missing map")?
+                        .banner_markers();
+                    block_use.push(markers.len() as i32);
+                    for marker in markers.values() {
+                        block_use.extend([
+                            marker.pos.x,
+                            marker.pos.y,
+                            marker.pos.z,
+                            i32::from(marker.color),
+                        ]);
+                    }
+                }
+                _ => {}
+            }
+            let pos = BlockPos::new(5, 64, 0);
+            use mc_bamboo_blocks::behaviour::{
+                machines::spawner::SpawnerBlockEntity, trial_spawner::TrialSpawnerBlockEntity,
+            };
+            if let Some(sign) = region.chunks.sign(pos) {
+                for text in [&sign.back, &sign.front] {
+                    block_use.extend([text.color.id(), i32::from(text.glowing)]);
+                }
+                let spec = list(scene, "players")?.first().ok_or("missing player")?;
+                let first = list(spec, "items")?.first().ok_or("missing applicator")?;
+                block_use.extend([
+                    i32::from(sign.waxed),
+                    player.item_use_stats.item_used(int(first, "item")?),
+                ]);
+            } else if region.chunks.block(pos).is_some_and(|state| {
+                mc_bamboo_blocks::BlockState(state).is(mc_bamboo_data::blocks::JUKEBOX)
+            }) {
+                let record = region
+                    .containers
+                    .get(&pos)
+                    .and_then(|entry| entry.slots.first());
+                block_use.push(record.map_or(0, |s| s.item));
+                let label =
+                    ComponentValue::CustomName(mc_bamboo_protocol::text::Component::text("Song"));
+                block_use.push(i32::from(record.is_some_and(|s| {
+                    s.patch()
+                        .get(mc_bamboo_data::registries::data_component_type::CUSTOM_NAME)
+                        == Some(&label)
+                })));
+            } else if let Some(spawner) = region.block_entities.get::<SpawnerBlockEntity>(pos) {
+                let tag = mc_bamboo_nbt::Tag::Compound(spawner.additional());
+                block_use.extend(spawn_data(mc_bamboo_blocks::archive::field(
+                    &tag,
+                    "SpawnData",
+                )));
+            } else if let Some(trial) = region.block_entities.get::<TrialSpawnerBlockEntity>(pos) {
+                let config = &trial.trial_spawner().config;
+                for table in [&config.normal, &config.ominous] {
+                    block_use.push(table.spawn_potentials.len() as i32);
+                    for entry in &table.spawn_potentials {
+                        block_use.push(entry.weight);
+                        block_use.extend(spawn_data(Some(&entry.data)));
+                    }
+                }
+            }
+        }
+        let raid = if scene.get("traceRaid").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing raid player")?.0];
+            let active = region.raids.raids.values().next();
+            let center = active.map_or(BlockPos::new(0, 0, 0), |raid| raid.center);
+            Some([
+                player
+                    .effects
+                    .get(mc_bamboo_data::registries::mob_effect::RAID_OMEN)
+                    .map_or(0, |e| e.duration),
+                player.raid_omen_position.map_or(0, |pos| pos.x),
+                region.raids.raids.len() as i32,
+                center.x,
+                center.y,
+                center.z,
+                active.map_or(0, |raid| raid.raid_omen_level),
+            ])
+        } else {
+            None
+        };
+        let pickup = if scene.get("tracePickup").and_then(Value::as_bool) == Some(true) {
+            let player = &region.players[&senders.first().ok_or("missing rider")?.0];
+            let count = |item| {
+                player
+                    .inventory
+                    .slots
+                    .iter()
+                    .filter(|stack| stack.item == item)
+                    .map(|stack| stack.count)
+                    .sum()
+            };
+            Some([
+                i32::from(player.riding.is_passenger()),
+                count(mc_bamboo_data::items::DIAMOND),
+                player.experience.total,
+                count(mc_bamboo_data::items::DIAMOND_ORE),
+                mc_bamboo_blocks::durability::damage_of(player.inventory.held(Hand::Main))
+                    .unwrap_or(0),
+            ])
+        } else {
+            None
+        };
+        let item_step = if scene.get("traceItems").and_then(Value::as_bool) == Some(true) {
+            use mc_bamboo_data::registries::mob_effect;
+            let player = &region.players[&senders.first().ok_or("missing user")?.0];
+            let hand = &player.inventory.slots[player.inventory.hand_slot(Hand::Main)];
+            let mut row = [0; 10];
+            row[..6].copy_from_slice(&[
+                i32::from(player.use_item.is_some()),
+                hand.item,
+                hand.count,
+                player
+                    .inventory
+                    .equipment(EquipmentSlot::Head)
+                    .ok_or("missing head slot")?
+                    .item,
+                player.health.food.food_level,
+                i32::from(
+                    player
+                        .cooldowns
+                        .is_on_cooldown(mc_bamboo_data::items::CHORUS_FRUIT, None),
+                ),
+            ]);
+            for (entry, effect) in row[6..]
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip([mob_effect::BLINDNESS, mob_effect::BAD_OMEN])
+            {
+                if let Some(active) = player.effects.get(effect) {
+                    *entry = [active.duration, active.amplifier];
+                }
+            }
+            Some(row)
+        } else {
+            None
+        };
+        let gear = if scene.get("traceGear").and_then(Value::as_bool) == Some(true) {
+            let region = &mut world.islands.region;
+            use mc_bamboo_data::registries::attribute as attr;
+            let id = senders.first().ok_or("missing miner")?.0;
+            let speed =
+                crate::interaction::mining::speed_for_oracle(region, id, BlockPos::new(5, 64, 0))
+                    .ok_or("missing miner")?;
+            let player = &region.players[&id];
+            let bits = |key| player.attributes.value(key).to_bits() as i64;
+            Some([
+                i64::from(speed.to_bits()),
+                i64::from(player.environment.air_supply),
+                bits(attr::MINING_EFFICIENCY),
+                bits(attr::SUBMERGED_MINING_SPEED),
+                bits(attr::WATER_MOVEMENT_EFFICIENCY),
+                bits(attr::SNEAKING_SPEED),
+                bits(attr::MOVEMENT_SPEED),
+                bits(attr::MOVEMENT_EFFICIENCY),
+                bits(attr::OXYGEN_BONUS),
+            ])
+        } else {
+            None
+        };
         out.push(PlayerEventTick {
+            trace,
+            gear,
+            item_step,
+            block_use,
+            raid,
+            pickup,
+            shot,
             awarded,
             events,
             fires,
             frozens,
             healths,
+            melee_states,
+            mob_hits,
+            mob_drops,
+            motion_packets,
+            hit_packets,
+            hit_effects,
+            hit_damage,
             freeze_packets,
             watched,
+            level_seed,
             sounds,
             snowflakes,
             menus,
@@ -1361,6 +2318,102 @@ pub fn replay_player_events(scene: &Value) -> Result<Vec<PlayerEventTick>, Strin
         });
     }
     Ok(out)
+}
+
+/// 位置的三个原始位。 / The raw bits of a position.
+fn position_bits(at: mc_bamboo_core::Vec3) -> [i64; 3] {
+    [
+        at.x.to_bits() as i64,
+        at.y.to_bits() as i64,
+        at.z.to_bits() as i64,
+    ]
+}
+
+/// 有下界或末地的场景用的世界：不是无限超平坦（那里只有主世界），下界和末地交付测试模板（最底下
+/// 四层超平坦，上面全空）。主世界原点、下界原点（有下界的方块时）和末地落点
+/// （`END_SPAWN_POINT` 所在区块，有末地时）周围 3×3 个区块强制加载好，再按场景放好下界的方块
+/// （flags 18，不更新邻居，照常登记传送门的 POI）。加载时就关掉刷怪和随机刻。
+///
+/// The world for scenes with a nether or an end: not infinite flat (which has only the
+/// overworld); the nether and end deliver the test template (four superflat layers at the
+/// bottom, air above). The 3×3 chunks around the overworld origin, the nether origin (with
+/// nether blocks) and the end landing (the chunk of `END_SPAWN_POINT`, with an end) are
+/// force-loaded, then the scene's nether blocks are placed (flags 18, no neighbour updates,
+/// portal POIs registered as usual). Spawning and random ticks are off while loading.
+fn dimension_world(
+    receiver: crate::inbound::InboundReceiver,
+    cells: Option<&[Value]>,
+    end: bool,
+    split: bool,
+) -> Result<crate::World, String> {
+    use mc_bamboo_core::{ChunkPos, DimId};
+    let mut world = crate::World::new(
+        crate::WorldConfig {
+            view_distance: 2,
+            max_players: 20,
+            island_threads: 0,
+            islands: split,
+            chunk_worker_threads: 0,
+            ..Default::default()
+        },
+        receiver,
+    );
+    world.master.host_setup.template_other_dimensions = true;
+    // 官方一侧的末地假世界没有龙战（`ServerLevel.dragonFight` 是空的）：这边也不打。
+    // The official end fake level has no dragon fight (`ServerLevel.dragonFight` is null):
+    // none here either.
+    world.master.dragon_fight = None;
+    for (rule, value) in [
+        (mc_bamboo_data::gamerules::SPAWN_MOBS, "false"),
+        (mc_bamboo_data::gamerules::RANDOM_TICK_SPEED, "0"),
+    ] {
+        let _ = world.master.global.rules_mut().assign(rule, value);
+    }
+    let mut centres = vec![(DimId::Overworld, ChunkPos::new(0, 0))];
+    if split {
+        centres.push((DimId::Overworld, ChunkPos::new(128, 0)));
+    }
+    if cells.is_some() {
+        centres.push((DimId::Nether, ChunkPos::new(0, 0)));
+    }
+    if end {
+        centres.push((DimId::End, ChunkPos::new(6, 0)));
+    }
+    for (dim, centre) in centres {
+        for x in centre.x - 1..=centre.x + 1 {
+            for z in centre.z - 1..=centre.z + 1 {
+                let chunk = ChunkPos::new(x, z);
+                world.force_chunk_in(dim, chunk, true);
+                for _ in 0..32 {
+                    if world.islands.island_of_chunk_in(dim, chunk).is_some() {
+                        break;
+                    }
+                    let _ = world.tick_unpaced();
+                }
+                if world.islands.island_of_chunk_in(dim, chunk).is_none() {
+                    return Err(format!("{dim:?} chunk {x},{z} did not load"));
+                }
+            }
+        }
+    }
+    for cell in cells.unwrap_or_default() {
+        let [x, y, z, state] = ints::<4>(cell)?;
+        let state = u32::try_from(state).map_err(|_| format!("bad block state {state}"))?;
+        let pos = BlockPos::new(x, y, z);
+        let island = world
+            .islands
+            .island_of_chunk_in(DimId::Nether, pos.chunk())
+            .ok_or_else(|| format!("nether cell {x},{y},{z} is not loaded"))?;
+        let region = &mut world
+            .islands
+            .get_mut(island)
+            .ok_or("the nether island went away")?
+            .region;
+        let (mut level, ticks) = region.block_level();
+        let mut blocks = mc_bamboo_blocks::World::new(&mut level, ticks);
+        blocks.set_block(pos, mc_bamboo_blocks::BlockState(state), 18);
+    }
+    Ok(world)
 }
 
 /// 雪花粒子包按线上字节读回成和官方一侧一样的字段原始位。

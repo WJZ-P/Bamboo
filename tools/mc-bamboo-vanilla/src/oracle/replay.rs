@@ -11,7 +11,7 @@ use mc_bamboo_blocks::{
     Combined, Container, Effect, EntityStore, EntityTables, HopperEntity, InteractionResult, Level,
     LevelRandom, LevelTables, Outcome, RedstoneMemory, ShulkerSlots, Slots, TickPriority,
     apply_text, destroy_block,
-    entity::{Entities, ctx::PlayerView},
+    entity::{Entities, KindPublic, KindState, ctx::PlayerView, mob::MobType},
     level::EquipTarget,
     random_tick, redstone_signal, run_action_block_ticks, run_scheduled_ticks,
     run_scheduled_ticks_with_cache,
@@ -34,8 +34,8 @@ use mc_bamboo_protocol::{
 use super::{
     Names,
     lines::{
-        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Header, Kind,
-        LevelPlay, SoundPlay,
+        Action, Case, Cell, ContainerStack, Destroyed, Double, Float, GameEventPlay, Hatchling,
+        Header, Kind, LevelPlay, SoundPlay,
     },
 };
 
@@ -87,6 +87,8 @@ pub struct Replayed {
     pub random_seed: i64,
     /// 这题生成的实体类型，按生成顺序。
     pub spawned: Vec<String>,
+    /// 孵化题的幼体快照。 / Hatchling snapshots for egg cases.
+    pub hatchlings: Option<Vec<Hatchling>>,
 }
 
 /// 排着队的计划刻。
@@ -152,7 +154,11 @@ struct OracleLevel {
     block_brightness: i32,
     /// 题面的维度（`--dimension`），方块逻辑的维度规则读它。
     dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
-    /// 假世界的降水条件：平原、海平面 63、按位置算真实官方温度。
+    /// 假世界处处是的群系（`--biome`，默认平原）。
+    ///
+    /// The biome everywhere in the fake level (`--biome`, plains by default).
+    biome: i32,
+    /// 假世界的降水条件：题面的群系、海平面 63、按位置算真实官方温度。
     precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate,
     /// 发出的游戏事件，按发生顺序；官方假世界只记不分发，这里也一样。
     ///
@@ -407,9 +413,8 @@ impl OracleLevel {
             clock_ticks: header.clock_ticks,
             block_brightness: header.block_brightness,
             dimension: header.dimension()?,
-            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
-                mc_bamboo_data::registries::biome::PLAINS,
-            ),
+            biome: header.biome()?,
+            precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(header.biome()?),
             game_events: Vec::new(),
         })
     }
@@ -736,11 +741,11 @@ impl Level for OracleLevel {
     ///
     /// The vanilla fake world is plains everywhere.
     fn biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     fn noise_biome_id(&self, _pos: BlockPos) -> i32 {
-        mc_bamboo_data::registries::biome::PLAINS
+        self.biome
     }
 
     /// 官方 `FakePlayer` 先加进世界，再加旁观者。格子都是空的，主副手用题目里的物品。
@@ -1307,6 +1312,48 @@ pub fn replay(
 
     let (level_events, sounds) = events_of(&outcome);
     let game_events = game_events_of(&level, action.kind);
+    let snapshots = level.world_entities.take_spawn_snapshots();
+    let hatching = matches!(
+        (action.kind, case.block.as_str()),
+        (
+            Kind::Tick,
+            "minecraft:frogspawn" | "minecraft:sniffer_egg" | "minecraft:dried_ghast"
+        ) | (Kind::Random, "minecraft:turtle_egg")
+    );
+    let hatchlings = hatching.then(|| {
+        snapshots
+            .iter()
+            .filter_map(|entity| {
+                let KindPublic::Mob(mob) = &entity.kind else {
+                    return None;
+                };
+                // 方块题不跑生物 tick，家方块仍是孵化时的位置。
+                // Block cases never tick mobs, so the home is still the one set on hatching.
+                let home = level
+                    .world_entities
+                    .row_of(entity.uid)
+                    .and_then(|row| level.world_entities.row_at(row))
+                    .and_then(|row| match &row.state.kind {
+                        KindState::Mob(state) if state.mob_type == MobType::Turtle => {
+                            Some(state.turtle.home_pos.pack())
+                        }
+                        _ => None,
+                    });
+                Some(Hatchling {
+                    kind: entity_type::name_of(entity.kind.entity_type())
+                        .unwrap_or("minecraft:unknown")
+                        .to_owned(),
+                    x: Double(entity.position.x),
+                    y: Double(entity.position.y),
+                    z: Double(entity.position.z),
+                    yaw: Float(entity.yaw),
+                    persistent: mob.persistence_required,
+                    age: (mob.mob_type != MobType::Tadpole).then_some(mob.age),
+                    home,
+                })
+            })
+            .collect()
+    });
     Ok(Replayed {
         result: result_name(action.kind, outcome.result),
         changes: level.changes(&case.scene),
@@ -1319,9 +1366,8 @@ pub fn replay(
         gained: gained_of(&outcome, &actor),
         touched: level.touched.into_inner(),
         random_seed: level.random.source().seed(),
-        spawned: level
-            .world_entities
-            .take_spawn_snapshots()
+        hatchlings,
+        spawned: snapshots
             .iter()
             .map(|entity| {
                 mc_bamboo_data::registries::entity_type::name_of(entity.kind.entity_type())
@@ -1500,6 +1546,14 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
                 state,
                 except_initiator,
             } => Some(Destroyed(pos.x, pos.y, pos.z, state.0, except_initiator)),
+            // 孵出的每只海龟各发一次 2001，官方把每次都记进 destroyed。
+            // Each hatching turtle emits 2001, and every such event enters destroyed.
+            Effect::LevelEvent {
+                event: 2001,
+                pos,
+                data,
+                except_initiator,
+            } => Some(Destroyed(pos.x, pos.y, pos.z, data as u32, except_initiator)),
             // 火把烧坏只放烟，题里不比较。
             Effect::TorchBurnout { .. } => None,
             Effect::BoneMealUsed { .. }
@@ -1591,7 +1645,9 @@ fn destroyed_of(outcome: &Outcome) -> Vec<Destroyed> {
             | Effect::TakeItemEntity { .. }
             | Effect::FallingBlockLanded { .. }
             | Effect::FallingBlockData { .. } => None,
-            Effect::ConduitChanged { .. } | Effect::Advancement { .. } => None,
+            Effect::ConduitChanged { .. }
+            | Effect::ShelfChanged { .. }
+            | Effect::Advancement { .. } => None,
         })
         .collect()
 }
@@ -1804,6 +1860,7 @@ fn events_of(outcome: &Outcome) -> (Vec<LevelPlay>, Vec<SoundPlay>) {
             | Effect::EntityEvent { .. }
             | Effect::TakeItemEntity { .. }
             | Effect::ConduitChanged { .. }
+            | Effect::ShelfChanged { .. }
             | Effect::Advancement { .. } => {}
         }
     }
@@ -1874,6 +1931,7 @@ mod tests {
             clock_ticks: 6000,
             block_brightness: 15,
             dimension: &mc_bamboo_data::dimension::OVERWORLD,
+            biome: mc_bamboo_data::registries::biome::PLAINS,
             precipitation: mc_bamboo_worldgen::biome_temperature::BiomeClimate::of(
                 mc_bamboo_data::registries::biome::PLAINS,
             ),

@@ -119,6 +119,7 @@ pub(crate) struct DimensionTransition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TransitionKind {
     Absolute,
+    EndPlatform,
     NetherPortal,
     EnderPearl,
 }
@@ -141,6 +142,14 @@ impl DimensionTransition {
             kind: TransitionKind::Absolute,
             checked_teleport: false,
             portal_cooldown: None,
+        }
+    }
+    /// 末地平台的偏航绝对，俯仰和速度相对入口。
+    /// The end platform fixes yaw but keeps relative pitch and velocity.
+    pub(crate) fn end_platform(pos: Vec3, yaw: f32, pitch: f32) -> Self {
+        Self {
+            kind: TransitionKind::EndPlatform,
+            ..Self::absolute(pos, yaw, pitch)
         }
     }
     /// 下界传送门的朝向和速度相对入口。 / Portal rotation and velocity are relative to entry.
@@ -456,6 +465,14 @@ pub(crate) fn arrive(
                 player.motion.delta,
                 yaw,
             )
+        } else if kind == TransitionKind::EndPlatform {
+            // PositionMoveRotation.of 对玩家取最近上报的位移。
+            // PositionMoveRotation.of uses the player's most recent reported movement.
+            mc_bamboo_blocks::end_platform::end_platform_arrival(
+                player.yaw,
+                player.pitch,
+                player.motion.known_movement,
+            )
         } else if kind == TransitionKind::EnderPearl {
             (player.yaw, player.pitch, Vec3::default())
         } else {
@@ -477,6 +494,9 @@ pub(crate) fn arrive(
                 position,
                 yaw,
             );
+        } else if kind == TransitionKind::EndPlatform {
+            crate::movement::teleport_to_end_platform(player, links, player_grid, tick, position);
+            player.motion.travel_active = delta != Vec3::default();
         } else if kind == TransitionKind::EnderPearl {
             crate::movement::teleport_with_relative_rotation(
                 player,
@@ -531,6 +551,11 @@ pub(crate) fn arrive(
     crate::player_respawn::send_all_player_info(region, id);
     crate::player_effects::send_active(region, id);
     crate::player_effects::send_post_effects(region, id);
+    if kind == TransitionKind::EndPlatform {
+        // 跨岛交付在源岛连接刻之后。平台上这一刻的速度要在客户端确认前结算。
+        // Island delivery follows the source connection tick. Integrate platform motion before the ack.
+        let _ = crate::player_move::travel_step(region, id);
+    }
     // `resetSentInfo` 和 `lastSentExp / lastSentHealth / lastSentFood = -1`：下一刻重发。
     // `resetSentInfo` and the `-1` sentinels: resent next tick.
     if let Some(player) = region.players.get_mut(&id) {

@@ -71,6 +71,9 @@ pub struct AreaEffectCloud {
     ///
     /// `customParticle` in its saved form (`ParticleTypes.CODEC`, `type` namespaced).
     pub custom_particle: Option<Tag>,
+    /// 实体的自定义数据，与药水内容分开保存。
+    /// Entity data saved separately from potion contents.
+    pub custom_data: Option<Tag>,
     /// `potionContents` 的四个字段；全空就是 `PotionContents.EMPTY`。
     ///
     /// The four `potionContents` fields; all empty is `PotionContents.EMPTY`.
@@ -107,6 +110,7 @@ impl Default for AreaEffectCloud {
             owner: None,
             owner_uuid: None,
             custom_particle: None,
+            custom_data: None,
             potion: None,
             custom_color: None,
             custom_effects: Vec::new(),
@@ -262,12 +266,9 @@ impl AreaEffectCloud {
         }
     }
 
-    /// `applyComponentsFromItemStack(stack)` 里云自己认的两项：`potion_contents` 和
-    /// `potion_duration_scale`（含物品默认值）。
-    ///
-    /// The two components the cloud takes from `applyComponentsFromItemStack(stack)`:
-    /// `potion_contents` and `potion_duration_scale`, item defaults included.
-    pub fn apply_item_components(&mut self, stack: &ItemStack) {
+    /// 应用药水内容、时长和自定义数据，返回实体名。
+    /// Apply the contents, duration scale and custom data and return the entity name.
+    pub fn apply_item_components(&mut self, stack: &ItemStack) -> Option<Tag> {
         use mc_bamboo_data::registries::data_component_type as kinds;
         use mc_bamboo_protocol::components::{ComponentValue, defaults};
 
@@ -281,6 +282,13 @@ impl AreaEffectCloud {
             defaults::resolve(stack.item, &patch, kinds::POTION_DURATION_SCALE)
         {
             self.potion_duration_scale = *scale;
+        }
+        if let Some(ComponentValue::CustomData(data)) = patch.get(kinds::CUSTOM_DATA) {
+            self.custom_data = (!data.is_empty()).then(|| Tag::Compound(data.clone()));
+        }
+        match patch.get(kinds::CUSTOM_NAME) {
+            Some(ComponentValue::CustomName(name)) => Some(name.tag().clone()),
+            _ => None,
         }
     }
 }
@@ -320,6 +328,14 @@ pub fn lingering(
     owner: Option<EntityUid>,
     owner_uuid: Option<[u8; 16]>,
 ) -> AreaEffectCloud {
+    lingering_with_name(stack, owner, owner_uuid).0
+}
+
+pub(super) fn lingering_with_name(
+    stack: &ItemStack,
+    owner: Option<EntityUid>,
+    owner_uuid: Option<[u8; 16]>,
+) -> (AreaEffectCloud, Option<Tag>) {
     let mut cloud = AreaEffectCloud {
         owner,
         owner_uuid: owner.and(owner_uuid),
@@ -330,8 +346,8 @@ pub fn lingering(
     cloud.duration = 600;
     cloud.wait_time = 10;
     cloud.radius_per_tick = -cloud.radius / cloud.duration as f32;
-    cloud.apply_item_components(stack);
-    cloud
+    let name = cloud.apply_item_components(stack);
+    (cloud, name)
 }
 
 /// `Creeper.spawnLingeringCloud`：半径 2.5、每用一次缩 0.5、等 10 刻、持续 300 刻、
@@ -475,11 +491,10 @@ enum Victim {
 }
 
 /// [`Command::AreaEffectCloudApply`] 的落地：`serverTick` 里 `tickCount % 5 == 0` 的那段。
-/// 候选是碰撞盒相交的活体，生物按官方分区顺序在前、玩家在后。
+/// 玩家和生物按段及入段先后混排，缩到最小半径以下就停止。
 ///
 /// Lands [`Command::AreaEffectCloudApply`]: the `tickCount % 5 == 0` pass of `serverTick`.
-/// Candidates are living entities meeting the box, mobs in vanilla section order first,
-/// then players.
+/// Visit players and mobs together in section entry order until the radius falls below the minimum.
 pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
     let EntityKind::AreaEffectCloud(cloud) = &me.kind else {
         return;
@@ -495,14 +510,33 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
                 && mob.health > 0.0
                 && mob.mob_type != super::mob::MobType::ArmorStand
             {
-                candidates.push(Victim::Mob(other.uid, other.position));
+                let order = world.level().entities_table().section_order(other.uid);
+                candidates.push((
+                    (
+                        super::store::home_section_key(other.position),
+                        order,
+                        other.uid,
+                    ),
+                    Victim::Mob(other.uid, other.position),
+                ));
             }
         });
     // `getEntitiesOfClass(LivingEntity, box)` 缺省带 `NO_SPECTATORS`。
     // `getEntitiesOfClass(LivingEntity, box)` applies `NO_SPECTATORS` by default.
     world.level().for_each_player(&mut |player| {
-        if player.alive && !player.spectator && super::arrow::player_box(player).intersects(area) {
-            candidates.push(Victim::Player(player.uid, player.position));
+        if player.alive
+            && !player.spectator
+            && super::minecart::player_bounds(player).intersects(area)
+        {
+            let order = world.level().player_section_order(player.uid);
+            candidates.push((
+                (
+                    super::store::home_section_key(player.position),
+                    order,
+                    player.uid,
+                ),
+                Victim::Player(player.uid, player.position),
+            ));
         }
     });
     if candidates.is_empty() {
@@ -513,7 +547,8 @@ pub(crate) fn apply(me: &mut Entity, world: &mut World<'_>) {
         .attacker
         .and_then(|uid| world.level().entity_public(uid));
     let mut radius = cloud.radius;
-    for victim in candidates {
+    candidates.sort_unstable_by_key(|(key, _)| *key);
+    for (_, victim) in candidates {
         let (uid, position) = match victim {
             Victim::Mob(uid, position) | Victim::Player(uid, position) => (uid, position),
         };

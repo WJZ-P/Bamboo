@@ -34,6 +34,35 @@ fn cow(world: &mut World<'_>, position: Vec3) -> EntityUid {
     world.spawn_entity(cow)
 }
 
+#[test]
+fn combat_section_order_decides_who_uses_up_the_cloud() {
+    let at = Vec3::new(1.5, 64.0, 1.5);
+    for player_first in [true, false] {
+        let mut level = TestLevel::new();
+        level.player_order = if player_first { 0 } else { u64::MAX };
+        level
+            .players
+            .push(crate::entity::mob::throttle::test_player(3, at));
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let target = cow(&mut world, at);
+        let mut cloud = lingering(
+            &potion_stack(items::LINGERING_POTION, potion::REGENERATION),
+            None,
+            None,
+        );
+        cloud.set_radius(0.75);
+        let mut me = entity(at, cloud);
+        apply(&mut me, &mut world);
+        assert!(me.removed);
+        let EntityKind::AreaEffectCloud(cloud) = me.kind else {
+            unreachable!()
+        };
+        assert_eq!(cloud.victims.len(), 1);
+        assert_eq!(cloud.victims[0].0, if player_first { 3 } else { target });
+    }
+}
+
 /// `ThrownLingeringPotion.onHitAsPotion` 的云：半径 3、600 刻、等 10 刻、每刻缩
 /// `-3 / 600`，时长倍率取滞留药水的默认 0.25。
 ///
@@ -242,6 +271,50 @@ fn a_lingering_potion_leaves_a_cloud_where_it_lands() {
     assert_eq!(events, vec![2002, 1053]);
 }
 
+#[test]
+fn lingering_bottle_copies_base_components_to_the_saved_cloud() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::text::component_from_checked_tag;
+
+    let mut level = TestLevel::new();
+    level.set(BlockPos::new(0, 63, 0), BlockState(blocks::STONE));
+    let mut ticks = BlockTicks::default();
+    let mut world = World::new(&mut level, &mut ticks);
+    let mut stack = potion_stack(items::LINGERING_POTION, potion::POISON);
+    let mut patch = stack.patch();
+    let name = Tag::String("Mist".into());
+    let data = vec![("sample".into(), Tag::Int(12))];
+    patch.put(
+        kinds::CUSTOM_NAME,
+        PatchEntry::Set(ComponentValue::CustomName(component_from_checked_tag(
+            name.clone(),
+        ))),
+    );
+    patch.put(
+        kinds::CUSTOM_DATA,
+        PatchEntry::Set(ComponentValue::CustomData(data.clone())),
+    );
+    (stack.added, stack.removed) = patch.to_opaque();
+    thrown(&mut world, stack, Vec3::new(0.5, 64.5, 0.5));
+    world.tick_entities();
+    let cloud = world
+        .entity_ids()
+        .into_iter()
+        .filter_map(|uid| world.entity(uid))
+        .find(|entity| matches!(entity.kind, EntityKind::AreaEffectCloud(_)))
+        .unwrap();
+    let saved = crate::archive::write_entity(&cloud.split()).unwrap();
+    let restored = crate::archive::read_entity(&saved, 10).unwrap().unwrap();
+    let again = crate::archive::write_entity(&restored).unwrap();
+    for tag in [&saved, &again] {
+        assert_eq!(crate::archive::tag::field(tag, "CustomName"), Some(&name));
+        assert_eq!(
+            crate::archive::tag::field(tag, "data"),
+            Some(&Tag::Compound(data.clone()))
+        );
+    }
+}
+
 /// 喷溅水瓶：末影人挨 1 点（`hurtWithCleanWater`），着火的僵尸被浇灭，美西螈补 1800 空气，
 /// 落点旁边的火被浇掉。
 ///
@@ -291,4 +364,34 @@ fn a_splash_water_bottle_hurts_extinguishes_rehydrates_and_douses() {
         .air_supply;
     assert!(air > 2700, "rehydrated to {air}");
     assert!(world.block_state(BlockPos::new(1, 64, 0)).is_air());
+}
+
+#[test]
+fn water_bottle_hurts_blazes_and_striders_once_within_four_blocks() {
+    for kind in [MobType::Blaze, MobType::Strider] {
+        let mut level = TestLevel::new();
+        for x in 0..=4 {
+            level.set(BlockPos::new(x, 63, 0), BlockState(blocks::STONE));
+        }
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let targets = [1.0, 4.0].map(|x| {
+            let mut mob = Entity::by_mob_type(kind, Vec3::new(x, 64.0, 0.0));
+            mob.with_mob(|_, mob| mob.no_ai = true);
+            world.spawn_entity(mob)
+        });
+        thrown(
+            &mut world,
+            potion_stack(items::SPLASH_POTION, potion::WATER),
+            Vec3::new(0.0, 64.5, 0.0),
+        );
+        world.tick_entities();
+        for (uid, expected) in targets.into_iter().zip([19.0, 20.0]) {
+            assert_eq!(
+                world.entity(uid).unwrap().kind.mob().unwrap().health,
+                expected,
+                "{kind:?}"
+            );
+        }
+    }
 }

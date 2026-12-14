@@ -203,20 +203,43 @@ pub(crate) fn give_in(
     changed
 }
 
-/// `LivingEntity.removeAllEffects`，不借整张 `Region`：受伤链路里不死图腾清效果用。
-/// 返回有没有清掉东西。
+/// `HolderSet<MobEffect>` 里的效果：直接列出的按列出顺序，标签按注册表顺序。
 ///
-/// `LivingEntity.removeAllEffects` on split borrows, used by the totem on the hurt
-/// path. Returns whether anything was removed.
-pub(crate) fn clear_all_in(
+/// The effects in a `HolderSet<MobEffect>`: listed ids in list order, a tag in registry
+/// order.
+pub(crate) fn holder_set_effects(
+    effects: &mc_bamboo_protocol::components::cursor::HolderSet,
+) -> Vec<i32> {
+    use mc_bamboo_protocol::components::cursor::HolderSet;
+    match effects {
+        HolderSet::Ids(ids) => ids.clone(),
+        HolderSet::Tag(name) => {
+            let total = i32::try_from(mc_bamboo_data::registries::mob_effect::TOTAL).unwrap_or(0);
+            (0..total)
+                .filter(|&effect| mc_bamboo_data::in_tag("minecraft:mob_effect", name, effect))
+                .collect()
+        }
+    }
+}
+
+/// `LivingEntity.removeEffect` / `removeAllEffects`（`effect` 为 `None`），不借整张
+/// `Region`：受伤链路里不死图腾清效果用。返回有没有清掉东西。
+///
+/// `LivingEntity.removeEffect` / `removeAllEffects` (`effect` is `None`) on split borrows,
+/// used by the totem on the hurt path. Returns whether anything was removed.
+pub(crate) fn clear_in(
     players: &mut std::collections::BTreeMap<PlayerId, Player>,
     links: &mut crate::links::Links,
     id: PlayerId,
+    effect: Option<i32>,
 ) -> bool {
     let Some(player) = players.get_mut(&id) else {
         return false;
     };
-    let events = player.effects.remove_all();
+    let events = match effect {
+        Some(effect) => player.effects.remove(effect),
+        None => player.effects.remove_all(),
+    };
     let changed = !events.changes.is_empty();
     send_changes_in(players, links, id, &events.changes);
     if let Some(player) = players.get_mut(&id) {
@@ -437,6 +460,13 @@ pub(crate) fn tick(region: &mut Region) {
         };
         let events = player.effects.tick(player.entity_ticks, state);
         send_changes(region, id, &events.changes);
+        // `tickEffects` 里每次 `onEffectsRemoved`（到期）/ `onEffectUpdated`（600 刻补发、
+        // 隐藏效果接上）都让 `ServerPlayer` 触发一次 `EFFECTS_CHANGED`。
+        // Each `onEffectsRemoved` (expiry) / `onEffectUpdated` (the 600-tick resend, a hidden
+        // effect taking over) in `tickEffects` makes `ServerPlayer` fire `EFFECTS_CHANGED`.
+        for _ in &events.changes {
+            record_effects_changed(region, id);
+        }
         for tick in &events.actions {
             apply_action(region, id, tick.effect, tick.action);
         }
@@ -445,13 +475,6 @@ pub(crate) fn tick(region: &mut Region) {
         }
         if events.attributes_changed {
             refresh_limits(region, id);
-        }
-        // 到期移除、换成下层效果和每 600 刻的补发：官方 `onEffectsRemoved` /
-        // `onEffectUpdated` 都触发 `EffectsChangedTrigger`。
-        // Expiry, falling back to a hidden effect and the 600-tick refresh: vanilla
-        // `onEffectsRemoved` / `onEffectUpdated` both fire `EffectsChangedTrigger`.
-        if !events.changes.is_empty() {
-            record_effects_changed(region, id);
         }
     }
 }
@@ -661,6 +684,47 @@ mod tests {
         player.motion.mark_loaded();
         region.insert_player(player);
         (region, id)
+    }
+
+    fn effects_changed(region: &mut Region) -> usize {
+        let count = region
+            .pending_triggers
+            .iter()
+            .filter(|event| event.trigger == "minecraft:effects_changed")
+            .count();
+        region.pending_triggers.clear();
+        count
+    }
+
+    /// `ServerPlayer` 在 `onEffectAdded` / `onEffectUpdated` / `onEffectsRemoved` 里各触发一次
+    /// `EFFECTS_CHANGED`：加上一次、到期一次、`/effect clear` 清掉东西一次、什么都没清不触发。
+    ///
+    /// `ServerPlayer` fires `EFFECTS_CHANGED` once in each of `onEffectAdded`,
+    /// `onEffectUpdated` and `onEffectsRemoved`: once on adding, once on expiry, once when a
+    /// clear removes something, and not when nothing was removed.
+    #[test]
+    fn adding_expiring_and_clearing_effects_fire_effects_changed() {
+        let (mut region, id) = region_with_player();
+        region.pending_triggers.clear();
+        give(
+            &mut region,
+            id,
+            EffectInstance::with_amplifier(mob_effect::SPEED, 1, 0),
+        );
+        assert_eq!(effects_changed(&mut region), 1);
+        tick(&mut region);
+        assert!(!region.players[&id].effects.has(mob_effect::SPEED));
+        assert_eq!(effects_changed(&mut region), 1);
+        assert!(!clear(&mut region, id, None));
+        assert_eq!(effects_changed(&mut region), 0);
+        give(
+            &mut region,
+            id,
+            EffectInstance::with_amplifier(mob_effect::HASTE, 100, 0),
+        );
+        effects_changed(&mut region);
+        assert!(clear(&mut region, id, None));
+        assert_eq!(effects_changed(&mut region), 1);
     }
 
     #[test]

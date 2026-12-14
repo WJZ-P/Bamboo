@@ -375,6 +375,57 @@ fn stone_goes_on_top_of(state: u32) -> bool {
 }
 
 #[test]
+fn vault_consumes_only_the_used_hand_after_the_action_finishes() {
+    use mc_bamboo_blocks::{
+        World,
+        behaviour::vault::{Vault, VaultBlockEntity},
+        state::{VAULT_STATE, VaultState},
+    };
+
+    for (mode, hand, remaining) in [
+        (GameMode::Survival, Hand::Main, 1),
+        (GameMode::Survival, Hand::Off, 1),
+        (GameMode::Creative, Hand::Off, 3),
+    ] {
+        let (mut server, client) = settled();
+        let player = player_mut(&mut server, &client);
+        player.game_mode = mode;
+        let used = player.inventory.hand_slot(hand);
+        let other = player.inventory.hand_slot(if hand == Hand::Main {
+            Hand::Off
+        } else {
+            Hand::Main
+        });
+        player.inventory.slots[used] = ItemStack::new(items::TRIAL_KEY, 3);
+        player.inventory.slots[other] = ItemStack::new(items::STONE, 4);
+        {
+            let (mut level, ticks) = server.region().block_level();
+            let mut world = World::new(&mut level, ticks);
+            let active = BlockState(blocks::VAULT).with(VAULT_STATE, VaultState::Active);
+            world.set_block_and_update(ABOVE, active);
+            let mut vault = Vault::read(
+                &mc_bamboo_nbt::Tag::Compound(Vec::new()),
+                VaultState::Active,
+            );
+            vault.config.key_item.count = 2;
+            world.set_block_entity(Box::new(VaultBlockEntity::new(ABOVE, vault)));
+        }
+        server.request(&client, use_item_on(hand, ABOVE, Direction::Up, 1));
+        server.tick();
+        assert_eq!(
+            BlockState(server.region().chunks.block(ABOVE).unwrap()).get(VAULT_STATE),
+            VaultState::Unlocking
+        );
+        let inventory = &player_mut(&mut server, &client).inventory;
+        assert_eq!(
+            inventory.slots[used],
+            ItemStack::new(items::TRIAL_KEY, remaining)
+        );
+        assert_eq!(inventory.slots[other], ItemStack::new(items::STONE, 4));
+    }
+}
+
+#[test]
 fn breaking_tells_everyone_and_the_ack_comes_last() {
     let (mut server, breaker, watcher) = two_players();
     let pos = BlockPos::new(8, -61, 8);
@@ -4154,6 +4205,61 @@ fn brushing_completes_both_archaeology_blocks_on_the_tenth_stroke() {
     }
 }
 
+/// 第一下刷动解包考古战利品表：`unpackLootTable` 先给刷的玩家触发 `GENERATE_LOOT`，「考古」
+/// 进度（`adventure/salvage_sherd`）的 `desert_pyramid` 判据达成；表清掉、东西进了方块实体。
+///
+/// The first stroke unpacks the archaeology table: `unpackLootTable` fires `GENERATE_LOOT`
+/// for the brushing player, so the `desert_pyramid` criterion of `adventure/salvage_sherd`
+/// is met; the table is cleared and the item sits in the block entity.
+#[test]
+fn the_first_brush_stroke_records_the_archaeology_loot_table() {
+    use mc_bamboo_advancements::AdvancementTree;
+    use mc_bamboo_blocks::{BlockEntity, World, brush::BrushableBlockEntity};
+    use mc_bamboo_nbt::Tag;
+
+    let (mut server, client) = settled();
+    look(&mut server, &client, -90.0, 29.0);
+    let saved = Tag::Compound(vec![
+        (
+            "LootTable".into(),
+            Tag::String("minecraft:archaeology/desert_pyramid".into()),
+        ),
+        ("LootTableSeed".into(), Tag::Long(42)),
+    ]);
+    {
+        let (mut level, ticks) = server.region().block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.set_block_and_update(ABOVE, BlockState(blocks::SUSPICIOUS_SAND));
+        world.set_block_entity(Box::new(BrushableBlockEntity::read(ABOVE, &saved)));
+    }
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    player_mut(&mut server, &client).inventory.slots[36] = ItemStack::new(items::BRUSH, 1);
+    click_top(&server, &client, ABOVE, 1);
+    let index = AdvancementTree::global()
+        .index("minecraft:adventure/salvage_sherd")
+        .expect("内置进度");
+    let criterion_done = |server: &mut Harness| {
+        server
+            .player(&client)
+            .advancements
+            .progress
+            .get(&index)
+            .is_some_and(|progress| progress.is_criterion_done("desert_pyramid"))
+    };
+    for tick in 1..=5 {
+        server.tick();
+        assert_eq!(criterion_done(&mut server), tick == 5, "tick {tick}");
+    }
+    let entity = server
+        .region()
+        .block_entities
+        .get::<BrushableBlockEntity>(ABOVE)
+        .expect("还是可疑的沙子");
+    let saved = entity.write_additional().expect("能存");
+    assert!(saved.iter().all(|(key, _)| key != "LootTable"), "{saved:?}");
+    assert!(saved.iter().any(|(key, _)| key == "item"), "{saved:?}");
+}
+
 /// 刷普通方块刷满 200 刻：`ServerPlayer.completeUsingItem` 只在最后一刻给本人发一次事件 9，
 /// 之后不再用刷子。
 ///
@@ -5663,4 +5769,91 @@ fn entity_sound_for_frogspawn_uses_blocks_and_follows_the_frog() {
     );
     assert_eq!(r.varint().unwrap(), i32::from(sounds::BLOCKS.id()));
     assert_eq!(r.varint().unwrap(), uid);
+}
+
+/// `ShelfBlock.useItemOn`：没通红石时手里那一堆和点中的一格对换（生存模式空手拿到架子上的
+/// 东西，创造模式往空格放东西手里留一份）；通了红石时单个架子的三格和快捷栏第 6–8 格对换。
+/// 每次都重发架子的方块实体数据。
+///
+/// `ShelfBlock.useItemOn`: unpowered, the held stack swaps with the clicked slot (survival
+/// gets the shelf's item, creative placing into an empty slot keeps a copy); powered, a lone
+/// shelf's three slots swap with hotbar slots 6–8. Each swap resends the block entity data.
+#[test]
+fn shelf_swaps_write_back_into_the_hand_and_hotbar() {
+    use mc_bamboo_blocks::state::{HORIZONTAL_FACING, POWERED};
+
+    let (mut server, client) = settled();
+    let shelf = BlockState(blocks::OAK_SHELF).with(HORIZONTAL_FACING, Direction::South);
+    set_block(&mut server, ABOVE, shelf.0);
+    let slots = |server: &mut Harness| {
+        crate::container::entry_at(
+            server.region(),
+            ABOVE,
+            crate::container::ContainerKind::Shelf,
+        )
+        .slots
+        .clone()
+    };
+    crate::container::entry_at(
+        server.region(),
+        ABOVE,
+        crate::container::ContainerKind::Shelf,
+    )
+    .slots[0] = ItemStack::new(items::DIRT, 1);
+    player_mut(&mut server, &client).game_mode = GameMode::Survival;
+    hold_stack(&mut server, &client, ItemStack::new(items::DIAMOND, 2));
+    let left_third = (0.1, 0.5, 1.0);
+    client.take_frames();
+    server.request(&client, use_item_at(ABOVE, Direction::South, left_third));
+    server.tick();
+    let ids: Vec<i32> = client.take_frames().iter().map(|frame| frame.id).collect();
+    // `setChanged` 的 `sendBlockUpdated`：架子上的东西随方块实体数据发出去。
+    // `sendBlockUpdated` in `setChanged`: the shelf contents go out as block entity data.
+    assert!(
+        ids.contains(&clientbound::BLOCK_ENTITY_DATA),
+        "a shelf swap frames: {ids:?}"
+    );
+    assert_eq!(slots(&mut server)[0], ItemStack::new(items::DIAMOND, 2));
+    assert_eq!(
+        player_mut(&mut server, &client).inventory.slots[36],
+        ItemStack::new(items::DIRT, 1)
+    );
+
+    // 创造模式往空格放：架子拿到一份，手里还是原来那堆。
+    // Creative into an empty slot: the shelf gets a copy and the hand keeps its stack.
+    player_mut(&mut server, &client).game_mode = GameMode::Creative;
+    hold_stack(&mut server, &client, ItemStack::new(items::EMERALD, 3));
+    let right_third = (0.9, 0.5, 1.0);
+    server.request(&client, use_item_at(ABOVE, Direction::South, right_third));
+    server.tick();
+    assert_eq!(slots(&mut server)[2], ItemStack::new(items::EMERALD, 3));
+    assert_eq!(
+        player_mut(&mut server, &client).inventory.slots[36],
+        ItemStack::new(items::EMERALD, 3)
+    );
+
+    // 通了红石：架子三格换到快捷栏 6–8（菜单 42–44），快捷栏原来的东西上架。
+    // Powered: the three slots go to hotbar 6–8 (menu 42–44) and those slots go on the shelf.
+    set_block(&mut server, ABOVE, shelf.with(POWERED, true).0);
+    player_mut(&mut server, &client).inventory.slots[43] = ItemStack::new(items::GOLD_INGOT, 4);
+    server.request(&client, use_item_at(ABOVE, Direction::South, left_third));
+    server.tick();
+    assert_eq!(
+        slots(&mut server),
+        vec![
+            ItemStack::empty(),
+            ItemStack::new(items::GOLD_INGOT, 4),
+            ItemStack::empty(),
+        ]
+    );
+    let player = player_mut(&mut server, &client);
+    assert_eq!(
+        player.inventory.slots[42],
+        ItemStack::new(items::DIAMOND, 2)
+    );
+    assert_eq!(player.inventory.slots[43], ItemStack::empty());
+    assert_eq!(
+        player.inventory.slots[44],
+        ItemStack::new(items::EMERALD, 3)
+    );
 }

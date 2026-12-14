@@ -269,10 +269,6 @@ impl Behaviour for Sign {
         {
             return InteractionResult::TryEmptyHandInteraction;
         }
-        // 用上以后官方照样 `executeClickCommandsIfPresent`，看的是改过的这一面。
-        // `awardStat`、`gameEvent` 和消耗物品在这里没有对应物。
-        // Vanilla still runs `executeClickCommandsIfPresent` afterwards, on the changed side.
-        // `awardStat`, `gameEvent` and consuming the item have no counterpart here.
         if world
             .sign(pos)
             .is_some_and(|sign| has_click_action(sign.text(slot), filtering))
@@ -283,6 +279,12 @@ impl Behaviour for Sign {
                 filtering,
             });
         }
+        world.game_event(
+            crate::game_event::GameEvent::BlockChange,
+            crate::world::block_center_public(pos),
+            crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(state)),
+        );
+        crate::durability::consume_hand(ctx.hand, 1);
         InteractionResult::Success
     }
 

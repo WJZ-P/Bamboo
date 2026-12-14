@@ -15,6 +15,7 @@ pub mod frame;
 pub mod item;
 pub mod merchant;
 pub mod packet;
+pub mod particle;
 pub mod sign_nbt;
 pub mod text;
 

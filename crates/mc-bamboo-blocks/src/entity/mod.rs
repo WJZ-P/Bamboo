@@ -60,6 +60,7 @@ pub mod piston;
 pub mod post_attack;
 pub mod powder_snow;
 pub(crate) mod resize;
+pub use resize::removed_vehicle_landing;
 #[cfg(test)]
 mod scan_bench;
 mod tnt;

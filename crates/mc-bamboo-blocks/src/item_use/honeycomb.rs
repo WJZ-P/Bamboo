@@ -19,6 +19,7 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> InteractionResult {
     let Some(waxed) = waxed(old) else {
         return InteractionResult::Pass;
     };
+    crate::durability::shrink_hand(ctx.hand, 1);
     world.set_block(pos, waxed, UPDATE_ALL_IMMEDIATE);
     // `useOn`：写方块后先发 `BLOCK_CHANGE`（`Context.of(player, waxedState)`），再发 3003 的光照、
     // 出声，后两样跳过动手的玩家。

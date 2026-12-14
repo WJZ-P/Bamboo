@@ -1103,6 +1103,29 @@ fn resave_load_cases() -> Vec<(String, &'static str, &'static str, Tag)> {
             ("required_player_range".to_owned(), Tag::Int(5)),
         ],
     );
+    for (name, ominous) in [
+        (
+            "trial_spawner-reference",
+            "minecraft:trial_chamber/breeze/ominous",
+        ),
+        ("trial_spawner-missing-reference", "minecraft:missing"),
+    ] {
+        full(
+            name,
+            "minecraft:trial_spawner",
+            "minecraft:trial_spawner",
+            vec![
+                (
+                    "normal_config".into(),
+                    Tag::String("trial_chamber/breeze/normal".into()),
+                ),
+                ("ominous_config".into(), Tag::String(ominous.into())),
+                ("target_cooldown_length".into(), Tag::Int(500)),
+                ("required_player_range".into(), Tag::Int(6)),
+                ("total_mobs_spawned".into(), Tag::Int(3)),
+            ],
+        );
+    }
     full(
         "trial_spawner-inline-config",
         "minecraft:trial_spawner",

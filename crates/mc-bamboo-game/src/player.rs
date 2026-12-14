@@ -46,9 +46,9 @@ pub(crate) struct Player {
     pub(crate) in_block_state: std::sync::OnceLock<mc_bamboo_blocks::BlockState>,
     pub(crate) id: PlayerId,
     pub(crate) plugin_channels: std::collections::BTreeSet<String>,
-    /// 玩家和普通实体用独立编号段；进场时记下下一实体编号以合并查询顺序。
-    /// Player and entity ids use separate ranges. Remember the next entity id on entry to merge queries.
-    pub(crate) push_order: i32,
+    /// 玩家和普通实体共用最近一次入段的顺序。
+    /// Order of the last section entry, shared with non-player entities.
+    pub(crate) push_order: u64,
     pub(crate) uuid: Uuid,
     pub(crate) name: String,
     pub(crate) profile_properties: Vec<mc_bamboo_core::profile::Property>,
@@ -185,6 +185,10 @@ pub(crate) struct Player {
     /// Health, hurt cooldowns and hunger. All relative countdowns, moved with
     /// the whole player row and needing no clock rebasing.
     pub(crate) health: PlayerHealth,
+    /// 身上插着的箭（`getArrowCount` / `removeArrowTime`）。
+    ///
+    /// Arrows stuck in the player (`getArrowCount` / `removeArrowTime`).
+    pub(crate) arrows: mc_bamboo_blocks::entity::mob::bee::Stingers,
     pub(crate) stingers: mc_bamboo_blocks::entity::mob::bee::Stingers,
     /// `LivingEntity.activeEffects`：和生物层共用同一份表，只存相对剩余刻数。
     ///
@@ -496,6 +500,7 @@ impl Player {
             inbox: crate::inbound::PlayerInbox::default(),
             recorded_criteria: crate::scoreboard::UNRECORDED_CRITERIA,
             health: PlayerHealth::default(),
+            arrows: Default::default(),
             stingers: Default::default(),
             effects: EffectMap::new(),
             post_effects: Vec::new(),
@@ -641,6 +646,10 @@ impl Player {
         crossed: bool,
     ) {
         if crossed {
+            use mc_bamboo_blocks::entity::store::{home_section_key, next_section_order};
+            if home_section_key(self.position) != home_section_key(position) {
+                self.push_order = next_section_order();
+            }
             self.in_block_state.take();
         }
         self.position = position;
@@ -831,6 +840,11 @@ impl Player {
 
     /// 碰撞盒，世界坐标。
     pub(crate) fn bounding_box(&self) -> Aabb {
+        self.bounding_box_at(self.position)
+    }
+
+    /// 使用当前姿势在指定位置计算碰撞盒。 / Use the current pose at a given position.
+    pub(crate) fn bounding_box_at(&self, position: Vec3) -> Aabb {
         let (half_width, height) = if self.motion.is_fall_flying_pose() {
             (f64::from(0.3_f32), FALL_FLYING_BODY)
         } else if self.sync.is_crouching() {
@@ -838,7 +852,7 @@ impl Player {
         } else {
             (HALF_WIDTH, STANDING_HEIGHT)
         };
-        let Vec3 { x, y, z } = self.position;
+        let Vec3 { x, y, z } = position;
         Aabb::new(
             x - half_width,
             y,

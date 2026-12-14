@@ -460,7 +460,10 @@ fn resave_after_with(
         column: Box::new(rebuilt),
         ticks: None,
         block_entities: Default::default(),
-        redstone: Default::default(),
+        // 红石表照真实读盘路径保留：读盘时在放的唱片机带着计时进了红石表。
+        // Keep the redstone table the real load built: a playing jukebox enters it with
+        // its timer.
+        redstone: decoded.column.parts().redstone.clone(),
         // 容器表照真实读盘路径保留：读盘时每个容器都在表里建了条目，表里没有条目
         // 的容器存盘时按空容器写（`write_game_fields`）。
         // Keep the container table the real load built: every container gets an entry

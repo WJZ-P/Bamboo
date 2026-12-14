@@ -127,6 +127,32 @@ pub(crate) fn teleport_keeping_motion(
     teleport_with_relative_turn(player, links, grid, now, target, 0.0);
 }
 
+/// 进入末地平台时保留俯仰角，并按绝对偏航转动速度。
+/// Keep pitch and rotate velocity to the absolute yaw on entry to the end platform.
+pub(crate) fn teleport_to_end_platform(
+    player: &mut Player,
+    links: &mut Links,
+    grid: &mut PlayerGrid,
+    now: RegionTick,
+    target: Vec3,
+) {
+    use mc_bamboo_protocol::packet::play::relative;
+
+    teleport_to(
+        player,
+        links,
+        grid,
+        now,
+        target,
+        relative::X_ROT
+            | relative::DELTA_X
+            | relative::DELTA_Y
+            | relative::DELTA_Z
+            | relative::ROTATE_DELTA,
+        (player.yaw, 0.0),
+    );
+}
+
 /// 保持速度并按相对朝向旋转。 / Keep velocity and rotate it with the relative yaw.
 pub(crate) fn teleport_with_relative_turn(
     player: &mut Player,

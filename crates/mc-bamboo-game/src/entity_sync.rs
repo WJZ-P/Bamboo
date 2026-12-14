@@ -60,6 +60,7 @@ struct Metadata {
     effect_particles: Vec<i32>,
     /// `LivingEntity.DATA_EFFECT_AMBIENCE_ID`。
     effect_ambience: bool,
+    arrows: i32,
     stingers: i32,
     /// `Player.DATA_SHOULDER_PARROT_LEFT` / `RIGHT`：肩膀上鹦鹉的品种 ID。
     shoulder_left: Option<i32>,
@@ -78,6 +79,7 @@ impl Metadata {
         model_customisation: 0,
         effect_particles: Vec::new(),
         effect_ambience: false,
+        arrows: 0,
         stingers: 0,
         shoulder_left: None,
         shoulder_right: None,
@@ -105,6 +107,7 @@ impl Metadata {
             model_customisation: player.client.model_customisation,
             effect_particles: player.effects.particle_colors(),
             effect_ambience: player.effects.all_ambient(),
+            arrows: player.arrows.count,
             stingers: player.stingers.count,
             shoulder_left: player.shoulder.left_variant(),
             shoulder_right: player.shoulder.right_variant(),
@@ -134,6 +137,7 @@ impl Metadata {
             model.then_some(EntityData::ModelCustomisation(self.model_customisation)),
             particles.then_some(EntityData::EffectParticles(self.effect_particles.clone())),
             ambience.then_some(EntityData::EffectAmbience(self.effect_ambience)),
+            (self.arrows != previous.arrows).then_some(EntityData::ArrowCount(self.arrows)),
             (self.stingers != previous.stingers).then_some(EntityData::StingerCount(self.stingers)),
             shoulder_left.then_some(EntityData::ShoulderParrotLeft(self.shoulder_left)),
             shoulder_right.then_some(EntityData::ShoulderParrotRight(self.shoulder_right)),
@@ -153,8 +157,14 @@ pub(crate) struct EntitySync {
     pub(crate) sleeping: bool,
     /// 元数据 index 0 的标志字节。`entities.md` 第 10 节。
     pub(crate) shared_flags: u8,
-    /// 观察者上次收到的滑翔速度。
-    /// The last glide velocity sent to observers.
+    /// 跳跃、击退等要求在本刻检查速度变化。 / A jump or impulse requests a velocity check this tick.
+    pub(crate) needs_sync: bool,
+    /// markHurt 要求同步给自己和旁观者，近战主目标可提前消费。
+    /// markHurt requests motion for self and viewers unless melee already consumed it.
+    pub(crate) sync_velocity: bool,
+    /// 实体刻前的追踪结果。 / Motion sampled before entities tick.
+    pending_motion: Option<TrackedMotion>,
+    /// 观察者上次收到的速度。 / The last velocity sent to observers.
     last_sent_movement: Vec3,
     /// 元数据变了：这一 tick 进入周期，把变化发给观察者和玩家自己。
     pub(crate) metadata_dirty: bool,
@@ -205,6 +215,12 @@ pub(crate) struct EntitySync {
 }
 
 impl EntitySync {
+    /// 反弹的 syncPosition 只让追踪器进入下个更新周期，不单独请求速度包。
+    /// Bounce sets syncPosition, advancing to the next tracking interval without forcing velocity.
+    pub(crate) fn sync_position(&mut self) {
+        self.tick_count += UPDATE_INTERVAL - self.tick_count % UPDATE_INTERVAL;
+    }
+
     /// 看得见这名玩家的人。
     ///
     /// The players who can see this player.
@@ -227,6 +243,9 @@ impl EntitySync {
         Self {
             sleeping: false,
             shared_flags: 0,
+            needs_sync: false,
+            sync_velocity: false,
+            pending_motion: None,
             last_sent_movement: Vec3::default(),
             metadata_dirty: false,
             frozen_ticks_dirty: false,
@@ -445,11 +464,7 @@ fn pairing_frames(player: &Player) -> Vec<u8> {
         uuid: player.uuid,
         entity_type: entity_type::PLAYER,
         position: sync.base,
-        movement: if sync.sent_metadata.shared_flags & ENTITY_FLAG_FALL_FLYING != 0 {
-            sync.last_sent_movement
-        } else {
-            Vec3::default()
-        },
+        movement: sync.last_sent_movement,
         pitch: sync.last_pitch,
         yaw: sync.last_yaw,
         head_yaw: sync.last_head,
@@ -485,20 +500,56 @@ fn worn_equipment(player: &Player) -> Vec<(EquipmentSlot, &ItemStack)> {
         .collect()
 }
 
-/// 每名玩家每 tick 调用一次。`entities.md` 7.2。
+#[derive(Debug, Clone, Copy)]
+struct TrackedMotion {
+    movement: Vec3,
+    needs_sync: bool,
+    sync_velocity: bool,
+}
+
+/// 追踪在实体刻之前。保留当时的速度，投射物等在实体刻中的击退留到下一刻同步。
+/// Tracking precedes entity ticks. Preserve that velocity and leave projectile hits for the next tick.
+pub(crate) fn before_entity_ticks(region: &mut Region) {
+    for player in region.players.values_mut() {
+        if player.sync.needs_sync || player.sync.sync_velocity {
+            let (movement, _) = crate::player_move::melee_motion(&region.chunks, player);
+            player.sync.pending_motion = Some(TrackedMotion {
+                movement,
+                needs_sync: mem::take(&mut player.sync.needs_sync),
+                sync_velocity: mem::take(&mut player.sync.sync_velocity),
+            });
+        }
+        // ServerPlayer.tick 递减伤害冷却，受伤动画要到连接的 doTick 才递减。
+        // ServerPlayer.tick advances damage cooldown. Hurt animation advances later in doTick.
+        player.health.tick_damage_cooldown();
+    }
+}
+
+/// 每名玩家每 tick 调用一次。 / Once per player per tick.
 fn send_changes(player: &mut Player, links: &mut Links) {
+    let pending = player.sync.pending_motion.take();
+    let forced = pending.filter(|motion| motion.needs_sync);
     player.sync.ticks_since_cycle += 1;
     if player.sync.tick_count.is_multiple_of(UPDATE_INTERVAL)
+        || forced.is_some()
         || player.sync.metadata_dirty
         || player.sync.force_shared_flags
     {
-        run_cycle(player, links);
+        run_cycle(player, links, forced);
     }
     player.sync.tick_count += 1;
+    if let Some(motion) = pending.filter(|motion| motion.sync_velocity) {
+        let frames = encode_frames(&SetEntityMotion {
+            entity_id: player.id.0,
+            movement: motion.movement,
+        });
+        player.sync.send_to_viewers(links, &frames);
+        links.send_frames(player.id, &frames);
+    }
 }
 
 /// 一个周期里包的顺序是固定的：移动包、`set_entity_data`、`rotate_head`。
-fn run_cycle(player: &mut Player, links: &mut Links) {
+fn run_cycle(player: &mut Player, links: &mut Links, forced: Option<TrackedMotion>) {
     let yaw = pack_degrees(player.yaw);
     let pitch = pack_degrees(player.pitch);
     let ticks = mem::take(&mut player.sync.ticks_since_cycle);
@@ -506,8 +557,8 @@ fn run_cycle(player: &mut Player, links: &mut Links) {
 
     let movement = choose_movement(player, yaw, pitch);
     let mut frames = Vec::new();
-    if player.sync.is_fall_flying() {
-        let velocity = player.motion.delta;
+    if !player.riding.is_passenger() && (forced.is_some() || player.sync.is_fall_flying()) {
+        let velocity = forced.map_or(player.motion.delta, |motion| motion.movement);
         let difference = velocity.distance_to_sqr(player.sync.last_sent_movement);
         if difference > 1.0e-7 || difference > 0.0 && velocity.length_sqr() == 0.0 {
             player.sync.last_sent_movement = velocity;
@@ -678,6 +729,27 @@ fn take_metadata_frames(player: &mut Player) -> Vec<u8> {
 pub(crate) fn send_equipment_changes(region: &mut Region) {
     for player in region.players.values_mut() {
         send_equipment_change(player, &mut region.links);
+    }
+}
+
+/// 开始使用物品时立即把这只手发给观察者，不改常规装备差量的基准。
+/// Send the active hand immediately without changing the regular equipment baseline.
+pub(crate) fn send_using_hand(region: &mut Region, id: PlayerId, hand: Hand, stack: &ItemStack) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.sync.seen_by.is_empty() {
+        return;
+    }
+    let slot = match hand {
+        Hand::Main => EquipmentSlot::MainHand,
+        Hand::Off => EquipmentSlot::OffHand,
+    };
+    let equipment = [(slot, stack)];
+    if let Some(packet) = SetEquipment::new(id.0, &equipment) {
+        player
+            .sync
+            .send_to_viewers(&mut region.links, &encode_frames(&packet));
     }
 }
 

@@ -371,6 +371,10 @@ fn with_shelf(world: &mut World, pos: BlockPos, f: &mut dyn FnMut(&mut dyn Conta
                 Some(state),
             );
         }
+        // 每次 `setChanged` 都 `sendBlockUpdated`；同一次搬运里重发一次就够客户端看到结果。
+        // Every `setChanged` calls `sendBlockUpdated`; one resend per transfer is enough for
+        // clients to see the result.
+        world.push_effect(crate::level::Effect::ShelfChanged { pos });
     }
     ran
 }

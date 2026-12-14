@@ -797,6 +797,15 @@ impl MobType {
         mc_bamboo_data::in_tag("minecraft:entity_type", name, self.entity_type())
     }
 
+    /// `Entity.dismountsUnderwater`：在 `#dismounts_underwater` 里的载具，乘客眼睛进水
+    /// （不是气泡柱）时乘客自己下来。
+    ///
+    /// `Entity.dismountsUnderwater`: a vehicle in `#dismounts_underwater` loses a passenger
+    /// whose eyes are under water (outside a bubble column).
+    pub fn dismounts_underwater(self) -> bool {
+        self.in_entity_tag("minecraft:dismounts_underwater")
+    }
+
     pub fn by_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
@@ -3838,6 +3847,11 @@ pub struct Mob {
     /// 当前挥手的重启限制。 / Restart window of the current swing.
     pub swing: swing::SwingState,
     pub attributes: Attributes,
+    /// 活体身上插着的箭及其移除计时（`getArrowCount` / `removeArrowTime`）。
+    ///
+    /// Arrows stuck in the body and their removal timer (`getArrowCount` /
+    /// `removeArrowTime`).
+    pub arrows: bee::Stingers,
     /// 活体蜂针及其移除计时。 / Embedded stingers and their removal timer.
     pub stingers: bee::Stingers,
     pub health: f32,
@@ -3850,6 +3864,9 @@ pub struct Mob {
     /// 实体共享潜行标志，和蹲姿独立。 The shift-key flag, independent of pose.
     pub shift_key_down: bool,
     pub last_hurt: f32,
+    /// 实际扣血前的伤害原始位。 / Raw damage bits just before health subtraction.
+    #[cfg(feature = "oracle-samples")]
+    pub combat_damage_bits: u32,
     pub last_damage_source: Option<DamageSource>,
     /// 绝对时刻（岛的时钟），合并时要平移。
     pub last_damage_stamp: i64,
@@ -4461,6 +4478,20 @@ pub enum MobEvent {
         hostile: bool,
         seed: Option<i64>,
     },
+    /// 不在注册表里的内联音效（`SoundEvent.createVariableRangeEvent` /
+    /// `createFixedRangeEvent`），比如自定义可消耗物品的吃喝声和 `play_sound`。
+    ///
+    /// An inline sound event outside the registry (`SoundEvent.createVariableRangeEvent` /
+    /// `createFixedRangeEvent`), such as a custom consumable's eating sound and `play_sound`.
+    InlineSound {
+        location: String,
+        /// `fixed_range`：有值时只有这个距离内听得见。 / Audible only within it when set.
+        fixed_range: Option<f32>,
+        volume: f32,
+        pitch: f32,
+        position: Vec3,
+        hostile: bool,
+    },
 }
 
 impl MobEvent {
@@ -4951,6 +4982,7 @@ impl Mob {
             effects: EffectMap::new(),
             swing: swing::SwingState::default(),
             attributes,
+            arrows: bee::Stingers::default(),
             stingers: bee::Stingers::default(),
             health,
             dead: false,
@@ -4960,6 +4992,8 @@ impl Mob {
             damage_cooldown: 0,
             shift_key_down: false,
             last_hurt: 0.0,
+            #[cfg(feature = "oracle-samples")]
+            combat_damage_bits: 0,
             last_damage_source: None,
             last_damage_stamp: 0,
             skip_drop_experience: false,
@@ -5223,9 +5257,9 @@ impl Mob {
             // The trailing `setCanPickUpLoot(true)` in the `Villager` constructor.
             mob.can_pick_up_loot = true;
         }
-        if mob_type == MobType::ElderGuardian {
-            // `ElderGuardian` 构造函数：`setPersistenceRequired()`。
-            // The `ElderGuardian` constructor: `setPersistenceRequired()`.
+        if matches!(mob_type, MobType::ElderGuardian | MobType::CopperGolem) {
+            // `ElderGuardian` 和 `CopperGolem` 的构造函数：`setPersistenceRequired()`。
+            // The `ElderGuardian` and `CopperGolem` constructors: `setPersistenceRequired()`.
             mob.persistence_required = true;
         }
         if mob_type == MobType::Salmon {
@@ -5695,6 +5729,8 @@ pub struct MobPublic {
     ///
     /// The attribute table for `update_attributes` (instantiated entries only).
     pub attributes: Attributes,
+    /// 活体身上的箭数元数据。 / Stuck arrow count for metadata.
+    pub arrow_count: i32,
     /// 活体蜂针元数据。 / Embedded stinger count for metadata.
     pub stinger_count: i32,
     pub health: f32,
@@ -6004,6 +6040,12 @@ pub struct MobPublic {
     ///
     /// `Mob.isPersistenceRequired()`: persistent mobs are left out of the spawn counts.
     pub persistence_required: bool,
+    /// `Mob.canPickUpLoot()`：发射器能不能把装备塞进普通生物的槽位
+    /// （`Mob.canDispenserEquipIntoSlot`）。
+    ///
+    /// `Mob.canPickUpLoot()`: whether a dispenser may put equipment into an ordinary mob's
+    /// slots (`Mob.canDispenserEquipIntoSlot`).
+    pub can_pick_up_loot: bool,
     /// 非空的装备槽，按 ordinal；配对时的 `set_equipment` 用它。
     pub equipment: Vec<(
         mc_bamboo_protocol::packet::play::EquipmentSlot,
@@ -6142,6 +6184,7 @@ impl MobPublic {
             bee_anger_end_time: mob.bee.anger_end_time,
             mob_type: mob.mob_type,
             attributes: mob.attributes.clone(),
+            arrow_count: mob.arrows.count,
             stinger_count: mob.stingers.count,
             health: mob.health,
             status_effects: mob.effects.clone(),
@@ -6245,6 +6288,7 @@ impl MobPublic {
             axolotl_from_bucket: mob.axolotl.from_bucket,
             on_fire: mob.visible_fire,
             persistence_required: mob.persistence_required,
+            can_pick_up_loot: mob.can_pick_up_loot,
             ticks_frozen: mob.ticks_frozen,
             air_supply: mob.air_supply,
             custom_name: mob.custom_name.clone(),
@@ -6345,6 +6389,7 @@ impl MobPublic {
                 "attributes mutated without bumping generation"
             );
         }
+        self.arrow_count = mob.arrows.count;
         self.stinger_count = mob.stingers.count;
         self.health = mob.health;
         let effects_gen = mob.effects.generation();
@@ -6463,6 +6508,7 @@ impl MobPublic {
         self.axolotl_from_bucket = mob.axolotl.from_bucket;
         self.on_fire = mob.visible_fire;
         self.persistence_required = mob.persistence_required;
+        self.can_pick_up_loot = mob.can_pick_up_loot;
         self.ticks_frozen = mob.ticks_frozen;
         self.air_supply = mob.air_supply;
         match (&mut self.custom_name, &mob.custom_name) {

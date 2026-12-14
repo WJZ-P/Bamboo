@@ -134,7 +134,7 @@ impl SteppedColumnClusterFeature {
                 let mut remaining = height - distance / 2;
                 while remaining >= 0 {
                     if self.can_replace.test(world, cursor) {
-                        if let Some(state) = self.block.get_optional_state(world, random, cursor) {
+                        if let Some(state) = self.block.get_state_at(world, random, cursor) {
                             world.set_block_with_heightmaps(cursor.0, cursor.1, cursor.2, state);
                         }
                         cursor.1 += 1;

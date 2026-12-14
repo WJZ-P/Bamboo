@@ -110,7 +110,7 @@
 | `default_block_use` | 已接 | `interaction::record_block_use_triggers`：`used_without_item` 且主手、结果 consumesAction |
 | `consume_item` | 已接 | `player_consume::complete` |
 | `slept_in_bed` | 已接 | `sleep::on_sleep_in_bed` |
-| `effects_changed` | 已接 | `player_effects::give` / `clear` / `tick`（到期、换下层效果、600 刻补发）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；`addEffect(effect, source)` 的来源照官方接上（生物近战命中、药水箭和光灵箭、喷溅药水、药水云、潜影贝导弹、凋灵之首、河豚、幻术师、海豚、远古守卫者、监守者，投射物和药水云按 `getEffectSource()` 先看主人），美西螈的 `applySupportingEffects` 以美西螈为来源，「美西螈的援助」能完成 |
+| `effects_changed` | 已接 | `player_effects::give` / `clear`（实际移除时） / `tick`（到期、换下层效果、600 刻补发，每次一条）和不死图腾：事件带玩家此刻的全部效果，`effects` 照 `MobEffectsPredicate`；`addEffect(effect, source)` 的来源照官方接上（生物近战命中、药水箭和光灵箭、喷溅药水、药水云、潜影贝导弹、凋灵之首、河豚、幻术师、海豚、远古守卫者、监守者，投射物和药水云按 `getEffectSource()` 先看主人），美西螈的 `applySupportingEffects` 以美西螈为来源，「美西螈的援助」能完成 |
 | `player_hurt_entity` | 已接 | 受伤那一方的 `hurtServer` 末尾（官方 `LivingEntity.hurtServer`）：生物在方块层 `living::hurt_living`（`Effect::Advancement` 回传），玩家在 `player_hurt::hurt_player_damage`；近战、箭、三叉戟和其他由玩家造成的弹射物伤害都走这里。`damage` 是 `DamagePredicate`（`dealt` / `taken` / `blocked` / `source_entity` / `type` 的标签、直接实体、造成者、`is_direct`），直接实体和造成者按 uid 查完整描述（含装备），落地中的箭 / 三叉戟带自己的类型 |
 | `player_killed_entity` | 已接 | `Effect::KillScore` → `player_death::award_mob_kill`（官方 `awardKillScore`），只在真打死时报；死者描述带头盔槽的整堆物品（「自愿流放」判灾厄旗帜的组件），别的装备槽算没建模 |
 | `player_interacted_with_entity` | 已接 | `interaction::on_interact_entity` 交互成功 |
@@ -143,7 +143,7 @@
 | `ride_entity_in_lava` | 已接 | `advancement_triggers::track_lava_vehicle`：载具在岩浆里时每刻 |
 | `spear_mobs` | 已接 | `player_attack`：长矛冲刺命中后带还活着的被刺实体数（官方不判数量，0 也报），判 `count` |
 | `brewed_potion` | 已接 | `menu/station.rs`：从酿造台药水格取走带 `POTION_CONTENTS` 的物品（`PotionSlot.onTake`，含 Shift 快速移动） |
-| `player_generates_container_loot` | 已接 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）；`brush.rs`：刷子第一下刷到还带着表的可疑沙子 / 沙砾（`BrushableBlockEntity.unpackLootTable`，`Effect::Advancement`） |
+| `player_generates_container_loot` | 已接 | `container_loot::unpack_at_for_player` / `unpack_entity_container_for_player`：玩家打开带战利品表的箱子（双箱两半各一次）、运输船、容器矿车；`interaction::mining::destroy_block`：非创造模式挖掉还带着表的潜影盒（`ShulkerBoxBlock.playerWillDestroy`）；`player_consume::brush_tick`：考古刷子第一下解包可疑方块的考古表（`BrushableBlockEntity.unpackLootTable`） |
 | `hero_of_the_village` | 已接 | `raid::give_hero_of_the_village`：袭击胜利时给非旁观的英雄 |
 | `levitation` | 已接 | 新加上漂浮时 `player_effects` 记下刻数和位置，去掉时清掉；`advancements::tick` 每刻带起点和持续刻数触发 |
 | `slide_down_block` | 已接 | `player_move::apply_inside_cells` 的蜂蜜块：贴着侧面往下滑、游戏时间是 20 的倍数（见已知差异） |

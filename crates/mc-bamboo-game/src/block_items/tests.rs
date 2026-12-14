@@ -311,3 +311,146 @@ fn the_data_goes_away_with_the_block() {
     forget(server.region(), POS);
     assert!(!server.region().block_items.contains_key(&POS));
 }
+
+#[test]
+fn pick_data_keeps_campfire_timers_separate_from_sparse_food() {
+    use mc_bamboo_blocks::CampfireEntity;
+    let mut server = region_with(blocks::CAMPFIRE);
+    let mut fire = CampfireEntity::new(POS);
+    fire.set_item(2, ItemStack::new(items::POTATO, 1));
+    fire.set_data(2, 37);
+    fire.set_data(6, 600);
+    server.region().block_entities.insert(Box::new(fire));
+    let mut picked = ItemStack::new(items::CAMPFIRE, 1);
+    add_block_data(server.region(), POS, &mut picked);
+    let patch = picked.patch();
+    let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA) else {
+        panic!("missing cooking data")
+    };
+    assert_eq!(data.kind, entities::CAMPFIRE);
+    assert_eq!(data.tag.len(), 2);
+    assert_eq!(
+        field(&data.tag, "CookingTimes"),
+        Some(&Tag::IntArray(vec![0, 0, 37, 0]))
+    );
+    assert_eq!(
+        field(&data.tag, "CookingTotalTimes"),
+        Some(&Tag::IntArray(vec![0, 0, 600, 0]))
+    );
+    let Some(ComponentValue::Container(slots)) = patch.get(kinds::CONTAINER) else {
+        panic!("missing food")
+    };
+    assert_eq!(slots.len(), 3);
+    assert_eq!(slots[2].as_ref().unwrap().item, items::POTATO);
+    let mut target = region_with(blocks::CAMPFIRE);
+    target
+        .region()
+        .block_entities
+        .insert(Box::new(CampfireEntity::new(POS)));
+    apply(target.region(), POS, TEST_PLAYER, &picked);
+    let fire = target
+        .region()
+        .block_entities
+        .get::<CampfireEntity>(POS)
+        .unwrap();
+    assert_eq!(fire.items()[2], ItemStack::new(items::POTATO, 1));
+    assert_eq!(fire.data_values(), [0, 0, 37, 0, 0, 0, 600, 0]);
+}
+
+#[test]
+fn pick_data_keeps_the_jukebox_timer_only_while_playing() {
+    let mut server = region_with(blocks::JUKEBOX);
+    let region = server.region();
+    container::entry_at(region, POS, container::ContainerKind::Jukebox).slots[0] =
+        ItemStack::new(items::MUSIC_DISC_CAT, 1);
+    region.redstone.set_jukebox_ticks(POS, 51);
+    for expected in [Some(Tag::Long(51)), None] {
+        let mut picked = ItemStack::new(items::JUKEBOX, 1);
+        add_block_data(region, POS, &mut picked);
+        let patch = picked.patch();
+        let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA)
+        else {
+            panic!("missing record")
+        };
+        assert_eq!(data.kind, entities::JUKEBOX);
+        assert_eq!(
+            field(&data.tag, "ticks_since_song_started"),
+            expected.as_ref()
+        );
+        assert!(field(&data.tag, "RecordItem").is_some());
+        assert!(patch.get(kinds::CONTAINER).is_none());
+        let mut target = region_with(blocks::JUKEBOX);
+        apply(target.region(), POS, TEST_PLAYER, &picked);
+        assert_eq!(
+            target.region().redstone.is_jukebox_playing(POS),
+            expected.is_some()
+        );
+        region.redstone.set_jukebox_playing(POS, false);
+    }
+}
+
+#[test]
+fn pick_data_returns_hive_occupants_and_their_flower() {
+    use mc_bamboo_blocks::behaviour::machines::beehive_entity::{BeehiveEntity, Occupant};
+    let mut server = region_with(blocks::BEEHIVE);
+    let mut hive = BeehiveEntity::new(POS);
+    hive.store(Occupant::generated(77));
+    hive.set_saved_flower_pos(Some(POS.east()));
+    let before = hive.additional();
+    server.region().block_entities.insert(Box::new(hive));
+    let mut picked = ItemStack::new(items::BEEHIVE, 1);
+    add_block_data(server.region(), POS, &mut picked);
+    let patch = picked.patch();
+    assert!(patch.get(kinds::BEES).is_some());
+    let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA) else {
+        panic!("missing flower")
+    };
+    assert_eq!(data.tag.len(), 1);
+    assert_eq!(
+        field(&data.tag, "flower_pos"),
+        Some(&Tag::IntArray(vec![4, -60, 8]))
+    );
+    let mut target = region_with(blocks::BEEHIVE);
+    apply(target.region(), POS, TEST_PLAYER, &picked);
+    let back = target
+        .region()
+        .block_entities
+        .get::<BeehiveEntity>(POS)
+        .unwrap();
+    assert_eq!(back.additional(), before);
+}
+
+#[test]
+fn pick_data_preserves_unconsumed_components_through_save_and_reload() {
+    use crate::region::block_entity_cell;
+    for (block, item) in [
+        (blocks::COPPER_GOLEM_STATUE, items::COPPER_GOLEM_STATUE),
+        (blocks::WHITE_BANNER, items::WHITE_BANNER),
+    ] {
+        let mut server = region_with(block);
+        let lore = ComponentValue::Lore(vec![Component::text("lore")]);
+        let mut stack = with_component(item, kinds::LORE, &lore);
+        let mut patch = stack.patch();
+        let name = ComponentValue::CustomName(Component::text("Ada"));
+        patch.put(kinds::CUSTOM_NAME, PatchEntry::Set(name.clone()));
+        patch.put(
+            kinds::BLOCK_STATE,
+            PatchEntry::Set(ComponentValue::BlockState(vec![(
+                "unused".into(),
+                "1".into(),
+            )])),
+        );
+        (stack.added, stack.removed) = patch.to_opaque();
+        apply(server.region(), POS, TEST_PLAYER, &stack);
+        let saved = block_entity_cell::read(server.region(), POS).unwrap();
+        let mut target = region_with(block);
+        block_entity_cell::write(target.region(), POS, &saved).unwrap();
+        let mut picked = ItemStack::new(item, 1);
+        add_block_data(target.region(), POS, &mut picked);
+        let patch = picked.patch();
+        assert_eq!(patch.get(kinds::CUSTOM_NAME), Some(&name));
+        assert_eq!(patch.get(kinds::LORE), Some(&lore));
+        assert!(patch.get(kinds::BLOCK_ENTITY_DATA).is_none());
+        assert!(patch.get(kinds::BLOCK_STATE).is_none());
+    }
+}

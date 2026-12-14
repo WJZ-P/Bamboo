@@ -92,6 +92,12 @@ pub struct Header {
     /// batches omit it.
     #[serde(default)]
     pub dimension: Option<String>,
+    /// 假世界处处是的群系（`--biome`）。平原批和旧题面没有这一项。
+    ///
+    /// The biome everywhere in the fake level (`--biome`). Plains batches and older
+    /// batches omit it.
+    #[serde(default)]
+    pub biome: Option<String>,
 }
 
 impl Header {
@@ -103,6 +109,17 @@ impl Header {
             None => Ok(&mc_bamboo_data::dimension::OVERWORLD),
             Some(key) => mc_bamboo_data::dimension::DimensionFacts::by_key(key)
                 .ok_or_else(|| format!("unknown oracle dimension {key}")),
+        }
+    }
+
+    /// 这批题的群系注册表编号；不认识的群系键是错误。
+    ///
+    /// The batch's biome registry id; an unknown key is an error.
+    pub fn biome(&self) -> Result<i32, String> {
+        match &self.biome {
+            None => Ok(mc_bamboo_data::registries::biome::PLAINS),
+            Some(key) => mc_bamboo_data::registries::biome::by_name(key)
+                .ok_or_else(|| format!("unknown oracle biome {key}")),
         }
     }
 }
@@ -351,7 +368,21 @@ impl Action {
     }
 }
 
-/// 官方的答案。`spawned` 和 `rng` 只是记录，不读。
+/// 孵化刻添加到世界的幼体，位置和朝向按原始位传输。
+/// Hatchlings at insertion, with coordinates and rotation sent as raw bits.
+#[derive(Debug, Deserialize, PartialEq)]
+pub struct Hatchling {
+    pub kind: String,
+    pub x: Double,
+    pub y: Double,
+    pub z: Double,
+    pub yaw: Float,
+    pub persistent: bool,
+    pub age: Option<i32>,
+    pub home: Option<i64>,
+}
+
+/// 官方的答案。
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Answer {
@@ -387,6 +418,10 @@ pub struct Answer {
     /// 这次动作生成的实体类型，按生成顺序；虫蚀方块刷蠹虫时用它比较。
     #[serde(default)]
     pub spawned: Vec<String>,
+    /// 只有孵化题有这个字段，即使没有孵出幼体也给空列表。
+    /// Present for hatching cases even when no babies spawn.
+    #[serde(default)]
+    pub hatchlings: Option<Vec<Hatchling>>,
 }
 
 /// 写成 IEEE 754 位的 `double`：十进制不保证往返，这些数在边界上差一位结果就变。

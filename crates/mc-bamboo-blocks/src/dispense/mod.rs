@@ -343,6 +343,9 @@ fn dispatch(world: &mut World, pos: BlockPos, facing: Direction, stack: ItemStac
     if entity::handles(item) {
         return entity::execute(world, pos, facing, stack);
     }
+    if item == mc_bamboo_data::items::CHEST {
+        return equipment::chest(world, pos, facing, stack);
+    }
     // 注册表没有这项时，可装备比刷怪蛋优先。官方 `getDefaultDispenseMethod`。
     //
     // When the registry has no entry, equippable wins over a spawn egg.

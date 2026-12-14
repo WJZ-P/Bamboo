@@ -1419,3 +1419,63 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod immunity_tests {
+    use mc_bamboo_core::Vec3;
+    use mc_bamboo_data::items;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    use super::*;
+    use crate::{
+        BlockTicks, World,
+        entity::mob::{DamageKind, DamageSource},
+    };
+
+    /// 打一只（吞着泥土或空着的）硫磺方块怪，返回（受理没有、血量、水平速度）。
+    fn hit(swallowed: bool, source: DamageSource) -> (bool, f32, (f64, f64)) {
+        let mut level = crate::testing::TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut cube = Entity::by_mob_type(MobType::SulfurCube, Vec3::new(0.5, 64.0, 0.5));
+        cube.with_mob(|me, mob| {
+            mob.no_ai = true;
+            if swallowed {
+                assert!(equip_item(me, mob, &ItemStack::new(items::DIRT, 1)).is_some());
+            }
+        });
+        let cube = world.spawn_entity(cube);
+        let health = world
+            .entity(cube)
+            .and_then(|entity| entity.kind.mob().map(|mob| mob.health))
+            .expect("立方体在");
+        let accepted = world.hurt_mob(cube, source, 4.0);
+        let entity = world.entity(cube).expect("立方体在");
+        let after = entity.kind.mob().map(|mob| mob.health).expect("是生物");
+        assert!(after <= health);
+        (accepted, health - after, (entity.delta.x, entity.delta.z))
+    }
+
+    /// `SulfurCube.hurtServer`：吞着方块时 `#sulfur_cube_with_block_immune_to` 里的玩家攻击
+    /// 不掉血、照样击退（朝远离攻击者的方向）、返回真；标签外的魔法照常掉血；空肚子的立方体
+    /// 被玩家打照常掉血。
+    ///
+    /// `SulfurCube.hurtServer`: holding a block, a player attack (in
+    /// `#sulfur_cube_with_block_immune_to`) deals nothing, still knocks it back away from the
+    /// attacker and returns true; magic outside the tag hurts as usual, and so does a player
+    /// attack on an empty cube.
+    #[test]
+    fn a_cube_holding_a_block_shrugs_off_tagged_damage() {
+        let attack = || DamageSource::player(9_999, Vec3::new(-1.5, 64.0, 0.5), false);
+        let (accepted, lost, (dx, dz)) = hit(true, attack());
+        assert!(accepted);
+        assert_eq!(lost, 0.0);
+        assert!(dx > 0.0 && dz == 0.0, "{dx} {dz}");
+
+        let (_, lost, _) = hit(true, DamageSource::environment(DamageKind::Magic));
+        assert!(lost > 0.0);
+
+        let (accepted, lost, _) = hit(false, attack());
+        assert!(accepted && lost > 0.0);
+    }
+}

@@ -192,7 +192,7 @@ fn vibrate(me: &mut Entity, ctx: &mut dyn EntityCtx, event: crate::game_event::G
     );
 }
 
-fn stop_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
+pub(super) fn stop_using(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     mob.using_item_flags &= !3;
     if mob
         .spear_charge

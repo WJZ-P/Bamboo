@@ -240,6 +240,12 @@ pub fn cat_waking_up_gift_chance_in(dimension: &DimensionFacts, total_ticks: i64
     Timelines::of(dimension).cat_waking_up_gift_chance(total_ticks)
 }
 
+/// `TURTLE_EGG_HATCH_CHANCE` 默认为 0.002，主世界 `day` 时间线在黎明前升至 1。
+/// The overworld day timeline raises the default turtle egg hatch chance to 1 before dawn.
+pub fn turtle_egg_hatch_chance_in(dimension: &DimensionFacts, total_ticks: i64) -> f32 {
+    Timelines::of(dimension).turtle_egg_hatch_chance(total_ticks)
+}
+
 /// 主世界 `minecraft:day` 时间线的周期。
 ///
 /// The period of the overworld `minecraft:day` timeline.
@@ -643,6 +649,30 @@ pub fn weather_levels(o_rain: f32, rain: f32, o_thunder: f32, thunder: f32) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turtle_egg_hatch_chance_only_peaks_in_the_overworld_before_dawn() {
+        for (ticks, chance) in [
+            (21_061, 0.002),
+            (21_062, 1.0),
+            (21_904, 1.0),
+            (21_905, 0.002),
+            (21_500 + DAY_PERIOD, 1.0),
+        ] {
+            for dim in [DimId::Overworld, DimId::Nether, DimId::End] {
+                let expected = if dim == DimId::Overworld {
+                    chance
+                } else {
+                    0.002
+                };
+                assert_eq!(
+                    turtle_egg_hatch_chance_in(DimensionFacts::of(dim), ticks),
+                    expected,
+                    "{dim:?} at {ticks}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn timeline_layers_append_after_weather_and_keep_repeated_multipliers() {

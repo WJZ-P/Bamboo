@@ -319,7 +319,16 @@ pub(crate) fn encode_block_entity(
     // 键优先，不用读盘旧值盖掉运行时改过的内容。
     let raw = parts.chunk().preserved_block_entity(x, y, z);
     let state = BlockState(parts.chunk().block(x, y, z));
-    let saved = crate::structure_editor::additional(name, state, raw);
+    let live = parts.live_additional(world_pos);
+    // 活试炼刷怪笼已解析两份配置，存档时只需清理已省略的旧键。
+    // Live trial spawners already resolved both holders. Only remove stale keys on save.
+    let saved = if name == "minecraft:trial_spawner" && live.is_some() {
+        let keys = mc_bamboo_blocks::behaviour::trial_spawner::TRIAL_SPAWNER_KEYS;
+        entry.omit.extend(keys.iter().copied().map(str::to_owned));
+        None
+    } else {
+        crate::structure_editor::additional(name, state, raw)
+    };
     if name == "minecraft:brushable_block" {
         entry
             .omit
@@ -332,7 +341,7 @@ pub(crate) fn encode_block_entity(
     }
     // 会动的方块实体自己的键。有活实例时由活实例全权负责，避免读盘旧值盖掉已清空的可选键；
     // 没有活实例时才回落到 `resave_additional` 或官方默认值。
-    match parts.live_additional(world_pos) {
+    match live {
         Some(Ok(additional)) => {
             for (key, value) in additional {
                 entry.put(&key, value);
@@ -370,11 +379,24 @@ pub(crate) fn encode_block_entity(
         world_pos,
         name,
         &parts.redstone().archive_entries(),
-        redstone_facts(name, world_pos, parts, chunk, raw),
+        redstone_facts(name, world_pos, parts, chunk),
     )
     .map_err(|e| Error::Blocks(e.0))?
     {
         entry.put(&key, value);
+    }
+    // 唱片机不在放（放完了、或者唱片放不出歌）时 `saveAdditional` 不写计时，读盘带来的旧值也去掉。
+    // A jukebox that is not playing (song over, or a disc without a song) writes no timer in
+    // `saveAdditional`; drop the stale disk value too.
+    if name == "minecraft:jukebox"
+        && !parts
+            .redstone()
+            .archive_entries()
+            .jukebox_playing
+            .iter()
+            .any(|(at, _)| *at == world_pos)
+    {
+        drop_key(&mut entry, "ticks_since_song_started");
     }
     Ok(entry)
 }
@@ -949,26 +971,21 @@ fn write_component_fields(
     pos: BlockPos,
     patch: &ComponentPatch,
 ) {
+    let Some(entity_kind) = kinds::by_name(id) else {
+        return;
+    };
+    entry.put(
+        "components",
+        crate::block_items::extra_components(entity_kind, patch),
+    );
     for (kind, value) in patch.entries() {
         let PatchEntry::Set(value) = value else {
             continue;
         };
+        if !crate::block_items::consumes(entity_kind, *kind) {
+            continue;
+        }
         let result: Option<(&str, Tag)> = match (id, *kind, value) {
-            // `CopperGolemStatueBlockEntity` 不覆写 `saveAdditional`：自定义名只写在
-            // `components` 组件表里（官方 `{"minecraft:custom_name":...}`），没有
-            // `CustomName` 旧键。雕像的组件表里只有这一项。
-            // A statue overrides no `saveAdditional`: the custom name goes only into
-            // the `components` map, with no legacy `CustomName` key.
-            (
-                "minecraft:copper_golem_statue",
-                mc_bamboo_data::registries::data_component_type::CUSTOM_NAME,
-                ComponentValue::CustomName(component),
-            ) => text::encode(component, 0).ok().map(|v| {
-                (
-                    "components",
-                    Tag::Compound(vec![("minecraft:custom_name".to_owned(), v.to_tag())]),
-                )
-            }),
             (
                 "minecraft:chest"
                 | "minecraft:trapped_chest"
@@ -1131,7 +1148,6 @@ fn redstone_facts(
     pos: BlockPos,
     parts: &impl BlockEntityParts,
     chunk: ChunkPos,
-    raw: Option<&Tag>,
 ) -> RedstoneFacts {
     let (x, y, z) = local_of(chunk, pos);
     let state = BlockState(parts.chunk().block(x, y, z));
@@ -1139,21 +1155,9 @@ fn redstone_facts(
         .container(pos)
         .and_then(|game| game.slots.first())
         .is_some_and(|stack| !stack.is_empty());
-    // 唱片机没有运行时进度表：读盘的 `ticks_since_song_started` 交给红石键写回，
-    // 免得被新方块实体的 0 盖掉；没有读盘条目时才按新建写 0。
-    // The jukebox has no runtime progress table: keep the disk ticks when present,
-    // defaulting to 0 only for a freshly generated block entity.
-    let song_ticks = raw
-        .and_then(|tag| field(tag, "ticks_since_song_started"))
-        .and_then(|tag| match tag {
-            Tag::Long(value) => Some(*value),
-            Tag::Int(value) => Some(i64::from(*value)),
-            _ => None,
-        });
     RedstoneFacts {
         jukebox_has_record: id == "minecraft:jukebox" && has_record,
         crafter_triggered: id == "minecraft:crafter" && state.try_get(TRIGGERED) == Some(true),
-        song_ticks,
     }
 }
 
@@ -1238,6 +1242,18 @@ fn read_game_fields(
     // 旗帜 / 头颅 / 陶罐 / 容器的名字和锁：还原成 block_items 的组件补丁，
     // 之后 update tag 用放置方块时的同一条路径重新生成。
     let mut patch = ComponentPatch::new();
+    if let Some(raw) = field(tag, "components")
+        && let Ok(remaining) = mc_bamboo_protocol::components::archive::stack::decode_patch(raw, 0)
+        && let Some(kind) = kinds::by_name(id)
+    {
+        for (component, entry) in remaining.entries() {
+            if !crate::block_items::consumes(kind, *component)
+                && matches!(entry, PatchEntry::Set(_))
+            {
+                patch.put(*component, entry.clone());
+            }
+        }
+    }
     // 头颅的名字键是小写的 `custom_name`（`SkullBlockEntity.loadAdditional`），其余是 `CustomName`。
     // A head's name key is the lower-case `custom_name` (`SkullBlockEntity.loadAdditional`);
     // every other block entity uses `CustomName`.

@@ -6142,6 +6142,7 @@ fn run_island_world(
         let vanish = region.entity_game_rules().ender_pearls_vanish_on_death;
         crate::ender_pearl::remove_dead_owners_pearls(region, vanish);
     }
+    entity_sync::before_entity_ticks(region);
     let precise_entities = {
         let mut port = match (port_mode, global) {
             (PortMode::Direct, Some(global)) => GlobalPort::Direct(global),
@@ -6149,6 +6150,7 @@ fn run_island_world(
         };
         interaction::run_island_entities(&mut port, entity_threads, region, entity_pool)
     };
+    pearls::land_local_hits(region);
     // 乘客的 `rideTick`：载具这一刻的位置定了，骑手的位置跟上来，要下车的在这里下车。
     // 官方把乘客紧跟在载具后面 tick，这里放在实体阶段之后、玩家自己的 tick 之前。
     //
@@ -6157,7 +6159,6 @@ fn run_island_world(
     // after the vehicle; this runs after the entity phase and before the player's
     // own tick.
     crate::riding::tick(region);
-    crate::nether_portal::tick_players(region);
     // `ServerPlayer.tick` 的镜头一段：附身的旁观者跟着镜头实体这一刻的位置走。
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
@@ -6176,38 +6177,6 @@ fn run_island_world(
     region.profiler.lap(Phase::BlockEntities);
 }
 
-/// 服务端玩家在自旋攻击之后推挤附近的生物。
-/// Push nearby mobs after the server player's spin attack.
-pub(crate) fn push_nearby_mobs(region: &mut Region) {
-    if !region.global.ticking.runs_normally
-        || region.players.is_empty()
-        || region.entities.is_empty()
-    {
-        return;
-    }
-    let pushers: Vec<_> = region
-        .players
-        .values()
-        .filter(|player| player.game_mode != GameMode::Spectator)
-        .map(|player| {
-            (
-                player.id.0,
-                player.position(),
-                player.bounding_box(),
-                player.riding.vehicle,
-                region.global.scoreboard.team_index_of(&player.name),
-            )
-        })
-        .collect();
-    let (mut level, ticks) = region.block_level();
-    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
-    for (id, position, bounds, vehicle, team) in pushers {
-        mc_bamboo_blocks::entity::mob::living::push_mobs_from_player(
-            &mut world, id, position, bounds, vehicle, team,
-        );
-    }
-}
-
 fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     let mut debug = mc_bamboo_protocol::packet::play::DebugSubscriptions::default();
     for player in region.players.values_mut() {
@@ -6219,6 +6188,15 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
         player.in_block_state.take();
     }
     crate::debug_subscriptions::activate(region, debug);
+    // 玩家的 `handlePortal` 在 `ServerPlayer.doTick` → `Player.tick` → `Entity.baseTick`
+    // 里，连接阶段、全部维度的方块实体都 tick 完以后才走：活塞在这一刻把玩家推进门里，
+    // 计时当刻就开始。
+    //
+    // The player's `handlePortal` runs in `ServerPlayer.doTick` → `Player.tick` →
+    // `Entity.baseTick`, in the connection phase after every dimension's block
+    // entities: a piston pushing the player into a portal this tick starts the timer
+    // this tick.
+    crate::nether_portal::tick_players(region);
     // 玩家属性表：每刻按装备 / 效果 / 游戏模式重算修饰符。挖掘、攻击、效果、同步
     // 都在这一刻之后读它，和官方实体 tick 里先 `detectEquipmentUpdates` 一致。
     //
@@ -6244,31 +6222,21 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     lectern::tick(region);
     chat::tick_spam_throttlers(region);
     crate::drops::tick_drop_throttle(region);
-    // `Player.aiStep`：攻击冷却计数每刻加一，主手换物品时清零。
-    // 放在玩家 tick 开头，和官方实体 tick 在 `ServerPlayer.doTick` 之前一致。
-    //
-    // `Player.aiStep`: increment the attack-cooldown ticker each tick and reset
-    // it on a main-hand item swap. Runs at the start of the player tick, like
-    // vanilla's entity tick before `ServerPlayer.doTick`.
-    crate::player_attack::tick(region);
     // `LivingEntity.tick` 的 `push` 段：自旋攻击计时和撞到实体时的 `Player.attack`。
     //
     // The `push` section of `LivingEntity.tick`: the spin-attack timer and the
     // `Player.attack` on contact.
     crate::player_auto_spin::tick(region);
-    push_nearby_mobs(region);
     // `Player.tick` 的 `cooldowns.tick()`、清掉已经离表的珍珠和每刻的存档快照。
     crate::ender_pearl::tick(region);
     crate::player_fishing::tick(region);
     // 伤害冷却先递减。可能在本刻受冻伤的玩家在方块效果之后再推进 `FoodData`。
     // Tick hurt cooldowns first. Players who may take freeze damage finish `FoodData` after block effects.
     let deferred_food = crate::player_hurt::tick_before_freeze(region);
-    // `LivingEntity.baseTick` 的 `tickEffects`：在受伤冷却之后跑持续效果，
-    // 治疗和伤害走同一个 `hurt_player` 入口。
-    crate::player_effects::tick(region);
-    // `Entity.baseTick` / `LivingEntity.baseTick` 的环境伤害：着火、溺水、
-    // 卡墙、虚空、仙人掌 / 甜浆果 / 岩浆块。
+    // 两次 baseTick 先结算环境伤害、递减 hurtTime，再处理凋零等持续效果。
+    // The two base ticks apply environmental damage and reduce hurtTime before effects such as Wither.
     crate::player_environment::tick_environment(region);
+    crate::player_effects::tick(region);
     // `LivingEntity.updateUsingItem`：吃东西的剩余刻数和完成结算。
     crate::player_consume::tick(region);
     // `LivingEntity.updateUsingItem` 的弓 / 弩分支。
@@ -6276,6 +6244,9 @@ fn tick_player_state(region: &mut Region) -> Vec<PlayerId> {
     // The bow and crossbow branch of `LivingEntity.updateUsingItem`.
     crate::player_weapon::tick(region);
     crate::player_glide::tick(region);
+    // 父类刻里的激流命中和用物结束都先于 Player.tick 更新充能和主手缓存。
+    // Spin contact and item completion in the parent tick precede Player.tick's charge and hand check.
+    crate::player_attack::tick(region);
     // 移动 / 跳跃 / 攻击 / 挖掘累计的饥饿消耗在 tick 末尾落到 FoodData。
     crate::player_exhaustion::flush(region);
     // 官方 `ServerPlayer.doTick`：总经验变了就给这名玩家补一包 `set_experience`。

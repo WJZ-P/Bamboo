@@ -133,10 +133,8 @@ impl TemplateFeature {
         let mut rules = Vec::new();
         let mut supported = true;
         if let Some(processors) = object.get("processors") {
-            let list = processors
-                .get("processors")
-                .and_then(Value::as_array)
-                .ok_or("processors has no processors array")?;
+            let list = super::registry::processor_entries(processors)
+                .ok_or("unknown or invalid processor list")?;
             for processor in list {
                 let kind = processor
                     .get("processor_type")
@@ -480,6 +478,27 @@ mod tests {
             }
         }
         assert!(parsed_templates >= 2, "expected both desert_well templates");
+    }
+
+    #[test]
+    fn template_processor_holders_keep_missing_and_unsupported_distinct() {
+        use serde_json::json;
+        let mut config = json!({"templates":[{"weight":1,"data":{"id":"minecraft:desert_well"}}]});
+        for list in [
+            json!("minecraft:empty"),
+            json!("empty"),
+            json!([]),
+            json!({"processors":[]}),
+        ] {
+            config["processors"] = list;
+            let template = TemplateFeature::parse(&config).unwrap();
+            assert!(template.supported());
+            assert!(template.rules.is_empty());
+        }
+        config["processors"] = json!("minecraft:fossil_rot");
+        assert!(!TemplateFeature::parse(&config).unwrap().supported());
+        config["processors"] = json!("test:missing");
+        assert!(TemplateFeature::parse(&config).is_err());
     }
 
     #[test]

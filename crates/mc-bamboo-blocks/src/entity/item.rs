@@ -347,7 +347,7 @@ impl Entity {
     /// `moveTowardsClosestSpace`。卡在实心方块里时朝最近的空面推一把，并取一次 `nextFloat`。
     ///
     /// `moveTowardsClosestSpace`. A nudge toward the nearest open face, plus one `nextFloat`.
-    fn move_towards_closest_space(&mut self, world: &dyn BlockView) {
+    pub(super) fn move_towards_closest_space(&mut self, world: &dyn BlockView) {
         let y = (self.bounding_box().min_y + self.bounding_box().max_y) / 2.0;
         let pos = BlockPos::containing(Vec3::new(self.position.x, y, self.position.z));
         let delta = Vec3::new(
@@ -839,7 +839,8 @@ pub fn container_destroyed_contents(
     dropped
 }
 
-pub(crate) fn friction(state: BlockState) -> f32 {
+/// 方块表面的移动摩擦系数。 / Ground friction for travel over this block.
+pub fn friction(state: BlockState) -> f32 {
     if state.is(blocks::ICE) || state.is(blocks::PACKED_ICE) || state.is(blocks::FROSTED_ICE) {
         0.98
     } else if state.is(blocks::BLUE_ICE) {

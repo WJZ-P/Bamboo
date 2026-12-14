@@ -178,11 +178,24 @@ pub enum PearlEvent {
     PortalTicket(mc_bamboo_core::ChunkPos),
     /// 离开末地前核对在线主人的片尾标记。 / Check the online owner's credits before leaving the End.
     EndReturn { uid: EntityUid, owner: [u8; 16] },
+    /// 同岛已完成的传送，由主控把声音发到整个维度。
+    /// A local landing whose sound still needs to reach the rest of the dimension.
+    Landed { owner: EntityUid, position: Vec3 },
     /// 转给主人所在岛的命中。 / A landing routed to the owner's island.
     Impact {
         owner: [u8; 16],
         landing: PearlLanding,
     },
+}
+
+/// 同岛传送时在原载具位置补发下车事件和坐垫声。
+/// Dismount event and cushion sound to dispatch at the former vehicle after a local teleport.
+#[derive(Default)]
+pub struct PearlTeleport {
+    /// 载具原位置，未骑乘时为空。 / Former vehicle position, absent when unmounted.
+    pub dismounted_at: Option<Vec3>,
+    /// 是否播放坐垫起身声。 / Whether to play the cushion get-up sound.
+    pub cushion_sound: bool,
 }
 
 /// 玩家珍珠命中时由珍珠确定的数据。 / Impact data sampled on the pearl's island.
@@ -764,6 +777,27 @@ fn ender_pearl_impact(me: &mut Entity, world: &mut World<'_>, hit: EggHit) {
                 && rules.spawn_monsters
                 && world.difficulty_id() != 0,
         };
+        // 后一枚投射物的碰撞查询要看到传送后的位置。跨岛和需要完整区域的命中仍交回。
+        // Later projectiles must query the new position. Remote hits and callbacks still use the router.
+        if let Some(player) = pearl.owner.and_then(|uid| world.level().player_view(uid))
+            && player.uuid == Some(owner)
+            && world.try_teleport_player(player.uid, landing.position, landing.portal_cooldown)
+        {
+            if landing.endermite {
+                spawn_endermite(world, player.position, player.yaw, player.pitch);
+            }
+            world.hurt_player_from_mob(
+                player.uid,
+                DamageSource::environment(DamageKind::EnderPearl),
+                5.0,
+                None,
+            );
+            world.level_mut().pearl_event(PearlEvent::Landed {
+                owner: player.uid,
+                position: landing.position,
+            });
+            return;
+        }
         world
             .level_mut()
             .pearl_event(PearlEvent::Impact { owner, landing });

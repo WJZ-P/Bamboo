@@ -194,6 +194,24 @@ impl MobInteraction {
     }
 }
 
+/// 命名牌优先于拴绳和物种交互。盔甲架与假人不是 Mob，无需设置持久化。
+/// Name tags precede leash and species interactions. Only mobs need persistence.
+pub(crate) fn name_tag(mob: &mut Mob, req: &MobInteractRequest) -> Option<MobInteraction> {
+    if req.spectator || req.held.is_empty() {
+        return None;
+    }
+    mob.custom_name = Some(crate::entity::hanging::stack_custom_name(&req.held)?);
+    if !matches!(mob.mob_type, MobType::ArmorStand | MobType::Mannequin) {
+        mob.persistence_required = true;
+    }
+    mob.needs_sync = true;
+    Some(MobInteraction {
+        result: InteractionResult::Success,
+        shrink_held: !req.creative,
+        ..MobInteraction::pass()
+    })
+}
+
 /// `Animal.isFood`：各种动物认的食物。
 ///
 /// `Animal.isFood` per species.
@@ -963,6 +981,11 @@ pub(crate) fn apply_shear(
         Some(MobType::Mooshroom) => mooshroom::apply_shear(world, entity, dispenser, tool),
         Some(MobType::Bogged) => super::bogged::apply_shear(world, entity, dispenser, tool),
         Some(MobType::SnowGolem) => super::snow_golem::apply_shear(world, entity, dispenser, tool),
+        // 玩家剪的那一支在 `copper_golem::interact` 里做完，这里只有发射器。
+        // The player's branch already ran in `copper_golem::interact`; only dispensers land here.
+        Some(MobType::CopperGolem) if dispenser => {
+            super::copper_golem::dispense_shear(world, entity)
+        }
         // 玩家剪的那一支已经在 `sulfur_cube::interact` 里做完，这里只有发射器。
         // The player's branch already ran in `sulfur_cube::interact`; only dispensers land here.
         Some(MobType::SulfurCube) if dispenser => {

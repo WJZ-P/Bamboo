@@ -191,10 +191,6 @@ fn prepare_entity_ticks(region: &mut Region) {
                 })
         });
     }
-    // 玩家不在实体列表里。官方玩家通常先于后生成的物品 tick，捡起看到的是移动前的位置。
-    // Players are not in the entity list. Vanilla players usually tick before later items,
-    // so pickup sees the item where it was before this tick's movement.
-    crate::drops::pickup_before_entities(region);
     // 把骑在矿车里的第一玩家乘客的方向按键同步进矿车，供 `OldMinecartBehavior.moveAlongTrack` 读。
     // Sync each riding player's `getLastClientMoveIntent` onto its minecart before entity ticks.
     sync_minecart_rider_intents(region);
@@ -264,6 +260,7 @@ fn tick_with_command_carts(port: &mut crate::global_port::GlobalPort<'_>, region
                 if !region.global.ticking.runs_normally {
                     let vehicles = player_vehicle_roots(region);
                     if vehicles.is_empty() {
+                        crate::drops::pickup_nearby(region);
                         return (Vec::new(), None);
                     }
                     roots = Some(vehicles);
@@ -277,7 +274,13 @@ fn tick_with_command_carts(port: &mut crate::global_port::GlobalPort<'_>, region
             });
             let activation = world.tick_until_cart_command(rows);
             let effects = world.into_effects();
-            (send_entity_effects(region, &effects), activation)
+            let nested = send_entity_effects(region, &effects);
+            // 矿车指令只暂停实体遍历，拾取要等最后一段结束才执行一次。
+            // A cart command only suspends the traversal. Pick up once after its final segment.
+            if activation.is_none() {
+                crate::drops::pickup_nearby(region);
+            }
+            (nested, activation)
         };
         // 执行命令前结束本段的进度奖励借用，命令本身需要同一份权威状态。
         // Release the reward loan before the command needs the same authority.
@@ -320,18 +323,18 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
+    let tick = |threads, region: &mut Region| {
+        let activations = run_owned_entity_ticks(threads, region, pool);
+        // 拾取在连接刻的 ServerPlayer.doTick，晚于 ServerLevel.tick 中全部实体的移动。
+        // The connection calls ServerPlayer.doTick after every entity has moved in ServerLevel.tick.
+        crate::drops::pickup_nearby(region);
+        activations
+    };
     if region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0 {
-        let activations = region
-            .entities
-            .hooks
-            .clone()
-            .scope(|| run_owned_entity_ticks(0, region, pool));
+        let activations = region.entities.hooks.clone().scope(|| tick(0, region));
         return (activations, true);
     }
-    (
-        run_owned_entity_ticks(entity_threads, region, pool),
-        entity_threads == 0,
-    )
+    (tick(entity_threads, region), entity_threads == 0)
 }
 
 fn run_owned_entity_ticks(
@@ -939,6 +942,10 @@ pub(crate) fn on_player_action(
 
 /// 把方块逻辑留下的结果发出去。`initiator` 是发起动作的玩家，计划刻和容器开合没有发起者。
 pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, effects: &[Effect]) {
+    // 实体刻、方块刻里生物或方块打死玩家时图腾排下的随机传送，借用交回后在这里落地。
+    // Totem random teleports queued when a mob or block killed a player inside an entity or
+    // block tick land here, once the borrow is back.
+    crate::player_totem::land_teleports(region, None);
     for effect in effects {
         match *effect {
             Effect::RunMinecartCommand(_)
@@ -1238,11 +1245,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 source_type,
                 style,
             } => {
-                // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
-                // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
-                for &(uid, _) in hit_players {
-                    crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
-                }
+                apply_explosion_hits(region, hit_players, source_type);
                 send_explode(
                     region,
                     center,
@@ -1456,7 +1459,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 }
             }
             Effect::CampfireChanged { pos } => crate::campfire::write_update_tag(region, pos),
-            Effect::ConduitChanged { pos } => {
+            Effect::ConduitChanged { pos } | Effect::ShelfChanged { pos } => {
                 crate::block_items::refresh_update_tag(region, pos);
                 // `sendBlockUpdated`：方块状态没变也要重发这一格和它的方块实体数据。
                 region.block_changes.changed.push(pos);
@@ -2161,6 +2164,33 @@ pub(crate) fn hears_level_event(player: &Player, pos: BlockPos) -> bool {
     dx * dx + dy * dy + dz * dz < LEVEL_EVENT_RADIUS * LEVEL_EVENT_RADIUS
 }
 
+/// 爆炸对命中玩家的服务端冲量及后续效果。 / Apply the server impulse and effects to players hit by an explosion.
+pub(crate) fn apply_explosion_hits(
+    region: &mut Region,
+    hit_players: &[(i32, Vec3)],
+    source_type: Option<i32>,
+) {
+    // `ServerExplosion.hurtEntities` 对被炸到的玩家调 `onExplosionHit(source)`。
+    // `ServerExplosion.hurtEntities` calls `onExplosionHit(source)` on hit players.
+    for &(uid, impulse) in hit_players {
+        // 爆炸包携带本次增量，追踪器读的是叠加之后的速度。
+        // The explosion packet carries the impulse. Tracking reads the resulting velocity.
+        if let Some(player) = region.players.get_mut(&PlayerId(uid)) {
+            let (velocity, grounded) = crate::player_move::melee_motion(&region.chunks, player);
+            player.motion.delta = velocity.add(impulse);
+            player.on_ground = grounded;
+            player.motion.travel_active = true;
+            player.sync.needs_sync = true;
+            if source_type == Some(mc_bamboo_data::registries::entity_type::WIND_CHARGE) {
+                player.carried_save.start_impulse(player.position(), false);
+            } else {
+                player.carried_save.impulse_grace = 0;
+            }
+        }
+        crate::advancement_triggers::note_explosion_hit(region, uid, source_type);
+    }
+}
+
 /// `ServerLevel.explode` 把 `ClientboundExplodePacket` 发给 64 格内的每名玩家，
 /// 各带 `getHitPlayers` 里自己那份击退向量。粒子（`isSmall` 选小 / 大）、音效和
 /// 方块粒子表取 `explode` 调用方传的那一套（`style`）。
@@ -2789,12 +2819,7 @@ pub(crate) fn on_use_item_with_maps(
         let was_using = player.use_item.is_some() || player.weapon_use.is_some();
         if crate::player_consume::start_bundle(player, hand, held.item) {
             if !was_using {
-                crate::player_consume::use_vibration(
-                    region,
-                    id,
-                    &held,
-                    mc_bamboo_blocks::game_event::GameEvent::ItemInteractStart,
-                );
+                crate::player_consume::announce_start(region, id, hand, &held);
             }
             return;
         }
@@ -2843,6 +2868,12 @@ pub(crate) fn on_use_item_with_maps(
     // `SpyglassItem.use`：举起望远镜，结果是 `CONSUME`（不挥手）。
     // `SpyglassItem.use`: raise the spyglass, `CONSUME` without a swing.
     if crate::player_spyglass::start(region, id, hand) {
+        return;
+    }
+    // `KnowledgeBookItem.use` 也整个覆盖了 `Item.use`。
+    // `KnowledgeBookItem.use` overrides `Item.use` entirely as well.
+    if let Some(result) = crate::player_knowledge_book::use_book(region, id, hand) {
+        swing(region, id, hand, result);
         return;
     }
     if crate::player_consume::start(region, id, hand) {

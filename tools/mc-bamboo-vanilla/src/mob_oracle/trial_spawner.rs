@@ -1,15 +1,13 @@
 //! 试炼刷怪笼完整流程逐刻对拍：等玩家 → 激活刷怪 → 怪被打死 → 等待弹奖励 → 弹出 →
 //! 冷却。逐刻比状态机（state/ominous）、`registered_players` / `current_mobs` 数量、
 //! 冷却计时、刷出的怪（类型 + 精确位置）、弹出的奖励物品、世界事件（3011/3012/3013/
-//! 3014）和世界随机源。场景从 `waiting_for_players` 起步，避开还没建模的
-//! `inactive → waiting_for_players` 显示实体（`getOrCreateDisplayEntity`）。
+//! 3014）、展示用的下一份生成数据和世界随机源。
 //!
 //! Full-flow trial spawner parity: wait for players → spawn → kill the mob → wait for
 //! reward ejection → eject → cooldown. Each tick compares the state machine
 //! (state/ominous), the `registered_players` / `current_mobs` counts, cooldown timers,
 //! the mobs spawned (type + exact position), the ejected items, the level events and
-//! the level random. Scenes start in `waiting_for_players` to skip the not-yet-modelled
-//! display entity of the `inactive → waiting_for_players` transition.
+//! the next spawn data used for the display and the level random.
 
 use std::collections::HashMap;
 
@@ -33,6 +31,7 @@ use super::*;
 pub(super) struct TrialSpawnerCase {
     name: String,
     pos: [i32; 3],
+    other_pos: Option<[i32; 3]>,
     blocks: Vec<[i32; 4]>,
     player: [f64; 3],
     difficulty: i32,
@@ -48,8 +47,13 @@ pub(super) struct TrialSpawnerCase {
     #[serde(default)]
     bad_omen_tick: i32,
     kill_tick: i32,
+    second_kill: i32,
+    normal_key: Option<String>,
+    ominous_key: Option<String>,
     #[serde(default)]
     mode_test: bool,
+    inactive: bool,
+    empty: bool,
     #[serde(default)]
     ominous_test: bool,
     #[serde(default)]
@@ -63,8 +67,21 @@ fn default_item_spawner_ticks() -> i64 {
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-struct TrialSpawnerFrame {
+struct SecondSpawner {
     state: i32,
+    ominous: bool,
+    registered: i32,
+    cooldown_ends_at: i64,
+    next_mob_spawns_at: i64,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct TrialSpawnerFrame {
+    second: Option<SecondSpawner>,
+    conversions: Vec<i32>,
+    state: i32,
+    next_entity: Option<String>,
     ominous: bool,
     registered: i32,
     mobs: i32,
@@ -195,6 +212,17 @@ impl TrialSpawnerCase {
     }
 
     fn spawner(&self, broken: &str) -> TrialSpawner {
+        if let (Some(normal), Some(ominous)) = (&self.normal_key, &self.ominous_key) {
+            let tag = Tag::Compound(vec![
+                ("normal_config".into(), Tag::String(normal.clone())),
+                ("ominous_config".into(), Tag::String(ominous.clone())),
+            ]);
+            let mut spawner = TrialSpawner::read(&tag, TrialSpawnerState::Inactive, false);
+            if broken == "trial_spawner_missing_registry" {
+                spawner.config = FullConfig::default();
+            }
+            return spawner;
+        }
         let kind = if broken == "trial_spawner_wrong_entity" {
             "minecraft:skeleton"
         } else {
@@ -222,7 +250,11 @@ impl TrialSpawnerCase {
             total_mobs_added_per_player: self.added_per_player as f32,
             simultaneous_mobs_added_per_player: self.added_per_player as f32,
             ticks_between_spawn: 40,
-            spawn_potentials: vec![Weighted::new(spawn_data, 1)],
+            spawn_potentials: if self.empty {
+                Vec::new()
+            } else {
+                vec![Weighted::new(spawn_data, 1)]
+            },
             loot_tables_to_eject,
             items_to_drop_when_ominous:
                 "minecraft:spawners/trial_chamber/items_to_drop_when_ominous".to_owned(),
@@ -242,7 +274,11 @@ impl TrialSpawnerCase {
             ominous_raw: None,
         };
         TrialSpawner {
-            state: TrialSpawnerState::WaitingForPlayers,
+            state: if self.inactive {
+                TrialSpawnerState::Inactive
+            } else {
+                TrialSpawnerState::WaitingForPlayers
+            },
             ominous: false,
             config,
             data: StateData::default(),
@@ -252,9 +288,11 @@ impl TrialSpawnerCase {
 
 impl Report {
     pub(super) fn replay_trial_spawner(&mut self, case: &TrialSpawnerCase) {
+        let before = self.mismatches.len();
         self.cases += 1;
         let broken = self.break_test.clone().unwrap_or_default();
         let pos = BlockPos::new(case.pos[0], case.pos[1], case.pos[2]);
+        let other = case.other_pos.map(|[x, y, z]| BlockPos::new(x, y, z));
         let mut level = case.level(&broken);
         let mut ticks = BlockTicks::default();
         ticks.set_time(1000);
@@ -262,10 +300,17 @@ impl Report {
             let mut world = World::new(&mut level, &mut ticks);
             let spawner = case.spawner(&broken);
             world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(pos, spawner)));
+            if let Some(pos) = other {
+                world.set_block_entity(Box::new(TrialSpawnerBlockEntity::new(
+                    pos,
+                    case.spawner(&broken),
+                )));
+            }
         }
         let _ = level.entities.take_spawn_snapshots();
 
         for (index, expected) in case.frames.iter().enumerate() {
+            let mut conversions = Vec::new();
             let mut ours_events: Vec<[i32; 5]> = Vec::new();
             let mut ours_game_events: Vec<String> = Vec::new();
             if index > 0 {
@@ -287,8 +332,7 @@ impl Report {
                 }
                 // 到点把已刷出的怪全部清掉，模拟被打死。
                 // 改坏确认 `trial_spawner_no_kill`：故意不清怪，让状态机永远停在 active。
-                if case.kill_tick > 0
-                    && index == case.kill_tick as usize
+                if [case.kill_tick, case.second_kill].contains(&(index as i32))
                     && broken != "trial_spawner_no_kill"
                 {
                     let doomed: Vec<i32> = level
@@ -313,7 +357,14 @@ impl Report {
                             } => {
                                 ours_events.push([event, pos.x, pos.y, pos.z, data]);
                             }
-                            mc_bamboo_blocks::Effect::TrialSpawnerTransformBadOmen { .. } => {
+                            mc_bamboo_blocks::Effect::TrialSpawnerTransformBadOmen {
+                                duration,
+                                ..
+                            } => {
+                                conversions.push(duration);
+                                if other.is_some() && broken == "trial_spawner_double_omen" {
+                                    conversions.push(duration);
+                                }
                                 level.facts.trial_spawner_omen = (true, None);
                             }
                             _ => {}
@@ -364,8 +415,30 @@ impl Report {
                 .get::<TrialSpawnerBlockEntity>(pos)
                 .map(|be| be.trial_spawner().clone())
                 .unwrap_or_default();
+            let second = other.and_then(|pos| {
+                let spawner = level
+                    .block_entities
+                    .get::<TrialSpawnerBlockEntity>(pos)?
+                    .trial_spawner();
+                Some(SecondSpawner {
+                    state: state_ordinal(spawner.state),
+                    ominous: spawner.ominous,
+                    registered: spawner.data.detected_players.len() as i32,
+                    cooldown_ends_at: spawner.data.cooldown_ends_at,
+                    next_mob_spawns_at: spawner.data.next_mob_spawns_at,
+                })
+            });
             let ours = TrialSpawnerFrame {
+                second,
+                conversions,
                 state: state_ordinal(spawner.state),
+                next_entity: spawner.data.next_spawn_data.as_ref().map(|data| {
+                    use mc_bamboo_blocks::archive::field;
+                    match field(data, "entity").and_then(|tag| field(tag, "id")) {
+                        Some(Tag::String(id)) => id.clone(),
+                        _ => String::new(),
+                    }
+                }),
                 ominous: spawner.ominous,
                 registered: spawner.data.detected_players.len() as i32,
                 mobs: spawner.data.current_mobs.len() as i32,
@@ -387,6 +460,18 @@ impl Report {
             }
             self.steps += 1;
         }
+        self.label_break(
+            before,
+            &[
+                ("trial_spawner_double_omen", "trial_spawner_shared_omen"),
+                ("trial_spawner_missing_registry", "trial_spawner_registry_"),
+                ("trial_spawner_far_player", "trial_spawner_"),
+                ("trial_spawner_no_kill", "trial_spawner_"),
+                ("trial_spawner_wrong_entity", "trial_spawner_"),
+                ("trial_spawner_long_cooldown", "trial_spawner_"),
+            ],
+            &case.name,
+        );
         println!("{}: {} ticks", case.name, case.frames.len());
     }
 }

@@ -475,10 +475,10 @@ pub trait BlockView {
     }
 
     /// `SnowLayerBlock.canSurvive`：脚下不能托住一层雪时返回假。
-    /// 默认按方块表里的碰撞形状判断，带动态方块实体的视图可覆盖。
+    /// 移动活塞和潜影盒用当前时刻的碰撞形状。
     ///
-    /// `SnowLayerBlock.canSurvive`: false when the block below cannot support
-    /// a snow layer. The default reads the generated collision shape table.
+    /// `SnowLayerBlock.canSurvive` checks the live collision face for moving
+    /// pistons and shulker boxes.
     fn snow_layer_can_survive(&self, pos: BlockPos) -> bool {
         use mc_bamboo_core::Direction;
         let below_pos = pos.below();
@@ -488,6 +488,16 @@ pub trait BlockView {
         }
         if below.is_tagged(mc_bamboo_data::tags::block_tags::SUPPORT_OVERRIDE_SNOW_LAYER) {
             return true;
+        }
+        if below.is(mc_bamboo_data::blocks::MOVING_PISTON) {
+            return self
+                .moving_piston_shape(below_pos)
+                .is_some_and(|shape| crate::shape::is_face_full(&shape, Direction::Up));
+        }
+        if below.is_a(mc_bamboo_data::BlockAncestor::ShulkerBoxBlock) {
+            return self
+                .shulker_box_shape(below_pos)
+                .is_none_or(|shape| crate::shape::is_face_full(&[shape], Direction::Up));
         }
         let boxes =
             crate::shape::collision_boxes(below, below_pos, crate::shape::CollisionContext::Empty);
@@ -671,6 +681,11 @@ pub struct TargetEffects {
     ///
     /// The `HERO_OF_THE_VILLAGE` amplifier, `None` without the effect.
     pub hero_of_the_village: Option<i32>,
+    /// 有没有 `BREATH_OF_THE_NAUTILUS`，鹦鹉螺给骑手续效果时读。
+    ///
+    /// Whether `BREATH_OF_THE_NAUTILUS` is active, read when a nautilus refreshes it on
+    /// its rider.
+    pub breath_of_the_nautilus: bool,
 }
 
 impl TargetEffects {
@@ -686,6 +701,7 @@ impl TargetEffects {
             hero_of_the_village: effects
                 .get(mob_effect::HERO_OF_THE_VILLAGE)
                 .map(|instance| instance.amplifier),
+            breath_of_the_nautilus: effects.has(mob_effect::BREATH_OF_THE_NAUTILUS),
         }
     }
 }
@@ -2330,6 +2346,8 @@ pub enum Command {
     MeleeHit(super::mob::living::MeleeHit),
     /// 保留刻初行，在岛线程完整运行这只攻击玩家的生物。 / Tick this player attacker from its starting row on the island.
     PlayerMeleeTick(ThrottlePlan),
+    /// 珍珠在飞行时按实体顺序求投射物碰撞。 / Resolve projectile collisions in entity order while a pearl is in flight.
+    ProjectileTick(ThrottlePlan),
     /// 监守者的命中前动画和声音。 / The warden's pre-hit animation and sound.
     WardenAttack {
         at: Vec3,
@@ -2340,6 +2358,18 @@ pub enum Command {
         target: EntityUid,
         source: super::mob::DamageSource,
         amount: f32,
+    },
+    /// 玩家挨音波时，等伤害受理后读取击退抗性，合并处理并行驱动延后的两步。
+    /// Resolve a player's sonic hit and resistance together, even when deferred.
+    SonicBoomPlayer {
+        target: EntityUid,
+        source: super::mob::DamageSource,
+        direction: mc_bamboo_core::Vec3,
+    },
+    /// 相交时给玩家的水平推力。 / Horizontal impulse on a player at contact.
+    ContactPush {
+        target: EntityUid,
+        push: Vec3,
     },
     /// `SonicBoom` 打中后 `target.push(dx, dy, dz)`：不走 `knockback`，只加速度。
     /// 玩家由游戏层把同样的向量加到速度上。
@@ -2376,14 +2406,15 @@ pub enum Command {
         amount: f32,
         on_hit: Option<super::mob::effects::EffectInstance>,
     },
-    /// `LivingEntity.addEffect` 对玩家：洞穴蜘蛛打中玩家后的中毒。
-    ///
-    /// `LivingEntity.addEffect` on a player: the cave spider's poison after a hit.
+    /// 鹦鹉螺给骑手的环境效果没有来源，海豚和远古守卫者以自身为来源。
+    /// Rider breath has no source. Dolphins and elder guardians pass themselves to addEffect.
     AddPlayerEffect {
         target: EntityUid,
         effect: i32,
         duration: i32,
         amplifier: i32,
+        ambient: bool,
+        from_self: bool,
     },
     /// `Axolotl.onStopAttacking`：美西螈放下攻击目标时，目标已经死了、最后一下是玩家打的、
     /// 那名玩家在美西螈碰撞箱外扩 20 格内（不算旁观者），就给玩家
@@ -3880,7 +3911,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
         Command::MeleeHit(hit) => {
             me.with_mob(|me, mob| hit.land(me, mob, world));
         }
-        Command::PlayerMeleeTick(plan) => {
+        Command::PlayerMeleeTick(plan) | Command::ProjectileTick(plan) => {
             if world.level().entity_hooks().mask
                 & (super::hooks::HURT | super::hooks::DEATH | super::hooks::TARGET)
                 != 0
@@ -3912,6 +3943,20 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 );
             }
         }
+        Command::SonicBoomPlayer {
+            target,
+            source,
+            direction,
+        } => {
+            if super::mob::living::apply_hurt_player(world, me, target, source, 10.0) {
+                let resistance = world.player_knockback_resistance(target);
+                world.push_player(
+                    target,
+                    super::mob::warden_ai::sonic_boom_push(direction, resistance),
+                );
+            }
+        }
+        Command::ContactPush { target, push } => world.push_player(target, push),
         Command::SonicBoomPush {
             target,
             player,
@@ -3958,14 +4003,16 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             effect,
             duration,
             amplifier,
+            ambient,
+            from_self,
         } => {
-            // 海豚的恩惠和远古守卫者的挖掘疲劳都以发出命令的生物为来源。
-            // Dolphin's grace and the elder guardian's mining fatigue are both sourced from
-            // the mob that emitted the command.
+            let mut instance =
+                super::mob::effects::EffectInstance::with_amplifier(effect, duration, amplifier);
+            instance.ambient = ambient;
             world.give_player_effect_from(
                 target,
-                super::mob::effects::EffectInstance::with_amplifier(effect, duration, amplifier),
-                Some(super::mob::effects::EffectSource::of(me)),
+                instance,
+                from_self.then(|| super::mob::effects::EffectSource::of(me)),
             );
         }
         Command::GuardianElderEffect { target, silent } => {

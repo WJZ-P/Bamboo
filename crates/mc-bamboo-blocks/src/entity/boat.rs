@@ -771,6 +771,20 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             push_targets.push(public.uid);
         }
     });
+    let mut players = Vec::new();
+    view.for_each_player(&mut |player| {
+        if player.alive
+            && !player.spectator
+            && player.position.y <= my_box.min_y
+            && super::minecart::player_bounds(player).intersects(push_box)
+            && !me.passengers.contains(&player.uid)
+            && !view.player_on_climbable(player)
+            && teams.allows(player.team, view)
+            && let Some((dx, dz)) = super::mob::living::push_amount(me.position, player.position)
+        {
+            players.push((player.uid, Vec3::new(dx, 0.0, dz)));
+        }
+    });
     let from = me.position;
     for uid in board_targets {
         // `addPassenger`：生物乘客追加到名单末尾，名单随本地状态写回实体。
@@ -804,6 +818,12 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             },
             me,
         );
+    }
+    for (target, push) in players {
+        if me.passengers.is_empty() {
+            me.delta = me.delta.subtract(push);
+        }
+        ctx.emit(Command::ContactPush { target, push }, me);
     }
     if let super::EntityKind::Boat(boat_box) = &mut me.kind {
         boat.damage = boat_box.damage;

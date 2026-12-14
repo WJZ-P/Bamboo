@@ -932,9 +932,9 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     );
     server.set_spawn(world_spawn);
 
-    // 老玩家存档：位置、朝向都和世界出生点不同。
+    // 老玩家存档：位置、朝向都和世界出生点不同，坐标带小数（站在方块边上）。
     let saved = PlayerData {
-        position: [101.0, -60.0, 202.0],
+        position: [101.3, -59.75, 202.8],
         rotation: [45.0, 20.0],
         ..PlayerData::default()
     };
@@ -954,7 +954,8 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     // 和存档位置确实不同，证明这里发的不是玩家自己的坐标。
     assert_ne!(world_spawn.pos.pack(), BlockPos::new(101, -60, 202).pack());
 
-    // 2) player_position（teleport）= 存档中的双精度位置和朝向。
+    // 2) player_position（teleport）= 存档的精确位置（`PrepareSpawnTask` 把 `Pos` 原样交给
+    //    `snapTo`，不取整到方块中心）和存档朝向。
     let positions = frames_with_id(&frames, clientbound::PLAYER_POSITION);
     assert_eq!(positions.len(), 1);
     let mut r = Reader::new(&positions[0].body);
@@ -965,9 +966,7 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     let _velocity = r.bytes(24).unwrap();
     let yaw = r.f32().unwrap();
     let pitch = r.f32().unwrap();
-    assert_eq!(x, 101.0);
-    assert_eq!(y, -60.0);
-    assert_eq!(z, 202.0);
+    assert_eq!((x, y, z), (101.3, -59.75, 202.8));
     assert_eq!(yaw, 45.0);
     assert_eq!(pitch, 20.0);
 
@@ -976,8 +975,44 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     assert_eq!(centers.len(), 1);
     let mut r = Reader::new(&centers[0].body);
     let center = ChunkPos::new(r.varint().unwrap(), r.varint().unwrap());
-    assert_eq!(center, ChunkPos::containing(101.0, 202.0));
+    assert_eq!(center, ChunkPos::containing(101.3, 202.8));
     assert_ne!(center, ChunkPos::containing(1000.0, -1000.0));
+}
+
+/// 创造模式飞着下线：`Player.readAdditionalSaveData` 的 `abilities.loadSaveData` 读回
+/// `flying`，之后 `GameType.updatePlayerAbilities`（创造模式不碰 `flying`）照游戏模式重设
+/// 其余几项，所以重进时能力包是 0x0f（无敌、在飞、能飞、瞬间建造），服务端也在飞；生存模式
+/// 的存档就算写着在飞也被清掉。再存盘时 `flying` 照实写回。
+///
+/// Logging out while flying in creative: `abilities.loadSaveData` in
+/// `Player.readAdditionalSaveData` reads `flying` back and `GameType.updatePlayerAbilities`
+/// (which leaves `flying` alone in creative) resets the rest by game mode, so the join
+/// abilities packet is 0x0f (invulnerable, flying, may fly, instabuild) and the server
+/// agrees; a survival save that claims flying is grounded. Saving again writes `flying`.
+#[test]
+fn a_creative_player_who_left_flying_rejoins_flying() {
+    use mc_bamboo_storage::player_data::PlayerData;
+
+    for (game_type, flags, flying) in [(1, 0x0f_u8, true), (0, 0x00_u8, false)] {
+        let mut server = Harness::new(8);
+        let mut saved = PlayerData {
+            position: [8.5, -60.0, 8.5],
+            game_type,
+            ..PlayerData::default()
+        };
+        saved.abilities.flying = true;
+        let bytes = saved.to_gzip().unwrap();
+        let client = server.join_uuid_with_data("Flyer", Uuid::from_u128(0xf1e5), Some(bytes));
+        server.tick();
+        let frames = client.take_frames();
+        let abilities = frames_with_id(&frames, clientbound::PLAYER_ABILITIES);
+        assert_eq!(abilities.len(), 1);
+        assert_eq!(abilities[0].body[0], flags, "game type {game_type}");
+        let player = &server.region().players[&client.id];
+        assert_eq!(player.sync.flying, flying, "game type {game_type}");
+        let resaved = crate::player_save::runtime_player_data(player);
+        assert_eq!(resaved.abilities.flying, flying, "game type {game_type}");
+    }
 }
 
 #[test]
@@ -4858,6 +4893,35 @@ fn damage_command_hurts_a_player_and_sends_health_packets() {
     );
 }
 
+/// 激流在父类的移动中命中。主手为空时充能周期为 5 刻，碰撞读到 2.5 / 5。
+/// Riptide hits during parent travel. An empty main hand gives a charge of 2.5 / 5.
+#[test]
+fn riptide_contact_uses_the_charge_before_the_tick_increment() {
+    use mc_bamboo_blocks::entity::{Entity, KindPublic};
+    use mc_bamboo_core::Hand;
+    use mc_bamboo_protocol::item::ItemStack;
+
+    let mut server = Harness::new(8);
+    let client = server.join("Surfer");
+    server.tick();
+    let region = &mut server.world.islands.region;
+    let player = region.players.get_mut(&client.id).unwrap();
+    let trident = ItemStack::new(mc_bamboo_data::items::TRIDENT, 1);
+    let slot = player.inventory.hand_slot(Hand::Off);
+    player.inventory.slots[slot] = trident.clone();
+    player.attack_strength_ticker = 2;
+    let cow = region.entities.spawn(Entity::cow(player.position()));
+    crate::player_auto_spin::start(region, client.id, 20, 8.0, trident, Hand::Off);
+    server.tick();
+
+    let region = &server.world.islands.region;
+    let KindPublic::Mob(cow) = &region.entities.public_at(cow).unwrap().kind else {
+        panic!("expected cow");
+    };
+    assert_eq!(cow.health.to_bits(), (10.0_f32 - 8.0 * 0.4).to_bits());
+    assert_eq!(region.players[&client.id].attack_strength_ticker, 1);
+}
+
 /// 左键打牛：满充能空手一次 `player_attack` 伤害是 1（玩家的
 /// `ATTACK_DAMAGE` 基值 1.0 × 满充能系数 1.0）。
 #[test]
@@ -5191,6 +5255,22 @@ fn melee_attack_hits_another_player() {
         target.motion.delta, victim_delta,
         "the server keeps the pre-hit velocity for a player target"
     );
+    let victim_motions = |frames: Vec<Frame>| {
+        frames
+            .into_iter()
+            .filter(|frame| frame.id == clientbound::SET_ENTITY_MOTION)
+            .filter_map(|frame| {
+                let mut reader = Reader::new(&frame.body);
+                (reader.varint().ok()? == victim.id.0).then(|| reader.rest().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    let knockback = victim_motions(victim.take_frames());
+    let tracked = victim_motions(attacker.take_frames());
+    assert_eq!(knockback.len(), 1);
+    assert!(!tracked.contains(&knockback[0]));
+    // 旁观者看到的是恢复后的落地速度。 / Viewers see the restored velocity after landing.
+    assert_eq!(tracked, [[0xf9, 0xff, 0x7f, 0xfe, 0xeb, 0xed]]);
     let swept = region.players.get(&bystander.id).expect("bystander");
     assert!(
         swept.health.health < 20.0,

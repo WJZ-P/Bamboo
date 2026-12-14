@@ -1797,8 +1797,19 @@ impl<'a> KindData<'a> {
                 } else {
                     mob_non_default_data(mob)
                 };
+                // 箭数（12）和蜂针（13）排在各支的数据后面，补进来以后按 ID 重排（`packDirty` /
+                // `getNonDefaultValues` 都按 ID 升序）；两样都没有时不排。
+                // Arrows (12) and stingers (13) come after each branch's data; once added,
+                // re-sort by ID (`packDirty` / `getNonDefaultValues` walk IDs in order); no sort
+                // when neither is present.
+                if mob.arrow_count > 0 {
+                    data.push(EntityData::ArrowCount(mob.arrow_count));
+                }
                 if mob.stinger_count > 0 {
                     data.push(EntityData::StingerCount(mob.stinger_count));
+                }
+                if mob.arrow_count > 0 || mob.stinger_count > 0 {
+                    data.sort_by_key(EntityData::index);
                 }
                 data
             }
@@ -2552,6 +2563,7 @@ fn default_data_for_type(
             9 => EntityData::Health(1.0),
             10 => EntityData::EffectParticles(Vec::new()),
             11 => EntityData::EffectAmbience(false),
+            12 => EntityData::ArrowCount(0),
             13 => EntityData::StingerCount(0),
             14 => EntityData::SleepingPos(None),
             15 => EntityData::MobFlags(0),
@@ -3826,6 +3838,8 @@ enum EventPacket {
     ///
     /// Sent to the players within the sound's range (vanilla `PlayerList.broadcast`).
     Sound(mc_bamboo_protocol::packet::play::Sound),
+    /// 同上，内联音效带着自己的固定范围。 / As above; an inline sound with its fixed range.
+    InlineSound(mc_bamboo_protocol::packet::play::Sound, Option<f32>),
     EntitySound(mc_bamboo_blocks::level::EntitySound, i64),
     /// `ServerLevel.sendParticles`：发给所在方块中心离粒子不到 32 格的玩家。
     ///
@@ -3843,7 +3857,7 @@ impl EventPacket {
     fn body(&self) -> Option<Vec<u8>> {
         match self {
             Self::Tracking(body) => Some(body.clone()),
-            Self::Sound(sound) => Some(packet_body(sound)),
+            Self::Sound(sound) | Self::InlineSound(sound, _) => Some(packet_body(sound)),
             Self::EntitySound(event, seed) => Some(packet_body(
                 &crate::interaction::entity_sound_packet(*event, *seed),
             )),
@@ -4009,6 +4023,31 @@ fn event_packet(
             pitch: *pitch,
             seed: seed.unwrap_or_else(sound_seed),
         }),
+        MobEvent::InlineSound {
+            location,
+            fixed_range,
+            volume,
+            pitch,
+            position,
+            hostile,
+        } => EventPacket::InlineSound(
+            Sound {
+                sound: 0,
+                inline: Some(location.clone()),
+                source: if *hostile {
+                    mc_bamboo_data::sounds::HOSTILE
+                } else {
+                    mc_bamboo_data::sounds::NEUTRAL
+                },
+                x: position.x,
+                y: position.y,
+                z: position.z,
+                volume: *volume,
+                pitch: *pitch,
+                seed: sound_seed(),
+            },
+            *fixed_range,
+        ),
     }
 }
 
@@ -4128,6 +4167,13 @@ pub(crate) fn send_mob_events(
                     }
                 }
                 EventPacket::Sound(sound) => crate::interaction::send_sound(region, None, &sound),
+                EventPacket::InlineSound(sound, range) => crate::interaction::send_ranged_sound(
+                    &region.players,
+                    &mut region.links,
+                    None,
+                    &sound,
+                    range,
+                ),
                 EventPacket::EntitySound(event, seed) => {
                     crate::interaction::send_entity_sound(region, event, seed)
                 }
@@ -5039,6 +5085,63 @@ mod armour_stand_tests {
         assert!(data.contains(&EntityData::SharedFlags(
             mc_bamboo_protocol::packet::play::ENTITY_FLAG_INVISIBLE
         )));
+    }
+
+    /// 插着箭和蜂针的生物：配对数据里带 12 号箭数和 13 号蜂针数，整张表按 ID 升序；箭掉光后
+    /// 12 号的默认值是 0。
+    ///
+    /// A mob with stuck arrows and stingers: the pairing data carries the arrow count (12) and
+    /// stinger count (13), and the whole list is in ascending ID order; the default for 12 is
+    /// 0 once the arrows are gone.
+    #[test]
+    fn stuck_arrows_pair_in_id_order() {
+        let mut entity = mc_bamboo_blocks::entity::Entity::by_mob_type(
+            MobType::Zombie,
+            Vec3::new(0.0, 64.0, 0.0),
+        );
+        entity.with_mob(|_, mob| {
+            mob.arrows.add();
+            mob.arrows.add();
+            mob.stingers.add();
+            mob.left_handed = true;
+        });
+        let public = MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers);
+        let data = KindData::Mob(&public).pairing_values();
+        let indices: Vec<u8> = data.iter().map(EntityData::index).collect();
+        let mut sorted = indices.clone();
+        sorted.sort_unstable();
+        assert_eq!(indices, sorted);
+        assert!(data.contains(&EntityData::ArrowCount(2)));
+        assert!(data.contains(&EntityData::StingerCount(1)));
+        assert_eq!(
+            default_data_for_type(12, MobType::Zombie),
+            Some(EntityData::ArrowCount(0))
+        );
+    }
+
+    /// 内联音效的生物事件变成带标识符的 `sound` 包，固定范围随包带着，类别看生物。
+    ///
+    /// An inline-sound mob event becomes a `sound` packet carrying the identifier, with its
+    /// fixed range alongside and the category from the mob.
+    #[test]
+    fn inline_mob_sounds_keep_their_identifier_and_range() {
+        let event = mc_bamboo_blocks::entity::mob::MobEvent::InlineSound {
+            location: "custom:chime".to_owned(),
+            fixed_range: Some(8.0),
+            volume: 0.5,
+            pitch: 1.25,
+            position: Vec3::new(1.5, 64.5, -2.5),
+            hostile: true,
+        };
+        let mut seed = || 42_i64;
+        let EventPacket::InlineSound(sound, range) = event_packet(7, &event, &mut seed) else {
+            panic!("an inline sound");
+        };
+        assert_eq!(range, Some(8.0));
+        assert_eq!(sound.inline.as_deref(), Some("custom:chime"));
+        assert_eq!(sound.source, mc_bamboo_data::sounds::HOSTILE);
+        assert_eq!((sound.x, sound.y, sound.z), (1.5, 64.5, -2.5));
+        assert_eq!((sound.volume, sound.pitch, sound.seed), (0.5, 1.25, 42));
     }
 
     #[test]

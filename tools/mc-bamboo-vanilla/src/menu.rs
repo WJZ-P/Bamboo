@@ -168,6 +168,18 @@ struct Case {
     /// `itemB == 0` means no second payment.
     #[serde(default)]
     offers: Vec<[i32; 7]>,
+    /// 马科坐骑题：坐骑的实体类型（注册表编号）、驯服、幼年和箱子列数。
+    ///
+    /// Equine mount cases: the mount's entity type (registry id), tamed, baby and the
+    /// chest column count.
+    #[serde(default)]
+    mount_type: i32,
+    #[serde(default)]
+    tame: bool,
+    #[serde(default)]
+    baby: bool,
+    #[serde(default)]
+    columns: u8,
 }
 
 /// 初始容器里的一格：老题是 `[物品, 数量]`，收纳袋题多一项补丁十六进制。
@@ -389,6 +401,9 @@ impl Report {
         }
         if case.shape == "nautilus_mount" {
             return self.replay_nautilus_mount(case);
+        }
+        if case.shape == "horse_mount" {
+            return self.replay_horse_mount(case);
         }
         if case.shape == "merchant" {
             return self.replay_merchant(case);
@@ -699,6 +714,51 @@ impl Report {
     fn replay_nautilus_mount(&mut self, case: &Case) -> Result<(), String> {
         self.cases += 1;
         let mut replay = Replay::nautilus_mount(
+            &pairs(&case.container),
+            &plain_pairs(&case.inventory),
+            case.creative,
+        );
+        let snapshot = replay.open();
+        self.compare(&format!("case {} open", case.id), &snapshot, &case.open);
+        for (index, step) in case.steps.iter().enumerate() {
+            let input = ContainerInput::from_id(i32::from(step.input));
+            let snapshot = replay.click(step.slot, step.button, input);
+            self.steps += 1;
+            self.compare(
+                &format!("case {} step {index}", case.id),
+                &snapshot,
+                &step.outcome,
+            );
+        }
+        Ok(())
+    }
+
+    /// `HorseInventoryMenu`：马、驴、骡、羊驼、骷髅马的鞍、身体、箱子格和玩家 36 格逐步点击。
+    /// 鞍位能不能用由 Bamboo 自己按驯服 / 幼年算（`canUseSlot`），不抄官方的答案。
+    ///
+    /// `HorseInventoryMenu`: saddle, body, chest and the player's 36 slots of a horse,
+    /// donkey, mule, llama or skeleton horse, click by click. Bamboo works out whether the
+    /// saddle slot is usable (`canUseSlot`) from the tame and baby flags itself.
+    fn replay_horse_mount(&mut self, case: &Case) -> Result<(), String> {
+        use mc_bamboo_blocks::entity::mob::{Mob, MobType};
+        self.cases += 1;
+        let kind = MobType::by_entity_type(case.mount_type).ok_or_else(|| {
+            format!(
+                "case {}: unknown mount entity type {}",
+                case.id, case.mount_type
+            )
+        })?;
+        let mut mount = Mob::new(kind);
+        if let Some(state) = mount.equine.as_mut() {
+            state.tame = case.tame;
+            state.chested = case.columns > 0;
+        }
+        if case.baby {
+            mount.age = -24000;
+        }
+        let mut replay = Replay::mount(
+            &mount,
+            case.columns,
             &pairs(&case.container),
             &plain_pairs(&case.inventory),
             case.creative,

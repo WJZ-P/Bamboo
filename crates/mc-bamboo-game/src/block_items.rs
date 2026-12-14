@@ -1,8 +1,8 @@
 //! 方块实体从物品上带来的数据，官方 `BlockEntity.applyComponents` 和 `collectComponents`。
 //!
 //! 官方每种方块实体用 `applyImplicitComponents` 挑自己认的几项组件，没被挑走的原样留在方块实体
-//! 的组件表里（`BlockEntity.components`）。这里只实现认组件的那四类：旗帜、头颅、饰纹陶罐，
-//! 还有有物品栏的容器（官方 `BaseContainerBlockEntity`）。多出来的组件我们不留，已知限制见 README。
+//! 的组件表里。`block_entity_data` 和 `block_state` 不进入这张表。
+//! Block entities keep unconsumed additions except block entity data and state.
 //!
 //! 挑出来的那几项存在 [`Region::block_items`] 里，就是官方 `collectComponents` 的结果，
 //! 中键选取方块时原样还给物品。容器的内容不在这里，它在 [`crate::container`]。
@@ -32,7 +32,15 @@ use mc_bamboo_protocol::{
 use tracing::debug;
 use uuid::Uuid;
 
-use crate::{container, container_loot, inbound::PlayerId, region::Region, sign};
+use crate::{
+    container, container_loot,
+    inbound::PlayerId,
+    region::{Region, block_entity_cell},
+};
+use mc_bamboo_blocks::behaviour::machines::{
+    BrewingStandEntity, CampfireEntity, FurnaceEntity, beehive_entity::BeehiveEntity,
+};
+use mc_bamboo_protocol::components::archive::components;
 
 /// 旗帜的 `applyImplicitComponents` 和 `collectImplicitComponents` 读写的组件，按官方的顺序。
 const BANNER: [i32; 2] = [kinds::BANNER_PATTERNS, kinds::CUSTOM_NAME];
@@ -42,8 +50,6 @@ const SKULL: [i32; 3] = [kinds::PROFILE, kinds::NOTE_BLOCK_SOUND, kinds::CUSTOM_
 const DECORATED_POT: [i32; 1] = [kinds::POT_DECORATIONS];
 /// 容器：官方还读一项 `container`，内容进方块实体的物品栏。
 const CONTAINER: [i32; 2] = [kinds::CUSTOM_NAME, kinds::LOCK];
-/// 铜傀儡雕像只认 `custom_name`，名字进 `components` 组件表。
-const COPPER_GOLEM_STATUE: [i32; 1] = [kinds::CUSTOM_NAME];
 /// 附魔台和命令方块：`EnchantingTableBlockEntity` / `CommandBlockEntity` 的
 /// `applyImplicitComponents` 只读 `custom_name`。
 ///
@@ -93,7 +99,6 @@ fn implicit_components(kind: i32) -> &'static [i32] {
         entities::BANNER => &BANNER,
         entities::SKULL => &SKULL,
         entities::DECORATED_POT => &DECORATED_POT,
-        entities::COPPER_GOLEM_STATUE => &COPPER_GOLEM_STATUE,
         entities::BEACON => &CONTAINER,
         entities::ENCHANTING_TABLE | entities::COMMAND_BLOCK => &NAME_ONLY,
         // 熔炉一类和酿造台也是 `BaseContainerBlockEntity`，认名字和锁；
@@ -129,24 +134,26 @@ fn is_container(kind: i32) -> bool {
 
 /// 官方 `BlockItem.updateBlockEntityComponents`：把放下去的物品上的组件搬进方块实体。
 ///
-/// 官方在这之前先走 `updateCustomBlockEntityTag`：`onlyOpCanSetNbt` 的方块实体（命令方块、
-/// 讲台、告示牌、刷怪笼……）只有放置者 `canUseGameMasterBlocks`（创造模式且至少游戏管理员）
-/// 时才整段读进 `block_entity_data`，见 [`load_op_only_data`]；其余玩家放下时不吃这段 NBT。
-///
-/// `updateCustomBlockEntityTag` runs first: an `onlyOpCanSetNbt` block entity (command
-/// blocks, lecterns, signs, spawners...) loads the whole `block_entity_data` only when the
-/// placer `canUseGameMasterBlocks` (creative and at least gamemaster), see
-/// [`load_op_only_data`]; for anyone else the tag is skipped.
+/// 先按权限合并自定义数据，再用物品组件覆盖对应字段。
+/// Merge permitted custom data first, then let item components override their fields.
 pub(crate) fn apply(region: &mut Region, pos: BlockPos, placer: PlayerId, stack: &ItemStack) {
     let Some(kind) = block_entity_kind(region, pos) else {
         return;
     };
     let patch = stack.patch();
-    let op_only = only_op_can_set_nbt(kind);
-    if op_only && can_use_game_master_blocks(region, placer) {
-        load_op_only_data(region, pos, kind, &patch);
+    if let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA)
+        && data.kind == kind
+        && (!only_op_can_set_nbt(kind) || can_use_game_master_blocks(region, placer))
+    {
+        merge_block_entity_data(region, pos, &data.tag);
     }
+
     let mut implicit = ComponentPatch::new();
+    for (component, entry) in patch.entries() {
+        if matches!(entry, PatchEntry::Set(_)) && !consumes(kind, *component) {
+            implicit.put(*component, entry.clone());
+        }
+    }
     for &component in implicit_components(kind) {
         let value = defaults::resolve(stack.item, &patch, component)
             .cloned()
@@ -157,30 +164,42 @@ pub(crate) fn apply(region: &mut Region, pos: BlockPos, placer: PlayerId, stack:
         }
     }
 
-    // 容器、陶罐和雕纹书架的 `container` 用 `getOrDefault(EMPTY)`，没有组件也把格子清空。
-    //
-    // Containers, pots and chiseled bookshelves use `getOrDefault(EMPTY)`, so a missing
-    // component clears the slots too.
-    if stores_items(kind) {
+    if stores_items(kind) || machine_inventory(kind) {
         let contents = match defaults::resolve(stack.item, &patch, kinds::CONTAINER) {
             Some(ComponentValue::Container(slots)) => slots.as_slice(),
             _ => &[],
         };
-        copy_into_container(region, pos, contents);
+        if stores_items(kind) {
+            copy_into_container(region, pos, contents);
+        } else {
+            copy_into_machine(region, pos, contents);
+        }
     }
-    // 熔炉一类和酿造台也是 `BaseContainerBlockEntity`，`container` 抄进活方块实体的格子。
-    // Furnaces and brewing stands are `BaseContainerBlockEntity` too; `container` goes
-    // into the live block entity's slots.
-    if let Some(ComponentValue::Container(contents)) =
-        defaults::resolve(stack.item, &patch, kinds::CONTAINER)
+    if kind == entities::BEEHIVE
+        && (patch.get(kinds::BEES).is_some() || patch.get(kinds::BLOCK_ENTITY_DATA).is_some())
     {
-        copy_into_machine(region, pos, contents);
+        let bees = patch
+            .get(kinds::BEES)
+            .and_then(|value| components::encode_value(value, 0).ok())
+            .map_or_else(|| Tag::List(Vec::new()), |value| value.to_tag());
+        let flower = region
+            .block_entities
+            .get::<BeehiveEntity>(pos)
+            .and_then(BeehiveEntity::saved_flower_pos);
+        let mut hive = BeehiveEntity::read(pos, &Tag::Compound(vec![("bees".into(), bees)]));
+        hive.set_saved_flower_pos(flower);
+        region.block_entities.insert(Box::new(hive));
+    }
+    if matches!(kind, entities::SIGN | entities::HANGING_SIGN) {
+        apply_sign(region, pos, &patch);
     }
     // `RandomizableContainerBlockEntity.applyImplicitComponents` 读 `container_loot`：
     // 物品放下后这张表就在方块实体上，等第一次读写时才解包。
     // `applyImplicitComponents` moves `container_loot` onto the block entity; the
     // table stays there until the first read or write.
-    if let Some(container) = container::kind_at(region, pos) {
+    if consumes(kind, kinds::CONTAINER_LOOT)
+        && let Some(container) = container::kind_at(region, pos)
+    {
         let loot = defaults::resolve(stack.item, &patch, kinds::CONTAINER_LOOT)
             .and_then(|value| match value {
                 ComponentValue::ContainerLoot(tag) => container_loot::ContainerLoot::from_tag(tag),
@@ -191,6 +210,9 @@ pub(crate) fn apply(region: &mut Region, pos: BlockPos, placer: PlayerId, stack:
                 let ComponentValue::BlockEntityData(data) = data else {
                     return None;
                 };
+                if data.kind != kind {
+                    return None;
+                }
                 let tag = &data.tag.iter().find(|(name, _)| name == "LootTable")?.1;
                 let mc_bamboo_nbt::Tag::String(table) = tag else {
                     return None;
@@ -212,13 +234,6 @@ pub(crate) fn apply(region: &mut Region, pos: BlockPos, placer: PlayerId, stack:
             });
         container_loot::set(&mut region.containers, pos, container, loot);
     }
-    // `onlyOpCanSetNbt` 的方块实体只在上面按管理员整段读过。
-    //
-    // `onlyOpCanSetNbt` block entities only took the whole tag above, for operators.
-    if !op_only {
-        merge_block_entity_data(region, pos, kind, &patch, &mut implicit);
-    }
-
     if implicit.entries().is_empty() {
         region.touch(pos);
         region.block_items.remove(&pos);
@@ -257,8 +272,6 @@ fn copy_into_container(region: &mut Region, pos: BlockPos, contents: &[Option<It
 /// written and the rest cleared. Vanilla writes the item list directly, not through
 /// `setItem`, so a furnace's cook time is not recomputed. Other blocks are untouched.
 fn copy_into_machine(region: &mut Region, pos: BlockPos, contents: &[Option<ItemStackTemplate>]) {
-    use mc_bamboo_blocks::behaviour::machines::{BrewingStandEntity, FurnaceEntity};
-
     let stack_at = |slot: usize| {
         contents
             .get(slot)
@@ -268,6 +281,10 @@ fn copy_into_machine(region: &mut Region, pos: BlockPos, contents: &[Option<Item
     if let Some(furnace) = region.block_entities.get_mut::<FurnaceEntity>(pos) {
         for slot in 0..furnace.items().len() {
             furnace.write_item(slot, stack_at(slot));
+        }
+    } else if let Some(fire) = region.block_entities.get_mut::<CampfireEntity>(pos) {
+        for slot in 0..fire.items().len() {
+            fire.set_item(slot, stack_at(slot));
         }
     } else if let Some(stand) = region.block_entities.get_mut::<BrewingStandEntity>(pos) {
         for slot in 0..stand.items().len() {
@@ -351,7 +368,12 @@ pub(crate) fn collect_components_at(
             Err(error) => debug!(%error, "skipping the bees of a hive"),
         }
     }
-    if let Some(entry) = containers.get(&pos) {
+    if let Some(entry) = containers.get(&pos)
+        && !matches!(
+            entry.kind,
+            container::ContainerKind::Jukebox | container::ContainerKind::EnderChest
+        )
+    {
         patch.put(
             kinds::CONTAINER,
             PatchEntry::Set(container_contents_value(&entry.slots)),
@@ -521,8 +543,10 @@ fn banner_tag(patch: &ComponentPatch) -> Tag {
     if let Some(name) = custom_name_tag(patch) {
         entries.push(("CustomName".to_owned(), name));
     }
-    // 方块实体自己的组件表。我们不留物品上多出来的组件，所以这张表永远是空的。
-    entries.push(("components".to_owned(), Tag::Compound(Vec::new())));
+    entries.push((
+        "components".to_owned(),
+        extra_components(entities::BANNER, patch),
+    ));
     Tag::Compound(entries)
 }
 
@@ -737,58 +761,114 @@ fn registry_entry(registry: &str, id: i32) -> Option<String> {
 /// 官方 `ServerGamePacketListenerImpl.addBlockDataToItem`：中键选取带上方块实体的数据。
 ///
 /// 先是 `saveCustomOnly` 去掉 `removeComponentsFromTag` 丢掉的键，剩下的进 `block_entity_data`；
-/// 再把 `collectComponents` 盖到物品上。我们只有告示牌还剩内容，别的方块实体丢完就空了。
+/// 再把 `collectComponents` 盖到物品上。活机器的格子以当前时刻为准。
+/// Apply collected components last, using live machine inventories.
 pub(crate) fn add_block_data(region: &Region, pos: BlockPos, stack: &mut ItemStack) {
     let Some(kind) = block_entity_kind(region, pos) else {
         return;
     };
     let mut patch = stack.patch();
-    if let Some(data) = block_entity_data(region, pos, kind) {
-        patch.put(kinds::BLOCK_ENTITY_DATA, PatchEntry::Set(data));
+    if let Ok(Tag::Compound(mut tag)) = block_entity_cell::read(region, pos) {
+        if matches!(kind, entities::SIGN | entities::HANGING_SIGN) {
+            for (key, id) in [
+                ("front_text", kinds::SIGN_TEXT_FRONT),
+                ("back_text", kinds::SIGN_TEXT_BACK),
+            ] {
+                if let Some(value) = field(&tag, key)
+                    && let Ok(text) = components::decode_value(id, value, 0)
+                {
+                    patch.put(id, PatchEntry::Set(text));
+                }
+            }
+            if matches!(field(&tag, "is_waxed"), Some(Tag::Byte(1))) {
+                patch.put(kinds::WAXED, PatchEntry::Set(ComponentValue::Waxed));
+            }
+        }
+        tag.retain(|(key, _)| !removed_from_tag(kind, key));
+        if !tag.is_empty() {
+            let data = mc_bamboo_protocol::components::value::TypedEntityData { kind, tag };
+            patch.put(
+                kinds::BLOCK_ENTITY_DATA,
+                PatchEntry::Set(ComponentValue::BlockEntityData(data)),
+            );
+        }
     }
     for (component, entry) in collect(region, pos).entries() {
         patch.put(*component, entry.clone());
     }
-    let (added, removed) = patch.to_opaque();
-    stack.added = added;
-    stack.removed = removed;
+    if machine_inventory(kind) || (stores_items(kind) && patch.get(kinds::CONTAINER).is_none()) {
+        let slots: &[ItemStack] =
+            if let Some(fire) = region.block_entities.get::<CampfireEntity>(pos) {
+                fire.items()
+            } else if let Some(furnace) = region.block_entities.get::<FurnaceEntity>(pos) {
+                furnace.items()
+            } else if let Some(stand) = region.block_entities.get::<BrewingStandEntity>(pos) {
+                stand.items()
+            } else {
+                &[]
+            };
+        patch.put(
+            kinds::CONTAINER,
+            PatchEntry::Set(container_contents_value(slots)),
+        );
+    }
+    (stack.added, stack.removed) = patch.to_opaque();
 }
 
-/// `saveCustomOnly` 减去 `removeComponentsFromTag` 丢掉的键之后还剩的内容。
-fn block_entity_data(region: &Region, pos: BlockPos, kind: i32) -> Option<ComponentValue> {
-    if kind == entities::JUKEBOX {
-        return jukebox_record_data(region, pos, kind);
-    }
-    if kind == entities::BEACON {
-        // 官方 `BeaconBlockEntity.removeComponentsFromTag` 丢弃 `CustomName` 和 `lock`，
-        // 留下 `primary_effect` / `secondary_effect` / `Levels`。
-        let tag = region
-            .block_entities
-            .get::<mc_bamboo_blocks::behaviour::misc::beacon::BeaconBlockEntity>(pos)
-            .map(|entity| entity.additional())
-            .unwrap_or_else(|| vec![("Levels".to_owned(), Tag::Int(0))]);
-        return Some(ComponentValue::BlockEntityData(
-            mc_bamboo_protocol::components::value::TypedEntityData { kind, tag },
-        ));
-    }
-    if kind != entities::SIGN && kind != entities::HANGING_SIGN {
-        return None;
-    }
-    // 告示牌没有覆盖 `removeComponentsFromTag`，两面文字和上蜡标志都留在 NBT 里。
-    let content = region.chunks.sign(pos)?;
-    let Tag::Compound(tag) = sign::update_tag_value(&content) else {
-        return None;
+fn apply_sign(region: &mut Region, pos: BlockPos, patch: &ComponentPatch) {
+    use mc_bamboo_core::sign::{LINES, SignText};
+
+    let side = |id| {
+        let Some(ComponentValue::SignTextFront(text) | ComponentValue::SignTextBack(text)) =
+            patch.get(id)
+        else {
+            return SignText::EMPTY;
+        };
+        let lines = |values: &[Component]| {
+            let array: &[Component; LINES] = values.try_into().ok()?;
+            Some(array.each_ref().map(|line| line.tag().clone()))
+        };
+        let Some(messages) = lines(&text.messages) else {
+            return SignText::EMPTY;
+        };
+        let raw = SignText {
+            messages,
+            filtered: None,
+            color: DyeColor::from_id(text.color),
+            glowing: text.has_glowing_text,
+        };
+        match text.filtered_messages.as_deref().and_then(lines) {
+            Some(filtered) => raw.with_filtered(filtered),
+            None => raw,
+        }
     };
-    Some(ComponentValue::BlockEntityData(
-        mc_bamboo_protocol::components::value::TypedEntityData { kind, tag },
-    ))
+    // 自定义数据已经按权限加载。组件只替换两面文字和蜡封，保留权限和编辑者。
+    // Custom data has passed the permission check. Components replace only the two faces and wax.
+    if let Some(mut content) = region.chunks.sign(pos) {
+        content.front = side(kinds::SIGN_TEXT_FRONT);
+        content.back = side(kinds::SIGN_TEXT_BACK);
+        content.waxed = patch.get(kinds::WAXED).is_some();
+        region.chunks.set_sign(pos, content);
+    }
 }
 
-/// 官方 `BaseContainerBlockEntity`、陶罐和雕纹书架都会把 `container` 写进格子。
-///
-/// Containers, pots and chiseled bookshelves all copy `container` into their slots.
+fn machine_inventory(kind: i32) -> bool {
+    matches!(
+        kind,
+        entities::CAMPFIRE
+            | entities::FURNACE
+            | entities::BLAST_FURNACE
+            | entities::SMOKER
+            | entities::BREWING_STAND
+    )
+}
+
 fn stores_items(kind: i32) -> bool {
-    is_container(kind) || kind == entities::DECORATED_POT || kind == entities::CHISELED_BOOKSHELF
+    is_container(kind)
+        || matches!(
+            kind,
+            entities::DECORATED_POT | entities::CHISELED_BOOKSHELF | entities::SHELF
+        )
 }
 
 /// `Player.canUseGameMasterBlocks`：`instabuild`（创造模式）且权限至少游戏管理员。找不到
@@ -803,44 +883,64 @@ fn can_use_game_master_blocks(region: &Region, placer: PlayerId) -> bool {
     })
 }
 
-/// 管理员放下 `onlyOpCanSetNbt` 的方块实体：官方 `TypedEntityData.loadInto`，类型对得上时把
-/// `saveCustomOnly` 的结果复制一份、并进物品上的 NBT（`CompoundTag.merge`，复合标签逐层合并），
-/// 和原来不一样才 `loadCustomOnly` 再 `setChanged`。命令方块的 `loadAdditional` 会
-/// `setAutomatic`，自动的这时就排第一刻（见 `command_block::after_load`）。
-///
-/// An operator places an `onlyOpCanSetNbt` block entity: vanilla `TypedEntityData.loadInto`.
-/// When the type matches, copy the `saveCustomOnly` result, merge the item's tag into it
-/// (`CompoundTag.merge`, compounds merged level by level), and only when it changed
-/// `loadCustomOnly` and `setChanged`. A command block's `loadAdditional` runs `setAutomatic`,
-/// so an automatic one schedules its first tick here (see `command_block::after_load`).
-fn load_op_only_data(region: &mut Region, pos: BlockPos, kind: i32, patch: &ComponentPatch) {
-    let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA) else {
-        return;
-    };
-    if data.kind != kind {
-        return;
-    }
-    let Ok(Tag::Compound(mut saved)) = crate::region::block_entity_cell::read(region, pos) else {
-        return;
-    };
-    saved.retain(|(key, _)| !crate::region::block_entity_cell::METADATA.contains(&key.as_str()));
-    let saved = Tag::Compound(saved);
-    let mut merged = saved.clone();
-    merged.merge_from(&Tag::Compound(data.tag.clone()));
-    if merged == saved {
-        return;
-    }
-    // 读不动时官方只记日志、退回原来的标签；`write` 失败时这一格本来就没动。
-    // Vanilla only logs and falls back to the saved tag when loading fails; a failed `write`
-    // leaves the cell untouched already.
-    if crate::region::block_entity_cell::set_data(region, pos, &merged).is_err() {
-        debug!(?pos, "operator block_entity_data could not be loaded");
+/// `BlockEntity.applyComponents` 里被读走的组件不进入剩余组件表。
+/// Components read during application are excluded from the residual map.
+pub(crate) fn consumes(kind: i32, component: i32) -> bool {
+    match component {
+        kinds::BLOCK_ENTITY_DATA | kinds::BLOCK_STATE => true,
+        kinds::CONTAINER => stores_items(kind) || machine_inventory(kind),
+        kinds::CONTAINER_LOOT => is_container(kind) || kind == entities::DECORATED_POT,
+        kinds::BEES => kind == entities::BEEHIVE,
+        kinds::SIGN_TEXT_FRONT | kinds::SIGN_TEXT_BACK | kinds::WAXED => {
+            matches!(kind, entities::SIGN | entities::HANGING_SIGN)
+        }
+        _ => implicit_components(kind).contains(&component),
     }
 }
 
-/// 官方 `BlockEntityType.onlyOpCanSetNbt`（`BlockEntityTypes.OP_ONLY_CUSTOM_DATA`）。
-///
-/// `BlockEntityType.onlyOpCanSetNbt` (`BlockEntityTypes.OP_ONLY_CUSTOM_DATA`).
+/// 方块实体保存未被隐式字段消费的物品组件。
+/// Save the item's remaining additions in the block entity component map.
+pub(crate) fn extra_components(kind: i32, patch: &ComponentPatch) -> Tag {
+    let mut entries = Vec::new();
+    for (component, entry) in patch.entries() {
+        if !consumes(kind, *component)
+            && !mc_bamboo_protocol::components::archive::stack::is_transient(*component)
+            && let PatchEntry::Set(value) = entry
+            && let Some(key) = kinds::name_of(*component)
+            && let Ok(value) = components::encode_value(value, 0)
+        {
+            entries.push((key.to_owned(), value.to_tag()));
+        }
+    }
+    Tag::Compound(entries)
+}
+
+fn removed_from_tag(kind: i32, key: &str) -> bool {
+    if block_entity_cell::METADATA.contains(&key) || key == "components" {
+        return true;
+    }
+    match kind {
+        entities::SIGN | entities::HANGING_SIGN => {
+            matches!(key, "front_text" | "back_text" | "is_waxed")
+        }
+        entities::BANNER => matches!(key, "patterns" | "CustomName"),
+        entities::SKULL => matches!(key, "profile" | "note_block_sound" | "custom_name"),
+        entities::DECORATED_POT => matches!(key, "sherds" | "item" | "LootTable" | "LootTableSeed"),
+        entities::BEEHIVE => key == "bees",
+        entities::CAMPFIRE | entities::CHISELED_BOOKSHELF | entities::SHELF => key == "Items",
+        entities::COMMAND_BLOCK => matches!(key, "CustomName" | "conditionMet" | "powered"),
+        entities::ENCHANTING_TABLE => key == "CustomName",
+        entities::BEACON => matches!(key, "CustomName" | "lock"),
+        _ if is_container(kind) || machine_inventory(kind) => matches!(
+            key,
+            "CustomName" | "lock" | "Items" | "LootTable" | "LootTableSeed"
+        ),
+        _ => false,
+    }
+}
+
+/// `BlockEntityType.onlyOpCanSetNbt` 限制方块实体自定义数据，物品组件另行应用。
+/// The permission check applies to block entity data independently of item components.
 fn only_op_can_set_nbt(kind: i32) -> bool {
     matches!(
         kind,
@@ -853,100 +953,22 @@ fn only_op_can_set_nbt(kind: i32) -> bool {
     )
 }
 
-/// `TypedEntityData.loadInto` 里我们认的字段。组件随后盖掉同名的 NBT。
-///
-/// The fields `TypedEntityData.loadInto` understands here. Components overwrite the same names.
-fn merge_block_entity_data(
-    region: &mut Region,
-    pos: BlockPos,
-    kind: i32,
-    patch: &ComponentPatch,
-    implicit: &mut ComponentPatch,
-) {
-    let Some(ComponentValue::BlockEntityData(data)) = patch.get(kinds::BLOCK_ENTITY_DATA) else {
+fn merge_block_entity_data(region: &mut Region, pos: BlockPos, fields: &[(String, Tag)]) {
+    let Ok(mut saved) = block_entity_cell::read(region, pos) else {
         return;
     };
-    if data.kind != kind {
-        return;
+    let mut merged = saved.clone();
+    merged.merge_from(&Tag::Compound(fields.to_vec()));
+    if let (Tag::Compound(before), Tag::Compound(after)) = (&mut saved, &mut merged) {
+        for entries in [before, after] {
+            entries.retain(|(key, _)| {
+                key != "components" && !block_entity_cell::METADATA.contains(&key.as_str())
+            });
+        }
     }
-    if kind == entities::JUKEBOX
-        && let Some(stack) = record_item(&data.tag)
-    {
-        set_first_slot(region, pos, stack);
+    if saved != merged && block_entity_cell::set_data(region, pos, &merged).is_err() {
+        debug!(?pos, "block_entity_data could not be loaded");
     }
-    if kind == entities::BEACON {
-        let loaded = mc_bamboo_blocks::behaviour::misc::beacon::BeaconBlockEntity::read(
-            pos,
-            &Tag::Compound(data.tag.clone()),
-        );
-        region.block_entities.insert(Box::new(loaded));
-    }
-    if implicit.entry(kinds::CUSTOM_NAME).is_none()
-        && let Some(name) = field(&data.tag, "CustomName")
-            .and_then(mc_bamboo_protocol::components::text::checked_component)
-    {
-        implicit.put(
-            kinds::CUSTOM_NAME,
-            PatchEntry::Set(ComponentValue::CustomName(name)),
-        );
-    }
-    if implicit.entry(kinds::LOCK).is_none()
-        && let Some(Tag::Compound(entries)) = field(&data.tag, "lock")
-        && !entries.is_empty()
-    {
-        implicit.put(
-            kinds::LOCK,
-            PatchEntry::Set(ComponentValue::Lock(Tag::Compound(entries.clone()))),
-        );
-    }
-}
-
-fn record_item(tag: &[(String, Tag)]) -> Option<ItemStack> {
-    let Tag::Compound(_) = field(tag, "RecordItem")? else {
-        return None;
-    };
-    let tag = field(tag, "RecordItem")?;
-    let (item, count, patch) =
-        mc_bamboo_protocol::components::archive::stack::decode_stack(tag).ok()?;
-    let (added, removed) = patch.to_opaque();
-    let stack = ItemStack {
-        item,
-        count,
-        added,
-        removed,
-        bundle_selected: None,
-    };
-    (!stack.is_empty()).then_some(stack)
-}
-
-fn set_first_slot(region: &mut Region, pos: BlockPos, stack: ItemStack) {
-    let Some(kind) = container::kind_at(region, pos) else {
-        return;
-    };
-    let entry = container::entry_at(region, pos, kind);
-    if let Some(slot) = entry.slots.first_mut() {
-        *slot = stack;
-    }
-}
-
-fn jukebox_record_data(region: &Region, pos: BlockPos, kind: i32) -> Option<ComponentValue> {
-    let stack = region.containers.get(&pos)?.slots.first()?;
-    if stack.is_empty() {
-        return None;
-    }
-    let item = mc_bamboo_protocol::components::archive::stack::encode_stack(
-        stack.item,
-        stack.count,
-        &stack.patch(),
-    )
-    .ok()?
-    .to_tag();
-    Some(ComponentValue::BlockEntityData(
-        mc_bamboo_protocol::components::value::TypedEntityData {
-            kind,
-            tag: vec![("RecordItem".to_owned(), item)],
-        },
-    ))
 }
 
 fn field<'a>(entries: &'a [(String, Tag)], name: &str) -> Option<&'a Tag> {

@@ -649,6 +649,9 @@ fn render_official(text: &mut String, case: &Case, mismatch: &Mismatch) {
     tick_lines(text, &mismatch.compared_ticks.0, mismatch.ticks);
     gained_lines(text, &answer.gained, mismatch.gained);
     spawned_lines(text, &answer.spawned, mismatch.spawned);
+    if let Some(babies) = &answer.hatchlings {
+        let _ = writeln!(text, "       hatchlings {babies:?}");
+    }
 }
 
 fn render_bamboo(text: &mut String, replayed: Option<&Replayed>, mismatch: &Mismatch) {
@@ -673,6 +676,9 @@ fn render_bamboo(text: &mut String, replayed: Option<&Replayed>, mismatch: &Mism
     tick_lines(text, &mismatch.compared_ticks.1, mismatch.ticks);
     gained_lines(text, &replayed.gained, mismatch.gained);
     spawned_lines(text, &replayed.spawned, mismatch.spawned);
+    if let Some(babies) = &replayed.hatchlings {
+        let _ = writeln!(text, "       hatchlings {babies:?}");
+    }
 }
 
 fn spawned_lines(text: &mut String, spawned: &[String], differ: bool) {

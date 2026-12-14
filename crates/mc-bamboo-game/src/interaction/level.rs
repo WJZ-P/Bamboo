@@ -179,6 +179,11 @@ pub(crate) struct PlayerSide<'a> {
     /// 精确驱动的实体循环把受伤产生的进度事件也攒回区域队列。
     pub(crate) neutral_deaths: &'a mut Vec<mc_bamboo_blocks::entity::mob::neutral::PlayerDeath>,
     pub(crate) pending_triggers: &'a mut Vec<crate::advancement_triggers::PendingEvent>,
+    /// 图腾的随机传送排进区域队列（[`crate::region::Region::pending_totem_teleports`]）。
+    ///
+    /// Totem random teleports queue on the region
+    /// ([`crate::region::Region::pending_totem_teleports`]).
+    pub(crate) totem_teleports: &'a mut Vec<(PlayerId, f32, bool)>,
     /// 活塞正在推的那名玩家的 `applyEffectsFromBlocks`，推完由 `finish_contacts` 收尾。
     ///
     /// The `applyEffectsFromBlocks` of the player a piston is pushing, closed by
@@ -280,6 +285,7 @@ impl RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         };
@@ -367,6 +373,12 @@ impl Level for RegionLevel<'_> {
         }
     }
 
+    fn stick_arrow_in_player_now(&mut self, target: i32) {
+        if let Some(player) = self.players.players_mut().get_mut(&PlayerId(target)) {
+            player.arrows.add();
+        }
+    }
+
     fn warden_attack_now(
         &mut self,
         uid: i32,
@@ -422,6 +434,48 @@ impl Level for RegionLevel<'_> {
         }
         *to = from.take();
         true
+    }
+
+    fn teleport_player_now(
+        &mut self,
+        target: i32,
+        position: Vec3,
+        portal_cooldown: bool,
+    ) -> Option<mc_bamboo_blocks::entity::thrown_egg::PearlTeleport> {
+        // 插件回调需要完整区域，留给原来的落地入口。
+        // Plugin callbacks need the full region at the existing landing entry.
+        let id = PlayerId(target);
+        let side = self.player_side.as_mut()?;
+        if self.hook_mask & (1 << mc_bamboo_plugin::abi::PLAYER_TELEPORT) != 0
+            || !self
+                .chunks
+                .is_loaded(ChunkPos::containing(position.x, position.z))
+            || !side.links.is_open(id)
+        {
+            return None;
+        }
+        let player = self.players.players_mut().get_mut(&id)?;
+        if player.dead || player.health.health <= 0.0 || player.sleep.is_some() {
+            return None;
+        }
+        let mut result = mc_bamboo_blocks::entity::thrown_egg::PearlTeleport::default();
+        if player.riding.is_passenger() {
+            if self.entities.hooks.mask & mc_bamboo_blocks::entity::hooks::RIDE != 0 {
+                return None;
+            }
+            let (vehicle, sound) = crate::riding::detach_rider(self.entities, player, 0)?;
+            result.dismounted_at = self.entities.public_at(vehicle).map(|row| row.position);
+            result.cushion_sound = sound.is_some();
+            crate::riding::after_remove_vehicle(self.entities, side.links, id, vehicle);
+        }
+        if portal_cooldown {
+            player.portal.cooldown =
+                mc_bamboo_blocks::portal_travel::DelayKind::Player.dimension_changing_delay();
+        }
+        crate::ender_pearl::teleport_unmounted(player, side.links, side.grid, side.tick, position);
+        player.carried_save.reset_impulse_context();
+        player.motion.travel_active = true;
+        Some(result)
     }
 
     fn routes_pearl_impacts(&self) -> bool {
@@ -611,6 +665,28 @@ impl Level for RegionLevel<'_> {
         self.players
             .get(&PlayerId(uid))
             .map_or([None; 8], |player| player.inventory.visibility_equipment())
+    }
+
+    /// 物品栏菜单的 36–44 格就是官方 `Inventory` 的 0–8 格。
+    ///
+    /// Inventory menu slots 36–44 are vanilla `Inventory` slots 0–8.
+    fn player_hotbar(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> Option<[ItemStack; 9]> {
+        let player = self.players.get(&PlayerId(uid))?;
+        Some(std::array::from_fn(|slot| {
+            player.inventory.slots[crate::inventory::HOTBAR_START + slot].clone()
+        }))
+    }
+
+    fn player_section_order(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> u64 {
+        self.players
+            .get(&PlayerId(uid))
+            .map_or(0, |player| player.push_order)
+    }
+
+    fn player_is_op(&self, uid: mc_bamboo_blocks::entity::EntityUid) -> bool {
+        self.players
+            .get(&PlayerId(uid))
+            .is_some_and(|player| player.is_op)
     }
 
     /// `LivingEntity.isSleeping()`：玩家 `sleep` 非空就是在床上。
@@ -1552,8 +1628,16 @@ impl Level for RegionLevel<'_> {
         amount: f32,
         attacker: Option<&mc_bamboo_blocks::entity::EntityPublic>,
     ) -> Option<mc_bamboo_blocks::level::PlayerHit> {
+        let id = PlayerId(target);
+        let incoming_motion = if self.player_side.is_some() && !source.kind.no_knockback() {
+            self.players
+                .get(&id)
+                .map(|player| crate::player_move::melee_motion(&self.chunks, player))
+        } else {
+            None
+        };
         self.with_hurt_parts(attacker, true, |parts| {
-            crate::player_hurt::hurt_player_by_mob(parts, PlayerId(target), source, amount)
+            crate::player_hurt::hurt_player_by_mob(parts, id, source, amount, incoming_motion)
         })
     }
 
@@ -1606,6 +1690,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers,
             game_events: Vec::new(),
         };
@@ -1619,10 +1704,10 @@ impl Level for RegionLevel<'_> {
         Some((blocked, std::mem::take(&mut parts.game_events)))
     }
 
-    /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场改速度、发速度包。
+    /// 精确驱动里山羊把玩家撞开：和受伤入口同一组借用，当场累加速度，追踪时同步。
     ///
     /// A goat ramming a player in the precise driver: same borrows as the hurt hook, the
-    /// velocity changes and is sent at once.
+    /// velocity changes immediately and is sent during tracking.
     fn knock_back_player_now(
         &mut self,
         target: mc_bamboo_blocks::entity::EntityUid,
@@ -1651,6 +1736,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers: false,
             game_events: Vec::new(),
         };
@@ -1694,6 +1780,7 @@ impl Level for RegionLevel<'_> {
             pending_triggers: Some(side.pending_triggers),
             item_blocked: None,
             infested: Vec::new(),
+            totem_teleports: Some(&mut *side.totem_teleports),
             has_game_event_observers: false,
             game_events: Vec::new(),
         };
@@ -2046,7 +2133,7 @@ impl Level for RegionLevel<'_> {
     fn container_signal(&self, pos: BlockPos) -> i32 {
         let kind = crate::container::kind_in(&self.chunks, pos);
         if kind == Some(ContainerKind::Chest) {
-            match crate::container::chest_shape(&self.chunks, pos) {
+            match crate::container::chest_shape(&self.chunks, self.entities, pos) {
                 Err(()) => return 0,
                 Ok(None) => {}
                 Ok(Some(chest)) => {
@@ -2632,8 +2719,17 @@ impl Level for RegionLevel<'_> {
         self.entities.with_mut(entity_id, |entity| {
             entity.with_mob(|_, mob| {
                 mob.equipment.set(slot, stack.clone());
-                mob.equipment.set_drop_chance(slot, 2.0);
-                mob.persistence_required = true;
+                // 只有 `instanceof Mob` 才设保证掉落和持久化；盔甲架、人偶不是 `Mob`。
+                // Only `instanceof Mob` gets the guaranteed drop and persistence; armour
+                // stands and mannequins are not `Mob`s.
+                if !matches!(
+                    mob.mob_type,
+                    mc_bamboo_blocks::entity::mob::MobType::ArmorStand
+                        | mc_bamboo_blocks::entity::mob::MobType::Mannequin
+                ) {
+                    mob.equipment.set_drop_chance(slot, 2.0);
+                    mob.persistence_required = true;
+                }
             })
         })?;
         Some(0)
@@ -2660,8 +2756,18 @@ impl Level for RegionLevel<'_> {
     }
 }
 
-/// 发射器可写的生物装备槽。
-/// Equipment slots a dispenser can fill on this mob.
+/// 发射器可写的生物装备槽：官方 `LivingEntity.canEquipWithDispenser` 里和生物有关的两项，
+/// `canUseSlot(slot) && canDispenserEquipIntoSlot(slot)`，外加 `isAlive()`。普通生物
+/// （`Mob.canDispenserEquipIntoSlot`）只在 `canPickUpLoot` 时每个槽都能装，狼也一样；
+/// 猪 / 炽足兽的鞍、马科驯服后的鞍和身体、快乐恶魂 / 硫磺方块怪的身体、驯服鹦鹉螺的鞍和身体
+/// 另有覆写。人偶不是 `Mob`，八个槽都能装。
+///
+/// Equipment slots a dispenser can fill on this mob: the mob half of vanilla
+/// `LivingEntity.canEquipWithDispenser`, `canUseSlot(slot) && canDispenserEquipIntoSlot(slot)`,
+/// plus `isAlive()`. An ordinary mob (`Mob.canDispenserEquipIntoSlot`), the wolf included,
+/// takes every slot only with `canPickUpLoot`; pig / strider saddles, tamed equine saddles and
+/// bodies, happy ghast / sulfur cube bodies and tamed nautilus saddles and bodies have their
+/// own overrides. A mannequin is not a `Mob` and takes all eight slots.
 fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<EquipTarget> {
     use mc_bamboo_blocks::entity::mob::MobType;
     use mc_bamboo_protocol::packet::play::EquipmentSlot;
@@ -2671,29 +2777,69 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
     if mob.mob_type == MobType::ArmorStand {
         return Some(armour_stand_equip_target(public, mob));
     }
-    use EquipmentSlot::{Body, Saddle};
-    let grown = mob.health > 0.0 && !mob.baby;
-    let (body, saddle) = match mob.mob_type {
-        MobType::Pig | MobType::Strider => (false, grown),
-        MobType::Wolf => (true, false),
-        MobType::HappyGhast => (grown, false),
-        MobType::Nautilus | MobType::ZombieNautilus => {
-            let available =
-                grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0;
-            (available, available)
+    if mob.health <= 0.0 {
+        return None;
+    }
+    // `equippable.slot` 的注册表顺序：主手、脚、腿、胸、头、副手、身体、鞍。
+    // `equippable.slot` registry order: main hand, feet, legs, chest, head, off hand, body,
+    // saddle.
+    const MAIN_HAND: usize = 0;
+    const BODY: usize = 6;
+    const SADDLE: usize = 7;
+    const SLOTS: [EquipmentSlot; 8] = [
+        EquipmentSlot::MainHand,
+        EquipmentSlot::Feet,
+        EquipmentSlot::Legs,
+        EquipmentSlot::Chest,
+        EquipmentSlot::Head,
+        EquipmentSlot::OffHand,
+        EquipmentSlot::Body,
+        EquipmentSlot::Saddle,
+    ];
+    let loot = mob.can_pick_up_loot;
+    let grown = !mob.baby;
+    let usable = |index: usize| -> bool {
+        match mob.mob_type {
+            MobType::Mannequin => true,
+            MobType::Allay => false,
+            MobType::Fox | MobType::Dolphin | MobType::Panda => index == MAIN_HAND && loot,
+            MobType::HappyGhast | MobType::SulfurCube => index == BODY && grown,
+            MobType::Pig | MobType::Strider => {
+                if index == SADDLE {
+                    grown
+                } else {
+                    loot
+                }
+            }
+            MobType::Nautilus | MobType::ZombieNautilus => {
+                if index == BODY || index == SADDLE {
+                    grown && mob.tame_flags & mc_bamboo_blocks::entity::mob::tame::FLAG_TAME != 0
+                } else {
+                    loot
+                }
+            }
+            kind if kind.is_equine() => {
+                // `Camel.isTamed` 恒真。`AbstractHorse.canUseSlot(SADDLE)` 要成年且驯服，
+                // 马、骷髅马、僵尸马和羊驼把 `canUseSlot` 覆写成恒真。
+                // `Camel.isTamed` is always true. `AbstractHorse.canUseSlot(SADDLE)` needs a
+                // tamed adult; horses, skeleton / zombie horses and llamas override it to true.
+                let tamed = kind.is_camel() || mob.equine.is_some_and(|e| e.is_tamed());
+                let can_use = index != SADDLE
+                    || !matches!(
+                        kind,
+                        MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
+                    )
+                    || (grown && tamed);
+                can_use && (((index == BODY || index == SADDLE) && tamed) || loot)
+            }
+            _ => loot,
         }
-        kind if kind.is_equine() && mob.equine.is_some_and(|e| e.is_tamed()) => {
-            let needs_adult = matches!(
-                kind,
-                MobType::Donkey | MobType::Mule | MobType::Camel | MobType::CamelHusk
-            );
-            (true, !needs_adult || grown)
-        }
-        _ => return None,
     };
-    let mut equipment = std::array::from_fn(|_| None);
-    for (index, slot, available) in [(6, Body, body), (7, Saddle, saddle)] {
-        if available {
+    let mut equipment: [Option<ItemStack>; 8] = std::array::from_fn(|_| None);
+    let mut any = false;
+    for (index, slot) in SLOTS.into_iter().enumerate() {
+        if usable(index) {
+            any = true;
             equipment[index] = Some(
                 mob.equipment
                     .iter()
@@ -2702,6 +2848,9 @@ fn mob_equip_target(public: &mc_bamboo_blocks::entity::EntityPublic) -> Option<E
                     .unwrap_or_else(ItemStack::empty),
             );
         }
+    }
+    if !any {
+        return None;
     }
     Some(EquipTarget {
         entity_id: public.uid,
@@ -3025,6 +3174,44 @@ mod tests {
         );
     }
 
+    #[test]
+    fn trial_spawner_pending_conversion_only_changes_the_selected_player() {
+        use crate::{inbound::PlayerId, player::Player};
+        use mc_bamboo_blocks::{Effect, World, entity::mob::effects::EffectInstance};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::registries::mob_effect;
+        use mc_bamboo_protocol::packet::play::{ClientInformation, GameMode};
+
+        let mut region = Region::new(2, 20, false);
+        for id in [1, 2] {
+            let mut player = Player::new(
+                PlayerId(id),
+                uuid::Uuid::from_u128(id as u128),
+                format!("P{id}"),
+                GameMode::Survival,
+                ClientInformation::default(),
+                Vec3::new(2.5, 64.0, 0.5),
+            );
+            player
+                .effects
+                .add(EffectInstance::with_amplifier(mob_effect::BAD_OMEN, 600, 1));
+            region.insert_player(player);
+        }
+        let (mut level, ticks) = region.block_level();
+        let mut world = World::new(&mut level, ticks);
+        world.push_effect(Effect::TrialSpawnerTransformBadOmen {
+            player: 2_u128.to_be_bytes(),
+            duration: 36000,
+        });
+        let players = world.trial_spawner_players(BlockPos::new(5, 64, 0), 14.0);
+        assert_eq!(players.len(), 2);
+        for player in players {
+            let converted = player.uuid == 2_u128.to_be_bytes();
+            assert_eq!(player.trial_omen, converted);
+            assert_eq!(player.bad_omen_amplifier, (!converted).then_some(1));
+        }
+    }
+
     /// 试炼刷怪笼的玩家筛选照官方 `PlayerDetector.NO_CREATIVE_PLAYERS`：排除创造和旁观，
     /// 距离按整块坐标的平方距离 `< range²`。
     ///
@@ -3105,6 +3292,121 @@ mod tests {
                 *uuid::Uuid::from_u128(5).as_bytes(),
             ]
         );
+    }
+
+    /// 发射器目标的可用槽照 `canUseSlot && canDispenserEquipIntoSlot`：狼和僵尸只在
+    /// `canPickUpLoot` 时每格都能装；狐狸只有主手；悦灵哪格都不行；骆驼没有驯服标志也能上鞍
+    /// （`Camel.isTamed` 恒真）；驯服的驴身体和鞍都行，没驯服的不行。
+    ///
+    /// Dispenser target slots follow `canUseSlot && canDispenserEquipIntoSlot`: wolves and
+    /// zombies take every slot only with `canPickUpLoot`; a fox only its main hand; an allay
+    /// nothing; a camel takes a saddle without the tame flag (`Camel.isTamed` is always true);
+    /// a tamed donkey takes body and saddle, a wild one neither.
+    /// `EquipmentDispenseItemBehavior.dispenseEquipment`：只有 `instanceof Mob` 才
+    /// `setGuaranteedDrop` 和 `setPersistenceRequired`；人偶和盔甲架只穿上。
+    ///
+    /// `EquipmentDispenseItemBehavior.dispenseEquipment`: only `instanceof Mob` gets
+    /// `setGuaranteedDrop` and `setPersistenceRequired`; mannequins and armour stands are
+    /// only dressed.
+    #[test]
+    fn dispensed_equipment_guarantees_drops_only_on_mobs() {
+        use mc_bamboo_blocks::Level;
+
+        for (kind, is_mob) in [
+            (MobType::Zombie, true),
+            (MobType::Mannequin, false),
+            (MobType::ArmorStand, false),
+        ] {
+            let mut region = Region::new(2, 20, false);
+            let entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            let before = entity
+                .kind
+                .mob()
+                .map(|mob| mob.equipment.drop_chance(EquipmentSlot::Head))
+                .expect("是生物");
+            let uid = {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.spawn_entity(entity)
+            };
+            {
+                let (mut level, _) = region.block_level();
+                assert_eq!(
+                    level.set_dispenser_equipment(uid, 4, ItemStack::new(items::IRON_HELMET, 1)),
+                    Some(0)
+                );
+            }
+            let mob = region
+                .entities
+                .get(uid)
+                .and_then(|entity| entity.kind.mob().cloned())
+                .expect("还在");
+            assert_eq!(
+                mob.equipment.get(EquipmentSlot::Head).item,
+                items::IRON_HELMET
+            );
+            let chance = mob.equipment.drop_chance(EquipmentSlot::Head);
+            if is_mob {
+                assert!(chance > 1.0, "{kind:?}");
+                assert!(mob.persistence_required, "{kind:?}");
+            } else {
+                assert_eq!(chance, before, "{kind:?}");
+                assert!(!mob.persistence_required, "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn dispenser_targets_follow_can_use_slot_and_can_dispenser_equip() {
+        use mc_bamboo_blocks::{Aabb, Level};
+
+        let cases: [(MobType, bool, bool, [bool; 8]); 9] = [
+            (MobType::Wolf, false, false, [false; 8]),
+            (MobType::Wolf, true, false, [true; 8]),
+            (MobType::Zombie, false, false, [false; 8]),
+            (MobType::Zombie, true, false, [true; 8]),
+            (
+                MobType::Fox,
+                true,
+                false,
+                [true, false, false, false, false, false, false, false],
+            ),
+            (MobType::Allay, true, false, [false; 8]),
+            (
+                MobType::Camel,
+                false,
+                false,
+                [false, false, false, false, false, false, true, true],
+            ),
+            (
+                MobType::Donkey,
+                false,
+                true,
+                [false, false, false, false, false, false, true, true],
+            ),
+            (MobType::Donkey, false, false, [false; 8]),
+        ];
+        for (kind, loot, tame, expected) in cases {
+            let mut region = Region::new(2, 20, false);
+            let mut entity = Entity::by_mob_type(kind, Vec3::new(0.5, 64.0, 0.5));
+            entity.with_mob(|_, mob| {
+                mob.can_pick_up_loot = loot;
+                if let Some(state) = mob.equine.as_mut() {
+                    state.tame = tame;
+                }
+            });
+            {
+                let (mut level, ticks) = region.block_level();
+                let mut world = World::new(&mut level, ticks);
+                world.spawn_entity(entity);
+            }
+            let (level, _) = region.block_level();
+            let targets = level.dispenser_targets_in(Aabb::new(0.0, 64.0, 0.0, 1.0, 65.0, 1.0));
+            let usable = targets.first().map_or([false; 8], |target| {
+                target.equipment.each_ref().map(Option::is_some)
+            });
+            assert_eq!(usable, expected, "{kind:?} loot={loot} tame={tame}");
+        }
     }
 }
 

@@ -407,6 +407,8 @@ fn give_dolphins_grace(me: &mut Entity, ctx: &mut dyn EntityCtx, target: EntityU
             effect: mob_effect::DOLPHINS_GRACE,
             duration: ticks,
             amplifier: 0,
+            from_self: true,
+            ambient: false,
         },
         me,
     );

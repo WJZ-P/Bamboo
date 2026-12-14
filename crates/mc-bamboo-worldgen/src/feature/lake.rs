@@ -39,6 +39,13 @@ pub struct LakeFeature {
 
 impl LakeFeature {
     pub fn parse(config: &Value) -> Result<Self, String> {
+        Self::parse_with(config, &|_| None)
+    }
+
+    pub(super) fn parse_with<'a>(
+        config: &'a Value,
+        lookup: &dyn Fn(&str) -> Option<&'a Value>,
+    ) -> Result<Self, String> {
         let object = config.as_object().ok_or("lake feature must be an object")?;
         let field = |name: &str| -> Result<&Value, String> {
             object
@@ -46,9 +53,9 @@ impl LakeFeature {
                 .ok_or_else(|| format!("lake has no {name}"))
         };
         Ok(Self {
-            fluid: StateProvider::parse(field("fluid")?)
+            fluid: StateProvider::parse_with(field("fluid")?, lookup)
                 .ok_or("lake fluid state provider is unported")?,
-            barrier: StateProvider::parse(field("barrier")?)
+            barrier: StateProvider::parse_with(field("barrier")?, lookup)
                 .ok_or("lake barrier state provider is unported")?,
             can_place_feature: BlockPredicate::parse(field("can_place_feature")?),
             can_replace_with_air_or_fluid: BlockPredicate::parse(field(
@@ -135,7 +142,7 @@ pub fn place(
     // 官方的 `fluid.getState(level, random, origin)` 在原点取一次，会消费随机数。
     // The official `fluid.getState(level, random, origin)` draws once at the origin.
     let origin_pos = (ox, oy, oz);
-    let Some(fluid) = lake.fluid.get_optional_state(world, random, origin_pos) else {
+    let Some(fluid) = lake.fluid.get_state_at(world, random, origin_pos) else {
         return false;
     };
 
@@ -188,7 +195,7 @@ pub fn place(
         }
     }
 
-    let barrier = lake.barrier.get_optional_state(world, random, origin_pos);
+    let barrier = lake.barrier.get_state_at(world, random, origin_pos);
     if let Some(barrier) = barrier
         && state_facts(barrier) & facts::AIR == 0
     {

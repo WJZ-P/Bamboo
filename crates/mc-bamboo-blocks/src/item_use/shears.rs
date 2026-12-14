@@ -23,7 +23,13 @@ pub(super) fn use_on(world: &mut World, ctx: &UseContext) -> Option<InteractionR
         1.0,
         1.0,
     );
-    world.set_block_and_update(pos, state.with(AGE_25, MAX_AGE));
+    let clipped = state.with(AGE_25, MAX_AGE);
+    world.set_block_and_update(pos, clipped);
+    world.game_event(
+        crate::game_event::GameEvent::BlockChange,
+        crate::world::block_center_public(pos),
+        crate::game_event::dispatch::EventContext::for_actor(ctx.actor, Some(clipped)),
+    );
     // `player != null` 时 `hurtAndBreak(1)`，在写方块之后。
     //
     // `hurtAndBreak(1)` when `player != null`, after the block write.

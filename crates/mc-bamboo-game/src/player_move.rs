@@ -77,6 +77,9 @@ const METRES_PER_TICK: f32 = 100.0;
 pub(crate) struct Motion {
     steps: emission::Steps,
     was_touching_water: bool,
+    /// 只在起跳或受力后积分速度，落稳后回到静止快路径。
+    /// Integrate a jump or impulse until it settles, then resume the idle path.
+    pub(crate) travel_active: bool,
     /// 是否已经跑过至少一次流体状态更新（对应官方 `!this.firstTick`，防止进服直接在水里溅水）。
     ///
     /// Whether the fluid check has run at least once (vanilla `!this.firstTick`, so spawning in
@@ -142,6 +145,7 @@ impl Motion {
         Self {
             steps: emission::Steps::default(),
             was_touching_water: false,
+            travel_active: false,
             water_checked: false,
             supporting_block: None,
             on_ground_no_blocks: false,
@@ -435,12 +439,12 @@ pub(crate) fn on_player_loaded(region: &mut Region, id: PlayerId) {
 ///
 /// End of one server tick: the load timeout, inside-block effects, flying, and the next tick's origin.
 pub(crate) fn finish_tick(region: &mut Region) {
-    finish_tick_with(region, true);
+    finish_tick_with::<true>(region, true);
 }
 
 /// 同 [`finish_tick`]；`inside` 为假时不分发方块内效果。对拍样本开场那一刻用它：
 /// 官方夹具直接从第一刻之后开始，那一刻的 `applyEffectsFromBlocks` 没跑。
-fn finish_tick_with(region: &mut Region, inside: bool) {
+fn finish_tick_with<const FULL_TICK: bool>(region: &mut Region, inside: bool) {
     let ids: Vec<PlayerId> = region
         .players
         .iter()
@@ -448,7 +452,7 @@ fn finish_tick_with(region: &mut Region, inside: bool) {
         .map(|(&id, _)| id)
         .collect();
     for id in ids {
-        finish_player(region, id, inside);
+        finish_player::<FULL_TICK>(region, id, inside);
     }
 }
 
@@ -472,7 +476,52 @@ pub(crate) fn place_player(region: &mut Region, id: PlayerId, position: Vec3) {
     player.motion.received_position_this_tick = false;
 }
 
-fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
+/// 计算一次连接刻的临时移动和脚步，保持玩家坐标。
+/// Integrate one connection travel step and its emissions without changing the stored position.
+pub(crate) fn travel_step(region: &mut Region, id: PlayerId) -> Option<TravelSegment> {
+    let (step, segment, bounced) = travel_velocity(
+        region.players.get_mut(&id)?,
+        &PlayerBlocks::new(&region.chunks, &region.block_entities),
+        &region.global.world_border,
+    )?;
+    let end = segment.to;
+    if bounced {
+        emission::Emission::bounce().send(region, id, end);
+    }
+    if let Some(step) = step {
+        step.send(region, id, end);
+    }
+    if let Some(player) = region.players.get_mut(&id)
+        && player.on_ground
+        && !player.sync.shift_key_down
+        && player.motion.delta.y.abs() < 0.1
+    {
+        // SlimeBlock.stepOn 在 travel 施加重力与阻力之后才读纵向速度。
+        // SlimeBlock.stepOn reads the vertical speed after travel applies gravity and drag.
+        let blocks = PlayerBlocks::new(&region.chunks, &region.block_entities);
+        let on = entity::on_pos(end, player.motion.supporting_block, 0.2, |pos| {
+            blocks.state(pos)
+        });
+        if blocks.state(on).is(blocks::SLIME_BLOCK) {
+            let factor = 0.4 + player.motion.delta.y.abs() * 0.2;
+            player.motion.delta = player.motion.delta.multiply(factor, 1.0, factor);
+        }
+    }
+    Some(segment)
+}
+
+fn airborne_near_boat(player: &Player, chunks: &ChunkStore, entities: &entity::Entities) -> bool {
+    if player.motion.no_physics || !entities.has_hard_colliders() || supported(chunks, player) {
+        return false;
+    }
+    let mut near = false;
+    entities.for_each_in(movement_box(player).inflated(0.2), &mut |other| {
+        near |= !other.removed && matches!(other.kind, entity::KindPublic::Boat(_));
+    });
+    near
+}
+
+fn finish_player<const FULL_TICK: bool>(region: &mut Region, id: PlayerId, inside: bool) {
     let splashed = {
         let Region {
             players,
@@ -484,6 +533,14 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
         if let Some(player) = players.get_mut(&id) {
             let sample = PlayerBlocks::new(chunks, block_entities);
             update_body(player, &sample);
+            // 悬空进场时还没收到移动包，重力仍会让临时落点进入推挤范围。
+            // Gravity can bring an airborne arrival into contact before the first movement packet.
+            if player.motion.tick_count == 0
+                && (crate::player_glide::on_climbable(player, &sample)
+                    || airborne_near_boat(player, chunks, entities))
+            {
+                player.motion.travel_active = true;
+            }
             let in_boat = player
                 .riding
                 .vehicle
@@ -503,24 +560,6 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             mc_bamboo_blocks::game_event::GameEvent::Splash,
         );
     }
-    let pending = {
-        let Some(player) = region.players.get_mut(&id) else {
-            return;
-        };
-        std::mem::take(&mut player.motion.pending_inside)
-    };
-    if inside && let Some(player) = region.players.get(&id) {
-        let visits = inside_visits(
-            &region.chunks,
-            player,
-            &pending,
-            region.game_event_listeners.debug.as_deref_mut(),
-        );
-        apply_inside_cells(region, id, visits);
-    }
-    if inside {
-        player_environment::settle_freeze(region, id);
-    }
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
@@ -529,9 +568,61 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
     // A riding player: `rideTick` zeroed the velocity in the entity phase (the player's own
     // splash above counts it as zero); this is what the `travel` in `ServerPlayer.doTick`
     // leaves, which the vehicle reads if it splashes next tick.
+    let mut end = player.position();
+    let mut travel = None;
+    let check_push = player.motion.travel_active
+        || player.motion.tick_count == 0
+        || player.motion.known_move_packets != player.motion.received_move_packets;
     if player.riding.is_passenger() {
         player.motion.delta = riding_travel_delta(player);
+        player.motion.travel_active = false;
+    } else if FULL_TICK && player.motion.travel_active {
+        travel = travel_step(region, id);
+        if let Some(segment) = travel {
+            end = segment.to;
+        }
     }
+    if let Some(player) = region.players.get_mut(&id) {
+        // 连接恢复坐标前还要检查受力走过的那一段。只有这一段时直接借栈上的记录。
+        // Check the impulse segment before the connection restores position. Borrow a lone step in place.
+        if inside
+            && !player.motion.pending_inside.is_empty()
+            && let Some(TravelSegment {
+                from,
+                to,
+                original: Some(attempted),
+            }) = travel
+        {
+            remember_inside(player, from, to, attempted, to);
+        }
+        let pending = if player.motion.pending_inside.is_empty() {
+            travel.as_slice()
+        } else {
+            &player.motion.pending_inside
+        };
+        let visits = inside.then(|| {
+            inside_visits(
+                &region.chunks,
+                player,
+                pending,
+                region.game_event_listeners.debug.as_deref_mut(),
+            )
+        });
+        player.motion.pending_inside.clear();
+        if let Some(visits) = visits {
+            apply_inside_cells(region, id, visits);
+            player_environment::settle_freeze(region, id);
+        }
+    }
+    if FULL_TICK {
+        push_nearby_mobs(region, id, end);
+    }
+    if FULL_TICK && check_push && region.players.len() > 1 {
+        push_players(region, id, end);
+    }
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
     if player.motion.client_loaded_timeout > 0 {
         player.motion.client_loaded_timeout -= 1;
     }
@@ -563,6 +654,281 @@ fn finish_player(region: &mut Region, id: PlayerId, inside: bool) {
             .links
             .kick(id, &movement::translated("multiplayer.disconnect.flying"));
     }
+}
+
+pub(crate) fn push_nearby_mobs(region: &mut Region, id: PlayerId, end: Vec3) {
+    if !region.global.ticking.runs_normally || region.entities.is_empty() {
+        return;
+    }
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+        return;
+    }
+    let bounds = box_at(player, end);
+    let vehicle = player.riding.vehicle;
+    let team = region.global.scoreboard.team_index_of(&player.name);
+    let pushable = !crate::player_glide::on_climbable_for_push(
+        player,
+        &PlayerBlocks::new(&region.chunks, &region.block_entities),
+    );
+    let (mut level, ticks) = region.entity_level();
+    let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+    entity::mob::living::push_mobs_from_player(
+        &mut world, id.0, end, bounds, vehicle, team, pushable,
+    );
+}
+
+// 每个连接在 travel 后从临时坐标推开相交玩家，后一个连接会读到前一个施加的速度。
+// Each connection pushes from its temporary travel position. Later connections see the earlier impulses.
+fn push_players(region: &mut Region, id: PlayerId, end: Vec3) {
+    let Some(player) = region.players.get(&id) else {
+        return;
+    };
+    if player.dead || player.game_mode == GameMode::Spectator || player.motion.no_physics {
+        return;
+    }
+    let bounds = box_at(player, end);
+    for other in region.player_grid.near(end.x, end.z, 1.0) {
+        if id == other {
+            continue;
+        }
+        let Some(target) = region.players.get(&other) else {
+            continue;
+        };
+        let player = &region.players[&id];
+        if target.dead
+            || target.game_mode == GameMode::Spectator
+            || target.motion.no_physics
+            || (player.riding.vehicle.is_some() && player.riding.vehicle == target.riding.vehicle)
+            || !bounds.intersects(movement_box(target))
+            || !region
+                .global
+                .scoreboard
+                .holders_can_push(&player.name, &target.name)
+        {
+            continue;
+        }
+        let Some((dx, dz)) = entity::mob::living::push_amount(target.position(), end) else {
+            continue;
+        };
+        for (who, sign) in [(id, 1.0), (other, -1.0)] {
+            if let Some(player) = region.players.get_mut(&who) {
+                let (v, grounded) = melee_motion(&region.chunks, player);
+                player.on_ground = grounded;
+                player.motion.delta = v.add(Vec3::new(dx * sign, 0.0, dz * sign));
+                player.motion.travel_active = true;
+                player.sync.needs_sync = true;
+            }
+        }
+    }
+}
+
+// 碰顶只看实体弹性。落地时才检查下落速度、脚下方块与禁止反弹标签。
+// Only the entity contributes on ceiling impacts. Floor impacts also test speed and the supporting block.
+fn vertical_bounce(
+    player: &Player,
+    blocks: &PlayerBlocks<'_>,
+    end: Vec3,
+    movement: f64,
+    velocity: f64,
+) -> Option<f64> {
+    if player.sync.shift_key_down || velocity == 0.0 {
+        return None;
+    }
+    let mut gravity = player.attributes.value(attribute::GRAVITY);
+    if velocity < 0.0 && player.effects.has(mob_effect::SLOW_FALLING) {
+        gravity = gravity.min(0.01);
+    }
+    let mut restitution = player.attributes.value(attribute::BOUNCINESS);
+    if velocity < 0.0 {
+        if -velocity <= gravity {
+            return None;
+        }
+        let on = entity::on_pos(end, player.motion.supporting_block, 0.2, |pos| {
+            blocks.state(pos)
+        });
+        let state = blocks.state(on);
+        if state.is_tagged(mc_bamboo_data::tags::block_tags::SUPPRESSES_BOUNCE) {
+            return None;
+        }
+        restitution = restitution.max(f64::from(state.block().bounce_restitution));
+    }
+    if restitution <= 0.0 {
+        return None;
+    }
+    let portion = movement / velocity;
+    let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
+    let drag = (1.0 - (1.0 - 0.98) * modifier).clamp(0.0, 1.0);
+    Some((portion * gravity - velocity) * mth::lerp(portion, 1.0, f64::from(drag)) * restitution)
+}
+
+// 连接在 doTick 之后复原坐标，保留 travel 碰撞、重力和阻力更新过的速度。
+// The connection restores position after doTick but retains travel velocity after collisions, gravity and drag.
+fn travel_velocity(
+    player: &mut Player,
+    blocks: &PlayerBlocks<'_>,
+    border: &mc_bamboo_blocks::WorldBorder,
+) -> Option<(Option<emission::Emission>, TravelSegment, bool)> {
+    if player.sync.flying || player.sync.is_fall_flying() || player.motion.no_physics {
+        player.motion.travel_active = false;
+        return None;
+    }
+    let mut v = player.motion.delta;
+    if v.x * v.x + v.z * v.z < 9.0e-6 {
+        v.x = 0.0;
+        v.z = 0.0;
+    }
+    if v.y.abs() < 0.003 {
+        v.y = 0.0;
+    }
+    let in_water = player.motion.was_touching_water;
+    if !in_water && crate::player_glide::on_climbable(player, blocks) {
+        player.motion.fall_distance = 0.0;
+        let limit = f64::from(0.15_f32);
+        v.x = v.x.clamp(-limit, limit);
+        v.z = v.z.clamp(-limit, limit);
+        v.y = v.y.max(-limit);
+        if v.y < 0.0
+            && player.sync.shift_key_down
+            && !blocks
+                .state(BlockPos::containing(player.position()))
+                .is(blocks::SCAFFOLDING)
+        {
+            v.y = 0.0;
+        }
+    }
+    let falling = v.y <= 0.0;
+    let grounded = player.on_ground;
+    let modified = |factor: f32, modifier: f32| (1.0 - (1.0 - factor) * modifier).clamp(0.0, 1.0);
+    let friction = if player.on_ground {
+        let pos = player.position();
+        let below = BlockPos::containing(Vec3::new(pos.x, pos.y - 0.5, pos.z));
+        modified(
+            entity::item::friction(blocks.state(below)),
+            player.attributes.value(attribute::FRICTION_MODIFIER) as f32,
+        )
+    } else {
+        1.0
+    };
+    player.motion.delta = v;
+    // 受击后的 travel 和方块推挤都按 EntityDimensions 的 float 尺寸做碰撞。
+    // Knockback travel and block pushes use the float dimensions from EntityDimensions.
+    let mut step = simulate_movement::<false>(player, v, blocks, border, None, true);
+    let end = player.position().add(step.movement);
+    apply_simulated_state(player, &step);
+    if step.sets_on_ground {
+        emission::check_support(player, blocks, end, step.movement);
+    }
+    if step.attempted.y != step.movement.y
+        && let Some(rebound) = vertical_bounce(player, blocks, end, step.movement.y, v.y)
+    {
+        step.velocity.y = rebound;
+        step.emission_velocity.y = rebound;
+        step.bounced = true;
+    }
+    let emission = emission::step(player, blocks, end, step.movement, step.emission_velocity);
+    v = step.velocity;
+    let segment = TravelSegment {
+        from: player.position(),
+        to: end,
+        original: Some(step.attempted),
+    };
+    let bounced = step.bounced;
+    if bounced {
+        player.sync.sync_position();
+    }
+    let mut gravity = player.attributes.value(attribute::GRAVITY);
+    if (if in_water { falling } else { v.y <= 0.0 }) && player.effects.has(mob_effect::SLOW_FALLING)
+    {
+        gravity = gravity.min(0.01);
+    }
+    if !bounced && step.vertical_collision_below == Some(true) && v.x == 0.0 && v.z == 0.0 {
+        player.motion.travel_active = false;
+    }
+    if in_water {
+        let sprint = player.sync.is_sprinting();
+        let mut drag = if sprint { 0.9_f32 } else { 0.8_f32 };
+        let mut efficiency = player
+            .attributes
+            .value(attribute::WATER_MOVEMENT_EFFICIENCY) as f32;
+        if !grounded {
+            efficiency *= 0.5;
+        }
+        if efficiency > 0.0 {
+            drag += (0.546_000_06 - drag) * efficiency;
+        }
+        if player.effects.has(mob_effect::DOLPHINS_GRACE) {
+            drag = 0.96;
+        }
+        v = v.multiply(f64::from(drag), f64::from(0.8_f32), f64::from(drag));
+        if gravity != 0.0 && !sprint {
+            let sink = v.y - gravity / 16.0;
+            v.y = if falling && (v.y - 0.005).abs() >= 0.003 && sink.abs() < 0.003 {
+                -0.003
+            } else {
+                sink
+            };
+        }
+        player.motion.delta = v;
+        return Some((emission, segment, bounced));
+    }
+    if let Some(level) = player.effects.amplifier(mob_effect::LEVITATION) {
+        v.y += (0.05 * (f64::from(level) + 1.0) - v.y) * 0.2;
+    } else {
+        v.y -= gravity;
+    }
+    let modifier = player.attributes.value(attribute::AIR_DRAG_MODIFIER) as f32;
+    let drag = f64::from(friction * modified(0.91, modifier));
+    player.motion.delta = v.multiply(drag, f64::from(modified(0.98, modifier)), drag);
+    Some((emission, segment, bounced))
+}
+
+/// 静止玩家碰地后从零应用重力和阻力，按需补算。第一刻还没向下碰撞。
+/// Compute idle velocity from rest after a collision. The first tick has not collided yet.
+pub(crate) fn melee_motion(chunks: &ChunkStore, player: &Player) -> (Vec3, bool) {
+    let motion = &player.motion;
+    let raw = (motion.delta, player.on_ground);
+    if motion.tick_count == 0
+        || motion.delta != Vec3::default()
+        || player.riding.is_passenger()
+        || player.sync.flying
+        || player.sync.is_fall_flying()
+        || motion.no_physics
+        || player.effects.has(mob_effect::LEVITATION)
+    {
+        return raw;
+    }
+    if !supported(chunks, player) {
+        return raw;
+    }
+    // 地面标志只受本刻的移动包约束。静止的后续刻会重新向下碰撞。
+    // Only a move in this tick overrides grounding. Later idle ticks collide with the floor again.
+    let grounded = player.on_ground
+        || (motion.received_move_packets == motion.known_move_packets && motion.tick_count >= 2);
+    (riding_travel_delta(player), grounded)
+}
+
+fn supported(chunks: &ChunkStore, player: &Player) -> bool {
+    let at = player.position();
+    if at.y.fract() == 0.0
+        && block_state(chunks, BlockPos::containing(at).below()).is_collision_shape_full_block()
+    {
+        return true;
+    }
+    let mut slab = movement_box(player);
+    slab.max_y = slab.min_y;
+    slab.min_y -= 1.0e-6;
+    !no_block_collision(
+        slab,
+        move_context(player),
+        CollisionBlocks {
+            block_at: |pos| block_state(chunks, pos),
+            piston_at: |_| None,
+            shulker_at: |_| None,
+        },
+    )
 }
 
 /// 骑着的玩家在 `ServerPlayer.doTick` 之后的服务端速度。`Entity.rideTick` 先把速度清零，
@@ -776,7 +1142,8 @@ fn glide_velocity(player: &Player, prior: Vec3) -> Vec3 {
 ///
 /// Upper bound on freeze gained this tick, with at most one `FREEZE` per block visit step.
 pub(crate) fn max_freeze_gain(player: &Player) -> usize {
-    let segments = player.motion.pending_inside.len() + usize::from(player.sync.is_fall_flying());
+    let segments = player.motion.pending_inside.len()
+        + usize::from(player.sync.is_fall_flying() || player.motion.travel_active);
     if segments == 0 {
         1
     } else {
@@ -1360,6 +1727,7 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
     }
     let blocks = &PlayerBlocks::new(&region.chunks, &region.block_entities);
     let start = player.position();
+    let was_supported = player.motion.supporting_block.is_some();
     let from_last = change.target.subtract(player.motion.last_good);
     let moved_up = from_last.y > 0.0;
     if player.on_ground && !change.on_ground && moved_up {
@@ -1513,6 +1881,23 @@ fn apply_change(region: &mut Region, id: PlayerId, mut change: Attempt) -> Optio
         feet_state.fluid().is_water()
     };
     let on_climbable = crate::player_glide::on_climbable(player, blocks);
+    player.motion.travel_active |= on_climbable;
+    // 走出边沿的第一步仍带着上一次碰地后的向下速度。
+    // The first step off a ledge retains the downward velocity after the last floor collision.
+    if was_supported
+        && !player.motion.travel_active
+        && !player.sync.flying
+        && !fall_flying
+        && !player.motion.no_physics
+        && player.motion.tick_count > 0
+        && (player.motion.supporting_block.is_none()
+            || (crossed && !supported(blocks.chunks, player)))
+    {
+        if player.motion.delta == Vec3::default() {
+            player.motion.delta = riding_travel_delta(player);
+        }
+        player.motion.travel_active = true;
+    }
     let swimming = !fall_flying && player.motion.body_height == SWIMMING_BODY && !player.on_ground;
     let move_state = crate::stats::movement::MoveState {
         swimming,
@@ -1663,6 +2048,7 @@ fn reject_speed(
 }
 
 struct Simulated {
+    bounced: bool,
     emission_velocity: Vec3,
     movement: Vec3,
     attempted: Vec3,
@@ -1697,7 +2083,7 @@ fn simulate_move(
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
 ) -> Simulated {
-    simulate_movement::<false>(player, displacement, blocks, border, None)
+    simulate_movement::<false>(player, displacement, blocks, border, None, false)
 }
 
 fn simulate_movement<const EXTERNAL: bool>(
@@ -1706,6 +2092,7 @@ fn simulate_movement<const EXTERNAL: bool>(
     blocks: &PlayerBlocks<'_>,
     border: &mc_bamboo_blocks::WorldBorder,
     source: Option<PushSource>,
+    travel: bool,
 ) -> Simulated {
     let mut velocity = player.motion.delta;
     let mut stuck_speed = player.motion.stuck_speed;
@@ -1719,6 +2106,7 @@ fn simulate_movement<const EXTERNAL: bool>(
     }
     if player.motion.no_physics {
         return Simulated {
+            bounced: false,
             emission_velocity: velocity,
             movement: delta,
             attempted: delta,
@@ -1733,7 +2121,7 @@ fn simulate_movement<const EXTERNAL: bool>(
     }
     let resolved = sweep_movement(
         delta,
-        if EXTERNAL {
+        if EXTERNAL || travel {
             push_bounds(player)
         } else {
             movement_box(player)
@@ -1757,24 +2145,29 @@ fn simulate_movement<const EXTERNAL: bool>(
     let moved_vertically = delta.y.abs() > 0.0;
     let end = player.position().add(resolved);
     let factor = f64::from(block_speed_factor(player, end, blocks));
-    if player.sync.is_fall_flying() {
-        let restitution = if player.sync.shift_key_down {
+    let mut bounced = false;
+    let hit_x = (delta.x - resolved.x).abs() >= 1.0e-5;
+    let hit_z = (delta.z - resolved.z).abs() >= 1.0e-5;
+    if (travel || player.sync.is_fall_flying()) && (hit_x || hit_z || delta.y != resolved.y) {
+        let restitution = if player.sync.shift_key_down || !(hit_x || hit_z) {
             0.0
         } else {
             player.attributes.value(attribute::BOUNCINESS)
         };
-        if (delta.x - resolved.x).abs() >= 1.0e-5 {
+        bounced = restitution > 0.0;
+        if hit_x {
             velocity.x = -velocity.x * restitution;
         }
         if delta.y != resolved.y {
             velocity.y = 0.0;
         }
-        if (delta.z - resolved.z).abs() >= 1.0e-5 {
+        if hit_z {
             velocity.z = -velocity.z * restitution;
         }
     }
     Simulated {
         emission_velocity: velocity,
+        bounced,
         movement: resolved,
         attempted: delta,
         velocity: velocity.multiply(factor, 1.0, factor),
@@ -1861,6 +2254,8 @@ pub(crate) fn jump_from_ground(player: &mut Player) {
         delta.x += f64::from(-mth::sin(angle)) * 0.2;
         delta.z += f64::from(mth::cos(angle)) * 0.2;
     }
+    player.sync.needs_sync = true;
+    player.motion.travel_active = true;
     player.motion.delta = delta;
 }
 
@@ -2049,6 +2444,15 @@ fn update_swimming(player: &mut Player, blocks: &PlayerBlocks<'_>, in_boat: bool
     // and suppresses splash; otherwise dry -> wet after the first tick emits `SPLASH`.
     let in_water = !in_boat && touches_fluid(player, blocks, fluid_tags::WATER);
     let splashed = in_water && !prev && player.motion.water_checked;
+    if in_water
+        && !prev
+        && !player.riding.is_passenger()
+        // 气泡柱在移动后单独施加速度。 / Bubble columns apply their own velocity after travel.
+        && !blocks.state(BlockPos::containing(player.position())).is(blocks::BUBBLE_COLUMN)
+        && !supported(blocks.chunks, player)
+    {
+        player.motion.travel_active = true;
+    }
     player.motion.was_touching_water = in_water;
     player.motion.water_checked = true;
     let swimming = if player.sync.flying {
@@ -2514,7 +2918,7 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
     //
     // Official `tickCount` leaves 0 after the first `tickPlayer`. The sample starts there.
     region.advance_tick();
-    finish_tick_with(&mut region, false);
+    finish_tick_with::<false>(&mut region, false);
 
     let landing_observer = landing_fall_damage.map(|fall_damage| {
         std::sync::Arc::make_mut(&mut region.global.rules).set_saved(
@@ -2723,7 +3127,9 @@ fn replay_moves(sample: &MoveReplay, mode: ReplayMode) -> MoveReplayReport {
                     crate::riding::tick(&mut region);
                 }
                 crate::player_glide::tick(&mut region);
-                finish_tick(&mut region);
+                // 移动夹具只在滑翔时调用 travel，不跑 aiStep 的玩家互推。观察者只收包。
+                // The movement fixture travels only while gliding and skips aiStep pushes. Observers only receive packets.
+                finish_tick_with::<false>(&mut region, true);
             }
         }
         if let Some(uid) = vehicle {
@@ -3377,7 +3783,7 @@ mod inside_tests {
                     expected.source().next_double();
                 }
             }
-            finish_player(&mut region, id, true);
+            finish_player::<true>(&mut region, id, true);
             assert_eq!(
                 region.random.source().seed(),
                 expected.source().seed(),
@@ -3547,7 +3953,7 @@ mod inside_tests {
             ClientInformation::default(),
             Vec3::new(1.5, 64.0, 0.5),
         ));
-        finish_player(&mut region, id, false);
+        finish_player::<true>(&mut region, id, false);
         assert_eq!(
             region
                 .block_entities
@@ -3558,7 +3964,7 @@ mod inside_tests {
 
         // 下一刻走进水格：发 `SPLASH`。
         place_player(&mut region, id, Vec3::new(0.5, 64.0, 0.5));
-        finish_player(&mut region, id, false);
+        finish_player::<true>(&mut region, id, false);
         let candidate = region
             .block_entities
             .get::<SculkSensorEntity>(sensor)

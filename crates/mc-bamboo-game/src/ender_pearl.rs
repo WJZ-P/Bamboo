@@ -149,10 +149,23 @@ pub(crate) fn teleport(region: &mut Region, target: i32, position: Vec3) {
     let Some(player) = region.players.get_mut(&id) else {
         return;
     };
-    // 借用拆开：`movement::teleport` 需要玩家、链路和网格三份可变借用。
-    // Split the borrows: `movement::teleport` needs all three.
-    let links = &mut region.links;
-    let grid = &mut region.player_grid;
+    teleport_unmounted(
+        player,
+        &mut region.links,
+        &mut region.player_grid,
+        now,
+        position,
+    );
+}
+
+/// 同岛命中时直接更新玩家和空间索引。 / Update the player and spatial index on a local landing.
+pub(crate) fn teleport_unmounted(
+    player: &mut crate::player::Player,
+    links: &mut crate::links::Links,
+    grid: &mut crate::player_grid::PlayerGrid,
+    now: crate::region::RegionTick,
+    position: Vec3,
+) {
     crate::movement::teleport_with_relative_rotation(player, links, grid, now, position);
     player.motion.delta = Vec3::default();
     player.motion.fall_distance = 0.0;

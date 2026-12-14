@@ -198,8 +198,8 @@ mod tests {
     /// on the daytime 0.002 draw.
     fn night_egg(eggs: i32, hatch: i32) -> (TestLevel, BlockTicks, BlockState) {
         let mut level = TestLevel::new();
-        let ticks = BlockTicks::new();
         level.clock_ticks = 21_500;
+        let ticks = BlockTicks::new();
         let egg = BlockState(blocks::TURTLE_EGG)
             .with(EGGS, eggs)
             .with(HATCH, hatch);
@@ -277,14 +277,14 @@ mod tests {
 
     #[test]
     fn turtle_egg_uses_the_day_clock_even_when_game_time_is_in_the_hatch_window() {
-        let (mut level, mut ticks, egg) = night_egg(2, 0);
-        level.clock_ticks = 0;
-        ticks.set_time(21_500);
-        let mut world = World::new(&mut level, &mut ticks);
-        egg.random_tick(&mut world, EGG_POS);
-        drop(world);
-        assert_eq!(level.get(EGG_POS), egg);
-        assert!(level.entities().is_empty());
+        for (eggs, clock) in [(1, 6_000), (2, 0)] {
+            let (mut level, mut ticks, egg) = night_egg(eggs, 0);
+            level.clock_ticks = clock;
+            ticks.set_time(21_500);
+            egg.random_tick(&mut World::new(&mut level, &mut ticks), EGG_POS);
+            assert_eq!(level.get(EGG_POS), egg);
+            assert!(level.entities().is_empty());
+        }
     }
 
     #[test]

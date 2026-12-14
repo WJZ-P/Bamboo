@@ -1425,7 +1425,34 @@ fn run_single_entity(
             commands: &mut result.commands,
             plan,
         };
-        if candidate {
+        use super::EntityKind;
+        // 穿透箭的首段和后续重查共用落地时的实体表，避免同一条射线上混用两刻的位置。
+        // Use the same committed positions for the first and subsequent piercing segments.
+        let piercing = matches!(&me.kind, EntityKind::Arrow(a) if a.pierce > 0 && !a.in_ground);
+        // 珍珠可能改变随后投射物的命中目标，提交时再读玩家表。
+        // A pearl can change a later shot's target. Read players at commit time in that case.
+        let after_pearl = matches!(
+            me.kind,
+            EntityKind::Arrow(_)
+                | EntityKind::Egg(_)
+                | EntityKind::SplashPotion(_)
+                | EntityKind::WindCharge(_)
+                | EntityKind::SmallFireball(_)
+                | EntityKind::LargeFireball(_)
+                | EntityKind::WitherSkull(_)
+                | EntityKind::DragonFireball(_)
+                | EntityKind::ShulkerBullet(_)
+                | EntityKind::LlamaSpit(_)
+                | EntityKind::FishingHook(_)
+                | EntityKind::FireworkRocket(_)
+        ) && shared
+            .entities
+            .uids_of_type(mc_bamboo_data::registries::entity_type::ENDER_PEARL)
+            .next()
+            .is_some();
+        if piercing || after_pearl {
+            ctx.commands.push(Command::ProjectileTick(plan));
+        } else if candidate {
             tick_player_melee_candidate(&mut me, &mut ctx);
         } else {
             me.tick(&mut ctx);
@@ -1523,7 +1550,10 @@ fn player_melee(command: &Command) -> bool {
 }
 
 fn apply_parallel_command(command: Command, me: &mut Entity, world: &mut World) {
-    let players = (matches!(command, Command::PlayerMeleeTick(_)) || player_melee(&command))
+    let players = (matches!(
+        command,
+        Command::PlayerMeleeTick(_) | Command::ProjectileTick(_) | Command::ContactPush { .. }
+    ) || player_melee(&command))
         && world.level_mut().set_parallel_melee_players(true);
     ctx::apply(command, me, world);
     if players {

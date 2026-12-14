@@ -10,6 +10,7 @@ enum Defense {
     None,
     Invulnerability,
     Shield,
+    ShieldStun,
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,7 +65,7 @@ fn scene(threads: usize) -> (Harness, super::Client) {
 }
 
 fn attack(kind: MobType, threads: usize, defense: Defense, retaliate: bool) -> Hit {
-    attack_with(kind, threads, defense, retaliate, |_, _| {})
+    attack_with(kind, threads, defense, retaliate, 0.0, |_, _| {})
 }
 
 fn attack_with(
@@ -72,10 +73,17 @@ fn attack_with(
     threads: usize,
     defense: Defense,
     retaliate: bool,
+    victim_lift: f64,
     equip: impl FnOnce(&mut Entity, &mut mc_bamboo_blocks::entity::mob::Mob),
 ) -> Hit {
     let (mut server, client) = scene(threads);
-    let player = server.region().players.get_mut(&client.id).unwrap();
+    let region = server.region();
+    let player = region.players.get_mut(&client.id).unwrap();
+    if victim_lift > 0.0 {
+        let position = player.position().add(Vec3::new(0.0, victim_lift, 0.0));
+        player.set_position(&mut region.player_grid, position);
+        player.on_ground = false;
+    }
     player.game_mode = GameMode::Survival;
     player.health.invulnerable_time = if defense == Defense::Invulnerability {
         400
@@ -88,7 +96,7 @@ fn attack_with(
         -90.0
     };
     let pos = player.position().add(Vec3::new(0.5, 0.0, 0.0));
-    if defense == Defense::Shield {
+    if matches!(defense, Defense::Shield | Defense::ShieldStun) {
         player.inventory.slots[crate::inventory::OFF_HAND] =
             mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::SHIELD, 1);
         assert!(crate::player_shield::start(
@@ -164,6 +172,12 @@ fn attack_with(
     });
     client.take_frames();
     let uid = server.spawn_entity(attacker);
+    if defense == Defense::ShieldStun {
+        server
+            .region()
+            .entities
+            .with_mut(uid, |row| row.random = JavaRandom::new(0));
+    }
     server.tick();
     let world_random_seed = server.region().random.source().seed();
     let attacker = server.region().entities.get(uid).unwrap();
@@ -240,8 +254,20 @@ fn compare(kind: MobType, defense: Defense) {
             (landed, i32::from(landed))
         );
     }
-    if defense == Defense::Shield {
+    if matches!(defense, Defense::Shield | Defense::ShieldStun) {
         assert!(precise.shield_damage.is_some_and(|wear| wear > 0));
+    }
+    if defense == Defense::ShieldStun {
+        // 格挡时设为 40，随后同刻 Ravager.aiStep 递减一次。
+        // Blocking sets 40 before Ravager.aiStep decrements it in the same tick.
+        assert_eq!(parallel.stunned_ticks, 39);
+        assert!(
+            parallel
+                .sounds
+                .contains(&i32::from(mc_bamboo_data::sounds::sound_event(
+                    "minecraft:entity.ravager.stunned",
+                )))
+        );
     }
     assert_eq!(parallel, precise, "{kind:?}, {defense:?}");
 }
@@ -273,6 +299,7 @@ fn ravager_refused_melee() {
 #[test]
 fn ravager_blocked_melee() {
     compare(MobType::Ravager, Defense::Shield);
+    compare(MobType::Ravager, Defense::ShieldStun);
 }
 
 macro_rules! compare_melee {
@@ -511,7 +538,11 @@ fn visible_golem_player_lift() {
         let hit = attack(MobType::IronGolem, threads, Defense::None, false);
         assert!(hit.player_delta.y >= f64::from(0.4_f32), "{hit:?}");
         let refused = attack(MobType::IronGolem, threads, Defense::Invulnerability, false);
-        assert_eq!(refused.player_delta.y, 0.0);
+        // 拒绝伤害时也会水平推挤，纵向只剩重力和空气阻力。
+        // Rejected hits still push sideways. Only gravity and air drag affect Y.
+        assert_eq!(refused.health, 20.0);
+        assert!(refused.player_delta.x < 0.0);
+        assert_eq!(refused.player_delta.y, -0.08 * f64::from(0.98_f32));
     }
 }
 
@@ -626,21 +657,32 @@ fn visible_weapon_mace_smash() {
             } else {
                 Defense::None
             };
-            let hit = attack_with(MobType::Zombie, threads, defense, false, |me, mob| {
-                me.fall_distance = 2.0;
-                me.on_ground = false;
-                mob.equipment.set(
-                    EquipmentSlot::MainHand,
-                    ItemStack::new(mc_bamboo_data::items::MACE, 1),
-                );
-            });
-            assert_eq!(hit.smash_event, !refused);
-            assert_eq!(hit.nearby_lift.unwrap() > 0.5, !refused);
-            assert_eq!(hit.health < 12.0, !refused, "{hit:?}");
+            let smash = |lift| {
+                attack_with(MobType::Zombie, threads, defense, false, lift, |me, mob| {
+                    me.fall_distance = 2.0;
+                    me.on_ground = false;
+                    mob.equipment.set(
+                        EquipmentSlot::MainHand,
+                        ItemStack::new(mc_bamboo_data::items::MACE, 1),
+                    );
+                })
+            };
             let air = i32::from(mc_bamboo_data::sounds::sound_event(
                 "minecraft:item.mace.smash_air",
             ));
-            assert_eq!(hit.sounds.contains(&air), !refused);
+            let ground = i32::from(mc_bamboo_data::sounds::sound_event(
+                "minecraft:item.mace.smash_ground",
+            ));
+            // 音效取决于受击者脚下，攻击者在两种场景里都在下落。
+            // The victim's footing selects the sound. The attacker is falling in both cases.
+            for (lift, expected, other) in [(0.0, ground, air), (0.5, air, ground)] {
+                let hit = smash(lift);
+                assert_eq!(hit.smash_event, !refused);
+                assert_eq!(hit.nearby_lift.unwrap() > 0.5, !refused);
+                assert_eq!(hit.health < 12.0, !refused, "{hit:?}");
+                assert_eq!(hit.sounds.contains(&expected), !refused, "{hit:?}");
+                assert!(!hit.sounds.contains(&other));
+            }
         }
     }
 }
@@ -662,7 +704,7 @@ fn visible_weapon_lunge_on_landed_and_refused_hits() {
         .unwrap() as i32;
     for threads in [0, 4] {
         for defense in [Defense::None, Defense::Invulnerability] {
-            let hit = attack_with(MobType::Zombie, threads, defense, false, |_, mob| {
+            let hit = attack_with(MobType::Zombie, threads, defense, false, 0.0, |_, mob| {
                 let mut patch = ComponentPatch::new();
                 patch.put(
                     mc_bamboo_data::registries::data_component_type::ENCHANTMENTS,
