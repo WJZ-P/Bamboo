@@ -232,6 +232,7 @@ pub(crate) fn run_entity_ticks_with_mode(
     )
 }
 
+#[cold]
 #[inline(never)]
 fn run_listened_entity_ticks(
     entity_threads: usize,

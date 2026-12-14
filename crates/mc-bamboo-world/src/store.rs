@@ -366,7 +366,9 @@ impl ChunkStore {
     /// 读方块的热路径用的一次查表：已加载模式下每个装进来的区块都在
     /// `edited` 表里（`insert_column` 会放进，模板柱子也在），没加载的位置没有键。
     /// 无限模式下没有键的位置读共享模板。
-    #[inline]
+    /// 批量读方块时，即使缓存命中，未内联的查表也会让热路径保存跨调用寄存器。
+    /// In batch reads an out-of-line lookup can spill registers even on cache hits.
+    #[inline(always)]
     fn loaded_chunk(&self, pos: ChunkPos) -> Option<&Chunk> {
         if self.loaded.is_none() {
             Some(self.edited.get(&pos).unwrap_or(&self.template))
