@@ -413,7 +413,8 @@ pub const ORDERED_COMPUTE: u64 = HURT
     | CAREER
     | REPLENISH
     | PICKUP
-    | ITEM_DESPAWN;
+    | ITEM_DESPAWN
+    | FISH;
 
 /// 命令落地时在持岛线程经线程绑定询问的并行事件。 / Parallel decisions asked through the bound scope while commands land.
 pub const ORDERED_COMMIT: u64 = DROP_ITEM | ITEM_MERGE;

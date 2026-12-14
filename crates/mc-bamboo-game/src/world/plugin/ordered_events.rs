@@ -1482,3 +1482,242 @@ mod litter_commit {
         litter::compare(h, workers, mode, trace, false);
     }
 }
+
+mod brew {
+    use super::{super::super::damage_bench as bench, *};
+    use mc_bamboo_blocks::entity::{EntityKind, area_effect_cloud};
+    use mc_bamboo_core::{BlockPos, Hand};
+    use mc_bamboo_data::{
+        blocks,
+        registries::{mob_effect, potion},
+    };
+
+    listener!(
+        PLAYER_FISH,
+        POTION_SPLASH,
+        LINGERING_POTION_SPLASH,
+        AREA_EFFECT_CLOUD_APPLY
+    );
+
+    pub(super) fn inspect(api: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::PlayerFish(x) => {
+                assert_eq!(x.caught, 0);
+                // 浮漂刻里的主体是浮漂。 / The bobber is the subject during its tick.
+                let s = api.entity_subject(x.hook).unwrap();
+                let value = i32::from(x.state) * 10 + i32::from(x.hand);
+                (s, value, x.state != abi::FISH_FAILED_ATTEMPT)
+            }
+            EventData::PotionSplash(x) => (x.subject, x.potion, true),
+            EventData::LingeringPotionSplash(x) => (x.subject, 100 + x.potion, true),
+            EventData::AreaEffectCloudApply(x) => {
+                assert!(x.radius > 0.);
+                (x.subject, x.target as i32 - 1, true)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        compare(h, workers, mode, trace, true);
+    }
+
+    // 只监听不取消时，期末实体和随机种子要和无插件一致。
+    // A passive listener must leave the same entities and seeds as no plugin.
+    pub(super) fn compare(
+        h: &mut Harness,
+        workers: usize,
+        mode: Mode,
+        trace: &Mutex<Vec<Record>>,
+        fish: bool,
+    ) {
+        run(h, workers, mode, trace, fish);
+        if workers != 4 || mode != Mode::Check {
+            return;
+        }
+        let mut plain = Harness::new_with_island_threads(2, false, 0);
+        plain.ensure_loaded(&[ChunkPos::new(0, 0)]);
+        if let Some(session) = plain.world.plugins.take() {
+            session.hooks.disable();
+        }
+        let r = plain.region();
+        r.hook_mask = 0;
+        r.extended_hooks = Default::default();
+        r.plugins = None;
+        r.entities.hooks = Default::default();
+        r.entities.set_entity_seeds(1234);
+        run(
+            &mut plain,
+            workers,
+            Mode::Disable,
+            &Mutex::new(Vec::new()),
+            fish,
+        );
+        let state = |h: &mut Harness| {
+            let r = h.region();
+            (
+                r.entities.iter().collect::<Vec<_>>(),
+                r.random.source().seed(),
+                r.entities.next_entity_seed(),
+            )
+        };
+        assert_eq!(state(h), state(&mut plain));
+        plain.shut_down();
+    }
+
+    fn run(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>, fish: bool) {
+        let c = h.join_and_settle("Angler");
+        let at = h.player(&c).position();
+        let r = h.player_region(&c);
+        if mode == Mode::Expired {
+            let lease = Arc::new(mc_bamboo_plugin::Lease::default());
+            lease.revoke();
+            r.plugins.as_ref().unwrap().bridge.set_lease(lease);
+        }
+        let owner = {
+            let player = r.players.get_mut(&c.id).unwrap();
+            let slot = player.inventory.hand_slot(Hand::Main);
+            player.inventory.slots[slot] = ItemStack::new(items::FISHING_ROD, 1);
+            (player.id.0, *player.uuid.as_bytes())
+        };
+        // 计时错开的浮漂：快要上钩、快要咬钩、正在试探。
+        // Staggered bobbers: about to be lured, about to bite, nibbling.
+        let ground = BlockPos::containing(at).below();
+        let bobbers = (0..12)
+            .map(|i| {
+                let water = ground.offset(-8 + i % 6, 0, 3 + i / 6);
+                r.chunks.set_block(water, blocks::WATER);
+                let n = 1 + i;
+                let (lured, hooked, nibble) = match i % 3 {
+                    0 => (n, 0, 0),
+                    1 => (0, n, 0),
+                    _ => (0, 0, n),
+                };
+                r.entities
+                    .spawn(bench::bobber(owner, water, lured, hooked, nibble))
+            })
+            .collect::<Vec<_>>();
+        let mut herd = |x: f64, z: f64| {
+            [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)].map(|(dx, dz)| {
+                let mut cow = Entity::cow(at.add(Vec3::new(x + dx, 0., z + dz)));
+                cow.with_mob(|_, m| m.no_ai = true);
+                r.entities.spawn(cow)
+            })
+        };
+        let splashed = herd(7., 0.);
+        let lingered = herd(7., 10.);
+        let soaked = herd(-7., -8.);
+        // 不缩小、不到期的再生药云。 / A regeneration cloud that neither shrinks nor expires.
+        let regeneration = bench::potion(items::LINGERING_POTION, potion::REGENERATION);
+        let mut cloud = area_effect_cloud::lingering(&regeneration, None, None);
+        cloud.radius_on_use = 0.;
+        cloud.radius_per_tick = 0.;
+        cloud.duration = -1;
+        cloud.wait_time = 0;
+        let cloud = r.entities.spawn(area_effect_cloud::entity(
+            at.add(Vec3::new(-7., 0., -8.)),
+            cloud,
+        ));
+        let splash = r.entities.spawn(bench::thrown(
+            at.add(Vec3::new(7., 0.25, 0.)),
+            bench::potion(items::SPLASH_POTION, potion::SWIFTNESS),
+        ));
+        let lingering = r.entities.spawn(bench::thrown(
+            at.add(Vec3::new(7., 0.25, 10.)),
+            bench::potion(items::LINGERING_POTION, potion::SLOWNESS),
+        ));
+        for _ in 0..60 {
+            r.advance_tick();
+            r.block_ticks.set_time(r.tick.game_time());
+            assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        }
+        // 拒绝喷溅和破碎时不挂效果、不留药云；拒绝施加时不记受害者。
+        // A refused splash leaves no effects or cloud; a refused application records no victim.
+        let kept = mode == Mode::Veto;
+        let affected = |uid: i32, effect: i32| {
+            r.entities
+                .get(uid)
+                .unwrap()
+                .kind
+                .mob()
+                .unwrap()
+                .effects
+                .amplifier(effect)
+                .is_some()
+        };
+        for (herd, effect) in [
+            (splashed, mob_effect::SPEED),
+            (lingered, mob_effect::SLOWNESS),
+            (soaked, mob_effect::REGENERATION),
+        ] {
+            for cow in herd {
+                assert_eq!(affected(cow, effect), !kept, "cow {cow}");
+            }
+        }
+        let clouds = r
+            .entities
+            .iter()
+            .filter(|e| matches!(&e.kind, EntityKind::AreaEffectCloud(c) if c.potion == Some(potion::SLOWNESS)))
+            .count();
+        assert_eq!(clouds, usize::from(!kept));
+        assert!(r.entities.get(splash).is_none() && r.entities.get(lingering).is_none());
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let calls = trace.lock().unwrap();
+        let of = |kind| {
+            calls
+                .iter()
+                .filter(|e| e.0 == kind)
+                .map(|e| (e.1 as i32 - 1, e.2))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(abi::POTION_SPLASH), [(splash, potion::SWIFTNESS)]);
+        assert_eq!(
+            of(abi::LINGERING_POTION_SPLASH),
+            [(lingering, 100 + potion::SLOWNESS)]
+        );
+        let applied = of(abi::AREA_EFFECT_CLOUD_APPLY);
+        // 每 5 刻逐个询问；接受后 20 刻内不再问同一头牛。
+        // Each target is asked every fifth tick; an accepted one rests for 20 ticks.
+        let regen = applied.iter().filter(|a| a.0 == cloud).count();
+        assert_eq!(regen, if kept { 48 } else { 12 });
+        assert_eq!(applied.len() == regen, kept);
+        if !fish {
+            assert!(of(abi::PLAYER_FISH).is_empty());
+            return;
+        }
+        let states = |uid: i32| {
+            of(abi::PLAYER_FISH)
+                .into_iter()
+                .filter(|a| a.0 == uid)
+                .map(|a| a.1 / 10)
+                .collect::<Vec<_>>()
+        };
+        let [lured, bite, failed] =
+            [abi::FISH_LURED, abi::FISH_BITE, abi::FISH_FAILED_ATTEMPT].map(i32::from);
+        for (i, &bobber) in bobbers.iter().enumerate() {
+            let seen = states(bobber);
+            match i % 3 {
+                0 if kept => assert_eq!(seen, [lured]),
+                0 => assert!(seen[0] == lured && seen.len() <= 3, "{seen:?}"),
+                1 if kept => assert_eq!(seen, [bite]),
+                1 => assert_eq!(seen, [bite, failed]),
+                _ => assert_eq!(seen, [failed]),
+            }
+        }
+    }
+}
+
+mod brew_commit {
+    use super::{brew::inspect, *};
+    listener!(
+        POTION_SPLASH,
+        LINGERING_POTION_SPLASH,
+        AREA_EFFECT_CLOUD_APPLY
+    );
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        brew::compare(h, workers, mode, trace, false);
+    }
+}

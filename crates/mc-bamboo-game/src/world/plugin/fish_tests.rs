@@ -212,7 +212,8 @@ fn a_real_plugin_shapes_fishing() {
         region.entities.put(row);
         region.advance_tick();
         region.block_ticks.set_time(region.tick.game_time());
-        assert!(crate::interaction::run_entity_ticks_with_mode(4, region, None).1);
+        // 浮漂刻留在并行驱动上。 / The bobber tick stays on the parallel driver.
+        assert!(!crate::interaction::run_entity_ticks_with_mode(4, region, None).1);
         let row = region.entities.get(hook_uid).unwrap();
         let EntityKind::FishingHook(hook) = &row.kind else {
             unreachable!()

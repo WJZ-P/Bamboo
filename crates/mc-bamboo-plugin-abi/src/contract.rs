@@ -2575,8 +2575,8 @@ macro_rules! records {
             });
         number!(/// 玩家钓鱼 / Player fishing.
             PLAYER_FISH: u16 = 100);
-        record!(/// 抛竿、浮漂刻和收竿。登记后本岛实体阶段使用精确驱动，仅 FISH_CAUGHT_FISH 可读写收获物，FISH_FAILED_ATTEMPT 只读。
-            /// Cast, bobber tick and reel-in. Listeners require precise entity ticks. Only FISH_CAUGHT_FISH exposes items. FISH_FAILED_ATTEMPT is read only.
+        record!(/// 抛竿、浮漂刻和收竿。浮漂刻在并行驱动的原检查点同步询问持岛线程，仅 FISH_CAUGHT_FISH 可读写收获物，FISH_FAILED_ATTEMPT 只读。
+            /// Cast, bobber tick and reel-in. The parallel driver asks the island thread at the original bobber checks. Only FISH_CAUGHT_FISH exposes items. FISH_FAILED_ATTEMPT is read only.
             PlayerFish {
                 /// 事件前缀 / Event prefix.
                 header: EventHeader,

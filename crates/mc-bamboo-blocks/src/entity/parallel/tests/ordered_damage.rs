@@ -331,6 +331,14 @@ fn assistant_handoffs_do_not_allocate_per_event() {
                 assert!(hooks::detached(subject, EntityEvent::Career(3, 0)));
                 assert!(hooks::detached(subject, EntityEvent::Pickup(id, &stack)));
                 assert!(hooks::detached(subject, EntityEvent::ItemDespawn(&stack)));
+                assert!(hooks::detached(
+                    subject,
+                    EntityEvent::Fish(
+                        id,
+                        mc_bamboo_core::Hand::Off,
+                        crate::block_hooks::FishState::Bite
+                    )
+                ));
             };
             forward(0);
             let (_, allocations) = crate::alloc_count::allocations(|| {
@@ -342,5 +350,5 @@ fn assistant_handoffs_do_not_allocate_per_event() {
         };
         hooks.scope(|| ordered::run(&pool, &hooks, vec![Box::new(first), Box::new(second)]));
     }
-    assert_eq!(count.0.load(Relaxed), 514 * 14);
+    assert_eq!(count.0.load(Relaxed), 514 * 15);
 }

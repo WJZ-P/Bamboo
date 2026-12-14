@@ -1,5 +1,6 @@
 //! 按原批次顺序在持岛线程裁决实体事件。 / Decide entity events in batch order on the island thread.
 use super::{Executor, WorkerPool};
+use crate::block_hooks::FishState;
 use crate::entity::{
     hooks::{
         BlockHooks, CombustCause, EntityEvent, EntityHooks, ORDERED_COMPUTE, PotionChange, Subject,
@@ -36,6 +37,7 @@ enum Decision {
     // 没有组件的物品堆复制时不分配。 / Copying a stack without components does not allocate.
     Pickup(EntityUid, ItemStack),
     ItemDespawn(ItemStack),
+    Fish(EntityUid, Hand, FishState),
     Prime(f32, bool),
     Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
@@ -66,6 +68,7 @@ impl Decision {
             EntityEvent::Replenish(offer) => Self::Replenish(Box::new(offer.clone())),
             EntityEvent::Pickup(item, stack) => Self::Pickup(item, stack.clone()),
             EntityEvent::ItemDespawn(stack) => Self::ItemDespawn(stack.clone()),
+            EntityEvent::Fish(player, hand, state) => Self::Fish(player, hand, state),
             EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
             EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
@@ -94,6 +97,7 @@ impl Decision {
             Self::Replenish(offer) => EntityEvent::Replenish(offer),
             Self::Pickup(item, stack) => EntityEvent::Pickup(*item, stack),
             Self::ItemDespawn(stack) => EntityEvent::ItemDespawn(stack),
+            Self::Fish(player, hand, state) => EntityEvent::Fish(*player, *hand, *state),
             Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
             Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),

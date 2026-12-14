@@ -23,7 +23,7 @@ use std::{
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
 static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
-const KINDS: [u16; 24] = [
+const KINDS: [u16; 28] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -48,6 +48,10 @@ const KINDS: [u16; 24] = [
     abi::ENTITY_PICKUP_ITEM,
     abi::ITEM_DESPAWN,
     abi::ITEM_MERGE,
+    abi::PLAYER_FISH,
+    abi::POTION_SPLASH,
+    abi::LINGERING_POTION_SPLASH,
+    abi::AREA_EFFECT_CLOUD_APPLY,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -61,6 +65,7 @@ impl Plugin for Listen {
             8 => 12..17,
             9 => 17..21,
             10 => 21..24,
+            11 => 24..28,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -238,6 +243,112 @@ fn litter_field(h: &mut Harness, client: &Client) {
     }
 }
 
+// 浮在一格水里的浮漂，三个计时决定这一刻走到哪一步。
+// A bobber floating in one water block; the three timers pick this tick's step.
+pub(super) fn bobber(
+    owner: (i32, [u8; 16]),
+    water: BlockPos,
+    lured: i32,
+    hooked: i32,
+    nibble: i32,
+) -> Entity {
+    use mc_bamboo_blocks::entity::{
+        EntityKind,
+        fishing_hook::{FishHookState, FishingHookCast},
+    };
+    let at = Vec3::new(
+        f64::from(water.x) + 0.5,
+        f64::from(water.y) + 0.5,
+        f64::from(water.z) + 0.5,
+    );
+    let mut e = Entity::fishing_hook(&FishingHookCast {
+        owner: owner.0,
+        owner_uuid: owner.1,
+        owner_position: at,
+        owner_eye_y: at.y,
+        owner_yaw: 0.,
+        owner_pitch: 0.,
+        luck: 0,
+        lure_speed: 0,
+    });
+    e.position = at;
+    let EntityKind::FishingHook(hook) = &mut e.kind else {
+        unreachable!()
+    };
+    hook.state = FishHookState::Bobbing;
+    hook.time_until_lured = lured;
+    hook.time_until_hooked = hooked;
+    hook.nibble = nibble;
+    hook.biting = nibble > 0;
+    e
+}
+
+// `PotionContents.createItemStack`。
+pub(super) fn potion(item: i32, id: i32) -> ItemStack {
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        mc_bamboo_data::registries::data_component_type::POTION_CONTENTS,
+        PatchEntry::Set(ComponentValue::PotionContents {
+            potion: Some(id),
+            custom_color: None,
+            custom_effects: Vec::new(),
+            custom_name: None,
+        }),
+    );
+    let mut stack = ItemStack::new(item, 1);
+    (stack.added, stack.removed) = patch.to_opaque();
+    stack
+}
+
+// 即将落地的药水瓶。 / A thrown potion about to land.
+pub(super) fn thrown(at: Vec3, item: ItemStack) -> Entity {
+    let down = Vec3::new(0., -1., 0.);
+    let mut e =
+        Entity::thrown_splash_potion(&mc_bamboo_blocks::entity::splash_potion::SplashShot {
+            position: at,
+            direction: down,
+            power: 1.,
+            uncertainty: 0.,
+            source_movement: None,
+            owner: None,
+            owner_uuid: None,
+            item,
+        });
+    e.delta = down;
+    e
+}
+
+// 一池浮漂和一群站着不动的牛，主人拿着钓竿。
+// A pool of bobbers and a herd of still cows; the owner holds a rod.
+fn brew_field(h: &mut Harness, client: &Client) {
+    let p = h.player(client).position();
+    let owner = {
+        let player = h.player(client);
+        (player.id.0, *player.uuid.as_bytes())
+    };
+    let ground = BlockPos::containing(p).below();
+    for i in 0..48 {
+        h.set_block(ground.offset(-14 + i % 8, 0, 14 + i / 8), blocks::WATER);
+    }
+    let r = h.player_region(client);
+    let player = r.players.get_mut(&client.id).unwrap();
+    let slot = player.inventory.hand_slot(mc_bamboo_core::Hand::Main);
+    player.inventory.slots[slot] = ItemStack::new(items::FISHING_ROD, 1);
+    for i in 0..48 {
+        let water = ground.offset(-14 + i % 8, 0, 14 + i / 8);
+        r.entities.spawn(bobber(owner, water, 1 + i * 7 % 60, 0, 0));
+    }
+    for j in 0..8 {
+        let at = p.add(Vec3::new(
+            -14. + 2. * f64::from(j % 4),
+            0.,
+            24. + 2. * f64::from(j / 4),
+        ));
+        r.entities.spawn(still(MobType::Cow, at));
+    }
+}
+
 pub(super) fn barterer(at: Vec3) -> Entity {
     let mut e = Entity::by_mob_type(MobType::Piglin, at);
     e.with_mob(|_, m| {
@@ -378,6 +489,20 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
         let offers = (slot < 4).then(|| vec![offer(3), offer(0)]);
         r.entities.spawn(clerk(cell, offers));
     }
+    if scene == "brew" && t.is_multiple_of(5) {
+        // 每 5 刻两瓶喷溅药水和一瓶滞留药水落在牛群中间。
+        // Two splash potions and one lingering potion land among the cows every fifth tick.
+        use mc_bamboo_data::registries::potion as kind;
+        let at = p.add(Vec3::new(-13., 0.25, 25.));
+        for (dx, item, id) in [
+            (0., items::SPLASH_POTION, kind::SWIFTNESS),
+            (4., items::SPLASH_POTION, kind::SWIFTNESS),
+            (2., items::LINGERING_POTION, kind::SLOWNESS),
+        ] {
+            r.entities
+                .spawn(thrown(at.add(Vec3::new(dx, 0., 0.)), potion(item, id)));
+        }
+    }
     if scene == "litter" {
         // 每刻 8 堆到期、4 对合并，每 5 刻一只空手僵尸和脚边的铁剑。
         // Eight expiring stacks and four merging pairs a tick, an unarmed zombie over an iron sword every fifth.
@@ -495,9 +620,17 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     let islands = if scene == "four" { 4 } else { 1 };
     let mix = matches!(
         scene,
-        "combat" | "survival" | "blast" | "drops" | "harvest" | "pets" | "trade" | "litter"
+        "combat"
+            | "survival"
+            | "blast"
+            | "drops"
+            | "harvest"
+            | "pets"
+            | "trade"
+            | "litter"
+            | "brew"
     );
-    assert!((1..=10).contains(&mode));
+    assert!((1..=11).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -588,6 +721,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     }
     if scene == "litter" {
         litter_field(&mut h, &clients[0]);
+    }
+    if scene == "brew" {
+        brew_field(&mut h, &clients[0]);
     }
     for tick in 0..warm {
         if mix {
@@ -698,6 +834,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 8 if scene == "pets" => 12..15,
                 9 if scene == "trade" => 17..21,
                 10 if scene == "litter" => 21..24,
+                11 if scene == "brew" => 24..28,
                 _ => 0..0,
             };
             for i in required {
@@ -782,6 +919,7 @@ fn ordered_damage_world_exports() {
         8 => scenes.push("pets"),
         9 => scenes.push("trade"),
         10 => scenes.push("litter"),
+        11 => scenes.push("brew"),
         _ => {}
     }
     for scene in scenes {
