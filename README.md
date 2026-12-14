@@ -2337,7 +2337,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   玩家、置 `shrieking` 状态并给附近玩家黑暗；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
   衰减已实现。玩家文件的 `warden_spawn_tracker` 双向编解码，存档时写回运行中的警告等级、冷却和距上次警告的刻数。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
   `ON_TOP_OF_COLLIDER` 找脚下完整顶面）召唤监守者；`checkSpawnRules` / `checkSpawnObstruction`
-  （含 `noCollision` 生成盒）和生成后的环境音也照官方；没召唤成才播按等级的回复音。
+  （含 `noCollision` 生成盒）也照官方；`Warden.finalizeSpawn(TRIGGERED)` 在监守者脚下格心放一声 `entity.warden.agitated`（音量 5、音高 1），之后 `SpawnUtil` 的 `playAmbientSound` 在 EMERGING 姿态下什么都不放、也不取音高随机数（之前误放成一声 `entity.warden.ambient`）；没召唤成才播按等级的回复音。
   幽匿催发体是活的方块实体：`ENTITY_DIE` 游戏事件把死者的基础经验转成电荷，`bloom`
   动画（`PULSE` 8 刻复位、两枚 `sculk_soul` 粒子、一声 bloom），`SculkSpreader` 逐刻
   推进电荷游标、把幽匿块 / 幽匿脉络铺开，`cursors` 用同一份 codec 存档往返。对拍
@@ -2359,11 +2359,11 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   音波、无目标钻回地下、射弹与重复射弹、音波把一只僵尸击飞、以及 `anger` / `listener`
   的存档往返，共 16 个逐刻场景和 2 个存档场景。逐刻比姿态、愤怒、大脑、坐标 / 速度 / 朝向、
   两种随机源、玩家血量与效果、近战打中那一刻发给玩家的速度包、被音波击飞的生物速度。
-  读档、钻回地下和对玩家发射音波的场景还比较声音参数。读档后每 20 刻先推进解析倒数，
+  读档、召唤后钻出、钻回地下和对玩家发射音波的场景还比较声音参数。读档后每 20 刻先推进解析倒数，
   到期把可见的 UUID 转成嫌疑，再筛选目标、衰减愤怒。未解析的记录也衰减，2 降为 1 时仍保留一轮。
   `warden_resolve` 改坏读档解析可检出差异。
   **已知限制**：官方 `AngerManagement.conversionDelay` 的初值来自线程本地随机源，
-  实际读档时解析起始相位可能不同，对拍分别固定为 0、1、2。召唤时环境音的音高随机数、
+  实际读档时解析起始相位可能不同，对拍分别固定为 0、1、2。尖啸体召唤时的激怒音只有单元测试（尖啸体对拍场景到不了 4 级警告，不走 `SpawnUtil`）；
   部分目标过滤以及碰撞推挤产生的速度变化没有专门的逐刻对照。
 - **凋灵（本轮接入）**：`MobType::Wither` 注册进类型表（`ALL` 74 种），属性照 `WitherBoss.createAttributes`
   （300 血 / 0.6 移速与飞行速度 / 40 跟随 / 4 护甲）、尺寸 0.9×3.5、50 经验、`Invul` 存档键往返。

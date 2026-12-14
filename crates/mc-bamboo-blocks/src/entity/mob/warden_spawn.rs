@@ -94,23 +94,28 @@ pub fn try_summon_warden(
                 );
             }
         });
+        // `Warden.finalizeSpawn(TRIGGERED)` 置好姿态和记忆后 `playSound(WARDEN_AGITATED, 5.0F,
+        // 1.0F)`：在实体位置（就是格心）发声，实体这时还没进世界。之后 `SpawnUtil` 的
+        // `mob.playAmbientSound()` 什么都不放：`getAmbientSound` 在 EMERGING 姿态
+        // （`isDiggingOrEmerging`）返回 null，`makeSound(null)` 也不取音高随机数。
+        // `Warden.finalizeSpawn(TRIGGERED)` sets the pose and memories, then
+        // `playSound(WARDEN_AGITATED, 5.0F, 1.0F)` at the entity position (the block centre)
+        // before the entity joins the world. `SpawnUtil`'s later `mob.playAmbientSound()`
+        // plays nothing: `getAmbientSound` returns null in the EMERGING pose
+        // (`isDiggingOrEmerging`), and `makeSound(null)` draws no pitch.
+        world.play_sound(
+            center,
+            mc_bamboo_data::sounds::sound_event("minecraft:entity.warden.agitated"),
+            mc_bamboo_data::sounds::HOSTILE,
+            5.0,
+            1.0,
+            false,
+        );
         let uid = world
             .add_prepared_entity_with_reason(entity, crate::entity::hooks::SpawnReason::Summon);
         if uid < 0 {
             return None;
         }
-        // `SpawnUtil` 里 `mob.playAmbientSound()`：刚生成的愤怒为 CALM，环境音是
-        // `WARDEN_AMBIENT`、音量 `getSoundVolume()` = 4.0、音高取实体声音音高（简化为 1.0）。
-        // `SpawnUtil`: `mob.playAmbientSound()` — a fresh warden is CALM, so the ambient
-        // is `WARDEN_AMBIENT` at `getSoundVolume()` = 4.0 (pitch simplified to 1.0).
-        world.play_sound(
-            center,
-            mc_bamboo_data::sounds::sound_event("minecraft:entity.warden.ambient"),
-            mc_bamboo_data::sounds::HOSTILE,
-            4.0,
-            1.0,
-            false,
-        );
         return Some(uid);
     }
     None
@@ -177,6 +182,38 @@ mod tests {
         assert_eq!(position.y, 64.0);
         assert!((position.x - 0.5).abs() <= 5.0);
         assert!((position.z - 0.5).abs() <= 5.0);
+        // 只有 `finalizeSpawn` 的激怒音，在监守者脚下格心；EMERGING 姿态不放环境音。
+        // Only `finalizeSpawn`'s agitated sound, at the warden's feet; the EMERGING pose
+        // plays no ambient sound.
+        let sounds: Vec<_> = world
+            .into_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                crate::Effect::Sound {
+                    sound,
+                    source,
+                    x,
+                    y,
+                    z,
+                    volume,
+                    pitch,
+                    ..
+                } => Some((sound, source, Vec3::new(x, y, z), volume, pitch)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sounds,
+            vec![(
+                i32::from(mc_bamboo_data::sounds::sound_event(
+                    "minecraft:entity.warden.agitated"
+                )),
+                mc_bamboo_data::sounds::HOSTILE,
+                position,
+                5.0,
+                1.0,
+            )]
+        );
     }
 
     #[test]

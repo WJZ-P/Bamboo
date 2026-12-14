@@ -25992,7 +25992,8 @@ public final class MobOracle {
                 world.playersList().add(listener);
                 world.tracked.add(listener);
             }
-            if (s.name().equals("warden_dig_back") || s.name().equals("warden_sonic_boom")) {
+            if (s.name().equals("warden_dig_back") || s.name().equals("warden_sonic_boom")
+                    || s.name().equals("warden_emerge")) {
                 world.soundLog = new ArrayList<>();
             }
             String savedAnger = null;
