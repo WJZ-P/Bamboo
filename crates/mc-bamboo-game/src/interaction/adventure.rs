@@ -54,21 +54,29 @@ fn predicates_match(
             let data = std::cell::LazyCell::new(read);
             predicates.iter().any(|predicate| {
                 predicate::matches_state(predicate, state)
-                    && predicate.nbt.as_ref().is_none_or(|expected| {
-                        let Some(Tag::Compound(actual)) = data.as_ref() else {
-                            return false;
-                        };
-                        expected.iter().all(|(name, value)| {
-                            actual
-                                .iter()
-                                .find(|(key, _)| key == name)
-                                .is_some_and(|(_, found)| mc_bamboo_loot::compare_nbt(value, found))
-                        })
-                    })
+                    && predicate
+                        .nbt
+                        .as_ref()
+                        .is_none_or(|expected| matches_nbt(expected, data.as_ref()))
             })
         }
         _ => false,
     }
+}
+
+/// `NbtPredicate.matches` 的根复合标签，要求实际方块实体存在。
+/// The root compound in `NbtPredicate.matches` requires an actual block entity.
+pub(crate) fn matches_nbt(expected: &[(String, Tag)], data: Option<&Tag>) -> bool {
+    let Some(Tag::Compound(actual)) = data else {
+        return false;
+    };
+    actual.len() >= expected.len()
+        && expected.iter().all(|(name, value)| {
+            actual
+                .iter()
+                .find(|(key, _)| key == name)
+                .is_some_and(|(_, found)| mc_bamboo_loot::compare_nbt(value, found))
+        })
 }
 
 #[cfg(test)]

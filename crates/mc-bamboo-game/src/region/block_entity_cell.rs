@@ -62,7 +62,11 @@ pub(crate) const METADATA: [&str; 4] = ["id", "x", "y", "z"];
 /// 一格已加载方块实体的只读视图。借 region 的表，不克隆整柱。
 /// A read-only view of one loaded cell, borrowing the region tables without cloning the column.
 struct RegionCell<'a> {
-    region: &'a Region,
+    live: &'a mc_bamboo_blocks::BlockEntities,
+    container: Option<&'a ContainerEntry>,
+    block_item: Option<&'a ComponentPatch>,
+    command_block: Option<&'a CommandBlockData>,
+    book: Option<&'a Book>,
     chunk: &'a Chunk,
     redstone: ChunkRedstone,
 }
@@ -70,7 +74,11 @@ struct RegionCell<'a> {
 impl<'a> RegionCell<'a> {
     fn new(region: &'a Region, pos: BlockPos) -> Self {
         Self {
-            region,
+            live: &region.block_entities,
+            container: region.containers.get(&pos),
+            block_item: region.block_items.get(&pos),
+            command_block: region.command_blocks.get(&pos),
+            book: region.lecterns.books.get(&pos),
             chunk: region.chunks.chunk(pos.chunk()),
             redstone: region
                 .redstone
@@ -85,7 +93,7 @@ impl BlockEntityParts for RegionCell<'_> {
     }
 
     fn live_additional(&self, pos: BlockPos) -> Option<Result<Vec<(String, Tag)>, String>> {
-        let live = self.region.block_entities.find_dyn(pos)?;
+        let live = self.live.find_dyn(pos)?;
         Some(
             mc_bamboo_blocks::archive::write_block_entity_additional(live).map_err(|error| error.0),
         )
@@ -95,20 +103,20 @@ impl BlockEntityParts for RegionCell<'_> {
         &self.redstone
     }
 
-    fn container(&self, pos: BlockPos) -> Option<&ContainerEntry> {
-        self.region.containers.get(&pos)
+    fn container(&self, _pos: BlockPos) -> Option<&ContainerEntry> {
+        self.container
     }
 
-    fn block_item(&self, pos: BlockPos) -> Option<&ComponentPatch> {
-        self.region.block_items.get(&pos)
+    fn block_item(&self, _pos: BlockPos) -> Option<&ComponentPatch> {
+        self.block_item
     }
 
-    fn command_block(&self, pos: BlockPos) -> Option<&CommandBlockData> {
-        self.region.command_blocks.get(&pos)
+    fn command_block(&self, _pos: BlockPos) -> Option<&CommandBlockData> {
+        self.command_block
     }
 
-    fn book(&self, pos: BlockPos) -> Option<&Book> {
-        self.region.lecterns.books.get(&pos)
+    fn book(&self, _pos: BlockPos) -> Option<&Book> {
+        self.book
     }
 }
 
@@ -136,6 +144,27 @@ pub(crate) fn read(region: &Region, pos: BlockPos) -> Result<Tag, CellError> {
     let name = type_name(region, pos).ok_or(CellError::NotABlockEntity)?;
     let cell = RegionCell::new(region, pos);
     read_parts(&cell, pos, name)
+}
+
+/// 只有饰纹陶罐既能被投射物击碎，又有方块实体。它不使用红石记忆和讲台书。
+/// Only decorated pots both break on impact and have a block entity. They need no redstone memory or lectern book.
+pub(crate) fn projectile_pot(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    pos: BlockPos,
+) -> Option<Tag> {
+    if !BlockState(level.chunks.block(pos)?).is(mc_bamboo_data::blocks::DECORATED_POT) {
+        return None;
+    }
+    let cell = RegionCell {
+        chunk: level.chunks.chunk(pos.chunk()),
+        live: level.block_entities,
+        container: level.containers.get(&pos),
+        block_item: level.block_items.get(&pos),
+        command_block: None,
+        book: None,
+        redstone: ChunkRedstone::default(),
+    };
+    read_parts(&cell, pos, "minecraft:decorated_pot").ok()
 }
 
 /// 从尚未交付的柱或活区块读出同一份带元数据的标签。

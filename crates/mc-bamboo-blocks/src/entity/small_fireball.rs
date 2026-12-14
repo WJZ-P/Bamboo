@@ -57,6 +57,8 @@ pub struct SmallFireball {
     pub acceleration_power: f64,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     /// 共享标志位 0（`setSharedFlagOnFire`），`baseTick` 里按剩余着火刻数设。
     ///
     /// Shared flag 0 (`setSharedFlagOnFire`), set from the remaining fire ticks in `baseTick`.
@@ -83,6 +85,7 @@ impl SmallFireball {
             acceleration_power: DEFAULT_ACCELERATION_POWER,
             left_owner: false,
             has_been_shot: false,
+            can_break: None,
             on_fire: false,
             needs_sync: false,
             sync_velocity: false,

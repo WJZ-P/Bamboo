@@ -89,6 +89,8 @@ pub struct SplashPotion {
     pub no_gravity: bool,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     pub(crate) needs_sync: bool,
     sync_velocity: bool,
     /// `Entity.invulnerable`，见 [`super::arrow::Arrow::invulnerable`]。
@@ -110,6 +112,7 @@ impl SplashPotion {
             no_gravity: false,
             left_owner: false,
             has_been_shot: false,
+            can_break: None,
             needs_sync: false,
             sync_velocity: false,
             invulnerable: false,

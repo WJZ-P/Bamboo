@@ -1431,6 +1431,22 @@ pub trait Level: LevelSideState + LevelEntities {
     /// 合成器出货之前，应用地图后处理组件。 / Apply map post-processing before ejection.
     fn process_crafted_map(&mut self, _stack: &mut ItemStack) {}
 
+    /// 无主投射物按服务器默认游戏模式判断破坏权限。
+    /// Ownerless projectiles check the server's default game mode.
+    fn default_adventure_mode(&self) -> bool {
+        false
+    }
+
+    /// 投射物的方块实体谓词，仅命中饰纹陶罐时可能匹配。
+    /// A projectile's block entity predicate can match only on a decorated pot.
+    fn projectile_matches_nbt(
+        &self,
+        _pos: BlockPos,
+        _expected: &[(String, mc_bamboo_nbt::Tag)],
+    ) -> bool {
+        false
+    }
+
     /// 方块逻辑读到的游戏规则快照。默认是官方默认值。
     ///
     /// The game-rule snapshot block logic reads. The default is the vanilla defaults.

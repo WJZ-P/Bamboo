@@ -70,6 +70,8 @@ pub struct FireworkRocket {
     /// `Projectile.leftOwner` / `hasBeenShot`。
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     pub(crate) last_deflected_by: Option<EntityUid>,
     /// `xRot`。
     pub pitch: f32,
@@ -125,6 +127,7 @@ impl FireworkRocket {
             lifetime: 0,
             left_owner: false,
             has_been_shot: false,
+            can_break: None,
             last_deflected_by: None,
             pitch: 0.0,
             needs_sync: false,

@@ -125,6 +125,8 @@ pub struct Arrow {
     /// `Projectile.tick` at the end of every tick.
     left_owner_checked: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     needs_sync: bool,
     sync_velocity: bool,
     pierced: Vec<EntityUid>,
@@ -194,6 +196,7 @@ impl Default for Arrow {
             left_owner: false,
             left_owner_checked: false,
             has_been_shot: false,
+            can_break: None,
             needs_sync: false,
             sync_velocity: false,
             pierced: Vec::new(),
@@ -318,6 +321,7 @@ impl Entity {
         };
         arrow.pickup = shot.pickup;
         arrow.pickup_item = shot.item.clone();
+        arrow.can_break = super::throwable_hit::break_predicate(&shot.item);
         arrow.weapon = None;
         arrow.owner = shot.owner;
         arrow.owner_uuid = shot.owner_uuid;
@@ -354,6 +358,7 @@ impl Entity {
         arrow.variant = ArrowVariant::of_ammo(&shot.ammo);
         arrow.pickup = shot.pickup;
         arrow.pickup_item = shot.ammo.clone();
+        arrow.can_break = super::throwable_hit::break_predicate(&shot.ammo);
         arrow.owner = shot.owner;
         arrow.owner_uuid = shot.owner_uuid;
         arrow.weapon = shot.weapon.clone();
@@ -2422,6 +2427,8 @@ fn hit_block(me: &mut Entity, world: &mut World<'_>, hit: BlockHit) {
     });
     let projectile = crate::behaviour::misc::projectile_hit::ProjectileHit {
         entity_type: arrow.variant.entity_type(),
+        can_break: arrow.can_break.as_deref(),
+        pickup: Some(&arrow.pickup_item),
         on_fire: me.remaining_fire_ticks > 0,
         owner,
         owner_living,
@@ -2609,6 +2616,131 @@ mod tests {
         );
         assert_eq!(arrow.position, end);
         assert_eq!(arrow.stuck_speed_multiplier.x, 0.25);
+    }
+
+    fn adventure_ammo(item: i32, block: u32) -> ItemStack {
+        use mc_bamboo_protocol::components::{
+            ComponentValue, cursor::HolderSet, predicate::BlockPredicate,
+        };
+        let mut stack = ItemStack::new(item, 1);
+        let mut bytes = Vec::new();
+        ComponentValue::CanBreak(vec![BlockPredicate {
+            blocks: Some(HolderSet::Ids(vec![BlockState(block).block_id() as i32])),
+            properties: None,
+            nbt: None,
+            components: Default::default(),
+        }])
+        .write(&mut bytes);
+        stack.added.push((
+            mc_bamboo_data::registries::data_component_type::CAN_BREAK,
+            bytes,
+        ));
+        stack
+    }
+
+    fn adventure_hit(mut entity: Entity, block: u32) -> bool {
+        let pos = BlockPos::new(3, 64, 0);
+        let mut level = crate::testing::TestLevel::new();
+        level.set(pos, BlockState(block));
+        let mut player = crate::entity::mob::throttle::test_player(9, Vec3::new(0.5, 64.0, 0.5));
+        player.game_mode = 2;
+        level.players.push(player);
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        entity.remaining_fire_ticks = 100;
+        entity.delta = Vec3::new(1.0, 0.0, 0.0);
+        if let EntityKind::Arrow(data) = &mut entity.kind {
+            data.owner = Some(9);
+        }
+        hit_block(
+            &mut entity,
+            &mut world,
+            BlockHit {
+                pos,
+                face: Direction::West,
+                location: Vec3::new(3.0, 64.5, 0.5),
+                inside: false,
+            },
+        );
+        let _ = world.into_effects();
+        level.get(pos).is_air()
+    }
+
+    #[test]
+    fn adventure_projectile_copies_ammo_and_saves_its_own_predicate() {
+        use crate::archive::{
+            entity::{read_entity, write_entity},
+            tag,
+        };
+        use mc_bamboo_data::blocks::{CHORUS_FLOWER, POINTED_DRIPSTONE, TNT};
+        let mut shot = ArrowShot {
+            position: Vec3::new(2.5, 64.5, 0.5),
+            direction: Vec3::new(1.0, 0.0, 0.0),
+            power: 1.0,
+            uncertainty: 0.0,
+            source_movement: None,
+            owner: Some(9),
+            owner_uuid: None,
+            ammo: ItemStack::new(item::ARROW, 1),
+            weapon: Some(adventure_ammo(item::BOW, CHORUS_FLOWER)),
+            critical: false,
+            pickup: Pickup::Allowed,
+        };
+        assert!(!adventure_hit(
+            Entity::configured_arrow(&shot),
+            CHORUS_FLOWER
+        ));
+        shot.ammo = adventure_ammo(item::SPECTRAL_ARROW, CHORUS_FLOWER);
+        let mut arrow = Entity::configured_arrow(&shot);
+        assert!(adventure_hit(arrow.clone(), CHORUS_FLOWER));
+        assert!(!adventure_hit(arrow.clone(), TNT));
+        // 物品和实体上的谓词可以不同，点燃 TNT 只认前者。
+        // TNT checks the pickup stack even when the saved entity predicate differs.
+        if let EntityKind::Arrow(data) = &mut arrow.kind {
+            data.pickup_item = adventure_ammo(item::SPECTRAL_ARROW, TNT);
+        }
+        let saved = write_entity(&arrow.split()).unwrap();
+        assert!(tag::field(&saved, "can_break").is_some());
+        let loaded = read_entity(&saved, 77).unwrap().unwrap().into_entity();
+        assert!(adventure_hit(loaded.clone(), CHORUS_FLOWER));
+        assert!(adventure_hit(loaded, TNT));
+        let trident = trident_shot(adventure_ammo(item::TRIDENT, POINTED_DRIPSTONE));
+        assert!(adventure_hit(trident, POINTED_DRIPSTONE));
+    }
+
+    #[test]
+    fn adventure_projectile_loaded_snowball_uses_the_entity_predicate() {
+        use crate::archive::entity::{read_entity, write_entity};
+        use mc_bamboo_data::blocks::CHORUS_FLOWER;
+        use mc_bamboo_nbt::Tag;
+        let predicate = Tag::Compound(vec![(
+            "blocks".to_owned(),
+            Tag::String("minecraft:chorus_flower".to_owned()),
+        )]);
+        let saved = Tag::Compound(vec![
+            ("id".into(), Tag::String("minecraft:snowball".into())),
+            ("can_break".into(), predicate),
+        ]);
+        let loaded = read_entity(&saved, 78).unwrap().unwrap();
+        let saved = write_entity(&loaded).unwrap();
+        assert!(crate::archive::tag::field(&saved, "can_break").is_some());
+        let mut level = crate::testing::TestLevel::new();
+        let pos = BlockPos::new(3, 64, 0);
+        level.set(pos, BlockState(CHORUS_FLOWER));
+        let mut ticks = crate::BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        super::super::throwable_hit::hit_block(
+            &loaded.into_entity(),
+            &mut world,
+            BlockHit {
+                pos,
+                face: Direction::West,
+                location: Vec3::new(3.0, 64.5, 0.5),
+                inside: false,
+            },
+            Some(9),
+        );
+        assert!(world.block_state(pos).is_air());
     }
 
     /// 着火的箭打中 TNT 走 `BlockState.onProjectileHit`：TNT 被点燃；TNT 那一格受出生点保护

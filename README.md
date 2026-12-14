@@ -832,7 +832,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   经验球没跟着玩家、开头就卡在方块里、照速度走还会撞上时照 `ExperienceOrb.tick` 用 `moveTowardsClosestSpace` 朝最近的空面推（取一个 `nextFloat`）；投掷物、箭、火球、口水、烟花、鱼钩首刻按主人发 `PROJECTILE_SHOOT`；
   小火球打中玩家没打进去时，着火刻数的恢复用「打进去了才点火」代替（受伤不读着火刻数，结果一样）。
   先看 `Projectile.mayInteract`（主人是玩家走出生点保护和世界边界，别的主人看 `mob_griefing`，没主人放行），打碎的再看
-  `Projectile.mayBreak`（`projectiles_can_break_blocks` 规则、冒险模式）。弹射物自己的 `canBreak`（拿带 `can_break` 的武器射出）没有建模。
+  `Projectile.mayBreak`（`projectiles_can_break_blocks` 规则、冒险模式）。箭、光灵箭和三叉戟从弹药继承 `can_break`，投射物在存档里单独保存这条谓词。冒险玩家、生物和默认冒险时的无主投射物必须匹配目标，饰纹陶罐可按内容匹配。着火的箭点燃 TNT 时另查原物品。
 - 方块音效：放下方块、开门和活板门、按钮和拉杆、栅栏门、音符盒（含头颅的自定义音效）、钟、唱片机（放入 1010、取出和拆掉 1011）、
   活塞伸出和收回、箱子、铜箱子、木桶、末影箱和潜影盒的开合、投掷器的 1000/1001/2000、空发射器的 1001、
   TNT 点燃（红石、打火石，以及火烧掉 TNT 时的 `prime`）、未氧化的铜傀儡雕像被斧头唤醒时的生成音效、炼药锅、桶、流体、营火和蜡烛、
