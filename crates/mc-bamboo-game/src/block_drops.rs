@@ -425,6 +425,14 @@ impl LevelView for ChunkLevel<'_> {
         Some(self.global?.time.0)
     }
 
+    fn environment_expected(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::datapack::world_registries::timeline::appearance::expected(name, value)
+    }
+
     fn environment_attribute(
         &self,
         name: &str,

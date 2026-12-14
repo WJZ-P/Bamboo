@@ -9,6 +9,7 @@
 //! about a server-only attribute without a reader.
 
 mod ambient;
+pub(crate) mod appearance;
 
 use mc_bamboo_data::timeline::{
     ACTIVITIES, Attribute, EASE_NAMES, Ease, MOON_PHASES, Marker, Modifier, Timeline, Track, Value,

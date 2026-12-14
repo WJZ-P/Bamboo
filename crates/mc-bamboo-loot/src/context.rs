@@ -439,6 +439,11 @@ pub trait LevelView {
         None
     }
 
+    /// 按属性类型规范化条件值。 / Normalize a condition value using the attribute codec.
+    fn environment_expected(&self, _name: &str, _expected: &Value) -> Option<Value> {
+        None
+    }
+
     /// 按来源实体解析名称或描述，缺失来源时保留原文。返回 None 表示此视图没有解析器。
     /// Resolve a name or lore against the source entity, retaining text for a missing source.
     /// None means this view has no resolver.

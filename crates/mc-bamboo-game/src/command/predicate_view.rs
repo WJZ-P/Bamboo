@@ -791,6 +791,14 @@ impl LevelView for CommandLevel<'_> {
     /// `clockManager().getInstance(clock).totalTicks()`，`time_check` 用。
     ///
     /// `clockManager().getInstance(clock).totalTicks()` for `time_check`.
+    fn environment_expected(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::datapack::world_registries::timeline::appearance::expected(name, value)
+    }
+
     fn environment_attribute(
         &self,
         name: &str,

@@ -226,7 +226,7 @@ public final class LootOracle {
                 }
             }
             if (functions != null) {
-                functionCases(world, functions, seed, cases);
+                functionCases(world, functions, seed, cases, packs != null);
                 return;
             }
             if (explorer) {
@@ -265,7 +265,7 @@ public final class LootOracle {
         }
     }
 
-    private static void functionCases(World world, Path fixture, long seed, int cases) throws Exception {
+    private static void functionCases(World world, Path fixture, long seed, int cases, boolean packs) throws Exception {
         if (cases < 1) throw new IllegalArgumentException("--functions needs at least one seed");
         JsonArray scenarios = JsonParser.parseString(Files.readString(fixture)).getAsJsonArray();
         setField(Level.class, world.level, "random", RandomSource.create(1L));
@@ -273,7 +273,7 @@ public final class LootOracle {
         if (entity == null) throw new IllegalStateException("cannot create fixture pig");
         entity.setCustomName(Component.literal("Oracle Pig"));
         ((LivingEntity) entity).setItemSlot(EquipmentSlot.MAINHAND, new ItemStack(Items.DIAMOND, 3));
-        prepareFunctionServices(world);
+        prepareFunctionServices(world, packs);
         ServerPlayer player = allocate(SightPlayer.class);
         setField(Entity.class, player, "eyeHeight", 1.62F);
         Entity cow = world.entityType("cow").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
@@ -390,7 +390,19 @@ public final class LootOracle {
                 if (custom != null) {
                     line.addProperty("custom_snbt", custom.copyTag().toString());
                 }
-                line.add("patch", DataComponentPatch.CODEC.encodeStart(ops, output.getComponentsPatch()).getOrThrow());
+                var patch = DataComponentPatch.CODEC.encodeStart(ops, output.getComponentsPatch()).getOrThrow().getAsJsonObject();
+                // 将原始单精度值无损提升，避免输出时按单精度截短十进制。
+                // Widen each float exactly before writing JSON to preserve the full binary value.
+                if (patch.has("minecraft:custom_model_data")) {
+                    var model = patch.getAsJsonObject("minecraft:custom_model_data");
+                    if (model.has("floats")) {
+                        var floats = model.getAsJsonArray("floats");
+                        for (int j = 0; j < floats.size(); j++) {
+                            floats.set(j, new com.google.gson.JsonPrimitive((double) floats.get(j).getAsFloat()));
+                        }
+                    }
+                }
+                line.add("patch", patch);
                 OUT.println(line);
                 count++;
             }
@@ -401,7 +413,7 @@ public final class LootOracle {
         OUT.println(summary);
     }
 
-    private static void prepareFunctionServices(World world) {
+    private static void prepareFunctionServices(World world, boolean packs) {
         ServerScoreboard board = new ServerScoreboard(world.server);
         var objective = board.addObjective("oracle", ObjectiveCriteria.DUMMY, Component.literal("Oracle"),
                 ObjectiveCriteria.RenderType.INTEGER, false, null);
@@ -415,6 +427,20 @@ public final class LootOracle {
                 return tag;
             }
         });
+        if (packs) {
+            var layers = EnvironmentAttributeSystem.builder()
+                    .addConstantLayer(world.level.dimensionType().attributes())
+                    .addConstantLayer(world.plains.value().getAttributes());
+            var clock = new net.minecraft.world.clock.ClockInstance() {
+                public long totalTicks() { return 0L; }
+                public float partialTick() { return 0F; }
+                public float rate() { return 1F; }
+                public boolean isPaused() { return false; }
+            };
+            world.level.dimensionType().timelines().forEach(holder -> layers.addTimelineLayer(holder, key -> clock));
+            world.level.setEnvironmentAttributes(layers.build());
+            return;
+        }
         world.level.setEnvironmentAttributes(EnvironmentAttributeSystem.builder()
                 .addConstantLayer(world.level.dimensionType().attributes())
                 .addConstantLayer(EnvironmentAttributes.CLOUD_HEIGHT, previous -> 2.5F)

@@ -1,5 +1,5 @@
-//! 仅随时间线发给客户端的粒子、音乐和环境音轨道。
-//! Particle, music and ambient sound tracks sent only to the client.
+//! 时间线的粒子、音乐和环境音轨道。
+//! Particle, music and ambient sound tracks used for synchronization and loot.
 
 use mc_bamboo_nbt::Tag;
 use serde_json::Value;

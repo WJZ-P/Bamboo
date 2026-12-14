@@ -53,7 +53,23 @@ impl ChunkLevel<'_> {
                 ));
             }
             "gameplay/fast_lava" => return Some(Json::Bool(attrs.fast_lava)),
-            "visual/sun_angle" => return Some(Json::from(sky::sun_angle_in(facts, ticks))),
+            name if name != "visual/moon_phase"
+                && (name.starts_with("visual/") || name.starts_with("audio/")) =>
+            {
+                use crate::datapack::world_registries::timeline::appearance;
+                let biome = origin.map(|(x, y, z)| {
+                    crate::biome_lookup::LevelBiomes::new(self.chunks, &global.world_gen)
+                        .noise_biome_at(BlockPos::new(x, y, z)) as i32
+                });
+                return appearance::attribute(
+                    global.data.world.as_ref().map(|world| &world.appearance),
+                    facts,
+                    biome,
+                    name,
+                    ticks,
+                    weather(),
+                );
+            }
             _ => {}
         }
         let Some((x, y, z)) = origin else {

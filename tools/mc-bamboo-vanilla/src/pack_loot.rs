@@ -23,6 +23,18 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
         ("pack.mcmeta", meta),
         ("data/test/recipe/first.json", &recipe),
         (
+            "data/minecraft/tags/timeline/in_overworld.json",
+            br#"{"values":["test:appearance"]}"#,
+        ),
+        (
+            "data/test/timeline/appearance.json",
+            br##"{"clock":"minecraft:overworld","period_ticks":100,"tracks":{
+                "minecraft:visual/water_fog_end_distance":{"modifier":"add","keyframes":[{"ticks":25,"value":-20},{"ticks":75,"value":-60}]},
+                "minecraft:audio/music_volume":{"modifier":"multiply","keyframes":[{"ticks":0,"value":0.25}]},
+                "minecraft:visual/ambient_light_color":{"keyframes":[{"ticks":0,"value":"#336699"}]}
+            }}"##,
+        ),
+        (
             "data/test/tags/item/input.json",
             br#"{"values":["minecraft:stick"]}"#,
         ),

@@ -445,6 +445,11 @@ impl LootCondition {
                             "environment attribute `{attribute}` is not provided by the level view"
                         ))
                     })?;
+                let normalized = context
+                    .params
+                    .level
+                    .and_then(|level| level.environment_expected(attribute, value));
+                let value = normalized.as_ref().unwrap_or(value);
                 // 数值型环境属性按 Float 的位模式比较，JSON 文本按双精度解析。
                 // Numeric attributes compare as Float, while JSON numbers parse as doubles.
                 Ok(match (actual.as_f64(), value.as_f64()) {

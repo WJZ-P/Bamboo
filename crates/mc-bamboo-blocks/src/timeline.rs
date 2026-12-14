@@ -127,7 +127,7 @@ pub fn apply(
 }
 
 /// 一段：`(起点刻, 起点值, 终点刻, 终点值)`。 / One segment: `(from ticks, from, to ticks, to)`.
-type Segment = (i64, Value, i64, Value);
+type Segment<'a, T> = (i64, &'a T, i64, &'a T);
 
 /// 官方 `KeyframeTrackSampler.sample(ticks)`：有周期时先 `Math.floorMod` 折回，找到段后在段首之前
 /// 取段首值、段尾之后取段尾值，中间按缓动和插值函数求。
@@ -136,21 +136,38 @@ type Segment = (i64, Value, i64, Value);
 /// before the segment start take the start value, after its end the end value, and in between
 /// ease and interpolate.
 pub fn sample(track: &Track, period: Option<i32>, ticks: i64) -> Value {
+    sample_keys(
+        &track.keyframes,
+        period,
+        ticks,
+        track.ease,
+        |alpha, a, b| lerp(alpha, *a, *b),
+    )
+    .unwrap_or(Value::Bool(false))
+}
+
+/// 让颜色、音乐和粒子复用相同的分段与缓动规则。
+/// Sample colors, music and particles with the same segment selection and easing.
+pub fn sample_keys<T: Clone>(
+    frames: &[(i32, T)],
+    period: Option<i32>,
+    ticks: i64,
+    easing: Ease,
+    interpolate: impl FnOnce(f32, &T, &T) -> T,
+) -> Option<T> {
     let ticks = match period {
         Some(period) if period > 0 => ticks.rem_euclid(i64::from(period)),
         _ => ticks,
     };
-    let Some((from_ticks, from, to_ticks, to)) = segment_at(track, period, ticks) else {
-        return track.keyframes.first().map_or(Value::Bool(false), |k| k.1);
-    };
+    let (from_ticks, from, to_ticks, to) = segment_at(frames, period, ticks)?;
     if ticks <= from_ticks {
-        return from;
+        return Some(from.clone());
     }
     if ticks >= to_ticks {
-        return to;
+        return Some(to.clone());
     }
     let alpha = (ticks - from_ticks) as f32 / (to_ticks - from_ticks) as f32;
-    lerp(ease(track.ease, alpha), from, to)
+    Some(interpolate(ease(easing, alpha), from, to))
 }
 
 /// 官方 `bakeSegments` 加 `getSegmentAt`：不先建表，按段的顺序找第一个 `ticks < 段尾` 的段，都不满足
@@ -160,9 +177,8 @@ pub fn sample(track: &Track, period: Option<i32>, ticks: i64) -> Value {
 /// Official `bakeSegments` plus `getSegmentAt`, without building the list: the first segment in
 /// order with `ticks < end`, else the last one. A single keyframe is one segment from itself to
 /// itself. Periodic tracks get wrap segments before and after.
-fn segment_at(track: &Track, period: Option<i32>, ticks: i64) -> Option<Segment> {
-    let frames = &track.keyframes;
-    let (&(first_ticks, first), &(last_ticks, last)) = (frames.first()?, frames.last()?);
+fn segment_at<T>(frames: &[(i32, T)], period: Option<i32>, ticks: i64) -> Option<Segment<'_, T>> {
+    let (&(first_ticks, ref first), &(last_ticks, ref last)) = (frames.first()?, frames.last()?);
     let (first_ticks, last_ticks) = (i64::from(first_ticks), i64::from(last_ticks));
     if frames.len() == 1 {
         return Some((first_ticks, first, first_ticks, first));
@@ -178,9 +194,9 @@ fn segment_at(track: &Track, period: Option<i32>, ticks: i64) -> Option<Segment>
     for pair in frames.windows(2) {
         let segment = (
             i64::from(pair[0].0),
-            pair[0].1,
+            &pair[0].1,
             i64::from(pair[1].0),
-            pair[1].1,
+            &pair[1].1,
         );
         found = Some(segment);
         if ticks < segment.2 {
@@ -215,7 +231,7 @@ fn lerp(alpha: f32, from: Value, to: Value) -> Value {
 /// 官方各 `AttributeModifier.apply(上一层的值, 参数)`。
 ///
 /// The official `AttributeModifier.apply(previous value, argument)`.
-fn modify(modifier: Modifier, base: Value, argument: Value) -> Value {
+pub fn modify(modifier: Modifier, base: Value, argument: Value) -> Value {
     match (modifier, base, argument) {
         (Modifier::Override, _, argument) => argument,
         (_, Value::Bool(a), Value::Bool(b)) => Value::Bool(match modifier {
