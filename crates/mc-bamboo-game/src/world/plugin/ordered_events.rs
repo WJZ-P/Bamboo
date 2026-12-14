@@ -398,8 +398,21 @@ mod lifecycle {
         }
     }
 
+    /// 精确驱动的 27、28 序列，每种模式先于并行驱动记录。
+    /// Spawn and removal reports from the precise drive, recorded first in each mode.
+    static PRECISE: Mutex<Vec<Record>> = Mutex::new(Vec::new());
+
     fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
         run(h, workers, mode, trace);
+        if matches!(mode, Mode::Check | Mode::Veto) {
+            let calls = trace.lock().unwrap().clone();
+            let mut precise = PRECISE.lock().unwrap();
+            if workers == 0 {
+                *precise = calls;
+            } else {
+                assert_eq!(calls, *precise, "workers {workers}");
+            }
+        }
         if workers == 4 && mode == Mode::Check {
             let mut plain = Harness::new_with_island_threads(2, false, 0);
             plain.ensure_loaded(&[ChunkPos::new(0, 0)]);

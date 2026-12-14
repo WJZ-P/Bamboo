@@ -2351,6 +2351,29 @@ fn commit_departed(mut me: Entity, buffer: &mut CommandBuffer, world: &mut World
     }
 }
 
+/// 按 UID 升序补报下标小于 `before` 的无命令离场行，返回报了几行。
+/// Report command-free departures below dense index `before` in UID order. Returns the count.
+#[cold]
+fn report_departures(
+    unreported: &[usize],
+    before: usize,
+    removed: &[(usize, Option<Entity>)],
+    world: &World<'_>,
+) -> usize {
+    let mut count = 0;
+    for &at in unreported {
+        let (index, entity) = &removed[at];
+        if *index >= before {
+            break;
+        }
+        if let Some(entity) = entity {
+            world.level().entities_table().notify_removed(entity);
+        }
+        count += 1;
+    }
+    count
+}
+
 fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Executor) -> PhaseTimes {
     let Computed {
         uids,
@@ -2394,7 +2417,11 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
     // / `eject_passengers_of`): one still riding posts `ENTITY_DISMOUNT` from itself (the
     // vehicle is published, so at its position this tick), and each of its own passengers
     // posts one at its position.
-    for (index, entity) in &removed_entities {
+    // 没有末次命令的离场行在 `removed_entities` 里的位置，只在有人监听离场时才收。
+    // Positions in `removed_entities` of command-free departures, kept only for removal listeners.
+    let mut unreported: Vec<usize> = Vec::new();
+    let mut reported = 0;
+    for (at, (index, entity)) in removed_entities.iter().enumerate() {
         if results[*index].commands.commands.iter().any(is_conversion) {
             let level = world.entities_mut();
             if let Some(chunk) = level
@@ -2408,9 +2435,17 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         if let Some(entity) = entity {
             world.entities_mut().remove_computed_entity(entity);
             // 离表和取号不等末次命令。只等命令产生的生成裁决和事件，再按最终行通知一次。
-            // Free the slot now. Report the final row once after the last commands and their spawns.
+            // 没有命令的行当场留包并解除跟踪；离场通知和精确驱动一样，排在 UID 更小的
+            // 实体的命令之后。
+            // Free the slot now. Report the final row once after the last commands and their
+            // spawns. A command-free row keeps its packets and ends tracking here, while its
+            // removal report waits for the commands of lower UIDs, as the precise drive orders it.
             if results[*index].commands.commands.is_empty() {
-                world.entities_mut().keep_final_entity_events(entity);
+                let level = world.entities_mut().entities_table_mut();
+                level.keep_departed_packets(entity);
+                if level.hooks.mask & super::hooks::REMOVE != 0 {
+                    unreported.push(at);
+                }
                 world.end_tracking(entity.id);
             }
             world.removed_rider_dismount(entity);
@@ -2434,6 +2469,20 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 continue;
             }
             let uid = uids[source_dense];
+            if unreported
+                .get(reported)
+                .is_some_and(|&at| removed_entities[at].0 < source_dense)
+            {
+                batch.flush(world, executor);
+                flush_game_events(&mut pending_game_events, world);
+                reported += report_departures(
+                    &unreported[reported..],
+                    source_dense,
+                    &removed_entities,
+                    world,
+                );
+                batch.meta_valid = false;
+            }
             if result.removed {
                 batch.flush(world, executor);
                 flush_game_events(&mut pending_game_events, world);
@@ -2601,6 +2650,14 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
         }
         batch.flush(world, executor);
         flush_game_events(&mut pending_game_events, world);
+    }
+    if reported < unreported.len() {
+        report_departures(
+            &unreported[reported..],
+            usize::MAX,
+            &removed_entities,
+            world,
+        );
     }
     times.apply = apply_start.elapsed();
     world.entities_mut().end_entity_tick();
