@@ -549,6 +549,44 @@ fn riders_are_saved_inside_their_vehicle() {
     );
 }
 
+/// 虚弱 / 懒惰熊猫的两条属性要建出实例：存下来、读回去仍是 10 血上限和 0.07 移速。
+///
+/// A weak or lazy panda's attributes are instantiated, so they are saved and a reload
+/// keeps the maximum of 10 health and the speed of 0.07.
+#[test]
+fn weak_and_lazy_panda_attributes_survive_a_reload() {
+    use mc_bamboo_data::registries::attribute::{MAX_HEALTH, MOVEMENT_SPEED};
+
+    use crate::entity::{
+        KindState,
+        mob::{MobType, panda},
+    };
+
+    for (gene, id, base) in [
+        (panda::Gene::Weak, MAX_HEALTH, 10.0),
+        (panda::Gene::Lazy, MOVEMENT_SPEED, f64::from(0.07_f32)),
+    ] {
+        let mut entity = Entity::by_mob_type(MobType::Panda, Vec3::new(0.5, 64.0, 0.5));
+        entity.id = crate::entity::FIRST_ENTITY_ID;
+        entity.set_uuid([7; 16]);
+        entity.with_mob(|_, mob| {
+            mob.panda.main_gene = gene;
+            mob.panda.hidden_gene = gene;
+            panda::set_attributes(mob);
+            assert_eq!(mob.health, 20.0);
+        });
+        let saved = write_entity(&entity.split()).unwrap();
+        let loaded = read_entity(&saved, crate::entity::FIRST_ENTITY_ID)
+            .unwrap()
+            .unwrap();
+        let KindState::Mob(mob) = &loaded.state.kind else {
+            panic!("a panda is a mob");
+        };
+        assert_eq!(mob.attributes.value(id), base);
+        assert_eq!(mob.health, if id == MAX_HEALTH { 10.0 } else { 20.0 });
+    }
+}
+
 #[test]
 fn unknown_entity_ids_are_left_to_the_caller() {
     // 玩家由单独的玩家存档载入。

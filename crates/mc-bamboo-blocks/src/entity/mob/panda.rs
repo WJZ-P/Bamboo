@@ -795,17 +795,21 @@ fn offspring_genes_with(
     (main, hidden)
 }
 
-/// `Panda.setAttributes`：虚弱 10 血、懒惰 0.07 移速。
+/// `Panda.setAttributes`：虚弱 10 血、懒惰 0.07 移速。两处都是
+/// `getAttribute(...).setBaseValue(...)`，实例因此建出来，存档会写这一条；
+/// 不建的话读档后虚弱熊猫的上限回到 20。
 ///
-/// `Panda.setAttributes`: weak gives 10 health, lazy gives speed 0.07.
+/// `Panda.setAttributes`: weak gives 10 health, lazy gives speed 0.07. Both go through
+/// `getAttribute(...).setBaseValue(...)`, which creates the instance and so saves the
+/// entry; without it a reloaded weak panda returns to a maximum of 20.
 pub fn set_attributes(mob: &mut Mob) {
     use mc_bamboo_data::registries::attribute;
-    if mob.panda.is_weak() {
-        mob.attributes.set_base(attribute::MAX_HEALTH, 10.0);
+    let (weak, lazy) = (mob.panda.is_weak(), mob.panda.is_lazy());
+    if weak && let Some(health) = mob.attributes.instance(attribute::MAX_HEALTH) {
+        health.base = 10.0;
     }
-    if mob.panda.is_lazy() {
-        mob.attributes
-            .set_base(attribute::MOVEMENT_SPEED, f64::from(0.07_f32));
+    if lazy && let Some(speed) = mob.attributes.instance(attribute::MOVEMENT_SPEED) {
+        speed.base = f64::from(0.07_f32);
     }
 }
 
