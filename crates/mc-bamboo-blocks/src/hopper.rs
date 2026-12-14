@@ -1804,6 +1804,62 @@ mod tests {
         }
     }
 
+    /// 有插件监听物品搬运时不重放失败的抽取记录：每次试抽都先问监听方。
+    ///
+    /// With an item move listener a failed pull is not replayed from its record:
+    /// every attempt asks the listener first.
+    #[test]
+    fn rejected_pulls_still_ask_item_move_listeners() {
+        use crate::{
+            block_hooks::{BlockChange, MOVE},
+            entity::{
+                hooks::{BlockHooks, EntityEvent, EntityHooks, Subject},
+                minecart::MinecartKind,
+            },
+            level::LevelEntities,
+        };
+        use mc_bamboo_core::Vec3;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        #[derive(Default)]
+        struct Heard(AtomicUsize);
+        impl BlockHooks for Heard {
+            fn entity_event(&self, _: Subject, _: EntityEvent<'_>) -> bool {
+                false
+            }
+            fn block_change(&self, _: &World<'_>, change: BlockChange<'_>) -> bool {
+                if matches!(change, BlockChange::Move(_)) {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                }
+                false
+            }
+        }
+
+        let mut level = TestLevel::new();
+        let heard = Arc::new(Heard::default());
+        level.entities_table_mut().hooks = EntityHooks::new(0, heard.clone()).with_blocks(MOVE);
+        let mut ticks = BlockTicks::new();
+        level.set(POS, BlockState(blocks::HOPPER));
+        level.set_container(POS, vec![ItemStack::new(items::BREAD, 1); 5]);
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut hopper = HopperEntity::new(POS);
+        let mut source = Entity::minecart(MinecartKind::Chest, Vec3::new(0.5, 65.0625, 0.5));
+        entity_container_slots(&mut source)
+            .unwrap()
+            .set(26, ItemStack::new(items::APPLE, 3));
+        world.spawn_entity(source);
+        for asked in 1..=3 {
+            assert_eq!(
+                suck_from_entity_container(&mut world, POS, &mut hopper),
+                Some(false)
+            );
+            assert_eq!(heard.0.load(Ordering::Relaxed), asked);
+        }
+    }
+
     #[test]
     fn a_hopper_ejects_one_item_then_waits_eight_ticks() {
         let below = POS.below();
