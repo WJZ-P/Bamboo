@@ -842,6 +842,46 @@ pub struct Villager {
     ///
     /// Lazily boxed batch cache for baby villagers' `NearestBedSensor`.
     pub nearest_bed_cache: Option<Box<NearestBedCache>>,
+    /// 工作站竞争扫描上一次一无所获时的条件，见 [`CompetitorScanMemo`]。
+    ///
+    /// The conditions under which the last job-site competitor scan found nobody, see
+    /// [`CompetitorScanMemo`].
+    pub competitor_scan: CompetitorScanMemo,
+}
+
+/// `PoiCompetitorScan` 上一次没找到任何竞争者时的条件：自己的编号、附近活体名单、工作站、
+/// 工作站的兴趣点种类，以及实体表的工作站戳（[`crate::entity::EntityStore::job_site_stamp`]）。
+/// 名单里除玩家外的每个实体当时都在表里才会记。这些都没变时，名单里谁也成不了竞争者，
+/// 扫描不用再逐个读。派生数据：不存档，不参与相等比较，调试输出里也不带内容。
+///
+/// What the last `PoiCompetitorScan` saw when it found no competitor: own id, the
+/// nearby living list, the job site, its point-of-interest kind and the entity table's
+/// job-site stamp ([`crate::entity::EntityStore::job_site_stamp`]). It is recorded only
+/// when every listed non-player entity was in the table. While none of these change,
+/// nobody on the list can have become a competitor, so the scan need not read them
+/// again. Derived data: not saved, ignored by equality and blank in debug output.
+#[derive(Clone, Default)]
+pub struct CompetitorScanMemo(pub(crate) Option<Box<CompetitorScanSeen>>);
+
+#[derive(Clone)]
+pub(crate) struct CompetitorScanSeen {
+    pub(crate) me: EntityUid,
+    pub(crate) living: std::sync::Arc<[EntityUid]>,
+    pub(crate) site: GlobalPos,
+    pub(crate) poi_kind: u8,
+    pub(crate) stamp: u64,
+}
+
+impl PartialEq for CompetitorScanMemo {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for CompetitorScanMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CompetitorScanMemo")
+    }
 }
 
 impl Default for Villager {
@@ -868,6 +908,7 @@ impl Default for Villager {
             trading_player: None,
             last_traded_player: None,
             nearest_bed_cache: None,
+            competitor_scan: CompetitorScanMemo::default(),
         }
     }
 }
@@ -943,15 +984,18 @@ impl VillagerPublic {
     /// Snapshots the public villager state from the villager mob.
     pub fn of(mob: &super::Mob) -> Self {
         let mut out = Self::default();
-        out.refresh_from(mob);
+        let _ = out.refresh_from(mob);
         out
     }
 
-    /// 就地刷新村民公开快照，复用 `GlobalPos` 里的维度名缓冲。
+    /// 就地刷新村民公开快照，复用 `GlobalPos` 里的维度名缓冲。返回工作站或职业是不是
+    /// 变了：工作站竞争扫描只看这两项，实体表据此换工作站戳。
     ///
     /// Refresh the public villager snapshot in place, reusing the dimension string
-    /// buffers inside `GlobalPos`.
-    pub(crate) fn refresh_from(&mut self, mob: &super::Mob) {
+    /// buffers inside `GlobalPos`. Returns whether the job site or the profession
+    /// changed: the job-site competitor scan reads only those two, and the entity
+    /// table renews its job-site stamp on it.
+    pub(crate) fn refresh_from(&mut self, mob: &super::Mob) -> bool {
         fn refresh_global_pos(dst: &mut Option<GlobalPos>, src: Option<&GlobalPos>) {
             match (dst, src) {
                 (Some(d), Some(s)) => {
@@ -965,12 +1009,12 @@ impl VillagerPublic {
         let villager = &mob.villager;
         let brain = mob.brain.as_deref();
         let navigation = &mob.navigation;
+        let job_site = brain.and_then(|brain| brain.memories.global_pos(MemoryType::JobSite));
+        let job_changed =
+            self.job_site.as_ref() != job_site || self.profession != villager.profession;
         match brain {
             Some(brain) => {
-                refresh_global_pos(
-                    &mut self.job_site,
-                    brain.memories.global_pos(MemoryType::JobSite),
-                );
+                refresh_global_pos(&mut self.job_site, job_site);
                 refresh_global_pos(
                     &mut self.potential_job_site,
                     brain.memories.global_pos(MemoryType::PotentialJobSite),
@@ -1011,6 +1055,7 @@ impl VillagerPublic {
         if !same {
             self.gossips.clone_from(&villager.gossips);
         }
+        job_changed
     }
 
     /// `Villager.wantsToSpawnGolem(time)`：24000 刻内睡过觉、最近没看到铁傀儡。

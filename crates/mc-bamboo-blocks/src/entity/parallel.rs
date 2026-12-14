@@ -1108,6 +1108,10 @@ impl EntityCtx for ParallelCtx<'_> {
         self.shared.entities.registered_uid(uuid)
     }
 
+    fn job_site_stamp(&self) -> Option<u64> {
+        Some(self.shared.entities.job_site_stamp())
+    }
+
     fn entity_uids(&self) -> Vec<EntityUid> {
         self.shared
             .uids

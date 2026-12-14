@@ -1632,6 +1632,35 @@ struct Departure {
     watched_box: Option<Aabb>,
 }
 
+/// 整行换成 `new` 以后要不要换工作站戳（[`EntityStore::job_site_stamp`]）：`new` 是持有
+/// 工作站的活村民，并且 `old` 不是，或者两者的工作站、职业不同。
+///
+/// Whether replacing a row by `new` renews the job-site stamp
+/// ([`EntityStore::job_site_stamp`]): `new` is a live villager holding a job site and
+/// `old` is not, or their job sites or professions differ.
+fn job_holder_changed(old: Option<&EntityPublic>, new: &EntityPublic) -> bool {
+    fn holder(public: &EntityPublic) -> Option<&super::mob::villager::VillagerPublic> {
+        match &public.kind {
+            KindPublic::Mob(mob) if mob.holds_job_site() => mob.villager.as_deref(),
+            _ => None,
+        }
+    }
+    let Some(now) = holder(new) else {
+        return false;
+    };
+    old.and_then(holder)
+        .is_none_or(|before| before.job_site != now.job_site || before.profession != now.profession)
+}
+
+/// 刚由 [`Entity::split_reusing`] 生成或刷新的公开数据要不要换工作站戳：生物那一半记着
+/// 这次刷新的结论。
+///
+/// Whether public data just built or refreshed by [`Entity::split_reusing`] renews the
+/// job-site stamp: the mob half carries the verdict of that refresh.
+fn refreshed_job_holder_changed(public: &EntityPublic) -> bool {
+    matches!(&public.kind, KindPublic::Mob(mob) if mob.job_holder_changed.0)
+}
+
 /// 名单里有没有玩家（玩家 ID 都小于 [`FIRST_ENTITY_ID`]）。
 /// Whether the list holds a player (player ids are all below [`FIRST_ENTITY_ID`]).
 fn has_player(passengers: &[EntityUid]) -> bool {
@@ -2041,6 +2070,30 @@ pub struct EntityStore {
     /// 独立寻路阶段（开关，缺省关）的每岛状态：挂起请求、下一刻交付、失败冷却。
     /// 缺省精确模式下恒为空，不进存档、不同步客户端。
     pathfinding: super::mob::pathfinding::PhaseState,
+    /// 工作站戳，见 [`Self::job_site_stamp`]。
+    job_stamp: JobSiteStamp,
+}
+
+/// 工作站戳的取值。全进程不重复，所以两张表、或者一张表前后两个状态不会碰巧同值。
+/// 只用来让缓存失效，不参与任何结果，调试输出里不带数值。
+///
+/// A job-site stamp value, unique in the process so that two tables, or two states of
+/// one table, never share one by accident. It only invalidates caches and never feeds
+/// a result; debug output omits the number.
+#[derive(Clone, Copy)]
+struct JobSiteStamp(u64);
+
+impl JobSiteStamp {
+    fn fresh() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl std::fmt::Debug for JobSiteStamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JobSiteStamp")
+    }
 }
 
 impl Clone for EntityStore {
@@ -2085,6 +2138,7 @@ impl Clone for EntityStore {
             departure_log: self.departure_log.clone(),
             wake_tokens: self.wake_tokens,
             pathfinding: self.pathfinding.clone(),
+            job_stamp: JobSiteStamp::fresh(),
         }
     }
 }
@@ -2258,7 +2312,36 @@ impl EntityStore {
                 super::mob::throttle::Config::OFF,
             ),
             pathfinding: super::mob::pathfinding::PhaseState::default(),
+            job_stamp: JobSiteStamp::fresh(),
         }
+    }
+
+    /// 工作站戳：表里任何一行变成「持有工作站的活村民」，或者这样的一行换了工作站、职业时
+    /// 换一个新值；别的改动不换。两次读到同一个值，说明这期间一直在表里的实体没有谁从
+    /// 「不是某个工作站的竞争者」变成「是」。`PoiCompetitorScan` 靠它跳过重复的逐个读取。
+    ///
+    /// 换戳的地方：取出放回、整行修改和并行发布这三处原地刷新公开数据时按刷新前后比较；
+    /// 整行替换时拿新旧两行比较；新行入表（生成、读盘、岛的拆合、跨维度）时只要是持有者就换。
+    /// 其余原地改行的地方（降频、展示框、乘客表、速度）不碰职业、工作站、血量和类型。
+    ///
+    /// The job-site stamp gets a new value whenever a row becomes a live villager
+    /// holding a job site, or such a row changes its job site or profession, and stays
+    /// on any other edit. Reading the same value twice means no entity that stayed in
+    /// the table went from not competing for some job site to competing for it.
+    /// `PoiCompetitorScan` uses it to skip reading everybody again.
+    ///
+    /// It is renewed where public data is refreshed in place (checkout and return,
+    /// whole-row edits, parallel publishing) by comparing before and after, on whole-row
+    /// replacement by comparing both rows, and on every arriving row that is a holder
+    /// (spawns, loads, island splits and merges, dimension changes). The other in-place
+    /// edits (throttling, item frames, passenger lists, velocity) never touch the
+    /// profession, job site, health or type.
+    pub fn job_site_stamp(&self) -> u64 {
+        self.job_stamp.0
+    }
+
+    fn renew_job_site_stamp(&mut self) {
+        self.job_stamp = JobSiteStamp::fresh();
     }
 
     /// 这张表取号用的分配器句柄。
@@ -2413,6 +2496,9 @@ impl EntityStore {
         }
         self.follow_uuid_change(old_uuid, &mut entity);
         let new = entity.split_reusing(mob_public);
+        if refreshed_job_holder_changed(&new.public) {
+            self.renew_job_site_stamp();
+        }
         let new_chunk = new.public.chunk_position();
         if old_chunk != new_chunk {
             self.chunk_index_remove(uid, old_chunk);
@@ -3032,6 +3118,9 @@ impl EntityStore {
             None
         };
         let new = entity.split_reusing(prev_mob);
+        if refreshed_job_holder_changed(&new.public) {
+            self.renew_job_site_stamp();
+        }
         let new_chunk = new.public.chunk_position();
         if old_chunk != new_chunk {
             self.chunk_index_remove(uid, old_chunk);
@@ -3360,6 +3449,9 @@ impl EntityStore {
         self.index.insert(row.public.uid, row_index);
         self.chunk_index_add(row.public.uid, row.public.chunk_position());
         self.update_grid(row_index, &row.public, None);
+        if job_holder_changed(None, &row.public) {
+            self.renew_job_site_stamp();
+        }
         self.slots[row_index] = Some(row);
     }
 
@@ -3996,6 +4088,9 @@ impl EntityStore {
             }
         };
         let split = entity.split_reusing(mob_public);
+        if refreshed_job_holder_changed(&split.public) {
+            self.renew_job_site_stamp();
+        }
         if let Some(before) = watch {
             let after = Self::watch_facts(&split.public);
             if before != after {
@@ -4064,6 +4159,9 @@ impl EntityStore {
             }
         }
         let previous_bounds = old.as_ref().map(|old| self.cached_box(row, &old.public));
+        if job_holder_changed(old.as_ref().map(|old| &old.public), &new.public) {
+            self.renew_job_site_stamp();
+        }
         self.install_row(row, new, previous_bounds);
     }
 
@@ -5664,6 +5762,176 @@ mod tests {
         assert_eq!(store.take_wake_events(), [old_box]);
         store.end_tick();
         assert!(store.take_wake_events().is_empty());
+        assert!(store.sub_index_matches());
+    }
+
+    /// 工作站戳只在某一行成为持有工作站的活村民，或者这样的一行换了工作站、职业时换；
+    /// 整行修改、取出放回、并行发布、整行替换和新行入表都照这个规则。别的改动、别的实体
+    /// 和丢掉工作站都不换。克隆出来的表和新表各有各的值。
+    ///
+    /// The job-site stamp renews only when a row becomes a live villager holding a job
+    /// site, or such a row changes its job site or profession. Whole-row edits, checkout
+    /// and return, parallel publishing, row replacement and arriving rows all follow
+    /// that rule. Other edits, other entities and losing the job site keep it. A cloned
+    /// table and a new table get values of their own.
+    #[test]
+    fn the_job_site_stamp_renews_only_when_a_job_holder_appears_or_changes() {
+        use crate::entity::mob::{
+            MobType,
+            brain::memory::{MemoryType, MemoryValue},
+        };
+        use mc_bamboo_protocol::components::value::GlobalPos;
+
+        fn set_job(entity: &mut Entity, x: Option<i32>) {
+            let value = x.map(|x| {
+                MemoryValue::GlobalPos(GlobalPos {
+                    dimension: "minecraft:overworld".to_owned(),
+                    pos: BlockPos::new(x, 64, 0),
+                })
+            });
+            entity.with_mob(|_, mob| {
+                let brain = mob.brain.as_mut().expect("村民有大脑");
+                brain.memories.set_or_erase(MemoryType::JobSite, value);
+            });
+        }
+        fn villager(x: f64, job: Option<i32>) -> Entity {
+            let mut entity = Entity::by_mob_type(MobType::Villager, Vec3::new(x, 64.0, 0.5));
+            set_job(&mut entity, job);
+            entity
+        }
+        /// 做一步，核对戳换没换。 / Run one step and check whether the stamp renewed.
+        #[track_caller]
+        fn step<R>(
+            store: &mut EntityStore,
+            renews: bool,
+            what: &str,
+            run: impl FnOnce(&mut EntityStore) -> R,
+        ) -> R {
+            let before = store.job_site_stamp();
+            let result = run(store);
+            assert_eq!(store.job_site_stamp() != before, renews, "{what}");
+            result
+        }
+
+        let mut store = EntityStore::new();
+        assert_ne!(store.job_site_stamp(), EntityStore::new().job_site_stamp());
+        assert_ne!(store.job_site_stamp(), store.clone().job_site_stamp());
+
+        let idle = step(
+            &mut store,
+            false,
+            "没有工作站的村民入表",
+            |store| store.spawn(villager(0.5, None)),
+        );
+        let cow = step(&mut store, false, "牛入表", |store| {
+            store.spawn(Entity::by_mob_type(MobType::Cow, Vec3::new(2.5, 64.0, 0.5)))
+        });
+        let worker = step(&mut store, true, "有工作站的村民入表", |store| {
+            store.spawn(villager(4.5, Some(1)))
+        });
+
+        // 整行修改。 / Whole-row edits.
+        step(
+            &mut store,
+            false,
+            "没有工作站的村民挪位置",
+            |store| {
+                store.with_mut(idle, |entity| entity.position.x += 0.25);
+            },
+        );
+        step(&mut store, false, "牛挪位置", |store| {
+            store.with_mut(cow, |entity| entity.position.x += 0.25);
+        });
+        step(&mut store, true, "记下工作站", |store| {
+            store.with_mut(idle, |entity| set_job(entity, Some(2)));
+        });
+        step(&mut store, false, "持有者挪位置", |store| {
+            store.with_mut(idle, |entity| entity.position.x += 0.25);
+        });
+        step(&mut store, false, "原样再记一遍", |store| {
+            store.with_mut(idle, |entity| set_job(entity, Some(2)));
+        });
+        step(&mut store, true, "换工作站", |store| {
+            store.with_mut(idle, |entity| set_job(entity, Some(3)));
+        });
+        step(&mut store, true, "换职业", |store| {
+            store.with_mut(idle, |entity| {
+                entity.with_mob(|_, mob| mob.villager.profession += 1);
+            });
+        });
+        step(&mut store, false, "只涨经验", |store| {
+            store.with_mut(idle, |entity| {
+                entity.with_mob(|_, mob| mob.villager.xp += 5);
+            });
+        });
+        step(&mut store, false, "血量归零", |store| {
+            store.with_mut(idle, |entity| {
+                entity.with_mob(|_, mob| mob.health = 0.0);
+            });
+        });
+        step(&mut store, true, "血量恢复", |store| {
+            store.with_mut(idle, |entity| {
+                entity.with_mob(|_, mob| mob.health = 20.0);
+            });
+        });
+        step(&mut store, false, "丢掉工作站", |store| {
+            store.with_mut(idle, |entity| set_job(entity, None));
+        });
+
+        // 取出放回。 / Checkout and return.
+        store.begin_tick();
+        step(&mut store, false, "原样取出放回", |store| {
+            let entity = store.take(worker).unwrap();
+            store.put(entity);
+        });
+        step(&mut store, true, "取出期间换工作站", |store| {
+            let mut entity = store.take(worker).unwrap();
+            set_job(&mut entity, Some(5));
+            store.put(entity);
+        });
+        step(&mut store, false, "取出期间丢掉工作站", |store| {
+            let mut entity = store.take(worker).unwrap();
+            set_job(&mut entity, None);
+            store.put(entity);
+        });
+        step(&mut store, true, "取出期间记下工作站", |store| {
+            let mut entity = store.take(worker).unwrap();
+            set_job(&mut entity, Some(5));
+            store.put(entity);
+        });
+        store.end_tick();
+
+        // 并行发布。 / Parallel publishing.
+        let row = store.row_of(worker).unwrap();
+        step(&mut store, false, "原样发布", |store| {
+            let entity = store.get(worker).unwrap();
+            store.publish_entity(row, entity);
+        });
+        step(&mut store, true, "发布时换了工作站", |store| {
+            let mut entity = store.get(worker).unwrap();
+            set_job(&mut entity, Some(6));
+            store.publish_entity(row, entity);
+        });
+        step(&mut store, false, "原样整行替换", |store| {
+            let entry = store.get(worker).unwrap().split();
+            store.publish_rows(&[row], vec![entry.public], vec![entry.state]);
+        });
+        step(&mut store, true, "整行替换时换了工作站", |store| {
+            let mut entity = store.get(worker).unwrap();
+            set_job(&mut entity, Some(7));
+            let entry = entity.split();
+            store.publish_rows(&[row], vec![entry.public], vec![entry.state]);
+        });
+
+        // 整行离表再入表。 / A row leaving and arriving again.
+        step(&mut store, true, "持有者再入表", |store| {
+            let entry = store.take_row(worker).unwrap();
+            store.insert_row_preserving(entry);
+        });
+        step(&mut store, false, "牛再入表", |store| {
+            let entry = store.take_row(cow).unwrap();
+            store.insert_row_preserving(entry);
+        });
         assert!(store.sub_index_matches());
     }
 

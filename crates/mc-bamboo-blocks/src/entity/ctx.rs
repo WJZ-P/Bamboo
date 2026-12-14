@@ -1310,6 +1310,17 @@ pub trait EntityCtx {
     /// 当前维度已登记的编号。 / Runtime ID claimed in this dimension.
     fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid>;
 
+    /// [`Self::with_other`] 读的那张实体表的工作站戳
+    /// （[`EntityStore::job_site_stamp`](super::EntityStore::job_site_stamp)）。
+    /// 不是直接读实体表的上下文返回 `None`，调用方就不缓存。
+    ///
+    /// The job-site stamp of the entity table behind [`Self::with_other`]
+    /// ([`EntityStore::job_site_stamp`](super::EntityStore::job_site_stamp)). A context
+    /// that does not read the table directly returns `None` and callers cache nothing.
+    fn job_site_stamp(&self) -> Option<u64> {
+        None
+    }
+
     /// 从本岛玩家或实体读取持久身份。 / Read the UUID of a local player or entity.
     fn uuid_of(&self, uid: EntityUid) -> Option<[u8; 16]> {
         let mut uuid = None;
@@ -4649,6 +4660,10 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
         self.world.level().entities_table().registered_uid(uuid)
+    }
+
+    fn job_site_stamp(&self) -> Option<u64> {
+        Some(self.world.level().entities_table().job_site_stamp())
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {
