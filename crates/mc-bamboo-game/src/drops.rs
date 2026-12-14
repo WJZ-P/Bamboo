@@ -181,51 +181,12 @@ pub(crate) fn spawn_throw(region: &mut Region, id: PlayerId, stack: ItemStack) {
     spawn_thrown(region, id, stack, false);
 }
 
-/// `/give` 的两种掉落（`GiveCommand.giveItem`，都是 `createItemStackToDrop(stack, false, false)`）：
-/// 放不下的那部分 `setNoPickUpDelay` 并只让这名玩家捡（`setTarget`）；全放进去时扔一个
-/// `makeFakeItem` 的假物品（永远捡不起来，`age` 5999，下一刻就消失），只给客户端看个样子。
-///
-/// The two `/give` drops (`GiveCommand.giveItem`, both `createItemStackToDrop(stack, false,
-/// false)`): the part that did not fit gets `setNoPickUpDelay` and only this player may pick it
-/// up (`setTarget`); when everything fit, a `makeFakeItem` dummy (never pickable, `age` 5999,
-/// gone next tick) is thrown just for the client to see.
-pub(crate) fn spawn_give_drop(region: &mut Region, id: PlayerId, stack: ItemStack, fake: bool) {
-    let Some(target) = region
-        .players
-        .get(&id)
-        .map(|player| *player.uuid.as_bytes())
-    else {
-        return;
-    };
-    spawn_thrown_with(region, id, stack, false, &mut |item| {
-        if fake {
-            // `ItemEntity.makeFakeItem`：`setNeverPickUp()`、`age = 5999`。
-            // `ItemEntity.makeFakeItem`: `setNeverPickUp()`, `age = 5999`.
-            item.set_pickup_delay(32767);
-            item.age = 5999;
-        } else {
-            item.set_pickup_delay(0);
-            item.target = Some(target);
-        }
-    });
-}
-
 /// `LivingEntity.createItemStackToDrop(stack, false, thrownFromHand)`：亲手扔出的才
 /// `setThrower(this)`。
 ///
 /// `LivingEntity.createItemStackToDrop(stack, false, thrownFromHand)`: only a hand throw
 /// runs `setThrower(this)`.
 fn spawn_thrown(region: &mut Region, id: PlayerId, stack: ItemStack, from_hand: bool) {
-    spawn_thrown_with(region, id, stack, from_hand, &mut |_| {});
-}
-
-fn spawn_thrown_with(
-    region: &mut Region,
-    id: PlayerId,
-    stack: ItemStack,
-    from_hand: bool,
-    adjust: &mut dyn FnMut(&mut mc_bamboo_blocks::entity::GroundItem),
-) {
     if stack.is_empty() {
         return;
     }
@@ -248,18 +209,135 @@ fn spawn_thrown_with(
     let entity_id = world.spawn_entity(thrown);
     world.with_entity_mut(entity_id, &mut |entity| {
         mc_bamboo_blocks::entity::set_throw_velocity(entity, delta);
-        // 调用方在 `createItemStackToDrop` 之后改的（`/give` 的拾取延迟和目标）。
-        // What the caller changes after `createItemStackToDrop` (`/give`'s delay and target).
-        if let mc_bamboo_blocks::entity::EntityKind::Item(ground) = &mut entity.kind {
-            adjust(ground);
+    });
+}
+
+/// `LivingEntity.createItemStackToDrop(stack, false, false)` 的出手位置和速度：速度从玩家随机源
+/// 取 4 个数。实体由 [`spawn_tossed`] 生成；分成两步是因为玩家和生成实体的那一份 `Region`
+/// 可以不是同一份（命令合池时别的维度的玩家借在当前那一份里）。
+///
+/// The release position and velocity of `LivingEntity.createItemStackToDrop(stack, false,
+/// false)`; the velocity draws 4 numbers from the player's random source. [`spawn_tossed`]
+/// spawns the entity; the two steps are separate because the player and the `Region` share
+/// the entity goes into may differ (a pooled command lends other dimensions' players into
+/// the current share).
+pub(crate) fn toss(player: &mut Player) -> (Vec3, Vec3) {
+    (throw_position(player), throw_delta(player))
+}
+
+/// 把 [`toss`] 算好的一件掉落生成到 `region`，生成之后用 `edit` 改它（`GiveCommand` 的捡起延迟、
+/// 指定捡起者和假物品）。空堆不生成，和 `createItemStackToDrop` 返回 `null` 一样。
+///
+/// Spawn one drop worked out by [`toss`] into `region`, then let `edit` change it
+/// (`GiveCommand`'s pickup delay, pickup target and fake item). An empty stack spawns
+/// nothing, as `createItemStackToDrop` returns `null`.
+pub(crate) fn spawn_tossed(
+    region: &mut Region,
+    (position, delta): (Vec3, Vec3),
+    stack: ItemStack,
+    edit: impl FnOnce(&mut mc_bamboo_blocks::entity::GroundItem),
+) {
+    if stack.is_empty() {
+        return;
+    }
+    let (mut level, ticks) = region.block_level();
+    let mut world = World::new(&mut level, ticks);
+    let entity_id = world.spawn_entity(Entity::ground_item(position, stack));
+    let mut edit = Some(edit);
+    world.with_entity_mut(entity_id, &mut |entity| {
+        mc_bamboo_blocks::entity::set_throw_velocity(entity, delta);
+        if let mc_bamboo_blocks::entity::EntityKind::Item(item) = &mut entity.kind
+            && let Some(edit) = edit.take()
+        {
+            edit(item);
         }
     });
+}
+
+/// `ItemEntity.setNeverPickUp` 的捡起延迟。
+///
+/// The pickup delay of `ItemEntity.setNeverPickUp`.
+const NEVER_PICK_UP: i32 = 32767;
+
+/// `ItemEntity.makeFakeItem` 给的年龄：下一次 `tick` 加到 6000 就消失。
+///
+/// The age `ItemEntity.makeFakeItem` sets: the next `tick` raises it to 6000 and it vanishes.
+const FAKE_ITEM_AGE: i32 = 5999;
+
+/// `GiveCommand.giveItem` 的一件掉落，出手位置和速度已经由 [`toss`] 算好。
+///
+/// One drop of `GiveCommand.giveItem`, its release position and velocity already worked out
+/// by [`toss`].
+#[derive(Debug, Clone)]
+pub(crate) struct GivenDrop {
+    pub(crate) toss: (Vec3, Vec3),
+    pub(crate) stack: ItemStack,
+    /// 整份放进背包后丢的假物品（`makeFakeItem`：永远捡不起来，下一刻到寿）；否则是放不下的
+    /// 那份（`setNoPickUpDelay`、`setTarget(玩家)`：只有这名玩家能马上捡起）。
+    ///
+    /// The fake item dropped after the whole stack fitted (`makeFakeItem`: never picked up,
+    /// gone next tick); otherwise the part that did not fit (`setNoPickUpDelay`,
+    /// `setTarget(player)`: only this player can pick it up, at once).
+    pub(crate) fake: bool,
+}
+
+impl GivenDrop {
+    /// 生成到 `region`；`owner` 是被给的玩家的 UUID。
+    ///
+    /// Spawn into `region`; `owner` is the UUID of the player given the item.
+    pub(crate) fn spawn(self, region: &mut Region, owner: [u8; 16]) {
+        let fake = self.fake;
+        spawn_tossed(region, self.toss, self.stack, |item| {
+            if fake {
+                item.pickup_delay = NEVER_PICK_UP;
+                item.age = FAKE_ITEM_AGE;
+            } else {
+                item.pickup_delay = 0;
+                item.target = Some(owner);
+            }
+        });
+    }
+}
+
+/// 主控执行只碰玩家的命令时，别的维度的玩家借在发起人那一份里，他自己的维度不一定借进来：
+/// 这时 `/give` 的掉落记在玩家身上（[`Player::pending_given_drops`]），等他回到自己的岛，
+/// 在这里按当时算好的位置和速度补生成。
+///
+/// While the master runs a player-only command, players of other dimensions are lent into
+/// the sender's share and their own dimension may not be lent in: `/give` then keeps the
+/// drops on the player ([`Player::pending_given_drops`]) and they spawn here, back on the
+/// player's own island, with the position and velocity worked out at the time.
+fn spawn_pending_given_drops(region: &mut Region) {
+    if region
+        .players
+        .values()
+        .all(|player| player.pending_given_drops.is_empty())
+    {
+        return;
+    }
+    let pending: Vec<([u8; 16], Vec<GivenDrop>)> = region
+        .players
+        .values_mut()
+        .filter(|player| !player.pending_given_drops.is_empty())
+        .map(|player| {
+            (
+                *player.uuid.as_bytes(),
+                std::mem::take(&mut player.pending_given_drops),
+            )
+        })
+        .collect();
+    for (owner, drops) in pending {
+        for drop in drops {
+            drop.spawn(region, owner);
+        }
+    }
 }
 
 /// `Player.aiStep` 按这一刻移动后的位置处理拾取和触碰。
 ///
 /// Player.aiStep handles pickups and touches at the positions after entity movement.
 pub(crate) fn pickup_nearby(region: &mut Region) {
+    spawn_pending_given_drops(region);
     // `Player.tick` 先减经验拾取冷却，再由玩家触碰实体。
     // Player.tick decrements the experience cooldown before the player touches entities.
     for player in region.players.values_mut() {

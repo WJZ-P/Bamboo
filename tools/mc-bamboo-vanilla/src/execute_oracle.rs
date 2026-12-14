@@ -13,7 +13,7 @@ use std::process::Command;
 
 use serde_json::Value as Json;
 
-const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only | --dialogs-only]";
+const USAGE: &str = "usage: execute-oracle <java> [--show N] [--break-self-test] [--break-group NAME] [--command-blocks-only | --dialogs-only | --give-clear-only]";
 
 /// 一类改坏确认：名字、命中这类场景的判定、要改坏的字段下标。
 type BreakGroup = (&'static str, fn(&str) -> bool, usize);
@@ -819,6 +819,11 @@ const DIMENSION_FIELDS: [&str; 9] = [
     "feedback",
 ];
 
+/// Java 侧 `GiveClearCases.CASES` 的题数。
+///
+/// The number of cases in the Java side's `GiveClearCases.CASES`.
+const GIVE_CLEAR_CASES: usize = 25;
+
 #[derive(Debug)]
 struct Options {
     show: usize,
@@ -828,6 +833,9 @@ struct Options {
     /// Only the command block part (the Java side's `commandblocks` mode).
     command_blocks_only: bool,
     dialogs_only: bool,
+    /// 只跑 `/give`、`/clear` 那一段（Java 侧 `giveclear` 模式）。
+    /// Only the `/give` and `/clear` part (the Java side's `giveclear` mode).
+    give_clear_only: bool,
 }
 
 impl Options {
@@ -838,6 +846,7 @@ impl Options {
             break_group: None,
             command_blocks_only: false,
             dialogs_only: false,
+            give_clear_only: false,
         };
         let mut args = args.iter();
         while let Some(&arg) = args.next() {
@@ -848,6 +857,7 @@ impl Options {
                 "--break-self-test" => options.break_self_test = true,
                 "--dialogs-only" => options.dialogs_only = true,
                 "--command-blocks-only" => options.command_blocks_only = true,
+                "--give-clear-only" => options.give_clear_only = true,
                 "--break-group" => {
                     options.break_group = Some((*args.next().ok_or(USAGE)?).to_owned());
                 }
@@ -860,13 +870,20 @@ impl Options {
 
 pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let options = Options::parse(args)?;
-    if options.dialogs_only && options.command_blocks_only {
+    let only = [
+        options.dialogs_only,
+        options.command_blocks_only,
+        options.give_clear_only,
+    ];
+    if only.iter().filter(|&&set| set).count() > 1 {
         return Err(USAGE.to_owned());
     }
     if options.dialogs_only {
         command.arg("dialogs");
     } else if options.command_blocks_only {
         command.arg("commandblocks");
+    } else if options.give_clear_only {
+        command.arg("giveclear");
     }
     let output = command
         .output()
@@ -889,6 +906,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let mut cases = 0usize;
     let mut foreign_seen = false;
     let mut dialog_cases = 0;
+    let mut give_clear_cases = 0;
     let mut command_block_cases = Vec::new();
     let mut dimension_cases: Vec<String> = Vec::new();
     let mut mismatches = Vec::new();
@@ -959,6 +977,25 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
                     "post effect commands and packet bytes: {} cases",
                     steps.len()
                 );
+            }
+            Some("give_clear") => {
+                let input = value["line"]
+                    .as_str()
+                    .ok_or("give and clear line missing its case")?;
+                let ours = replay_give_clear_on_large_stack(input)?;
+                if ours != value {
+                    let fields: Vec<String> = value
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter(|(key, expected)| ours.get(key.as_str()) != Some(*expected))
+                        .map(|(key, expected)| {
+                            format!("{key}: java {expected}, rust {}", ours[key])
+                        })
+                        .collect();
+                    mismatches.push(format!("give/clear {input}: {}", fields.join("; ")));
+                }
+                give_clear_cases += 1;
             }
             Some("dialog") => {
                 let input = value["line"]
@@ -1033,13 +1070,21 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             other => return Err(format!("unexpected oracle line type {other:?}")),
         }
     }
-    if !options.command_blocks_only {
+    if !options.command_blocks_only && !options.give_clear_only {
         if dialog_cases != 10 {
             return Err(format!("expected 10 dialog cases, got {dialog_cases}"));
         }
         println!("dialog commands and packet bytes: {dialog_cases} cases");
     }
     if !options.dialogs_only && !options.command_blocks_only {
+        if give_clear_cases != GIVE_CLEAR_CASES {
+            return Err(format!(
+                "expected {GIVE_CLEAR_CASES} give and clear cases, got {give_clear_cases}"
+            ));
+        }
+        println!("give and clear inventories, cursors, drops and sounds: {give_clear_cases} cases");
+    }
+    if !options.dialogs_only && !options.command_blocks_only && !options.give_clear_only {
         for scenario in SCENARIOS {
             if !text.contains(&format!("\"input\":{}", quoted(scenario))) {
                 return Err(format!("oracle did not emit scenario {scenario}"));
@@ -1051,12 +1096,16 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
     }
-    if !options.command_blocks_only && !options.dialogs_only && !foreign_seen {
+    if !options.command_blocks_only
+        && !options.dialogs_only
+        && !options.give_clear_only
+        && !foreign_seen
+    {
         return Err("missing foreign waypoint packet batches".to_owned());
     }
     for name in crate::command_block_oracle::CASES
         .iter()
-        .filter(|_| !options.dialogs_only)
+        .filter(|_| !options.dialogs_only && !options.give_clear_only)
     {
         if !command_block_cases.iter().any(|emitted| emitted == name) {
             return Err(format!("oracle did not emit command block case {name}"));
@@ -1139,6 +1188,23 @@ fn replay_dimension_on_large_stack(input: &str) -> Result<[i32; 9], String> {
         .spawn(move || {
             let _bound = mc_bamboo_data::world_data::bind_built_in();
             mc_bamboo_game::replay_dimension_command(&input)
+        })
+        .map_err(|error| format!("cannot start the replay thread: {error}"))?
+        .join()
+        .map_err(|_| "the replay thread panicked".to_owned())
+}
+
+/// 同 [`replay_dimension_on_large_stack`]，跑一道 `/give`、`/clear` 题。
+///
+/// Like [`replay_dimension_on_large_stack`], for one `/give` or `/clear` case.
+fn replay_give_clear_on_large_stack(input: &str) -> Result<Json, String> {
+    const STACK: usize = 64 << 20;
+    let input = input.to_owned();
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            let _bound = mc_bamboo_data::world_data::bind_built_in();
+            mc_bamboo_game::command::replay_give_clear(&input)
         })
         .map_err(|error| format!("cannot start the replay thread: {error}"))?
         .join()

@@ -894,8 +894,10 @@ public final class ExecuteOracle {
         boolean worldgenMode = args.length == 1 && args[0].equals("worldgen");
         boolean dialogMode = args.length == 1 && args[0].equals("dialogs");
         boolean commandBlockMode = args.length == 1 && args[0].equals("commandblocks");
+        boolean giveClearMode = args.length == 1 && args[0].equals("giveclear");
         if (args.length != 0 && !advancementMode && !scoreboardMode && !worldgenMode
-                && !commandBlockMode && !structureSave && !ticks && !itemMode && !dialogMode) {
+                && !commandBlockMode && !structureSave && !ticks && !itemMode && !dialogMode
+                && !giveClearMode) {
             throw new IllegalArgumentException("unexpected arguments");
         }
         FileOutputStream stdout = new FileOutputStream(FileDescriptor.out);
@@ -931,6 +933,8 @@ public final class ExecuteOracle {
                 DialogCases.run(out, official);
             } else if (commandBlockMode) {
                 CommandBlockCases.run(out, official);
+            } else if (giveClearMode) {
+                GiveClearCases.run(out, official);
             } else if (scoreboardMode) {
                 for (String line : SCOREBOARD_CASES) {
                     emitScoreboard(out, official, line);
@@ -950,6 +954,11 @@ public final class ExecuteOracle {
                 WaypointCommandCases.run(out, official);
                 PostEffectCases.run(out, official);
                 DialogCases.run(out, official);
+                // `/give` 和 `/clear` 的背包、光标、掉落物和声音（`GiveClearCases`），行类型是
+                // `give_clear`。
+                // Inventory, cursor, drops and sounds of `/give` and `/clear`
+                // (`GiveClearCases`), as `give_clear` lines.
+                GiveClearCases.run(out, official);
             }
             out.write("{\"type\":\"end\"}\n");
             out.flush();

@@ -892,10 +892,12 @@ pub(crate) fn clear_or_count(
             counting_only,
         );
     }
-    // 光标上的物品由调用方接着清（官方 `containerMenu.getCarried()`，在菜单上不在物品栏里）。
+    // 官方接着清当前菜单的光标（`containerMenu.getCarried()`）。光标不在 `Inventory` 里，由
+    // 调用方（`command/items.rs` 的 `/clear`）用 [`clear_slot`] 接着清。
     //
-    // The caller clears the cursor next (vanilla `containerMenu.getCarried()`, which lives on
-    // the menu rather than the inventory).
+    // Vanilla goes on to the current menu's cursor (`containerMenu.getCarried()`). The cursor
+    // is not part of `Inventory`; the caller (`/clear` in `command/items.rs`) clears it next
+    // with [`clear_slot`].
     count
 }
 

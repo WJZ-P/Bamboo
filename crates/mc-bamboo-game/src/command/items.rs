@@ -3,8 +3,11 @@
 //! `/give` and `/clear`. Inventory changes go through the existing `inventory` helpers.
 
 use mc_bamboo_command::{ItemPredicateInput, ParsedCommand};
+use mc_bamboo_core::DimId;
+use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
     item::ItemStack,
+    packet::play::{GameMode, Sound},
     text::{Component, TranslateArg},
 };
 
@@ -14,6 +17,7 @@ use crate::{
         feedback::{self, CommandFail, fail, fail_with},
         select,
     },
+    drops,
     global_port::GlobalPort,
     inbound::PlayerId,
     inventory,
@@ -48,31 +52,34 @@ pub(crate) fn give(
     }
     let mut names = Vec::new();
     for target in &targets {
-        let region = region.region_of(select::Target::Player(*target));
-        let Some(player) = region.players.get(target) else {
+        // 玩家在拿着他的那一份里（可能是别的维度那一份）。掉落物和声音落在玩家真正所在的
+        // 维度：合池时别的维度的玩家借在当前那一份里。
+        // The player lives in the share holding them (possibly another dimension's). Drops
+        // and sounds belong to the player's real dimension: a pooled command lends other
+        // dimensions' players into the current share.
+        let Some(name) = region
+            .region_of(select::Target::Player(*target))
+            .players
+            .get(target)
+            .map(|player| player.name.clone())
+        else {
             continue;
         };
-        let creative = player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative;
-        names.push(player.name.clone());
+        let dim = region
+            .dim_of(select::Target::Player(*target))
+            .unwrap_or_else(|| region.current());
         let mut remaining = count;
         while remaining > 0 {
             let size = remaining.min(stack_limit);
             remaining -= size;
             let mut stack = template.clone();
             stack.count = size;
-            let Some(player) = region.players.get_mut(target) else {
-                break;
-            };
-            // 官方 `Inventory.add`：创造模式装不下的清成空堆、算放进去了。
-            // Vanilla `Inventory.add`: in creative a leftover is emptied and counts as added.
-            let (left, added) = player.inventory.receive_with_add_result(stack, creative);
-            if !added || !left.is_empty() {
-                crate::drops::spawn_give_drop(region, *target, left, false);
-                continue;
-            }
-            give_success_effects(region, *target, &template);
+            give_stack(region, *target, dim, stack, &template);
         }
-        send_slots(region, *target);
+        names.push(name);
+    }
+    for target in &targets {
+        send_slots(region.region_of(select::Target::Player(*target)), *target);
     }
     let message = if names.len() == 1 {
         Component::translate(
@@ -100,26 +107,122 @@ pub(crate) fn give(
     Ok(())
 }
 
-/// `/give` 全放进去时：扔一个只给客户端看的假物品，再在玩家位置放 `entity.item.pickup`
-/// （音量 0.2，音高用玩家自己的随机源 `((a - b) * 0.7 + 1) * 2`）。
+/// `ServerLevel.playSound` 对音量 0.2 的变程音效用的广播半径。
 ///
-/// When `/give` fit everything: throw a dummy item just for the client, then play
-/// `entity.item.pickup` at the player (volume 0.2, pitch from the player's own random as
-/// `((a - b) * 0.7 + 1) * 2`).
-fn give_success_effects(region: &mut Region, id: PlayerId, template: &ItemStack) {
-    crate::drops::spawn_give_drop(region, id, template.clone(), true);
-    let Some(player) = region.players.get_mut(&id) else {
+/// The broadcast radius `ServerLevel.playSound` uses for a variable-range sound at volume 0.2.
+const PICKUP_SOUND_RANGE: f64 = 16.0;
+
+/// 官方 `GiveCommand.giveItem` 每一堆的处理。`Inventory.add` 没放进去或只放进一部分时，剩下的那份
+/// 按 `createItemStackToDrop(stack, false, false)` 丢在玩家眼前，再 `setNoPickUpDelay`、
+/// `setTarget(玩家)`：只有这名玩家能马上捡起。整份都放进去时丢一个数量 1 的假物品
+/// （`makeFakeItem`：永远捡不起来，年龄 5999，下一刻到寿），再从玩家随机源取音高，在玩家脚下
+/// 放捡起声。创造模式放不下时 `Inventory.add` 把这份清掉并返回成功，所以走假物品这一支。
+///
+/// 掉落物生成在玩家真正所在维度的那一份里；那个维度没借进来（主控合池执行只碰玩家的命令时，
+/// 别的维度的玩家借在发起人那一份里）就记在玩家身上，回到自己的岛后补生成。
+///
+/// One stack of official `GiveCommand.giveItem`. When `Inventory.add` takes none or only part
+/// of it, the rest is dropped in front of the player by `createItemStackToDrop(stack, false,
+/// false)`, then `setNoPickUpDelay` and `setTarget(player)`: only this player can pick it up at
+/// once. When the whole stack fits, a fake item of count 1 is dropped (`makeFakeItem`: never
+/// picked up, age 5999, gone next tick) and the pickup sound plays at the player's feet with a
+/// pitch from the player's random source. In creative `Inventory.add` clears what does not fit
+/// and reports success, so that takes the fake-item branch.
+///
+/// The drop goes into the share of the player's real dimension; when that dimension is not
+/// lent in (the master runs player-only commands pooled, with players of other dimensions
+/// lent into the sender's share) it is kept on the player and spawns back on their own island.
+fn give_stack(
+    world: &mut CommandWorld<'_>,
+    id: PlayerId,
+    dim: DimId,
+    stack: ItemStack,
+    template: &ItemStack,
+) {
+    let target = select::Target::Player(id);
+    let Some(player) = world.region_of(target).players.get_mut(&id) else {
+        return;
+    };
+    let creative = player.game_mode == GameMode::Creative;
+    let (left, added) = player.inventory.receive_with_add_result(stack, creative);
+    let fake = added && left.is_empty();
+    let drop = drops::GivenDrop {
+        toss: drops::toss(player),
+        stack: if fake { template.clone() } else { left },
+        fake,
+    };
+    let owner = *player.uuid.as_bytes();
+    // 只认借来的那一份：命令换维度时临时建的空兜底不是玩家的岛，生成在那里就丢了。
+    // Only a lent share counts: a blank stand-in made when the command switched dimensions
+    // is not the player's island, and a drop spawned there would be lost.
+    let lent = world.has(dim);
+    match world.region_mut(dim) {
+        Some(region) if lent => drop.spawn(region, owner),
+        _ => {
+            if let Some(player) = world.region_of(target).players.get_mut(&id) {
+                player.pending_given_drops.push(drop);
+            }
+        }
+    }
+    if !fake {
+        return;
+    }
+    let Some(player) = world.region_of(target).players.get_mut(&id) else {
         return;
     };
     let position = player.position();
-    let pitch = ((player.random.next_float() - player.random.next_float()) * 0.7 + 1.0) * 2.0;
-    crate::player_weapon::play_sound(
-        region,
-        Some(position),
-        "minecraft:entity.item.pickup",
-        0.2,
+    let roll = player.random.next_float() - player.random.next_float();
+    let pitch = (roll * 0.7 + 1.0) * 2.0;
+    let seed = match world.region_mut(dim) {
+        Some(region) if lent => region.sound_seed_generator.source().next_long(),
+        _ => world.sound_seed_generator.source().next_long(),
+    };
+    let sound = Sound {
+        sound: i32::from(sounds::sound_event("minecraft:entity.item.pickup")),
+        inline: None,
+        source: sounds::PLAYERS,
+        x: position.x,
+        y: position.y,
+        z: position.z,
+        volume: 0.2,
         pitch,
-    );
+        seed,
+    };
+    send_pickup_sound(world, id, dim, &sound);
+}
+
+/// `ServerLevel.playSound(null, …)` 的广播：同一维度 16 格以内的玩家都听得到，包括被给的人。
+/// 在拿着被给的人的那一份里找听众；合池时当前那一份里借着别的维度的玩家，按他们真正所在的
+/// 维度筛掉。
+///
+/// The broadcast of `ServerLevel.playSound(null, …)`: every player of the same dimension within
+/// 16 blocks hears it, the receiver included. Listeners come from the share holding the
+/// receiver; while pooled the current share holds players of other dimensions, and they are
+/// filtered out by their real dimension.
+fn send_pickup_sound(world: &mut CommandWorld<'_>, id: PlayerId, dim: DimId, sound: &Sound) {
+    let origin = mc_bamboo_core::Vec3::new(sound.x, sound.y, sound.z);
+    let holder = select::Target::Player(id);
+    let nearby: Vec<PlayerId> = {
+        let region = world.region_of(holder);
+        region
+            .player_grid
+            .near(sound.x, sound.z, PICKUP_SOUND_RANGE)
+            .filter(|listener| {
+                region.players.get(listener).is_some_and(|player| {
+                    player.position().distance_to_sqr(origin)
+                        < PICKUP_SOUND_RANGE * PICKUP_SOUND_RANGE
+                })
+            })
+            .collect()
+    };
+    let listeners: Vec<PlayerId> = nearby
+        .into_iter()
+        .filter(|&listener| world.dim_of(select::Target::Player(listener)) == Some(dim))
+        .collect();
+    let region = world.region_of(holder);
+    for listener in listeners {
+        region.links.send(listener, sound);
+    }
 }
 
 pub(crate) fn clear(
@@ -150,28 +253,19 @@ pub(crate) fn clear(
     let mut count = 0i32;
     let mut only_nonzero: Option<PlayerId> = None;
     let mut nonzero = 0i32;
+    let matches = |stack: &ItemStack| matches_item(predicate.as_ref(), stack);
     for target in &targets {
-        let removed = {
-            let Some(player) = region.players.get_mut(target) else {
-                continue;
-            };
-            inventory::clear_or_count(
-                &mut player.inventory,
-                &|stack| matches_item(predicate.as_ref(), stack),
-                counting,
-                max_count,
-            )
+        let Some(removed) = clear_player(region, *target, &matches, counting, max_count) else {
+            continue;
         };
-        let removed = removed
-            + clear_carried(
-                region,
-                *target,
-                &|stack| matches_item(predicate.as_ref(), stack),
-                counting,
-                max_count - removed,
-            );
         if !counting {
+            // 官方 `containerMenu.broadcastChanges()`，再 `inventoryMenu.slotsChanged(inventory)`
+            // 按清过的 2×2 合成格重算结果格。
+            // Vanilla `containerMenu.broadcastChanges()`, then
+            // `inventoryMenu.slotsChanged(inventory)` recomputes the result from the cleared
+            // 2×2 grid.
             send_slots(region, *target);
+            crate::menu::station::refresh_inventory_craft(region, *target);
         }
         total += removed;
         count += 1;
@@ -192,41 +286,50 @@ pub(crate) fn clear(
     Ok(())
 }
 
-/// 官方 `Inventory.clearOrCountMatchingItems` 的最后一步：光标上的物品
-/// （`containerMenu.getCarried()`，开着哪个菜单就是哪个菜单的）。清掉了就照
-/// `setCarried` 放回去，之后的 `broadcastChanges` 把新光标发给客户端。
+/// 官方 `Inventory.clearOrCountMatchingItems(predicate, countingOnly, max, craftSlots)`：背包、
+/// 2×2 合成格，最后是当前菜单的光标（`containerMenu.getCarried()`：开着别的菜单时是那个菜单的，
+/// 否则是物品栏菜单的，游戏模式不论）。没在数数、光标清空了就 `setCarried(EMPTY)`。没有这名
+/// 玩家时返回 `None`。
 ///
-/// The last step of vanilla `Inventory.clearOrCountMatchingItems`: the cursor item
-/// (`containerMenu.getCarried()`, of whichever menu is open). When something was cleared it
-/// goes back through `setCarried`, and the following `broadcastChanges` sends the new cursor.
-fn clear_carried(
+/// Official `Inventory.clearOrCountMatchingItems(predicate, countingOnly, max, craftSlots)`:
+/// the inventory, the 2×2 craft grid, then the current menu's cursor
+/// (`containerMenu.getCarried()`: the open menu's when another menu is open, otherwise the
+/// inventory menu's, whatever the game mode). When not counting and the cursor ends up
+/// empty it is `setCarried(EMPTY)`. `None` when the player is missing.
+fn clear_player(
     region: &mut Region,
-    id: PlayerId,
-    predicate: &dyn Fn(&ItemStack) -> bool,
+    target: PlayerId,
+    matches: &dyn Fn(&ItemStack) -> bool,
     counting: bool,
-    amount_to_remove: i32,
-) -> i32 {
+    max_count: i32,
+) -> Option<i32> {
     let Region {
         players,
         links,
         menus,
         ..
     } = region;
-    let Some(player) = players.get_mut(&id) else {
-        return 0;
-    };
-    let mut carried = menus.get(&id).map_or_else(
-        || player.inventory_cursor.carried().clone(),
-        |menu| menu.carried().clone(),
-    );
-    let removed = inventory::clear_slot(&mut carried, predicate, amount_to_remove, counting);
-    if !counting && removed != 0 {
-        match menus.get_mut(&id) {
+    let player = players.get_mut(&target)?;
+    let mut removed =
+        inventory::clear_or_count(&mut player.inventory, matches, counting, max_count);
+    let mut carried = match menus.get(&target) {
+        Some(menu) => menu.carried(),
+        None => player.inventory_cursor.carried(),
+    }
+    .clone();
+    let taken = inventory::clear_slot(&mut carried, matches, max_count - removed, counting);
+    removed += taken;
+    if !counting && taken != 0 {
+        // 官方原地 `shrink`，随后的 `broadcastChanges` 把新光标发出去：开着的菜单由它自己的
+        // 同步发，物品栏菜单的当场发。
+        // Vanilla shrinks in place and the following `broadcastChanges` sends the new cursor:
+        // an open menu sends it from its own sync, the inventory menu's goes out at once.
+        match menus.get_mut(&target) {
             Some(menu) => menu.set_carried(carried),
             None => crate::menu::station::set_inventory_carried(player, links, carried),
         }
     }
-    removed
+    Some(removed)
 }
 
 fn matches_item(predicate: Option<&ItemPredicateInput>, stack: &ItemStack) -> bool {
@@ -310,12 +413,47 @@ fn send_slots(region: &mut Region, id: PlayerId) {
 
 #[cfg(test)]
 mod tests {
-    use mc_bamboo_data::items;
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{blocks, items};
     use mc_bamboo_protocol::item::ItemStack;
-
     use mc_bamboo_protocol::packet::ClientboundPacket;
 
-    use crate::command::test_support::Scene;
+    use crate::{
+        command::test_support::Scene,
+        container::{self, ContainerKind},
+    };
+
+    /// 开着箱子时 `/clear` 清的是箱子菜单的光标（官方 `containerMenu.getCarried()`），箱子里的
+    /// 东西不动（官方只清背包、2×2 合成格和光标）。
+    ///
+    /// With a chest open `/clear` takes the chest menu's cursor (vanilla
+    /// `containerMenu.getCarried()`) and leaves the chest's contents alone (vanilla clears only
+    /// the inventory, the 2×2 craft grid and the cursor).
+    #[test]
+    fn clear_takes_the_open_menu_cursor_and_leaves_the_container() {
+        let mut scene = Scene::new(&[("Kitten", 2)]);
+        let id = scene.id(0);
+        let pos = BlockPos::new(9, mc_bamboo_world::flat::surface_y(), 9);
+        scene.region.chunks.set_block(pos, blocks::CHEST);
+        container::entry_at(&mut scene.region, pos, ContainerKind::Chest).slots[0] =
+            ItemStack::new(items::STONE, 7);
+        assert!(crate::menu::open_block(&mut scene.region, id, pos));
+        scene
+            .region
+            .menus
+            .get_mut(&id)
+            .expect("箱子开着")
+            .set_carried(ItemStack::new(items::STONE, 5));
+        let (_, result) = scene.run("clear @s stone 0");
+        assert_eq!(result, Some(5), "数数时算上箱子菜单的光标");
+        let (_, result) = scene.run("clear @s stone");
+        assert_eq!(result, Some(5));
+        assert!(scene.region.menus[&id].carried().is_empty());
+        assert_eq!(
+            container::entry_at(&mut scene.region, pos, ContainerKind::Chest).slots[0].count,
+            7
+        );
+    }
 
     fn carried(scene: &Scene) -> ItemStack {
         let id = scene.id(0);

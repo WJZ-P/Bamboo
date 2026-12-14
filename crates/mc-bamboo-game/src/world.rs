@@ -6202,6 +6202,10 @@ fn run_island_world(
     // The camera part of `ServerPlayer.tick`: a possessing spectator follows the camera
     // entity's position for this tick.
     crate::camera::tick(region);
+    // `ServerPlayer.tick` 的 `wardenSpawnTracker.tick()`：在方块实体阶段的尖啸体警告之前。
+    // The `wardenSpawnTracker.tick()` of `ServerPlayer.tick`: before shriekers warn in the
+    // block entity phase.
+    crate::player_hurt::tick_warden_trackers(region);
     if precise_entities {
         region.profiler.lap(Phase::Entities);
     }

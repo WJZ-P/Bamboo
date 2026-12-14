@@ -1087,10 +1087,17 @@ fn number(tag: &Tag) -> Option<f64> {
     }
 }
 
+/// 官方 `Number.intValue()`：长整数截低 32 位（`(int) long`），浮点数饱和截断。
+///
+/// Official `Number.intValue()`: a long keeps its low 32 bits (`(int) long`), floating
+/// point values truncate and saturate.
 fn as_int(tag: &Tag, name: &'static str) -> Result<i32, PlayerDataError> {
-    number(tag)
-        .map(|value| value as i32)
-        .ok_or_else(|| bad(name, "expected a number"))
+    match tag {
+        Tag::Long(value) => Ok(*value as i32),
+        _ => number(tag)
+            .map(|value| value as i32)
+            .ok_or_else(|| bad(name, "expected a number")),
+    }
 }
 
 fn opt_int(

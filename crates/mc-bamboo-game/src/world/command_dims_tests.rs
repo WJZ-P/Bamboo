@@ -393,3 +393,105 @@ fn players_in_other_dimensions_are_reached() {
         "只碰玩家的命令不合池没有被抓到"
     );
 }
+
+/// `/give` 给下界的玩家（只碰玩家的命令，合池执行，下界那一份没借进来）：放得下时的捡起声只有
+/// 同一维度的人听得到，站在主世界同一坐标上的发起人听不到；背包满时多出的那份记在玩家身上，
+/// 回到下界的岛后掉在他脚下，不落进主世界同一个坐标，也不丢。改坏确认（手动改坏，记在交接
+/// 记录）：不记在玩家身上时 70 个石头没了；不按维度筛听众时发起人也收到捡起声。
+///
+/// `/give` to a nether player (a player-only command, run pooled without the nether share):
+/// when the stack fits, only players of the same dimension hear the pickup sound, so the
+/// sender standing at the same coordinates in the overworld does not; with a full inventory
+/// the overflow is kept on the player and drops at their feet back on the nether island,
+/// neither in the overworld at the same coordinates nor lost. Break-it (by hand, noted in the
+/// handoff notes): without keeping it on the player the 70 stone are gone; without the
+/// dimension filter the sender hears the sound too.
+#[test]
+fn give_drops_and_sounds_stay_in_the_target_dimension() {
+    fn varint(mut value: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                return out;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let pickup = varint(
+        u32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:entity.item.pickup",
+        )) + 1,
+    );
+    let hears = |frames: &[Frame]| {
+        frames_with_id(frames, clientbound::SOUND)
+            .iter()
+            .any(|frame| frame.body.starts_with(&pickup))
+    };
+    let (mut server, client) = world_with_nether();
+    let other = server.join_and_settle("Other");
+    run(
+        &mut server,
+        &client,
+        "execute in minecraft:the_nether run tp Other 8.5 100 8.5",
+    );
+    wait_for_dim(&mut server, other.id, DimId::Nether);
+    // 发起人站到主世界里同一个坐标，同一刻再给。
+    // The sender steps onto the same coordinates in the overworld; the give follows in the
+    // same tick.
+    let give = |server: &mut Harness, count: i32| {
+        let at = player_mut(server, other.id).position();
+        client.take_frames();
+        other.take_frames();
+        server.request(
+            &client,
+            PlayRequest::unsigned_command(format!("tp Kitten {} {} {}", at.x, at.y, at.z)),
+        );
+        server.request(
+            &client,
+            PlayRequest::unsigned_command(format!("give Other minecraft:stone {count}")),
+        );
+        server.tick();
+        assert_eq!(dim_of_player(server, client.id), DimId::Overworld);
+        (client.take_frames(), other.take_frames())
+    };
+    let (sender, receiver) = give(&mut server, 1);
+    assert!(hears(&receiver), "被给的人要听到捡起声");
+    assert!(!hears(&sender), "别的维度的人不该听到捡起声");
+
+    {
+        // 生存模式：创造模式放不下的那份 `Inventory.add` 直接清掉。
+        // Survival: in creative `Inventory.add` simply clears what does not fit.
+        let player = player_mut(&mut server, other.id);
+        player.game_mode = GameMode::Survival;
+        for slot in 0..36 {
+            player.inventory.slots[crate::inventory::menu_slot(slot)] =
+                mc_bamboo_protocol::item::ItemStack::new(mc_bamboo_data::items::DIRT, 64);
+        }
+    }
+    let uuid = *player_mut(&mut server, other.id).uuid.as_bytes();
+    give(&mut server, 70);
+    server.tick();
+    server.tick();
+    let dropped = |server: &mut Harness, dim: DimId| -> i32 {
+        let region = region_holding(server, dim, ChunkPos::new(0, 0));
+        region
+            .entities
+            .ids()
+            .into_iter()
+            .filter_map(|uid| region.entities.get(uid))
+            .filter_map(|entity| match &entity.kind {
+                mc_bamboo_blocks::entity::EntityKind::Item(item)
+                    if item.target == Some(uuid) && item.pickup_delay == 0 =>
+                {
+                    Some(item.stack.count)
+                }
+                _ => None,
+            })
+            .sum()
+    };
+    assert_eq!(dropped(&mut server, DimId::Nether), 70);
+    assert_eq!(dropped(&mut server, DimId::Overworld), 0);
+}

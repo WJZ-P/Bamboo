@@ -412,6 +412,129 @@ fn run_cases(
         );
     }
 
+    // 坏的 `warden_spawn_tracker`：官方 `ServerPlayer.readAdditionalSaveData` 经
+    // `TagValueInput.read` 解，解不出来时取 `DataResult` 的部分结果，连部分结果都没有才
+    // `new WardenSpawnTracker()`。和 Bamboo 读进来的三个数比。
+    // A malformed `warden_spawn_tracker`: official `ServerPlayer.readAdditionalSaveData`
+    // decodes it through `TagValueInput.read`, which takes the partial result of a failed
+    // decode and falls back to `new WardenSpawnTracker()` only without one. Compare with the
+    // three numbers Bamboo reads.
+    let tracker = |entries: Vec<(&str, Tag)>| {
+        Tag::Compound(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect(),
+        )
+    };
+    let malformed = [
+        (
+            "negative cooldown",
+            tracker(vec![
+                ("ticks_since_last_warning", Tag::Int(5)),
+                ("warning_level", Tag::Int(3)),
+                ("cooldown_ticks", Tag::Int(-1)),
+            ]),
+        ),
+        (
+            "all negative",
+            tracker(vec![
+                ("ticks_since_last_warning", Tag::Int(-1)),
+                ("warning_level", Tag::Int(-2)),
+                ("cooldown_ticks", Tag::Int(-3)),
+            ]),
+        ),
+        (
+            "string level",
+            tracker(vec![
+                ("ticks_since_last_warning", Tag::Int(5)),
+                ("warning_level", Tag::String("3".to_owned())),
+                ("cooldown_ticks", Tag::Int(7)),
+            ]),
+        ),
+        (
+            "wrapping long",
+            tracker(vec![
+                ("ticks_since_last_warning", Tag::Long(4_294_967_295)),
+                ("warning_level", Tag::Int(2)),
+                ("cooldown_ticks", Tag::Int(3)),
+            ]),
+        ),
+        (
+            "other numbers",
+            tracker(vec![
+                ("ticks_since_last_warning", Tag::Double(1e10)),
+                ("warning_level", Tag::Byte(2)),
+                ("cooldown_ticks", Tag::Float(7.9)),
+            ]),
+        ),
+        (
+            "level above the cap",
+            tracker(vec![
+                ("ticks_since_last_warning", Tag::Int(0)),
+                ("warning_level", Tag::Int(9)),
+                ("cooldown_ticks", Tag::Int(0)),
+            ]),
+        ),
+        (
+            "missing fields",
+            tracker(vec![("warning_level", Tag::Int(2))]),
+        ),
+        ("not a compound", Tag::Int(5)),
+    ];
+    let fresh = canonical_tag(&tracker(vec![
+        ("ticks_since_last_warning", Tag::Int(0)),
+        ("warning_level", Tag::Int(0)),
+        ("cooldown_ticks", Tag::Int(0)),
+    ]));
+    for (label, value) in malformed {
+        let Tag::Compound(mut root) = game_written(&PlayerData::default()).encode() else {
+            return Err("player data does not encode to a compound".into());
+        };
+        root.retain(|(key, _)| key != "warden_spawn_tracker");
+        root.push(("warden_spawn_tracker".to_owned(), value));
+        let bytes = mc_bamboo_nbt::write_compressed(
+            "",
+            &Tag::Compound(root),
+            mc_bamboo_nbt::Compression::Gzip,
+        )
+        .map_err(|error| error.to_string())?;
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )?;
+        let official = match answer
+            .fields
+            .as_ref()
+            .and_then(|fields| fields.get("warden_spawn_tracker"))
+        {
+            Some(value) if *value == canonical_tag(&Tag::Compound(Vec::new())) => fresh.clone(),
+            Some(value) => value.clone(),
+            None => Value::Null,
+        };
+        let read = PlayerData::from_gzip(&bytes).map_err(|error| format!("{label}: {error}"))?;
+        let bamboo = canonical_tag(&tracker(vec![
+            (
+                "ticks_since_last_warning",
+                Tag::Int(read.warden_spawn_tracker.ticks_since_last_warning),
+            ),
+            (
+                "warning_level",
+                Tag::Int(read.warden_spawn_tracker.warning_level),
+            ),
+            (
+                "cooldown_ticks",
+                Tag::Int(read.warden_spawn_tracker.cooldown_ticks),
+            ),
+        ]));
+        report.cases += 1;
+        report.check(
+            official == bamboo,
+            format!("malformed warden tracker ({label}): official {official}, bamboo {bamboo}"),
+        );
+    }
+
     // 3a. 生命 / 饥饿的运行时存档往返：正式的 `runtime_player_data` →
     // `restore_inventory`，逐字段按原始位比较，不另写一份转换逻辑。
     #[allow(

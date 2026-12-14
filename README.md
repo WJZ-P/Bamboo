@@ -2121,7 +2121,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   还没接的差异是天空、雾和云的颜色变化（客户端自己算颜色）。`spawn_mobs` / `spawn_monsters` 等
   刷怪规则、难度对伤害的缩放、`pvp` / `natural_health_regeneration` / `keep_inventory` 等规则都已接到
   对应系统，`limited_crafting` 写进登录包、改了就广播给客户端，开着时合成格只认玩家学过的配方；`reduced_debug_info` 写进登录包，改了以后照 `MinecraftServer.onGameRuleChanged` 给每名玩家发关于他自己的实体事件 22 / 23。
-  生存和冒险会改模式和能力。挖掘和工具右键会扣耐久；弓和弩每射出一支箭扣一点，弩每发烟花火箭扣三点；滑翔装备每 20 刻扣一点；近战命中、钓竿收线和盾牌格挡按各自结果扣耐久。玩家受伤扣盔甲耐久：`#damages_helmet` 的伤害（下落方块、铁砧、滴水石锥）头上有东西时先用盾牌格挡之后、乘 0.75 之前的量扣头盔，不绕过护甲的伤害通过冷却判定后再按脚、腿、胸、头扣全套（`Player.hurtArmor` → `doHurtEquipment`），每件扣 `(int) max(1, 伤害 / 4)`，要 `equippable.damage_on_hurt`、能损耗、`damage_resistant` 不挡；耐久附魔从世界随机源取数，创造模式不扣。坏掉的那件广播 49–52 号实体事件、当场撤掉属性修饰符（同一击后面的护甲值和保护附魔就不算它）、靴子停掉 location 效果、记 `broken` 统计；变了的盔甲槽在玩家 tick 随物品栏菜单的同步发出去，开着别的菜单时等关了再发。别的生物盔甲受击不扣（官方只有玩家、狼铠和马铠覆盖了 `hurtArmor`）。`mob-oracle --only zombie_armor` 逐刻比僵尸打穿铁甲 / 快坏的皮甲 / 带耐久和保护附魔的钻石甲 / 鞘翅南瓜混搭 / 海龟壳，以及铁砧砸头盔（含砸碎）的盔甲槽、护甲值、血量和世界随机源，0 不一致。挖掉方块耗 0.005 饥饿（见上）。`/give` 照官方 `GiveCommand.giveItem` 一堆一堆放：放进去的扔一个只给客户端看的假物品（捡不起来，下一刻消失）并在玩家处放 `entity.item.pickup`；生存模式放不下的掉在脚下，立刻能捡、只给这名玩家捡（创造模式放不下的照 `Inventory.add` 清掉）。`/clear` 照官方最后数光标上的物品（开着哪个菜单就是哪个菜单的光标）。`/time` 能改主世界和末地的钟；进服 / 重生按官方 `sendLevelInfo` 发两份时钟的整表同步，`/time` 和 `/gamerule advance_time` 各发单独 / 整表更新，每 20 刻再发一次只带 `gameTime` 的空表同步；这个周期按官方 `MinecraftServer.tickCount`
+  生存和冒险会改模式和能力。挖掘和工具右键会扣耐久；弓和弩每射出一支箭扣一点，弩每发烟花火箭扣三点；滑翔装备每 20 刻扣一点；近战命中、钓竿收线和盾牌格挡按各自结果扣耐久。玩家受伤扣盔甲耐久：`#damages_helmet` 的伤害（下落方块、铁砧、滴水石锥）头上有东西时先用盾牌格挡之后、乘 0.75 之前的量扣头盔，不绕过护甲的伤害通过冷却判定后再按脚、腿、胸、头扣全套（`Player.hurtArmor` → `doHurtEquipment`），每件扣 `(int) max(1, 伤害 / 4)`，要 `equippable.damage_on_hurt`、能损耗、`damage_resistant` 不挡；耐久附魔从世界随机源取数，创造模式不扣。坏掉的那件广播 49–52 号实体事件、当场撤掉属性修饰符（同一击后面的护甲值和保护附魔就不算它）、靴子停掉 location 效果、记 `broken` 统计；变了的盔甲槽在玩家 tick 随物品栏菜单的同步发出去，开着别的菜单时等关了再发。别的生物盔甲受击不扣（官方只有玩家、狼铠和马铠覆盖了 `hurtArmor`）。`mob-oracle --only zombie_armor` 逐刻比僵尸打穿铁甲 / 快坏的皮甲 / 带耐久和保护附魔的钻石甲 / 鞘翅南瓜混搭 / 海龟壳，以及铁砧砸头盔（含砸碎）的盔甲槽、护甲值、血量和世界随机源，0 不一致。挖掉方块耗 0.005 饥饿（见上）。`/give` 照官方 `GiveCommand.giveItem` 一堆一堆放：放不下的那份丢在玩家眼前、只有他能马上捡起；整份放进去时丢一个捡不起来、下一刻就消失的假物品，再从玩家随机源取音高放捡起音效（创造模式放不下的那份照官方清掉，也走这一支）；主控合池执行时，别的维度的玩家的掉落等他回到自己的岛再生成。`execute-oracle --give-clear-only` 25 题比背包、合成格、光标、掉落物和声音，0 不一致。`/clear` 照官方清背包、2×2 合成格和光标（开着容器时是容器菜单的光标，容器里的东西不清），清完重算 2×2 合成结果。`/time` 能改主世界和末地的钟；进服 / 重生按官方 `sendLevelInfo` 发两份时钟的整表同步，`/time` 和 `/gamerule advance_time` 各发单独 / 整表更新，每 20 刻再发一次只带 `gameTime` 的空表同步；这个周期按官方 `MinecraftServer.tickCount`
   （每次开服从 0 数起、不存档）计，不用存档里接着走的 `gameTime`，读档开服时相位才对。
   包里带的 `gameTime` 仍是这一刻 `tickTime` 加一之前的值。发给客户端的流速在时钟暂停或
   `advance_time` 为假时是 0，客户端不会自己把时间往前推。
@@ -2432,7 +2432,7 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   频率、冷却、共鸣，逐刻对拍覆盖激活 / 羊毛遮挡 / 冷却 / 校频过滤，加了两只感测体到发声点距离不同的
   投递顺序场景。幽匿尖啸体听感测体激活发出的 `sculk_sensor_tendrils_clicking`（源是玩家才响应），能警告
   玩家、置 `shrieking` 状态并给附近玩家黑暗；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
-  衰减已实现。玩家文件的 `warden_spawn_tracker` 双向编解码，存档时写回运行中的警告等级、冷却和距上次警告的刻数。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
+  衰减已实现。玩家文件的 `warden_spawn_tracker` 能双向编解码（坏值照官方 `TagValueInput.read` 取部分结果），运行中的警告等级随玩家存档、重生保留；追踪器在世界的实体阶段推进，早于方块实体阶段的尖啸警告，和官方 `ServerPlayer.tick` 同位，警告那一刻结束时存下的是 0 刻 / 200 刻冷却。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
   `ON_TOP_OF_COLLIDER` 找脚下完整顶面）召唤监守者；`checkSpawnRules` / `checkSpawnObstruction`
   （含 `noCollision` 生成盒）也照官方；`Warden.finalizeSpawn(TRIGGERED)` 在监守者脚下格心放一声 `entity.warden.agitated`（音量 5、音高 1），之后 `SpawnUtil` 的 `playAmbientSound` 在 EMERGING 姿态下什么都不放、也不取音高随机数（之前误放成一声 `entity.warden.ambient`）；没召唤成才播按等级的回复音。
   幽匿催发体是活的方块实体：`ENTITY_DIE` 游戏事件把死者的基础经验转成电荷，`bloom`
