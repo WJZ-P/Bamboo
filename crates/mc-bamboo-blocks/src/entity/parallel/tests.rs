@@ -2663,3 +2663,89 @@ fn a_vehicle_dying_under_a_rider_posts_the_riders_dismount_in_both_drivers() {
         assert_eq!(dismounts(&mut level), expected, "threads {threads}");
     }
 }
+
+/// 两条船同一刻压着同一头牛：精确驱动按 uid 升序 tick，先轮到的船 A 把牛拉上去，后轮到的
+/// 船 B 看到牛已经在骑，两个座位给身边另外三头牛里的前两头。并行驱动两条船都按刻初快照
+/// 挑中这头牛，落地时按 uid 升序复核：A 先落地上船，B 落地发现牛已在骑，撤回并改为推挤，
+/// 再由本来因满员落选的牛补上座位，第三头仍因满员只被推挤。1、2、4、7 线程的骑乘关系都和
+/// 精确驱动一致，也没有一头牛同时挂在两条船的乘客表里。改坏确认：落地不复核对方是否在骑、
+/// 不复核座位、落选的牛不补位，这条都失败。
+///
+/// Two boats touch the same cow in one tick. The precise driver ticks by ascending uid: boat
+/// A goes first and takes the cow, boat B then sees it riding and seats the first two of the
+/// three other cows next to it. On the parallel driver both boats pick the cow from the
+/// tick-start snapshot; landing in uid order, A boards it, B finds it riding, withdraws and
+/// pushes instead, a cow left out for lack of seats takes the free one and the third is
+/// still only pushed. Riding at 1, 2, 4 and 7 threads matches the precise driver and no cow
+/// is on two passenger lists.
+#[test]
+fn contested_boarding_follows_the_precise_tick_order() {
+    use crate::entity::mob::MobType;
+
+    fn setup(level: &mut TestLevel) -> [i32; 6] {
+        for x in -4..=4 {
+            for z in -4..=4 {
+                level.set(
+                    mc_bamboo_core::BlockPos::new(x, 64, z),
+                    BlockState(mc_bamboo_data::blocks::STONE),
+                );
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(level, &mut ticks);
+        let boat = |world: &mut World, x| {
+            world.spawn_entity(Entity::boat(
+                mc_bamboo_data::registries::entity_type::OAK_BOAT,
+                Vec3::new(x, 65.0, 0.5),
+            ))
+        };
+        let cow = |world: &mut World, x, z| {
+            let id = world.spawn_entity(Entity::by_mob_type(MobType::Cow, Vec3::new(x, 65.0, z)));
+            world.with_entity_mut(id, &mut |entity| {
+                if let Some(mob) = entity.kind.mob_mut() {
+                    mob.no_ai = true;
+                }
+            });
+            id
+        };
+        let a = boat(&mut world, -0.1);
+        let b = boat(&mut world, 1.1);
+        // 两条船都够得着的牛，和只有 B 够得着的三头。 / One cow both boats reach, three only B reaches.
+        let shared = cow(&mut world, 0.5, 0.5);
+        let left = cow(&mut world, 2.2, -0.1);
+        let middle = cow(&mut world, 2.2, 0.5);
+        let right = cow(&mut world, 2.2, 1.1);
+        [a, b, shared, left, middle, right]
+    }
+    fn riding(entities: &[Entity]) -> Vec<(i32, Option<i32>, Vec<i32>)> {
+        entities
+            .iter()
+            .map(|me| (me.id, me.vehicle, me.passengers.iter().copied().collect()))
+            .collect()
+    }
+
+    let mut precise_level = TestLevel::new();
+    let [a, b, shared, left, middle, right] = setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    World::new(&mut precise_level, &mut ticks).tick_entities();
+    let precise = riding(&World::new(&mut precise_level, &mut ticks).live_entities());
+    let of = |id| precise.iter().find(|row| row.0 == id).unwrap().clone();
+    assert_eq!(of(shared).1, Some(a), "{precise:?}");
+    assert_eq!(of(a).2, [shared], "{precise:?}");
+    let taken = of(b).2;
+    assert_eq!(taken.len(), 2, "{precise:?}");
+    assert!(
+        taken.iter().all(|id| [left, middle, right].contains(id)),
+        "{precise:?}"
+    );
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("boarding", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let blocks = flat_blocks();
+        let mut world = World::new(&mut level, &mut ticks);
+        tick_entities_parallel(&blocks, &mut world, &executor);
+        let parallel = riding(&world.live_entities());
+        assert_eq!(parallel, precise, "threads={threads}");
+    }
+}

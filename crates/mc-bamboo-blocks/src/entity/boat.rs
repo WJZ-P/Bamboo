@@ -721,8 +721,12 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     let max_passengers = if boat.is_chest() { 1 } else { 2 };
     // 服务端且控制者不是玩家时才拉动物上船（`getControllingPassenger()`）。
     let can_board = !first_passenger_is_player(me);
-    let mut push_targets = Vec::new();
-    let mut board_targets = Vec::new();
+    // 推挤名单里座位已满才落选的上船候选记 `spare`：落地时若前面的候选没上成、空出座位，
+    // 它就补上，否则照常推挤。 / Boarding candidates left out only for lack of seats are
+    // `spare` in the push list: at commit they take a seat a failed candidate freed, else
+    // they are pushed as before.
+    let mut push_targets: Vec<(EntityUid, bool, bool)> = Vec::new();
+    let mut board_targets: Vec<(EntityUid, bool)> = Vec::new();
     // `EntitySelector.pushableBy(this)` 的队伍一半：船自己的队伍（按实体号导出的 UUID）
     // 和对方的碰撞规则。上船和推挤用的是同一张名单，都要先过这一关。
     // The team half of `EntitySelector.pushableBy(this)`: the boat's own team (by the
@@ -740,11 +744,17 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
             return;
         }
         let other_box = public.bounding_box();
+        // `AbstractBoat.push` 的高度门控：对方是船时比它的 minY 与本船 maxY，
+        // 不是船时比它的 minY 与本船 minY。
+        let pushable = if matches!(public.kind, KindPublic::Boat(_)) {
+            other_box.min_y < my_box.max_y
+        } else {
+            other_box.min_y <= my_box.min_y
+        };
         // 官方 boarding 分支：`passengers.size() < max && !entity.isPassenger()
         // && hasEnoughSpaceFor(entity) && entity instanceof LivingEntity
         // && !entity.is(CANNOT_BE_PUSHED_ONTO_BOATS)`。
         if can_board
-            && me.passengers.len() + board_targets.len() < max_passengers
             && !boat.eye_in_water
             && public.vehicle.is_none()
             && let KindPublic::Mob(mob) = &public.kind
@@ -753,27 +763,27 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
                 .in_entity_tag("minecraft:cannot_be_pushed_onto_boats")
             && other_box.max_x - other_box.min_x < 1.375
         {
-            // `canRide` 因上船冷却拒绝时，既不占乘客名额，也不走推挤分支。
-            // A boarding cooldown makes `canRide` fail without reserving a seat or pushing.
-            if public.boarding_cooldown <= 0 {
-                board_targets.push(public.uid);
+            if me.passengers.len() + board_targets.len() < max_passengers {
+                // `canRide` 因上船冷却拒绝时，既不占乘客名额，也不走推挤分支。
+                // A boarding cooldown makes `canRide` fail without reserving a seat or pushing.
+                if public.boarding_cooldown <= 0 {
+                    board_targets.push((public.uid, pushable));
+                }
+                return;
             }
-            return;
+            // 座位已满时官方走推挤；能上船的记成补位候选。
+            // With every seat taken vanilla pushes; one that could board is a spare.
+            if public.boarding_cooldown <= 0 {
+                push_targets.push((public.uid, true, pushable));
+                return;
+            }
         }
-        // `AbstractBoat.push` 的高度门控：对方是船时比它的 minY 与本船 maxY，
-        // 不是船时比它的 minY 与本船 minY。
-        let pushable = if matches!(public.kind, KindPublic::Boat(_)) {
-            other_box.min_y < my_box.max_y
-        } else {
-            other_box.min_y <= my_box.min_y
-        };
         if pushable {
-            push_targets.push(public.uid);
+            push_targets.push((public.uid, false, true));
         }
     });
     let from = me.position;
-    for uid in board_targets {
-        // `addPassenger`：生物乘客追加到名单末尾，名单随本地状态写回实体。
+    for (uid, pushable) in board_targets {
         if super::hooks::active(super::hooks::RIDE)
             && super::hooks::ride_detached(
                 me,
@@ -786,24 +796,28 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         {
             continue;
         }
-        super::riding::add_passenger(&mut me.passengers, uid, false);
         ctx.emit(
             Command::BoardBoat {
                 passenger: uid,
-                vehicle: me.id,
+                push: pushable.then_some((from, self_pushable)),
             },
             me,
         );
     }
-    for uid in push_targets {
-        ctx.emit(
+    for (uid, spare, pushable) in push_targets {
+        let command = if spare {
+            Command::BoardBoat {
+                passenger: uid,
+                push: pushable.then_some((from, self_pushable)),
+            }
+        } else {
             Command::PushMob {
                 other: uid,
                 from,
                 self_pushable,
-            },
-            me,
-        );
+            }
+        };
+        ctx.emit(command, me);
     }
     if let super::EntityKind::Boat(boat_box) = &mut me.kind {
         boat.damage = boat_box.damage;
@@ -811,6 +825,52 @@ pub fn tick(me: &mut Entity, ctx: &mut dyn EntityCtx) {
         boat.hurt_dir = boat_box.hurt_dir;
         **boat_box = boat;
     }
+}
+
+/// `Command::BoardBoat` 落地：持岛线程按当前状态复核 `entity.startRiding(this)` 的条件。船还在、
+/// 还有座位，乘客还在、没有在骑、不会成环，才把两边挂上。并行驱动里两条船可能按刻初快照
+/// 挑中同一头生物，落地按 uid 升序，先落地的上船，和精确驱动先 tick 的船先上一致。复核失败
+/// 返回假，调用方照官方改走 `push(entity)`。
+///
+/// Land `Command::BoardBoat`: the island thread rechecks `entity.startRiding(this)` against the
+/// current state. Both sides are linked only while the boat stands with a free seat and the
+/// passenger stands, rides nothing and would not close a loop. On the parallel driver two
+/// boats may pick the same mob from the tick-start snapshot; landing goes by ascending uid, so
+/// the first to land boards it, as the first boat to tick does on the precise driver. A
+/// failed recheck returns false and the caller pushes instead, as vanilla does.
+pub(super) fn board_at_commit(
+    me: &mut Entity,
+    passenger: EntityUid,
+    world: &mut crate::world::World,
+) -> bool {
+    let super::EntityKind::Boat(boat) = &me.kind else {
+        return false;
+    };
+    let max_passengers = if boat.is_chest() { 1 } else { 2 };
+    if me.removed || me.passengers.len() >= max_passengers || me.passengers.contains(&passenger) {
+        return false;
+    }
+    let table = world.level().entities_table();
+    if !table
+        .public_at(passenger)
+        .is_some_and(|rider| !rider.removed && rider.vehicle.is_none())
+    {
+        return false;
+    }
+    let mut at = me.vehicle;
+    while let Some(uid) = at {
+        if uid == passenger {
+            return false;
+        }
+        at = table.public_at(uid).and_then(|public| public.vehicle);
+    }
+    // `addPassenger`：生物乘客追加到名单末尾，名单随本地状态写回实体。
+    // `addPassenger`: a mob passenger goes to the end of the list, written back with the boat.
+    super::riding::add_passenger(&mut me.passengers, passenger, false);
+    let vehicle = me.id;
+    world.with_entity_mut(passenger, &mut |rider| rider.vehicle = Some(vehicle));
+    world.finish_vehicle_pickup(me.position, passenger, vehicle);
+    true
 }
 
 /// `getStatus`：`isUnderwater` → `checkInWater` → 地面摩擦 → `IN_AIR`。

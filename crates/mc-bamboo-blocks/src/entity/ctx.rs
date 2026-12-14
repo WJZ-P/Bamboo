@@ -1545,14 +1545,17 @@ pub enum Command {
         event: u8,
         ejected: Vec<EntityUid>,
     },
-    /// `AbstractBoat.tick` 第 9 步的 `entity.startRiding(this)`：把乘客一侧的
-    /// `vehicle` 指向载具。船自己的乘客名单在 `boat::tick` 里写进本地状态。
+    /// `AbstractBoat.tick` 第 9 步的 `entity.startRiding(this)`，发出者是船。落地时复核后
+    /// 才挂两边，见 [`super::boat::board_at_commit`]；上不了船时 `push` 是算阶段的推挤参数
+    /// （对方位置、船自己能否被推回），没有就是高度门控不让推。
     ///
-    /// `AbstractBoat.tick`'s `entity.startRiding(this)`: point the passenger's
-    /// `vehicle` at the boat. The boat's passenger list is written locally in `boat::tick`.
+    /// `AbstractBoat.tick`'s `entity.startRiding(this)`, issued by the boat. Both sides are
+    /// linked after the recheck at commit, see [`super::boat::board_at_commit`]; when boarding
+    /// fails, `push` holds the compute-time push arguments (the other's position and whether
+    /// the boat itself is pushed back), or none when the height gate forbids the push.
     BoardBoat {
         passenger: EntityUid,
-        vehicle: EntityUid,
+        push: Option<(Vec3, bool)>,
     },
     /// 生物（me）自己骑上去：`LivingEntity.startRiding(vehicle)`（`force = false`）。
     /// 猪灵 `Mount` 用；`Piglin.startRiding` 换载具那一步已经在发出前做完。
@@ -3204,11 +3207,12 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             }
         }
         Command::MobStopRiding => world.mob_stop_riding(me),
-        Command::BoardBoat { passenger, vehicle } => {
-            world.with_entity_mut(passenger, &mut |rider| {
-                rider.vehicle = Some(vehicle);
-            });
-            world.finish_vehicle_pickup(me.position, passenger, vehicle);
+        Command::BoardBoat { passenger, push } => {
+            if !super::boat::board_at_commit(me, passenger, world)
+                && let Some((from, self_pushable)) = push
+            {
+                super::mob::living::apply_push(me, passenger, from, self_pushable, world);
+            }
         }
         Command::SetEntityOnShoulder { player, tag } => {
             // 目标里已经按官方 `Entity.save` 写好整份 NBT（含 `id`）：交给游戏层
