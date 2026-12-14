@@ -833,6 +833,10 @@ pub trait LevelEntities {
         _sections: std::collections::HashSet<(i32, i32, i32)>,
     ) {
     }
+    /// 按最终行通知并移除算阶段丢弃的实体。 / Remove a computed discard using its final snapshot.
+    fn remove_computed_entity(&mut self, entity: &Entity);
+    /// 保存已离场行的末次命令事件，不重复通知移除。 / Save final command events after removal was reported.
+    fn keep_final_entity_events(&mut self, entity: &Entity);
 }
 
 /// 用一整张 [`EntityStore`] 存实体的世界。实现它就自动得到 [`LevelEntities`]。
@@ -964,6 +968,19 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
 
     fn keep_departed_mob_events(&mut self, entity: &crate::entity::Entity) {
         self.entities_table_mut().keep_departed_events(entity);
+    }
+
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        if let Some(public) = self.entities_table().public_at(entity.id) {
+            self.mark_chunk_dirty(public.chunk_position());
+            self.entities_table().notify_removed(entity);
+        }
+        self.entities_table_mut()
+            .remove_after_notification(entity.id);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.entities_table_mut().keep_final_events(entity);
     }
 
     fn discard_entity(&mut self, uid: EntityUid) -> bool {

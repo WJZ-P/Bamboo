@@ -180,7 +180,7 @@ pub(super) fn convert_and_discard(
 }
 
 /// 改动乘骑关系之前检查并保留新 UUID。 / Reserve a replacement before transferring any links.
-pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
+pub(super) fn reserve_replacement(world: &World, source: &mut Entity, entity: &mut Entity) -> bool {
     use crate::entity::hooks::{EntityEvent, SPAWN, SpawnReason, Subject};
     let hooks = world.level().entity_hooks();
     if hooks.mask & SPAWN == 0 {
@@ -194,6 +194,12 @@ pub(super) fn reserve_replacement(world: &World, entity: &mut Entity) -> bool {
         .entities_table()
         .claim_uuid(entity.uuid, entity.id)
     {
+        // 并行算阶段已预记原行离场。拒绝替身时撤销标记，保留原槽和关系。
+        // Undo the provisional discard from compute, keeping the original slot and links.
+        if source.removal_reason == crate::entity::hooks::RemoveReason::Conversion {
+            source.removed = false;
+            source.removal_reason = crate::entity::hooks::RemoveReason::Other;
+        }
         return false;
     }
     entity.uuid_reserved = true;
@@ -248,7 +254,7 @@ pub(crate) fn apply_convert(
             preserve_can_pick_up_loot: !cure && from.mob_type != MobType::Hoglin,
         },
     );
-    if !reserve_replacement(world, &mut entity) {
+    if !reserve_replacement(world, me, &mut entity) {
         return false;
     }
     transfer_single_links(world, me, &mut entity);

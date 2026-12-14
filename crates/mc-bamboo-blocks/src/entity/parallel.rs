@@ -2267,6 +2267,25 @@ fn is_conversion(command: &Command) -> bool {
     )
 }
 
+#[cold]
+fn commit_departed(mut me: Entity, buffer: &mut CommandBuffer, world: &mut World<'_>) {
+    let converting = buffer.commands.iter().any(is_conversion);
+    for command in buffer.commands.drain(..) {
+        apply_parallel_command(command, &mut me, world);
+    }
+    if converting {
+        if me.removed {
+            world.depart_taken_entity(&me);
+        } else {
+            // 替身被拒，原行的槽、身份和关系仍保留。
+            // A refused replacement leaves the original slot, identity and links reserved.
+            world.entities_mut().put_entity(me);
+        }
+    } else if me.removed {
+        world.entities_mut().keep_final_entity_events(&me);
+    }
+}
+
 fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Executor) -> PhaseTimes {
     let Computed {
         uids,
@@ -2321,8 +2340,8 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
             }
             continue;
         }
-        world.entities_mut().remove_entity(uids[*index]);
         if let Some(entity) = entity {
+            world.entities_mut().remove_computed_entity(entity);
             world.removed_rider_dismount(entity);
             if !entity.passengers.is_empty() {
                 let passengers = entity.passengers.to_vec();
@@ -2349,17 +2368,9 @@ fn commit_timed(computed: Computed, world: &mut World<'_>, executor: &dyn Execut
                 flush_game_events(&mut pending_game_events, world);
                 if let Ok(at) =
                     removed_entities.binary_search_by_key(&source_dense, |&(index, _)| index)
-                    && let Some(mut me) = removed_entities[at].1.take()
+                    && let Some(me) = removed_entities[at].1.take()
                 {
-                    let converting = result.commands.commands.iter().any(is_conversion);
-                    for command in result.commands.commands.drain(..) {
-                        apply_parallel_command(command, &mut me, world);
-                    }
-                    if converting {
-                        world.depart_taken_entity(&me);
-                    } else if me.removed {
-                        world.entities_mut().keep_departed_mob_events(&me);
-                    }
+                    commit_departed(me, &mut result.commands, world);
                 }
                 batch.meta_valid = false;
                 continue;

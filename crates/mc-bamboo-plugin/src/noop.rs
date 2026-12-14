@@ -61,7 +61,9 @@ fn register(
     for kind in abi::PLAYER_JOIN..abi::EVENT_COUNT as u16 {
         if !precise
             && if kind < 128 {
-                (abi::PRECISE_ENTITY_EVENTS | abi::ORDERED_ENTITY_EVENTS) & (1 << kind) != 0
+                (abi::PRECISE_ENTITY_EVENTS | abi::ORDERED_ENTITY_EVENTS | abi::ENTITY_TABLE_EVENTS)
+                    & (1 << kind)
+                    != 0
             } else {
                 (abi::PRECISE_EXTENDED_EVENTS | abi::ORDERED_EXTENDED_EVENTS) & (1 << (kind - 128))
                     != 0

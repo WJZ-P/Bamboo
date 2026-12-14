@@ -402,7 +402,7 @@ pub const ORDERED_COMPUTE: u64 =
     HURT | DEATH | RESURRECT | POTION | KNOCKBACK | HIT | PRIME | COMBUST;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
-    HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
+    SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;
 /// 仅借用当前层和传入层，不复制隐藏链。 / Borrow the active and incoming layers without copying the chain.
 pub enum PotionChange<'a> {
     /// 施加或合并 / Apply or merge.

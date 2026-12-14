@@ -1,4 +1,4 @@
-//! 有序受伤裁决的固定工作量。 / Fixed workload for ordered damage decisions.
+//! 按组比较实体裁决的固定工作量。 / Fixed workloads for ordered entity decisions.
 use super::super::{
     PlayRequest, WorldConfig,
     entity_phase_bench::{process_counters, quantile_ms},
@@ -404,6 +404,17 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
         assert_eq!((hurt, death), (0, 0));
     }
     if mode >= 4 {
+        if mix && ticks >= 300 {
+            let required = match mode {
+                4 if scene == "drops" => 0..4,
+                5 if scene == "blast" => 4..7,
+                6 => 7..9,
+                _ => 0..0,
+            };
+            for i in required {
+                assert!(EVENTS[i].load(Relaxed) > 0, "missing event {}", KINDS[i]);
+            }
+        }
         println!("events={:?}", EVENTS.each_ref().map(|n| n.load(Relaxed)));
     }
     assert_eq!(precise_ticks, 0);

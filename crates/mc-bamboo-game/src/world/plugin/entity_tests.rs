@@ -590,8 +590,9 @@ mod event_sequence {
     fn ordered_entity_callbacks_and_serial_replay() {
         let exact = sequence(0);
         assert_eq!(exact, sequence(4));
-        assert_eq!(player_melee_commits(true), 0);
-        assert!(player_melee_commits(false) > 0);
+        let parallel = player_melee_commits(false);
+        assert!(parallel > 0);
+        assert_eq!(player_melee_commits(true), parallel);
         // 直接驱动串行重跑命令，使自伤和判死来自该命令内部。 / Exercise detached self-damage during the serial replay itself.
         use mc_bamboo_blocks::entity::ctx::{self, Command, ThrottlePlan};
         let mut h = scene(4);

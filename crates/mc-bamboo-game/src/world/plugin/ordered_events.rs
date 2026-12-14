@@ -373,3 +373,194 @@ mod impact {
         }
     }
 }
+
+mod lifecycle {
+    use super::*;
+    use mc_bamboo_blocks::entity::EntityKind;
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{blocks, registries::entity_type};
+    listener!(ENTITY_SPAWN, ENTITY_REMOVE);
+
+    fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::EntitySpawn(x) => (
+                x.subject,
+                x.reason.into(),
+                x.reason == abi::SPAWN_CONVERSION,
+            ),
+            EventData::EntityRemove(x) => {
+                if x.subject.entity_type == entity_type::TNT {
+                    assert!(x.subject.location.y < -38.5);
+                }
+                (x.subject, x.reason.into(), false)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        run(h, workers, mode, trace);
+        if workers == 4 && mode == Mode::Check {
+            let mut plain = Harness::new_with_island_threads(2, false, 0);
+            plain.ensure_loaded(&[ChunkPos::new(0, 0)]);
+            if let Some(session) = plain.world.plugins.take() {
+                session.hooks.disable();
+            }
+            let r = plain.region();
+            r.hook_mask = 0;
+            r.extended_hooks = Default::default();
+            r.plugins = None;
+            r.entities.hooks = Default::default();
+            r.entities.set_entity_seeds(1234);
+            run(&mut plain, workers, Mode::Disable, &Mutex::new(Vec::new()));
+            let state = |h: &mut Harness| {
+                let r = h.region();
+                (
+                    r.entities.iter().collect::<Vec<_>>(),
+                    r.random.source().seed(),
+                    r.entities.next_entity_seed(),
+                )
+            };
+            assert_eq!(state(h), state(&mut plain));
+            plain.shut_down();
+        }
+    }
+
+    fn run(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        h.world
+            .master
+            .global
+            .set_difficulty(crate::world_state::Difficulty::Normal);
+        h.world.publish_global();
+        let r = h.region();
+        r.random.source().set_seed(42);
+        let hooks = std::mem::take(&mut r.entities.hooks);
+        let mut tadpole = Entity::by_mob_type(MobType::Tadpole, Vec3::new(2.5, -59., 1.5));
+        tadpole.with_mob(|_, m| m.tadpole_age = 23999);
+        let original = r.entities.spawn(tadpole);
+        let uuid = r.entities.get(original).unwrap().uuid;
+        let rider = r.entities.spawn(Entity::cow(Vec3::new(2.5, -58., 1.5)));
+        {
+            let (mut level, ticks) = r.entity_level();
+            assert!(World::new(&mut level, ticks).start_riding_with_limit(rider, original, 1));
+        }
+        for y in -59..=-57 {
+            r.chunks.set_block(BlockPos::new(6, y, 1), blocks::WATER);
+        }
+        let mut husk = Entity::by_mob_type(MobType::Husk, Vec3::new(6.5, -59., 1.5));
+        husk.with_mob(|_, m| m.drown_conversion.start(0));
+        let husk = r.entities.spawn(husk);
+        let mut cube = Entity::by_mob_type(MobType::Slime, Vec3::new(10.5, -59., 2.5));
+        cube.with_mob(|_, m| {
+            m.cube.size = 4;
+            m.health = 0.;
+            m.dead = true;
+            m.death_time = 19;
+        });
+        let cube = r.entities.spawn(cube);
+        let mut dying = Entity::cow(Vec3::new(1.5, -59., 9.5));
+        dying.with_mob(|_, m| {
+            m.health = 0.;
+            m.dead = true;
+            m.death_time = 19;
+        });
+        let dying = r.entities.spawn(dying);
+        let mut tnt = Entity::primed_tnt(Vec3::new(11.5, -38.5, 13.5), 0.);
+        tnt.delta = Vec3::default();
+        let EntityKind::Tnt(data) = &mut tnt.kind else {
+            unreachable!()
+        };
+        data.fuse = 1;
+        let source = r.entities.spawn(tnt);
+        r.chunks.set_block(BlockPos::new(12, -39, 13), blocks::TNT);
+        r.entities.hooks = hooks;
+
+        assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        let veto = mode == Mode::Veto;
+        for id in [source, cube, dying] {
+            assert!(r.entities.get(id).is_none());
+        }
+        for id in [original, husk] {
+            assert_eq!(r.entities.get(id).is_some(), veto, "source {id}");
+        }
+        assert_eq!(r.entities.uid_by_uuid(&uuid), veto.then_some(original));
+        let parent = if veto { original } else { source + 1 };
+        assert_eq!(r.entities.get(rider).unwrap().vehicle, Some(parent));
+        assert!(r.entities.get(parent).unwrap().passengers.contains(&rider));
+        if !veto {
+            assert_eq!(
+                r.entities
+                    .get(source + 1)
+                    .unwrap()
+                    .kind
+                    .mob()
+                    .unwrap()
+                    .mob_type,
+                MobType::Frog
+            );
+            assert_eq!(
+                r.entities
+                    .get(source + 2)
+                    .unwrap()
+                    .kind
+                    .mob()
+                    .unwrap()
+                    .mob_type,
+                MobType::Zombie
+            );
+        }
+        let chained = r
+            .entities
+            .iter()
+            .find(|e| matches!(e.kind, EntityKind::Tnt(_)))
+            .unwrap()
+            .id;
+        assert!((source + 5..=source + 7).contains(&chained));
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        let calls = trace.lock().unwrap();
+        let removed = |uid: i32| {
+            calls
+                .iter()
+                .filter(|e| e.0 == abi::ENTITY_REMOVE && e.1 == uid as u64 + 1)
+                .map(|e| e.2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(removed(source), [i32::from(abi::REMOVE_OTHER)]);
+        for id in [cube, dying] {
+            assert_eq!(removed(id), [i32::from(abi::REMOVE_DEATH)]);
+        }
+        for id in [original, husk] {
+            if veto {
+                assert!(removed(id).is_empty());
+            } else {
+                assert_eq!(removed(id), [i32::from(abi::REMOVE_CONVERSION)]);
+            }
+        }
+        let admissions = calls
+            .iter()
+            .filter(|e| e.0 == abi::ENTITY_SPAWN)
+            .map(|e| e.1 as i32 - 1)
+            .collect::<Vec<_>>();
+        assert_eq!(admissions, (source + 1..=chained).collect::<Vec<_>>());
+        for id in source + 1..chained {
+            assert_eq!(r.entities.get(id).is_none(), veto);
+        }
+        let index = |kind, uid: i32| {
+            calls
+                .iter()
+                .position(|e| e.0 == kind && e.1 == uid as u64 + 1)
+                .unwrap()
+        };
+        if !veto {
+            assert!(index(abi::ENTITY_SPAWN, source + 1) < index(abi::ENTITY_REMOVE, original));
+            assert!(index(abi::ENTITY_SPAWN, source + 2) < index(abi::ENTITY_REMOVE, husk));
+        }
+        assert!(index(abi::ENTITY_SPAWN, chained - 1) < index(abi::ENTITY_REMOVE, cube));
+        assert_eq!(
+            index(abi::ENTITY_REMOVE, source) < index(abi::ENTITY_SPAWN, chained),
+            workers > 0
+        );
+    }
+}

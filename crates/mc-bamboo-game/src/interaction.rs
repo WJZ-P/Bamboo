@@ -218,36 +218,59 @@ pub(crate) fn run_entity_ticks_with_mode(
     Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
     bool,
 ) {
-    use mc_bamboo_plugin::abi::{ORDERED_ENTITY_EVENTS, PRECISE_ENTITY_EVENTS};
-    let active = region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_ENTITY_EVENTS);
-    if active != 0 || region.extended_hooks.requires_entity_scope() {
-        let mut hooks = region.entities.hooks.clone();
-        if entity_threads == 0
-            || active & PRECISE_ENTITY_EVENTS != 0
-            || region.extended_hooks.requires_precise()
-        {
-            return (
-                hooks.scope(|| run_owned_entity_ticks::<false>(0, region, pool)),
-                true,
-            );
-        }
-        use mc_bamboo_blocks::entity::hooks::{DROP_ITEM, ORDERED_COMPUTE};
-        hooks.mask &= ORDERED_COMPUTE | DROP_ITEM;
-        if hooks.mask & ORDERED_COMPUTE == 0 {
-            return (
-                hooks.scope(|| run_owned_entity_ticks::<false>(entity_threads, region, pool)),
-                false,
-            );
-        }
-        return (
-            hooks.scope(|| run_owned_entity_ticks::<true>(entity_threads, region, pool)),
-            false,
-        );
+    use mc_bamboo_plugin::abi::{
+        ENTITY_TABLE_EVENTS, ORDERED_ENTITY_EVENTS, PRECISE_ENTITY_EVENTS,
+    };
+    if region.hook_mask & (PRECISE_ENTITY_EVENTS | ORDERED_ENTITY_EVENTS | ENTITY_TABLE_EVENTS) != 0
+        || region.extended_hooks.requires_entity_scope()
+    {
+        return run_listened_entity_ticks(entity_threads, region, pool);
     }
     (
         run_owned_entity_ticks::<false>(entity_threads, region, pool),
         entity_threads == 0,
     )
+}
+
+#[inline(never)]
+fn run_listened_entity_ticks(
+    entity_threads: usize,
+    region: &mut Region,
+    pool: Option<&mc_bamboo_blocks::entity::parallel::WorkerPool>,
+) -> (
+    Vec<mc_bamboo_blocks::entity::minecart::CommandActivation>,
+    bool,
+) {
+    use mc_bamboo_blocks::entity::hooks::{DROP_ITEM, ORDERED_COMPUTE};
+    if entity_threads == 0
+        || region.hook_mask & mc_bamboo_plugin::abi::PRECISE_ENTITY_EVENTS != 0
+        || region.extended_hooks.requires_precise()
+    {
+        let hooks = region.entities.hooks.clone();
+        return (
+            hooks.scope(|| run_owned_entity_ticks::<false>(0, region, pool)),
+            true,
+        );
+    }
+    // 27、28 从实体表分发。算阶段的转化须照常排队，不能在私有行上接纳替身。
+    // Admission and removal use the live table. Compute must still queue conversions.
+    let mask = region.entities.hooks.mask & (ORDERED_COMPUTE | DROP_ITEM);
+    if mask == 0 {
+        return (
+            run_owned_entity_ticks::<false>(entity_threads, region, pool),
+            false,
+        );
+    }
+    let mut hooks = region.entities.hooks.clone();
+    hooks.mask = mask;
+    let effects = hooks.scope(|| {
+        if mask & ORDERED_COMPUTE == 0 {
+            run_owned_entity_ticks::<false>(entity_threads, region, pool)
+        } else {
+            run_owned_entity_ticks::<true>(entity_threads, region, pool)
+        }
+    });
+    (effects, false)
 }
 
 fn run_owned_entity_ticks<const ORDERED: bool>(

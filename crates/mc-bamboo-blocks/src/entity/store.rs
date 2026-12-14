@@ -3451,6 +3451,10 @@ impl EntityStore {
                 super::hooks::EntityEvent::Remove(reason),
             );
         }
+        self.remove_after_notification(uid);
+    }
+
+    pub(crate) fn remove_after_notification(&mut self, uid: EntityUid) {
         if self.track_score_removals
             && let Some(public) = self.public_at(uid)
         {
@@ -4095,13 +4099,19 @@ impl EntityStore {
     }
 
     /// 通知持岛者借出的行已经永久离场。 / Notify the owner of a detached row's final removal.
+    #[inline]
     pub fn notify_removed(&self, entity: &Entity) {
         if self.hooks.mask & super::hooks::REMOVE != 0 {
-            self.hooks.notify(
-                super::hooks::Subject::of(entity, entity.kind.entity_type()),
-                super::hooks::EntityEvent::Remove(super::hooks::removal_reason(entity)),
-            );
+            self.report_departure(entity);
         }
+    }
+
+    #[cold]
+    fn report_departure(&self, entity: &Entity) {
+        self.hooks.notify(
+            super::hooks::Subject::of(entity, entity.kind.entity_type()),
+            super::hooks::EntityEvent::Remove(super::hooks::removal_reason(entity)),
+        );
     }
 
     /// 实体这一拍被丢弃时，把它身上攒下的事件留给同步层。
@@ -4111,6 +4121,10 @@ impl EntityStore {
         if entity.removed {
             self.notify_removed(entity);
         }
+        self.keep_final_events(entity);
+    }
+
+    pub(crate) fn keep_final_events(&mut self, entity: &Entity) {
         if entity.removed
             && matches!(&entity.kind, EntityKind::Egg(egg) if egg.kind == super::thrown_egg::ThrowableKind::EnderPearl)
         {

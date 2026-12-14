@@ -177,6 +177,9 @@ pub const fn supports_minor(host: u16, required: u16) -> bool {
 /// 并行计算中由持岛线程同步答复的事件。 / Events answered by the island during parallel compute.
 pub const ORDERED_DAMAGE_EVENTS: u128 = (1 << ENTITY_HURT) | (1 << ENTITY_DEATH);
 
+/// 在持岛线程通过实体表裁决。 / Decisions through the live table on the owner.
+pub const ENTITY_TABLE_EVENTS: u128 = (1 << ENTITY_REMOVE) | (1 << ENTITY_SPAWN);
+
 /// 并行驱动中需绑定的低区监听。 / Low listeners bound during parallel ticks.
 pub const ORDERED_ENTITY_EVENTS: u128 = ORDERED_DAMAGE_EVENTS
     | (1 << PROJECTILE_HIT)
@@ -190,9 +193,7 @@ pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_POTION_EFFECT - 128))
     | (1 << (ENTITY_DROP_ITEM - 128));
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
-pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_REMOVE)
-    | (1 << ENTITY_SPAWN)
-    | (1 << ENTITY_TAME)
+pub const PRECISE_ENTITY_EVENTS: u128 = (1 << ENTITY_TAME)
     | (1 << ENTITY_BREED)
     | (1 << TARGET_CHANGE)
     | (1 << ENTITY_RIDE)

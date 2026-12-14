@@ -326,16 +326,18 @@ fn ordered_damage_fallback_mask() {
     let mut h = Harness::new_with_island_threads(2, false, 0);
     let r = h.region();
     r.extended_hooks = Default::default();
-    assert_eq!(
-        abi::ORDERED_ENTITY_EVENTS,
-        (1 << 29) | (1 << 30) | (1 << 44) | (1 << 103) | (1 << 111) | (1 << 114)
-    );
-    assert_eq!(abi::ORDERED_EXTENDED_EVENTS, 7 << 16);
-    for kind in 1..128 {
-        let precise = matches!(
-            kind,
-            27 | 28 | 42 | 43 | 45 | 46 | 100 | 109 | 110 | 112 | 113
+    for kind in 0..128 {
+        assert_eq!(
+            abi::ENTITY_TABLE_EVENTS & (1 << kind) != 0,
+            matches!(kind, 27 | 28),
+            "table event {kind}"
         );
+        assert_eq!(
+            abi::ORDERED_ENTITY_EVENTS & (1 << kind) != 0,
+            matches!(kind, 29 | 30 | 44 | 103 | 111 | 114),
+            "ordered event {kind}"
+        );
+        let precise = matches!(kind, 42 | 43 | 45 | 46 | 100 | 109 | 110 | 112 | 113);
         r.hook_mask = abi::ORDERED_DAMAGE_EVENTS | (1 << kind);
         assert_eq!(
             run_entity_ticks_with_mode(4, r, None).1,
@@ -344,6 +346,11 @@ fn ordered_damage_fallback_mask() {
         );
     }
     for kind in 128..256 {
+        assert_eq!(
+            abi::ORDERED_EXTENDED_EVENTS & (1 << (kind - 128)) != 0,
+            matches!(kind, 144..=146),
+            "ordered event {kind}"
+        );
         assert_eq!(
             abi::PRECISE_EXTENDED_EVENTS & (1 << (kind - 128)) != 0,
             matches!(kind,143|147..=148|157..=161|163..=173|176),

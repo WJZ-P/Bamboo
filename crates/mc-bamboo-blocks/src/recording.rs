@@ -2158,6 +2158,17 @@ impl LevelEntities for Recording<'_> {
         self.level.for_each_entity_of_types_in(area, types, visit);
     }
 
+    fn remove_computed_entity(&mut self, entity: &Entity) {
+        self.note_entities(8);
+        self.write(Write::Effect(stable_hash(&(8_u8, entity.id))));
+        self.level.remove_computed_entity(entity);
+    }
+
+    fn keep_final_entity_events(&mut self, entity: &Entity) {
+        self.note_entities(15);
+        self.level.keep_final_entity_events(entity);
+    }
+
     fn keep_departed_mob_events(&mut self, entity: &Entity) {
         self.note_entities(15);
         self.level.keep_departed_mob_events(entity);
