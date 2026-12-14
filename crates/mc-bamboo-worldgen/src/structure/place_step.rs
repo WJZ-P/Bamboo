@@ -728,7 +728,7 @@ fn place_single_pool_element(
     let Some(location) = element.location() else {
         return Ok(());
     };
-    let template = StructureTemplate::load(location)?;
+    let template = StructureTemplate::load_cached(location)?;
     let configured = match element {
         jigsaw::PoolElement::Single { processors, .. } => match processors {
             // `processor_list` 注册表键带 `minecraft:` 前缀，解析器保留原名；
@@ -739,21 +739,14 @@ fn place_single_pool_element(
             ProcessorListRef::Named(name) => inputs
                 .processor_lists
                 .get(name.as_str())
-                .map(|v| v.to_vec())
                 .unwrap_or_default(),
-            ProcessorListRef::Inline(processors) => processors.clone(),
+            ProcessorListRef::Inline(processors) => processors.as_slice(),
         },
-        _ => Vec::new(),
+        _ => &[],
     };
     // `SinglePoolElement.getSettings` 的 processor 链（含 legacy 的 pop-then-append）。
-    let chain = jigsaw::place::assemble_processors(element, &configured, inputs.keep_jigsaws)
+    let chain = jigsaw::place::assemble_processors(element, configured, inputs.keep_jigsaws)
         .unwrap_or_default();
-    // processor 只读世界当前状态，先拷一份快照，让 `place_piece` 独占可变 `world`。
-    // Processors only read the pre-placement world; snapshot it so `place_piece`
-    // can take the mutable borrow.
-    let level = FeatureProcessorLevel {
-        view: world.snapshot_view(),
-    };
     let settings = ProcessorPlaceSettings {
         piece_position: inputs.position,
         reference_pos: inputs.reference,
@@ -775,18 +768,16 @@ fn place_single_pool_element(
     // Vanilla's `StructureTemplate.placeInWorld` draws `nextLong()` from the same
     // `WorldgenRandom` handed to `StructureStart.placeInChunk`. A separate `bare`
     // source shifts the random stream for every later `FeaturePoolElement`.
-    let placed = jigsaw::place::place_piece(
+    let prepared = jigsaw::place::prepare_piece(
         &template,
         inputs.position,
         &chain,
-        &level,
+        &FeatureProcessorLevel { view: world },
         settings,
         0,
         inputs.rotation,
-        inputs.random.source(),
-        Some(inputs.random),
-        world,
     )?;
+    let placed = prepared.write(inputs.random.source(), Some(inputs.random), world)?;
     // 模板实体（村民、堡垒遗迹的猪灵 / 疣猪兽……）随放置交出去；创建实体、`finalizeSpawn`
     // 和归属区块由调用方按 `PlacedEntity` 做。
     // Template entities (villagers, bastion piglins / hoglins, ...) are handed out with
@@ -1242,26 +1233,13 @@ impl PieceLevel for FeaturePieceLevel<'_, '_> {
 ///
 /// `FeatureWorld` as `ProcessorLevel`: template processors read world blocks, tags
 /// and heightmaps.
-struct FeatureProcessorLevel {
-    view: FeatureWorldView,
+struct FeatureProcessorLevel<'a, 'w> {
+    view: &'a FeatureWorld<'w>,
 }
 
-/// processor 只读的 3×3 方块/高度图快照（写由 `place_piece` 直接落在 `FeatureWorld`）。
-///
-/// Read-only 3x3 block/heightmap snapshot for processors; writes go straight to
-/// `FeatureWorld` through `place_piece`.
-struct FeatureWorldView {
-    center_x: i32,
-    center_z: i32,
-    min_y: i32,
-    height: i32,
-    blocks: [Vec<Vec<u32>>; 9],
-    heights: [crate::feature::Heightmaps; 9],
-}
-
-impl processor_apply::ProcessorLevel for FeatureProcessorLevel {
+impl processor_apply::ProcessorLevel for FeatureProcessorLevel<'_, '_> {
     fn block_state(&self, pos: (i32, i32, i32)) -> BlockStateSpec {
-        let state = view_get_block(&self.view, pos.0, pos.1, pos.2);
+        let state = view_get_block(self.view, pos.0, pos.1, pos.2);
         BlockStateSpec::parse_str(
             mc_bamboo_data::block_of_state(state)
                 .map(|block| block.name)
@@ -1296,27 +1274,13 @@ impl processor_apply::ProcessorLevel for FeatureProcessorLevel {
             "OCEAN_FLOOR" => HeightmapKind::OceanFloor,
             _ => return None,
         };
-        Some(view_get_height(&self.view, kind, x, z))
+        Some(view_get_height(self.view, kind, x, z))
     }
 }
 
-impl FeatureWorld<'_> {
-    /// 给 processor 链建一份只读快照（见 [`FeatureWorldView`]）。
-    ///
-    /// Snapshot the world for the processor chain (see `FeatureWorldView`).
-    fn snapshot_view(&self) -> FeatureWorldView {
-        FeatureWorldView {
-            center_x: self.center_x,
-            center_z: self.center_z,
-            min_y: self.min_y,
-            height: self.height,
-            blocks: self.blocks.clone(),
-            heights: self.heights,
-        }
-    }
-}
-
-fn view_index(view: &FeatureWorldView, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
+// 保持原快照的 3×3 边界，不访问实时世界或外圈回退值。
+// Keep the original 3×3 snapshot bounds without consulting the live world or fallbacks.
+fn view_index(view: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> Option<(usize, usize)> {
     if y < view.min_y || y >= view.min_y + view.height {
         return None;
     }
@@ -1331,13 +1295,13 @@ fn view_index(view: &FeatureWorldView, x: i32, y: i32, z: i32) -> Option<(usize,
     Some((index, local_y * 256 + local))
 }
 
-fn view_get_block(view: &FeatureWorldView, x: i32, y: i32, z: i32) -> u32 {
+fn view_get_block(view: &FeatureWorld<'_>, x: i32, y: i32, z: i32) -> u32 {
     view_index(view, x, y, z)
         .map(|(chunk, index)| view.blocks[chunk][index / 256][index % 256])
         .unwrap_or(mc_bamboo_data::blocks::AIR)
 }
 
-fn view_get_height(view: &FeatureWorldView, kind: HeightmapKind, x: i32, z: i32) -> i32 {
+fn view_get_height(view: &FeatureWorld<'_>, kind: HeightmapKind, x: i32, z: i32) -> i32 {
     let dx = (x >> 4) - view.center_x;
     let dz = (z >> 4) - view.center_z;
     if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dz) {
@@ -1412,6 +1376,22 @@ mod tests {
         let placement = StructurePlacement::with_lists(Vec::new(), Cow::Borrowed(&lists), 0);
         assert!(std::ptr::eq(&*placement.processor_lists, &lists));
         assert_eq!(placement.processor_lists.get("empty").unwrap().len(), 0);
+    }
+
+    #[test]
+    fn processor_view_reads_current_cells_and_stops_at_the_snapshot_edge() {
+        use mc_bamboo_data::blocks;
+        use processor_apply::ProcessorLevel;
+        let mut input = feature_chunks_stub(-1, 2);
+        input.blocks[0] = vec![vec![blocks::AIR; 256]];
+        input.heights[0].world_surface_wg[15] = 12;
+        let mut world = FeatureWorld::new(&input, 63, 0).unwrap();
+        world.blocks[0][0][15] = blocks::STONE;
+        let level = FeatureProcessorLevel { view: &world };
+        assert_eq!(level.block_state((-32, -64, 31)).name, "minecraft:stone");
+        assert_eq!(level.block_state((-33, -64, 31)).name, "minecraft:air");
+        assert_eq!(level.height("WORLD_SURFACE_WG", -32, 31), Some(13));
+        assert_eq!(level.height("WORLD_SURFACE_WG", -33, 31), Some(-64));
     }
 
     #[test]

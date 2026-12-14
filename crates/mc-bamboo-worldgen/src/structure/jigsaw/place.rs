@@ -986,18 +986,40 @@ pub fn place_piece<L: ProcessorLevel>(
     worldgen_random: Option<&crate::random::WorldgenRandom>,
     world: &mut impl BlockWriter,
 ) -> Result<PlacedBlocks, String> {
-    // `settings.getBoundingBox()`：`None` 时官方不过滤（`boundingBox == null`），
-    // 这里用一个「无限」盒表示同样的语义。
-    // `settings.getBoundingBox()`; `None` means no filtering in vanilla, represented here by
-    // an unbounded box.
-    let chunk_bb = settings.chunk_bb.unwrap_or(crate::structure::BoundingBox {
-        min_x: i32::MIN,
-        min_y: i32::MIN,
-        min_z: i32::MIN,
-        max_x: i32::MAX,
-        max_y: i32::MAX,
-        max_z: i32::MAX,
-    });
+    prepare_piece(
+        template,
+        piece_position,
+        processors,
+        level,
+        settings,
+        mirror,
+        rotation,
+    )?
+    .write(random, worldgen_random, world)
+}
+
+/// 处理器已读完放置前的世界。保留处理结果，允许写回同一个世界。
+/// Processors are done reading. Only their outputs need to survive until the write.
+pub(crate) struct PreparedPiece<'a> {
+    template: &'a StructureTemplate,
+    piece_position: (i32, i32, i32),
+    chunk_bb: Option<crate::structure::BoundingBox>,
+    mirror: u32,
+    rotation: u32,
+    blocks: Vec<PlaceBlock>,
+}
+
+/// 和放置共用同一条处理器链，返回值不借用世界。
+/// Use the same processor chain as placement without retaining a borrow of the world.
+pub(crate) fn prepare_piece<'a>(
+    template: &'a StructureTemplate,
+    piece_position: (i32, i32, i32),
+    processors: &[Processor],
+    level: &impl ProcessorLevel,
+    settings: PlaceSettings<'_>,
+    mirror: u32,
+    rotation: u32,
+) -> Result<PreparedPiece<'a>, String> {
     // `settings.getRandomPalette(palettes, position)`：按世界位置选调色板。
     // `settings.getRandomPalette(palettes, position)`: palette picked by world position.
     let palette_index = template
@@ -1018,35 +1040,69 @@ pub fn place_piece<L: ProcessorLevel>(
             // processor 会改写状态但保留 nbt，所以直接用处理后的方块上的 nbt。
             // Processors rewrite the state but keep the nbt, so take it from the processed
             // block.
-            nbt: block.nbt.clone(),
+            nbt: block.nbt,
             pos: block.world_pos,
             state: block.state,
         })
         .collect();
-    let mut placed = place_processed(
-        &place,
-        chunk_bb,
-        mirror,
-        rotation,
-        random,
-        worldgen_random,
-        world,
-    )?;
-    // `if (!settings.isIgnoreEntities()) placeEntities(...)`。`SinglePoolElement.getSettings`
-    // 里 `setIgnoreEntities(false)`，所以 jigsaw 结构件照官方都要放实体。`finalizeEntities`
-    // 只影响 `Mob.finalizeSpawn`，那属于实体系统，这里交给调用方。
-    // `placeEntities` runs unless entities are ignored; `SinglePoolElement.getSettings` sets
-    // `setIgnoreEntities(false)`, so jigsaw pieces always place them. `finalizeEntities` only
-    // gates `Mob.finalizeSpawn`, which belongs to the entity system and stays with the
-    // caller.
-    placed.entities = place_entities(
+    Ok(PreparedPiece {
         template,
         piece_position,
+        chunk_bb: settings.chunk_bb,
         mirror,
         rotation,
-        settings.chunk_bb,
-    );
-    Ok(placed)
+        blocks: place,
+    })
+}
+
+impl PreparedPiece<'_> {
+    /// 按处理后的顺序写方块，再放实体。
+    /// Write the processed blocks in order, then place entities.
+    pub(crate) fn write(
+        self,
+        random: &crate::random::Random,
+        worldgen_random: Option<&crate::random::WorldgenRandom>,
+        world: &mut impl BlockWriter,
+    ) -> Result<PlacedBlocks, String> {
+        let Self {
+            template,
+            piece_position,
+            chunk_bb: bounds,
+            mirror,
+            rotation,
+            blocks: place,
+        } = self;
+        // `settings.getBoundingBox()`：`None` 时官方不过滤（`boundingBox == null`），
+        // 这里用一个「无限」盒表示同样的语义。
+        // `settings.getBoundingBox()`; `None` means no filtering in vanilla, represented here by
+        // an unbounded box.
+        let chunk_bb = bounds.unwrap_or(crate::structure::BoundingBox {
+            min_x: i32::MIN,
+            min_y: i32::MIN,
+            min_z: i32::MIN,
+            max_x: i32::MAX,
+            max_y: i32::MAX,
+            max_z: i32::MAX,
+        });
+        let mut placed = place_processed(
+            &place,
+            chunk_bb,
+            mirror,
+            rotation,
+            random,
+            worldgen_random,
+            world,
+        )?;
+        // `if (!settings.isIgnoreEntities()) placeEntities(...)`。`SinglePoolElement.getSettings`
+        // 里 `setIgnoreEntities(false)`，所以 jigsaw 结构件照官方都要放实体。`finalizeEntities`
+        // 只影响 `Mob.finalizeSpawn`，那属于实体系统，这里交给调用方。
+        // `placeEntities` runs unless entities are ignored; `SinglePoolElement.getSettings` sets
+        // `setIgnoreEntities(false)`, so jigsaw pieces always place them. `finalizeEntities` only
+        // gates `Mob.finalizeSpawn`, which belongs to the entity system and stays with the
+        // caller.
+        placed.entities = place_entities(template, piece_position, mirror, rotation, bounds);
+        Ok(placed)
+    }
 }
 
 /// 供调试与日志用：`minecraft:x` 形式的方块名（不含属性）。
