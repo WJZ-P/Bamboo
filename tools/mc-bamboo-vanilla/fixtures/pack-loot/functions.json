@@ -1,4 +1,6 @@
 [
+  {"name":"text_nbt","item":"minecraft:stone","modifier":{"type":"minecraft:set_name","entity":"this","name":{"entity":"@e[type=minecraft:cow,distance=..10,limit=1]","nbt":"id"}}},
+  {"name":"text_lore","item":"minecraft:stone","modifier":{"type":"minecraft:set_lore","entity":"this","mode":"append","lore":[{"entity":"@e[type=minecraft:cow,distance=..10,limit=1]","nbt":"Health"},{"selector":"@e[type=minecraft:cow,distance=..10,limit=1]"}]}},
   {"name":"tagged_input","item":"minecraft:stick","modifier":{"type":"minecraft:furnace_smelt"}},
   {"name":"cap_count","item":"minecraft:stick","modifier":[{"type":"minecraft:set_count","count":4},{"type":"minecraft:furnace_smelt","use_input_count":true}]},
   {"name":"ignore_input_count","item":"minecraft:stick","modifier":[{"type":"minecraft:set_count","count":4},{"type":"minecraft:furnace_smelt","use_input_count":false}]},
@@ -51,5 +53,7 @@
   {"name":"sight_vehicle","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"vehicle":{"entity_type":"minecraft:pig"}}}}}},"player":true},
   {"name":"sight_target","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"targeted_entity":{"entity_type":"minecraft:pig"}}}}}},"player":true},
   {"name":"sight_passenger","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"vehicle":{"passenger":{"entity_type":"minecraft:cow"}}}}}}},"player":true},
-  {"name":"sight_negative","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"vehicle":{"passenger":{"entity_type":"minecraft:pig"}}}}}}},"player":true}
+  {"name":"sight_negative","item":"minecraft:stone","modifier":{"type":"minecraft:set_count","count":5,"condition":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"vehicle":{"passenger":{"entity_type":"minecraft:pig"}}}}}}},"player":true},
+  {"name":"text_selection","item":"minecraft:stone","modifier":{"type":"minecraft:set_name","entity":"this","name":{"selector":"@e[type=minecraft:cow,distance=..10,limit=1]"}}},
+  {"name":"text_missing","item":"minecraft:stone","modifier":{"type":"minecraft:set_name","entity":"this","name":{"selector":"@e[type=minecraft:bee,distance=..10]"}}}
 ]

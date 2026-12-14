@@ -103,6 +103,7 @@ pub fn with_packs<T>(
         .entities
         .spawn(Entity::by_mob_type(MobType::Pig, Vec3::new(0.0, 0.0, 3.0)));
     let mut cow = Entity::cow(Vec3::new(0.0, 1.0, 3.0));
+    cow.set_uuid(100u128.to_be_bytes());
     cow.vehicle = Some(pig);
     cow.with_mob(|_, mob| mob.target = Some(pig));
     let cow = region.entities.spawn(cow);
@@ -120,7 +121,7 @@ pub fn with_packs<T>(
     let recipes = region.global.data.recipe_source();
     Ok(evaluate(
         &ChunkLevel::new(&region.chunks, &region.global, region.facts)
-            .with_players(&region.players),
+            .with_entities(&region.players, &region.entities),
         &recipes,
         views,
     ))

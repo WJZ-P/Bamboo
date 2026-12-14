@@ -176,8 +176,8 @@ fn next_query(region: &Region, request: &OpenChest, prepared: &ChestMaps) -> Opt
         missing.borrow_mut().get_or_insert(query);
         None
     };
-    let mut level =
-        ChunkLevel::new(&region.chunks, &region.global, region.facts).with_players(&region.players);
+    let mut level = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
     level.explorer = Some(&capture);
     for (pos, loot, table, slots) in tables {
         if loot.seed == 0 && table.random_sequence().is_none() {

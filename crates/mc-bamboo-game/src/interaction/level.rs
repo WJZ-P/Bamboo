@@ -780,7 +780,7 @@ impl Level for RegionLevel<'_> {
         };
         let level =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         params.this_entity = Some(mc_bamboo_loot::EntityView::new(mob_type.entity_type()));
@@ -890,7 +890,7 @@ impl Level for RegionLevel<'_> {
         let seed = self.world_seed.wrapping_add(low.pack());
         let level =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         let Ok(stacks) = table.get_random_items_with_seed(
@@ -917,7 +917,7 @@ impl Level for RegionLevel<'_> {
         };
         let level =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
@@ -1002,7 +1002,7 @@ impl Level for RegionLevel<'_> {
             ));
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         params.level = Some(&view);
         params.tool = Some(game_stack_to_loot(key));
         params.this_entity = Some(
@@ -1041,7 +1041,7 @@ impl Level for RegionLevel<'_> {
         });
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(mc_bamboo_loot::Position::new(
@@ -2243,6 +2243,7 @@ impl Level for RegionLevel<'_> {
         }
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
+                entities: self.entities,
                 player: None,
                 luck: 0.0,
                 explorer: None,
@@ -2374,7 +2375,7 @@ impl Level for RegionLevel<'_> {
         };
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(loot_position(mc_bamboo_blocks::world::block_center_public(
@@ -2544,7 +2545,7 @@ impl Level for RegionLevel<'_> {
         victim.is_captain = loot.captain;
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::EntityDeathParams {
             entity: victim,
             origin: loot_position(origin),
@@ -2594,7 +2595,7 @@ impl Level for RegionLevel<'_> {
             let at = mc_bamboo_core::BlockPos::containing(origin);
             let view =
                 crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                    .with_players(&self.players);
+                    .with_entities(&self.players, self.entities);
             let block = mc_bamboo_loot::BlockDropParams {
                 state: carried,
                 pos: (at.x, at.y, at.z),

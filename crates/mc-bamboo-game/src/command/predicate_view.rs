@@ -639,6 +639,7 @@ impl CommandLevel<'_> {
             &self.region.global,
             self.region.facts,
         )
+        .with_entities(&self.region.players, &self.region.entities)
     }
 }
 

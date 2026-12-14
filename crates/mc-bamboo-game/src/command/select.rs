@@ -27,6 +27,8 @@ use crate::{
 
 pub(crate) use source::Entity as Target;
 
+pub(crate) mod loot;
+
 /// 官方 `EntityArgument.getPlayers`：空结果是 `argument.entity.notfound.player`。
 ///
 /// Official `EntityArgument.getPlayers`: an empty result is `argument.entity.notfound.player`.

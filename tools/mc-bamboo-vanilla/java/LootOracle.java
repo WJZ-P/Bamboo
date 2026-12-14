@@ -279,6 +279,7 @@ public final class LootOracle {
         Entity cow = world.entityType("cow").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
         var mount = world.entityType("pig").create(world.level, new EntitySpawnRequest(EntitySpawnReason.TRIGGERED, true));
         cow.setPos(0, 1, 3);
+        cow.setUUID(new UUID(0, 100));
         mount.setPos(0, 0, 3);
         setField(Entity.class, cow, "vehicle", mount);
         setField(Entity.class, mount, "passengers", com.google.common.collect.ImmutableList.of(cow));
@@ -1530,6 +1531,16 @@ public final class LootOracle {
      */
     private static final class FakeLevel extends ServerLevel {
         java.util.List<Entity> nearby;
+        @Override public <T extends Entity> void getEntities(
+                net.minecraft.world.level.entity.EntityTypeTest<Entity, T> type,
+                net.minecraft.world.phys.AABB box, java.util.function.Predicate<? super T> filter,
+                java.util.List<? super T> output, int limit) {
+            for (Entity entity : nearby) {
+                T match = type.tryCast(entity);
+                if (match != null && box.intersects(match.getBoundingBox()) && filter.test(match)) output.add(match);
+                if (output.size() >= limit) return;
+            }
+        }
         @Override public java.util.List<Entity> getEntities(Entity except, net.minecraft.world.phys.AABB box,
                 java.util.function.Predicate<? super Entity> predicate) {
             if (nearby == null) return super.getEntities(except, box, predicate);

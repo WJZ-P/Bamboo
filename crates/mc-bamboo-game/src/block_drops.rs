@@ -41,8 +41,8 @@ pub(crate) fn drop_broken_block(
         .players
         .get(&player)
         .map(|player| crate::interaction::level::player_loot_view(region, player));
-    let view =
-        ChunkLevel::new(&region.chunks, &region.global, region.facts).with_players(&region.players);
+    let view = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -266,6 +266,7 @@ pub(crate) type LootPlayers =
 /// 掉落时可读的区块和世界数据。 / Chunk and world data available to drops.
 pub(crate) struct ChunkLevel<'a> {
     pub(crate) players: Option<&'a LootPlayers>,
+    pub(crate) entities: Option<&'a mc_bamboo_blocks::entity::Entities>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -277,8 +278,13 @@ pub(crate) struct ChunkLevel<'a> {
 }
 
 impl<'a> ChunkLevel<'a> {
-    pub(crate) fn with_players(mut self, players: &'a LootPlayers) -> Self {
+    pub(crate) fn with_entities(
+        mut self,
+        players: &'a LootPlayers,
+        entities: &'a mc_bamboo_blocks::entity::Entities,
+    ) -> Self {
         self.players = Some(players);
+        self.entities = Some(entities);
         self
     }
 
@@ -292,6 +298,7 @@ impl<'a> ChunkLevel<'a> {
             weather: global.block_weather,
             global: Some(global),
             players: None,
+            entities: None,
             explorer: None,
             dimension: dimension.key,
         }
@@ -314,7 +321,7 @@ impl LevelView for ChunkLevel<'_> {
         let Some(source) = source else {
             return Some(lines.to_vec());
         };
-        Some(text::resolve(self.global?, source, lines))
+        Some(text::resolve(self, self.global?, source, lines))
     }
 
     fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
@@ -450,7 +457,7 @@ mod tests {
         region.global.end_clock.total_ticks = 17;
         region.global.sky_darken = 11;
         let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts)
-            .with_players(&region.players);
+            .with_entities(&region.players, &region.entities);
         let origin = Some((0, 80, 0));
         assert_eq!(
             drops.environment_attribute("gameplay/sky_light_level", None),

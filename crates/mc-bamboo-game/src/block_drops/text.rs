@@ -8,18 +8,31 @@ use serde_json::{Value, json};
 
 use crate::global::GlobalView;
 
-pub(super) fn resolve(global: &GlobalView, source: &EntityView, lines: &[Value]) -> Vec<Value> {
+pub(super) fn resolve(
+    level: &super::ChunkLevel<'_>,
+    global: &GlobalView,
+    source: &EntityView,
+    lines: &[Value],
+) -> Vec<Value> {
+    let count = std::cell::Cell::new(0);
     lines
         .iter()
-        .map(|line| resolve_part(global, source, line, 0))
+        .map(|line| resolve_part(level, global, source, line, 0, &count))
         .collect()
 }
 
-fn resolve_part(global: &GlobalView, source: &EntityView, line: &Value, depth: u32) -> Value {
+fn resolve_part(
+    level: &super::ChunkLevel<'_>,
+    global: &GlobalView,
+    source: &EntityView,
+    line: &Value,
+    depth: u32,
+    count: &std::cell::Cell<u32>,
+) -> Value {
     if depth > 64 {
         return Value::String(String::new());
     }
-    let child = |part| resolve_part(global, source, part, depth + 1);
+    let child = |part: &Value| resolve_part(level, global, source, part, depth + 1, count);
     if let Value::Array(parts) = line {
         return Value::Array(parts.iter().map(child).collect());
     }
@@ -33,10 +46,24 @@ fn resolve_part(global: &GlobalView, source: &EntityView, line: &Value, depth: u
         }
     }
     let content = if let Some(score) = fields.get("score") {
+        let selected;
         let holder = match score["name"].as_str() {
             Some("*" | "@s") => source.scoreboard_name.as_deref(),
             Some(name) if !name.starts_with('@') => Some(name),
-            _ => return line.clone(),
+            Some(pattern) => {
+                let Some(targets) = level.text_targets(source, pattern) else {
+                    return line.clone();
+                };
+                match targets.as_slice() {
+                    [target] => {
+                        selected = level.text_holder(*target);
+                        selected.as_deref()
+                    }
+                    [] => Some(pattern),
+                    _ => return line.clone(),
+                }
+            }
+            None => return line.clone(),
         };
         result.remove("score");
         holder
@@ -63,25 +90,72 @@ fn resolve_part(global: &GlobalView, source: &EntityView, line: &Value, depth: u
             };
             json!({"translate":format!("entity.{}",name.replace(':',"."))})
         }
+    } else if let Some(pattern) = line["selector"].as_str() {
+        let Some(targets) = level.text_targets(source, pattern) else {
+            return line.clone();
+        };
+        result.remove("selector");
+        let separator = result
+            .remove("separator")
+            .unwrap_or_else(|| json!({"text":", ","color":"gray"}));
+        let mut names = targets
+            .into_iter()
+            .filter_map(|target| level.text_name(target))
+            .map(|name| mc_bamboo_loot::inline_to_json(name.tag(), None));
+        match names.next() {
+            None => json!(""),
+            Some(first) => {
+                let mut extra = Vec::new();
+                for name in names {
+                    extra.push(separator.clone());
+                    extra.push(name);
+                }
+                if extra.is_empty() {
+                    first
+                } else {
+                    extra.insert(0, first);
+                    extra.extend(
+                        result
+                            .remove("extra")
+                            .and_then(|v| v.as_array().cloned())
+                            .unwrap_or_default(),
+                    );
+                    result.insert("extra".into(), Value::Array(extra));
+                    json!("")
+                }
+            }
+        }
     } else if line["nbt"].is_string() {
+        if count.get() > 65_536 {
+            return json!("");
+        }
+        count.set(count.get() + 1);
         let Tag::Compound(entries) = mc_bamboo_loot::json_to_tag(line) else {
             return line.clone();
         };
         let stored;
-        let root = if line["entity"] == "@s" {
-            source.nbt.as_ref()
+        let roots: &[Tag] = if line["entity"] == "@s" {
+            source.nbt.as_slice()
+        } else if let Some(pattern) = line["entity"].as_str() {
+            let Some(targets) = level.text_targets(source, pattern) else {
+                return line.clone();
+            };
+            stored = targets
+                .into_iter()
+                .filter_map(|target| level.text_tag(target))
+                .collect::<Vec<_>>();
+            &stored
         } else if let Some(name) = line["storage"].as_str() {
-            stored = global.command_storage.get(name);
-            Some(&stored)
+            stored = vec![global.command_storage.get(name)];
+            &stored
         } else {
             return line.clone();
         };
         let mut parts = Vec::new();
-        for component in crate::command::text::nbt_parts(
-            &entries,
-            root.map_or(&[][..], std::slice::from_ref),
-            checked_component,
-        ) {
+        for component in crate::command::text::nbt_parts(&entries, roots, |tag| {
+            let resolved = child(&mc_bamboo_loot::inline_to_json(tag, None));
+            checked_component(&mc_bamboo_loot::json_to_tag(&resolved))
+        }) {
             if !parts.is_empty() {
                 parts.push(
                     result
@@ -102,16 +176,30 @@ fn resolve_part(global: &GlobalView, source: &EntityView, line: &Value, depth: u
         ] {
             result.remove(key);
         }
-        parts.extend(
+        // NbtContents 用第一项作根，分隔符和后续各项追加为子项。
+        // NbtContents appends separators and later matches to the first match.
+        let mut parts = parts.into_iter();
+        let mut first = parts.next().unwrap_or_else(|| json!(""));
+        let tail = parts.chain(
             result
                 .remove("extra")
                 .and_then(|v| v.as_array().cloned())
                 .unwrap_or_default(),
         );
-        if !parts.is_empty() {
-            result.insert("extra".to_owned(), Value::Array(parts));
+        for part in tail {
+            if let Value::String(text) = first {
+                first = json!({"text":text});
+            }
+            if let Some(object) = first.as_object_mut()
+                && let Some(extra) = object
+                    .entry("extra")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+            {
+                extra.push(part);
+            }
         }
-        json!("")
+        first
     } else {
         return Value::Object(result);
     };
