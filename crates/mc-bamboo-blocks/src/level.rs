@@ -1706,6 +1706,29 @@ pub trait Level: LevelSideState + LevelEntities {
         self.precipitation_facts(pos)
     }
 
+    /// `tickPrecipitation` 的两份天气事实：同一个群系（取在 `biome_pos`），温度分别看
+    /// `first` 和 `second`。和调两次 [`Self::precipitation_facts_from`] 相同，缺省就是这么做的；
+    /// 真实世界覆盖它，群系只查一次。
+    ///
+    /// The two precipitation facts of `tickPrecipitation`: one biome (taken at
+    /// `biome_pos`), temperatures at `first` and at `second`. Same as two calls of
+    /// [`Self::precipitation_facts_from`], which is the default; real worlds override it
+    /// to look the biome up once.
+    fn precipitation_facts_pair(
+        &self,
+        biome_pos: BlockPos,
+        first: BlockPos,
+        second: BlockPos,
+    ) -> (
+        crate::weather::PrecipitationFacts,
+        crate::weather::PrecipitationFacts,
+    ) {
+        (
+            self.precipitation_facts_from(biome_pos, first),
+            self.precipitation_facts_from(biome_pos, second),
+        )
+    }
+
     /// 这一格的群系注册表 ID，官方 `Level.getBiome(pos)`（八角插值）。自然刷怪的群系表、
     /// 生物按群系挑花色、流浪商人等都读它。没有缺省实现：每个世界都必须说清楚自己的群系，
     /// 夹具显式返回自己的固定群系。

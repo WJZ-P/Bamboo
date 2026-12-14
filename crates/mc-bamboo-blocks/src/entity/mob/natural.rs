@@ -106,6 +106,14 @@ pub struct SpawnState {
     /// 每名玩家每类的计数，`LocalMobCapCalculator.playerMobCounts`；下标和 `players` 对齐。
     /// Per-player per-category counts, indexed like `players`.
     player_counts: Vec<[i32; 8]>,
+    /// 和 `player_counts` 对齐：第 i 位是这名玩家第 i 类已经到了上限。计数一刻之内只增不减，
+    /// 所以位只置不清，和 `player_counts` 一起在 [`Self::add_mob`] 里维护。
+    /// Parallel to `player_counts`: bit i is set once the player's count of category i
+    /// reached its cap. Counts only grow within a tick, so bits are only ever set.
+    full: Vec<u8>,
+    /// 这一刻已经记进来的生物数，[`spawn_for_chunk`] 拿它判断计数变没变。
+    /// Mobs added so far this tick; [`spawn_for_chunk`] uses it to see whether counts moved.
+    added: u32,
     /// 附近玩家和最近距离只读坐标，按原顺序紧排非旁观者的位置。
     /// Both searches need only positions, in the original non-spectator order.
     players: Vec<Vec3>,
@@ -166,6 +174,8 @@ impl SpawnState {
             counts: [0; 8],
             potential: Vec::new(),
             player_counts: Vec::new(),
+            full: Vec::new(),
+            added: 0,
             players: Vec::new(),
             nearby: NEARBY.take().unwrap_or_default(),
             last_checked_pos: None,
@@ -178,6 +188,7 @@ impl SpawnState {
             }
         });
         state.player_counts = vec![[0; 8]; state.players.len()];
+        state.full = vec![full_at_zero(); state.players.len()];
         let entities = world.level().entities_table();
         for public in entities.iter_public() {
             if public.removed {
@@ -241,23 +252,44 @@ impl SpawnState {
             .by_chunk
             .entry(chunk)
             .or_insert_with(|| {
-                let start = self.nearby.indices.len();
+                // 每名玩家的下标都先写进去，离得近才把长度往后挪一格：没有分支，
+                // 近不近的结果跳来跳去也不会猜错。顺序和逐个 `push` 相同。
+                // Write every index and advance the length only for close players:
+                // no branch to mispredict on the scattered answers. Same order as
+                // pushing one by one.
+                let indices = &mut self.nearby.indices;
+                let start = indices.len();
+                indices.resize(start + self.players.len(), 0);
+                let mut end = start;
                 for (i, &pos) in self.players.iter().enumerate() {
-                    if is_close_to_spawn_chunk(pos, chunk) {
-                        self.nearby.indices.push(i as u32);
-                    }
+                    indices[end] = i as u32;
+                    end += usize::from(is_close_to_spawn_chunk(pos, chunk));
                 }
-                start..self.nearby.indices.len()
+                indices.truncate(end);
+                start..end
             })
             .clone()
     }
 
     /// `canSpawnForCategoryLocal`：附近没有玩家时为假，和官方一样。
+    #[cfg(test)]
     fn can_spawn_for_category_local(&self, category: MobCategory, near: Range<usize>) -> bool {
         let max = category.facts().max_instances;
         self.nearby.indices[near]
             .iter()
             .any(|&index| self.player_counts[index as usize][category.index()] < max)
+    }
+
+    /// 所有类别一起算的 `canSpawnForCategoryLocal`：第 i 位是「附近有人第 i 类还没满」。
+    /// 附近没有玩家时是 0，和官方一样。读的是此刻的计数。
+    ///
+    /// `canSpawnForCategoryLocal` for every category at once: bit i means a nearby
+    /// player still has room in category i. Zero with nobody near, as in vanilla. Reads
+    /// the counts as they are now.
+    fn local_room(&self, near: Range<usize>) -> u8 {
+        self.nearby.indices[near]
+            .iter()
+            .fold(0, |room, &index| room | !self.full[index as usize])
     }
 
     fn add_charge(&mut self, pos: BlockPos, charge: f64) {
@@ -282,8 +314,15 @@ impl SpawnState {
     /// `LocalMobCapCalculator.addMob`：这个区块附近的每名玩家，这一类的计数 +1。
     fn add_mob(&mut self, chunk: ChunkPos, category: MobCategory) {
         let near = self.nearby_players(chunk);
+        let max = category.facts().max_instances;
+        let bit = 1 << category.index();
+        self.added += 1;
         for &index in &self.nearby.indices[near] {
-            self.player_counts[index as usize][category.index()] += 1;
+            let count = &mut self.player_counts[index as usize][category.index()];
+            *count += 1;
+            if *count >= max {
+                self.full[index as usize] |= bit;
+            }
         }
     }
 
@@ -316,6 +355,15 @@ impl SpawnState {
     pub fn count(&self, category: MobCategory) -> i32 {
         self.counts[category.index()]
     }
+}
+
+/// 计数为 0 时就已经「满了」的类别：上限不大于 0 的（`MISC` 是 -1）。
+/// The categories already full at a count of zero: caps of zero or less (`MISC` is -1).
+fn full_at_zero() -> u8 {
+    MobCategory::ALL
+        .into_iter()
+        .filter(|category| category.facts().max_instances <= 0)
+        .fold(0, |full, category| full | 1 << category.index())
 }
 
 fn chunk_at(pos: BlockPos) -> ChunkPos {
@@ -370,13 +418,38 @@ pub fn spawn_for_chunk(
     let shortlist = near
         .as_ref()
         .filter(|range| range.len() <= state.players.len() / 4);
+    for_each_open_category(state, near.clone(), categories, |state, category| {
+        spawn_category_for_chunk(world, category, chunk, state, params, shortlist);
+    });
+}
+
+/// `spawnForChunk` 的类别循环：`near` 有名单时，附近玩家这一类都满了就跳过
+/// （`canSpawnForCategoryLocal`）。每个类别开头的上限判定合成一张位掩码，整个区块算一次；
+/// 计数只在 `spawn` 刷出生物时变，刷出了就重算，所以每个类别读到的仍是当时的计数——
+/// 哪怕数据包让一个类别的刷怪表里出现别的类别的生物。
+///
+/// The category loop of `spawnForChunk`: with a `near` list, skip a category in which
+/// every nearby player is full (`canSpawnForCategoryLocal`). The per-category checks
+/// become one mask per chunk. Counts only change when `spawn` spawns something, and
+/// then the mask is recomputed, so every category still sees the counts of its own
+/// moment, even when a data pack puts mobs of another category in a category's table.
+#[inline]
+fn for_each_open_category(
+    state: &mut SpawnState,
+    near: Option<Range<usize>>,
+    categories: &[MobCategory],
+    mut spawn: impl FnMut(&mut SpawnState, MobCategory),
+) {
+    let mut room = near.clone().map(|near| state.local_room(near));
     for &category in categories {
-        if let Some(near) = &near
-            && !state.can_spawn_for_category_local(category, near.clone())
-        {
+        if room.is_some_and(|room| room & (1 << category.index()) == 0) {
             continue;
         }
-        spawn_category_for_chunk(world, category, chunk, state, params, shortlist);
+        let added = state.added;
+        spawn(state, category);
+        if state.added != added {
+            room = near.clone().map(|near| state.local_room(near));
+        }
     }
 }
 
@@ -656,8 +729,15 @@ fn random_spawn_mob_at(
     category: MobCategory,
     pos: BlockPos,
 ) -> Option<MobSpawnerDef> {
+    thread_local! {
+        static REDUCED: spawn::BiomeTagMemo = const { Cell::new(None) };
+    }
     if category == MobCategory::WaterAmbient
-        && spawn::biome_tag_contains("minecraft:reduce_water_ambient_spawns", world.biome_id(pos))
+        && spawn::memo_biome_tag_contains(
+            &REDUCED,
+            "minecraft:reduce_water_ambient_spawns",
+            world.biome_id(pos),
+        )
         && world.random().next_float() < 0.98
     {
         return None;
@@ -1891,6 +1971,8 @@ mod tests {
                 counts: [0; 8],
                 potential: Vec::new(),
                 player_counts: vec![[0; 8]; players.len()],
+                full: vec![full_at_zero(); players.len()],
+                added: 0,
                 players: players.iter().map(|player| player.position).collect(),
                 nearby: NearbyPlayers::default(),
                 last_checked_pos: None,
@@ -1917,10 +1999,24 @@ mod tests {
                     .any(|&index| state.player_counts[index as usize][0] < max);
                 let cached = state.nearby_players(chunk);
                 assert_eq!(
-                    state.can_spawn_for_category_local(MobCategory::Monster, cached),
+                    state.can_spawn_for_category_local(MobCategory::Monster, cached.clone()),
                     expected
                 );
+                // 一次算齐的掩码和逐类别现查的答案相同。
+                // The all-category mask agrees with the per-category check.
+                let room = state.local_room(cached.clone());
+                for category in MobCategory::ALL {
+                    assert_eq!(
+                        room & (1 << category.index()) != 0,
+                        state.can_spawn_for_category_local(category, cached.clone()),
+                        "{category:?}"
+                    );
+                }
                 state.add_mob(chunk, MobCategory::Monster);
+                // 怪物以外的类别也加一些，让上限小的类别先满。
+                // Add other categories too so the small caps fill first.
+                let other = MobCategory::SPAWNING[1 + (next(6.0) as usize).min(5)];
+                state.add_mob(chunk, other);
                 expected_total += near.len();
             }
             // 缓存过的附近玩家名单和现算的一样，计数也照它加。
@@ -1930,6 +2026,69 @@ mod tests {
             let total: i32 = state.player_counts.iter().map(|counts| counts[0]).sum();
             assert_eq!(total as usize, expected_total);
         }
+    }
+
+    /// 类别循环跳过附近玩家都满了的类别，读的是每个类别开始时的计数：怪物那一轮刷出
+    /// （数据包放进怪物表的）动物把动物上限填满，动物那一轮就必须跳过，和官方逐类别现查
+    /// `canSpawnForCategoryLocal` 一样；什么都没刷出的轮次不改变后面的判断。
+    ///
+    /// The category loop skips categories in which every nearby player is full, by the
+    /// counts at the start of each category: when the monster round spawns creatures (a
+    /// data pack put them in the monster table) up to the creature cap, the creature
+    /// round must be skipped, as vanilla's per-category `canSpawnForCategoryLocal`
+    /// does; a round that spawns nothing changes nothing after it.
+    #[test]
+    fn a_category_filled_by_an_earlier_round_is_skipped() {
+        let chunk = ChunkPos::new(0, 0);
+        let players = [player(0, Vec3::new(8.0, 64.0, 8.0))];
+        let mut state = SpawnState {
+            spawnable_chunk_count: 1,
+            border: crate::WorldBorder::default().block_box(),
+            counts: [0; 8],
+            potential: Vec::new(),
+            player_counts: vec![[0; 8]; players.len()],
+            full: vec![full_at_zero(); players.len()],
+            added: 0,
+            players: players.iter().map(|player| player.position).collect(),
+            nearby: NearbyPlayers::default(),
+            last_checked_pos: None,
+            last_checked_type: None,
+            last_charge: 0.0,
+        };
+        let near = state.nearby_players(chunk);
+        assert_eq!(near.len(), 1);
+        let categories = [
+            MobCategory::Monster,
+            MobCategory::Creature,
+            MobCategory::Ambient,
+            MobCategory::Creature,
+        ];
+        let mut ran = Vec::new();
+        let mut checked = Vec::new();
+        for_each_open_category(
+            &mut state,
+            Some(near.clone()),
+            &categories,
+            |state, category| {
+                checked.push(state.can_spawn_for_category_local(category, near.clone()));
+                ran.push(category);
+                if category == MobCategory::Monster {
+                    for _ in 0..MobCategory::Creature.facts().max_instances {
+                        state.add_mob(chunk, MobCategory::Creature);
+                    }
+                }
+            },
+        );
+        assert_eq!(ran, [MobCategory::Monster, MobCategory::Ambient]);
+        assert!(checked.iter().all(|&open| open));
+        assert!(!state.can_spawn_for_category_local(MobCategory::Creature, near.clone()));
+        // 没有名单（不按玩家算上限）时每个类别都跑。
+        // Without a list (no per-player cap) every category runs.
+        let mut all = Vec::new();
+        for_each_open_category(&mut state, None, &categories, |_, category| {
+            all.push(category);
+        });
+        assert_eq!(all, categories);
     }
 
     #[test]

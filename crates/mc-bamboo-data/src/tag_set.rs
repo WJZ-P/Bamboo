@@ -295,6 +295,17 @@ impl TagSet {
         self.groups[*group].tags.get(*tags.get(tag)?)
     }
 
+    /// 按注册表名和标签名查一个标签的（组下标，标签下标），给 [`Self::contains`] 用。
+    /// 热路径可以按这份标签的 [`Self::id`] 记住它，省掉每次按名字的两次查表。
+    ///
+    /// The (group index, tag index) of a tag by registry and tag name, for
+    /// [`Self::contains`]. Hot paths may keep it keyed by this set's [`Self::id`] and
+    /// skip the two lookups by name.
+    pub fn index_of(&self, registry: &str, tag: &str) -> Option<(usize, usize)> {
+        let (group, tags) = self.names.get(registry)?;
+        Some((*group, *tags.get(tag)?))
+    }
+
     /// 一个注册表的那一组；没有标签的注册表是 `None`。
     ///
     /// The group of one registry; `None` for a registry without tags.

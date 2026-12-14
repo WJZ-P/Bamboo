@@ -63,7 +63,7 @@ fn center() -> ChunkPos {
 /// Generate the chunks within `RADIUS` of `center`, deliver them into a loaded-mode
 /// island and settle the light. Chunk levels are off (every loaded chunk ticks); only
 /// the loaded set bounds the area.
-pub(super) fn noise_region(config: &WorldGenConfig, center: ChunkPos, radius: i32) -> Region {
+pub(crate) fn noise_region(config: &WorldGenConfig, center: ChunkPos, radius: i32) -> Region {
     let keys = crate::secure_chat::empty_keys();
     let mut region = Region::with_keys(10, 20, false, false, keys);
     region.global.world_gen = config.clone();
@@ -179,6 +179,9 @@ fn natural_spawn_stage_timing() {
         let mut samples = Vec::with_capacity(ticks);
         let mut spawned = 0_usize;
         let mut signature = DefaultHasher::new();
+        // 进程退休指令数，含签名和删生物（改前改后同样的活）。
+        // Retired instructions of the process, signature and removals included.
+        let counters = crate::world::entity_phase_bench::process_counters();
         for tick in 0..ticks + 20 {
             region.tick = region.tick.plus(1);
             let before = Instant::now();
@@ -201,12 +204,15 @@ fn natural_spawn_stage_timing() {
                 samples.push(elapsed);
             }
         }
+        let instructions = counters
+            .zip(crate::world::entity_phase_bench::process_counters())
+            .map_or(0, |(before, after)| after.0 - before.0);
         samples.sort();
         let median = percentile(&samples, 0.5);
         let p90 = percentile(&samples, 0.9);
         let p99 = percentile(&samples, 0.99);
         println!(
-            "round {round}: median {median:.1?} p90 {p90:.1?} p99 {p99:.1?} spawned {spawned} over {} ticks signature={:016x}",
+            "round {round}: median {median:.1?} p90 {p90:.1?} p99 {p99:.1?} spawned {spawned} over {} ticks signature={:016x} instructions={instructions}",
             ticks + 20,
             signature.finish()
         );
