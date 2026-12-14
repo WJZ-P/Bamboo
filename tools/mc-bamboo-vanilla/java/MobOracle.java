@@ -8595,6 +8595,28 @@ public final class MobOracle {
                 reload.mob(52, 0.5, 64.0, 0.5, 0.0F, 3L, 0);
                 scenes.add(reload);
             }
+            // 读档后被玩家打死：`Mob.dropCustomDeathLoot` 让主手三叉戟 / 钓鱼竿按 0.085 抽、
+            // 掉了带随机耐久，副手鹦鹉螺壳（掉落率 2.0）原样必掉；没掉的主手在
+            // `getBaseExperienceReward` 里多给经验。十二只各用一个种子、每刻死一只（同一刻
+            // 死几只时 Bamboo 的生物事件按生物分组，跨生物的包序不同），逐刻比掉落物和耐久。
+            //
+            // Killed by a player after the reload: `Mob.dropCustomDeathLoot` rolls the main-hand
+            // trident / fishing rod at 0.085 and damages a dropped one at random, while the
+            // off-hand nautilus shell (drop chance 2.0) always drops intact; a kept main hand adds
+            // experience in `getBaseExperienceReward`. Twelve drowned with their own seeds die one
+            // per tick; the drops and their damage are compared every tick.
+            for (String hand : List.of("trident", "rod")) {
+                Scene death = new Scene("drowned_reload_death_" + hand).ticks(40).difficulty(2).noAi()
+                        .drops();
+                ground(death, 12);
+                death.monstersBurn = false;
+                for (int i = 0; i < 12; i++) {
+                    death.mob(52, -8.5 + (i % 6) * 3.0, 64.0, -2.5 + (i / 6) * 3.0, 0.0F, 300L + i, 0);
+                    death.hurts.add(new double[] {3 + i, i, 100.0, 0});
+                }
+                death.player(0.5, 64.0, 8.5, Items.AIR);
+                scenes.add(death);
+            }
             Scene drownedFlat = new Scene("drowned_flat_chase_3").ticks(120).difficulty(2);
             drownedFlat.brightOutside = false;
             drownedFlat.skyDarken = 11;
@@ -41815,7 +41837,8 @@ public final class MobOracle {
                 || scene.name.startsWith("magma_cube_")
                 || scene.name.startsWith("wither_skeleton_")
                 || scene.name.startsWith("zombified_piglin_")
-                || scene.name.startsWith("piglin_");
+                || scene.name.startsWith("piglin_")
+                || scene.name.startsWith("drowned_reload_death_");
         int idsBeforePlayers = level.nextId;
         boolean petDeath = scene.name.startsWith("wolf_death_");
         var petChat = new ArrayList<String>();
@@ -42371,6 +42394,7 @@ public final class MobOracle {
             dropped.setNoPickUpDelay();
             level.tracked.add(dropped);
         }
+        spawnDamage = scene.name.startsWith("drowned_reload_death_");
         level.compareEquipment = scene.pickupLoot || foxPrey || scene.name.startsWith("fox_stew_")
                 || scene.name.startsWith("drowned_reload_")
                 || scene.name.startsWith("activity_other_hoglin_breed");
@@ -42652,23 +42676,33 @@ public final class MobOracle {
                 ((net.minecraft.world.entity.animal.camel.Camel) mobs.get(0)).handleStartJump(90);
             }
             if (tick == 2 && scene.name.startsWith("drowned_reload_")) {
-                Mob mob = mobs.get(0);
-                var main = net.minecraft.world.entity.EquipmentSlot.MAINHAND;
-                var off = net.minecraft.world.entity.EquipmentSlot.OFFHAND;
-                mob.setItemSlot(main, new ItemStack(scene.name.endsWith("_rod") ? Items.FISHING_ROD : Items.TRIDENT));
-                mob.setItemSlot(off, new ItemStack(Items.NAUTILUS_SHELL));
-                mob.setDropChance(off, 2.0F);
-                mob.setPersistenceRequired();
-                String expected = equipState(mob);
-                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
-                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
-                mob.saveWithoutId(output);
-                mob.setItemSlot(main, ItemStack.EMPTY);
-                mob.setItemSlot(off, ItemStack.EMPTY);
-                mob.setDropChance(off, 0.0F);
-                mob.load(net.minecraft.world.level.storage.TagValueInput.create(
-                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries, output.buildResult()));
-                if (!expected.equals(equipState(mob))) throw new AssertionError(scene.name + " " + equipState(mob));
+                for (int index = 0; index < mobs.size(); index++) {
+                    Mob mob = mobs.get(index);
+                    var main = net.minecraft.world.entity.EquipmentSlot.MAINHAND;
+                    var off = net.minecraft.world.entity.EquipmentSlot.OFFHAND;
+                    mob.setItemSlot(main, new ItemStack(scene.name.endsWith("_rod") ? Items.FISHING_ROD : Items.TRIDENT));
+                    mob.setItemSlot(off, new ItemStack(Items.NAUTILUS_SHELL));
+                    mob.setDropChance(off, 2.0F);
+                    // 死亡场景里单号的溺尸主手掉落率改成 0.5（不到 1，掉了照样带随机耐久），
+                    // 保证随机耐久那一支真的跑到；双号保持缺省的 0.085。
+                    // In the death scenes the odd-numbered drowned get a 0.5 main-hand drop
+                    // chance (below 1, so a drop is still damaged at random) to make sure the
+                    // damage branch runs; the even ones keep the default 0.085.
+                    if (scene.name.startsWith("drowned_reload_death_") && index % 2 == 1) {
+                        mob.setDropChance(main, 0.5F);
+                    }
+                    mob.setPersistenceRequired();
+                    String expected = equipState(mob);
+                    var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                    mob.saveWithoutId(output);
+                    mob.setItemSlot(main, ItemStack.EMPTY);
+                    mob.setItemSlot(off, ItemStack.EMPTY);
+                    mob.setDropChance(off, 0.0F);
+                    mob.load(net.minecraft.world.level.storage.TagValueInput.create(
+                            net.minecraft.util.ProblemReporter.DISCARDING, official.registries, output.buildResult()));
+                    if (!expected.equals(equipState(mob))) throw new AssertionError(scene.name + " " + equipState(mob));
+                }
             }
             if (tick == 2 && scene.name.startsWith("slime_resize_")) {
                 Mob mob = mobs.get(0);
@@ -43357,6 +43391,15 @@ public final class MobOracle {
         }
         if (scene.name.equals("parched_burn_night") && mobs.getFirst().getRemainingFireTicks() > 0) {
             throw new IllegalStateException("parched night scene burned unexpectedly");
+        }
+        if (scene.name.startsWith("drowned_reload_death_")) {
+            String main = "\"item\":" + BuiltInRegistries.ITEM.getId(
+                    scene.name.endsWith("_rod") ? Items.FISHING_ROD : Items.TRIDENT) + ",";
+            boolean damaged = spawns.stream().flatMap(java.util.List::stream)
+                    .anyMatch(json -> json.contains(main) && json.contains("\"damage\":"));
+            if (!damaged) {
+                throw new IllegalStateException(scene.name + " dropped no damaged main hand");
+            }
         }
         MagmaCubeChecks.check(scene, mobs, players, spawns);
         WitherSkeletonChecks.check(scene, mobs, players, spawns);
@@ -45452,6 +45495,14 @@ public final class MobOracle {
     private static final java.util.Set<String> BORN_IN_ID_ORDER =
             java.util.Set.of("goat_breed", "wolf_breed", "nautilus_breed");
 
+    /**
+     * 这个场景的掉落物还比耐久（`drowned_reload_death_`：死亡掉装的随机耐久）。
+     *
+     * Whether this scene's dropped items also compare their damage (`drowned_reload_death_`:
+     * the random damage of dropped equipment).
+     */
+    private static boolean spawnDamage;
+
     private static String spawnJson(Entity entity) throws Exception {
         StringBuilder out = new StringBuilder("{\"id\":").append(entity.getId());
         Vec3 pos = entity.position();
@@ -45462,6 +45513,9 @@ public final class MobOracle {
             out.append(",\"kind\":\"item\",\"item\":")
                     .append(BuiltInRegistries.ITEM.getId(item.getItem().getItem()));
             out.append(",\"count\":").append(item.getItem().getCount());
+            if (spawnDamage && item.getItem().getDamageValue() != 0) {
+                out.append(",\"damage\":").append(item.getItem().getDamageValue());
+            }
         } else if (entity instanceof net.minecraft.world.entity.ExperienceOrb orb) {
             out.append(",\"kind\":\"orb\",\"value\":").append(orb.getValue());
         } else if (entity instanceof Animal calf) {

@@ -1009,6 +1009,12 @@ struct Spawn {
     trusted: Option<Vec<String>>,
     #[serde(default)]
     sleep: Option<i32>,
+    /// 掉落物的耐久（只有 `drowned_reload_death_` 场景比，0 不写）。
+    ///
+    /// A dropped item's damage (compared only in `drowned_reload_death_` scenes; 0 is
+    /// omitted).
+    #[serde(default)]
+    damage: Option<i32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -5250,37 +5256,47 @@ impl Report {
                     use mc_bamboo_blocks::archive::{read_entity, write_entity};
                     use mc_bamboo_data::items;
                     use mc_bamboo_protocol::{item::ItemStack, packet::play::EquipmentSlot};
-                    let uid = ids[0];
-                    let mut live = world.entity(uid).unwrap();
-                    let mob = live.kind.mob_mut().unwrap();
-                    let main = if case.name.ends_with("_rod") {
-                        items::FISHING_ROD
-                    } else {
-                        items::TRIDENT
-                    };
-                    mob.equipment
-                        .set(EquipmentSlot::MainHand, ItemStack::new(main, 1));
-                    mob.equipment.set(
-                        EquipmentSlot::OffHand,
-                        ItemStack::new(items::NAUTILUS_SHELL, 1),
-                    );
-                    mob.equipment.set_drop_chance(EquipmentSlot::OffHand, 2.0);
-                    mob.persistence_required = true;
-                    let saved = write_entity(&live.split()).unwrap();
-                    let mut rebuilt = read_entity(&saved, uid).unwrap().unwrap().into_entity();
-                    let loaded = rebuilt.kind.mob_mut().unwrap();
-                    if self.break_test.as_deref() == Some("drowned_shell") {
-                        loaded
-                            .equipment
-                            .set_drop_chance(EquipmentSlot::OffHand, 0.085);
+                    // 场景里每只溺尸都装上、存一遍再读回（死亡掉装场景有十二只）。
+                    // Equip, save and reload every drowned in the scene (twelve in the
+                    // death-drop scenes).
+                    for (number, &uid) in ids.iter().enumerate() {
+                        let mut live = world.entity(uid).unwrap();
+                        let mob = live.kind.mob_mut().unwrap();
+                        let main = if case.name.ends_with("_rod") {
+                            items::FISHING_ROD
+                        } else {
+                            items::TRIDENT
+                        };
+                        mob.equipment
+                            .set(EquipmentSlot::MainHand, ItemStack::new(main, 1));
+                        mob.equipment.set(
+                            EquipmentSlot::OffHand,
+                            ItemStack::new(items::NAUTILUS_SHELL, 1),
+                        );
+                        mob.equipment.set_drop_chance(EquipmentSlot::OffHand, 2.0);
+                        // 死亡场景单号溺尸的主手掉落率 0.5，和官方一侧一致。
+                        // Odd-numbered drowned in the death scenes drop the main hand at 0.5,
+                        // like the official side.
+                        if case.name.starts_with("drowned_reload_death_") && number % 2 == 1 {
+                            mob.equipment.set_drop_chance(EquipmentSlot::MainHand, 0.5);
+                        }
+                        mob.persistence_required = true;
+                        let saved = write_entity(&live.split()).unwrap();
+                        let mut rebuilt = read_entity(&saved, uid).unwrap().unwrap().into_entity();
+                        let loaded = rebuilt.kind.mob_mut().unwrap();
+                        if self.break_test.as_deref() == Some("drowned_shell") {
+                            loaded
+                                .equipment
+                                .set_drop_chance(EquipmentSlot::OffHand, 0.085);
+                        }
+                        // 同一只生物只替换存档里的装备和持久化标志，保留本刻的随机源和计数。
+                        // Load the inventory and persistence on the same live mob, keeping its tick and random state.
+                        world.with_entity_mut(uid, &mut |entity| {
+                            let mob = entity.kind.mob_mut().unwrap();
+                            mob.equipment = loaded.equipment.clone();
+                            mob.persistence_required = loaded.persistence_required;
+                        });
                     }
-                    // 同一只生物只替换存档里的装备和持久化标志，保留本刻的随机源和计数。
-                    // Load the inventory and persistence on the same live mob, keeping its tick and random state.
-                    world.with_entity_mut(uid, &mut |entity| {
-                        let mob = entity.kind.mob_mut().unwrap();
-                        mob.equipment = loaded.equipment.clone();
-                        mob.persistence_required = loaded.persistence_required;
-                    });
                 }
                 if index == 2 && case.name.starts_with("slime_resize_") {
                     use mc_bamboo_blocks::archive::{read_entity, write_entity};
@@ -5445,6 +5461,14 @@ impl Report {
             // 死亡场景：逐刻比新生成的掉落物和经验球（种类、数量、位置）。
             if let Some(expected_spawns) = &case.spawns {
                 let mut ours_spawns = spawn_snapshot(&level, &spawn_public);
+                // 耐久只在读档后死亡掉装的场景里比，和官方一侧的开关一致。
+                // Damage is compared only in the reload-then-death scenes, like the
+                // official side's switch.
+                if !case.name.starts_with("drowned_reload_death_") {
+                    for spawn in &mut ours_spawns {
+                        spawn.damage = None;
+                    }
+                }
                 // 改坏掉落物数量。 / Corrupt the item count.
                 if (self.break_test.as_deref() == Some("sniffer_drop")
                     && case.name.starts_with("sniffer_"))
@@ -7069,6 +7093,7 @@ impl Report {
                         genes: None,
                         trusted: None,
                         sleep: None,
+                        damage: None,
                     })
                     .collect();
                 // 只比数量 / 种类 / 物品 / 经验值，不比实体 ID 和速度随机源。
@@ -7812,9 +7837,29 @@ fn spawn_snapshot(
                     _ => None,
                 },
                 sleep: None,
+                damage: match &public.kind {
+                    KindPublic::Item { stack, .. } => item_damage(stack),
+                    _ => None,
+                },
             })
         })
         .collect()
+}
+
+/// 物品的 `minecraft:damage`，0 或不可损坏时是 `None`（和官方 `getDamageValue() != 0` 对齐）。
+///
+/// An item's `minecraft:damage`; `None` for 0 or an undamageable item (matching vanilla's
+/// `getDamageValue() != 0`).
+fn item_damage(stack: &ItemStack) -> Option<i32> {
+    use mc_bamboo_protocol::components::{ComponentValue, defaults};
+    match defaults::resolve(
+        stack.item,
+        &stack.patch(),
+        mc_bamboo_data::registries::data_component_type::DAMAGE,
+    ) {
+        Some(ComponentValue::Damage(damage)) if *damage != 0 => Some(*damage),
+        _ => None,
+    }
 }
 
 /// 右键交互逐刻比对：结果类别和交回玩家手里的物品。
@@ -7953,6 +7998,7 @@ fn compare_spawns(
             ours.kind == expected.kind
                 && ours.item == expected.item
                 && ours.count == expected.count
+                && ours.damage == expected.damage
                 && ours.value == expected.value
                 && ours.x == expected.x
                 && ours.y == expected.y
