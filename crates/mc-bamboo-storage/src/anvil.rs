@@ -256,6 +256,32 @@ impl RegionPos {
     }
 }
 
+/// 存档查询只读已有的区域文件，不创建文件、不回写修复后的头。
+/// Read existing regions for lookups without creating files or writing repaired headers.
+#[derive(Debug)]
+pub struct RegionReader(RegionFile);
+
+impl RegionReader {
+    /// 区域文件和外部区块文件在同一目录。 / External chunks live next to the region file.
+    pub fn open(directory: &Path, pos: RegionPos) -> Result<Self, AnvilError> {
+        let path = directory.join(pos.file_name());
+        let file = File::open(&path)?;
+        RegionFile::from_file(
+            file,
+            path,
+            directory.to_owned(),
+            RegionCompression::Zlib,
+            false,
+        )
+        .map(Self)
+    }
+
+    /// 读取一列，按解压后的字节数限长。 / Read a column with an uncompressed byte limit.
+    pub fn read(&mut self, pos: ChunkPos, limit: usize) -> Result<Option<Vec<u8>>, AnvilError> {
+        self.0.read(pos, limit)
+    }
+}
+
 impl RegionFile {
     /// 打开（没有就创建）一个区域文件。`external_dir` 是 `.mcc` 的存放目录，通常是 region/。
     pub fn open(
@@ -269,12 +295,22 @@ impl RegionFile {
             fs::create_dir_all(parent)?;
         }
         fs::create_dir_all(&external_dir)?;
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
             .open(&path)?;
+        Self::from_file(file, path, external_dir, compression, true)
+    }
+
+    fn from_file(
+        mut file: File,
+        path: PathBuf,
+        external_dir: PathBuf,
+        compression: RegionCompression,
+        writable: bool,
+    ) -> Result<Self, AnvilError> {
         let size = file.metadata()?.len() as usize;
         let mut header = [0u8; HEADER_BYTES];
         let read = read_at(&mut file, 0, &mut header)?;
@@ -325,11 +361,11 @@ impl RegionFile {
             short_header,
             dirty: false,
         };
-        if repaired > 0 {
+        if writable && repaired > 0 {
             region.dirty = true;
             region.write_header()?;
         }
-        if size < HEADER_BYTES {
+        if writable && size < HEADER_BYTES {
             region.dirty = true;
             region.file.set_len(HEADER_BYTES as u64)?;
         }
@@ -723,6 +759,29 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn region_reader_never_repairs_or_creates_files() {
+        let dir = TempDir::new("reader");
+        let pos = ChunkPos::new(-1, 2);
+        let region = RegionPos::of(pos);
+        let path = dir.0.join(region.file_name());
+        assert!(RegionReader::open(&dir.0, region).is_err());
+        assert!(!path.exists());
+        fs::write(&path, [0, 0, 1, 1]).unwrap();
+        let mut reader = RegionReader::open(&dir.0, region).unwrap();
+        assert!(reader.read(pos, 1024).unwrap().is_none());
+        assert_eq!(fs::read(&path).unwrap(), [0, 0, 1, 1]);
+        drop(reader);
+        let mut writer = RegionFile::open(&path, &dir.0, RegionCompression::Zlib).unwrap();
+        writer.write(pos, Some(b"test"), 42).unwrap();
+        writer.sync().unwrap();
+        let mut reader = RegionReader::open(&dir.0, region).unwrap();
+        assert_eq!(
+            reader.read(pos, 1024).unwrap().as_deref(),
+            Some(b"test".as_slice())
+        );
     }
 
     fn sample(seed: u64) -> Vec<u8> {
