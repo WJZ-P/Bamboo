@@ -1537,6 +1537,10 @@ impl<'a> KindData<'a> {
             (Self::Tnt { fuse }, [EntityData::TntFuse(before)]) => {
                 *fuse != PrimedTnt::DEFAULT_FUSE && before == fuse
             }
+            (Self::Mob(mob), last) => SameAs::check(last, |out| mob_values_into(mob, out)),
+            (Self::Minecart(cart), last) => {
+                SameAs::check(last, |out| minecart_values_into(cart, out))
+            }
             _ => false,
         }
     }
@@ -1761,18 +1765,8 @@ impl<'a> KindData<'a> {
                 data
             }
             Self::Mob(mob) => {
-                let mut data = if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Creaking {
-                    creaking_non_default_data(mob)
-                } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Shulker {
-                    shulker_non_default_data(mob)
-                } else if mob.mob_type.is_monster() {
-                    monster_non_default_data(mob)
-                } else {
-                    mob_non_default_data(mob)
-                };
-                if mob.stinger_count > 0 {
-                    data.push(EntityData::StingerCount(mob.stinger_count));
-                }
+                let mut data = Vec::new();
+                mob_values_into(mob, &mut data);
                 data
             }
             Self::Egg(egg) => {
@@ -1800,48 +1794,139 @@ impl<'a> KindData<'a> {
             Self::Decor(data) => decor::decor_values(data),
             Self::Cushion(cushion) => decor::cushion_values(cushion),
             Self::Minecart(cart) => {
-                // `VehicleEntity` 的 8/9/10 和船共用同一组变体；11/12/13 是
-                // `AbstractMinecart` 与 `MinecartFurnace` 自己的字段。
-                // Indices 8/9/10 are the shared `VehicleEntity` fields (same
-                // variants as boats); 11/12/13 belong to `AbstractMinecart`
-                // and `MinecartFurnace`.
-                let mut data =
-                    vehicle_name_data(cart.custom_name.as_ref(), cart.custom_name_visible);
-                if cart.silent {
-                    data.push(EntityData::Silent(true));
-                }
-                if cart.hurt_time != 0 {
-                    data.push(EntityData::BoatHurtTime(cart.hurt_time));
-                }
-                if cart.hurt_dir != 1 {
-                    data.push(EntityData::BoatHurtDir(cart.hurt_dir));
-                }
-                if cart.damage != 0.0 {
-                    data.push(EntityData::BoatDamage(cart.damage));
-                }
-                if let Some(state) = cart.custom_display_block {
-                    data.push(EntityData::MinecartDisplayBlock(Some(state)));
-                }
-                let default_offset =
-                    mc_bamboo_blocks::entity::minecart::MinecartKind::from_entity_type(
-                        cart.entity_type,
-                    )
-                    .map_or(6, |kind| kind.default_display_offset());
-                if cart.display_offset != default_offset {
-                    data.push(EntityData::MinecartDisplayOffset(cart.display_offset));
-                }
-                if cart.has_fuel {
-                    data.push(EntityData::MinecartFuel(true));
-                }
-                if !cart.command.is_empty() {
-                    data.push(EntityData::MinecartCommand(cart.command.clone()));
-                }
-                if let Some(output) = &cart.command_output {
-                    data.push(EntityData::MinecartCommandOutput(output.clone()));
-                }
+                let mut data = Vec::new();
+                minecart_values_into(cart, &mut data);
                 data
             }
         }
+    }
+}
+
+/// 非默认元数据的去处：建一张新表，或者和上次发过的那张逐项比较。
+///
+/// Where non-default metadata goes: into a new list, or compared item by item
+/// with the list last sent.
+trait DataOut {
+    fn push(&mut self, item: EntityData);
+
+    /// 自定义名。比较时借着比，不克隆。 / A custom name, compared without cloning.
+    fn push_name(&mut self, name: &mc_bamboo_nbt::Tag) {
+        self.push(EntityData::CustomName(name.clone()));
+    }
+
+    fn push_all(&mut self, items: Vec<EntityData>) {
+        for item in items {
+            self.push(item);
+        }
+    }
+}
+
+impl DataOut for Vec<EntityData> {
+    fn push(&mut self, item: EntityData) {
+        Vec::push(self, item);
+    }
+
+    fn push_all(&mut self, items: Vec<EntityData>) {
+        Extend::extend(self, items);
+    }
+}
+
+/// 一边生成一边和上次的表比较，不建新表；生成的项数和每一项都相同才算没变。
+///
+/// Compare with the last list while generating, without building a new one;
+/// unchanged only when every item and the count match.
+struct SameAs<'a> {
+    rest: std::slice::Iter<'a, EntityData>,
+    same: bool,
+}
+
+impl<'a> SameAs<'a> {
+    fn check(last: &'a [EntityData], fill: impl FnOnce(&mut Self)) -> bool {
+        let mut out = Self {
+            rest: last.iter(),
+            same: true,
+        };
+        fill(&mut out);
+        out.same && out.rest.next().is_none()
+    }
+}
+
+impl DataOut for SameAs<'_> {
+    fn push(&mut self, item: EntityData) {
+        self.same = self.same && self.rest.next() == Some(&item);
+    }
+
+    fn push_name(&mut self, name: &mc_bamboo_nbt::Tag) {
+        self.same = self.same
+            && matches!(self.rest.next(), Some(EntityData::CustomName(before)) if before == name);
+    }
+}
+
+/// 生物的非默认元数据，按配对顺序写进 `out`。
+///
+/// A mob's non-default metadata, written to `out` in pairing order.
+fn mob_values_into(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut impl DataOut) {
+    if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Creaking {
+        creaking_non_default_data_into(mob, out);
+    } else if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Shulker {
+        shulker_non_default_data_into(mob, out);
+    } else if mob.mob_type.is_monster() {
+        monster_non_default_data_into(mob, out);
+    } else {
+        mob_non_default_data_into(mob, out);
+    }
+    if mob.stinger_count > 0 {
+        out.push(EntityData::StingerCount(mob.stinger_count));
+    }
+}
+
+/// 矿车的非默认元数据，按配对顺序写进 `out`。
+///
+/// A minecart's non-default metadata, written to `out` in pairing order.
+fn minecart_values_into(
+    cart: &mc_bamboo_blocks::entity::minecart::MinecartPublic,
+    out: &mut impl DataOut,
+) {
+    // `VehicleEntity` 的 8/9/10 和船共用同一组变体；11/12/13 是
+    // `AbstractMinecart` 与 `MinecartFurnace` 自己的字段。
+    // Indices 8/9/10 are the shared `VehicleEntity` fields (same
+    // variants as boats); 11/12/13 belong to `AbstractMinecart`
+    // and `MinecartFurnace`.
+    if let Some(name) = &cart.custom_name {
+        out.push_name(name);
+    }
+    if cart.custom_name_visible {
+        out.push(EntityData::CustomNameVisible(true));
+    }
+    if cart.silent {
+        out.push(EntityData::Silent(true));
+    }
+    if cart.hurt_time != 0 {
+        out.push(EntityData::BoatHurtTime(cart.hurt_time));
+    }
+    if cart.hurt_dir != 1 {
+        out.push(EntityData::BoatHurtDir(cart.hurt_dir));
+    }
+    if cart.damage != 0.0 {
+        out.push(EntityData::BoatDamage(cart.damage));
+    }
+    if let Some(state) = cart.custom_display_block {
+        out.push(EntityData::MinecartDisplayBlock(Some(state)));
+    }
+    let default_offset =
+        mc_bamboo_blocks::entity::minecart::MinecartKind::from_entity_type(cart.entity_type)
+            .map_or(6, |kind| kind.default_display_offset());
+    if cart.display_offset != default_offset {
+        out.push(EntityData::MinecartDisplayOffset(cart.display_offset));
+    }
+    if cart.has_fuel {
+        out.push(EntityData::MinecartFuel(true));
+    }
+    if !cart.command.is_empty() {
+        out.push(EntityData::MinecartCommand(cart.command.clone()));
+    }
+    if let Some(output) = &cart.command_output {
+        out.push(EntityData::MinecartCommandOutput(output.clone()));
     }
 }
 
@@ -2560,7 +2645,7 @@ fn default_data_for_type(
 ///
 /// `LivingEntity.DATA_EFFECT_PARTICLES` / `DATA_EFFECT_AMBIENCE_ID`: the visible effects'
 /// colours and whether any effect is ambient. Only non-empty values are sent.
-fn effect_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut Vec<EntityData>) {
+fn effect_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut impl DataOut) {
     let colors: Vec<i32> = mob
         .status_effects
         .iter()
@@ -2587,8 +2672,11 @@ fn effect_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic, out: &mut Vec<Ent
 /// 潜影贝：`Mob` 那几项（和怪物一样的取法）再加贴面、开合、颜色三项。
 ///
 /// The shulker: the `Mob` items (taken like a monster's) plus face, lid and colour.
-fn shulker_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
-    let mut out = monster_non_default_data(mob);
+fn shulker_non_default_data_into(
+    mob: &mc_bamboo_blocks::entity::mob::MobPublic,
+    out: &mut impl DataOut,
+) {
+    monster_non_default_data_into(mob, out);
     let state = &mob.shulker;
     if state.attach_face != mc_bamboo_core::Direction::Down {
         out.push(EntityData::ShulkerAttachFace(state.attach_face));
@@ -2599,11 +2687,12 @@ fn shulker_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
     if state.color != mc_bamboo_blocks::entity::mob::shulker::NO_COLOR {
         out.push(EntityData::ShulkerColor(state.color));
     }
-    out
 }
 
-fn creaking_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
-    let mut out = Vec::new();
+fn creaking_non_default_data_into(
+    mob: &mc_bamboo_blocks::entity::mob::MobPublic,
+    out: &mut impl DataOut,
+) {
     let state = &mob.creaking;
     if !state.can_move {
         out.push(EntityData::CreakingCanMove(false));
@@ -2617,10 +2706,12 @@ fn creaking_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> 
     if state.home_pos.is_some() {
         out.push(EntityData::CreakingHomePos(state.home_pos));
     }
-    out
 }
 
-fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
+fn monster_non_default_data_into(
+    mob: &mc_bamboo_blocks::entity::mob::MobPublic,
+    out: &mut impl DataOut,
+) {
     use mc_bamboo_protocol::packet::play::Pose;
     let mut flags = 0u8;
     if mob.on_fire {
@@ -2637,7 +2728,6 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
     if mob.swimming {
         flags |= 1 << 4;
     }
-    let mut out = Vec::new();
     if flags != 0 {
         out.push(EntityData::SharedFlags(flags));
     }
@@ -2651,7 +2741,7 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
         out.push(EntityData::AirSupply(mob.air_supply));
     }
     if let Some(name) = &mob.custom_name {
-        out.push(EntityData::CustomName(name.clone()));
+        out.push_name(name);
     }
     if mob.custom_name_visible {
         out.push(EntityData::CustomNameVisible(true));
@@ -2666,7 +2756,7 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
         out.push(EntityData::TicksFrozen(mob.ticks_frozen));
     }
     out.push(EntityData::Health(mob.health));
-    effect_data(mob, &mut out);
+    effect_data(mob, out);
     if mob.using_item_flags != 0 {
         out.push(EntityData::LivingFlags(mob.using_item_flags));
     }
@@ -2708,7 +2798,7 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
                 out.push(EntityData::PiglinFlag { index, value });
             }
         }
-        return out;
+        return;
     }
     // 骷髅的 `DATA_STRAY_CONVERSION_ID` 和沼骸的 `DATA_SHEARED` 都是 index 16 的 BOOLEAN，
     // 和这里的 `Baby` 字节完全相同；变回假时走 `default_data_for_type` 的 16 号缺省。
@@ -2769,7 +2859,6 @@ fn monster_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> V
         // `Blaze.DATA_FLAGS_ID`: default 0; bit 0 is the charge the client renders as fire.
         out.push(EntityData::BlazeFlags(mob.blaze_flags));
     }
-    out
 }
 
 /// 狐狸自己的四项元数据，按 index 升序：品种 18、标志 19、两个信任格 20 和 21。
@@ -2910,7 +2999,10 @@ fn wolf_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<
     out
 }
 
-fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
+fn mob_non_default_data_into(
+    mob: &mc_bamboo_blocks::entity::mob::MobPublic,
+    out: &mut impl DataOut,
+) {
     use mc_bamboo_protocol::packet::play::{
         ENTITY_FLAG_FALL_FLYING, ENTITY_FLAG_INVISIBLE, ENTITY_FLAG_SHIFT_KEY_DOWN,
         ENTITY_FLAG_SPRINTING,
@@ -2933,7 +3025,6 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         flags |= ENTITY_FLAG_INVISIBLE;
     }
     let _ = (ENTITY_FLAG_FALL_FLYING, ENTITY_FLAG_SHIFT_KEY_DOWN);
-    let mut out = Vec::new();
     if flags != 0 {
         out.push(EntityData::SharedFlags(flags));
     }
@@ -2974,7 +3065,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         out.push(EntityData::AirSupply(mob.air_supply));
     }
     if let Some(name) = &mob.custom_name {
-        out.push(EntityData::CustomName(name.clone()));
+        out.push_name(name);
     }
     if mob.custom_name_visible {
         out.push(EntityData::CustomNameVisible(true));
@@ -3001,7 +3092,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
             out.push(EntityData::GuardianAttackTarget(mob.guardian_attack_target));
         }
     }
-    effect_data(mob, &mut out);
+    effect_data(mob, out);
     if mob.using_item_flags != 0 {
         out.push(EntityData::LivingFlags(mob.using_item_flags));
     }
@@ -3113,7 +3204,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
                 s.right_leg_pose.z,
             ]));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Allay {
         // `Allay` 的 16 / 17 两项是布尔元数据，缺省假 / 真。
@@ -3123,7 +3214,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if !mob.allay_can_duplicate {
             out.push(EntityData::AllayCanDuplicate(false));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Bee {
         if mob.bee_flags != 0 {
@@ -3132,24 +3223,24 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.bee_anger_end_time != -1 {
             out.push(EntityData::BeeAngerEndTime(mob.bee_anger_end_time));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Nautilus {
         if mob.nautilus_dashing {
             out.push(EntityData::NautilusDash(true));
         }
-        out.extend(wolf_non_default_data(mob));
-        return out;
+        out.push_all(wolf_non_default_data(mob));
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Wolf {
         // 狼的 18、19 是驯服标志和主人，不是牛的花色和叫声。
         // A wolf's 18 and 19 are the taming items, not the cow variants.
-        out.extend(wolf_non_default_data(mob));
-        return out;
+        out.push_all(wolf_non_default_data(mob));
+        return;
     }
     if let Some(equine) = &mob.equine {
-        out.extend(equine_non_default_data(mob.mob_type, equine));
-        return out;
+        out.push_all(equine_non_default_data(mob.mob_type, equine));
+        return;
     }
     // 注册表默认的是 temperate / classic。
     // The registry defaults are temperate / classic.
@@ -3157,7 +3248,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         out.push(EntityData::RabbitVariant(mob.rabbit_variant));
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Fox {
-        out.extend(fox_non_default_data(mob));
+        out.push_all(fox_non_default_data(mob));
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Armadillo {
         // 犰狳只有 `ARMADILLO_STATE` 一项，缺省 `IDLE`（0）。
@@ -3165,7 +3256,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.armadillo_state != 0 {
             out.push(EntityData::ArmadilloState(mob.armadillo_state));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::CopperGolem {
         // 铜傀儡自有两项：氧化等级（缺省 UNAFFECTED=0）和交互动画状态（缺省 IDLE=0）。
@@ -3179,7 +3270,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.copper_golem_state != 0 {
             out.push(EntityData::CopperGolemState(mob.copper_golem_state));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Frog {
         // 青蛙多两项：品种（缺省温带）和舌头目标（缺省空）。
@@ -3191,7 +3282,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.frog.tongue_target.is_some() {
             out.push(EntityData::FrogTongueTarget(mob.frog.tongue_target));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Sniffer {
         // 嗅探兽的 18、19 是状态和掉种子时刻，缺省 IDLING（0）和 0。
@@ -3206,13 +3297,13 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
                 mob.sniffer_drop_seed_at_tick,
             ));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Tadpole {
         // 蝌蚪只有鱼的 `FROM_BUCKET`（从来不写）和自己的 `AGE_LOCKED`（上面已经放了）。
         // Tadpoles only have the fish `FROM_BUCKET` (never written) and their own
         // `AGE_LOCKED`, pushed above.
-        return out;
+        return;
     }
     if matches!(
         mob.mob_type,
@@ -3227,7 +3318,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.golem_flags != default {
             out.push(EntityData::GolemFlags(mob.golem_flags));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Hoglin {
         // 疣猪兽的 18 是免疫僵尸化，缺省假。
@@ -3235,7 +3326,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.hoglin_immune_to_zombification {
             out.push(EntityData::HoglinImmuneToZombification(true));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Goat {
         // 山羊的 18、19、20 是尖叫和两只角，缺省假、真、真。
@@ -3249,7 +3340,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if !mob.goat.right_horn {
             out.push(EntityData::GoatRightHorn(false));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::ZombieVillager {
         if mob.zombie_villager_converting {
@@ -3268,7 +3359,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.villager_finalized {
             out.push(EntityData::ZombieVillagerDataFinalized(true));
         }
-        return out;
+        return;
     }
     if matches!(
         mob.mob_type,
@@ -3282,7 +3373,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
             out.push(EntityData::VillagerUnhappy(mob.villager_unhappy));
         }
         if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::WanderingTrader {
-            return out;
+            return;
         }
         let default_kind = villager::type_id(villager::DEFAULT_TYPE).unwrap_or(0);
         let default_profession = villager::profession_id(villager::NONE_PROFESSION).unwrap_or(0);
@@ -3299,16 +3390,16 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.villager_finalized {
             out.push(EntityData::VillagerDataFinalized(true));
         }
-        return out;
+        return;
     }
-    if fish_non_default_data(mob, &mut out) {
-        return out;
+    if fish_non_default_data(mob, out) {
+        return;
     }
-    if farm_non_default_data(mob, &mut out) {
-        return out;
+    if farm_non_default_data(mob, out) {
+        return;
     }
-    if water_mob_non_default_data(mob, &mut out) {
-        return out;
+    if water_mob_non_default_data(mob, out) {
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Ghast {
         // `Ghast` 不是 `AgeableMob`：`Mob` 之后只有 16 号的 `DATA_IS_CHARGING`。
@@ -3316,7 +3407,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.ghast_charging {
             out.push(EntityData::GhastCharging(true));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::HappyGhast {
         // `HappyGhast` 的 18、19 是两项 BOOLEAN，不是牛的花色和叫声。
@@ -3327,7 +3418,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.happy_ghast_stays_still {
             out.push(EntityData::HappyGhastStaysStill(true));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Strider {
         // `Strider` 的 18、19 是 `DATA_BOOST_TIME` 和 `DATA_SUFFOCATING`，不是牛的花色和叫声。
@@ -3338,7 +3429,7 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
         if mob.strider_suffocating {
             out.push(EntityData::StriderSuffocating(true));
         }
-        return out;
+        return;
     }
     if mob.mob_type == mc_bamboo_blocks::entity::mob::MobType::Pig {
         let variant = mob.variant.name();
@@ -3360,6 +3451,13 @@ fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<E
             out.push(EntityData::CowSoundVariant(mob.sound_variant.registry_id()));
         }
     }
+}
+
+/// 测试用：建表的版本。 / For tests: the list-building version.
+#[cfg(test)]
+fn mob_non_default_data(mob: &mc_bamboo_blocks::entity::mob::MobPublic) -> Vec<EntityData> {
+    let mut out = Vec::new();
+    mob_non_default_data_into(mob, &mut out);
     out
 }
 
@@ -3477,7 +3575,7 @@ fn fish_default_data(
 /// Dolphin / axolotl data that differs from the defaults; false for other kinds.
 fn water_mob_non_default_data(
     mob: &mc_bamboo_blocks::entity::mob::MobPublic,
-    out: &mut Vec<EntityData>,
+    out: &mut impl DataOut,
 ) -> bool {
     use mc_bamboo_blocks::entity::mob::MobType;
     match mob.mob_type {
@@ -3515,7 +3613,7 @@ fn water_mob_non_default_data(
 /// Fish data that differs from the defaults.
 fn fish_non_default_data(
     mob: &mc_bamboo_blocks::entity::mob::MobPublic,
-    out: &mut Vec<EntityData>,
+    out: &mut impl DataOut,
 ) -> bool {
     use mc_bamboo_blocks::entity::mob::MobType;
     if !matches!(
@@ -3547,7 +3645,7 @@ fn fish_non_default_data(
 /// Sheep and chicken data that differs from the defaults; false for other kinds.
 fn farm_non_default_data(
     mob: &mc_bamboo_blocks::entity::mob::MobPublic,
-    out: &mut Vec<EntityData>,
+    out: &mut impl DataOut,
 ) -> bool {
     use mc_bamboo_blocks::entity::mob::MobType;
     match mob.mob_type {
@@ -4346,7 +4444,6 @@ fn sync_entities(
         );
         let moved = tracked.paired_at != Some(at);
         tracked.paired_at = Some(at);
-        let nearby = observers.viewers(snapshot.chunk);
         // 实体没动时只有「硬变」的玩家和锚点落在可见边界附近的「小挪」玩家可能翻转
         // （[`ViewerChange::may_flip`]），其余玩家和它的结果都和上次判定时相同。
         // With the entity unmoved only hard-changed players and softly moved
@@ -4363,6 +4460,7 @@ fn sync_entities(
             );
         }
         if moved || !judged.is_empty() {
+            let nearby = observers.viewers(snapshot.chunk);
             let only = (!moved && judged.len() * 4 < tracked.seen_by.len() + nearby.len())
                 .then_some(judged.as_slice());
             update_pairings(
@@ -4980,6 +5078,91 @@ mod armour_stand_tests {
             default_data_for_type(21, MobType::ArmorStand),
             Some(EntityData::ArmorStandRightLegPose([1.0, 0.0, 1.0]))
         );
+    }
+
+    /// 生物和矿车借读比较的结果，和重建元数据表再整表比较的结果逐对相同：多出、少了、
+    /// 换了名字、换了一项都算变了。
+    ///
+    /// The borrowed comparison for mobs and minecarts agrees with rebuilding the
+    /// metadata and comparing whole lists for every pair: an extra item, a missing
+    /// one, a renamed one or a changed one all count as changes.
+    #[test]
+    fn borrowed_comparison_matches_rebuilding_the_metadata() {
+        use mc_bamboo_blocks::entity::{
+            KindPublic,
+            minecart::{Minecart, MinecartKind},
+        };
+        let name = |text: &str| Some(mc_bamboo_nbt::Tag::String(text.to_owned()));
+        let mob = |kind: MobType, edit: &dyn Fn(&mut mc_bamboo_blocks::entity::mob::Mob)| {
+            let mut entity = Entity::by_mob_type(kind, Vec3::default());
+            entity.with_mob(|_, mob| edit(mob));
+            MobPublic::of(entity.kind.mob().expect("a mob"), false, &entity.passengers)
+        };
+        let mobs = [
+            mob(MobType::ArmorStand, &|_| {}),
+            mob(MobType::ArmorStand, &|mob| {
+                mob.custom_name = name("Stand 1")
+            }),
+            mob(MobType::ArmorStand, &|mob| {
+                mob.custom_name = name("Stand 2")
+            }),
+            mob(MobType::ArmorStand, &|mob| {
+                mob.custom_name = name("Stand 1");
+                mob.custom_name_visible = true;
+            }),
+            mob(MobType::ArmorStand, &|mob| mob.custom_name_visible = true),
+            mob(MobType::ArmorStand, &|mob| mob.armor_stand.set_small(true)),
+            mob(MobType::ArmorStand, &|mob| {
+                mob.armor_stand.head_pose = armor_stand::Rotations::new(1.0, 2.0, 3.0);
+            }),
+            mob(MobType::Villager, &|_| {}),
+            mob(MobType::Villager, &|mob| mob.custom_name = name("Stand 1")),
+            mob(MobType::Zombie, &|mob| mob.custom_name = name("Stand 1")),
+            mob(MobType::Shulker, &|_| {}),
+            mob(MobType::Creaking, &|_| {}),
+            mob(MobType::Bee, &|mob| mob.stingers.count = 2),
+        ];
+        let cart = |kind: MinecartKind, edit: &dyn Fn(&mut Entity)| {
+            let mut entity = Entity::minecart(kind, Vec3::default());
+            edit(&mut entity);
+            entity.split().public
+        };
+        let carts = [
+            cart(MinecartKind::Rideable, &|_| {}),
+            cart(MinecartKind::Rideable, &|cart| {
+                cart.set_custom_name(name("Cart 1"));
+            }),
+            cart(MinecartKind::Rideable, &|cart| {
+                cart.set_custom_name(name("Cart 2"));
+            }),
+            cart(MinecartKind::Chest, &|cart| {
+                if let mc_bamboo_blocks::entity::EntityKind::Minecart(state) = &mut cart.kind {
+                    let state: &mut Minecart = state;
+                    state.hurt_time = 3;
+                }
+            }),
+            cart(MinecartKind::Hopper, &|_| {}),
+        ];
+        let mut kinds: Vec<KindData<'_>> = mobs.iter().map(KindData::Mob).collect();
+        kinds.extend(carts.iter().map(|public| match &public.kind {
+            KindPublic::Minecart(cart) => KindData::Minecart(cart),
+            _ => unreachable!("a minecart"),
+        }));
+        let mut changes = 0;
+        for before in &kinds {
+            let last = before.pairing_values();
+            for now in &kinds {
+                let rebuilt = now.pairing_values() == last;
+                assert_eq!(
+                    now.pairing_values_unchanged(&last),
+                    rebuilt,
+                    "{last:?} -> {:?}",
+                    now.pairing_values()
+                );
+                changes += usize::from(!rebuilt);
+            }
+        }
+        assert!(changes > kinds.len() * kinds.len() / 2, "{changes}");
     }
 
     #[test]
