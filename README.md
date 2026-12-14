@@ -348,7 +348,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   整份文件照样读进来，不会当成新玩家。进服时位置读不出来从世界出生点找落点，朝向和维度读不出来用
   世界出生点的，游戏模式读不出来用服务端默认值（官方 `PrepareSpawnTask` 的 `SavedPosition` 和
   `ServerPlayer.readPlayerMode`）。`player-data` 另有 55 个换掉（48）或删掉（7）单个键的坏 codec 用例，
-  比整份字段和进服用的三项读没读出来。
+  比整份字段和进服用的三项读没读出来。根标签名照官方 `NbtIo.readUnnamedTag` 跳过、不检查，
+  `player-data` 有一个根名为 `Player` 的用例。
 - 火把抖动表、容器开合状态与计数、方块实体的 `dead` / `recheck_at` 等瞬时状态不存；
   世界随机源 / 随机序列、计分板 / 队伍 / Boss 栏也不存档（沿用原有限制）。
 

@@ -46,8 +46,6 @@ const DEFAULT_AIR: i32 = 300;
 pub enum PlayerDataError {
     #[error("player NBT file error: {0}")]
     File(#[from] FileError),
-    #[error("player NBT root name is {0:?}, expected an empty string")]
-    RootName(String),
     #[error("player data field {name}: {message}")]
     Malformed { name: &'static str, message: String },
     #[error("cannot encode an item: {0}")]
@@ -579,22 +577,23 @@ impl PlayerData {
         write_compressed("", &self.encode(), Compression::Gzip).map_err(PlayerDataError::File)
     }
 
-    /// 从官方 gzip 文件字节解码。不认识的键原样保留，坏字段返回 `Err`。
+    /// 从官方 gzip 文件字节解码。不认识的键原样保留。根名字照官方
+    /// `NbtIo.readUnnamedTag`（`StringTag.skipString`）跳过，不检查。
+    ///
+    /// Decode official gzip file bytes. Unknown keys are kept. The root name is skipped
+    /// unchecked, as vanilla `NbtIo.readUnnamedTag` (`StringTag.skipString`) does.
     pub fn from_gzip(bytes: &[u8]) -> Result<Self, PlayerDataError> {
-        let (name, entries) =
+        let (_name, entries) =
             read_compressed(bytes, Compression::Gzip, Accounter::uncompressed_quota())?;
-        if !name.is_empty() {
-            return Err(PlayerDataError::RootName(name));
-        }
         Self::decode(&Tag::Compound(entries))
     }
 
-    /// 从未压缩的带名字 NBT 字节解码（对拍和单元测试用）。
+    /// 从未压缩的带名字 NBT 字节解码（对拍和单元测试用），根名字同样跳过。
+    ///
+    /// Decode uncompressed named NBT bytes (oracle and unit tests); the root name is skipped
+    /// as well.
     pub fn from_named(bytes: &[u8]) -> Result<Self, PlayerDataError> {
-        let (name, entries) = mc_bamboo_nbt::read_named(bytes, Accounter::uncompressed_quota())?;
-        if !name.is_empty() {
-            return Err(PlayerDataError::RootName(name));
-        }
+        let (_name, entries) = mc_bamboo_nbt::read_named(bytes, Accounter::uncompressed_quota())?;
         Self::decode(&Tag::Compound(entries))
     }
 
@@ -1653,6 +1652,20 @@ mod tests {
             field(abilities, "bamboo:nested"),
             Some(&Tag::String("keep".to_owned()))
         );
+    }
+
+    /// 根名字不是空串也照读（官方 `NbtIo.readUnnamedTag` 跳过根名）。
+    ///
+    /// A root name other than the empty string still reads (vanilla
+    /// `NbtIo.readUnnamedTag` skips the root name).
+    #[test]
+    fn a_named_root_still_reads() {
+        let data = sample();
+        let bytes = write_compressed("Player", &data.encode(), Compression::Gzip).unwrap();
+        assert_eq!(PlayerData::from_gzip(&bytes).unwrap(), data);
+        let mut plain = Vec::new();
+        mc_bamboo_nbt::write_named("Player", &data.encode(), &mut plain);
+        assert_eq!(PlayerData::from_named(&plain).unwrap(), data);
     }
 
     /// 用 codec 读的字段读坏只让那一项缺省（`TagValueInput.read` 取部分结果），整份照读。

@@ -921,6 +921,39 @@ fn run_cases(
         );
     }
 
+    // 根名字不是空串：官方 `NbtIo.readUnnamedTag` 跳过根名，整份照读。
+    // A root name other than the empty string: vanilla `NbtIo.readUnnamedTag` skips it and
+    // reads the whole file.
+    {
+        let label = "named root \"Player\"";
+        let written = game_written(&PlayerData {
+            position: [12.5, 70.0, -3.25],
+            rotation: [30.0, -15.0],
+            game_type: 2,
+            xp_level: 9,
+            ..PlayerData::default()
+        });
+        let bytes = mc_bamboo_nbt::write_compressed(
+            "Player",
+            &written.encode(),
+            mc_bamboo_nbt::Compression::Gzip,
+        )
+        .map_err(|error| error.to_string())?;
+        let answer = ask(
+            stdin,
+            lines,
+            json!({"command": "player-read", "gzip": b64(&bytes)}),
+        )?;
+        report.cases += 1;
+        match PlayerData::from_gzip(&bytes) {
+            Ok(read) => check_player_fields(report, label, &read, answer.fields.as_ref()),
+            Err(error) => report.check(
+                false,
+                format!("{label}: bamboo could not read the file: {error}"),
+            ),
+        }
+    }
+
     // 3a. 生命 / 饥饿的运行时存档往返：正式的 `runtime_player_data` →
     // `restore_inventory`，逐字段按原始位比较，不另写一份转换逻辑。
     #[allow(
