@@ -240,8 +240,8 @@
   数据代和玩家的位置、维度、朝向（`advancement_rewards.rs`）；内置 26.3 定义里没有 function 奖励，
   这条路径由数据包触发。
 - **配方书**：奖励的配方和 `/recipe` 共用玩家的服务器端配方书，存进玩家 NBT 的
-  `recipeBook`（官方 `ServerRecipeBook.Packed.CODEC`），解锁时发 `recipe_book_add`
-  （`recipe_book.rs`）。
+  `recipeBook`（官方 `ServerRecipeBook.Packed.CODEC`）；新解锁的配方照官方
+  `ServerRecipeBook.addRecipes` 发 `recipe_book_add`（带通知和高亮标志）。
 - **统计、遥测事件**：`sends_telemetry_event` 照官方编码进包，但服务端不上报遥测。
 - **命令执行对拍的范围**：假玩家的物品栏 / 实体数据只初始化到能跑
   `/advancement` 的程度，`grant @s everything` 会走到配方奖励里更深的字段，

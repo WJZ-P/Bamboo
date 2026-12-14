@@ -22,6 +22,7 @@ mod table_overrides;
 mod tag_overrides;
 #[cfg(test)]
 mod tests;
+pub(crate) mod trace;
 pub(crate) mod world_registries;
 
 use std::{
@@ -122,6 +123,19 @@ impl DataGeneration {
     /// Whether a data pack changed the numeric tags of this generation.
     pub(crate) fn tags_overridden(&self) -> bool {
         !Arc::ptr_eq(&self.bound.tags, mc_bamboo_data::TagSet::built_in())
+    }
+}
+
+impl DataGeneration {
+    /// 本世界的 `test_instance` / `test_environment` 两张表（开世界时冻结，换代沿用）。
+    ///
+    /// This world's `test_instance` / `test_environment` tables (frozen when the world opened,
+    /// kept across reloads).
+    pub(crate) fn game_tests(&self) -> &Arc<crate::gametest::registry::Registry> {
+        self.world
+            .as_ref()
+            .and_then(|world| world.game_tests.as_ref())
+            .unwrap_or_else(|| crate::gametest::registry::Registry::core())
     }
 }
 
@@ -1033,7 +1047,7 @@ pub(crate) fn execute(
         port,
         &mut crate::command::CommandWorld::single(region),
         |_, _| {
-            exec::queue_call(body, sender, Callback::EMPTY, false);
+            exec::queue_call(&function.id, body, sender, Callback::EMPTY, false);
         },
     );
 }

@@ -1218,6 +1218,7 @@ mod height_tests;
 mod loaded_tests;
 #[cfg(test)]
 mod tests {
+    use mc_bamboo_core::sign::SignText;
     use mc_bamboo_data::blocks;
 
     use super::*;
@@ -1363,7 +1364,7 @@ mod tests {
         assert_eq!(store.sign(pos), Some(SignContent::default()));
 
         let mut content = SignContent::default();
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
         assert!(store.set_sign(pos, content.clone()));
         assert_eq!(store.sign(pos), Some(content));
     }
@@ -1374,12 +1375,16 @@ mod tests {
         let pos = BlockPos::new(3, -60, 3);
         store.set_block(pos, blocks::OAK_SIGN);
         let mut content = SignContent::default();
-        content.front.messages[0] = "hello".to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String("hello".to_owned());
         store.set_sign(pos, content);
 
         // 含水或者转向都还是同一个方块，内容要留着。
         store.set_block(pos, blocks::OAK_SIGN + 1);
-        assert!(store.sign(pos).is_some_and(|sign| sign.front.has_message()));
+        assert!(
+            store
+                .sign(pos)
+                .is_some_and(|sign| sign.front != SignText::EMPTY)
+        );
 
         store.set_block(pos, blocks::STONE);
         assert_eq!(store.sign(pos), None);

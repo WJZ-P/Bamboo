@@ -49,6 +49,10 @@ pub fn write_redstone(
             .map_or(-1, |(_, slot)| i32::try_from(*slot).unwrap_or(-1));
         put(&mut out, "last_interacted_slot", Tag::Int(slot));
     }
+    if id == "minecraft:test_block" {
+        let powered = memory.test_blocks_powered.contains(&pos);
+        put(&mut out, "powered", Tag::Byte(i8::from(powered)));
+    }
     if id == "minecraft:jukebox" && facts.jukebox_has_record {
         // 官方只在有歌曲时写；保留值由 song_ticks 给出，新写的方块实体写 0。
         put(
@@ -97,6 +101,11 @@ pub fn read_redstone(pos: BlockPos, id: &str, tag: &Tag) -> Vec<RedstoneEntry> {
             // 有唱片才记「在放」。
             if tag::field(tag, "RecordItem").is_some() {
                 out.push(RedstoneEntry::Jukebox { pos });
+            }
+        }
+        "minecraft:test_block" => {
+            if matches!(tag::field(tag, "powered"), Some(Tag::Byte(value)) if *value != 0) {
+                out.push(RedstoneEntry::TestBlockPowered { pos });
             }
         }
         "minecraft:crafter" => {

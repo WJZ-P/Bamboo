@@ -13,7 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Date;
-import java.util.TimeZone;
 import java.util.UUID;
 import net.minecraft.server.notifications.EmptyNotificationService;
 import net.minecraft.server.permissions.LevelBasedPermissionSet;
@@ -59,10 +58,6 @@ public final class AdminListsOracle {
     }
 
     public static void main(String[] args) {
-        // `BanListEntry.DATE_FORMAT` 在类初始化时取默认时区；脚本里的日期都是 +0000。
-        // `BanListEntry.DATE_FORMAT` takes the default zone at class init; the script's dates
-        // are all +0000.
-        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         try {
             if (args.length < 4) {
                 throw new IllegalArgumentException(

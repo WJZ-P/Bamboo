@@ -591,6 +591,7 @@ fn with_entity_view<R>(
         block_change_stamp,
         raids,
         facts: dimension,
+        game_event_listeners,
         dragon_fight,
         ..
     } = &mut *region;
@@ -630,6 +631,11 @@ fn with_entity_view<R>(
             .is_some_and(|public| !public.removed)
     });
     let facts = ViewFacts {
+        debug_paths: game_event_listeners.debug.as_ref().is_some_and(|d| d.paths),
+        debug_intersections: game_event_listeners
+            .debug
+            .as_ref()
+            .is_some_and(|d| d.intersections),
         min_y: chunks.height().min_y(),
         max_y: chunks.height().max_y(),
         rules: entity_rules,
@@ -640,7 +646,9 @@ fn with_entity_view<R>(
         game_time,
         weather: global.block_weather,
         clock_ticks: global.clock.total_ticks,
-        monsters_burn: mc_bamboo_blocks::sky::monsters_burn_in(dimension, global.clock.total_ticks),
+        timelines: global.timelines,
+        monsters_burn: global.timelines.has_day()
+            && mc_bamboo_blocks::sky::monsters_burn(global.clock.total_ticks),
         sea_level: crate::natural_spawn::sea_level_of(global),
         ..ViewFacts::default()
     };
@@ -862,6 +870,7 @@ pub(crate) fn actor_of(player: &Player, id: PlayerId) -> Actor {
         // or command blocks either.
         can_use_game_master_blocks: matches!(player.game_mode, GameMode::Creative)
             && player.permission_level >= permission::GAMEMASTERS,
+        text_filtering: player.client.text_filtering_enabled,
         respawn: player.respawn.map(|spawn| (spawn.dim, spawn.pos)),
     }
 }
@@ -1132,6 +1141,14 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             }
             // `markUpdated` 的 `sendBlockUpdated`：方块没变，广播阶段照样重发这一格。
             Effect::SignChanged { pos } => region.block_changes.changed.push(pos),
+            Effect::FallingBlockLanded { entity, pos, state } => {
+                let update = block_update(pos, state.0);
+                let transient = mc_bamboo_protocol::packet::play::AddTransientBlock(update);
+                for id in region.entity_tracking.tracking_players(entity) {
+                    region.links.send(id, &update);
+                    region.links.send(id, &transient);
+                }
+            }
             Effect::FallingBlockData { pos, ref data } => {
                 crate::region::block_entity_cell::merge_falling_block_data(region, pos, data);
             }
@@ -1170,6 +1187,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                 region.sound_effects.push(effect.clone());
                 let seed = region.sound_seed_generator.source().next_long();
                 send_entity_sound(region, event, seed);
+            }
+            Effect::SignClickCommands {
+                pos,
+                slot,
+                filtering,
+            } => {
+                if let Some(id) = initiator {
+                    crate::sign::run_click_commands(region, id, pos, slot, filtering);
+                }
             }
             Effect::Sound {
                 sound,
@@ -1460,6 +1486,7 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
             Effect::StructureBlockSignal { pos, powered } => {
                 crate::structure_editor::signal(region, pos, powered)
             }
+            Effect::TestBlockLog { pos } => crate::test_block_editor::log(region, pos),
             Effect::OpenCommandBlock { pos } => {
                 if let Some(id) = initiator {
                     crate::command_block::open(region, id, pos);
@@ -2908,6 +2935,10 @@ pub(crate) fn on_use_item_with_maps(
             //
             // 字节码里 `dropAllLeashConnections(null)` 仍发 SHEAR（`Context(null, null)`），
             // 和任务书「传 null 就不发」不同；按字节码，这里发一条空源的 SHEAR。
+            // `LEAD_BREAK` 挂在玩家身上（`playSound(null, player, ..)` → `sound_entity`），
+            // 世界借出结束后再发。
+            // `LEAD_BREAK` is attached to the player (`playSound(null, player, ..)` →
+            // `sound_entity`) and goes out once the world borrow ends.
             if mc_bamboo_blocks::entity::leash_knot::drop_all_leashed_to(&mut world, id.0) {
                 mc_bamboo_blocks::entity::leash_knot::shear_game_event(
                     &mut world, position, None, false,
@@ -3134,9 +3165,7 @@ pub(crate) fn on_interact_entity_at(
     let Some(player) = region.players.get(&id) else {
         return;
     };
-    if player.game_mode == GameMode::Spectator {
-        return;
-    }
+    let spectator = player.game_mode == GameMode::Spectator;
     let position = player.position();
     let eye_height = player.eye_height();
     let entity_reach = player.attributes.value(attribute::ENTITY_INTERACTION_RANGE);
@@ -3157,6 +3186,14 @@ pub(crate) fn on_interact_entity_at(
     // Large entities extend past their block, so measure from the eye to the nearest point on the box.
     let within_reach = target.bounding_box().distance_to_sqr(eye) < range * range;
     if !within_reach {
+        return;
+    }
+    // 官方 `Player.interactOn` 的旁观者分支：只有 `MenuProvider` 实体（运输船、运输矿车、漏斗矿车）
+    // 有反应，打开它的菜单；其余 `PASS`。
+    // The spectator branch of vanilla `Player.interactOn`: only `MenuProvider` entities (chest
+    // boats, chest and hopper minecarts) react, by opening their menu; anything else is `PASS`.
+    if spectator {
+        crate::menu::open_entity_container_as_spectator(region, id, entity_id);
         return;
     }
     let (player, target) = if region.hook_mask & (1 << mc_bamboo_plugin::abi::USE_ENTITY) != 0 {

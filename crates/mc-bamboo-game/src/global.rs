@@ -174,6 +174,8 @@ impl RosterEntry {
 /// 不属于任何区块的状态。`WorldState` 里的随机序列没有 `Debug`。
 pub(crate) struct Global {
     pub(crate) management: Option<Box<crate::management::Service>>,
+    pub(crate) tick_requests: std::collections::BTreeSet<PlayerId>,
+    pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) plugin_timers: crate::plugin::Timers,
     pub(crate) plugin_session: Option<Arc<crate::plugin::Session>>,
     pub(crate) plugin_world_effects: Vec<crate::global_port::GlobalEffect>,
@@ -203,6 +205,8 @@ pub(crate) struct Global {
     /// replaced by `GameTime`, which resumes from `level.dat`'s `Time`.
     server_ticks: i32,
     pub(crate) tick_rate: crate::tick_rate::ServerTickRateManager,
+    /// `/debug` 和 `/perf` 的计时。 / `/debug` and `/perf` timing.
+    pub(crate) profilers: crate::command::profiling::TickProfilers,
     /// 测试专用：故意按 `gameTime` 判断周期同步（旧的错相位），改坏确认。
     #[cfg(test)]
     pub(crate) time_sync_break_by_game_time: bool,
@@ -338,6 +342,10 @@ pub(crate) struct Global {
     /// The official `MinecraftServer.getStopwatches()`: the server-wide `/stopwatch`
     /// table, saved to `data/minecraft/stopwatches.dat`.
     pub(crate) stopwatches: crate::command::stopwatch::Stopwatches,
+    /// 官方 `GameTestTicker.SINGLETON`：在跑的测试和上一轮失败的测试。
+    ///
+    /// Vanilla `GameTestTicker.SINGLETON`: the running tests and last run's failures.
+    pub(crate) game_tests: crate::gametest::runner::Tests,
     /// `/random` 和 `/loot` 的按名随机序列（官方 `ServerLevel.getRandomSequences()`，全世界
     /// 一份）。按世界种子建，不存档。岛的实施计划 3.3「岛的随机源」第 2 条：放在主控上，
     /// 用它的命令归全局类，所以多岛时同名序列也只有一条。
@@ -496,6 +504,9 @@ impl Default for Global {
             permission_players: None,
             server_ticks: 0,
             tick_rate: Default::default(),
+            tick_sample: Default::default(),
+            tick_requests: Default::default(),
+            profilers: Default::default(),
             #[cfg(test)]
             time_sync_break_by_game_time: false,
             ticks_since_latency_broadcast: 0,
@@ -525,6 +536,7 @@ impl Default for Global {
             save_auto: true,
             command_storage: crate::command::data_source::CommandStorage::default(),
             stopwatches: crate::command::stopwatch::Stopwatches::default(),
+            game_tests: crate::gametest::runner::Tests::default(),
             packs: crate::datapack::PackState::default(),
             functions_on_islands: false,
             due_sequence: 0,
@@ -773,6 +785,7 @@ impl Global {
             Weather::default()
         };
         GlobalView {
+            tick_sample: self.tick_sample,
             ticking: self.tick_rate.snapshot,
             time: self.time,
             clock: self.clock,
@@ -790,6 +803,8 @@ impl Global {
             rules: Arc::clone(&self.rules),
             weather,
             block_weather: weather.snapshot(),
+            timelines: self.game_tests.timelines[dim]
+                .unwrap_or_else(|| mc_bamboo_blocks::sky::Timelines::of(facts)),
             sky_darken: self.sky_darken_of(dim),
             villager_activity: self.villager_activity(),
             baby_villager_activity: self.baby_villager_activity(),
@@ -832,15 +847,22 @@ impl Global {
     /// current overworld clock and smoothed weather levels. Vanilla calls it
     /// once per `ServerLevel.tick`, after the weather step and before `tickTime`
     /// and block ticks; recomputing at every publish is equivalent.
-    /// 维度 `dim` 的天色。主世界照 [`Self::sky_darken`]；下界和末地按维度层的
-    /// `SKY_LIGHT_LEVEL`（`skyDarken = (int)(15 - 它)`）。时间线（`#in_nether` / `#in_end`）
-    /// 改它的部分没有建模，玩家进不去这两个维度之前用不到。
-    ///
-    /// The sky darkening of `dim`: the overworld per [`Self::sky_darken`]; the
-    /// nether and end from the dimension-level `SKY_LIGHT_LEVEL`
-    /// (`skyDarken = (int)(15 - it)`). Timeline changes to it (`#in_nether` /
-    /// `#in_end`) are not modelled; nobody can be there yet.
     pub(crate) fn sky_darken_of(&self, dim: DimId) -> i32 {
+        if let Some(timelines) = self.game_tests.timelines[dim] {
+            let weather = &self.state.weather;
+            let (rain, thunder) = mc_bamboo_blocks::sky::weather_levels(
+                weather.o_rain_level,
+                weather.rain_level,
+                weather.o_thunder_level,
+                weather.thunder_level,
+            );
+            return timelines.sky_darken(
+                mc_bamboo_data::dimension::DimensionFacts::of(dim),
+                self.clock.total_ticks,
+                rain,
+                thunder,
+            );
+        }
         if dim == DimId::Overworld {
             return self.sky_darken();
         }
@@ -1239,6 +1261,7 @@ impl Global {
 
     /// 把玩家从名单上删掉，返回发给所有人的 Tab 列表更新。不在名单上时返回 `None`。
     pub(crate) fn remove_player(&mut self, id: PlayerId) -> Option<Vec<u8>> {
+        self.tick_requests.remove(&id);
         let entry = self.roster.remove(&id)?;
         if let Some(service) = &self.management {
             service.notify(
@@ -1315,6 +1338,32 @@ impl Global {
     /// 根据连接句柄读取在线玩家 UUID。 / Resolve an online connection to its UUID.
     pub(crate) fn roster_uuid(&self, id: PlayerId) -> Option<Uuid> {
         self.roster.get(&id).map(|entry| entry.uuid)
+    }
+
+    /// 全服在线玩家：连接句柄、UUID 和名字，按句柄（进服先后）排。
+    ///
+    /// Every online player: handle, UUID and name, in handle (join) order.
+    pub(crate) fn roster_players(&self) -> impl Iterator<Item = (PlayerId, Uuid, &str)> {
+        self.roster
+            .iter()
+            .map(|(id, entry)| (*id, entry.uuid, entry.name.as_str()))
+    }
+
+    /// 全服在线玩家的档案：UUID、名字和皮肤等属性，按进服先后。
+    ///
+    /// Every online player's profile: UUID, name and properties such as the skin, in join
+    /// order.
+    pub(crate) fn roster_profiles(&self) -> impl Iterator<Item = (Uuid, &str, &[ProfileProperty])> {
+        self.roster
+            .values()
+            .map(|entry| (entry.uuid, entry.name.as_str(), entry.properties.as_slice()))
+    }
+
+    /// 名单里这名玩家的档案。 / This player's profile in the roster.
+    pub(crate) fn roster_profile(&self, id: PlayerId) -> Option<(Uuid, &str, &[ProfileProperty])> {
+        self.roster
+            .get(&id)
+            .map(|entry| (entry.uuid, entry.name.as_str(), entry.properties.as_slice()))
     }
 
     /// 名单里这名玩家的名字。
@@ -1398,6 +1447,7 @@ impl Global {
 /// the three command booleans) are ready-made hot-path copies published along.
 #[derive(Clone)]
 pub(crate) struct GlobalView {
+    pub(crate) tick_sample: crate::debug_subscriptions::TickTimes,
     pub(crate) ticking: crate::tick_rate::TickSnapshot,
     pub(crate) time: GameTime,
     /// 主世界时钟。
@@ -1416,6 +1466,8 @@ pub(crate) struct GlobalView {
     pub(crate) weather: Weather,
     /// 方块逻辑读的天气。
     pub(crate) block_weather: BlockWeather,
+    /// 该维度的时间线，包含测试环境追加的层。 / Dimension timelines including test layers.
+    pub(crate) timelines: mc_bamboo_blocks::sky::Timelines,
     /// `Level.getSkyDarken()`：按官方 `updateSkyBrightness` 从主世界时钟和天气算出，
     /// 每刻随全局快照一起发布。精确模式的 `World`、并行的实体视图和两种驱动读同一份。
     ///

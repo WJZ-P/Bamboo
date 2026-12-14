@@ -674,6 +674,66 @@ fn the_ender_chest_contents_belong_to_the_player() {
     assert_eq!(slots[0], ItemStack::new(items::DIAMOND, 2));
 }
 
+/// 官方 `sendChestLockedNotifications`：锁住的箱子先发 `container.isLocked`（快捷栏上方），
+/// 再在箱子中心播 `block.chest.locked`（方块类、音量和音高都是 1），菜单不开。
+///
+/// Vanilla `sendChestLockedNotifications`: a locked chest sends the `container.isLocked`
+/// overlay, then plays `block.chest.locked` at the chest centre (blocks source, volume and
+/// pitch 1); no menu opens.
+#[test]
+fn a_locked_chest_shows_the_message_and_plays_the_locked_sound() {
+    use mc_bamboo_data::registries::data_component_type as kinds;
+    use mc_bamboo_protocol::components::{ComponentPatch, ComponentValue, PatchEntry};
+
+    let mut fixture = Fixture::new();
+    let pos = Fixture::chest_pos();
+    fixture.place(pos, blocks::CHEST);
+    let mut patch = ComponentPatch::new();
+    patch.put(
+        kinds::LOCK,
+        PatchEntry::Set(ComponentValue::Lock(mc_bamboo_nbt::Tag::Compound(vec![(
+            "items".to_owned(),
+            mc_bamboo_nbt::Tag::String("minecraft:tripwire_hook".to_owned()),
+        )]))),
+    );
+    fixture.region.block_items.insert(pos, patch);
+    fixture
+        .region
+        .players
+        .get_mut(&fixture.id)
+        .unwrap()
+        .game_mode = GameMode::Survival;
+    fixture.take_frames();
+    assert!(!open_block(&mut fixture.region, fixture.id, pos));
+    assert!(!fixture.region.menus.contains_key(&fixture.id));
+
+    let frames = fixture.take_frames();
+    let ids: Vec<i32> = frames.iter().map(|frame| frame.id).collect();
+    assert_eq!(ids, [clientbound::SYSTEM_CHAT, clientbound::SOUND]);
+    assert!(
+        frames[0]
+            .body
+            .windows(18)
+            .any(|window| window == b"container.isLocked")
+    );
+    let mut sound = frames[1].reader();
+    assert_eq!(
+        sound.varint(),
+        Ok(i32::from(mc_bamboo_data::sounds::sound_event(
+            "minecraft:block.chest.locked"
+        )) + 1)
+    );
+    assert_eq!(
+        sound.varint(),
+        Ok(i32::from(mc_bamboo_data::sounds::BLOCKS.id()))
+    );
+    for coordinate in [pos.x, pos.y, pos.z] {
+        assert_eq!(sound.i32(), Ok(coordinate * 8 + 4));
+    }
+    assert_eq!(sound.f32(), Ok(1.0));
+    assert_eq!(sound.f32(), Ok(1.0));
+}
+
 /// 改了名的箱子打开时标题就是那个名字，官方 `Nameable.getDisplayName`。
 #[test]
 fn a_named_chest_opens_with_its_name_as_the_title() {
@@ -1047,7 +1107,12 @@ fn opening_a_loot_chest_fills_its_slots_before_syncing_them() {
     assert_eq!(&shown[..entry.slots.len()], entry.slots.as_slice());
 }
 
-/// 旁观者能打开，但官方 `canOpen` 在有表时不让他解包。
+/// 官方 `RandomizableContainerBlockEntity.canOpen`：有表时旁观者打不开，`ServerPlayer.openMenu`
+/// 回红字的 `container.spectatorCantOpen`（快捷栏上方），表不解包；表没了就能打开。
+///
+/// Vanilla `RandomizableContainerBlockEntity.canOpen`: a spectator cannot open a chest with a
+/// pending table, `ServerPlayer.openMenu` answers with the red `container.spectatorCantOpen`
+/// above the hotbar and the table stays; once it is gone the spectator can open.
 #[test]
 fn a_spectator_does_not_unpack_a_loot_chest() {
     let mut fixture = Fixture::new();
@@ -1068,13 +1133,110 @@ fn a_spectator_does_not_unpack_a_loot_chest() {
             seed: 42,
         }),
     );
-    fixture.open(pos);
+    fixture.take_frames();
+    assert!(open_block(&mut fixture.region, fixture.id, pos));
+    assert!(!fixture.region.menus.contains_key(&fixture.id));
+    let frames = fixture.take_frames();
+    let chat: Vec<&Frame> = frames
+        .iter()
+        .filter(|frame| frame.id == mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT)
+        .collect();
+    assert_eq!(chat.len(), 1, "{frames:?}");
+    let body = &chat[0].body;
+    let has = |needle: &[u8]| body.windows(needle.len()).any(|window| window == needle);
+    assert!(has(b"container.spectatorCantOpen"));
+    assert!(has(b"red"));
+    assert_eq!(body.last(), Some(&1), "快捷栏上方 / overlay");
     let entry = fixture.entry(pos);
     assert_eq!(
         entry.loot_table.as_deref(),
         Some("minecraft:chests/simple_dungeon")
     );
     assert!(entry.slots.iter().all(ItemStack::is_empty));
+
+    crate::container_loot::set(
+        &mut fixture.region.containers,
+        pos,
+        ContainerKind::Chest,
+        None,
+    );
+    assert!(open_block(&mut fixture.region, fixture.id, pos));
+    assert!(fixture.region.menus.contains_key(&fixture.id));
+}
+
+/// 官方 `Player.interactOn` 的旁观者分支：右键运输船打开菜单，不解包、不发 `CONTAINER_OPEN`；
+/// 还有战利品表时回 `container.spectatorCantOpen`；普通船没反应。
+///
+/// The spectator branch of vanilla `Player.interactOn`: right-clicking a chest boat opens its
+/// menu without unpacking or `CONTAINER_OPEN`; with a pending loot table it answers
+/// `container.spectatorCantOpen`; a plain boat does nothing.
+#[test]
+fn a_spectator_opens_a_chest_boat_without_a_loot_table() {
+    use mc_bamboo_blocks::entity::{Entity, EntityKind};
+    use mc_bamboo_data::registries::entity_type as ids;
+
+    let mut fixture = Fixture::new();
+    fixture
+        .region
+        .players
+        .get_mut(&fixture.id)
+        .unwrap()
+        .game_mode = GameMode::Spectator;
+    let position = Vec3::new(1.5, f64::from(flat::surface_y()), 0.5);
+    let boat = fixture
+        .region
+        .entities
+        .spawn(Entity::boat(ids::OAK_CHEST_BOAT, position));
+    fixture.region.entities.with_mut(boat, |entity| {
+        if let EntityKind::Boat(data) = &mut entity.kind {
+            let chest = data.chest.as_mut().unwrap();
+            chest.loot_table = Some("minecraft:chests/simple_dungeon".to_owned());
+        }
+    });
+    let plain = fixture
+        .region
+        .entities
+        .spawn(Entity::boat(ids::OAK_BOAT, position));
+
+    // 非旁观者的入口不接旁观者。 / The non-spectator entry refuses spectators.
+    assert!(!open_entity_container(
+        &mut fixture.region,
+        fixture.id,
+        boat
+    ));
+    assert!(!super::open_entity_container_as_spectator(
+        &mut fixture.region,
+        fixture.id,
+        plain
+    ));
+
+    fixture.take_frames();
+    assert!(super::open_entity_container_as_spectator(
+        &mut fixture.region,
+        fixture.id,
+        boat
+    ));
+    assert!(!fixture.region.menus.contains_key(&fixture.id));
+    let frames = fixture.take_frames();
+    assert!(frames.iter().any(|frame| {
+        frame.id == mc_bamboo_data::packets::play::clientbound::SYSTEM_CHAT
+            && frame
+                .body
+                .windows(27)
+                .any(|window| window == b"container.spectatorCantOpen")
+    }));
+
+    fixture.region.entities.with_mut(boat, |entity| {
+        if let EntityKind::Boat(data) = &mut entity.kind {
+            data.chest.as_mut().unwrap().loot_table = None;
+        }
+    });
+    assert!(super::open_entity_container_as_spectator(
+        &mut fixture.region,
+        fixture.id,
+        boat
+    ));
+    assert_eq!(fixture.menu().target.entity_container(), Some(boat));
 }
 
 /// 同一个种子在两个空箱子里得到同样的内容；解包之后的表不再求值。
@@ -1400,6 +1562,7 @@ fn creative_breaks_only_drop_non_empty_shulker_boxes() {
             may_build: true,
             prevents_block_drops: true,
             can_use_game_master_blocks: false,
+            text_filtering: false,
             respawn: None,
         };
         let (mut level, ticks) = fixture.region.block_level();

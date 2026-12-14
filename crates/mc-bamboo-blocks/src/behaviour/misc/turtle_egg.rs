@@ -59,12 +59,10 @@ impl Behaviour for TurtleEgg {
     fn random_tick(&self, state: BlockState, world: &mut World, pos: BlockPos) {
         // 环境属性 `TURTLE_EGG_HATCH_CHANCE` 白天是 0.002；`Timelines` 在夜里把它顶到 1.0。
         // The environment attribute is 0.002 by day; `Timelines` raises it to 1.0 at night.
-        let day_time = world.game_time().rem_euclid(24_000);
-        let chance = if (21_062..21_905).contains(&day_time) {
-            1.0
-        } else {
-            0.002
-        };
+        let chance = world
+            .level()
+            .timelines()
+            .turtle_egg_hatch_chance(world.level().clock_ticks());
         if !(chance > 0.0 && world.random().next_float() < chance) {
             return;
         }
@@ -200,8 +198,8 @@ mod tests {
     /// on the daytime 0.002 draw.
     fn night_egg(eggs: i32, hatch: i32) -> (TestLevel, BlockTicks, BlockState) {
         let mut level = TestLevel::new();
-        let mut ticks = BlockTicks::new();
-        ticks.set_time(21_500);
+        let ticks = BlockTicks::new();
+        level.clock_ticks = 21_500;
         let egg = BlockState(blocks::TURTLE_EGG)
             .with(EGGS, eggs)
             .with(HATCH, hatch);
@@ -278,6 +276,18 @@ mod tests {
     }
 
     #[test]
+    fn turtle_egg_uses_the_day_clock_even_when_game_time_is_in_the_hatch_window() {
+        let (mut level, mut ticks, egg) = night_egg(2, 0);
+        level.clock_ticks = 0;
+        ticks.set_time(21_500);
+        let mut world = World::new(&mut level, &mut ticks);
+        egg.random_tick(&mut world, EGG_POS);
+        drop(world);
+        assert_eq!(level.get(EGG_POS), egg);
+        assert!(level.entities().is_empty());
+    }
+
+    #[test]
     fn a_cracking_egg_advances_hatch_without_spawning() {
         let (mut level, mut ticks, egg) = night_egg(2, 0);
         let mut world = World::new(&mut level, &mut ticks);
@@ -321,7 +331,7 @@ mod tests {
     fn an_egg_off_sand_never_advances() {
         let mut level = TestLevel::new();
         let mut ticks = BlockTicks::new();
-        ticks.set_time(21_500);
+        level.clock_ticks = 21_500;
         let egg = BlockState(blocks::TURTLE_EGG).with(EGGS, 2).with(HATCH, 2);
         level.set(EGG_POS, egg);
         let mut world = World::new(&mut level, &mut ticks);

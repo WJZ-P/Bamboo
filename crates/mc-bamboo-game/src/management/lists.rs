@@ -18,10 +18,10 @@ pub(crate) fn ban(uuid: Option<Uuid>, entry: &BanListEntry) -> Value {
         Some(uuid) => json!({"player":player(uuid,&entry.name)}),
         None => json!({"ip":entry.name}),
     };
-    value["source"] = json!(entry.entry.source);
     if let Some(reason) = &entry.entry.reason {
         value["reason"] = json!(reason);
     }
+    value["source"] = json!(entry.entry.source);
     if let Some(millis) = entry.entry.expires_millis
         && let Ok(ts) = jiff::Timestamp::from_millisecond(millis)
     {

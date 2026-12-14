@@ -69,10 +69,30 @@ pub(crate) fn refusal_message(refusal: &LoginRefusal) -> Component {
     line
 }
 
-/// 官方 `ServerPlayer.resetLastActionTime` 对应的 18 个处理器。
-/// Bamboo 已经解码并且能对应上的都在这里；其余见 README。
+/// 官方调用 `ServerPlayer.resetLastActionTime` 的处理器。攻击要客户端加载完、不是旁观者，
+/// 右键实体要客户端加载完；旁观者附身在 [`crate::camera::on_spectator_action`] 里重置。
+///
+/// The vanilla handlers that call `ServerPlayer.resetLastActionTime`. Attacking needs a loaded
+/// client and a non-spectator, interacting needs a loaded client; spectator possession resets
+/// in [`crate::camera::on_spectator_action`].
 pub(crate) fn note_action(region: &mut Region, player: PlayerId, request: &PlayRequest) {
-    let active = matches!(
+    let loaded = || {
+        region
+            .players
+            .get(&player)
+            .is_some_and(|p| p.motion.client_loaded())
+    };
+    let spectator = || {
+        region
+            .players
+            .get(&player)
+            .is_some_and(|p| p.game_mode == mc_bamboo_protocol::packet::play::GameMode::Spectator)
+    };
+    let active = match request {
+        PlayRequest::Attack { .. } => loaded() && !spectator(),
+        PlayRequest::Interact { .. } => loaded(),
+        _ => false,
+    } || matches!(
         request,
         PlayRequest::Chat { .. }
             | PlayRequest::ChatCommand { .. }

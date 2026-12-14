@@ -4463,6 +4463,53 @@ pub enum MobEvent {
     },
 }
 
+impl MobEvent {
+    /// 当成「某处的一个音效」看时的内容：位置音效和挂在实体上的音效都算，供只看声音本身的
+    /// 对拍和重放用。
+    ///
+    /// The event seen as "a sound somewhere": both positioned and entity-attached sounds,
+    /// for oracles and replays that only look at the sound itself.
+    pub fn heard(
+        &self,
+    ) -> Option<(
+        &'static str,
+        mc_bamboo_data::sounds::SoundSource,
+        Vec3,
+        f32,
+        f32,
+    )> {
+        use mc_bamboo_data::sounds;
+        match *self {
+            Self::Sound {
+                sound,
+                volume,
+                pitch,
+                position,
+                hostile,
+                ..
+            } => Some((
+                sound,
+                if hostile {
+                    sounds::HOSTILE
+                } else {
+                    sounds::NEUTRAL
+                },
+                position,
+                volume,
+                pitch,
+            )),
+            Self::EntitySound(event) => Some((
+                sounds::SOUND_EVENTS.get(event.sound as usize)?.name,
+                event.source,
+                event.origin,
+                event.volume,
+                event.pitch,
+            )),
+            _ => None,
+        }
+    }
+}
+
 /// 官方大脑由 `CreakingAi` 驱动；Bamboo 用近战目标 + 冻结标志近似 FIGHT/IDLE。
 impl Mob {
     pub(crate) fn set_attack_target(&mut self, proposed: Option<EntityUid>) -> bool {
@@ -6074,7 +6121,7 @@ fn door_path(mob: &Mob) -> Option<(BlockPos, BlockPos)> {
     let path = mob.navigation.path.as_ref()?;
     (!path.nodes.is_empty() && !path.is_done() && path.next_node_index > 0).then(|| {
         (
-            path.nodes[path.next_node_index - 1].pos(),
+            path.nodes[path.next_index() - 1].pos(),
             path.next_node_pos(),
         )
     })

@@ -385,6 +385,73 @@ mod tests {
         assert_eq!(mob.wool, 5);
     }
 
+    /// 染色和剪毛的音效挂在羊身上（官方 `Level.playSound(except, sheep, ..)` →
+    /// `sound_entity`）：染色音源 `PLAYERS`、不发给染色的玩家；玩家剪是 `PLAYERS`，
+    /// 发射器剪是 `BLOCKS`，都不排除谁。
+    ///
+    /// The dye and shear sounds are attached to the sheep (vanilla
+    /// `Level.playSound(except, sheep, ..)` → `sound_entity`): dyeing uses `PLAYERS` and
+    /// skips the dyeing player; a player's shear uses `PLAYERS`, a dispenser's `BLOCKS`, and
+    /// neither skips anyone.
+    #[test]
+    fn dye_and_shear_sounds_are_attached_to_the_sheep() {
+        use mc_bamboo_core::Vec3;
+        use mc_bamboo_data::sounds;
+
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        let me = crate::entity::Entity::by_mob_type(MobType::Sheep, at);
+        let entity_sound = |sound, source, except| crate::level::EntitySound {
+            except,
+            ..crate::level::EntitySound::on(&me, sounds::sound_event(sound), source)
+        };
+        let mut mob = Mob::new(MobType::Sheep);
+        let request = MobInteractRequest {
+            player_uid: 7,
+            player_uuid: [7; 16],
+            hand: mc_bamboo_core::Hand::Main,
+            held: ItemStack::new(items::RED_DYE, 1),
+            other_item: items::AIR,
+            creative: false,
+            position: at,
+            player_height: 1.8,
+            sneaking: false,
+            difficulty: 2,
+            hit_pos: None,
+            spectator: false,
+        };
+        interact_dye(&me, &mut mob, &request);
+        assert_eq!(
+            mob.events,
+            [super::super::MobEvent::EntitySound(entity_sound(
+                "minecraft:item.dye.use",
+                sounds::PLAYERS,
+                Some(7)
+            ))]
+        );
+
+        for (dispenser, source) in [(false, sounds::PLAYERS), (true, sounds::BLOCKS)] {
+            let mut mob = Mob::new(MobType::Sheep);
+            let mut level = crate::testing::TestLevel::new();
+            let mut ticks = crate::BlockTicks::default();
+            let mut world = crate::World::new(&mut level, &mut ticks);
+            super::super::interact::shear_sound(
+                &mut world,
+                &mut mob,
+                &me,
+                "minecraft:entity.sheep.shear",
+                dispenser,
+            );
+            let sound = entity_sound("minecraft:entity.sheep.shear", source, None);
+            if dispenser {
+                assert_eq!(world.drain_effects(), [crate::Effect::EntitySound(sound)]);
+                assert!(mob.events.is_empty());
+            } else {
+                assert_eq!(mob.events, [super::super::MobEvent::EntitySound(sound)]);
+                assert!(world.drain_effects().is_empty());
+            }
+        }
+    }
+
     #[test]
     fn eat_block_rechecks_the_live_block_before_mutating() {
         let mut level = crate::testing::TestLevel::new();

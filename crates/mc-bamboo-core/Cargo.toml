@@ -17,6 +17,11 @@ default = []
 # no-ops in default builds (see `src/scope_profile.rs`).
 scope-profile = []
 
+[dependencies]
+# 告示牌的每一行是文本组件的 NBT（`sign::SignText`）。
+# Every sign line is the NBT of a text component (`sign::SignText`).
+mc-bamboo-nbt.workspace = true
+
 # 提每刻都要等的线程的调度优先级（`src/thread_priority.rs`）。
 # Raising the scheduling priority of the threads every tick waits on (`src/thread_priority.rs`).
 [target.'cfg(unix)'.dependencies]

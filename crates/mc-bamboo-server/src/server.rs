@@ -336,13 +336,14 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
 ///
 /// Encode the server list response (vanilla `buildServerStatus`).
 fn encode_status(
-    config: &ServerConfig,
+    max_players: u32,
+    motd: &str,
     online: usize,
     sample: &[(String, Uuid)],
     enforces_secure_chat: bool,
     favicon: Option<&str>,
 ) -> Result<Arc<[u8]>, FrameError> {
-    let mut players = json!({ "max": config.max_players, "online": online });
+    let mut players = json!({ "max": max_players, "online": online });
     // `lenientOptionalFieldOf("sample", List.of())`：空样本不写。
     // `lenientOptionalFieldOf("sample", List.of())`: an empty sample is omitted.
     if !sample.is_empty() {
@@ -354,7 +355,7 @@ fn encode_status(
     let mut status = json!({
         "version": { "name": format!("Bamboo {GAME_VERSION}"), "protocol": PROTOCOL_VERSION },
         "players": players,
-        "description": { "text": config.motd },
+        "description": { "text": motd },
         "enforcesSecureChat": enforces_secure_chat,
     });
     if let Some(favicon) = favicon {
@@ -522,7 +523,14 @@ impl Shared {
         let enforced = enforces_secure_chat(&self.config, &self.profile_keys);
         let (online, sample) = status_sample(players, self.current(|c| c.hide_online_players));
         match self.current(|config| {
-            encode_status(config, online, &sample, enforced, self.favicon.as_deref())
+            encode_status(
+                config.max_players,
+                &config.motd,
+                online,
+                &sample,
+                enforced,
+                self.favicon.as_deref(),
+            )
         }) {
             Ok(frame) => {
                 *self.status.write().expect("状态缓存的锁不应该中毒") = StatusCache {
@@ -618,15 +626,18 @@ impl ServerHandle {
     }
 
     /// 等世界打开。有存档目录的世界要先读数据包、冻结注册表，配置阶段在这之前发不出注册表帧，
-    /// 连进来的客户端只能等；嵌入方（和集成测试）可以先等这一步再放人进来。没有存档目录的世界
+    /// 连进来的客户端只能等；嵌入方（和集成测试）可以先等这一步再放人进来。没有存档目录也没开启管理端口的世界
     /// 不用等，立刻返回。世界线程没能打开世界时不会返回，调用方自己加时限。
     ///
     /// Wait until the world has opened. A world with a save directory reads its data packs and
     /// freezes the registries first; until then the configuration phase cannot send registry
     /// frames and a connected client just waits. Embedders (and integration tests) can wait
-    /// here before letting anyone in. A world without a save directory is ready at once. This
+    /// here before letting anyone in. With neither a save directory nor a management port, this returns at once. This
     /// never returns when the world thread fails to open the world, so callers add a time limit.
     pub async fn world_opened(&self) {
+        if let Some(hub) = &self.shared.management {
+            hub.ready.cancelled().await;
+        }
         if self.shared.config.world_dir.is_none() {
             return;
         }
@@ -717,9 +728,33 @@ pub struct Server {
     world_stop_timeout: Duration,
 }
 
+/// 服务端起不来的原因。 / Why the server cannot start.
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    /// 预先编码的回应超出帧长。 / A pre-encoded response exceeds the frame limit.
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    /// 管理服务器配不起来，官方此时也起不来。
+    ///
+    /// The management server cannot be set up; vanilla fails to start then too.
+    #[error(transparent)]
+    Management(#[from] crate::management::ManagementStartError),
+    /// 打开了行为准则却读不了它的目录，官方此时也起不来。
+    ///
+    /// The code of conduct is enabled but its folder cannot be read; vanilla fails to start
+    /// then too.
+    #[error(transparent)]
+    CodeOfConduct(#[from] crate::code_of_conduct::CodeOfConductError),
+}
+
 impl Server {
-    /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。
-    pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, FrameError> {
+    /// 超出合法范围的配置项在这里修正，见 [`ServerConfig`] 各字段的说明。开了管理服务器时
+    /// 照官方在这里校验密钥、配 TLS 并绑定它的地址，失败就起不来。
+    ///
+    /// Out-of-range settings are corrected here. With the management server enabled, its
+    /// secret, TLS and address are checked and bound here as vanilla does; failure stops
+    /// the start.
+    pub fn new(listener: TcpListener, config: ServerConfig) -> Result<Self, StartError> {
         Self::build(listener, config, false)
     }
 
@@ -727,8 +762,24 @@ impl Server {
         listener: TcpListener,
         config: ServerConfig,
         fresh_libraries: bool,
-    ) -> Result<Self, FrameError> {
-        let config = config.normalized();
+    ) -> Result<Self, StartError> {
+        let mut config = config.normalized();
+        let management = config
+            .management
+            .as_deref()
+            .map(|settings| {
+                let base = config
+                    .properties_directory
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new("."));
+                crate::management::Bound::new(settings, base)
+            })
+            .transpose()?;
+        if let Some(directory) = &config.code_of_conduct_directory
+            && config.code_of_conduct.is_empty()
+        {
+            config.code_of_conduct = crate::code_of_conduct::CodeOfConducts::read(directory)?.texts;
+        }
         let responses = PreEncodedResponses::new(&config)?;
         let profile_keys = Arc::new(ServiceProfileKeys::empty());
         let (keys_ready, _) = watch::channel(false);
@@ -736,7 +787,14 @@ impl Server {
         let favicon = server_icon
             .as_deref()
             .map(|icon| format!("data:image/png;base64,{}", STANDARD.encode(icon)));
-        let status = encode_status(&config, 0, &[], false, favicon.as_deref())?;
+        let status = encode_status(
+            config.max_players,
+            &config.motd,
+            0,
+            &[],
+            false,
+            favicon.as_deref(),
+        )?;
         let (events, _) = broadcast::channel(EVENT_BUFFER_LEN);
         let (inbox_sender, inbox) = mc_bamboo_game::inbound_channel();
         let keypair = config.online_mode.then(ServerKeyPair::generate);
@@ -767,10 +825,8 @@ impl Server {
                     },
                 ))
             }),
-            management: config
-                .management
-                .as_ref()
-                .map(|_| Arc::new(crate::management::Hub::new(&config))),
+            management: management
+                .map(|bound| Arc::new(crate::management::Hub::new(&config, bound))),
             network_plugins: OnceLock::new(),
             configuration_ready: OnceLock::new(),
             rate_registrations,

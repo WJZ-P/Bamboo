@@ -9,10 +9,7 @@ use mc_bamboo_game::{
 };
 use serde_json::Value;
 use std::{
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -22,11 +19,12 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(crate) struct Hub {
+    pub(super) bound: std::sync::Mutex<Option<super::Bound>>,
     config: watch::Sender<ServerConfig>,
     events: OnceLock<mpsc::UnboundedSender<Event>>,
     notices: broadcast::Sender<Arc<str>>,
     login: tokio::sync::Notify,
-    ready: AtomicBool,
+    pub(crate) ready: CancellationToken,
 }
 
 impl Shared {
@@ -39,22 +37,23 @@ impl Shared {
 }
 
 impl Hub {
-    pub(crate) fn new(config: &ServerConfig) -> Self {
+    pub(crate) fn new(config: &ServerConfig, bound: super::Bound) -> Self {
         Self {
+            bound: std::sync::Mutex::new(Some(bound)),
             config: watch::channel(config.clone()).0,
             events: OnceLock::new(),
             notices: broadcast::channel(256).0,
             login: tokio::sync::Notify::new(),
-            ready: AtomicBool::new(false),
+            ready: CancellationToken::new(),
         }
     }
 
     pub(super) fn ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
+        self.ready.is_cancelled()
     }
 
     pub(crate) fn service(&self) -> Service {
-        self.ready.store(true, Ordering::Release);
+        self.ready.cancel();
         let config = self.config.borrow();
         let network = NetworkSettings {
             motd: config.motd.clone(),

@@ -92,6 +92,7 @@ impl SmallFireball {
 
     pub(crate) fn public(&self) -> SmallFireballPublic {
         SmallFireballPublic {
+            acceleration_power: self.acceleration_power,
             owner: self.owner,
             item: self.item.clone(),
             pitch: self.pitch,
@@ -119,6 +120,8 @@ pub fn item_copy(stack: &ItemStack) -> ItemStack {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SmallFireballPublic {
+    /// 随速度一起同步的加速度。 / Acceleration sent with velocity updates.
+    pub acceleration_power: f64,
     pub owner: Option<EntityUid>,
     pub item: ItemStack,
     pub pitch: f32,

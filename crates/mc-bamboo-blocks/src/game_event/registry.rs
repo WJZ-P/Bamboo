@@ -61,9 +61,58 @@ struct EntityRecord {
     feet: (ChunkPos, i32),
 }
 
+/// 调试事件在本岛收集，刻末按跟踪范围分发。
+/// Collect events on the island and filter by tracking at the end of the tick.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DebugEvent {
+    /// 邻居更新。 / Neighbor update.
+    Neighbor(BlockPos),
+    /// 至少有一个范围内监听者的事件。 / An event with an in-range listener.
+    Game(super::GameEvent, mc_bamboo_core::Vec3),
+    /// 登记监听者。 / A newly registered listener.
+    Listener(ListenerRef),
+    /// 流体、方块或空气。 / Fluid, block or air.
+    Intersection(BlockPos, u8),
+}
+
+/// 没有管理员订阅时不建表。 / Absent without an operator subscription.
+#[derive(Clone, Debug, Default)]
+pub struct DebugEvents {
+    /// 监听邻居更新。 / Observe neighbor updates.
+    pub neighbors: bool,
+    /// 监听游戏事件。 / Observe game events.
+    pub game: bool,
+    /// 监听新登记。 / Observe new registrations.
+    pub listeners: bool,
+    /// 监听碰撞检查。 / Observe inside checks.
+    pub intersections: bool,
+    /// 收集寻路调试数据。 / Capture path search data.
+    pub paths: bool,
+    /// 本刻记录。 / Current tick's records.
+    pub pending: Vec<DebugEvent>,
+}
+
+impl DebugEvent {
+    /// 流体优先于方块。 / Fluid takes precedence over block contact.
+    pub fn intersection(pos: BlockPos, block: bool, fluid: bool) -> Self {
+        Self::Intersection(
+            pos,
+            if fluid {
+                1
+            } else if block {
+                0
+            } else {
+                2
+            },
+        )
+    }
+}
+
 /// 按岛的监听者登记表。
 #[derive(Clone, Debug, Default)]
 pub struct GameEventListeners {
+    /// 仅在有订阅时启用。 / Active only while subscribed.
+    pub debug: Option<Box<DebugEvents>>,
     /// 对拍时记录实际投递入口的事件、发生位置及来源实体。
     /// Events at dispatch, their positions and source entities during replay.
     #[cfg(any(test, feature = "oracle-samples"))]
@@ -92,6 +141,11 @@ impl GameEventListeners {
         let list = self.sections.entry((chunk, section_y)).or_default();
         if !list.contains(&listener) {
             list.push(listener);
+            if let Some(debug) = &mut self.debug
+                && debug.listeners
+            {
+                debug.pending.push(DebugEvent::Listener(listener));
+            }
         }
     }
 

@@ -540,6 +540,20 @@ public final class PlayerDataOracle {
             fields.add("active_effects", canonical(tagList(input.listOrEmpty("active_effects",
                     MobEffectInstance.CODEC).stream()
                     .map(one -> MobEffectInstance.CODEC.encodeStart(ops(), one).getOrThrow()))));
+            Abilities restored = new Abilities();
+            input.read("abilities", Abilities.Packed.CODEC).ifPresent(restored::apply);
+            input.read("playerGameType", GameType.LEGACY_ID_CODEC).orElse(GameType.SURVIVAL)
+                    .updatePlayerAbilities(restored);
+            var packet = new net.minecraft.network.protocol.game.ClientboundPlayerAbilitiesPacket(restored);
+            JsonArray login = new JsonArray();
+            login.add(packet.isInvulnerable());
+            login.add(packet.isFlying());
+            login.add(packet.canFly());
+            login.add(packet.canInstabuild());
+            login.add(Float.floatToRawIntBits(packet.getFlyingSpeed()));
+            login.add(Float.floatToRawIntBits(packet.getWalkingSpeed()));
+            login.add(Double.doubleToRawLongBits(restored.getWalkingSpeed()));
+            fields.add("login_abilities", login);
             fields.add("abilities", canonical(input.read("abilities", Abilities.Packed.CODEC)
                     .map(value -> Abilities.Packed.CODEC.encodeStart(ops(), value).getOrThrow())
                     .orElse(new CompoundTag())));

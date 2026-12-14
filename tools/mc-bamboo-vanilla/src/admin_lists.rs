@@ -132,7 +132,7 @@ fn ban(name: &str, created: &str, source: &str, expires: &str, reason: &str) -> 
             created: created.to_owned(),
             source: source.to_owned(),
             expires: (expires != "forever").then(|| expires.to_owned()),
-            expires_millis: None,
+            expires_millis: mc_bamboo_game::admin::parse_ban_date(expires),
             reason: (reason != "-").then(|| reason.to_owned()),
         },
     }

@@ -1,66 +1,47 @@
 //! 管理接口只交换文本消息。 / Management transports text messages only.
 
-use super::ManagementConfig;
-use base64::{Engine, engine::general_purpose::STANDARD};
-use sha1::{Digest, Sha1};
+use super::{ManagementConfig, ManagementStartError, ws};
 use std::{io, path::Path, time::Duration};
-use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio_native_tls::TlsAcceptor;
 
-const MAX_MESSAGE: usize = 65536;
 pub(super) const DEADLINE: Duration = Duration::from_secs(10);
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-pub(super) fn security(config: &ManagementConfig, base: &Path) -> io::Result<Option<TlsAcceptor>> {
-    if config.secret.len() != 40 || !config.secret.bytes().all(|ch| ch.is_ascii_alphanumeric()) {
-        return Err(invalid(
-            "management secret must contain 40 alphanumeric characters",
-        ));
+pub(super) fn security(
+    config: &ManagementConfig,
+    base: &Path,
+) -> Result<Option<TlsAcceptor>, ManagementStartError> {
+    use ManagementStartError::{InvalidSecret, Tls};
+    if !super::valid_secret(&config.secret) {
+        return Err(InvalidSecret);
     }
     if !config.tls_enabled {
         return Ok(None);
     }
     if config.keystore.is_empty() {
-        return Err(invalid("management TLS requires a PKCS#12 keystore"));
+        return Err(Tls("TLS is enabled but keystore is not configured".into()));
+    }
+    let path = base.join(&config.keystore);
+    if !path.is_file() {
+        return Err(Tls(format!(
+            "Supplied keystore is not a file or does not exist: '{}'",
+            path.display()
+        )));
     }
     let password = std::env::var("MINECRAFT_MANAGEMENT_TLS_KEYSTORE_PASSWORD")
         .unwrap_or_else(|_| config.keystore_password.clone());
+    let data = std::fs::read(path).map_err(|e| Tls(e.to_string()))?;
     let identity =
-        native_tls::Identity::from_pkcs12(&std::fs::read(base.join(&config.keystore))?, &password)
-            .map_err(io::Error::other)?;
+        native_tls::Identity::from_pkcs12(&data, &password).map_err(|e| Tls(e.to_string()))?;
     Ok(Some(
         native_tls::TlsAcceptor::new(identity)
-            .map_err(io::Error::other)?
+            .map_err(|e| Tls(e.to_string()))?
             .into(),
     ))
-}
-
-fn authenticate<'a>(
-    config: &ManagementConfig,
-    header: impl Fn(&str) -> Option<&'a str>,
-) -> Result<bool, &'static str> {
-    let (key, protocol) =
-        if let Some(key) = header("Authorization").and_then(|v| v.strip_prefix("Bearer ")) {
-            (key, false)
-        } else if let Some(key) =
-            header("Sec-WebSocket-Protocol").and_then(|v| v.strip_prefix("minecraft-v1,"))
-        {
-            let origin = header("Origin").unwrap_or_default();
-            if origin.is_empty() || !config.allowed_origins.split(',').any(|v| v == origin) {
-                return Err("Origin Not Allowed");
-            }
-            (key, true)
-        } else {
-            return Err("Missing API key");
-        };
-    if !bool::from(key.trim().as_bytes().ct_eq(config.secret.as_bytes())) {
-        return Err("Invalid API key");
-    }
-    Ok(protocol)
 }
 
 pub(super) async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
@@ -69,49 +50,33 @@ pub(super) async fn upgrade<S: AsyncRead + AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
-        if bytes.len() >= 8192 {
+        if bytes.len() >= ws::MAX_HEAD {
             return Err(invalid("HTTP header too large"));
         }
         bytes.push(socket.read_u8().await?);
     }
-    let mut lines = std::str::from_utf8(&bytes)
-        .map_err(|_| invalid("HTTP encoding"))?
-        .split("\r\n");
-    if lines.next() != Some("GET / HTTP/1.1") {
-        return Err(invalid("invalid WebSocket target"));
-    }
-    let header = |name: &str| {
-        lines
-            .clone()
-            .filter_map(|l| l.split_once(':'))
-            .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then(|| v.trim()))
+    let request = ws::parse_request(&bytes)
+        .ok()
+        .flatten()
+        .ok_or_else(|| invalid("invalid WebSocket upgrade"))?
+        .0;
+    let origins: Vec<_> = config
+        .allowed_origins
+        .split(',')
+        .map(str::to_owned)
+        .collect();
+    let reply = match ws::authenticate(&request, &config.secret, &origins) {
+        ws::Auth::Allowed(protocol) => ws::handshake(&request, protocol),
+        ws::Auth::Denied(reason) => ws::Handshake::Refuse(ws::unauthorized(reason)),
     };
-    let protocol = match authenticate(config, header) {
-        Ok(true) => "Sec-WebSocket-Protocol: minecraft-v1\r\n",
-        Ok(false) => "",
-        Err(reason) => {
-            let body = format!(r#"{{"error":"Unauthorized","message":"{reason}"}}"#);
-            socket.write_all(format!("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await?;
-            return Err(invalid(reason));
+    match reply {
+        ws::Handshake::Upgrade(head) => socket.write_all(&head).await,
+        ws::Handshake::Refuse(head) => {
+            socket.write_all(&head).await?;
+            Err(invalid("upgrade refused"))
         }
-    };
-    let key = header("Sec-WebSocket-Key").unwrap_or_default();
-    if !header("Upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
-        || !header("Connection").is_some_and(|v| {
-            v.split(',')
-                .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
-        })
-        || header("Sec-WebSocket-Version") != Some("13")
-        || !STANDARD.decode(key).is_ok_and(|v| v.len() == 16)
-    {
-        return Err(invalid("invalid WebSocket upgrade"));
+        ws::Handshake::Close => Err(invalid("invalid WebSocket target")),
     }
-    let digest = Sha1::new()
-        .chain_update(key)
-        .chain_update("258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
-        .finalize();
-    let accept = STANDARD.encode(digest);
-    socket.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n{protocol}\r\n").as_bytes()).await
 }
 
 pub(super) enum Event {
@@ -122,7 +87,8 @@ pub(super) enum Event {
 
 #[derive(Default)]
 pub(super) struct Reader {
-    fragments: Option<Vec<u8>>,
+    input: bytes::BytesMut,
+    state: ws::Reassembly,
 }
 
 impl Reader {
@@ -130,55 +96,24 @@ impl Reader {
         &mut self,
         socket: &mut (impl AsyncRead + Unpin),
     ) -> io::Result<Event> {
+        use bytes::Buf;
         loop {
-            let flags = socket.read_u8().await?;
-            let op = flags & 15;
-            let last = flags & 128 != 0;
-            let len = socket.read_u8().await?;
-            if flags & 0x70 != 0 || len & 128 == 0 || (op >= 8 && (!last || len & 127 > 125)) {
-                return Err(invalid("invalid WebSocket flags"));
+            if let Some((frame, len)) = ws::next_frame(&self.input, &mut self.state) {
+                self.input.advance(len);
+                return match frame {
+                    ws::Frame::Skip => continue,
+                    ws::Frame::Ping(v) => Ok(Event::Ping(v)),
+                    ws::Frame::Close(v) => Ok(Event::Close(v)),
+                    ws::Frame::Text(v) => Ok(Event::Text(v)),
+                    ws::Frame::Fail(code) => Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("WebSocket close {code}"),
+                    )),
+                };
             }
-            let n = match len & 127 {
-                126 => u64::from(socket.read_u16().await?),
-                127 => socket.read_u64().await?,
-                x => u64::from(x),
-            };
-            if n > MAX_MESSAGE as u64 || (len == 254 && n < 126) || (len == 255 && n < 65536) {
-                return Err(invalid("invalid WebSocket length"));
+            if socket.read_buf(&mut self.input).await? == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            let mut mask = [0; 4];
-            socket.read_exact(&mut mask).await?;
-            let mut body = vec![0; n as usize];
-            socket.read_exact(&mut body).await?;
-            for (i, byte) in body.iter_mut().enumerate() {
-                *byte ^= mask[i % 4];
-            }
-            match op {
-                8 if n != 1 => {
-                    if let Some(reason) = body.get(2..) {
-                        std::str::from_utf8(reason).map_err(|_| invalid("invalid close reason"))?;
-                    }
-                    return Ok(Event::Close(body));
-                }
-                9 => return Ok(Event::Ping(body)),
-                10 => continue,
-                0 if self.fragments.is_some() => {
-                    let mut prev = self.fragments.take().unwrap_or_default();
-                    if prev.len() + body.len() > MAX_MESSAGE {
-                        return Err(invalid("WebSocket message too large"));
-                    }
-                    prev.extend_from_slice(&body);
-                    body = prev;
-                }
-                1 if self.fragments.is_none() => {}
-                _ => return Err(invalid("unexpected WebSocket frame")),
-            }
-            if last {
-                return String::from_utf8(body)
-                    .map(Event::Text)
-                    .map_err(|_| invalid("invalid WebSocket text"));
-            }
-            self.fragments = Some(body);
         }
     }
 }
@@ -190,19 +125,7 @@ pub(super) async fn write(
 ) -> io::Result<()> {
     tokio::time::timeout(DEADLINE, async {
         let mut bytes = Vec::with_capacity(10 + body.len());
-        bytes.push(128 | op);
-        match body.len() {
-            n @ 0..=125 => bytes.push(n as u8),
-            n @ 126..=65535 => {
-                bytes.push(126);
-                bytes.extend((n as u16).to_be_bytes());
-            }
-            n => {
-                bytes.push(127);
-                bytes.extend((n as u64).to_be_bytes());
-            }
-        }
-        bytes.extend_from_slice(body);
+        ws::encode(op, body, &mut bytes);
         socket.write_all(&bytes).await
     })
     .await?

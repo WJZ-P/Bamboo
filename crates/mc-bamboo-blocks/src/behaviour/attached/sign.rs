@@ -4,7 +4,7 @@
 
 use mc_bamboo_core::{
     BlockPos, Direction, Vec3, mth,
-    sign::{DyeColor, SignContent, SignText, SignTextSlot},
+    sign::{self, DyeColor, SignContent, SignText, SignTextSlot},
 };
 use mc_bamboo_data::{Block, BlockAncestor, items, sounds::sound_event};
 
@@ -34,13 +34,43 @@ enum Applicator {
 }
 
 impl Applicator {
-    /// `SignApplicator.canApplyToSign`：染料和墨囊要求这一面已经有字，蜜脾不看内容。
-    fn can_apply(self, text: &SignText) -> bool {
+    /// `SignApplicator.canApplyToSign`：染料和墨囊要求这一面（按玩家的过滤设置）已经有字，
+    /// 蜜脾不看内容。
+    ///
+    /// `SignApplicator.canApplyToSign`: dyes and ink sacs need written text on this side (as
+    /// the player's filtering setting reads it); honeycomb does not look.
+    fn can_apply(self, text: &SignText, filtering: bool) -> bool {
         match self {
             Self::Honeycomb => true,
-            Self::Dye(_) | Self::GlowInkSac | Self::InkSac => text.has_message(),
+            Self::Dye(_) | Self::GlowInkSac | Self::InkSac => has_message(text, filtering),
         }
     }
+}
+
+/// `SignText.hasMessage`：有一行的 `getString()` 不是空的。
+///
+/// `SignText.hasMessage`: some line's `getString()` is not empty.
+fn has_message(text: &SignText, filtering: bool) -> bool {
+    let mut flat = String::new();
+    text.messages(filtering).iter().any(|line| {
+        flat.clear();
+        mc_bamboo_protocol::text::append_string(line, &mut flat);
+        !flat.is_empty()
+    })
+}
+
+/// `executeClickCommandsIfPresent` 的返回值：有一行的点击事件是 `run_command`、
+/// `show_dialog` 或 `custom`（不管告示牌允不允许执行）。
+///
+/// What `executeClickCommandsIfPresent` returns: some line's click event is `run_command`,
+/// `show_dialog` or `custom` (whether or not the sign may run it).
+fn has_click_action(text: &SignText, filtering: bool) -> bool {
+    text.messages(filtering).iter().any(|line| {
+        matches!(
+            sign::click_action(line),
+            Some("run_command" | "show_dialog" | "custom")
+        )
+    })
 }
 
 /// `itemStack.getItem() instanceof SignApplicator`。16 种染料在注册表里按颜色顺序连成一串。
@@ -234,10 +264,25 @@ impl Behaviour for Sign {
             return InteractionResult::TryEmptyHandInteraction;
         }
         let slot = slot_player_is_facing(state, pos, ctx.actor);
-        if !applicator.can_apply(sign.text(slot)) || !apply(applicator, world, pos, slot) {
+        let filtering = ctx.actor.text_filtering;
+        if !applicator.can_apply(sign.text(slot), filtering) || !apply(applicator, world, pos, slot)
+        {
             return InteractionResult::TryEmptyHandInteraction;
         }
-        // `executeClickCommandsIfPresent`、`awardStat`、`gameEvent` 和消耗物品在这里没有对应物。
+        // 用上以后官方照样 `executeClickCommandsIfPresent`，看的是改过的这一面。
+        // `awardStat`、`gameEvent` 和消耗物品在这里没有对应物。
+        // Vanilla still runs `executeClickCommandsIfPresent` afterwards, on the changed side.
+        // `awardStat`, `gameEvent` and consuming the item have no counterpart here.
+        if world
+            .sign(pos)
+            .is_some_and(|sign| has_click_action(sign.text(slot), filtering))
+        {
+            world.push_effect(Effect::SignClickCommands {
+                pos,
+                slot,
+                filtering,
+            });
+        }
         InteractionResult::Success
     }
 
@@ -253,7 +298,18 @@ impl Behaviour for Sign {
             return InteractionResult::Pass;
         };
         let slot = slot_player_is_facing(state, pos, ctx.actor);
-        // `executeClickCommandsIfPresent` 只看每行样式里的点击事件，这里存的都是纯文本。
+        let filtering = ctx.actor.text_filtering;
+        // `executeClickCommandsIfPresent` 先于上蜡的判断：命令、对话框交给游戏层。
+        // `executeClickCommandsIfPresent` comes before the wax check: commands and dialogs
+        // go to the game layer.
+        let handled = has_click_action(sign.text(slot), filtering);
+        if handled {
+            world.push_effect(Effect::SignClickCommands {
+                pos,
+                slot,
+                filtering,
+            });
+        }
         if sign.waxed {
             // `SignBlockEntity.getSignInteractionFailedSoundEvent`，吊牌是另一个声音事件。
             let sound = if state.is_a(BlockAncestor::HangingSignBlock) {
@@ -264,9 +320,12 @@ impl Behaviour for Sign {
             world.play_block_sound(pos, sound_event(sound), 1.0, 1.0);
             return InteractionResult::SuccessServer;
         }
+        if handled {
+            return InteractionResult::SuccessServer;
+        }
         if other_player_is_editing_sign(&sign, ctx.actor)
             || !ctx.actor.may_build
-            || !sign.text(slot).has_editable_text()
+            || !sign.text(slot).has_editable_text(filtering)
         {
             return InteractionResult::Pass;
         }
@@ -279,7 +338,7 @@ impl Behaviour for Sign {
         let Some(sign) = world.sign(pos) else {
             return;
         };
-        if !sign.waxed && sign.front.has_editable_text() {
+        if !sign.waxed && sign.front.has_editable_text(placer.text_filtering) {
             open_text_edit(world, pos, SignTextSlot::Front, placer);
         }
     }
@@ -426,7 +485,7 @@ mod tests {
     /// 给正面写上一行字。
     fn with_front_text(level: &mut TestLevel, text: &str) {
         let mut content = SignContent::BLANK;
-        content.front.messages[0] = text.to_owned();
+        content.front.messages[0] = mc_bamboo_nbt::Tag::String(text.to_owned());
         level.set_sign(SIGN, content);
     }
 

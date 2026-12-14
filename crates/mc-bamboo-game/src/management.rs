@@ -5,6 +5,8 @@ pub(crate) mod lists;
 #[cfg(any(test, feature = "oracle-samples"))]
 mod sample;
 mod settings;
+#[cfg(test)]
+mod tests;
 #[cfg(any(test, feature = "oracle-samples"))]
 pub use sample::Sample;
 
@@ -140,12 +142,11 @@ pub(crate) fn player(uuid: Uuid, name: &str) -> Value {
     json!({"id":uuid.to_string(),"name":name})
 }
 
-fn players(region: &Region) -> Value {
+fn players(global: &Global) -> Value {
     Value::Array(
-        region
-            .players
-            .values()
-            .map(|p| player(p.uuid, &p.name))
+        global
+            .roster_players()
+            .map(|(_, uuid, name)| player(uuid, name))
             .collect(),
     )
 }
@@ -269,10 +270,10 @@ pub(crate) fn rule(global: &Global, index: usize) -> Value {
     let def = &RULES[index];
     match def.kind {
         GameRuleKind::Bool => {
-            json!({"key":def.identifier,"value":global.rules().bool(index),"type":"boolean"})
+            json!({"type":"boolean","key":def.identifier,"value":global.rules().bool(index)})
         }
         GameRuleKind::Int => {
-            json!({"key":def.identifier,"value":global.rules().int(index),"type":"integer"})
+            json!({"type":"integer","key":def.identifier,"value":global.rules().int(index)})
         }
     }
 }
@@ -334,11 +335,17 @@ pub(crate) fn call(
     arg: &Value,
 ) -> Response {
     match method {
-        "players" => Ok(players(region)),
+        "players" => Ok(players(global)),
         "players/kick" => kick(region, arg),
-        "server/status" => Ok(
-            json!({"started":true,"players":players(region),"version":{"name":GAME_VERSION,"protocol":PROTOCOL_VERSION}}),
-        ),
+        "server/status" => {
+            let mut status = json!({"started":true});
+            let entries = players(global);
+            if entries.as_array().is_some_and(|a| !a.is_empty()) {
+                status["players"] = entries;
+            }
+            status["version"] = json!({"name":GAME_VERSION,"protocol":PROTOCOL_VERSION});
+            Ok(status)
+        }
         "server/stop" => {
             global.admin.stop_requested = true;
             Ok(json!(true))

@@ -511,7 +511,7 @@ fn run_chain(
                         branch.stores.push(binding);
                         next.push(branch);
                     }
-                    Err(_) if forked => {}
+                    Err(failure) if forked => exec::trace_error(&failure.message),
                     Err(failure) => return Err(failure),
                 }
             }
@@ -569,7 +569,7 @@ fn run_chain(
                 // 官方 `BuildContexts.execute`：分叉模式下出错的来源被丢掉，其余来源继续。
                 // Official `BuildContexts.execute`: in forked mode a failing source is
                 // dropped and the others carry on.
-                Err(_) if forked => {}
+                Err(failure) if forked => exec::trace_error(&failure.message),
                 Err(failure) => return Err(failure),
             }
         }
@@ -691,6 +691,12 @@ fn run_chain(
             TailResult::Void => continue,
             TailResult::Returned(success, value) => (success, value),
         };
+        // 官方 `ExecuteCommand.execute` 成功后的 `onReturn`；自定义执行器没有这一步。
+        // The `onReturn` after a successful official `ExecuteCommand.execute`; custom
+        // executors have no such step.
+        if success && !custom {
+            exec::trace_return(result);
+        }
         let outcome = Outcome {
             success,
             result,
@@ -796,7 +802,7 @@ fn function_condition(
     let bodies: Vec<_> = named
         .functions
         .iter()
-        .map_while(|function| function.instantiate(None).ok())
+        .map_while(|function| Some((&function.id, function.instantiate(None).ok()?)))
         .collect();
     if named.functions.is_empty() {
         return None;
@@ -808,12 +814,14 @@ fn function_condition(
             id: context.source,
             source: base_source(region, context),
             silent: true,
+            traced: feedback::is_traced(),
             permission: source::bound_permission(context.source),
         };
         let (callback, slot) = exec::slot();
         exec::run_in_place(port, region, Some(callback), |_, _| {
-            for body in &bodies {
+            for (id, body) in &bodies {
                 exec::queue_call(
+                    id,
                     std::sync::Arc::clone(body),
                     bound,
                     exec::frame_callback(),
@@ -878,10 +886,13 @@ fn report_tail(
     source::with_override(context.source, overridden, || match outcome {
         Ok((message, value)) => {
             feedback::success(region, context.source, message, false);
+            exec::trace_return(value);
             Some(value)
         }
         Err(failure) => {
-            if !forked {
+            if forked {
+                exec::trace_error(&failure.message);
+            } else {
                 feedback::report(region, context.source, &parsed.input, &failure);
             }
             None
@@ -970,7 +981,9 @@ fn run_action(
     if let Err(failure) = outcome {
         // 官方 `ExecuteCommand.execute`：`sender.handleError(e, modifiers.isForked(), ...)`。
         // Official `ExecuteCommand.execute`: `sender.handleError(e, modifiers.isForked(), ...)`.
-        if !forked {
+        if forked {
+            exec::trace_error(&failure.message);
+        } else {
             feedback::report(region, context.source, line, &failure);
         }
         Some(false)

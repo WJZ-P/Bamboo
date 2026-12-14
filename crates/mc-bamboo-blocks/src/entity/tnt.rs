@@ -14,7 +14,6 @@ use crate::entity::{
 /// `PrimedTnt.tick()`。爆炸整段是一条意图命令，处理函数里有完整的 `&mut World`，
 /// 所以射线、洗牌、连锁引信和掉落物的 `level.random` 取数顺序和精确模式一致。
 pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn EntityCtx) {
-    // `handlePortal` 不在范围里。
     me.apply_gravity();
     let movement = me.delta;
     me.move_entity(ctx, movement);
@@ -56,6 +55,7 @@ pub(crate) fn tick_tnt(me: &mut Entity, mut data: PrimedTnt, ctx: &mut dyn Entit
         let center = Vec3::new(me.position.x, me.y_at(0.0625), me.position.z);
         ctx.emit(
             Command::Explode {
+                used_portal: data.used_portal,
                 center,
                 radius: 4.0,
                 source,

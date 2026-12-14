@@ -1126,6 +1126,7 @@ impl Region {
             loot_global: &self.global,
             block_rules: entity_rules,
             block_weather: self.global.block_weather,
+            timelines: self.global.timelines,
             sky_darken: self.global.sky_darken,
             villager_activity: self.global.villager_activity,
             baby_villager_activity: self.global.baby_villager_activity,
@@ -1243,7 +1244,11 @@ impl Region {
                 .rules
                 .bool(mc_bamboo_data::gamerules::LIMITED_CRAFTING),
         };
-        let abilities = abilities_for_player(game_mode, flying);
+        let mut abilities = abilities_for_player(game_mode, flying);
+        if let Some(data) = restored {
+            abilities.flying_speed = data.abilities.fly_speed;
+            abilities.walking_speed = data.abilities.walk_speed;
+        }
         self.links.send(id, &login);
         // 官方在 login 后立刻同步难度；帧已经由 `Global` 编码好，广播时也用它。
         self.links.send_frames(id, difficulty_frames);
@@ -1280,22 +1285,16 @@ impl Region {
         // delivers the candidate chunk.
         let (position, pending_finder) = if let Some(exit) = bed_exit {
             (exit, None)
-        } else if restored.is_none() {
+        } else if let Some(data) = restored {
+            // 预加载按方块选区块，入场时仍用存档的完整坐标。
+            // Only chunk selection uses a block position. Joining uses the exact saved coordinates.
+            let [x, y, z] = data.position;
+            (Vec3::new(x, y, z), None)
+        } else {
             match crate::spawn_landing::start_world_spawn(self, true) {
                 Ok(landing) => (landing.position, None),
                 Err(finder) => (temporary_position(self), Some(finder)),
             }
-        } else {
-            // `SavedPosition.position()`：方块中心 +0.5，y 用存档里的精确值。
-            // `SavedPosition.position()`: block centre +0.5 with the saved y.
-            (
-                Vec3::new(
-                    f64::from(spawn.pos.x) + 0.5,
-                    f64::from(spawn.pos.y),
-                    f64::from(spawn.pos.z) + 0.5,
-                ),
-                None,
-            )
         };
         let mut player = Player::new(id, uuid, name, game_mode, client, position);
         player.sync.flying = abilities.flying;

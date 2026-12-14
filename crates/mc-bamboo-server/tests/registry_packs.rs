@@ -463,6 +463,10 @@ async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
         "paint/data/minecraft/chat_type/chat.json",
         r#"{"chat":{"translation_key":"[pack] %2$s: %1$s","parameters":["content","sender"],"style":{"color":"gold"}},"narration":{"translation_key":"chat.type.text.narrate","parameters":["sender","content"]}}"#,
     );
+    scratch.write(
+        "paint/data/probe/dialog/hello.json",
+        r#"{"type":"minecraft:notice","title":"Hello"}"#,
+    );
     let mut server = TestServer::start(scratch.config()).await;
     let mut alice = server.spawn_player("Alice", 2, Answers::default()).await;
     let mut bob = server.spawn_player("Bob", 2, Answers::default()).await;
@@ -495,6 +499,38 @@ async fn paintings_and_chat_types_follow_the_pack_and_saves_keep_their_keys() {
             "{lines:?}"
         );
     }
+
+    // 对话框：`probe:hello` 排在 `custom_options` 之后是 1，`server_links` 从核心的 2 挪到 3；
+    // `show_dialog` 写的是编号加 1。
+    // Dialogs: `probe:hello` follows `custom_options` as 1 and `server_links` moves from core's 2
+    // to 3; `show_dialog` writes the id plus one.
+    let mark = alice.mark();
+    assert!(
+        server
+            .handle
+            .console_command("dialog show Alice probe:hello")
+    );
+    assert!(
+        server
+            .handle
+            .console_command("dialog show Alice minecraft:server_links")
+    );
+    let show_dialog = mc_bamboo_data::packets::play::clientbound::SHOW_DIALOG;
+    alice
+        .wait_until("both show_dialog frames", |frames| {
+            frames[mark..]
+                .iter()
+                .filter(|frame| frame.id == show_dialog)
+                .count()
+                >= 2
+        })
+        .await;
+    let bodies: Vec<Vec<u8>> = alice.frames()[mark..]
+        .iter()
+        .filter(|frame| frame.id == show_dialog)
+        .map(|frame| frame.body.clone())
+        .collect();
+    assert_eq!(bodies, [vec![2], vec![4]]);
 
     // 画：背后砌一面墙，挂一幅被包改成 2×1 的 kebab。本世界里它的 ID 是 25。
     // Paintings: build a wall and hang a kebab the pack resized to 2×1. Its id in this world is 25.
@@ -701,11 +737,13 @@ async fn a_client_item_is_decoded_against_the_tables_of_its_world() {
 
 /// 给官方对拍程序留帧：`REGISTRY_CAPTURE_WORLD` 是已经放好 `datapacks` 的世界目录，
 /// `REGISTRY_CAPTURE_OUT` 收 `confirmed.frames` 和 `unconfirmed.frames`（到 `update_tags` 为止的
-/// 未压缩原帧）。见 `docs/datapack-registry-sync.md`。
+/// 未压缩原帧），以及 `play_tags.frame`（控制台 `/reload` 后 Play 阶段的 `update_tags` 那一帧）。
+/// 见 `docs/datapack-registry-sync.md`。
 ///
 /// Record frames for the official comparison program. `REGISTRY_CAPTURE_WORLD` is a world directory
 /// with its `datapacks` in place and `REGISTRY_CAPTURE_OUT` receives `confirmed.frames` and
-/// `unconfirmed.frames` (raw uncompressed frames up to `update_tags`). See
+/// `unconfirmed.frames` (raw uncompressed frames up to `update_tags`), plus `play_tags.frame` (the
+/// play-phase `update_tags` frame after a console `/reload`). See
 /// `docs/datapack-registry-sync.md`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "需要 REGISTRY_CAPTURE_WORLD 和 REGISTRY_CAPTURE_OUT"]
@@ -732,5 +770,27 @@ async fn capture_configuration_frames() {
         let (_, _, raw) = configure(&mut client, name, &reply).await;
         std::fs::write(output.join(format!("{name}.frames")), raw).unwrap();
     }
+    // 官方 `PlayerList.reloadResources` 给所有人发的那一个包。
+    // The packet vanilla `PlayerList.reloadResources` sends everyone.
+    let player = server.enter("Reloader").await;
+    let mark = player.mark();
+    assert!(server.handle.console_command("reload"));
+    player
+        .wait_until("play update_tags", |frames| {
+            frames[mark..]
+                .iter()
+                .any(|frame| frame.id == play::clientbound::UPDATE_TAGS)
+        })
+        .await;
+    let tags = player.frames()[mark..]
+        .iter()
+        .find(|frame| frame.id == play::clientbound::UPDATE_TAGS)
+        .unwrap()
+        .clone();
+    let mut payload = Vec::new();
+    mc_bamboo_protocol::codec::write_varint(&mut payload, tags.id);
+    payload.extend_from_slice(&tags.body);
+    std::fs::write(output.join("play_tags.frame"), frame(&payload)).unwrap();
+    drop(player);
     server.shutdown_within(Duration::from_secs(60)).await;
 }

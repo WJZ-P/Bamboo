@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 
 static DESCRIPTION: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("openrpc.json")).expect("内置的管理接口描述")
+    serde_json::from_str(mc_bamboo_data::JSON_RPC_SCHEMA).expect("内置的管理接口描述")
 });
 
 fn error(id: &Value, code: i32, data: impl AsRef<str>) -> Value {
@@ -158,4 +158,142 @@ pub fn management_sample(
         unreachable!("同步请求不等待")
     };
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn request(v: Value) -> Option<Value> {
+        single(true, &v, &mut |name, param| {
+            std::future::ready(Ok(json!([name, param])))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn methods_resolve_by_identifier_and_report_the_vanilla_errors() {
+        assert_eq!(
+            request(json!({"id":1,"method":"minecraft:allowlist/add","params":{"add":[]}}))
+                .await
+                .unwrap()["result"],
+            json!(["allowlist/add", []])
+        );
+        assert_eq!(
+            request(json!({"id":1,"method":"allowlist"})).await.unwrap()["result"],
+            json!(["allowlist", null])
+        );
+        assert_eq!(
+            request(json!({"id":1,"method":"rpc.discover"}))
+                .await
+                .unwrap()["result"],
+            *DESCRIPTION
+        );
+        assert_eq!(
+            request(json!({"id":1,"method":"Bad Name"})).await.unwrap()["error"]["data"],
+            "Failed to parse method value: Bad Name"
+        );
+        let missing = request(json!({"id":1,"method":"minecraft:nope"}))
+            .await
+            .unwrap();
+        assert_eq!(missing["error"]["code"], -32601);
+        assert_eq!(missing["error"]["data"], "Method not found: minecraft:nope");
+    }
+
+    #[tokio::test]
+    async fn every_method_of_the_official_schema_is_registered() {
+        let schema: Value = serde_json::from_str(mc_bamboo_data::JSON_RPC_SCHEMA).unwrap();
+        let mut count = 0;
+        for method in schema["methods"].as_array().unwrap() {
+            let name = method["name"].as_str().unwrap();
+            if name.starts_with("minecraft:notification/") {
+                continue;
+            }
+            let mut input = json!({"id":1,"method":name});
+            let value = if let Some(key) = method["params"][0]["name"].as_str() {
+                input["params"] = json!({key:42});
+                json!(42)
+            } else {
+                Value::Null
+            };
+            let response = request(input).await.unwrap();
+            assert_eq!(
+                response["result"],
+                json!([name.strip_prefix("minecraft:").unwrap(), value]),
+                "{name}"
+            );
+            count += 1;
+        }
+        assert_eq!(count, 68);
+    }
+
+    #[test]
+    fn params_follow_the_by_position_and_by_name_rules() {
+        assert_eq!(
+            argument(Some("flush"), Some(&json!([true]))),
+            Ok(json!(true))
+        );
+        assert_eq!(
+            argument(Some("flush"), Some(&json!({"flush":false}))),
+            Ok(json!(false))
+        );
+        assert_eq!(
+            argument(Some("flush"), Some(&json!({"other":1}))),
+            Err("Params passed by-name, but expected param [flush] does not exist".into())
+        );
+        assert_eq!(
+            argument(Some("flush"), Some(&json!([1, 2]))),
+            Err("Expected exactly one element in the params array".into())
+        );
+        assert_eq!(
+            argument(Some("flush"), None),
+            Err("Expected params as array or named".into())
+        );
+        assert_eq!(argument(None, Some(&json!([]))), Ok(Value::Null));
+        assert_eq!(
+            argument(None, Some(&json!({}))),
+            Err("Expected no params, or an empty array".into())
+        );
+    }
+
+    #[test]
+    fn errors_encode_in_the_codec_field_order() {
+        assert_eq!(
+            error(&json!(1), -32600, "  ").to_string(),
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"Invalid Request"}}"#
+        );
+    }
+
+    #[tokio::test]
+    async fn envelopes_split_requests_notifications_and_responses() {
+        assert_eq!(
+            request(json!({"jsonrpc":"2.0","id":3,"method":"minecraft:players"})).await,
+            Some(json!({"jsonrpc":"2.0","id":3,"result":["players",null]}))
+        );
+        let mut called = false;
+        let reply = single(
+            true,
+            &json!({"method":"minecraft:players"}),
+            &mut |method, param| {
+                assert_eq!((method, param), ("players", Value::Null));
+                called = true;
+                std::future::ready(Ok(Value::Null))
+            },
+        )
+        .await;
+        assert!(called && reply.is_none());
+        assert_eq!(
+            request(json!({"id":[1],"method":"minecraft:players"}))
+                .await
+                .unwrap()["error"]["code"],
+            -32600
+        );
+        assert_eq!(request(json!({"id":1,"result":5})).await, None);
+        assert_eq!(
+            request(json!({"id":"x"})).await,
+            Some(
+                json!({"jsonrpc":"2.0","id":"x","error":{"code":-32600,"message":"Invalid Request"}})
+            )
+        );
+    }
 }

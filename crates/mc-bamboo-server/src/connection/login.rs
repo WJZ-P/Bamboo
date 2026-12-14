@@ -31,6 +31,15 @@ const AUTHSERVERS_DOWN: &str = "multiplayer.disconnect.authservers_down";
 /// 官方 `ServerLoginPacketListenerImpl.tick` 在 600 刻（30 秒）时说的那句话。
 pub(super) const SLOW_LOGIN: &str = "multiplayer.disconnect.slow_login";
 
+pub(super) fn unexpected(request: LoginRequest<'_>) -> ConnectionError {
+    match request {
+        LoginRequest::PluginResponse { .. } | LoginRequest::CookieResponse => {
+            ConnectionError::UnexpectedQuery
+        }
+        _ => ConnectionError::UnexpectedPacket,
+    }
+}
+
 /// 确认玩家身份并把玩家加入玩家表。同名玩家在线时要等它离开。
 /// 玩家被拒绝或中途离开时返回 `None`。
 pub(super) async fn admit(
@@ -41,8 +50,9 @@ pub(super) async fn admit(
     let Some(payload) = connection.next_frame().await? else {
         return Ok(None);
     };
-    let LoginRequest::Hello { name, .. } = LoginRequest::decode(&payload)? else {
-        return Err(ConnectionError::UnexpectedPacket);
+    let request = LoginRequest::decode(&payload)?;
+    let LoginRequest::Hello { name, .. } = request else {
+        return Err(unexpected(request));
     };
     if !is_valid_player_name(name) {
         return Err(ConnectionError::InvalidPlayerName);
@@ -161,12 +171,13 @@ async fn authenticate(
     let Some(payload) = connection.next_frame().await? else {
         return Err(ConnectionError::ClosedBeforeJoining);
     };
+    let request = LoginRequest::decode(&payload)?;
     let LoginRequest::Key {
         shared_secret,
         challenge: answer,
-    } = LoginRequest::decode(&payload)?
+    } = request
     else {
-        return Err(ConnectionError::UnexpectedPacket);
+        return Err(unexpected(request));
     };
 
     // 官方的顺序：先验 challenge，再解出密钥。
@@ -191,6 +202,9 @@ async fn authenticate(
     match verified {
         Ok(profile) => {
             info!("UUID of player {} is {}", profile.name, profile.uuid);
+            if let Some(hub) = &shared.management {
+                hub.activity();
+            }
             Ok(Some(profile))
         }
         Err(AuthError::Unverified(_)) => {
@@ -245,9 +259,7 @@ pub(super) async fn finish(
             connection.allow_full_size_frames();
             Ok(())
         }
-        LoginRequest::Hello { .. }
-        | LoginRequest::Key { .. }
-        | LoginRequest::PluginResponse { .. } => Err(ConnectionError::UnexpectedPacket),
+        request => Err(unexpected(request)),
     }
 }
 

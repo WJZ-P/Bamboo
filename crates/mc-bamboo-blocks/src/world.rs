@@ -558,6 +558,7 @@ pub struct World<'a> {
     level: &'a mut dyn Level,
     ticks: &'a mut BlockTicks,
     updates: NeighborQueue,
+    debug_neighbors: bool,
     effects: Vec<Effect>,
     /// `BlockItem.place` 刚放下的那一格，官方在这里读物品上的组件，见 [`World::placed_at`]。
     placed_at: Option<BlockPos>,
@@ -904,10 +905,15 @@ impl<'a> World<'a> {
         // 睡着的实体按公式现算数值时要知道现在是哪一刻。
         crate::block_entity::set_block_entity_clock(ticks.now());
         let partition_enabled = level.observe_partition_enabled();
+        let debug_neighbors = level
+            .game_event_listeners()
+            .and_then(|table| table.debug.as_ref())
+            .is_some_and(|d| d.neighbors);
         Self {
             level,
             ticks,
             updates: NeighborQueue::default(),
+            debug_neighbors,
             effects: Vec::new(),
             placed_at: None,
             item_exchange: None,
@@ -1824,6 +1830,17 @@ impl<'a> World<'a> {
         });
         let deliveries = crate::game_event::dispatch::post(self, event, source, context);
         let delivered = !deliveries.is_empty();
+        if delivered
+            && let Some(debug) = self
+                .level
+                .game_event_listeners_mut()
+                .and_then(|table| table.debug.as_mut())
+            && debug.game
+        {
+            debug
+                .pending
+                .push(crate::game_event::registry::DebugEvent::Game(event, source));
+        }
         let mut consumed_dying = false;
         for mut delivery in deliveries {
             if consumed_dying {
@@ -3168,6 +3185,21 @@ impl<'a> World<'a> {
         found
     }
 
+    /// `getEntitiesOfClass(Entity.class, box, e -> !(e instanceof Player))`：表里碰到范围、
+    /// 还没移除的实体（按 uid）。玩家不在实体表里。
+    ///
+    /// `getEntitiesOfClass(Entity.class, box, e -> !(e instanceof Player))`: table entities
+    /// touching the box and not yet removed, by uid. Players are not in the table.
+    pub fn entity_ids_in(&self, area: crate::shape::Aabb) -> Vec<EntityUid> {
+        let mut found = Vec::new();
+        self.level.for_each_entity_in(area, &mut |public| {
+            if !public.removed {
+                found.push(public.uid);
+            }
+        });
+        found
+    }
+
     /// `getEntitiesOfClass(LivingEntity.class, box)` 的位置：表里碰到范围的生物（按 uid），
     /// 再是碰到范围的玩家。龙息弹把云挪到第一个够近的活物脚下用。
     ///
@@ -4083,6 +4115,30 @@ impl<'a> World<'a> {
         self.level.set_jukebox_playing(pos, playing);
     }
 
+    /// `TestBlockEntity.isPowered`。 / `TestBlockEntity.isPowered`.
+    pub fn is_test_block_powered(&self, pos: BlockPos) -> bool {
+        self.note_access(pos, false);
+        self.level.is_test_block_powered(pos)
+    }
+
+    /// `TestBlockEntity.setPowered`。 / `TestBlockEntity.setPowered`.
+    pub fn set_test_block_powered(&mut self, pos: BlockPos, powered: bool) {
+        self.note_access(pos, true);
+        self.level.set_test_block_powered(pos, powered);
+    }
+
+    /// `TestBlockEntity.hasTriggered`。 / `TestBlockEntity.hasTriggered`.
+    pub fn is_test_block_triggered(&self, pos: BlockPos) -> bool {
+        self.note_access(pos, false);
+        self.level.is_test_block_triggered(pos)
+    }
+
+    /// 设 `TestBlockEntity.triggered`。 / Set `TestBlockEntity.triggered`.
+    pub fn set_test_block_triggered(&mut self, pos: BlockPos, triggered: bool) {
+        self.note_access(pos, true);
+        self.level.set_test_block_triggered(pos, triggered);
+    }
+
     pub fn crafter_disabled(&self, pos: BlockPos) -> u16 {
         self.note_access(pos, false);
         self.level.crafter_disabled(pos)
@@ -4963,6 +5019,31 @@ impl<'a> World<'a> {
                 ..
             } = &mut self.updates;
             stack.extend(added_this_layer.drain(..).rev());
+            if self.debug_neighbors
+                && let Some(top) = stack.last()
+                && let Some(debug) = self
+                    .level
+                    .game_event_listeners_mut()
+                    .and_then(|table| table.debug.as_mut())
+            {
+                use crate::game_event::registry::DebugEvent::Neighbor;
+                // 每次回到栈顶都报告整个多邻居更新，包括已走过的方向。
+                // Report all directions on every return to the top of the stack.
+                match *top {
+                    NeighborUpdate::Shape { pos, .. }
+                    | NeighborUpdate::Simple { pos, .. }
+                    | NeighborUpdate::Full { pos, .. } => debug.pending.push(Neighbor(pos)),
+                    NeighborUpdate::Multi {
+                        source_pos, skip, ..
+                    } => {
+                        for dir in NEIGHBOR_UPDATE_ORDER {
+                            if Some(dir) != skip {
+                                debug.pending.push(Neighbor(source_pos.relative(dir)));
+                            }
+                        }
+                    }
+                }
+            }
             self.run_top_update();
         }
         // 两张表这时都是空的，只清计数；容量留给这个 `World` 里的下一批更新。
@@ -8319,6 +8400,7 @@ mod tests {
                 | Effect::SignChanged { .. }
                 | Effect::SignWaxed { .. }
                 | Effect::OpenSignEditor { .. }
+                | Effect::SignClickCommands { .. }
                 | Effect::Sound { .. }
                 | Effect::EntitySound(_)
                 | Effect::LevelEvent { .. }
@@ -8338,6 +8420,7 @@ mod tests {
                 | Effect::PassengerFall { .. }
                 | Effect::StructureBlockPlaced { .. }
                 | Effect::StructureBlockSignal { .. }
+                | Effect::TestBlockLog { .. }
                 | Effect::HurtPlayer { .. }
                 | Effect::HurtPlayerBetween { .. }
                 | Effect::UpdateSleepingPlayerList
@@ -8380,6 +8463,7 @@ mod tests {
                 | Effect::NetherPortalTransit { .. }
                 | Effect::EndPortalTransit { .. }
                 | Effect::EndGatewayTransit { .. }
+                | Effect::FallingBlockLanded { .. }
                 | Effect::FallingBlockData { .. }
                 | Effect::EntityEvent { .. }
                 | Effect::SpearDismountPlayer { .. }

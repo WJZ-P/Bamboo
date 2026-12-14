@@ -25,7 +25,6 @@ use mc_bamboo_protocol::{
             ChatVisibility, ClientInformation, Disconnect, KeepAlive, PlayRequest, PongResponse,
         },
     },
-    text::Component,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, AsyncWriteExt},
@@ -189,7 +188,6 @@ async fn exchange(
         .and_then(ConnectionError::disconnect_reason);
     let flushed = match reason {
         Some(reason) => {
-            let reason = Component::translate(reason, []);
             let farewell = enqueue(&outbound, &Disconnect { reason: &reason });
             outbound.finish();
             // 世界线程已经关闭过队列时，这个断开包排在关闭后面，不会写出去。
@@ -575,6 +573,12 @@ impl RequestReader<'_> {
                 super::custom_click_action(action);
                 Ok(())
             }
+            PlayRequest::Other(serverbound::COOKIE_RESPONSE) => {
+                Err(ConnectionError::UnexpectedQuery)
+            }
+            PlayRequest::Other(serverbound::CONFIGURATION_ACKNOWLEDGED) => {
+                Err(ConnectionError::UnexpectedConfigurationAck)
+            }
             PlayRequest::Other(_) => Ok(()),
             request => {
                 let in_flight = InFlight::acquire(in_flight, IN_FLIGHT_LIMIT)
@@ -632,6 +636,7 @@ mod tests {
     use mc_bamboo_auth::SHARED_SECRET_LEN;
     use mc_bamboo_game::{Outgoing, SharedFrames};
     use mc_bamboo_protocol::frame::{MAX_FRAME_LEN, find_frame};
+    use mc_bamboo_protocol::text::Component;
     use tokio::io::{AsyncReadExt, duplex};
 
     use super::*;

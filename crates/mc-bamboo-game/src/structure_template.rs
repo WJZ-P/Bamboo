@@ -209,7 +209,10 @@ struct Write {
     path: PathBuf,
     id: String,
     template: Arc<StructureTemplate>,
-    player: PlayerId,
+    /// 写完要回话的玩家；`None` 时不回话（测试实例方块的保存）。
+    ///
+    /// The player to answer when written; `None` answers nobody (test instance block saves).
+    player: Option<PlayerId>,
 }
 
 enum FileJob {
@@ -332,6 +335,19 @@ impl Templates {
         }
         state.cache.insert(id.into(), (template.clone(), author));
         let Some(player) = player else { return true };
+        self.write(id, template, Some(player))
+    }
+
+    /// 官方 `StructureTemplateManager.save`：放进缓存再写盘，写完不回话。
+    ///
+    /// Vanilla `StructureTemplateManager.save`: cache it and write it to disk, answering
+    /// nobody when done.
+    pub(crate) fn save_quietly(&self, id: &str, template: Arc<StructureTemplate>) -> bool {
+        self.save(id, template.clone(), String::new(), None);
+        self.write(id, template, None)
+    }
+
+    fn write(&self, id: &str, template: Arc<StructureTemplate>, player: Option<PlayerId>) -> bool {
         let Some(path) = self.generated().and_then(|root| template_path(root, id)) else {
             return false;
         };
@@ -445,8 +461,10 @@ fn run_files(
                         .writes
                         .insert(job.id.clone(), (seq, Some(job.template)));
                 }
-                lock(&replies.queue).push((job.player, job.id, result.is_ok()));
-                replies.ready.store(true, Ordering::Release);
+                if let Some(player) = job.player {
+                    lock(&replies.queue).push((player, job.id, result.is_ok()));
+                    replies.ready.store(true, Ordering::Release);
+                }
             }
         }
     }
@@ -468,6 +486,30 @@ pub(crate) fn fill_from_world(
     origin: BlockPos,
     size: [i32; 3],
     with_entities: bool,
+) -> Option<Arc<StructureTemplate>> {
+    fill_from_world_skipping(region, origin, size, with_entities, false)
+}
+
+/// [`fill_from_world`]，另外跳过空气（官方 `saveStructure` 的忽略表里多一个 `Blocks.AIR`，
+/// 测试实例方块保存时用）。
+///
+/// [`fill_from_world`] that also skips air (vanilla `saveStructure` with `Blocks.AIR` added to
+/// the ignore list, as test instance blocks save).
+pub(crate) fn fill_from_world_skipping_air(
+    region: &Region,
+    origin: BlockPos,
+    size: [i32; 3],
+    with_entities: bool,
+) -> Option<Arc<StructureTemplate>> {
+    fill_from_world_skipping(region, origin, size, with_entities, true)
+}
+
+fn fill_from_world_skipping(
+    region: &Region,
+    origin: BlockPos,
+    size: [i32; 3],
+    with_entities: bool,
+    skip_air: bool,
 ) -> Option<Arc<StructureTemplate>> {
     if size.iter().any(|&axis| axis < 1) {
         return Some(Arc::new(StructureTemplate::empty()));
@@ -505,7 +547,9 @@ pub(crate) fn fill_from_world(
             for z in min.z..=max.z {
                 let pos = BlockPos::new(x, y, z);
                 let state = region.chunks.block(pos).unwrap_or(blocks::AIR);
-                if BlockState(state).is(blocks::STRUCTURE_VOID) {
+                if BlockState(state).is(blocks::STRUCTURE_VOID)
+                    || (skip_air && BlockState(state).is(blocks::AIR))
+                {
                     continue;
                 }
                 let relative = (x - origin.x, y - origin.y, z - origin.z);

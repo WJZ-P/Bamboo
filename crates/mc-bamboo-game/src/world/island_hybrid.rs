@@ -532,34 +532,13 @@ impl World {
                 let response = self.on_master(HOME_REGION, Borrow::All, |global, region| {
                     crate::management::call(global, region, method, &argument)
                 });
-                if let Ok(value) = &response
-                    && let Some(distance) = value.as_i64().and_then(|n| i32::try_from(n).ok())
+                if method == "serversettings/max_players/set"
+                    && let Ok(value) = &response
+                    && let Some(limit) = value.as_i64().and_then(|n| i32::try_from(n).ok())
                 {
-                    match method {
-                        "serversettings/view_distance/set"
-                        | "serversettings/simulation_distance/set" => {
-                            let view = method == "serversettings/view_distance/set";
-                            if view {
-                                for island in self.islands.parked_mut() {
-                                    island.region.view_distance = distance.clamp(2, 32);
-                                }
-                            }
-                            for dim in self.master.host.dims() {
-                                let op = if view {
-                                    TicketOp::ViewDistance(distance)
-                                } else {
-                                    TicketOp::SimulationDistance(distance)
-                                };
-                                self.master.global.dim_ticket_requests.push((dim, op));
-                            }
-                        }
-                        "serversettings/max_players/set" => {
-                            self.master.hybrid.max_players = distance;
-                            for island in self.islands.parked_mut() {
-                                island.region.max_players = distance;
-                            }
-                        }
-                        _ => {}
+                    self.master.hybrid.max_players = limit;
+                    for island in self.islands.parked_mut() {
+                        island.region.max_players = limit;
                     }
                 }
                 if method == "server/save"
@@ -630,6 +609,10 @@ impl World {
                 | PlayRequest::SetGameRule { .. }
                 | PlayRequest::SetStructureBlock(_)
                 | PlayRequest::JigsawGenerate { .. }
+        ) || matches!(
+            request,
+            PlayRequest::TestInstanceBlockAction(action)
+                if !crate::test_block_editor::is_query(action.action)
         )
     }
 
@@ -1433,6 +1416,7 @@ impl World {
             Some(Err(error)) => warn!(%error, "could not encode level data for autosave"),
             None => {}
         }
+        self.master.host.check_disk_space();
         if let Some(service) = &self.master.global.management {
             service.notify("server/saved", None);
         }

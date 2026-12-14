@@ -38,6 +38,7 @@ fn cases() -> Vec<Value> {
             Some(json!([{"player":{"name":"Keeper"},"message":{"literal":"bye"}}])),
         ),
         json!({"event":"left"}),
+        request("server/status", None),
     ]);
     for (name, entry) in [
         ("allowlist", json!({"name":"Alex"})),
@@ -149,6 +150,14 @@ fn cases() -> Vec<Value> {
         request(
             "operators/add",
             Some(json!([{"player":{"name":"Alex"},"permissionLevel":2}])),
+        ),
+        request(
+            "operators/add",
+            Some(json!([{"player":{},"permissionLevel":9}])),
+        ),
+        request(
+            "operators/add",
+            Some(json!([{"player":{"name":"Alex"},"permissionLevel":9}])),
         ),
         request("operators/clear", None),
         request("bans/add", Some(json!([{"player":{"name":"Alex"}}]))),

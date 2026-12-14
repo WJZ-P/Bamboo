@@ -90,6 +90,7 @@ impl WitherSkull {
 
     pub(crate) fn public(&self) -> WitherSkullPublic {
         WitherSkullPublic {
+            acceleration_power: self.acceleration_power,
             owner: self.owner,
             dangerous: self.dangerous,
             pitch: self.pitch,
@@ -104,6 +105,8 @@ impl WitherSkull {
 /// The half the sync layer reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WitherSkullPublic {
+    /// 随速度一起同步的加速度。 / Acceleration sent with velocity updates.
+    pub acceleration_power: f64,
     pub owner: Option<EntityUid>,
     pub dangerous: bool,
     pub pitch: f32,

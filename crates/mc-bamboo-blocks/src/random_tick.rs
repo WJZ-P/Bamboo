@@ -213,7 +213,7 @@ pub fn lightning_target_around(world: &World, rolled: BlockPos) -> BlockPos {
 /// `DifficultyInstance.getEffectiveDifficulty()`：`ServerLevel.getCurrentDifficultyAt`。
 fn effective_difficulty(world: &World, _pos: BlockPos) -> f32 {
     let clock = world.level().clock_ticks();
-    let moon = sky::moon_brightness_in(world.dimension(), clock);
+    let moon = world.level().timelines().moon_brightness(clock);
     sky::effective_difficulty(world.difficulty_id(), clock, 0, moon)
 }
 

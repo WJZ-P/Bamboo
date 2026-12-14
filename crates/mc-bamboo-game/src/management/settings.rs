@@ -7,6 +7,7 @@ use crate::{
     server_properties::{difficulty_name, game_mode_name, parse_difficulty, parse_game_mode},
 };
 use mc_bamboo_protocol::packet::play::{SetChunkCacheRadius, SetSimulationDistance};
+use mc_bamboo_world::director::TicketOp;
 use serde_json::{Value, json};
 
 pub(super) fn integer(v: &Value) -> Result<i32, String> {
@@ -163,12 +164,12 @@ pub(super) fn call(global: &mut Global, region: &mut Region, path: &str, v: &Val
                 // Keep the requested property, bound only the effective tracking radius.
                 let distance = integer(v)?;
                 service.view_distance = Some(distance);
-                region.view_distance = distance.clamp(2, 32);
+                global
+                    .ticket_requests
+                    .push(TicketOp::ViewDistance(distance.clamp(2, 32)));
                 region
                     .links
-                    .broadcast(&crate::links::encode_frames(&SetChunkCacheRadius(
-                        region.view_distance,
-                    )));
+                    .broadcast(&crate::links::encode_frames(&SetChunkCacheRadius(distance)));
             }
             (
                 "view-distance",
@@ -178,6 +179,9 @@ pub(super) fn call(global: &mut Global, region: &mut Region, path: &str, v: &Val
         "simulation_distance" => {
             if set {
                 global.properties.simulation_distance = integer(v)?;
+                global.ticket_requests.push(TicketOp::SimulationDistance(
+                    global.properties.simulation_distance,
+                ));
                 region
                     .links
                     .broadcast(&crate::links::encode_frames(&SetSimulationDistance(

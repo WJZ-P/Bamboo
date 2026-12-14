@@ -1139,6 +1139,7 @@ fn inside_between(
         true
     });
     let mut last = 0;
+    let debug = ctx.blocks().debug_intersections();
     for (pos, iteration) in cells {
         if !living::is_alive(me, mob) {
             break;
@@ -1146,6 +1147,14 @@ fn inside_between(
         last = iteration;
         let state = ctx.blocks().block_state(pos);
         if state.is_air() {
+            if debug {
+                ctx.emit(
+                    crate::entity::ctx::Command::DebugIntersection(
+                        crate::game_event::registry::DebugEvent::intersection(pos, false, false),
+                    ),
+                    me,
+                );
+            }
             continue;
         }
         let inside = shape::entity_inside_boxes(state, pos, entity_context(me, mob));
@@ -1156,6 +1165,14 @@ fn inside_between(
         let in_fluid = !fluid.is_empty()
             && fluid_box(ctx.blocks(), pos, fluid)
                 .is_some_and(|bounds| from_box.collided_along_vector(to.subtract(from), &[bounds]));
+        if debug {
+            ctx.emit(
+                crate::entity::ctx::Command::DebugIntersection(
+                    crate::game_event::registry::DebugEvent::intersection(pos, in_block, in_fluid),
+                ),
+                me,
+            );
+        }
         if !(in_block || in_fluid) || visited.contains(&pos) {
             continue;
         }

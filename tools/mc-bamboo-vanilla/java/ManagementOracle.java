@@ -250,7 +250,6 @@ public final class ManagementOracle {
     }
 
     public static void main(String[] args) throws Exception {
-        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
         SharedConstants.tryDetectVersion();
         Bootstrap.bootStrap();
         var fixture = new ManagementOracle(Path.of(args[0]));

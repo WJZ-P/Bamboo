@@ -241,7 +241,7 @@ fn interaction_scene(threads: usize) {
     r.chunks.set_block(sign, blocks::OAK_SIGN);
     let mut content = SignContent::BLANK;
     content.editor = Some(*c.uuid.as_bytes());
-    content.front.messages[0] = "original".into();
+    content.front.messages[0] = mc_bamboo_nbt::Tag::String("original".to_owned());
     assert!(r.chunks.set_sign(sign, content));
     h.request(
         &c,
@@ -254,7 +254,10 @@ fn interaction_scene(threads: usize) {
     h.tick();
     let content = h.player_region(&c).chunks.sign(sign).unwrap();
     assert_eq!(content.editor, None);
-    assert_eq!(content.front.messages[0], "original");
+    assert_eq!(
+        content.front.messages[0],
+        mc_bamboo_nbt::Tag::String("original".to_owned())
+    );
     assert_eq!(
         std::mem::take(&mut *SEEN.lock().unwrap()),
         [

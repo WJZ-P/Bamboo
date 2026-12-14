@@ -42,13 +42,13 @@ async fn two_authentication_paths_enforce_origin_and_precedence() {
     );
     let accepted = handshake(&config, &auth).await;
     assert!(accepted.starts_with("HTTP/1.1 101"));
-    assert!(accepted.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
+    assert!(accepted.contains("sec-websocket-accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
     assert!(!accepted.contains("minecraft-v1"));
     let browser = format!("{sub}Origin: https://b\r\n");
     assert!(
         handshake(&config, &browser)
             .await
-            .contains("Sec-WebSocket-Protocol: minecraft-v1\r\n")
+            .contains("sec-websocket-protocol: minecraft-v1\r\n")
     );
     for (header, reason) in [
         (String::new(), "Missing API key"),
@@ -119,4 +119,59 @@ async fn mixed_batch_keeps_explicit_null_id_and_skips_notifications() {
     for (i, code) in [(2, -32602), (3, -32601), (4, -32600)] {
         assert_eq!(result[i]["error"]["code"], code);
     }
+}
+
+fn settings(secret: &str, tls: Option<(&str, &str)>) -> ManagementConfig {
+    let (keystore, password) = tls.unwrap_or_default();
+    ManagementConfig {
+        host: "127.0.0.1".into(),
+        port: 0,
+        secret: secret.into(),
+        tls_enabled: tls.is_some(),
+        keystore: keystore.into(),
+        keystore_password: password.into(),
+        ..Default::default()
+    }
+}
+
+fn bind(settings: ManagementConfig) -> Result<Bound, ManagementStartError> {
+    Bound::new(&settings, Path::new("."))
+}
+const SECRET: &str = "abcdefghijABCDEFGHIJ0123456789abcdefghij";
+
+#[test]
+fn bad_secrets_and_tls_setups_stop_the_start_with_the_vanilla_messages() {
+    let error = bind(settings("short", None)).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "Invalid management server secret, must be 40 alphanumeric characters"
+    );
+    let error = bind(settings(SECRET, Some(("", "")))).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "Failed to configure TLS for the server management protocol: TLS is enabled but keystore is not configured"
+    );
+    let missing = std::env::temp_dir().join(format!("bamboo-no-keystore-{}", uuid::Uuid::new_v4()));
+    let error = bind(settings(SECRET, Some((missing.to_str().unwrap(), ""))))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "Failed to configure TLS for the server management protocol: Supplied keystore is not a file or does not exist: '{}'",
+            missing.display()
+        )
+    );
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let mut busy = settings(SECRET, None);
+    busy.port = i32::from(taken.local_addr().unwrap().port());
+    assert!(matches!(bind(busy), Err(ManagementStartError::Bind { .. })));
+    assert!(bind(settings(SECRET, None)).is_ok());
+}
+
+#[test]
+fn secrets_must_be_forty_letters_or_digits() {
+    assert!(valid_secret("abcdefghijABCDEFGHIJ0123456789abcdefghij"));
+    assert!(!valid_secret("abcdefghijABCDEFGHIJ0123456789abcdefghi"));
+    assert!(!valid_secret("abcdefghijABCDEFGHIJ0123456789abcdefghi-"));
 }

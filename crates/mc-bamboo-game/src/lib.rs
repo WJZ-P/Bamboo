@@ -61,6 +61,7 @@ mod container;
 mod container_loot;
 mod datapack;
 mod debug_stick;
+mod debug_subscriptions;
 pub(crate) mod decor;
 #[cfg(feature = "oracle-samples")]
 #[doc(hidden)]
@@ -84,6 +85,7 @@ mod entity_view;
 mod experience;
 mod experience_pickup;
 mod gamerules;
+mod gametest;
 pub mod generation_post_process;
 mod global;
 mod global_port;
@@ -217,6 +219,7 @@ pub mod structure_spawn;
 mod structure_template;
 #[cfg(feature = "oracle-samples")]
 pub use structure_template::save_structure_sample;
+mod test_block_editor;
 mod tick_levels;
 mod village_spawn;
 mod wandering_trader_spawn;
@@ -501,6 +504,30 @@ pub fn replay_health_save(
         restored.health.food.saturation.to_bits() as i32,
         restored.health.food.exhaustion.to_bits() as i32,
     ]
+}
+
+/// 读回玩家档，取入场能力与行走速度基础值。
+/// Load a player save and return the login abilities and movement speed base.
+#[cfg(feature = "oracle-samples")]
+pub fn replay_saved_abilities(
+    data: &mc_bamboo_storage::player_data::PlayerData,
+) -> (mc_bamboo_protocol::packet::play::PlayerAbilities, f64) {
+    let mut player = player::Player::new(
+        inbound::PlayerId(1),
+        uuid::Uuid::nil(),
+        String::new(),
+        player_save::game_mode_from_id(data.game_type),
+        Default::default(),
+        Default::default(),
+    );
+    player.sync.flying = data.abilities.flying;
+    player_save::restore_inventory(&mut player, data);
+    (
+        player.abilities(),
+        player
+            .attributes
+            .base(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED),
+    )
 }
 
 /// 载入玩家档，在一次尖啸前后各推进一刻，再从在线玩家取回存档。

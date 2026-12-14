@@ -327,6 +327,14 @@ pub struct ServerConfig {
     /// The validated official `bug-report-link`, sent during configuration as the
     /// "report bug" server link.
     pub bug_report_link: Option<String>,
+    /// 官方 `enable-code-of-conduct` 打开时的 `codeofconduct/` 目录，开服时读；读不了就起不来。
+    /// `None` 不发行为准则。
+    ///
+    /// The `codeofconduct/` folder when the official `enable-code-of-conduct` is on, read at
+    /// startup; the server does not start if it cannot be read. `None` sends no code of
+    /// conduct.
+    pub code_of_conduct_directory: Option<std::path::PathBuf>,
+
     /// Director 的推进方式（`thread` | `tick`，缺省 `thread`；没有计算池时 `thread`
     /// 按 `tick` 跑）：`bamboo.toml` 的 `director_mode`。
     ///
@@ -398,6 +406,7 @@ impl Default for ServerConfig {
             hide_online_players: false,
             code_of_conduct: Vec::new(),
             bug_report_link: None,
+            code_of_conduct_directory: None,
             director_mode: DirectorMode::Thread,
         }
     }

@@ -20,9 +20,8 @@
 use mc_bamboo_blocks::{
     BlockTicks, Effect, World,
     entity::{
-        ENTITY_RANDOM_SEED, Entity, EntityKind, JavaRandom, lightning,
-        minecart::MinecartKind,
-        mob::{MobEvent, MobType},
+        ENTITY_RANDOM_SEED, Entity, EntityKind, JavaRandom, lightning, minecart::MinecartKind,
+        mob::MobType,
     },
 };
 use mc_bamboo_data::{blocks, registries::entity_type as ids, sounds};
@@ -221,20 +220,7 @@ impl Report {
             };
             for (_, mob_events) in level.entities.take_mob_events() {
                 for event in mob_events {
-                    if let MobEvent::Sound {
-                        sound,
-                        volume,
-                        pitch,
-                        position,
-                        hostile,
-                        ..
-                    } = event
-                    {
-                        let source = if hostile {
-                            sounds::HOSTILE
-                        } else {
-                            sounds::NEUTRAL
-                        };
+                    if let Some((sound, source, position, volume, pitch)) = event.heard() {
                         sounds_heard.push([
                             tick,
                             i64::from(sounds::sound_event(sound)),

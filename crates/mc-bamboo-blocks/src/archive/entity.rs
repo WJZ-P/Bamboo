@@ -1014,6 +1014,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                 EntityKind::FallingBlock(falling)
             }
             "minecraft:tnt" => EntityKind::Tnt(PrimedTnt {
+                used_portal: false,
                 fuse: i32::from(tag::short_or(tag, "fuse", 80)),
                 owner: None,
                 owner_uuid: arrow::uuid_from(tag, "owner"),

@@ -77,8 +77,8 @@ pub use orb::{award, award_values, experience_value, pick_up, spawn as spawn_exp
 pub(crate) use physics::collide_along;
 pub use physics::{
     INSIDE_VISIT_STEPS_PER_MOVE, InsideVisit, TravelSegment, collide_border_only, enclosed_in_air,
-    find_supporting_block, inside_visits, no_block_collision, on_pos, overlaps_new_blocks,
-    stuck_multiplier, sweep_movement,
+    find_supporting_block, inside_visits, inside_visits_observed, no_block_collision, on_pos,
+    overlaps_new_blocks, stuck_multiplier, sweep_movement,
 };
 pub use random::{EntityRandom, JavaRandom};
 pub use store::{
@@ -187,6 +187,9 @@ pub struct LeashKnot {
 /// 点燃的 TNT，对应 `PrimedTnt`。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrimedTnt {
+    /// 传送后爆炸不影响下界传送门，不随存档保留。
+    /// After teleportation the blast ignores nether portals. This flag is transient.
+    pub used_portal: bool,
     /// `fuse`，默认 80 tick。
     pub fuse: i32,
     /// 点燃者在当前维度的编号缓存。 / Cached runtime ID of the igniter.
@@ -207,6 +210,7 @@ impl PrimedTnt {
     pub const fn new() -> Self {
         Self {
             fuse: Self::DEFAULT_FUSE,
+            used_portal: false,
             owner: None,
             owner_uuid: None,
             invulnerable: false,
@@ -438,19 +442,13 @@ impl EntityKind {
     /// The `getDimensionChangingDelay` class of a non-mob entity wired to this
     /// portal; `None` for the ones not wired and for those whose
     /// `canUsePortal` is always false (fishing hooks).
-    pub(crate) fn portal_delay(
-        &self,
-        kind: crate::portal_travel::PortalKind,
-    ) -> Option<crate::portal_travel::DelayKind> {
-        use crate::portal_travel::{DelayKind, PortalKind};
+    pub(crate) fn portal_delay(&self) -> Option<crate::portal_travel::DelayKind> {
+        use crate::portal_travel::DelayKind;
         let generic = DelayKind::Other {
             first_passenger_is_player: false,
         };
         match self {
-            Self::Item(_) => Some(generic),
-            Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_)
-                if kind == PortalKind::EndGateway =>
-            {
+            Self::Item(_) | Self::FallingBlock(_) | Self::Tnt(_) | Self::ExperienceOrb(_) => {
                 Some(generic)
             }
             Self::Minecart(_) | Self::Boat(_) => Some(DelayKind::Vehicle),
@@ -1041,9 +1039,8 @@ impl Entity {
         // `handlePortal` from `Entity.baseTick` or the vehicles' own `tick`.
         // On transit vanilla copies the entity inside `baseTick`, so stop here
         // instead of advancing source-dimension physics first.
-        if let Some(delay) = self
-            .kind
-            .portal_delay(crate::portal_travel::PortalKind::EndGateway)
+        if !self.kind.is_falling_block()
+            && let Some(delay) = self.kind.portal_delay()
             && self.handle_portal(ctx, delay)
         {
             return None;

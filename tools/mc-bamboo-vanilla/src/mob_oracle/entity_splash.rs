@@ -33,10 +33,7 @@ impl Report {
     pub(super) fn replay_entity_splash(&mut self, case: &EntitySplashCase) {
         use mc_bamboo_blocks::{
             BlockTicks, Effect, World,
-            entity::{
-                Entity, EntityKind, JavaRandom,
-                mob::{MobEvent, MobType},
-            },
+            entity::{Entity, EntityKind, JavaRandom, mob::MobType},
         };
         use mc_bamboo_data::{blocks, items, registries::entity_type as ids};
         use mc_bamboo_protocol::item::ItemStack;
@@ -139,20 +136,7 @@ impl Report {
             // keeps its own order.
             for (_, mob_events) in level.entities.take_mob_events() {
                 for event in mob_events {
-                    if let MobEvent::Sound {
-                        sound,
-                        volume,
-                        pitch,
-                        position,
-                        hostile,
-                        ..
-                    } = event
-                    {
-                        let source = if hostile {
-                            mc_bamboo_data::sounds::HOSTILE
-                        } else {
-                            mc_bamboo_data::sounds::NEUTRAL
-                        };
+                    if let Some((sound, source, position, volume, pitch)) = event.heard() {
                         sounds.push([
                             tick,
                             i64::from(mc_bamboo_data::sounds::sound_event(sound)),

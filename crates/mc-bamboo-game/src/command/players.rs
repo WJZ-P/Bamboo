@@ -6,7 +6,7 @@ use mc_bamboo_blocks::BlockState;
 use mc_bamboo_command::{EntitySelector, GameMode as CommandMode, Message, ParsedCommand, Value};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_protocol::{
-    packet::play::{ChatVisibility, DisguisedChat, GameEvent, GameMode, PlayerAbilities},
+    packet::play::{ChatVisibility, DisguisedChat, GameEvent, GameMode},
     text::{Component, TranslateArg},
 };
 
@@ -24,9 +24,6 @@ use crate::{
 
 use crate::command::CommandWorld;
 use mc_bamboo_data::world_registries::{ChatKey, chat_type_id};
-
-const FLYING_SPEED: f32 = 0.05;
-const WALKING_SPEED: f32 = 0.1;
 
 pub(crate) fn gamemode(
     port: &mut GlobalPort<'_>,
@@ -461,22 +458,16 @@ pub(crate) fn set_mode(region: &mut Region, target: PlayerId, protocol: GameMode
         GameMode::Creative => was_flying && !near,
         GameMode::Survival | GameMode::Adventure => false,
     };
-    if let Some(player) = region.players.get_mut(&target) {
-        player.previous_game_mode = Some(player.game_mode);
-        player.game_mode = protocol;
-        if protocol == GameMode::Creative {
-            player.carried_save.reset_impulse_context();
-        }
-        player.sync.flying = flying;
-    }
-    let abilities = PlayerAbilities {
-        invulnerable: matches!(protocol, GameMode::Creative | GameMode::Spectator),
-        flying,
-        can_fly: matches!(protocol, GameMode::Creative | GameMode::Spectator),
-        instant_build: protocol == GameMode::Creative,
-        flying_speed: FLYING_SPEED,
-        walking_speed: WALKING_SPEED,
+    let Some(player) = region.players.get_mut(&target) else {
+        return false;
     };
+    player.previous_game_mode = Some(player.game_mode);
+    player.game_mode = protocol;
+    if protocol == GameMode::Creative {
+        player.carried_save.reset_impulse_context();
+    }
+    player.sync.flying = flying;
+    let abilities = player.abilities();
     // 官方 `setGameMode` 先 `onUpdateAbilities`，再发 `CHANGE_GAME_MODE`，然后再发一次能力。
     //
     // Official `setGameMode` calls `onUpdateAbilities`, then `CHANGE_GAME_MODE`, then abilities again.

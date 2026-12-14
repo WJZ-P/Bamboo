@@ -1,6 +1,6 @@
 //! 多名真实 TCP 客户端互相看见。
 //!
-//! 期望值全部来自 `entities.md`、`coverage.md` 第 4、5、8 节，不看实现。
+//! 期望值全部来自 `entities.md`、`coverage.md` 第 4、5、7 节，不看实现。
 //! 区块、Tab 列表和进服顺序的断言不需要实体同步；其余断言要等实体同步写完才会通过。
 
 mod common;
@@ -1504,7 +1504,7 @@ async fn packets_the_server_does_not_decode_are_dropped_quietly() {
     let alice = server.enter("Alice").await;
     let mark = alice.mark();
 
-    // `coverage.md` 1.3：真实客户端会发、服务端可以丢弃的包，内容是什么都不算错。
+    // `coverage.md` 1.0：不解码的包，内容是什么都不算错。
     // `container_close`、`interact`、`attack` 和 `seen_advancements` 不在里面：
     // 它们现在会被解码，坏包和官方一样让连接断开。
     // `container_close`, `interact`, `attack` and `seen_advancements` are decoded

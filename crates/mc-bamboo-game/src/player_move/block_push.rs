@@ -121,6 +121,7 @@ impl PushPlayers for RegionLevel<'_> {
                     to: player.position(),
                     original: None,
                 }],
+                self.game_event_listeners.debug.as_deref_mut(),
             )
         } else {
             Vec::new()

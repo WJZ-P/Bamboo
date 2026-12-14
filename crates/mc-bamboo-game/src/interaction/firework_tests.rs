@@ -202,7 +202,11 @@ fn gliding_firework_drops_leashes_and_sounds_lead_break() {
         .and_then(|e| e.kind.mob().and_then(leash::leash_holder));
     assert_eq!(holder_after, None, "dropAllLeashConnections 解开了拴绳");
 
-    // `LEAD_BREAK` 广播给所有人（`playSound(null, ...)` 不排除发起者）。
+    // `LEAD_BREAK` 挂在玩家身上（`playSound(null, player, ..)` → `sound_entity`），不排除
+    // 发起者：音效、音源 NEUTRAL、实体是玩家自己。
+    // `LEAD_BREAK` is attached to the player (`playSound(null, player, ..)` →
+    // `sound_entity`) and reaches the user too: the sound, the NEUTRAL source and the
+    // player's own entity id.
     let lead_break = i32::from(sounds::sound_event("minecraft:item.lead.break"));
     let frames = client.take_frames();
     let heard: Vec<_> = frames_with_id(&frames, clientbound::SOUND_ENTITY)
@@ -218,6 +222,6 @@ fn gliding_firework_drops_leashes_and_sounds_lead_break() {
         .collect();
     assert!(
         heard.contains(&(lead_break, i32::from(sounds::NEUTRAL.id()), client.id.0)),
-        "播了 LEAD_BREAK 音"
+        "播了 LEAD_BREAK 音：{heard:?}"
     );
 }

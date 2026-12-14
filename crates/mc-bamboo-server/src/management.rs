@@ -56,6 +56,7 @@ impl std::fmt::Debug for ManagementConfig {
 }
 
 mod hub;
+mod ws;
 pub(crate) use hub::Hub;
 mod protocol;
 #[cfg(test)]
@@ -74,27 +75,78 @@ use tokio::{
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use websocket::{DEADLINE, Event};
 
+/// 管理服务器起不来（官方 `JsonRpc.create` 抛出、服务端随之启动失败的那几种情况）。
+///
+/// The management server cannot start (the cases where vanilla `JsonRpc.create` throws and
+/// the server fails to start with it).
+#[derive(Debug, thiserror::Error)]
+pub enum ManagementStartError {
+    /// 密钥不是 40 个字母或数字。 / The secret is not 40 letters or digits.
+    #[error("Invalid management server secret, must be 40 alphanumeric characters")]
+    InvalidSecret,
+    /// TLS 配不起来，带原因。 / TLS cannot be set up; carries the cause.
+    #[error("Failed to configure TLS for the server management protocol: {0}")]
+    Tls(String),
+    /// 监听地址绑不上。 / The listen address cannot be bound.
+    #[error("Failed to bind the management server on {host}:{port}: {source}")]
+    Bind {
+        host: String,
+        port: i32,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// 在服务端构造时就绑好的监听套接字和 TLS 配置，开服时交给监听任务。
+///
+/// The listener and TLS setup bound while constructing the server, handed to the accept
+/// task at start.
+pub(crate) struct Bound {
+    listener: std::net::TcpListener,
+    tls: Option<tokio_native_tls::TlsAcceptor>,
+}
+
+fn valid_secret(secret: &str) -> bool {
+    secret.len() == 40 && secret.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+impl Bound {
+    pub(crate) fn new(
+        settings: &ManagementConfig,
+        base: &Path,
+    ) -> Result<Self, ManagementStartError> {
+        let tls = websocket::security(settings, base)?;
+        let bind = |source| ManagementStartError::Bind {
+            host: settings.host.clone(),
+            port: settings.port,
+            source,
+        };
+        let port = u16::try_from(settings.port)
+            .map_err(|_| bind(io::Error::other("invalid management port")))?;
+        let listener = std::net::TcpListener::bind((settings.host.as_str(), port)).map_err(bind)?;
+        listener.set_nonblocking(true).map_err(bind)?;
+        Ok(Self { listener, tls })
+    }
+}
+
 pub(crate) async fn start(
     shared: &Arc<Shared>,
     tasks: &TaskTracker,
     stop: CancellationToken,
 ) -> io::Result<()> {
-    let Some(config) = shared.config.management.as_deref() else {
+    let (Some(config), Some(hub)) = (shared.config.management.as_deref(), &shared.management)
+    else {
         return Ok(());
     };
-    let base = shared
-        .config
-        .properties_directory
-        .as_deref()
-        .unwrap_or(Path::new("."));
-    let tls = websocket::security(config, base)?;
-    let port =
-        u16::try_from(config.port).map_err(|_| io::Error::other("invalid management port"))?;
-    let listener = TcpListener::bind((config.host.as_str(), port)).await?;
+    let Bound { listener, tls } = hub
+        .bound
+        .lock()
+        .map_err(|_| io::Error::other("management listener unavailable"))?
+        .take()
+        .ok_or_else(|| io::Error::other("management listener already started"))?;
+    let listener = TcpListener::from_std(listener)?;
     tracing::info!(address=%listener.local_addr()?,tls=tls.is_some(),"management listener ready");
-    if let Some(hub) = &shared.management {
-        hub.start(shared, config, tasks, stop.clone());
-    }
+    hub.start(shared, config, tasks, stop.clone());
     let shared = shared.clone();
     let clients = tasks.clone();
     let slots = Arc::new(tokio::sync::Semaphore::new(
@@ -157,22 +209,22 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(stream: S, shared: &Shared) ->
             tokio::select! {
                 biased;
                 notice=notices.recv()=>match notice {
-                    Ok(body)=>websocket::write(&mut output,1,body.as_bytes()).await?,
+                    Ok(body)=>websocket::write(&mut output,ws::TEXT,body.as_bytes()).await?,
                     Err(_)=>return Ok(()),
                 },
                 frame=&mut read=>break frame?,
             }
         };
         match event {
-            Event::Close(bytes) => return websocket::write(&mut output, 8, &bytes).await,
-            Event::Ping(bytes) => websocket::write(&mut output, 10, &bytes).await?,
+            Event::Close(bytes) => return websocket::write(&mut output, ws::CLOSE, &bytes).await,
+            Event::Ping(bytes) => websocket::write(&mut output, ws::PONG, &bytes).await?,
             Event::Text(text) => {
                 if let Some(reply) = protocol::respond(hub.ready(), &text, |name, arg| {
                     hub::invoke(shared, name, arg)
                 })
                 .await
                 {
-                    websocket::write(&mut output, 1, reply.as_bytes()).await?;
+                    websocket::write(&mut output, ws::TEXT, reply.as_bytes()).await?;
                 }
             }
         }

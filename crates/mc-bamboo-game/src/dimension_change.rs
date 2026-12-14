@@ -303,6 +303,7 @@ pub(crate) fn depart(region: &mut Region, id: PlayerId) {
     if let Some(player) = region.players.get_mut(&id) {
         if !keep_view {
             old_view = player.chunks.forget_level();
+            player.debug_values = None;
         }
         // `stopSleepInBed(true, ..)`：被迫醒来，计数清零。
         // `stopSleepInBed(true, ..)`: a forced wake clears the counter.
@@ -415,7 +416,6 @@ pub(crate) fn arrive(
     // the teleport in the new dimension.
     player.teleport.changing_dimension = true;
     let permission_level = player.permission_level;
-    let game_mode = player.game_mode;
     let Some(info) = spawn_info(region, id) else {
         return;
     };
@@ -524,10 +524,9 @@ pub(crate) fn arrive(
     crate::player_consume::stop_using_item(region, id);
     // 官方 `ServerPlayer.teleport` 发 `this.getAbilities()`，跨维度保留创造模式飞行状态。
     // Vanilla `ServerPlayer.teleport` sends `this.getAbilities()`, keeping creative flight across dimensions.
-    let flying = region.players.get(&id).is_some_and(|p| p.sync.flying);
-    region
-        .links
-        .send(id, &crate::region::abilities_for_player(game_mode, flying));
+    if let Some(player) = region.players.get(&id) {
+        region.links.send(id, &player.abilities());
+    }
     region.send_level_info(id);
     crate::player_respawn::send_all_player_info(region, id);
     crate::player_effects::send_active(region, id);
@@ -621,6 +620,10 @@ pub(crate) fn admit_travelers(
     for (index, mut row) in rows.into_iter().enumerate() {
         let uid = row.public.uid;
         let pearl = match &mut row.state.kind {
+            KindState::Tnt { used_portal, .. } => {
+                *used_portal = true;
+                None
+            }
             KindState::Egg(egg) if egg.kind == ThrowableKind::EnderPearl => {
                 if cross_dimension {
                     egg.reset_pearl_timer();

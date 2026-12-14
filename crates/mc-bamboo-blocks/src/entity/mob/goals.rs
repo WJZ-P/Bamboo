@@ -1858,7 +1858,7 @@ pub(super) const fn melee_attack(speed: f64, track_target: bool, class: &'static
 ///
 /// Rabbits and foxes wrap a few shared goals in inner subclasses; the oracle
 /// compares the subclass names.
-fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
+pub fn subclass_name(kind: super::MobType, name: &'static str) -> &'static str {
     use super::MobType::{Cat, Fox, Ocelot, Parrot, Rabbit, Tadpole, Turtle, Wolf};
     match (kind, name) {
         // `AbstractFish.FishSwimGoal`。
@@ -5412,7 +5412,7 @@ pub(crate) fn door_interact_can_use(me: &Entity, mob: &mut Mob, view: &dyn Block
     if path.is_done() {
         return false;
     }
-    let end = (path.next_node_index + 2).min(path.node_count());
+    let end = (path.next_index() + 2).min(path.node_count());
     let mut found = None;
     for node in &path.nodes[..end] {
         let door = BlockPos::new(node.x, node.y + 1, node.z);

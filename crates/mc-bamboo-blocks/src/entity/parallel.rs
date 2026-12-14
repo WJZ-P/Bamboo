@@ -672,6 +672,14 @@ impl<'a, V: BlockView + ?Sized> ParallelBlockView<'a, V> {
 }
 
 impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
+    fn debug_intersections(&self) -> bool {
+        self.inner.debug_intersections()
+    }
+
+    fn debug_paths(&self) -> bool {
+        self.inner.debug_paths()
+    }
+
     fn block_state(&self, pos: BlockPos) -> BlockState {
         self.inner.block_state(pos)
     }
@@ -913,6 +921,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
 
     fn sea_level(&self) -> i32 {
         self.inner.sea_level()
+    }
+
+    fn timelines(&self) -> crate::sky::Timelines {
+        self.inner.timelines()
     }
 
     fn dimension(&self) -> &'static mc_bamboo_data::dimension::DimensionFacts {

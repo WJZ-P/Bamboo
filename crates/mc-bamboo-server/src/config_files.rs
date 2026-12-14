@@ -1816,6 +1816,9 @@ impl OfficialConfig {
         config.resource_pack = self.resource_pack_info();
         config.hide_online_players = self.hide_online_players;
         config.code_of_conduct.clone_from(&self.code_of_conduct);
+        config.code_of_conduct_directory = self
+            .enable_code_of_conduct
+            .then(|| directory.join(CODE_OF_CONDUCT_DIR));
         config.bug_report_link = bug_report_link(&self.bug_report_link);
     }
 
@@ -2409,77 +2412,13 @@ pub const CODE_OF_CONDUCT_DIR: &str = "codeofconduct";
 /// vanilla's server constructor does.
 fn load_code_of_conduct(directory: &Path, official: &mut OfficialConfig) -> io::Result<()> {
     official.code_of_conduct = if official.enable_code_of_conduct {
-        read_code_of_conduct(&directory.join(CODE_OF_CONDUCT_DIR))
-            .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))?
+        crate::code_of_conduct::CodeOfConducts::read(&directory.join(CODE_OF_CONDUCT_DIR))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
+            .texts
     } else {
         Vec::new()
     };
     Ok(())
-}
-
-/// 官方 `DedicatedServer.readCodeOfConducts`：文件夹本身得是目录（不跟随符号链接）；
-/// 名字以 `.txt` 结尾的每个文件，去掉后缀转小写当语言，真实路径必须就在这个文件夹里；
-/// 按行读（`\n`、`\r`、`\r\n` 都算换行，末尾的换行不留空行）再用 `\n` 连起来，去掉
-/// `§` 颜色代码。顺序是目录列出来的顺序；两个文件算出同一种语言时和官方
-/// `ImmutableMap.Builder.build` 一样失败。
-///
-/// Vanilla `DedicatedServer.readCodeOfConducts`: the folder itself must be a directory (links
-/// are not followed); every file whose name ends in `.txt` gives a language (the name without
-/// the suffix, lowercased) and must really live in this folder; it is read by lines (`\n`,
-/// `\r` and `\r\n` all end a line, a final terminator adds no empty line), joined with `\n`
-/// and stripped of `§` colour codes. The order is the directory listing order; two files
-/// giving the same language fail like vanilla's `ImmutableMap.Builder.build`.
-fn read_code_of_conduct(folder: &Path) -> Result<Vec<(String, String)>, String> {
-    let is_dir = fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir());
-    if !is_dir {
-        return Err(format!(
-            "Code of Conduct folder does not exist: {}",
-            folder.display()
-        ));
-    }
-    let failed = |_| "Failed to read Code of Conduct folder".to_owned();
-    let real_folder = folder.canonicalize().map_err(failed)?;
-    let mut texts: Vec<(String, String)> = Vec::new();
-    for entry in fs::read_dir(folder).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(language) = name.strip_suffix(".txt") else {
-            continue;
-        };
-        let language = language.to_lowercase();
-        let path = entry.path();
-        let inside = path
-            .canonicalize()
-            .ok()
-            .is_some_and(|real| real.parent() == Some(real_folder.as_path()));
-        if !inside {
-            return Err(format!(
-                "Failed to read Code of Conduct file \"{name}\" because it links to a file outside the allowed directory"
-            ));
-        }
-        let text = fs::read(&path)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .ok_or_else(|| format!("Failed to read Code of Conduct file {name}"))?;
-        let text = strip_color(&java_lines(&text).join("\n"));
-        // 官方读的时候不查长度，发包时 `STRING_UTF8` 编不出来，谁也进不了服；这里开服时就报。
-        // Vanilla does not check the length when reading; `STRING_UTF8` then fails to encode
-        // and nobody can join. Report it at startup instead.
-        let units = text.encode_utf16().count();
-        if units > mc_bamboo_protocol::packet::configuration::CodeOfConduct::MAX_CHARS {
-            return Err(format!(
-                "Code of Conduct file {name} is too long ({units} characters, max {})",
-                mc_bamboo_protocol::packet::configuration::CodeOfConduct::MAX_CHARS
-            ));
-        }
-        if let Some((_, existing)) = texts.iter().find(|(known, _)| *known == language) {
-            return Err(format!(
-                "Multiple entries with same key: {language}={text} and {language}={existing}"
-            ));
-        }
-        texts.push((language, text));
-    }
-    Ok(texts)
 }
 
 /// `BufferedReader.readLine` 的分行：`\n`、`\r`、`\r\n` 都结束一行，最后一行没有换行符
@@ -2487,7 +2426,7 @@ fn read_code_of_conduct(folder: &Path) -> Result<Vec<(String, String)>, String> 
 ///
 /// The lines of `BufferedReader.readLine`: `\n`, `\r` and `\r\n` each end a line, a last
 /// line without a terminator still counts, and a final terminator adds no empty line.
-fn java_lines(text: &str) -> Vec<&str> {
+pub(crate) fn java_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
     let bytes = text.as_bytes();
@@ -2518,7 +2457,7 @@ fn java_lines(text: &str) -> Vec<&str> {
 /// 官方 `StringUtil.stripColor`：去掉 `(?i)§[0-9A-FK-OR]`。
 ///
 /// Vanilla `StringUtil.stripColor`: removes `(?i)§[0-9A-FK-OR]`.
-fn strip_color(text: &str) -> String {
+pub(crate) fn strip_color(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -3502,6 +3441,72 @@ mod tests {
     /// the start (vanilla `Code of Conduct folder does not exist`). Only `.txt` files count,
     /// the lowercased name is the language, lines split like `readAllLines` are joined with
     /// `\n` and `§` colour codes are stripped.
+    #[test]
+    fn management_keys_reach_the_server_config_like_vanilla() {
+        let dir = Temp::new();
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "management-server-enabled=true\nmanagement-server-host=0.0.0.0\nmanagement-server-port=25585\nmanagement-server-tls-enabled=false\nmanagement-server-allowed-origins=http\\://a,http\\://b\nstatus-heartbeat-interval=30\n",
+        )
+        .unwrap();
+        let files = read(dir.path()).unwrap();
+        // 文件里没有密钥：照官方现生成一个。
+        // No secret in the file: generate one as vanilla does.
+        assert_eq!(files.official.management.secret.len(), 40);
+        let mut config = ServerConfig::default();
+        files.official.apply_to(&mut config, dir.path());
+        assert_eq!(
+            config.management,
+            Some(Box::new(crate::ManagementConfig {
+                host: "0.0.0.0".into(),
+                port: 25585,
+                secret: files.official.management.secret.clone(),
+                tls_enabled: false,
+                keystore: String::new(),
+                keystore_password: String::new(),
+                allowed_origins: "http://a,http://b".into(),
+                heartbeat: 30,
+            }))
+        );
+        let mut off = files.official.clone();
+        off.management_enabled = false;
+        let mut config = ServerConfig::default();
+        off.apply_to(&mut config, dir.path());
+        assert_eq!(config.management, None);
+    }
+
+    /// `enable-code-of-conduct`：缺省关；打开后交给运行时的是 `server.properties` 旁边的
+    /// `codeofconduct/` 目录，写回后原样读回。
+    ///
+    /// `enable-code-of-conduct`: off by default; when on, the runtime gets the
+    /// `codeofconduct/` folder next to `server.properties`, and it survives a write back.
+    #[test]
+    fn code_of_conduct_key_points_at_the_folder_next_to_the_properties() {
+        let dir = Temp::new();
+        let off = ConfigFiles::default().to_server_config(dir.path());
+        assert_eq!(off.code_of_conduct_directory, None);
+        fs::write(
+            dir.path().join(PROPERTIES_FILE),
+            "enable-code-of-conduct=true\n",
+        )
+        .unwrap();
+        fs::create_dir(dir.path().join(CODE_OF_CONDUCT_DIR)).unwrap();
+        let loaded = read(dir.path()).unwrap();
+        assert!(loaded.official.enable_code_of_conduct);
+        let config = loaded.to_server_config(dir.path());
+        assert_eq!(
+            config.code_of_conduct_directory,
+            Some(dir.path().join("codeofconduct"))
+        );
+        write(dir.path(), &loaded).unwrap();
+        assert_eq!(read(dir.path()).unwrap(), loaded);
+        assert!(
+            loaded
+                .non_defaults()
+                .contains(&"enable-code-of-conduct=true".to_owned())
+        );
+    }
+
     #[test]
     fn code_of_conduct_files_reach_the_server() {
         let dir = Temp::new();

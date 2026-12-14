@@ -608,6 +608,7 @@ fn replay_brush(run: &BrushRun, mismatches: &mut Vec<String>) -> Result<(), Stri
         may_build: true,
         prevents_block_drops: false,
         can_use_game_master_blocks: false,
+        text_filtering: false,
         respawn: None,
     };
     let hit = BlockHit {

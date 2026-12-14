@@ -795,6 +795,9 @@ impl Entity {
         movements: &[Movement],
     ) -> InsideTriggers {
         let mut triggers = InsideTriggers::default();
+        if world.debug_intersections() {
+            triggers.debug = Some(Vec::new());
+        }
         if self.removed {
             return triggers;
         }
@@ -869,6 +872,11 @@ impl Entity {
             iterations = iteration;
             let state = world.block_state(pos);
             if state.is_air() {
+                if let Some(events) = &mut triggers.debug {
+                    events.push(crate::game_event::registry::DebugEvent::intersection(
+                        pos, false, false,
+                    ));
+                }
                 return true;
             }
             let inside_boxes = shape::entity_inside_boxes(state, pos, self.entity_context());
@@ -878,6 +886,17 @@ impl Entity {
             // 岩浆格的进入形状是整格，所以去重和方块那一半共用。
             // `collidedWithFluid`, for lava only (`LavaFluid.entityInside`'s `lavaHurt`); a lava
             // cell's inside shape is the full block, so dedup is shared with the block half.
+            if let Some(events) = &mut triggers.debug {
+                let fluid = !state.fluid().is_empty()
+                    && super::item::fluid_box(world, pos, state.fluid()).is_some_and(|bounds| {
+                        self.collided_with_shape_moving_from(from, to, &[bounds])
+                    });
+                events.push(crate::game_event::registry::DebugEvent::intersection(
+                    pos,
+                    inside_block,
+                    fluid,
+                ));
+            }
             let first_visit = inside_block && !visited.contains(&pos);
             if first_visit
                 && fire_contact
@@ -1080,7 +1099,7 @@ impl Entity {
         if !self.kind.portal_ignores_riding() && (self.vehicle.is_some() || self.removed) {
             return;
         }
-        let Some(delay) = self.kind.portal_delay(kind) else {
+        let Some(delay) = self.kind.portal_delay() else {
             return;
         };
         if kind != PortalKind::EndGateway || enter_gateway(delay) {
@@ -1166,6 +1185,7 @@ impl From<InsideEffect> for Contact {
 #[must_use = "压力板和绊线要由调用方发出去"]
 #[derive(Debug, Default)]
 pub(crate) struct InsideTriggers {
+    debug: Option<Vec<crate::game_event::registry::DebugEvent>>,
     contact: StepCollector<Contact>,
     contact_kind: ContactKind,
     cells: Vec<(BlockPos, BlockState)>,
@@ -1348,6 +1368,11 @@ impl InsideTriggers {
     }
 
     pub(super) fn emit_contact(mut self, me: &mut Entity, ctx: &mut dyn EntityCtx) -> bool {
+        if let Some(events) = self.debug.take() {
+            for event in events {
+                ctx.emit(Command::DebugIntersection(event), me);
+            }
+        }
         if let Some(pos) = self.sculk_sensor_step {
             ctx.emit(Command::StepOnSculkSensor { pos }, me);
         }
@@ -1746,9 +1771,21 @@ pub const INSIDE_VISIT_STEPS_PER_MOVE: usize = 16;
 /// advances its collector by [`InsideVisit::step`].
 pub fn inside_visits(
     segments: &[TravelSegment],
+    box_at: impl FnMut(Vec3) -> Aabb,
+    context: EntityContext,
+    block_at: impl FnMut(BlockPos) -> BlockState,
+) -> Vec<InsideVisit> {
+    inside_visits_observed(segments, box_at, context, block_at, |_, _, _| {})
+}
+
+/// 观察每次检查，包括没有触发方块效果的空气格。
+/// Observe every check, including air cells that have no block effects.
+pub fn inside_visits_observed(
+    segments: &[TravelSegment],
     mut box_at: impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     mut block_at: impl FnMut(BlockPos) -> BlockState,
+    mut observe: impl FnMut(BlockPos, bool, bool),
 ) -> Vec<InsideVisit> {
     let mut visits = Vec::new();
     for segment in segments {
@@ -1767,7 +1804,7 @@ pub fn inside_visits(
                             &mut box_at,
                             context,
                             &mut block_at,
-                            &mut visits,
+                            (&mut visits, &mut observe),
                             max_iterations,
                         );
                         pos = to;
@@ -1781,7 +1818,7 @@ pub fn inside_visits(
                     &mut box_at,
                     context,
                     &mut block_at,
-                    &mut visits,
+                    (&mut visits, &mut observe),
                     max_iterations,
                 );
             }
@@ -1793,7 +1830,7 @@ pub fn inside_visits(
                 &mut box_at,
                 context,
                 &mut block_at,
-                &mut visits,
+                (&mut visits, &mut observe),
                 1,
             );
         }
@@ -1838,7 +1875,7 @@ fn inside_between(
     box_at: &mut impl FnMut(Vec3) -> Aabb,
     context: EntityContext,
     block_at: &mut impl FnMut(BlockPos) -> BlockState,
-    visits: &mut Vec<InsideVisit>,
+    (visits, observe): (&mut Vec<InsideVisit>, &mut impl FnMut(BlockPos, bool, bool)),
     max_iterations: i32,
 ) -> i32 {
     let deflated = box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
@@ -1851,6 +1888,7 @@ fn inside_between(
         iterations = iteration;
         let state = block_at(pos);
         if state.is_air() {
+            observe(pos, false, false);
             return true;
         }
         let inside_boxes = shape::entity_inside_boxes(state, pos, context);
@@ -1861,6 +1899,7 @@ fn inside_between(
         let inside_fluid = !state.fluid().is_empty()
             && fluid_aabb(state, pos, block_at)
                 .is_some_and(|fluid| bounds.collided_along_vector(movement, &[fluid]));
+        observe(pos, inside_block, inside_fluid);
         if !(inside_block || inside_fluid) || visits.iter().any(|seen| seen.pos == pos) {
             return true;
         }

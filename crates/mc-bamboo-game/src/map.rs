@@ -2689,15 +2689,22 @@ mod tests {
         while let Some(bounds) = find_frame(rest, MAX_FRAME_LEN).unwrap() {
             let end = bounds.header_len + bounds.payload_len;
             let mut r = Reader::new(&rest[bounds.header_len..end]);
+            // `playSound(null, player, ..)`：挂在玩家身上的 `sound_entity`，音源 PLAYERS。
+            // Attached to the player: `sound_entity` with the PLAYERS source.
             if r.varint().unwrap() == clientbound::SOUND_ENTITY {
+                let sound = r.varint().unwrap() - 1;
+                let source = r.varint().unwrap();
+                let entity = r.varint().unwrap();
                 assert_eq!(
-                    r.varint().unwrap(),
-                    i32::from(sounds::sound_event(
-                        "minecraft:ui.cartography_table.take_result"
-                    )) + 1
+                    (sound, source, entity),
+                    (
+                        i32::from(sounds::sound_event(
+                            "minecraft:ui.cartography_table.take_result"
+                        )),
+                        i32::from(sounds::PLAYERS.id()),
+                        p_id.0,
+                    )
                 );
-                assert_eq!(r.varint().unwrap(), i32::from(sounds::PLAYERS.id()));
-                assert_eq!(r.varint().unwrap(), p_id.0);
                 saw_sound = true;
             }
             rest = &rest[end..];
