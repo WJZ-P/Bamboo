@@ -588,12 +588,12 @@ pub struct World<'a> {
     /// the explosion.
     dropped_skull_creepers: Vec<EntityUid>,
     /// 本次实体阶段已经繁殖过的双亲，[`World::begin_entity_tick`] 清空。并行驱动里一对
-    /// 互为伴侣的动物可能按刻初快照各生一次；落地按 uid 升序，先落地的那次算数。
+    /// 互为伴侣的动物或村民可能按刻初快照各生一次；落地按 uid 升序，先落地的那次算数。
     ///
     /// Parents that already bred in this entity phase, cleared by
-    /// [`World::begin_entity_tick`]. On the parallel driver two animals courting each other
-    /// may both breed from the tick-start snapshot; landing goes by ascending uid and the
-    /// first landing counts.
+    /// [`World::begin_entity_tick`]. On the parallel driver two animals or villagers courting
+    /// each other may both breed from the tick-start snapshot; landing goes by ascending uid
+    /// and the first landing counts.
     bred_this_tick: Vec<EntityUid>,
     /// 本次实体阶段被召唤铁傀儡的落地记上 `GOLEM_DETECTED_RECENTLY` 的村民（含召唤者），
     /// [`World::begin_entity_tick`] 清空。并行驱动落地按 uid 升序，靠它复核后落地的召唤。
@@ -1923,16 +1923,18 @@ impl<'a> World<'a> {
         self.level.begin_entity_tick();
     }
 
-    /// 记下 `parent` 和 `partner` 这一刻繁殖；两者之一这一刻已经繁殖过时返回假、什么都不记。
+    /// `parent` 或 `partner` 这一刻已经繁殖过。
     ///
-    /// Record that `parent` and `partner` breed this tick; returns false and records nothing
-    /// when either already bred this tick.
-    pub(crate) fn claim_breeding(&mut self, parent: EntityUid, partner: EntityUid) -> bool {
-        if self.bred_this_tick.contains(&parent) || self.bred_this_tick.contains(&partner) {
-            return false;
-        }
+    /// Whether `parent` or `partner` already bred this tick.
+    pub(crate) fn bred_this_tick(&self, parent: EntityUid, partner: EntityUid) -> bool {
+        self.bred_this_tick.contains(&parent) || self.bred_this_tick.contains(&partner)
+    }
+
+    /// 记下 `parent` 和 `partner` 这一刻繁殖了。
+    ///
+    /// Record that `parent` and `partner` bred this tick.
+    pub(crate) fn note_breeding(&mut self, parent: EntityUid, partner: EntityUid) {
         self.bred_this_tick.extend([parent, partner]);
-        true
     }
 
     /// 这一刻已有召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。

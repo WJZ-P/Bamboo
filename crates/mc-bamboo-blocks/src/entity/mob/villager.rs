@@ -530,11 +530,39 @@ pub struct Birth {
 /// `new Villager` 定品种、职业 none、finalized；`setAge(-24000)`（跨过年龄边界重建大脑）；
 /// `snapTo`；加进世界；幼崽实体事件 12；`HOME` 设成那张床。
 ///
+/// 落地先复核：精确驱动里先 tick 的一方生完，伴侣当场 `setAge(6000)`，`isBreedingPossible`
+/// 不再成立，不会再生；并行驱动里双方都按刻初快照生了一次，后落地的发现双亲这一刻已经生过，
+/// 撤回。床票也在这里扣（`takeVacantBed` 的 `PoiManager.take`）：扣不到说明先落地的一胎占了
+/// 这张床，按官方没床的分支双方冒怒气（事件 13），自己的 `setAge(6000)` 退回 0。精确驱动里
+/// 这两条复核总是过的。
+///
 /// Applies [`crate::entity::ctx::Command::VillagerBirth`]: the partner `setAge(6000)`;
 /// `new Villager` with the type, profession none and finalized; `setAge(-24000)` (crossing
 /// the age boundary rebuilds the brain); `snapTo`; added to the world; child entity event
 /// 12; `HOME` set to the claimed bed.
-pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
+///
+/// The landing rechecks first: on the precise driver the parent ticking first gives birth
+/// and sets its partner's age to 6000 at once, so `isBreedingPossible` fails and the partner
+/// does not give birth too; on the parallel driver both did from the tick-start snapshot and
+/// the later landing finds the pair already bred this tick and withdraws. The bed's ticket is
+/// taken here as well (`takeVacantBed`'s `PoiManager.take`): a failed take means an earlier
+/// birth took the bed, so both parents show anger (event 13) as in vanilla's no-bed branch
+/// and the parent's own `setAge(6000)` goes back to 0. Under the precise driver both checks
+/// always pass.
+pub(crate) fn apply_birth(world: &mut World, parent: &mut Entity, birth: Birth) {
+    if world.bred_this_tick(parent.id, birth.partner) {
+        return;
+    }
+    if !world.poi_take(birth.bed, poi_name_mask("home")) {
+        apply_other(world, birth.partner, OtherOp::EntityEvent(13));
+        parent.with_mob(|me, mob| {
+            super::living::set_age(me, mob, 0);
+            mob.events.push(super::MobEvent::EntityEvent { event: 13 });
+        });
+        return;
+    }
+    world.note_breeding(parent.id, birth.partner);
+    let parent = parent.id;
     world.with_entity_mut(birth.partner, &mut |entity| {
         entity.with_mob(|me, mob| super::living::set_age(me, mob, 6000));
     });
@@ -581,6 +609,36 @@ pub(crate) fn apply_birth(world: &mut World, parent: EntityUid, birth: Birth) {
     {
         world.poi_release(birth.bed);
     }
+}
+
+/// [`crate::entity::ctx::Command::PoiTake`] 落地扣票失败：撤回算阶段记下的 `memory`（仍指着
+/// `pos` 时）和放进事件队列的 `event`。
+///
+/// [`crate::entity::ctx::Command::PoiTake`] failed at landing: withdraw the `memory` the
+/// compute recorded (while it still points at `pos`) and the queued `event`.
+pub(crate) fn withdraw_poi_claim(
+    me: &mut Entity,
+    pos: BlockPos,
+    memory: MemoryType,
+    event: Option<u8>,
+) {
+    me.with_mob(|_, mob| {
+        if let Some(brain) = mob.brain.as_mut()
+            && brain
+                .memories
+                .global_pos(memory)
+                .is_some_and(|held| held.pos == pos)
+        {
+            brain.memories.erase(memory);
+        }
+        if let Some(event) = event
+            && let Some(at) = mob.events.iter().rposition(
+                |queued| matches!(queued, super::MobEvent::EntityEvent { event: id } if *id == event),
+            )
+        {
+            mob.events.remove(at);
+        }
+    });
 }
 
 /// [`crate::entity::ctx::Command::SpawnSummonedGolem`] 的内容：落点和 tick 里已经取好的

@@ -2882,12 +2882,19 @@ pub enum Command {
         eye_y: f64,
         target: Vec3,
     },
-    /// `PoiManager.take`：在 `pos` 处扣一张匹配 `type_mask` 的 POI 票。
+    /// `AcquirePoi` 的 `PoiManager.take`：在 `pos` 处扣一张匹配 `type_mask` 的 POI 票。
+    /// 算阶段已经记下 `memory` 并放了 `event`；落地扣票失败（并行驱动里先落地的村民已经
+    /// 扣走）就撤回这两样，和精确驱动里后 tick 的村民按 `HAS_SPACE` 找不到这一格一致。
     ///
-    /// `PoiManager.take`: consumes one ticket for a matching POI at `pos`.
+    /// `AcquirePoi`'s `PoiManager.take`: consumes one ticket for a matching POI at `pos`. The
+    /// compute already recorded `memory` and queued `event`; when the take fails at landing
+    /// (on the parallel driver an earlier villager took it), both are withdrawn, as a villager
+    /// ticking later on the precise driver finds no `HAS_SPACE` POI there.
     PoiTake {
         pos: BlockPos,
         type_mask: u32,
+        memory: super::mob::brain::memory::MemoryType,
+        event: Option<u8>,
     },
     /// `PoiManager.release`：归还 `pos` 处 POI 的一张票。
     ///
@@ -4420,14 +4427,21 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 Some(state),
             );
         }
-        Command::PoiTake { pos, type_mask } => {
-            let _ = world.poi_take(pos, type_mask);
+        Command::PoiTake {
+            pos,
+            type_mask,
+            memory,
+            event,
+        } => {
+            if !world.poi_take(pos, type_mask) {
+                super::mob::villager::withdraw_poi_claim(me, pos, memory, event);
+            }
         }
         Command::VillagerOther { target, op } => {
             super::mob::villager::apply_other(world, target, op);
         }
         Command::VillagerBirth(birth) => {
-            super::mob::villager::apply_birth(world, me.id, *birth);
+            super::mob::villager::apply_birth(world, me, *birth);
         }
         Command::SpawnSummonedGolem(golem) => {
             super::mob::villager::apply_summoned_golem(world, me, *golem);

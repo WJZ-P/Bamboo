@@ -2787,6 +2787,8 @@ fn trigger_acquire_poi(state: &mut AcquirePoiState, cx: &mut Cx) -> bool {
                 Command::PoiTake {
                     pos: target,
                     type_mask,
+                    memory: slot.acquiring_memory(),
+                    event: slot.event_id(),
                 },
                 cx.me,
             );
@@ -3402,13 +3404,9 @@ fn take_vacant_bed(cx: &mut Cx) -> Option<BlockPos> {
             .create_path_now(blocks, &nav, pos, reach)
             .is_some_and(|path| path.reached);
         if reachable {
-            cx.ctx.emit(
-                Command::PoiTake {
-                    pos,
-                    type_mask: home_mask,
-                },
-                cx.me,
-            );
+            // 落地 [`Command::VillagerBirth`] 时才扣这张床的票，扣不到就按没床处理。
+            // The bed's ticket is taken when [`Command::VillagerBirth`] lands; a failed take
+            // counts as no bed.
             return Some(pos);
         }
     }

@@ -1025,6 +1025,14 @@ impl Brain {
         self.running.clear();
     }
 
+    /// 测试用：逐个改行为表里的行为状态。
+    ///
+    /// For tests: edit the behaviour states in the table one by one.
+    #[cfg(test)]
+    pub(crate) fn kinds_mut(&mut self) -> impl Iterator<Item = &mut Kind> {
+        self.nodes.iter_mut().map(|node| &mut node.kind)
+    }
+
     /// 行为表里出现过的活动（去重前，按遍历顺序）。测试 / 对拍用。
     ///
     /// The activities present in the behaviour table (before dedup, in iteration

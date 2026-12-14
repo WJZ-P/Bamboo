@@ -2969,3 +2969,328 @@ fn panicking_villagers_summon_one_golem_in_both_drivers() {
         }
     }
 }
+
+/// 两只村民身边只有一张空床，`AcquirePoi(HOME)` 同一刻开跑。精确驱动按 uid 升序 tick：第一只
+/// 寻路到床、扣掉床的那张票并记下 `HOME`，第二只按 `HAS_SPACE` 找不到空床。并行驱动两只都按
+/// 刻初快照看到空床、都记下 `HOME`；落地按 uid 升序，后落地的扣票失败，撤回自己的 `HOME` 和
+/// 高兴粒子。两种驱动和 1、2、4、7 线程都只有一只认这张床。
+///
+/// Two villagers share one free bed and run `AcquirePoi(HOME)` on the same tick. The precise
+/// driver ticks by ascending uid: the first paths to the bed, takes its ticket and records
+/// `HOME`, and the second finds no bed with `HAS_SPACE`. On the parallel driver both see the
+/// free bed in the tick-start snapshot and record `HOME`; landing in uid order, the later
+/// take fails and withdraws its `HOME` and the happy particles. Every driver and thread count
+/// ends with one villager owning the bed.
+#[test]
+fn two_villagers_claim_one_bed_in_both_drivers() {
+    use crate::entity::mob::MobType;
+    use crate::entity::mob::brain::memory::MemoryType;
+    use crate::state::{BED_PART, BedPart, HORIZONTAL_FACING, OCCUPIED};
+    use mc_bamboo_core::{BlockPos, Direction};
+    use mc_bamboo_world::poi::{Occupancy, PoiStore};
+
+    const HEAD: BlockPos = BlockPos::new(2, 65, 0);
+    const FOOT: BlockPos = BlockPos::new(2, 65, 1);
+    fn block(pos: BlockPos) -> BlockState {
+        let part = if pos == HEAD {
+            BedPart::Head
+        } else if pos == FOOT {
+            BedPart::Foot
+        } else if pos.y == 64 {
+            return BlockState(mc_bamboo_data::blocks::STONE);
+        } else {
+            return BlockState::AIR;
+        };
+        BlockState(mc_bamboo_data::blocks::RED_BED)
+            .with(HORIZONTAL_FACING, Direction::North)
+            .with(BED_PART, part)
+            .with(OCCUPIED, false)
+    }
+    fn occupancy(raw: u8) -> Option<Occupancy> {
+        match raw {
+            0 => Some(Occupancy::HasSpace),
+            1 => Some(Occupancy::IsOccupied),
+            2 => Some(Occupancy::Any),
+            _ => None,
+        }
+    }
+    /// 刻初的方块和 POI 快照，答案和 `TestLevel` 一样。
+    /// The tick-start blocks and POI snapshot, answering as `TestLevel` does.
+    struct BedSource {
+        poi: PoiStore,
+        facts: ViewFacts,
+    }
+    impl crate::entity::view::BlockSource for BedSource {
+        fn block_state(&self, pos: BlockPos) -> BlockState {
+            block(pos)
+        }
+
+        fn facts(&self) -> ViewFacts {
+            self.facts
+        }
+
+        fn poi_type_at(&self, pos: BlockPos) -> Option<u8> {
+            self.poi.get_type(pos)
+        }
+
+        fn poi_count_in_range(
+            &self,
+            center: BlockPos,
+            radius: i32,
+            kind: u8,
+            occupancy_raw: u8,
+        ) -> usize {
+            occupancy(occupancy_raw).map_or(0, |occupancy| {
+                self.poi
+                    .get_count_in_range(|found| found == kind, center, radius, occupancy)
+            })
+        }
+
+        fn poi_find_closest(
+            &self,
+            center: BlockPos,
+            radius: i32,
+            kind: u8,
+            occupancy_raw: u8,
+            position_filter: &dyn Fn(BlockPos) -> bool,
+        ) -> Option<BlockPos> {
+            let occupancy = occupancy(occupancy_raw)?;
+            self.poi.find_closest(
+                |found| found == kind,
+                position_filter,
+                center,
+                radius,
+                occupancy,
+            )
+        }
+
+        fn poi_in_range(
+            &self,
+            center: BlockPos,
+            radius: i32,
+            type_mask: u32,
+            occupancy_raw: u8,
+        ) -> Vec<(u8, BlockPos)> {
+            occupancy(occupancy_raw).map_or_else(Vec::new, |occupancy| {
+                self.poi
+                    .get_in_range(
+                        |found| (type_mask & (1_u32 << found)) != 0,
+                        center,
+                        radius,
+                        occupancy,
+                    )
+                    .into_iter()
+                    .map(|record| (record.kind, record.pos))
+                    .collect()
+            })
+        }
+
+        fn poi_sections_to_village(&self, pos: BlockPos) -> i32 {
+            self.poi
+                .sections_to_village(mc_bamboo_world::light::SectionPos::of(pos))
+        }
+
+        fn poi_is_close_to_village(&self, pos: BlockPos, sections: i32) -> bool {
+            self.poi.is_close_to_village(pos, sections)
+        }
+    }
+    fn setup(level: &mut TestLevel) {
+        for x in -12..=12 {
+            for z in -12..=12 {
+                level.set(BlockPos::new(x, 64, z), block(BlockPos::new(x, 64, z)));
+            }
+        }
+        level.set(HEAD, block(HEAD));
+        level.set(FOOT, block(FOOT));
+        let mut ticks = BlockTicks::new();
+        for x in [-1.5, 5.5] {
+            let mut entity = Entity::by_mob_type(MobType::Villager, Vec3::new(x, 65.0, 0.5));
+            {
+                let world = World::new(level, &mut ticks);
+                entity.with_mob(|_, mob| {
+                    crate::entity::mob::villager_ai::register_brain_goals(mob, &world, 0);
+                    // 两只的 `AcquirePoi` 都排在第 5 刻开跑。
+                    // Both villagers' `AcquirePoi` are scheduled to start at tick 5.
+                    for kind in mob
+                        .brain
+                        .as_mut()
+                        .into_iter()
+                        .flat_map(|brain| brain.kinds_mut())
+                    {
+                        if let crate::entity::mob::brain::behavior::Kind::Villager(
+                            crate::entity::mob::villager_ai::Behavior::AcquirePoi(state),
+                        ) = kind
+                        {
+                            state.next_scheduled_start = 5;
+                        }
+                    }
+                });
+            }
+            World::new(level, &mut ticks).spawn_entity(entity);
+        }
+    }
+    fn owners(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter_map(|me| me.kind.mob())
+            .filter(|mob| {
+                mob.brain.as_ref().is_some_and(|brain| {
+                    brain
+                        .memories
+                        .global_pos(MemoryType::Home)
+                        .is_some_and(|home| home.pos == HEAD)
+                })
+            })
+            .count()
+    }
+
+    /// 带着高兴粒子（事件 14）的村民数。
+    /// The villagers carrying happy particles (event 14).
+    fn happy(entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter_map(|me| me.kind.mob())
+            .filter(|mob| {
+                mob.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        crate::entity::mob::MobEvent::EntityEvent { event: 14 }
+                    )
+                })
+            })
+            .count()
+    }
+
+    let mut precise_level = TestLevel::new();
+    setup(&mut precise_level);
+    let mut ticks = BlockTicks::new();
+    let mut precise_happy = 0;
+    for now in 1..=80 {
+        ticks.set_time(now);
+        World::new(&mut precise_level, &mut ticks).tick_entities();
+        precise_happy = precise_happy.max(happy(
+            &World::new(&mut precise_level, &mut ticks).live_entities(),
+        ));
+    }
+    let precise = owners(&World::new(&mut precise_level, &mut ticks).live_entities());
+    assert_eq!((precise, precise_happy), (1, 1), "precise");
+    for threads in [1, 2, 4, 7] {
+        let executor = WorkerPool::new("bed", threads).expect("起实体线程池");
+        let mut level = TestLevel::new();
+        setup(&mut level);
+        let mut facts = ViewFacts::default();
+        let mut parallel_happy = 0;
+        for now in 1..=80 {
+            ticks.set_time(now);
+            facts.game_time = now;
+            let blocks = SourceView::new(BedSource {
+                poi: level.poi.clone(),
+                facts,
+            });
+            let mut world = World::new(&mut level, &mut ticks);
+            tick_entities_parallel(&blocks, &mut world, &executor);
+            parallel_happy =
+                parallel_happy.max(happy(&World::new(&mut level, &mut ticks).live_entities()));
+        }
+        let parallel = owners(&World::new(&mut level, &mut ticks).live_entities());
+        assert_eq!(
+            (parallel, parallel_happy),
+            (precise, precise_happy),
+            "threads={threads}"
+        );
+    }
+}
+
+/// 村民生崽的落地复核，按并行驱动的落地顺序（uid 升序）逐条落地。精确驱动里先 tick 的一方
+/// 生完，伴侣当场 `setAge(6000)`、不会再生；后 tick 的另一对找不到空床，双方冒怒气。这里
+/// 两对村民同一刻都按刻初快照「抢到」唯一那张空床：第一对生一胎；伴侣自己那条撤回；第二对
+/// 扣不到床票，按没床处理，年龄退回 0。只出一只幼崽。
+///
+/// Villager birth landings rechecked, landed one by one in the parallel driver's order
+/// (ascending uid). On the precise driver the parent ticking first gives birth and its
+/// partner's age becomes 6000 at once, so the partner does not give birth; a second pair
+/// ticking later finds no free bed and both show anger. Here two pairs both "took" the only
+/// free bed from the tick-start snapshot: the first pair has a child, the partner's own birth
+/// withdraws, and the second pair fails to take the bed ticket, counts as having no bed and
+/// returns to age 0. One child is born.
+#[test]
+fn villager_births_recheck_the_pair_and_the_bed_where_they_land() {
+    use crate::entity::ctx::apply;
+    use crate::entity::mob::villager::{Birth, OffspringType};
+    use crate::entity::mob::{MobEvent, MobType, living::set_age};
+    use crate::state::{BED_PART, BedPart, HORIZONTAL_FACING, OCCUPIED};
+    use mc_bamboo_core::{BlockPos, Direction};
+
+    let head = BlockPos::new(2, 65, 0);
+    let foot = BlockPos::new(2, 65, 1);
+    let mut level = TestLevel::new();
+    for x in -8..=8 {
+        for z in -8..=8 {
+            level.set(
+                BlockPos::new(x, 64, z),
+                BlockState(mc_bamboo_data::blocks::STONE),
+            );
+        }
+    }
+    for (pos, part) in [(head, BedPart::Head), (foot, BedPart::Foot)] {
+        level.set(
+            pos,
+            BlockState(mc_bamboo_data::blocks::RED_BED)
+                .with(HORIZONTAL_FACING, Direction::North)
+                .with(BED_PART, part)
+                .with(OCCUPIED, false),
+        );
+    }
+    let mut ticks = BlockTicks::new();
+    let mut world = World::new(&mut level, &mut ticks);
+    let parents: Vec<_> = [-2.5, -1.5, 4.5, 5.5]
+        .into_iter()
+        .map(|x| {
+            world.spawn_entity(Entity::by_mob_type(
+                MobType::Villager,
+                Vec3::new(x, 65.0, 0.5),
+            ))
+        })
+        .collect();
+    world.begin_entity_tick();
+    for (issuer, partner) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+        let mut me = world
+            .entities_mut()
+            .take_entity(parents[issuer])
+            .expect("父母在表里");
+        // 算阶段的 `breed`：自己 `setAge(6000)`。
+        // The compute's `breed`: the parent's own `setAge(6000)`.
+        me.with_mob(|me, mob| set_age(me, mob, 6000));
+        let birth = Birth {
+            partner: parents[partner],
+            kind: OffspringType::Fixed(0),
+            position: me.position,
+            bed: head,
+        };
+        apply(Command::VillagerBirth(Box::new(birth)), &mut me, &mut world);
+        world.entities_mut().put_entity(me);
+    }
+    let live = world.live_entities();
+    let age_and_anger = |uid| {
+        live.iter()
+            .find(|me| me.id == uid)
+            .and_then(|me| me.kind.mob())
+            .map(|mob| {
+                let angry = mob
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, MobEvent::EntityEvent { event: 13 }));
+                (mob.age, angry)
+            })
+    };
+    let children = live
+        .iter()
+        .filter_map(|me| me.kind.mob())
+        .filter(|mob| mob.mob_type == MobType::Villager && mob.age < 0)
+        .count();
+    assert_eq!(children, 1);
+    assert_eq!(age_and_anger(parents[0]), Some((6000, false)));
+    assert_eq!(age_and_anger(parents[1]), Some((6000, false)));
+    assert_eq!(age_and_anger(parents[2]), Some((0, true)));
+    assert_eq!(age_and_anger(parents[3]), Some((0, true)));
+}

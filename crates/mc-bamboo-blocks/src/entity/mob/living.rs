@@ -6205,7 +6205,7 @@ pub(crate) fn apply_breed(
     // On the parallel driver the partner may also have bred with this parent from the
     // tick-start snapshot: the first landing counts and the later one takes back the egg and
     // hearts its compute gave itself, as when the precise driver clears the partner's love.
-    if !world.claim_breeding(me.id, partner) {
+    if world.bred_this_tick(me.id, partner) {
         me.with_mob(|_, mob| {
             if super::turtle::is_turtle(kind) {
                 mob.turtle.has_egg = false;
@@ -6220,6 +6220,7 @@ pub(crate) fn apply_breed(
         });
         return;
     }
+    world.note_breeding(me.id, partner);
     // `Turtle.TurtleBreedGoal`：不生成幼崽，给母亲挂一颗蛋。
     // `Turtle.TurtleBreedGoal`: the mother gets an egg instead of a calf.
     if super::turtle::is_turtle(kind) {
