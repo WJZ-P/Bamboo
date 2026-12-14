@@ -3589,7 +3589,7 @@ fn spawn_golem_if_needed(cx: &mut Cx, required: usize) {
     }
     let area = cx.me.bounding_box().inflate(10.0, 10.0, 10.0);
     let mut villagers: Vec<EntityUid> = Vec::new();
-    let mut wanting = 1_usize;
+    let mut voters: Vec<EntityUid> = Vec::new();
     cx.ctx.for_each_other_in(area, &mut |other| {
         if other.removed {
             return;
@@ -3603,16 +3603,22 @@ fn spawn_golem_if_needed(cx: &mut Cx, required: usize) {
                 .as_deref()
                 .is_some_and(|villager| villager.wants_to_spawn_golem(time))
             {
-                wanting += 1;
+                voters.push(other.uid);
             }
         }
     });
-    if wanting.min(5) < required {
+    if (1 + voters.len()).min(5) < required {
         return;
     }
-    let Some(golem) = try_spawn_golem(cx) else {
+    let Some(mut golem) = try_spawn_golem(cx) else {
         return;
     };
+    // 落地召出铁傀儡后逐个告知 `villagers`（`GolemSensor.golemDetected`），并按票数复核。
+    // The landing tells `villagers` one by one after the golem appears
+    // (`GolemSensor.golemDetected`) and rechecks the votes.
+    golem.voters = voters;
+    golem.required = required;
+    golem.nearby = villagers;
     cx.ctx
         .emit(Command::SpawnSummonedGolem(Box::new(golem)), cx.me);
     cx.memories.set_with_ttl(
@@ -3620,9 +3626,6 @@ fn spawn_golem_if_needed(cx: &mut Cx, required: usize) {
         MemoryValue::Bool(true),
         villager::GOLEM_DETECTED_TTL,
     );
-    for uid in villagers {
-        other_op(cx, uid, villager::OtherOp::GolemDetected);
-    }
 }
 
 /// `SpawnUtil.trySpawnMob(IRON_GOLEM, MOB_SUMMONED, level, blockPosition, 10, 8, 6,
@@ -3659,6 +3662,9 @@ fn try_spawn_golem(cx: &Cx) -> Option<villager::SummonedGolem> {
                 yaw,
                 follow_range_bonus,
                 left_handed,
+                voters: Vec::new(),
+                required: 0,
+                nearby: Vec::new(),
             });
         }
     }

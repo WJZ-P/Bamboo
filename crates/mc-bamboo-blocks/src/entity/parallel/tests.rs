@@ -2825,3 +2825,147 @@ fn mutual_breeding_produces_one_calf_in_both_drivers() {
         assert_eq!(calves(&parallel), 1, "threads={threads}");
     }
 }
+
+/// 受了伤的村民各困在一格深坑里，都刚睡过，第 100 刻 `VillagerPanicTrigger` 一起
+/// `spawnGolemIfNeeded(3)`。精确驱动按 uid 升序 tick：第一只召出铁傀儡、当场给范围内的村民
+/// 记上 `GOLEM_DETECTED_RECENTLY`，它们不再想召唤，后 tick 的村民也不再算它们的票。并行驱动
+/// 都按刻初快照凑票；落地按 uid 升序，被告知的召唤者撤回，扣掉被告知的投票者后票数不够的也
+/// 撤回。第一组三只挨在一起；第二组最右的那只不在第一只的范围里，只靠中间那只凑够三票。两种
+/// 驱动和 1、2、4、7 线程都只出一只铁傀儡。
+///
+/// Hurt villagers, each in its own pit and all recently slept, run
+/// `spawnGolemIfNeeded(3)` together from `VillagerPanicTrigger` at tick 100. The precise
+/// driver ticks by ascending uid: the first summons a golem and marks
+/// `GOLEM_DETECTED_RECENTLY` on the villagers in range at once, so they no longer want one
+/// and later villagers no longer count their votes. On the parallel driver every villager
+/// counts from the tick-start snapshot; landing in uid order, a told summoner withdraws, and
+/// so does one whose votes fall short once told voters are dropped. The first group stands
+/// together; in the second the rightmost villager is out of the first one's range and
+/// reaches three votes only through the middle one. Every driver and thread count ends with
+/// one golem.
+#[test]
+fn panicking_villagers_summon_one_golem_in_both_drivers() {
+    use crate::entity::mob::brain::memory::{MemoryType, MemoryValue};
+    use crate::entity::mob::{DamageKind, DamageSource, MobType};
+    use mc_bamboo_core::BlockPos;
+
+    fn solid(cells: &[i32], pos: BlockPos) -> bool {
+        pos.y == 64
+            || ((pos.y == 65 || pos.y == 66)
+                && pos.z.abs() <= 1
+                && cells
+                    .iter()
+                    .any(|&x| (pos.x - x).abs() <= 1 && (pos.x, pos.z) != (x, 0)))
+    }
+    struct PitSource {
+        cells: &'static [i32],
+        facts: ViewFacts,
+    }
+    impl crate::entity::view::BlockSource for PitSource {
+        fn block_state(&self, pos: BlockPos) -> BlockState {
+            if solid(self.cells, pos) {
+                BlockState(mc_bamboo_data::blocks::STONE)
+            } else {
+                BlockState::AIR
+            }
+        }
+
+        fn facts(&self) -> ViewFacts {
+            self.facts
+        }
+    }
+    fn setup(level: &mut TestLevel, cells: &[i32]) -> Vec<crate::entity::EntityUid> {
+        for x in -32..=32 {
+            for z in -12..=12 {
+                for y in 64..=66 {
+                    let pos = BlockPos::new(x, y, z);
+                    if solid(cells, pos) {
+                        level.set(pos, BlockState(mc_bamboo_data::blocks::STONE));
+                    }
+                }
+            }
+        }
+        let mut ticks = BlockTicks::new();
+        let mut villagers = Vec::new();
+        for &x in cells {
+            let mut entity =
+                Entity::by_mob_type(MobType::Villager, Vec3::new(f64::from(x) + 0.5, 65.0, 0.5));
+            {
+                let world = World::new(level, &mut ticks);
+                entity.with_mob(|_, mob| {
+                    crate::entity::mob::villager_ai::register_brain_goals(mob, &world, 0);
+                    if let Some(brain) = mob.brain.as_mut() {
+                        brain
+                            .memories
+                            .set(MemoryType::LastSlept, MemoryValue::Long(0));
+                    }
+                });
+            }
+            villagers.push(World::new(level, &mut ticks).spawn_entity(entity));
+        }
+        villagers
+    }
+    fn hurt(world: &mut World<'_>, villagers: &[crate::entity::EntityUid], now: i64) {
+        for &uid in villagers {
+            world.with_entity_mut(uid, &mut |entity| {
+                entity.with_mob(|_, mob| {
+                    mob.last_damage_source = Some(DamageSource::environment(DamageKind::Generic));
+                    mob.last_damage_stamp = now;
+                });
+            });
+        }
+    }
+    /// 铁傀儡数和每只村民有没有 `GOLEM_DETECTED_RECENTLY`。
+    /// The golem count and whether each villager holds `GOLEM_DETECTED_RECENTLY`.
+    fn outcome(entities: &[Entity]) -> (usize, Vec<bool>) {
+        let golems = entities
+            .iter()
+            .filter(|me| {
+                me.kind
+                    .mob()
+                    .is_some_and(|mob| mob.mob_type == MobType::IronGolem)
+            })
+            .count();
+        let told = entities
+            .iter()
+            .filter_map(|me| me.kind.mob())
+            .filter(|mob| mob.mob_type == MobType::Villager)
+            .map(|mob| {
+                mob.brain
+                    .as_ref()
+                    .is_some_and(|brain| brain.memories.has(MemoryType::GolemDetectedRecently))
+            })
+            .collect();
+        (golems, told)
+    }
+
+    for cells in [&[-3, 0, 3][..], &[-6, -2, 3, 12, 14][..]] {
+        let mut precise_level = TestLevel::new();
+        let villagers = setup(&mut precise_level, cells);
+        let mut ticks = BlockTicks::new();
+        for now in 1..=160 {
+            ticks.set_time(now);
+            let mut world = World::new(&mut precise_level, &mut ticks);
+            hurt(&mut world, &villagers, now);
+            world.tick_entities();
+        }
+        let precise = outcome(&World::new(&mut precise_level, &mut ticks).live_entities());
+        assert_eq!(precise.0, 1, "precise {cells:?}");
+        for threads in [1, 2, 4, 7] {
+            let executor = WorkerPool::new("golem", threads).expect("起实体线程池");
+            let mut level = TestLevel::new();
+            let villagers = setup(&mut level, cells);
+            let mut facts = ViewFacts::default();
+            for now in 1..=160 {
+                ticks.set_time(now);
+                facts.game_time = now;
+                let blocks = SourceView::new(PitSource { cells, facts });
+                let mut world = World::new(&mut level, &mut ticks);
+                hurt(&mut world, &villagers, now);
+                tick_entities_parallel(&blocks, &mut world, &executor);
+            }
+            let parallel = outcome(&World::new(&mut level, &mut ticks).live_entities());
+            assert_eq!(parallel, precise, "threads={threads} {cells:?}");
+        }
+    }
+}

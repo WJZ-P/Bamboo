@@ -595,6 +595,13 @@ pub struct World<'a> {
     /// may both breed from the tick-start snapshot; landing goes by ascending uid and the
     /// first landing counts.
     bred_this_tick: Vec<EntityUid>,
+    /// 本次实体阶段被召唤铁傀儡的落地记上 `GOLEM_DETECTED_RECENTLY` 的村民（含召唤者），
+    /// [`World::begin_entity_tick`] 清空。并行驱动落地按 uid 升序，靠它复核后落地的召唤。
+    ///
+    /// Villagers marked `GOLEM_DETECTED_RECENTLY` by a golem summon landing in this entity
+    /// phase, summoners included; cleared by [`World::begin_entity_tick`]. Landing goes by
+    /// ascending uid on the parallel driver, and later summons are rechecked against it.
+    golem_told_this_tick: Vec<EntityUid>,
     /// 世界方块事件的监听位，`World::new` 从岛的监听表抄一次（[`crate::block_hooks`]）。
     ///
     /// World block change bits, copied from the island's listeners once in `World::new`.
@@ -922,6 +929,7 @@ impl<'a> World<'a> {
             push_source: None,
             dropped_skull_creepers: Vec::new(),
             bred_this_tick: Vec::new(),
+            golem_told_this_tick: Vec::new(),
         }
     }
 
@@ -1911,6 +1919,7 @@ impl<'a> World<'a> {
     /// 两段式并行驱动的算阶段之前调用：把实体表切进「这一刻正在 tick」的状态。
     pub fn begin_entity_tick(&mut self) {
         self.bred_this_tick.clear();
+        self.golem_told_this_tick.clear();
         self.level.begin_entity_tick();
     }
 
@@ -1924,6 +1933,20 @@ impl<'a> World<'a> {
         }
         self.bred_this_tick.extend([parent, partner]);
         true
+    }
+
+    /// 这一刻已有召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。
+    ///
+    /// A golem summon landing already marked `GOLEM_DETECTED_RECENTLY` on `villager` this tick.
+    pub(crate) fn golem_told(&self, villager: EntityUid) -> bool {
+        self.golem_told_this_tick.contains(&villager)
+    }
+
+    /// 记下召唤铁傀儡的落地给 `villager` 记上了 `GOLEM_DETECTED_RECENTLY`。
+    ///
+    /// Record that a golem summon landing marked `GOLEM_DETECTED_RECENTLY` on `villager`.
+    pub(crate) fn tell_golem(&mut self, villager: EntityUid) {
+        self.golem_told_this_tick.push(villager);
     }
 
     /// `getMinY`。

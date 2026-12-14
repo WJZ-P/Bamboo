@@ -4430,7 +4430,7 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
             super::mob::villager::apply_birth(world, me.id, *birth);
         }
         Command::SpawnSummonedGolem(golem) => {
-            super::mob::villager::apply_summoned_golem(world, *golem);
+            super::mob::villager::apply_summoned_golem(world, me, *golem);
         }
         Command::ThrowItem {
             thrower,
