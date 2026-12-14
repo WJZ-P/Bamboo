@@ -47,6 +47,10 @@ pub struct CompostAttempt<'a> {
     pub input: &'a CompostInput,
 }
 
+/// 一次只读扫描内借用的逐格读函数。
+/// A block reader borrowed for one read-only scan.
+pub type BlockReader<'a> = &'a dyn Fn(BlockPos) -> BlockState;
+
 /// 发射器前方一格里、可能被穿上装备的生物。
 ///
 /// A living entity in front of a dispenser that might receive equipment.
@@ -720,6 +724,16 @@ pub trait LevelEntities {
             None => false,
         }
     }
+    /// 按精确 tick 名单借读当前公开数据。行号可能因本刻前面的操作过期。
+    /// Borrow live public data for an exact tick. Earlier entities may have invalidated the hint.
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        _row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        self.with_entity_public(uid, visit)
+    }
     /// 空间索引范围查询，按 uid 升序访问。
     fn for_each_entity_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic));
     /// 同 [`Self::for_each_entity_in`]，但只访问 `types` 里那几种注册表实体类型。
@@ -953,6 +967,24 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
         }
     }
 
+    fn with_tick_entity_public(
+        &self,
+        uid: EntityUid,
+        row: Option<usize>,
+        visit: &mut dyn FnMut(&EntityPublic),
+    ) -> bool {
+        let table = self.entities_table();
+        let public = row
+            .and_then(|hint| table.row_at(hint))
+            .map(|entry| &entry.public)
+            .filter(|public| public.uid == uid)
+            .or_else(|| table.public_at(uid));
+        if let Some(public) = public {
+            visit(public);
+        }
+        public.is_some()
+    }
+
     fn for_each_entity_in(&self, area: Aabb, visit: &mut dyn FnMut(&EntityPublic)) {
         self.entities_table().for_each_in(area, visit);
     }
@@ -1101,12 +1133,17 @@ impl<T: EntityTables + ?Sized> LevelEntities for T {
     }
 
     fn take_entity(&mut self, uid: EntityUid) -> Option<Entity> {
-        let entity = self.entities_table_mut().take(uid)?;
+        // 原样交回取到的 `Option`，不拆开再包一层，省一次整份实体的搬运。
+        // Hand back the `Option` as taken instead of unwrapping and wrapping
+        // it again, which saves moving the whole entity once more.
+        let entity = self.entities_table_mut().take(uid);
         // 取出时也标一次：实体放回时可能已经换了区块，原来那个区块的实体也变了。
         // Mark on take too: by the time it is put back the entity may have
         // left this chunk, whose entity list then changed as well.
-        self.mark_chunk_dirty(entity.block_position().chunk());
-        Some(entity)
+        if let Some(entity) = &entity {
+            self.mark_chunk_dirty(entity.block_position().chunk());
+        }
+        entity
     }
 
     fn put_entity(&mut self, entity: Entity) {
@@ -1283,6 +1320,18 @@ pub trait Level: LevelSideState + LevelEntities {
 
     /// 世界外返回 `void_air`。
     fn block_state(&self, pos: BlockPos) -> BlockState;
+
+    /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
+    /// Call `run` once with an equivalent block reader scoped to this read-only scan.
+    fn with_block_reader(&self, run: &mut dyn FnMut(BlockReader<'_>)) {
+        run(&|pos| self.block_state(pos));
+    }
+
+    /// 扫描范围（含两端）可能有超出本格的碰撞形状或移动活塞。不确定时保留外圈。
+    /// Whether the inclusive scan may contain an oversized shape or a moving piston.
+    fn needs_collision_margin(&self, _min: BlockPos, _max: BlockPos) -> bool {
+        true
+    }
 
     /// 玩家脚下的攀爬状态。 / Climbing at the player's feet.
     fn player_on_climbable(&self, player: &crate::entity::ctx::PlayerView) -> bool {

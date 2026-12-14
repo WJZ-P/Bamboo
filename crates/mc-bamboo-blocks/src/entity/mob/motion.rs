@@ -27,7 +27,6 @@ use crate::{
     },
     shape,
     state::{AGE_3, BlockState, FluidState, LIT, SupportType},
-    world,
 };
 
 /// `Mth.equal`。
@@ -94,17 +93,13 @@ pub(crate) fn move_living_with(
     };
     let collided = {
         let view = ctx.blocks();
+        let context = me.mob_collision_context(mob);
         sweep_movement_with_colliders(
             delta,
             me.bounding_box(),
             living::max_up_step(mob),
             me.on_ground,
-            me.mob_collision_context(mob),
-            world::CollisionBlocks {
-                block_at: |pos| view.block_state(pos),
-                piston_at: |pos| view.moving_piston_shape(pos),
-                shulker_at: |pos| view.shulker_box_shape(pos),
-            },
+            |bounds, out| view.append_block_colliders(bounds, context, out),
             (&view.world_border(), colliders),
         )
     };
@@ -1179,20 +1174,11 @@ fn inside_between(
     let target = me.make_bounding_box_at(to).deflate(1.0e-5, 1.0e-5, 1.0e-5);
     let long_move =
         from.distance_to_sqr(to) > 0.999_990_000_000_252_6_f64 * 0.999_990_000_000_252_6;
-    // 先收集要访问的格子和迭代号，再逐个处理：处理会改实体，扫描本身只读。
-    let mut cells: Vec<(BlockPos, i32)> = Vec::new();
-    for_each_block_intersected_between(from, to, target, &mut |pos, iteration| {
-        if iteration >= max {
-            return false;
-        }
-        cells.push((pos, iteration));
-        true
-    });
     let mut last = 0;
     let debug = ctx.blocks().debug_intersections();
-    for (pos, iteration) in cells {
-        if !living::is_alive(me, mob) {
-            break;
+    for_each_block_intersected_between(from, to, target, &mut |pos, iteration| {
+        if iteration >= max || !living::is_alive(me, mob) {
+            return false;
         }
         last = iteration;
         let state = ctx.blocks().block_state(pos);
@@ -1205,7 +1191,7 @@ fn inside_between(
                     me,
                 );
             }
-            continue;
+            return true;
         }
         let inside = shape::entity_inside_boxes(state, pos, entity_context(me, mob));
         let from_box = me.make_bounding_box_at(from);
@@ -1224,7 +1210,7 @@ fn inside_between(
             );
         }
         if !(in_block || in_fluid) || visited.contains(&pos) {
-            continue;
+            return true;
         }
         visited.push(pos);
         if in_block {
@@ -1256,7 +1242,8 @@ fn inside_between(
                 collector.apply(EffectType::Extinguish);
             }
         }
-    }
+        true
+    });
     last + 1
 }
 
@@ -2186,6 +2173,46 @@ mod tests {
         assert_eq!(
             poison_after_touching(MobType::Bee, blocks::OPEN_EYEBLOSSOM, 2, true),
             Some(400)
+        );
+    }
+
+    #[test]
+    fn inside_visits_observe_the_step_budget_and_keep_contact_order() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        for x in 0..=2 {
+            level.set(BlockPos::new(x, 64, 0), BlockState(blocks::WATER));
+        }
+        let from = Vec3::new(0.5, 64.0, 0.5);
+        let to = Vec3::new(2.5, 64.0, 0.5);
+        let mut me = Entity::by_mob_type(super::super::MobType::Cow, from);
+        let mut mob = me.kind.mob_mut().cloned().unwrap();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut ctx = PreciseCtx::new(&mut world, me.id);
+        let mut visited = Vec::new();
+        let mut collector = Collector::default();
+        for budget in [1, 16, 16] {
+            inside_between(
+                &mut me,
+                &mut mob,
+                &mut ctx,
+                from,
+                to,
+                &mut visited,
+                budget,
+                &mut collector,
+            );
+            if budget == 1 {
+                assert_eq!(visited, [BlockPos::new(0, 64, 0)]);
+            }
+        }
+        assert_eq!(
+            visited,
+            [
+                BlockPos::new(0, 64, 0),
+                BlockPos::new(1, 64, 0),
+                BlockPos::new(2, 64, 0)
+            ]
         );
     }
 

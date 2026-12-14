@@ -1092,14 +1092,15 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     event,
                 };
                 if let Some(player) = region.players.get(&PlayerId(entity)) {
-                    for &id in player.sync.seen_by() {
-                        region.links.send(id, &packet);
-                    }
-                    region.links.send(player.id, &packet);
+                    region
+                        .links
+                        .send_entity_event(player.sync.seen_by(), Some(player.id), &packet);
                 } else {
-                    for id in region.entity_tracking.viewers(entity) {
-                        region.links.send(id, &packet);
-                    }
+                    region.links.send_entity_event(
+                        region.entity_tracking.viewers(entity),
+                        None,
+                        &packet,
+                    );
                 }
             }
             Effect::SpearDismountPlayer { target } => {
@@ -1123,10 +1124,11 @@ pub(crate) fn send_effects(region: &mut Region, initiator: Option<PlayerId>, eff
                     entity_id: entity,
                     event,
                 };
-                let viewers = region.entity_tracking.viewers(entity);
-                for id in viewers {
-                    region.links.send(id, &packet);
-                }
+                region.links.send_entity_event(
+                    region.entity_tracking.viewers(entity),
+                    None,
+                    &packet,
+                );
                 // `ejectPassengers()` 从后往前对每个乘客调 `stopRiding()`；载具名单
                 // 由方块层清空，这里补乘客一侧的完整落位（摘关系、冷却、下船位置）。
                 let vehicle_public = region.entities.public_at(entity).cloned();
@@ -3239,7 +3241,10 @@ pub(crate) fn on_use_item_with_maps(
         _ => None,
     };
     if let Some((steered, damage)) = steering {
-        let vehicle = crate::riding::player_vehicles(region).get(&id).copied();
+        let vehicle = region
+            .players
+            .get(&id)
+            .and_then(|player| player.riding.vehicle);
         let boosted = vehicle.is_some_and(|vehicle| {
             region
                 .entities

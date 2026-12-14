@@ -22,15 +22,13 @@ use mc_bamboo_protocol::{
     item::ItemStack,
     packet::play::GameMode,
 };
-use mc_bamboo_world::{poi::PoiStore, store::ChunkStoreMut};
+use mc_bamboo_world::{
+    poi::PoiStore,
+    store::{ChunkStoreMut, ChunkStoreRef},
+};
 
 use super::BlockChanges;
-use crate::{
-    container::{ContainerEntry, ContainerKind},
-    inbound::PlayerId,
-    player::Player,
-    tick_levels::TickLevels,
-};
+use crate::{container::ContainerKind, inbound::PlayerId, player::Player, tick_levels::TickLevels};
 
 /// 换一个新的方块变更版本戳（`wrapping_add` 保证永不溢出 panic）。
 ///
@@ -82,7 +80,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 这一岛的游戏事件监听者登记表。
     pub(crate) game_event_listeners:
         &'a mut mc_bamboo_blocks::game_event::registry::GameEventListeners,
-    pub(crate) containers: &'a mut crate::pos_map::PosMap<ContainerEntry>,
+    pub(crate) containers: &'a mut crate::container::Containers,
     pub(crate) entities: &'a mut Entities,
     pub(crate) loot_sequences: &'a mc_bamboo_loot::RandomSequences,
     pub(crate) loot_global: &'a crate::global::GlobalView,
@@ -97,7 +95,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     pub(crate) baby_villager_activity: mc_bamboo_blocks::entity::mob::brain::Activity,
     /// 本岛袭击表的只读快照：`SetRaidStatus` / `ReactToBell` 按中心位置查。
-    pub(crate) raids: mc_bamboo_blocks::entity::raid::Raids,
+    pub(crate) raids: &'a mc_bamboo_blocks::entity::raid::Raids,
     /// `getOverworldClockTime()`：主世界时钟的整数刻，`MONSTERS_BURN` 和区域难度读它。
     pub(crate) clock_ticks: i64,
     /// `WorldGenLevel.getSeed()`：世界种子，史莱姆区块读它。
@@ -145,7 +143,7 @@ pub(crate) struct RegionLevel<'a> {
     /// 这一维度的世界边界快照，`Level.getWorldBorder()`。
     ///
     /// This dimension's world-border snapshot, `Level.getWorldBorder()`.
-    pub(crate) world_border: WorldBorder,
+    pub(crate) world_border: &'a WorldBorder,
     pub(crate) command_blocks:
         &'a mut crate::pos_map::PosMap<crate::command_block::CommandBlockData>,
     /// 这一刻哪些区块参与各阶段。无限超平坦模式下恒为真。
@@ -1325,6 +1323,45 @@ impl Level for RegionLevel<'_> {
 
     fn block_state(&self, pos: BlockPos) -> BlockState {
         BlockState(self.chunks.block(pos).unwrap_or(blocks::VOID_AIR))
+    }
+
+    fn with_block_reader(&self, run: &mut dyn FnMut(mc_bamboo_blocks::level::BlockReader<'_>)) {
+        let chunks = ChunkStoreRef::new(&self.chunks);
+        run(&|pos| BlockState(chunks.block(pos).unwrap_or(blocks::VOID_AIR)));
+    }
+
+    fn needs_collision_margin(&self, min: BlockPos, max: BlockPos) -> bool {
+        use mc_bamboo_data::{CollisionShapeKind, collision_shape_kind};
+
+        let first = min.chunk();
+        let last = max.chunk();
+        let bottom = min.y >> 4;
+        let top = max.y >> 4;
+        if last.x - first.x > 1 || last.z - first.z > 1 || top - bottom > 1 {
+            return true;
+        }
+        for z in first.z..=last.z {
+            for x in first.x..=last.x {
+                let chunk = self.chunks.chunk(ChunkPos::new(x, z));
+                for y in bottom..=top {
+                    let Some(index) = chunk.height().section_index(y) else {
+                        continue;
+                    };
+                    if chunk.sections()[index].maybe_has(|state| {
+                        match collision_shape_kind(state) {
+                            CollisionShapeKind::Empty | CollisionShapeKind::FullBlock => false,
+                            _ => {
+                                shape::has_large_collision_shape(BlockState(state))
+                                    || BlockState(state).is(blocks::MOVING_PISTON)
+                            }
+                        }
+                    }) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn write_block(&mut self, pos: BlockPos, state: BlockState, flags: u32) -> bool {
@@ -3604,6 +3641,145 @@ mod tests {
         assert!(recording.default_adventure_mode());
         assert!(recording.projectile_matches_nbt(pos, &expected));
         assert!(!recording.projectile_matches_nbt(pos.above(), &[]));
+    }
+
+    #[test]
+    fn collision_sweep_appends_after_entities_in_scan_order() {
+        use mc_bamboo_blocks::{entity::ctx::BlockView, shape::CollisionContext};
+        use mc_bamboo_core::{Aabb, BlockPos};
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let area = Aabb::new(-0.2, 63.7, 0.2, 0.2, 64.2, 0.8);
+        let before = Aabb::new(-1.0, 63.0, 0.0, 0.0, 64.0, 1.0);
+        let after = before.moved(1.0, 1.0, 0.0);
+        for pos in [BlockPos::new(-1, 63, 0), BlockPos::new(0, 64, 0)] {
+            region
+                .chunks
+                .load(pos.chunk(), Box::new(ChunkColumn::from_template()));
+            assert!(region.chunks.set_block(pos, blocks::STONE));
+        }
+        let (mut level, ticks) = region.block_level();
+        let world = World::new(&mut level, ticks);
+        let mut colliders = vec![area];
+        world.append_block_colliders(area, CollisionContext::Empty, &mut colliders);
+        assert_eq!(colliders, [area, before, after]);
+
+        // 下方一格的栅栏高 1.5，要从外圈伸进来；换成石头时外圈可以跳过。
+        // A fence one cell below is 1.5 tall and reaches in from the margin;
+        // stone in its place lets the margin be skipped.
+        let below = BlockPos::new(4, 63, 4);
+        let above = Aabb::new(4.4, 64.2, 4.4, 4.6, 64.7, 4.6);
+        let post = Aabb::new(4.375, 63.0, 4.375, 4.625, 64.5, 4.625);
+        for (state, expected) in [(blocks::OAK_FENCE, vec![post]), (blocks::STONE, vec![])] {
+            assert!(region.chunks.set_block(below, state));
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let mut colliders = Vec::new();
+            world.append_block_colliders(above, CollisionContext::Empty, &mut colliders);
+            assert_eq!(colliders, expected);
+        }
+    }
+
+    #[test]
+    fn collision_margin_keeps_fences_across_section_boundaries() {
+        use mc_bamboo_blocks::{Level, shape::CollisionContext};
+        use mc_bamboo_core::{Aabb, BlockPos};
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let min = BlockPos::new(-2, 63, -2);
+        let max = BlockPos::new(0, 65, 0);
+        let fence = BlockPos::new(-1, 63, -1);
+        region
+            .chunks
+            .load(fence.chunk(), Box::new(ChunkColumn::from_template()));
+        let query = Aabb::new(-0.6, 64.2, -0.6, -0.4, 64.4, -0.4);
+        for (state, margin) in [(blocks::STONE, false), (blocks::OAK_FENCE, true)] {
+            assert!(region.chunks.set_block(fence, state));
+            let (mut level, ticks) = region.block_level();
+            assert_eq!(level.needs_collision_margin(min, max), margin);
+            let world = World::new(&mut level, ticks);
+            let center = Vec3::new(-0.5, 64.2, -0.5);
+            assert_eq!(
+                world.find_supporting_block(
+                    center,
+                    query.moved(0.0, -0.5, 0.0),
+                    CollisionContext::Empty
+                ),
+                Some(fence),
+            );
+            assert_eq!(
+                world.find_supporting_block(
+                    Vec3::new(-0.5, 64.2, -0.5),
+                    query,
+                    CollisionContext::Empty,
+                ),
+                margin.then_some(fence),
+            );
+        }
+    }
+
+    #[test]
+    fn collision_reader_matches_live_blocks_across_chunk_and_height_edges() {
+        use mc_bamboo_blocks::{BlockState, entity::ctx::BlockView};
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_data::blocks;
+        use mc_bamboo_world::column::ChunkColumn;
+
+        let mut region = Region::new(2, 20, false);
+        let left = BlockPos::new(-1, 64, -1);
+        let right = BlockPos::new(0, 64, -1);
+        for pos in [left, right] {
+            region
+                .chunks
+                .load(pos.chunk(), Box::new(ChunkColumn::from_template()));
+        }
+        for state in [blocks::STONE, blocks::GLASS] {
+            assert!(region.chunks.set_block(left, state));
+            let (mut level, ticks) = region.block_level();
+            let world = World::new(&mut level, ticks);
+            let view: &dyn BlockView = &world;
+            let mut calls = 0;
+            let ((), allocations) = crate::alloc_count::allocations(|| {
+                view.with_block_reader(&mut |read| {
+                    calls += 1;
+                    for pos in [
+                        left,
+                        right,
+                        left,
+                        BlockPos::new(0, 64, 0),
+                        BlockPos::new(0, i32::MIN, -1),
+                        BlockPos::new(-1, i32::MAX, -1),
+                        right,
+                    ] {
+                        assert_eq!(read(pos), world.block_state(pos));
+                    }
+                    assert_eq!(read(left), BlockState(state));
+                });
+            });
+            assert_eq!((calls, allocations), (1, 0));
+        }
+    }
+
+    #[test]
+    fn level_reads_current_raids_and_border_without_allocating() {
+        use mc_bamboo_blocks::{Level, entity::raid::Raid};
+        use mc_bamboo_core::BlockPos;
+
+        let mut region = Region::new(2, 20, false);
+        let pos = BlockPos::new(11, 64, 22);
+        for id in [1, 2] {
+            region.raids.raids.clear();
+            region.raids.raids.insert(id, Raid::new(pos, 2));
+            region.global.world_border.set_center(f64::from(id), 22.0);
+            let ((level, _), count) = crate::alloc_count::allocations(|| region.block_level());
+            assert_eq!(count, 0);
+            assert_eq!(level.raid_at(pos).unwrap().id, id);
+            assert_eq!(level.world_border().center_x(), f64::from(id));
+        }
     }
 
     #[test]

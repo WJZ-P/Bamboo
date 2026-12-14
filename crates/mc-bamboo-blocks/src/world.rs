@@ -5,7 +5,10 @@
 pub mod block_push;
 
 use crate::entity::hooks::{RideReason, Subject};
-use std::{borrow::BorrowMut, collections::VecDeque};
+use std::{
+    borrow::{BorrowMut, Cow},
+    collections::VecDeque,
+};
 
 use mc_bamboo_core::{
     BlockPos, ChunkPos, Direction, Hand, LightLayer, Vec3, mth, sign::SignContent,
@@ -536,12 +539,19 @@ impl DeferredRead {
 /// 可跨游戏层命令继续的精确实体刻，名单和降频计划只取一次。
 /// A precise entity tick with a fixed roster and plans across game-layer commands.
 pub struct EntityTicks {
-    rows: TickList,
+    rows: RootList,
     plans: Vec<crate::entity::ctx::ThrottlePlan>,
     carts: CartPause,
 }
 
 type TickList = std::iter::Enumerate<std::vec::IntoIter<EntityUid>>;
+
+/// 根实体名单：uid 和本刻开头的行号提示，8 字节一项。
+/// The root roster: uid and the row hint from the start of the tick, eight bytes each.
+type RootList = std::iter::Enumerate<std::vec::IntoIter<(EntityUid, u32)>>;
+
+/// 没有行号提示（玩家载具树的根）。 / No row hint (the roots of player vehicle trees).
+const NO_ROW_HINT: u32 = u32::MAX;
 
 #[derive(Default)]
 struct CartPause {
@@ -703,12 +713,40 @@ where
     )
 }
 
+/// [`collect_block_collisions_with_sections`] 的回调版：同样跳过没有碰撞形状的整段、
+/// 同样的扫描顺序，盒只借用到回调返回，不建列表。
+///
+/// The visiting form of [`collect_block_collisions_with_sections`]: the same
+/// whole-section skipping and scan order, with boxes borrowed for the callback
+/// instead of collected.
+pub(crate) fn visit_block_collisions_with_sections<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    has_collision: impl FnMut(i32, i32, i32) -> bool,
+    mut visit: impl FnMut(BlockPos, &[shape::Aabb]),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        has_collision,
+        mc_bamboo_data::collision_shape_kind,
+        |_, _| true,
+        &mut |pos, boxes| visit(pos, &boxes),
+    );
+}
+
 /// 快路径的分类表可注入，测试用故意改坏的表确认比较器会报不一致。
 fn collect_block_collisions_impl<B, P, S>(
     box_: shape::Aabb,
     context: CollisionContext,
-    mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
-    mut has_collision: impl FnMut(i32, i32, i32) -> bool,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    has_collision: impl FnMut(i32, i32, i32) -> bool,
     kind_of: impl Fn(u32) -> CollisionShapeKind,
 ) -> Vec<(BlockPos, Vec<shape::Aabb>)>
 where
@@ -716,13 +754,65 @@ where
     P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
     S: FnMut(BlockPos) -> Option<shape::Aabb>,
 {
-    let x_min = mth::floor(box_.min_x - shape::EPSILON) - 1;
-    let x_max = mth::floor(box_.max_x + shape::EPSILON) + 1;
-    let y_min = mth::floor(box_.min_y - shape::EPSILON) - 1;
-    let y_max = mth::floor(box_.max_y + shape::EPSILON) + 1;
-    let z_min = mth::floor(box_.min_z - shape::EPSILON) - 1;
-    let z_max = mth::floor(box_.max_z + shape::EPSILON) + 1;
     let mut collisions = Vec::new();
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        has_collision,
+        kind_of,
+        |_, _| true,
+        &mut |pos, boxes| {
+            collisions.push((pos, boxes.into_owned()));
+        },
+    );
+    collisions
+}
+
+/// 依次交给调用者，整格盒只借用到回调返回。移动只需要盒，支撑判定只需要位置。
+///
+/// Visit in scan order, borrowing full cubes for the callback. Movement needs
+/// just the boxes and support selection needs just the positions.
+pub(crate) fn visit_block_collisions<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    mut visit: impl FnMut(BlockPos, &[shape::Aabb]),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    visit_block_collisions_impl(
+        box_,
+        context,
+        blocks,
+        |_, _, _| true,
+        mc_bamboo_data::collision_shape_kind,
+        |_, _| true,
+        &mut |pos, boxes| visit(pos, &boxes),
+    );
+}
+
+fn visit_block_collisions_impl<B, P, S>(
+    box_: shape::Aabb,
+    context: CollisionContext,
+    mut blocks: impl BorrowMut<CollisionBlocks<B, P, S>>,
+    mut has_collision: impl FnMut(i32, i32, i32) -> bool,
+    kind_of: impl Fn(u32) -> CollisionShapeKind,
+    needs_margin: impl FnOnce(BlockPos, BlockPos) -> bool,
+    visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
+) where
+    B: FnMut(BlockPos) -> BlockState,
+    P: FnMut(BlockPos) -> Option<Vec<shape::Aabb>>,
+    S: FnMut(BlockPos) -> Option<shape::Aabb>,
+{
+    let x_min = mth::floor(box_.min_x - shape::EPSILON).saturating_sub(1);
+    let x_max = mth::floor(box_.max_x + shape::EPSILON).saturating_add(1);
+    let y_min = mth::floor(box_.min_y - shape::EPSILON).saturating_sub(1);
+    let y_max = mth::floor(box_.max_y + shape::EPSILON).saturating_add(1);
+    let z_min = mth::floor(box_.min_z - shape::EPSILON).saturating_sub(1);
+    let z_max = mth::floor(box_.max_z + shape::EPSILON).saturating_add(1);
     let blocks = blocks.borrow_mut();
     // 能站在岩浆上的实体（炽足兽）：岩浆源在空上下文里没有形状，按实体另算；
     // 整段跳过也要关掉，岩浆段在段表里是「没有碰撞」。
@@ -733,14 +823,21 @@ where
         CollisionContext::Entity(entity) if entity.stands_on_lava => Some(entity),
         _ => None,
     };
-    for z in z_min..=z_max {
-        for y in y_min..=y_max {
+    // 只有超大形状和移动活塞能从外圈伸进来。保留原边界计算角数和 1e-7 的内圈。
+    // Only oversized shapes and moving pistons can reach in from the margin.
+    // Keep the original bounds for corner counts and the epsilon-expanded interior.
+    let inset = i32::from(!needs_margin(
+        BlockPos::new(x_min, y_min, z_min),
+        BlockPos::new(x_max, y_max, z_max),
+    ));
+    for z in z_min + inset..=z_max - inset {
+        for y in y_min + inset..=y_max - inset {
             // 扫描盒覆盖一整段 16³ 时，问一次段里有没有可能产生碰撞形状。
             // 只在这个段完全被覆盖时跳过，逐格访问的顺序不变。
             // When the scan box covers a whole 16³ section, ask once whether
             // any state there can produce a collision shape.
-            let section_x_start = x_min.div_euclid(16);
-            let section_x_end = x_max.div_euclid(16);
+            let section_x_start = (x_min + inset).div_euclid(16);
+            let section_x_end = (x_max - inset).div_euclid(16);
             for section_x in section_x_start..=section_x_end {
                 // 只在扫描盒把这一整段 16³ 都盖住时问一次段表；省掉逐格读。
                 // Only ask once when the scan box covers the whole 16³ section.
@@ -760,7 +857,7 @@ where
                 {
                     continue;
                 }
-                for x in from_x.max(x_min)..=(from_x + 15).min(x_max) {
+                for x in from_x.max(x_min + inset)..=(from_x + 15).min(x_max - inset) {
                     let corner = u8::from(x == x_min || x == x_max)
                         + u8::from(y == y_min || y == y_max)
                         + u8::from(z == z_min || z == z_max);
@@ -791,7 +888,7 @@ where
                                 f64::from(z),
                             );
                             if shape::join_is_not_empty(&floor, &[box_], shape::BooleanOp::And) {
-                                collisions.push((pos, floor));
+                                visit(pos, Cow::Owned(floor));
                             }
                         }
                         continue;
@@ -818,17 +915,17 @@ where
                             y_origin + 1.0,
                             z_origin + 1.0,
                         ) {
-                            collisions.push((
+                            visit(
                                 pos,
-                                vec![shape::Aabb::new(
+                                Cow::Borrowed(&[shape::Aabb::new(
                                     x_origin,
                                     y_origin,
                                     z_origin,
                                     x_origin + 1.0,
                                     y_origin + 1.0,
                                     z_origin + 1.0,
-                                )],
-                            ));
+                                )]),
+                            );
                         }
                         continue;
                     }
@@ -864,36 +961,23 @@ where
                     // Full cubes use the same Aabb check as `is_unit_cube`;
                     // single boxes keep `joinIsNotEmpty`, whose 1e-7 coordinate
                     // merging cannot be replaced by a bare Aabb intersection.
-                    let matched = match kind {
-                        CollisionShapeKind::FullBlock => box_.intersects_coords(
-                            x_origin,
-                            y_origin,
-                            z_origin,
-                            x_origin + 1.0,
-                            y_origin + 1.0,
-                            z_origin + 1.0,
-                        ),
-                        _ if shape::is_unit_cube(&boxes) => box_.intersects_coords(
-                            x_origin,
-                            y_origin,
-                            z_origin,
-                            x_origin + 1.0,
-                            y_origin + 1.0,
-                            z_origin + 1.0,
-                        ),
-                        _ => {
-                            let at_position = shape::moved(&boxes, x_origin, y_origin, z_origin);
-                            shape::join_is_not_empty(&at_position, &[box_], shape::BooleanOp::And)
-                        }
+                    let unit = shape::is_unit_cube(&boxes);
+                    let mut moved = boxes.into_owned();
+                    for bounds in &mut moved {
+                        *bounds = bounds.moved(x_origin, y_origin, z_origin);
+                    }
+                    let matched = if unit {
+                        box_.intersects(moved[0])
+                    } else {
+                        shape::join_is_not_empty(&moved, &[box_], shape::BooleanOp::And)
                     };
                     if matched {
-                        collisions.push((pos, shape::moved(&boxes, x_origin, y_origin, z_origin)));
+                        visit(pos, Cow::Owned(moved));
                     }
                 }
             }
         }
     }
-    collisions
 }
 
 /// 容器访问要不要叫醒这一格自己的方块实体。
@@ -1793,6 +1877,16 @@ impl<'a> World<'a> {
         self.level.block_state(pos)
     }
 
+    pub(crate) fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        if self.partition_enabled {
+            // 记录分区访问时仍要逐格经过 note_access。
+            // Keep reporting each cell through note_access while tracing partitions.
+            run(&|pos| self.block_state(pos));
+        } else {
+            self.level.with_block_reader(run);
+        }
+    }
+
     /// 这一格在合法高度内时的状态；越界 / 未加载时返回 `None`。
     pub fn block_state_if_valid(&self, pos: BlockPos) -> Option<BlockState> {
         self.is_loaded(pos).then(|| self.block_state(pos))
@@ -2440,13 +2534,16 @@ impl<'a> World<'a> {
         let present = self.with_container_inner(
             pos,
             &mut |container| {
+                #[cfg(debug_assertions)]
                 let before = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
                 result = Some(f(&*container));
+                #[cfg(debug_assertions)]
                 let after = (0..container.size())
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
+                #[cfg(debug_assertions)]
                 debug_assert_eq!(before, after, "peek_container 的回调只准读，不准写");
             },
             WakeMode::OnlyUnpack,
@@ -2475,10 +2572,9 @@ impl<'a> World<'a> {
                     .map(|slot| container.get(slot))
                     .collect::<Vec<_>>();
                 result = Some(f(container));
-                let after = (0..container.size())
+                changed = (0..container.size())
                     .map(|slot| container.get(slot))
-                    .collect::<Vec<_>>();
-                changed = after != before;
+                    .ne(before);
             },
             WakeMode::OnlyUnpack,
         );
@@ -7624,10 +7720,12 @@ impl<'a> World<'a> {
         // 和并行驱动、降频计划用同一份名单（静止的装饰实体不在里面）。
         // The same list the parallel driver and the throttle plans use (idle decor
         // entities are not on it).
-        let uids = self.level.entities_table().tick_rows().0;
-        self.mark_idle_decor_chunks();
+        let (entries, chunks) = self.level.entities_table().exact_tick_list();
+        for chunk in chunks {
+            self.level.mark_entity_chunk_dirty(chunk);
+        }
         EntityTicks {
-            rows: uids.into_iter().enumerate(),
+            rows: entries.into_iter().enumerate(),
             plans,
             carts: CartPause::default(),
         }
@@ -7645,8 +7743,9 @@ impl<'a> World<'a> {
     pub fn begin_player_vehicle_ticks(&mut self, roots: Vec<EntityUid>) -> EntityTicks {
         self.level.begin_entity_tick();
         self.level.begin_path_tick();
+        let rows: Vec<(EntityUid, u32)> = roots.into_iter().map(|uid| (uid, NO_ROW_HINT)).collect();
         EntityTicks {
-            rows: roots.into_iter().enumerate(),
+            rows: rows.into_iter().enumerate(),
             plans: Vec::new(),
             carts: CartPause::default(),
         }
@@ -7691,19 +7790,23 @@ impl<'a> World<'a> {
         ticks: &mut EntityTicks,
     ) -> Option<minecart::CommandActivation> {
         let plans = &ticks.plans;
-        for (index, id) in ticks.rows.by_ref() {
+        for (index, (id, hint)) in ticks.rows.by_ref() {
+            // 行号只是提示，读之前按 uid 核对；玩家载具树没有提示。
+            // The row is only a hint checked against the uid; player vehicle trees carry none.
+            let row = (hint != NO_ROW_HINT).then_some(hint as usize);
             // 先只看公开数据，决定这一刻要不要把它取出来。
             // Peek at the public data first to decide whether to take it out.
             let mut peek = None;
-            self.level.with_entity_public(id, &mut |public| {
+            self.level.with_tick_entity_public(id, row, &mut |public| {
                 peek = Some((
                     public.vehicle.is_some(),
                     public.removed,
                     public.position,
                     matches!(public.kind, crate::entity::KindPublic::Mob(_)),
+                    matches!(public.kind, crate::entity::KindPublic::ItemFrame(_)),
                 ));
             });
-            let Some((riding, removed, position, mob)) = peek else {
+            let Some((riding, removed, position, mob, frame)) = peek else {
                 continue;
             };
             let chunk = ChunkPos::containing(position.x, position.z);
@@ -7748,16 +7851,26 @@ impl<'a> World<'a> {
                 }
                 continue;
             }
+            let plan = plans
+                .get(index)
+                .copied()
+                .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
+            if active
+                && frame
+                && !plan.tier.is_sleep()
+                && let Some(row) = row
+                && crate::entity::hanging::tick_frame_between_checks(self, row, id)
+            {
+                self.level
+                    .mark_entity_chunk_dirty(BlockPos::containing(position).chunk());
+                continue;
+            }
             let Some(mut entity) = self.level.take_entity(id) else {
                 continue;
             };
             // 这一拍已经被别的实体丢掉的，官方不再 tick，名单里也不再留下。
             // An entity another one discarded earlier this tick is not ticked. Vanilla drops it from the list.
             if active {
-                let plan = plans
-                    .get(index)
-                    .copied()
-                    .unwrap_or(crate::entity::ctx::ThrottlePlan::FULL);
                 let mut ctx = crate::entity::ctx::PreciseCtx::with_plan(self, id, plan);
                 if let Some(cart) = entity.tick_until_command::<STOP>(&mut ctx) {
                     let activation = cart.activation;
@@ -8310,15 +8423,34 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<shape::Aabb>)> {
-        collect_block_collisions(
-            box_,
-            context,
-            CollisionBlocks {
-                block_at: |pos| self.block_state(pos),
-                piston_at: |pos| self.moving_piston_shape(pos),
-                shulker_at: |pos| self.shulker_box_shape(pos),
-            },
-        )
+        let mut collisions = Vec::new();
+        self.visit_collisions(box_, context, &mut |pos, boxes| {
+            collisions.push((pos, boxes.into_owned()));
+        });
+        collisions
+    }
+
+    pub(crate) fn visit_collisions(
+        &self,
+        bounds: shape::Aabb,
+        context: CollisionContext,
+        visit: &mut dyn FnMut(BlockPos, Cow<'_, [shape::Aabb]>),
+    ) {
+        self.with_block_reader(&mut |block_at| {
+            visit_block_collisions_impl(
+                bounds,
+                context,
+                CollisionBlocks {
+                    block_at,
+                    piston_at: |pos| self.moving_piston_shape(pos),
+                    shulker_at: |pos| self.shulker_box_shape(pos),
+                },
+                |_, _, _| true,
+                mc_bamboo_data::collision_shape_kind,
+                |min, max| self.partition_enabled || self.level.needs_collision_margin(min, max),
+                visit,
+            );
+        });
     }
 
     /// `MovingPistonBlock.getCollisionShape`：这一格有移动中的活塞方块实体时用它算出的
@@ -8347,7 +8479,9 @@ impl<'a> World<'a> {
         box_: shape::Aabb,
         context: CollisionContext,
     ) -> Option<BlockPos> {
-        nearest_supporting(position, self.block_collisions(box_, context))
+        select_support(position, |visit| {
+            self.visit_collisions(box_, context, &mut |pos, _| visit(pos));
+        })
     }
 
     /// `ClipContext.Block.FALLDAMAGE_RESETTING` 加 `ClipContext.Fluid.WATER` 的射线。
@@ -8491,9 +8625,23 @@ pub(crate) fn nearest_supporting(
     position: Vec3,
     collisions: Vec<(BlockPos, Vec<shape::Aabb>)>,
 ) -> Option<BlockPos> {
+    select_support(position, |visit| {
+        for (pos, _) in collisions {
+            visit(pos);
+        }
+    })
+}
+
+/// 支撑方块按距离和坐标选取，和碰撞盒是否已收集无关。
+///
+/// Pick by distance and position for both collected and streamed contacts.
+pub(crate) fn select_support(
+    position: Vec3,
+    scan: impl FnOnce(&mut dyn FnMut(BlockPos)),
+) -> Option<BlockPos> {
     let mut main = None;
     let mut main_distance = f64::MAX;
-    for (pos, _) in collisions {
+    scan(&mut |pos| {
         let center = Vec3::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
@@ -8505,7 +8653,7 @@ pub(crate) fn nearest_supporting(
             main = Some(pos);
             main_distance = distance;
         }
-    }
+    });
     main
 }
 
@@ -8949,6 +9097,38 @@ mod tests {
         });
     }
 
+    #[test]
+    fn tick_row_hint_reads_live_state_and_rejects_a_reused_slot() {
+        use crate::LevelEntities;
+
+        let mut level = TestLevel::new();
+        let at = Vec3::new(-0.5, 64.0, 0.5);
+        let uid = level.entities_table_mut().spawn(Entity::cow(at));
+        let entry = level.entities_table().exact_tick_list().0[0];
+        let hint = Some(entry.1 as usize);
+        assert_eq!(entry.0, uid);
+        let current = |level: &TestLevel| {
+            let mut value = None;
+            let found = level.with_tick_entity_public(uid, hint, &mut |public| {
+                value = Some((public.uid, public.position));
+            });
+            assert_eq!(found, value.is_some());
+            value
+        };
+        let moved = Vec3::new(17.5, 64.0, 0.5);
+        level
+            .entities_table_mut()
+            .with_mut(uid, |entity| entity.position = moved);
+        assert_eq!(current(&level), Some((uid, moved)));
+        let taken = level.entities_table_mut().take_row(uid).unwrap();
+        let other = level.entities_table_mut().spawn(Entity::cow(at));
+        assert_eq!(level.entities_table().row_of(other), hint);
+        assert_eq!(current(&level), None);
+        level.entities_table_mut().insert_row_preserving(taken);
+        assert_ne!(level.entities_table().row_of(uid), hint);
+        assert_eq!(current(&level), Some((uid, moved)));
+    }
+
     /// 骑乘边界照官方 `ServerLevel.tickPassenger`：tick 名单拍好以后才生成、挂到这一刻还没
     /// tick 的载具上的乘客，载具 tick 时它跟着 `rideTick`（官方 `entityTickList.contains`
     /// 为真）；它不在开头那份名单里，不会再单独 tick 一次。
@@ -8966,7 +9146,8 @@ mod tests {
         let at = Vec3::new(0.5, 64.0, 0.5);
         let cart = world.spawn_entity(Entity::minecart(MinecartKind::Rideable, at));
         let mut phase = world.begin_entity_ticks();
-        assert!(phase.rows.clone().eq([(0, cart)]));
+        let hint = world.level().entities_table().row_of(cart).unwrap() as u32;
+        assert!(phase.rows.clone().eq([(0, (cart, hint))]));
         // 名单拍好之后生成，相当于前面某个实体 tick 时生成的，当场挂上去。
         // Spawned after the list was taken, as if by an earlier entity's tick.
         let rider = world.spawn_entity(Entity::cow(at));
@@ -9710,6 +9891,27 @@ mod tests {
             level.random.source().next_double().to_bits()
         );
     }
+    #[test]
+    fn collision_scan_returns_every_box_in_world_coordinates() {
+        use mc_bamboo_data::blocks;
+        let pos = BlockPos::new(-5, 71, 8);
+        for state in [blocks::OAK_SLAB, blocks::HOPPER, blocks::OAK_FENCE] {
+            let context = CollisionContext::Empty;
+            let boxes = shape::collision_boxes(BlockState(state), pos, context);
+            let expected = shape::moved(&boxes, -5.0, 71.0, 8.0);
+            let actual = collect_block_collisions(
+                shape::Aabb::new(-5.0, 71.0, 8.0, -4.0, 72.0, 9.0),
+                context,
+                CollisionBlocks {
+                    block_at: |at| BlockState(if at == pos { state } else { blocks::AIR }),
+                    piston_at: |_| None,
+                    shulker_at: |_| None,
+                },
+            );
+            assert_eq!(actual, [(pos, expected)]);
+        }
+    }
+
     /// 快路径和逐格通用路径逐位相同；故意改坏分类表会产生差异。
     #[test]
     fn collision_shape_fast_paths_match_the_generic_scan() {

@@ -54,10 +54,15 @@ pub struct ItemStack {
 /// not part of the item and does not affect equality.
 impl PartialEq for ItemStack {
     fn eq(&self, other: &Self) -> bool {
+        // 没有组件补丁的两堆（绝大多数）只比长度，不去调空切片的逐字节比较。
+        // Two stacks without a component patch (most of them) compare lengths only,
+        // skipping the bytewise compare of empty slices.
         self.item == other.item
             && self.count == other.count
-            && self.added == other.added
-            && self.removed == other.removed
+            && self.added.len() == other.added.len()
+            && self.removed.len() == other.removed.len()
+            && (self.added.is_empty() || self.added == other.added)
+            && (self.removed.is_empty() || self.removed == other.removed)
     }
 }
 
@@ -283,6 +288,49 @@ mod tests {
 
     fn decode(bytes: &[u8]) -> Result<ItemStack, DecodeError> {
         ItemStack::read_delimited(&mut Reader::new(bytes))
+    }
+
+    /// 组件补丁只有一边有、或者两边内容不同时都不相等；选中格不算。
+    ///
+    /// A patch on one side only, or different patches, make stacks unequal;
+    /// the selected slot does not count.
+    #[test]
+    fn equality_compares_component_patches_and_ignores_the_selection() {
+        let plain = ItemStack::new(1, 1);
+        let patched = with_components();
+        let mut bare = patched.clone();
+        bare.added.clear();
+        bare.removed.clear();
+        let mut added_only = bare.clone();
+        added_only.added = patched.added.clone();
+        let mut removed_only = bare.clone();
+        removed_only.removed = vec![7];
+        let mut other_removed = bare.clone();
+        other_removed.removed = vec![8];
+        let mut other_added = bare.clone();
+        other_added.added = vec![(patched.added.first().map_or(1, |(id, _)| *id), vec![9])];
+        let stacks = [
+            plain,
+            patched,
+            bare,
+            added_only,
+            removed_only,
+            other_removed,
+            other_added,
+        ];
+        for (i, a) in stacks.iter().enumerate() {
+            for (j, b) in stacks.iter().enumerate() {
+                let same = a.item == b.item
+                    && a.count == b.count
+                    && a.added == b.added
+                    && a.removed == b.removed;
+                assert_eq!(a == b, same, "{i} {j}");
+                assert_eq!(a == b, i == j || same, "{i} {j}");
+            }
+        }
+        let mut selected = stacks[1].clone();
+        selected.bundle_selected = Some(1);
+        assert_eq!(selected, stacks[1]);
     }
 
     fn with_components() -> ItemStack {

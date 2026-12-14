@@ -106,6 +106,10 @@ pub enum DerivedSlot {
 
 const DERIVED_SLOTS: usize = 1;
 
+// 只按名字查找，发包和遍历始终按 groups 的顺序。
+// Lookup only. Iteration and packet order always come from groups.
+type NameIndex<T> = HashMap<String, T, foldhash::fast::RandomState>;
+
 /// 一份标签：和 [`tags::TAG_GROUPS`] 同样形状的表（内置的组和标签下标不变，数据包新加的
 /// 标签接在各组后面），外加每个标签一份按条目 ID 编号的位集。内容归它自己所有。
 ///
@@ -125,7 +129,7 @@ pub struct TagSet {
     /// 注册表名 → （组下标，标签名 → 标签下标）。
     ///
     /// Registry name → (group index, tag name → tag index).
-    names: HashMap<String, (usize, HashMap<String, usize>)>,
+    names: NameIndex<(usize, NameIndex<usize>)>,
     /// 进程里每编译一份加一；内置的是 0。按标签算过东西、又不归这份标签所有的缓存拿它
     /// 当键。
     ///

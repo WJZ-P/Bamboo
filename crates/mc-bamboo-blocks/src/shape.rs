@@ -458,10 +458,57 @@ const fn stretched(bounds: Aabb, axis: Axis) -> Aabb {
     result
 }
 
+// 单个查询盒和某个小盒相交，等价于三轴各有一个共用的网格中点。所有小盒
+// 一起合并坐标（包括已排除的盒），否则贴面处的舍入会变。
+// A query box meets a cell of a given box iff each axis has a common midpoint.
+// Even rejected boxes contribute coordinates to the shared epsilon grid.
+fn intersects_box(shape: &[Aabb], query: Aabb) -> bool {
+    if !shape.iter().any(|&bounds| query.intersects(bounds)) {
+        return false;
+    }
+    let mut candidates = u16::MAX;
+    for axis in [Axis::X, Axis::Y, Axis::Z] {
+        let mut pairs = [[0.0; 2]; u16::BITS as usize + 1];
+        let pairs = &mut pairs[..=shape.len()];
+        for (pair, bounds) in pairs.iter_mut().zip(shape.iter().chain([&query])) {
+            *pair = [bounds.min(axis), bounds.max(axis)];
+        }
+        let coords = pairs.as_flattened_mut();
+        coords.sort_unstable_by(f64::total_cmp);
+        let mut kept = coords[0];
+        let mut hits = 0;
+        for &next in &coords[1..] {
+            if next - kept < EPSILON {
+                continue;
+            }
+            let mid = (kept + next) / 2.0;
+            kept = next;
+            if query.min(axis) <= mid && mid < query.max(axis) {
+                for (i, bounds) in shape.iter().enumerate() {
+                    if bounds.min(axis) <= mid && mid < bounds.max(axis) {
+                        hits |= 1 << i;
+                    }
+                }
+            }
+        }
+        candidates &= hits;
+        if candidates == 0 {
+            return false;
+        }
+    }
+    true
+}
+
 /// `Shapes.joinIsNotEmpty`：两个形状按 `op` 合并后还有没有东西。
 pub fn join_is_not_empty(first: &[Aabb], second: &[Aabb], op: BooleanOp) -> bool {
     if first.is_empty() || second.is_empty() {
         return op.apply(!first.is_empty(), !second.is_empty());
+    }
+    if op == BooleanOp::And
+        && let [query] = second
+        && first.len() <= u16::BITS as usize
+    {
+        return intersects_box(first, *query);
     }
     let xs = merged_coordinates(first, second, Axis::X);
     let ys = merged_coordinates(first, second, Axis::Y);
@@ -810,6 +857,29 @@ mod tests {
         let grass = BlockState(blocks::TALL_GRASS);
         let shape = outline_boxes(grass, BlockPos::new(1, 0, 1));
         assert_eq!(shape, outline_boxes(grass, BlockPos::new(5, 0, -7)));
+    }
+
+    #[test]
+    fn single_query_matches_the_complete_shape_grid() {
+        for origin in [0.0, -64.0, 29_999_999.0] {
+            let mut boxes = Vec::new();
+            for i in 0..17 {
+                let x = origin + f64::from(i) * 0.125;
+                let y = f64::from(i % 2);
+                boxes.push(Aabb::new(x, y, 0.0, x + 0.125, y + 1.0, 1.0));
+                for delta in [-2.0, -1.0, -0.9, 0.0, 0.9, 1.0, 2.0] {
+                    for bottom in [0.0, 1.0] {
+                        let end = x + delta * EPSILON;
+                        let query = [Aabb::new(x - 0.12, bottom, 0.0, end, bottom + 0.5, 0.5)];
+                        assert_eq!(
+                            join_is_not_empty(&boxes, &query, BooleanOp::And),
+                            !join_boxes(&boxes, &query, BooleanOp::And).is_empty(),
+                            "{boxes:?} {query:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]

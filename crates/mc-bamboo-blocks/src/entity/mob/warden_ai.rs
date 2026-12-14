@@ -1101,10 +1101,7 @@ pub fn custom_server_ai_step(
     if let Some(listener) = mob.entity_listener.as_mut() {
         listener.vibration = data;
     }
-    if let Some(mut brain) = mob.brain.take() {
-        let replaced = brain.tick_by(me, mob, ctx, decision_gap.max(1));
-        mob.brain = Some(Box::new(replaced.unwrap_or(*brain)));
-    }
+    super::brain::Brain::tick_attached(me, mob, ctx, decision_gap.max(1));
     // `Warden.customServerAiStep`：`(tickCount + getId()) % 120 == 0` 时给半径
     // 20 内的玩家上 260 刻黑暗效果。
     //

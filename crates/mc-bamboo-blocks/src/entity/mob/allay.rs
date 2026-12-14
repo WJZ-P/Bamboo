@@ -489,10 +489,7 @@ pub(super) fn custom_server_ai_step(
     // 大脑 + 活动重选），之后才 `VibrationSystem.Ticker.tick`，最后恐慌停舞。
     // `Allay.tick` on the server runs `PathfinderMob.tick` (brain + activity) first,
     // then `VibrationSystem.Ticker.tick`, then the panic stop.
-    if let Some(mut brain) = mob.brain.take() {
-        let replaced = brain.tick_by(me, mob, ctx, decision_gap.max(1));
-        mob.brain = Some(Box::new(replaced.unwrap_or(*brain)));
-    }
+    super::brain::Brain::tick_attached(me, mob, ctx, decision_gap.max(1));
     if let Some(brain) = mob.brain.as_mut() {
         super::allay_ai::update_activity(brain);
     }

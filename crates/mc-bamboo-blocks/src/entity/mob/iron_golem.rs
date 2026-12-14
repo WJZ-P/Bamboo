@@ -79,7 +79,7 @@ impl IronGolem {
 }
 
 /// `EntityTypes.IRON_GOLEM`：尺寸取生成器导出的表，眼高单独导出。
-pub fn dimensions() -> (f32, f32, f32) {
+pub const fn dimensions() -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[entity_type::IRON_GOLEM as usize];
     (
         facts.width,

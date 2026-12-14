@@ -106,7 +106,7 @@ impl Bee {
 ///
 /// `EntityTypes.BEE`: `sized(0.55F, 0.5F)` with the generated eye height. Bees keep
 /// `LivingEntity.getDefaultDimensions`, so a baby scales all three by `getAgeScale()` = 0.5.
-pub(super) fn dimensions(baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[MobType::Bee.entity_type() as usize];
     let scale = if baby { 0.5 } else { 1.0 };
     (

@@ -41,7 +41,7 @@ use crate::entity::{Entity, EntityUid, ctx::EntityCtx};
 ///
 /// `EntityTypes.SNIFFER`: 1.9 by 1.75, eye 1.05; babies `scale(0.5)` → 0.95 by 0.875,
 /// eye 0.525.
-pub(super) fn dimensions(baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(baby: bool) -> (f32, f32, f32) {
     if baby {
         (0.95, 0.875, 0.525)
     } else {

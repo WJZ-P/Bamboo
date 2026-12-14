@@ -821,6 +821,17 @@ impl Brain {
         }
     }
 
+    /// 暂借原有的盒子，等旧大脑跑完这一刻才应用刷新请求。
+    /// Reuse the box and apply a requested refresh only after the old brain finishes this tick.
+    pub(super) fn tick_attached(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx, gap: i64) {
+        if let Some(mut brain) = mob.brain.take() {
+            if let Some(fresh) = brain.tick_by(me, mob, ctx, gap) {
+                *brain = fresh;
+            }
+            mob.brain = Some(brain);
+        }
+    }
+
     /// `Brain.tick`：记忆过期、传感器、启动、推进（精确单刻）。
     ///
     /// `Brain.tick`: expire memories, sensors, start, then tick (exact single tick).

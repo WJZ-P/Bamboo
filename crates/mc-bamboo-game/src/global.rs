@@ -519,7 +519,7 @@ impl Global {
     /// 全服的计分板和队伍。
     ///
     /// The server-wide scoreboard and teams.
-    pub(crate) fn scoreboard(&self) -> &Scoreboard {
+    pub(crate) fn scoreboard(&self) -> &Arc<Scoreboard> {
         &self.scoreboard
     }
 
@@ -528,10 +528,6 @@ impl Global {
     ///
     /// Mutable [`scoreboard`](Self::scoreboard). Copies first while a snapshot
     /// still shares it, so call it only when actually writing.
-    pub(crate) fn scoreboard_arc(&self) -> &Arc<Scoreboard> {
-        &self.scoreboard
-    }
-
     pub(crate) fn scoreboard_mut(&mut self) -> &mut Scoreboard {
         Arc::make_mut(&mut self.scoreboard)
     }
@@ -693,6 +689,14 @@ impl Global {
     /// dimension; dimensions that cannot have weather (nether, end) see clear
     /// skies (dimension design 2.3).
     pub(crate) fn view_for(&self, dim: DimId) -> GlobalView {
+        self.view_with_config(dim, self.world_gen.for_dimension(dim))
+    }
+
+    fn view_with_config(
+        &self,
+        dim: DimId,
+        world_gen: crate::world_options::WorldGenConfig,
+    ) -> GlobalView {
         let facts = mc_bamboo_data::dimension::DimensionFacts::of(dim);
         let weather = if facts.can_have_weather() {
             self.state.weather
@@ -736,7 +740,7 @@ impl Global {
             seed: self.state.seed,
             // 岛读到的是自己维度的生成配置（种子、结构开关全服一份，世界类型只管主世界）。
             // Islands read their own dimension's generation config.
-            world_gen: self.world_gen.for_dimension(dim),
+            world_gen,
             idle_timeout_minutes: self.admin.idle_timeout_minutes,
             properties: self.properties,
             hardcore: self.state.hardcore,
@@ -884,13 +888,36 @@ impl Global {
         }
         #[cfg(test)]
         FULL_PUBLISHES.with(|count| count.set(count.get() + 1));
-        let view = self.view_for(region.dim);
+        // 发布时上一份快照即将销毁。配置相同时把它的两个缓冲移入新快照，
+        // 避免每批函数都复制层和结构名称。
+        // Publishing replaces the old snapshot. Move its buffers when the
+        // configuration still matches, avoiding copies on each function batch.
+        let previous = &mut region.global.world_gen;
+        let same_dimension = previous.dimension == region.dim;
+        previous.dimension = self.world_gen.dimension;
+        let changed = !same_dimension || *previous != self.world_gen;
+        let view = if changed {
+            self.view_for(region.dim)
+        } else {
+            let flat = &mut previous.flat;
+            let config = crate::world_options::WorldGenConfig {
+                dimension: region.dim,
+                flat: crate::world_options::FlatSettings {
+                    layers: std::mem::take(&mut flat.layers),
+                    structure_overrides: flat.structure_overrides.take(),
+                    ..*flat
+                },
+                generation: previous.generation.take(),
+                ..self.world_gen
+            };
+            self.view_with_config(region.dim, config)
+        };
         // 结构刷怪索引是按世界生成配置（种子 / 预设 / 超平坦设置）算的纯函数结果；
         // 配置换掉时整张清空，下一次查询按新配置重算。
         //
         // The structure spawn index is a pure function of the world-generation
         // config; clear it when the config changes so the next query rebuilds it.
-        if view.world_gen != region.global.world_gen {
+        if changed {
             *region.structure_spawn_index.borrow_mut() =
                 crate::structure_spawn::StructureSpawnIndex::default();
         }

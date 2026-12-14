@@ -712,6 +712,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         self.inner.block_state(pos)
     }
 
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        self.inner.with_block_reader(run);
+    }
+
     /// 这个适配器本身就架在一批任务的视图上，不再往下要一份：`inner` 给的视图没有
     /// 按实体派生的世界随机数，答案会和 `self` 不一样。不调 `run`，调用方就用 `self`。
     ///
@@ -762,6 +766,10 @@ impl<V: BlockView + ?Sized> BlockView for ParallelBlockView<'_, V> {
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<Aabb>)> {
         self.inner.block_collisions(box_, context)
+    }
+
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.inner.append_block_colliders(bounds, context, out);
     }
 
     fn find_supporting_block(
@@ -1159,6 +1167,10 @@ impl EntityCtx for ParallelCtx<'_> {
 
     fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
         self.shared.entities.registered_uid(uuid)
+    }
+
+    fn job_site_stamp(&self) -> Option<u64> {
+        Some(self.shared.entities.job_site_stamp())
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {

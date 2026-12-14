@@ -308,7 +308,7 @@ impl EntitySync {
     }
 
     /// 其他玩家的姿势完全由 index 6 决定，客户端不会根据潜行位自己推算。
-    fn pose(&self, fall_flying: bool) -> Pose {
+    pub(crate) fn pose(&self, fall_flying: bool) -> Pose {
         if self.sleeping {
             Pose::Sleeping
         } else if fall_flying {

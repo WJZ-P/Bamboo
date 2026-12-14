@@ -11,7 +11,10 @@ use crate::{
     Aabb, BlockGameRules, BlockHit, BlockWeather, Precipitation, PrecipitationFacts, WorldBorder,
     shape::{self, CollisionContext},
     state::{BlockState, FluidState, SupportType},
-    world::{CollisionBlocks, collect_block_collisions_with_sections, traverse_blocks},
+    world::{
+        CollisionBlocks, collect_block_collisions_with_sections, traverse_blocks,
+        visit_block_collisions_with_sections,
+    },
 };
 
 use super::ctx::{BlockView, PlayerView};
@@ -558,6 +561,10 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         self.0.block_state(pos)
     }
 
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        run(&|pos| self.0.block_state(pos));
+    }
+
     fn compost_layers(
         &self,
         attempt: crate::level::CompostAttempt<'_>,
@@ -614,6 +621,32 @@ impl<T: BlockSource> BlockView for SourceView<T> {
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<Aabb>)> {
         self.block_collisions_inner(box_, context)
+    }
+
+    /// 和 [`Self::block_collisions`] 同一套扫描（跳过没有碰撞的整段、只在移动活塞格取活塞形状），
+    /// 只是不建列表。
+    ///
+    /// The same scan as [`Self::block_collisions`] (whole sections without
+    /// collision skipped, piston shapes only on moving piston cells), without
+    /// building a list.
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        visit_block_collisions_with_sections(
+            bounds,
+            context,
+            CollisionBlocks {
+                block_at: |pos| self.0.block_state(pos),
+                piston_at: |pos| {
+                    self.0
+                        .block_state(pos)
+                        .is(blocks::MOVING_PISTON)
+                        .then(|| self.moving_piston_shape(pos))
+                        .flatten()
+                },
+                shulker_at: |pos| self.0.shulker_box_shape(pos),
+            },
+            |x, y, z| self.0.section_has_collision(x, y, z),
+            |_, shapes| out.extend_from_slice(shapes),
+        );
     }
 
     fn find_supporting_block(

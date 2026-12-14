@@ -14,11 +14,13 @@ A Minecraft server written from scratch in Rust
 
 ## 运行
 
-命令行版：
+命令行版在仓库根目录运行，日常开发用 `cargo run --release --bin bamboo`。只构建正式发行版用
+`cargo dist-server`，等价于 `cargo build --profile dist -p mc-bamboo --bin bamboo`。
+产物为 `target/dist/bamboo`，Windows 上为 `target/dist/bamboo.exe`。
 
-```bash
-cargo run --bin bamboo
-```
+日常使用 `release` 可以缩短编译时间。正式发行统一用 `dist`，启用薄链接优化，每个包只生成一个
+代码单元。实测命令行程序小约 34%，两组生存负载少执行约 3.5%–4.7% 的指令，冷构建约需两倍时间。
+[测量数据](docs/performance-optimizations.md#6425-发行配置的取舍)
 
 服务器目录缺省是当前目录，里面放 `server.properties`（官方 26.3 的键和默认值）和
 `bamboo.toml`（Bamboo 自己的项）；两个文件不存在时会按默认值写出来。
@@ -59,11 +61,13 @@ pnpm install
 pnpm start
 ```
 
-`pnpm start` 用 release 构建（`tauri dev --release`）。debug 构建不做优化，世界生成会明显变慢，
-跑图时区块会跟不上，只在需要调试器时用 `pnpm start:debug`。
+`pnpm start` 仍用 `release`，`pnpm start:debug` 用未优化的开发配置，适合调试。
+桌面端在 `apps/desktop` 下打包，以下产物路径相对仓库根目录。
 
-打包用 `pnpm tauri build`（生成 MSI 和 NSIS 安装包）。只要免安装的单个程序时用 `pnpm portable`
-（即 `tauri build --no-bundle`），产物是 `target/release/bamboo-desktop.exe`，不生成安装包。
+| 命令 | 配置 | 产物 |
+| --- | --- | --- |
+| `pnpm run package` | `dist` | `target/dist/bundle/` 下的安装包，Windows 上生成 MSI 和 NSIS |
+| `pnpm portable` | `dist` | 免安装程序 `target/dist/bamboo-desktop`，Windows 上带 `.exe` 后缀 |
 
 只想看界面、不想编译 Rust 端时，用 `pnpm dev` 起开发服务器，再用浏览器打开它给出的地址
 （默认 `http://localhost:1420`）。页面发现自己不在 Tauri 里，就会装上一个假后端：
@@ -2709,9 +2713,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `a_steady_tick_of_functions_does_not_allocate` 守着执行器自己这一层——函数阶段的入口、任务队列和帧、
   `function`（单个函数和标签、嵌套调用）、`return <值>` / `fail` / `run function`——热身三刻以后一百刻
   **一次都不分配**（为此 `/function` 不再为单个函数建 `Arc<[_]>`、不复制名字、来源静默时不建反馈组件）。
-  还会分配的两类由 `the_commands_that_still_allocate_are_pinned` 按现在量到的数字当上限守着：
-  `execute if score … run return 1` 每次 4 次（来源表、步骤表是 `Vec`），`scoreboard players add` 每次 53 次
-  （测试里那张很小的计分板写时复制一遍，加上反馈和计分板包的组件）。目标是 0，这两类还没改。
+  `the_commands_that_still_allocate_are_pinned` 还检查两条常用命令。
+  单来源 `execute if score … run return 1` 热身后不分配，静默 `scoreboard players add` 跳过反馈构造，只有当前岛读这张表、目标未显示且名字已有分数时也不分配。
 - **多岛时 `#tick` / 计划事件和官方的差异**（用户 2026-11-28 接受，换各岛并行；只有一个岛时没有这些差异）：
   1. 每个岛各跑一遍 `#tick`，选择器和方块条件只看得见这个岛：`@a` / `@e` 是这个岛上的实体，`if entity` /
      `unless entity` / `if block` 只按这个岛判断，别的岛的区块算没加载。所有岛合起来每个实体正好被处理一次。
@@ -2743,8 +2746,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   6. `#load` 在主控上跑；混合驱动下它要等全部岛停放，个别岛可能先用新一代的函数库跑了一刻 `#tick`。
   7. 只有一个岛、岛已经派出去时（分离驱动）刻首的函数阶段借不到世界，到期的计划事件留到下一刻刻首补跑，比官方
      `ServerLevel.tickTime` 的触发点晚一刻；齐步驱动没有这个差异。
-- 计分板是写时复制的一整份：函数里每条写计分板的命令（主控和岛上都一样）在快照还共享着它时要复制整张表。
-  表很大、每刻写很多条时这是现在函数执行里最大的固定开销，还没改成增量。
+- 计分板快照按持有者名字有序分页。另有读者时，写一个分数复制页目录、命中的一页（至多 64 个名字引用）
+  和该持有者的分数。目标、显示槽、队伍和成员关系单独共享。一个持有者有很多目标时仍要复制这一行。
 - **标签覆盖的已知限制**：
   - 开服时按世界加载包里的群系与生成定义。运行时方块和生物能读新标签，但生成任务仍绑定内置标签，
     部分生成条件在解析时就展开了内置方块标签。只重载标签不会让后续生成跟着改变。
@@ -3203,4 +3206,6 @@ Not an official Minecraft product. Not approved by or associated with Mojang or 
 
 **已知限制**：
 
-- 漏斗实体容器路径没有接缓存录制 / 重放。
+- 漏斗从运输船或容器矿车抽取失败时，会记住这次读取。下一次仍按区段顺序选车船、抽随机数并解包战利品。
+  只有实体编号和两边的普通槽位全部相同才重放失败结果。带组件的物品、成功搬运和整个漏斗刻都不重放。
+  有插件监听物品搬运时不重放，每次试放照常先问监听方。

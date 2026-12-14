@@ -168,14 +168,20 @@ pub enum LookFilter {
 }
 
 impl LookFilter {
-    fn matches(self, view: &LivingView) -> bool {
-        match self {
-            Self::Mob(kind) => view.mob_type == Some(kind),
-            Self::Player => view.player,
-            Self::Category(category) => view
-                .mob_type
-                .is_some_and(|kind| kind.mob_category() == category),
-        }
+    fn closest(
+        self,
+        cx: &mut Cx,
+        filter: impl Fn(&LivingView, &Entity) -> bool,
+    ) -> Option<EntityUid> {
+        sensor::closest_visible_of_kind(
+            cx,
+            |ty| match self {
+                Self::Mob(kind) => ty == Some(kind),
+                Self::Player => ty.is_none(),
+                Self::Category(category) => ty.is_some_and(|kind| kind.mob_category() == category),
+            },
+            filter,
+        )
     }
 }
 
@@ -1366,11 +1372,9 @@ impl Behavior {
             Self::SetEntityLookTarget { filter, max_dist } => {
                 let max_sqr = f64::from(*max_dist * *max_dist);
                 let self_pos = cx.me.position;
-                let passengers = cx.me.passengers.clone();
-                let target = sensor::find_closest_visible(cx, &mut |view| {
-                    filter.matches(view)
-                        && view.position.distance_to_sqr(self_pos) <= max_sqr
-                        && !passengers.contains(&view.uid)
+                let target = filter.closest(cx, |view, me| {
+                    view.position.distance_to_sqr(self_pos) <= max_sqr
+                        && !me.passengers.contains(&view.uid)
                 });
                 let Some(uid) = target else {
                     return false;
@@ -1393,16 +1397,13 @@ impl Behavior {
             } => {
                 let kind = *kind;
                 // 官方先用 contains 判断是否有可见的该类型实体，没有就不触发。
-                if sensor::find_closest_visible(cx, &mut |view| view.mob_type == Some(kind))
-                    .is_none()
-                {
+                if LookFilter::Mob(kind).closest(cx, |_, _| true).is_none() {
                     return false;
                 }
                 let max_sqr = f64::from(*max_dist * *max_dist);
                 let self_pos = cx.me.position;
-                let target = sensor::find_closest_visible(cx, &mut |view| {
-                    view.mob_type == Some(kind)
-                        && view.position.distance_to_sqr(self_pos) <= max_sqr
+                let target = LookFilter::Mob(kind).closest(cx, |view, _| {
+                    view.position.distance_to_sqr(self_pos) <= max_sqr
                 });
                 if let Some(uid) = target {
                     cx.memories.set(InteractionTarget, MemoryValue::Entity(uid));
@@ -2458,15 +2459,15 @@ fn trigger_socialize_at_bell(cx: &mut Cx) -> bool {
     if gp.dimension != cx.dimension_key() || !closer_to_center_than(gp.pos, cx.me.position, 4.0) {
         return false;
     }
-    let has_villager =
-        sensor::find_closest_visible(cx, &mut |view| view.mob_type == Some(MobType::Villager))
-            .is_some();
+    let has_villager = LookFilter::Mob(MobType::Villager)
+        .closest(cx, |_, _| true)
+        .is_some();
     if !has_villager {
         return false;
     }
     let self_pos = cx.me.position;
-    let target_uid = sensor::find_closest_visible(cx, &mut |view| {
-        view.mob_type == Some(MobType::Villager) && view.position.distance_to_sqr(self_pos) <= 32.0
+    let target_uid = LookFilter::Mob(MobType::Villager).closest(cx, |view, _| {
+        view.position.distance_to_sqr(self_pos) <= 32.0
     });
     if let Some(uid) = target_uid {
         cx.memories.set(InteractionTarget, MemoryValue::Entity(uid));
@@ -2912,6 +2913,16 @@ fn bed_is_occupied_by_villager(cx: &Cx, pos: BlockPos) -> bool {
     found
 }
 
+fn job_candidate(other: &EntityPublic) -> Option<(&villager::VillagerPublic, bool)> {
+    let KindPublic::Mob(mob) = &other.kind else {
+        return None;
+    };
+    if other.removed || mob.mob_type != MobType::Villager || !mob.is_alive() {
+        return None;
+    }
+    Some((mob.villager.as_deref()?, mob.baby))
+}
+
 fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
     if cx.mob.is_baby() {
         return false;
@@ -2920,7 +2931,7 @@ fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
     if cx.mob.villager.profession != none_id {
         return false;
     }
-    let Some(gp) = cx.memories.global_pos(PotentialJobSite).cloned() else {
+    let Some(gp) = cx.memories.global_pos(PotentialJobSite) else {
         return false;
     };
     let pos = gp.pos;
@@ -2930,43 +2941,30 @@ fn trigger_yield_job_site(speed: f32, cx: &mut Cx) -> bool {
     let Some(living_ids) = cx.memories.entities(NearestLivingEntities) else {
         return true;
     };
-    let ids: Vec<EntityUid> = living_ids.to_vec();
     let valid_range = villager::poi_valid_range(poi_kind);
     let mut chosen: Option<(EntityUid, bool)> = None;
-    for uid in ids {
+    for &uid in living_ids {
         if uid == cx.me.id {
             continue;
         }
-        let Some(other) = cx.ctx.other(uid) else {
-            continue;
-        };
-        if other.removed {
-            continue;
-        }
-        let KindPublic::Mob(mob_pub) = &other.kind else {
-            continue;
-        };
-        if mob_pub.mob_type != MobType::Villager || !mob_pub.is_alive() {
-            continue;
-        }
-        let Some(vp) = mob_pub.villager.as_deref() else {
-            continue;
-        };
-        if vp.potential_job_site.is_some() {
-            continue;
-        }
-        let held_mask = villager::held_job_site_mask(vp.profession);
-        if (held_mask & (1_u32 << poi_kind)) == 0 {
-            continue;
-        }
-        let wants = match &vp.job_site {
-            None => {
-                can_other_villager_reach(cx.ctx.blocks(), &other, mob_pub.baby, pos, valid_range)
+        cx.ctx.with_other(uid, &mut |other| {
+            let Some((vp, baby)) = job_candidate(other) else {
+                return;
+            };
+            if vp.potential_job_site.is_some()
+                || villager::held_job_site_mask(vp.profession) & (1_u32 << poi_kind) == 0
+            {
+                return;
             }
-            Some(existing) => existing.pos == pos,
-        };
-        if wants {
-            chosen = Some((uid, vp.job_site.is_none()));
+            let wants = match &vp.job_site {
+                None => can_other_villager_reach(cx.ctx.blocks(), other, baby, pos, valid_range),
+                Some(existing) => existing.pos == pos,
+            };
+            if wants {
+                chosen = Some((uid, vp.job_site.is_none()));
+            }
+        });
+        if chosen.is_some() {
             break;
         }
     }
@@ -3070,45 +3068,83 @@ fn trigger_reset_profession(cx: &mut Cx) -> bool {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用：关掉竞争扫描的备忘，得到每刻都逐个重读的对照结果。
+    /// Tests only: turn the competitor scan memo off for a reference run that reads
+    /// everybody every tick.
+    static COMPETITOR_SCAN_MEMO_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 测试用：靠备忘跳过的扫描次数。 / Tests only: scans skipped through the memo.
+    static COMPETITOR_SCAN_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 测试用：扫描读不到名单里的任何实体，就像它们正被取出或不在并行的这一刻名单里。
+    /// Tests only: the scan can read nobody on the list, as if every entity were
+    /// checked out or missing from the parallel tick list.
+    static COMPETITOR_SCAN_BLIND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn trigger_poi_competitor_scan(cx: &mut Cx) -> bool {
-    let Some(gp) = cx.memories.global_pos(JobSite).cloned() else {
+    let Some(site) = cx.memories.global_pos(JobSite) else {
         return false;
     };
-    let Some(poi_kind) = cx.ctx.blocks().poi_type_at(gp.pos) else {
+    let Some(poi_kind) = cx.ctx.blocks().poi_type_at(site.pos) else {
         return true;
     };
-    let Some(living_ids) = cx.memories.entities(NearestLivingEntities) else {
+    let Some(MemoryValue::Entities(living_ids)) = cx.memories.get(NearestLivingEntities) else {
         return true;
     };
-    let ids: Vec<EntityUid> = living_ids.to_vec();
+    // 上一次在同样的名单、工作站和实体表状态下谁也没找到：结果不会变，不用再逐个读。
+    // The last scan found nobody with this list, job site and table state, so the
+    // outcome cannot differ and nobody needs reading again.
+    let stamp = cx.ctx.job_site_stamp();
+    #[cfg(test)]
+    let stamp = stamp.filter(|_| !COMPETITOR_SCAN_MEMO_OFF.get());
+    if let (Some(stamp), Some(seen)) = (stamp, cx.mob.villager.competitor_scan.0.as_deref())
+        && seen.stamp == stamp
+        && seen.me == cx.me.id
+        && seen.poi_kind == poi_kind
+        && seen.site.pos == site.pos
+        && seen.site.dimension == site.dimension
+        && (std::sync::Arc::ptr_eq(&seen.living, living_ids) || seen.living == *living_ids)
+    {
+        #[cfg(test)]
+        COMPETITOR_SCAN_SKIPS.set(COMPETITOR_SCAN_SKIPS.get() + 1);
+        return true;
+    }
+    let gp = site.clone();
+    // 名单本身共享。每次只借读当前竞争者，借用结束后立刻清除败方记忆。
+    // Share the list and borrow one candidate at a time. Erase the loser's
+    // memory immediately after releasing that borrow.
+    let ids = std::sync::Arc::clone(living_ids);
     let mut winner_uid = cx.me.id;
     let mut winner_xp = cx.mob.villager.xp;
-    for uid in ids {
+    // 名单里的实体（玩家不在实体表里，不算）是不是个个读得到、又没有一个是竞争者。
+    // Whether every listed entity (players are not in the table and do not count)
+    // could be read and none of them competes.
+    let mut nobody = true;
+    for &uid in ids.iter() {
         if uid == cx.me.id {
             continue;
         }
-        let Some(other) = cx.ctx.other(uid) else {
+        let mut experience = None;
+        #[cfg(test)]
+        let blind = COMPETITOR_SCAN_BLIND.get();
+        #[cfg(not(test))]
+        let blind = false;
+        let found = !blind
+            && cx.ctx.with_other(uid, &mut |other| {
+                if let Some((vp, _)) = job_candidate(other)
+                    && vp.job_site.as_ref() == Some(&gp)
+                    && villager::held_job_site_mask(vp.profession) & (1_u32 << poi_kind) != 0
+                {
+                    experience = Some(vp.experience);
+                }
+            });
+        nobody &= experience.is_none() && (found || uid < crate::entity::FIRST_ENTITY_ID);
+        let Some(experience) = experience else {
             continue;
         };
-        if other.removed {
-            continue;
-        }
-        let KindPublic::Mob(mob_pub) = &other.kind else {
-            continue;
-        };
-        if mob_pub.mob_type != MobType::Villager || !mob_pub.is_alive() {
-            continue;
-        }
-        let Some(vp) = mob_pub.villager.as_deref() else {
-            continue;
-        };
-        let same_site = vp.job_site.as_ref().is_some_and(|site| site == &gp);
-        let matches_prof = (villager::held_job_site_mask(vp.profession) & (1_u32 << poi_kind)) != 0;
-        if !(same_site && matches_prof) {
-            continue;
-        }
         // `PoiCompetitorScan.selectWinner(winner, other)`：严格大于胜出，否则后者胜出。
-        if winner_xp > vp.experience {
+        if winner_xp > experience {
             sensor::set_partner_memory(cx, uid, JobSite, None);
         } else {
             if winner_uid == cx.me.id {
@@ -3117,9 +3153,19 @@ fn trigger_poi_competitor_scan(cx: &mut Cx) -> bool {
                 sensor::set_partner_memory(cx, winner_uid, JobSite, None);
             }
             winner_uid = uid;
-            winner_xp = vp.experience;
+            winner_xp = experience;
         }
     }
+    cx.mob.villager.competitor_scan.0 = match stamp {
+        Some(stamp) if nobody => Some(Box::new(villager::CompetitorScanSeen {
+            me: cx.me.id,
+            living: ids,
+            site: gp,
+            poi_kind,
+            stamp,
+        })),
+        _ => None,
+    };
     true
 }
 
@@ -3283,15 +3329,16 @@ fn trigger_interact_with_breed(speed: f32, cx: &mut Cx) -> bool {
     if !cx.mob.villager.can_breed(cx.mob.age) {
         return false;
     }
-    let typed = |view: &sensor::LivingView| {
-        view.mob_type == Some(MobType::Villager) && view.villager_breedable
-    };
-    if sensor::find_closest_visible(cx, &mut |view| typed(view)).is_none() {
+    let villagers = LookFilter::Mob(MobType::Villager);
+    if villagers
+        .closest(cx, |view, _| view.villager_breedable)
+        .is_none()
+    {
         return false;
     }
     let self_pos = cx.me.position;
-    let target = sensor::find_closest_visible(cx, &mut |view| {
-        view.position.distance_to_sqr(self_pos) <= 64.0 && typed(view)
+    let target = villagers.closest(cx, |view, _| {
+        view.position.distance_to_sqr(self_pos) <= 64.0 && view.villager_breedable
     });
     if let Some(uid) = target {
         cx.memories.set(BreedTarget, MemoryValue::Entity(uid));
@@ -3944,8 +3991,8 @@ fn other_mobs_coming_through_door(cx: &Cx, pos: BlockPos, nearby: &[EntityUid]) 
 /// 交互对象并看着它。
 fn trigger_set_look_and_interact_player(cx: &mut Cx) -> bool {
     let self_pos = cx.me.position;
-    let Some(uid) = sensor::find_closest_visible(cx, &mut |view| {
-        view.position.distance_to_sqr(self_pos) <= 16.0 && view.player
+    let Some(uid) = LookFilter::Player.closest(cx, |view, _| {
+        view.position.distance_to_sqr(self_pos) <= 16.0
     }) else {
         return false;
     };
@@ -5104,10 +5151,7 @@ pub(super) fn custom_server_ai_step(
     };
 
     if let Some(gap) = effective_gap {
-        if let Some(mut brain) = mob.brain.take() {
-            let replaced = brain.tick_by(me, mob, ctx, gap);
-            mob.brain = Some(Box::new(replaced.unwrap_or(*brain)));
-        }
+        super::brain::Brain::tick_attached(me, mob, ctx, gap);
         if !mob.no_ai {
             let _ = me.random.next_int_bounded(100);
         }
@@ -5150,6 +5194,25 @@ mod tests {
     use mc_bamboo_protocol::components::value::GlobalPos;
 
     /// 成年默认、成年农民、幼年三种模板的传感器表、活动表与进入条件和官方一致。
+    #[test]
+    fn villager_ticks_keep_the_brain_allocation_and_advance_memory() {
+        let mut me = Entity::by_mob_type(MobType::Villager, Vec3::new(0.5, 64.0, 0.5));
+        let mut mob = Mob::new(MobType::Villager);
+        let brain = mob.brain.as_deref_mut().unwrap();
+        brain
+            .memories
+            .set_with_ttl(GolemDetectedRecently, MemoryValue::Bool(true), 10);
+        let address = std::ptr::from_ref(brain);
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut ctx = PreciseCtx::new(&mut world, me.id);
+        custom_server_ai_step(&mut me, &mut mob, &mut ctx, 3);
+        let brain = mob.brain.as_deref().unwrap();
+        assert!(std::ptr::eq(address, brain));
+        assert_eq!(brain.memories.time_until_expiry(GolemDetectedRecently), 7);
+    }
+
     #[test]
     fn villager_brain_templates_match_vanilla_structure() {
         let adult = brain(false, 0);
@@ -5575,6 +5638,270 @@ mod tests {
         assert!(throttle::exempt(&mob, 1000, true, false, 0));
         assert!(throttle::exempt(&mob, 1299, true, false, 0));
         assert!(!throttle::exempt(&mob, 1300, true, false, 0));
+    }
+
+    const FIRST_DESK: BlockPos = BlockPos::new(2, 64, 2);
+    const SECOND_DESK: BlockPos = BlockPos::new(-3, 64, 2);
+
+    /// 让村民当上讲台 `desk` 的图书管理员，经验 `xp`。
+    /// Make the villager the librarian of the lectern at `desk` with `xp` experience.
+    fn take_lectern(entity: &mut Entity, desk: BlockPos, xp: i32) {
+        take_job(entity, "minecraft:librarian", desk, xp);
+    }
+
+    /// 让村民以职业 `profession` 记住工作站 `desk`，经验 `xp`。
+    /// Make the villager remember `desk` as its job site with `profession` and `xp`.
+    fn take_job(entity: &mut Entity, profession: &str, desk: BlockPos, xp: i32) {
+        let profession = facts::profession_id(profession).unwrap();
+        entity.with_mob(|_, mob| {
+            mob.villager.profession = profession;
+            mob.villager.xp = xp;
+            mob.brain.as_mut().unwrap().memories.set(
+                JobSite,
+                MemoryValue::GlobalPos(GlobalPos {
+                    dimension: "minecraft:overworld".to_owned(),
+                    pos: desk,
+                }),
+            );
+        });
+    }
+
+    fn villager_at(x: f64, z: f64, job: Option<(BlockPos, i32)>) -> Entity {
+        let mut entity = Entity::by_mob_type(MobType::Villager, Vec3::new(x, 64.0, z));
+        if let Some((desk, xp)) = job {
+            take_lectern(&mut entity, desk, xp);
+        }
+        entity
+    }
+
+    /// 在两块讲台旁边（原点附近）和 x = 60 一带各铺一片石头地面，跑 `ticks` 刻。每刻开头
+    /// 先调 `step(刻, 世界)` 摆场景，交回每一刻全部实体的样子、每一刻还记着工作站的实体，
+    /// 和靠备忘跳过的扫描次数。`memo` 为假时关掉备忘，每次扫描都逐个重读。
+    ///
+    /// Run `ticks` ticks on stone floors around the two lecterns near the origin and
+    /// around x = 60, calling `step(tick, world)` first on every tick. Returns every
+    /// entity on every tick, the entities remembering a job site on every tick, and the
+    /// scans skipped through the memo. With `memo` false every scan reads everybody.
+    fn run_competitor_scans(
+        memo: bool,
+        ticks: i64,
+        step: &mut dyn FnMut(i64, &mut World),
+    ) -> (Vec<String>, Vec<Vec<EntityUid>>, usize) {
+        use crate::BlockState;
+        use mc_bamboo_data::blocks;
+
+        COMPETITOR_SCAN_MEMO_OFF.set(!memo);
+        COMPETITOR_SCAN_SKIPS.set(0);
+        let mut level = TestLevel::new();
+        for x in -8..=8 {
+            for z in -8..=8 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        for x in 56..=64 {
+            for z in -4..=4 {
+                level.set(BlockPos::new(x, 63, z), BlockState(blocks::STONE));
+            }
+        }
+        level.set(FIRST_DESK, BlockState(blocks::LECTERN));
+        level.set(SECOND_DESK, BlockState(blocks::LECTERN));
+        let mut block_ticks = BlockTicks::new();
+        let mut frames = Vec::new();
+        let mut holders = Vec::new();
+        for tick in 0..ticks {
+            block_ticks.set_time(tick + 1);
+            let mut world = World::new(&mut level, &mut block_ticks);
+            step(tick, &mut world);
+            world.tick_entities();
+            let table = world.level().entities_table();
+            frames.push(format!("{:?}", table.iter().collect::<Vec<_>>()));
+            holders.push(
+                table
+                    .iter_public()
+                    .filter(|public| matches!(&public.kind, KindPublic::Mob(mob) if mob.holds_job_site()))
+                    .map(|public| public.uid)
+                    .collect(),
+            );
+        }
+        COMPETITOR_SCAN_MEMO_OFF.set(false);
+        COMPETITOR_SCAN_BLIND.set(false);
+        (frames, holders, COMPETITOR_SCAN_SKIPS.get())
+    }
+
+    /// 每一刻开头改世界的一步。 / A step that changes the world at the start of each tick.
+    type Step = Box<dyn FnMut(i64, &mut World)>;
+
+    /// 开着和关着备忘各跑一遍 `scenario`，每一刻全部实体逐字段相同，备忘至少跳过
+    /// `min_skips` 次扫描；交回关着备忘那一遍的结果。
+    ///
+    /// Run `scenario` with and without the memo, check that every entity matches on
+    /// every tick and that the memo skipped at least `min_skips` scans, and return the
+    /// run without the memo.
+    fn memo_matches_reference(
+        what: &str,
+        ticks: i64,
+        min_skips: usize,
+        scenario: &dyn Fn() -> Step,
+    ) -> (Vec<String>, Vec<Vec<EntityUid>>) {
+        let (expected, expected_holders, reference_skips) =
+            run_competitor_scans(false, ticks, &mut *scenario());
+        let (frames, holders, skips) = run_competitor_scans(true, ticks, &mut *scenario());
+        assert_eq!(reference_skips, 0, "{what}");
+        assert!(skips >= min_skips, "{what}：备忘只跳过了 {skips} 次扫描");
+        for (tick, (frame, expected)) in frames.iter().zip(&expected).enumerate() {
+            assert!(frame == expected, "{what}：第 {tick} 刻的实体不同");
+        }
+        assert_eq!(holders, expected_holders, "{what}");
+        (expected, expected_holders)
+    }
+
+    /// 工作站竞争扫描的备忘只省掉逐个读取：同一个场景开着和关着备忘各跑一遍，每一刻
+    /// 全部实体逐字段相同。场景里有一开始就抢同一个讲台的两名图书管理员、中途被写进
+    /// 同一个工作站且经验相同的第三名（这时先扫描的那个输，所以漏掉一次扫描结果就不同）、
+    /// 中途死掉的和中途生成的村民，还有一名在名单范围外记着同一个讲台、中途被挪到跟前的
+    /// 村民。
+    ///
+    /// The competitor scan memo only saves the per-entity reads: the same scenario run
+    /// with and without it has identical entities on every tick. It has two librarians
+    /// claiming one lectern from the start, a third written onto a held job site midway
+    /// with equal experience (the first to scan then loses, so one missed scan changes
+    /// the outcome), a villager dying midway, one spawned midway, and one remembering
+    /// the same lectern from outside the list range that is moved next to it midway.
+    #[test]
+    fn competitor_scan_memo_matches_reading_everybody_every_tick() {
+        for (written_at, moved_at) in [(38, 72), (41, 77), (44, 82), (47, 87)] {
+            let scenario = || -> Step {
+                let mut late = 0;
+                let mut doomed = 0;
+                let mut distant = 0;
+                Box::new(move |tick, world| {
+                    if tick == 0 {
+                        world.spawn_entity(villager_at(0.5, 0.5, Some((FIRST_DESK, 10))));
+                        world.spawn_entity(villager_at(4.5, 0.5, Some((FIRST_DESK, 5))));
+                        world.spawn_entity(villager_at(-1.5, 4.5, Some((SECOND_DESK, 7))));
+                        world.spawn_entity(villager_at(-5.5, -2.5, None));
+                        late = world.spawn_entity(villager_at(-4.5, 5.5, None));
+                        doomed = world.spawn_entity(villager_at(5.5, 5.5, None));
+                        distant =
+                            world.spawn_entity(villager_at(60.5, 0.5, Some((FIRST_DESK, 20))));
+                    }
+                    if tick == moved_at {
+                        world.with_entity_mut(distant, &mut |entity| {
+                            entity.position = Vec3::new(3.5, 64.0, -3.5);
+                        });
+                    }
+                    if tick == written_at {
+                        world.with_entity_mut(late, &mut |entity| {
+                            take_lectern(entity, SECOND_DESK, 7);
+                        });
+                    }
+                    if tick == 55 {
+                        world.with_entity_mut(doomed, &mut |entity| {
+                            entity.with_mob(|_, mob| mob.health = 0.0);
+                        });
+                    }
+                    if tick == 60 {
+                        world.spawn_entity(villager_at(1.5, -4.5, Some((FIRST_DESK, 10))));
+                    }
+                })
+            };
+            let what = format!("第 {written_at} 刻写入工作站");
+            let (expected, _) = memo_matches_reference(&what, 110, 60, &scenario);
+            // 写进同一个工作站的两名村民里，先扫描的那个丢了工作站。
+            // Of the two villagers on one job site, the first to scan lost it.
+            assert_ne!(
+                expected[written_at as usize - 1],
+                expected[written_at as usize]
+            );
+        }
+    }
+
+    /// 实体表的工作站戳不变时，备忘也不能盖过这三种变化：一名记着同一个讲台、经验更高的
+    /// 村民走进名单（挪位置不换戳；两边原来各有一头牛，备忘记的是非空名单）；名单里的
+    /// 竞争者之前读不到（被取出或不在并行的这一刻名单里），现在读得到了；工作站的方块换成
+    /// 另一种兴趣点（一名农民和一名盔甲匠都远远记着讲台的位置，讲台换成堆肥桶以后农民才算
+    /// 竞争者）。三种情况下经验低的那名都要在下一次扫描时丢掉工作站。
+    ///
+    /// With the table's job-site stamp unchanged the memo must still not hide three
+    /// changes: a more experienced villager remembering the same lectern walking into
+    /// the list (moving keeps the stamp; a cow on each side keeps both remembered lists
+    /// non-empty), a competitor on the list that could not be read before (checked out
+    /// or missing from the parallel tick list) becoming readable, and the job-site block
+    /// turning into another point of interest (a farmer and an armorer both remember the
+    /// lectern's position from afar, and the farmer competes only once it is a
+    /// composter). Each time the less experienced one loses the job site at its next
+    /// scan.
+    #[test]
+    fn competitor_scan_memo_rescans_a_new_list_and_unread_competitors() {
+        use crate::BlockState;
+        use mc_bamboo_data::blocks;
+
+        type Scenario = dyn Fn() -> Step;
+        for changed_at in [30, 45, 61] {
+            let walk_in = move || -> Step {
+                let mut senior = 0;
+                Box::new(move |tick, world| {
+                    if tick == 0 {
+                        world.spawn_entity(villager_at(0.5, 0.5, Some((FIRST_DESK, 10))));
+                        senior = world.spawn_entity(villager_at(60.5, 0.5, Some((FIRST_DESK, 20))));
+                        for x in [-3.5, 62.5] {
+                            world.spawn_entity(Entity::by_mob_type(
+                                MobType::Cow,
+                                Vec3::new(x, 64.0, -2.5),
+                            ));
+                        }
+                    }
+                    if tick == changed_at {
+                        world.with_entity_mut(senior, &mut |entity| {
+                            entity.position = Vec3::new(3.5, 64.0, -3.5);
+                        });
+                    }
+                })
+            };
+            let unread = move || -> Step {
+                Box::new(move |tick, world| {
+                    if tick == 0 {
+                        world.spawn_entity(villager_at(0.5, 0.5, Some((FIRST_DESK, 10))));
+                        world.spawn_entity(villager_at(4.5, 0.5, Some((FIRST_DESK, 20))));
+                    }
+                    COMPETITOR_SCAN_BLIND.set(tick < changed_at);
+                })
+            };
+            let rebuilt = move || -> Step {
+                Box::new(move |tick, world| {
+                    if tick == 0 {
+                        let mut farmer = villager_at(60.5, 0.5, None);
+                        take_job(&mut farmer, "minecraft:farmer", FIRST_DESK, 10);
+                        world.spawn_entity(farmer);
+                        let mut armorer = villager_at(62.5, 0.5, None);
+                        take_job(&mut armorer, "minecraft:armorer", FIRST_DESK, 20);
+                        world.spawn_entity(armorer);
+                    }
+                    if tick == changed_at {
+                        world.set_block(
+                            FIRST_DESK,
+                            BlockState(blocks::COMPOSTER),
+                            crate::world::UPDATE_ALL,
+                        );
+                    }
+                })
+            };
+            let scenarios: [(&str, &Scenario); 3] = [
+                ("走进名单", &walk_in),
+                ("之前读不到", &unread),
+                ("换了兴趣点", &rebuilt),
+            ];
+            for (what, scenario) in scenarios {
+                let what = format!("{what}，第 {changed_at} 刻");
+                let (_, holders) = memo_matches_reference(&what, changed_at + 40, 1, scenario);
+                // 变化之前两名都记着工作站，之后只剩经验高的那名。
+                // Both keep the job site until the change, then only the senior one does.
+                let first = holders[0].clone();
+                assert_eq!(first.len(), 2, "{what}");
+                assert_eq!(holders[changed_at as usize - 1], first, "{what}");
+                assert_eq!(holders.last().unwrap(), &first[1..], "{what}");
+            }
+        }
     }
 
     /// `CelebrateVillagersSurvivedRaid.getFirework` 构造出的烟花物品组件往返不丢字段。

@@ -491,7 +491,7 @@ impl Region {
         let containers = if moves(IslandPart::Containers) {
             self.containers.split_off_chunks(chunks)
         } else {
-            crate::pos_map::PosMap::default()
+            crate::container::Containers::default()
         };
         lap("Containers");
         let block_items = if moves(IslandPart::BlockItems) {

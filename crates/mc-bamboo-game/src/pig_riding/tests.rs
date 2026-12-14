@@ -85,6 +85,26 @@ fn right_click_boosts_a_saddled_pig_and_spends_seven_durability() {
 }
 
 #[test]
+fn steering_follows_dismount_and_remount() {
+    let (mut region, id, pig) = setup(items::CARROT_ON_A_STICK, None);
+    crate::riding::remove_vehicle(&mut region, id);
+    use_stick(&mut region, id);
+    assert_eq!(pig_data(&region, pig).0, 0);
+    assert_eq!(
+        damage_of(region.players[&id].inventory.held(Hand::Main)),
+        Some(0)
+    );
+
+    mount(&mut region, id, pig);
+    use_stick(&mut region, id);
+    assert!((140..=980).contains(&pig_data(&region, pig).0));
+    assert_eq!(
+        damage_of(region.players[&id].inventory.held(Hand::Main)),
+        Some(7)
+    );
+}
+
+#[test]
 fn a_failed_boost_only_awards_the_item_used_stat() {
     let (mut region, id, pig_id) = setup(items::CARROT_ON_A_STICK, None);
     // 没上鞍就没有控制者，官方 `getControlledVehicle` 返回空。

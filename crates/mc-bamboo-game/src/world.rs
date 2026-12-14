@@ -6756,6 +6756,8 @@ mod registry_save_tests;
 #[cfg(test)]
 mod reward_tests;
 #[cfg(test)]
+mod survival_bench;
+#[cfg(test)]
 pub(crate) use island_split_tests::with_stack;
 #[cfg(any(test, feature = "plugin-test"))]
 mod harness;

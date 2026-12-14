@@ -792,7 +792,7 @@ fn later_commands_of_a_chain_see_earlier_global_writes_without_a_full_publish() 
     // The chain end published in full once: the island snapshot shares the authoritative
     // scoreboard and storage, and the rules followed.
     let view = &world.region.global;
-    assert!(Arc::ptr_eq(&view.scoreboard, world.global.scoreboard_arc()));
+    assert!(Arc::ptr_eq(&view.scoreboard, world.global.scoreboard()));
     assert!(view.command_storage.shares(&world.global.command_storage));
     assert_eq!(
         view.rules.int(mc_bamboo_data::gamerules::MAX_COMMAND_FORKS),
@@ -832,7 +832,7 @@ fn a_tick_of_functions_publishes_the_full_snapshot_once() {
     assert_eq!(world.score("#c"), Some(1));
     assert!(Arc::ptr_eq(
         &world.region.global.scoreboard,
-        world.global.scoreboard_arc()
+        world.global.scoreboard()
     ));
 
     // 没有函数写过全局状态的一刻不发布。
@@ -1483,12 +1483,9 @@ fn a_steady_tick_of_functions_does_not_allocate() {
     assert_eq!(world.count("commands.function.result"), 1);
 }
 
-/// 还会分配的两类命令现在每刻各分配几次：记下来当上限，变多了这条测试会失败。数字是
-/// 在这棵树上量出来的，不是目标——目标是 0，见 README 的已知限制。
+/// 守住单来源条件和加分命令每刻的分配上限。
 ///
-/// How often the two kinds of commands that still allocate do so per tick today, pinned
-/// as upper bounds so a regression fails this test. The numbers were measured on this
-/// tree and are not the goal, which is 0; see the README's known limitations.
+/// Bound allocations per tick for single-source conditions and score updates.
 #[test]
 fn the_commands_that_still_allocate_are_pinned() {
     let per_tick = |body: &str| {
@@ -1503,6 +1500,18 @@ fn the_commands_that_still_allocate_are_pinned() {
                 super::tick(&mut world.global, &mut world.region);
             }
         });
+        assert_eq!(
+            world.score("#a"),
+            Some(if body.starts_with("scoreboard") {
+                104
+            } else {
+                1
+            })
+        );
+        assert!(Arc::ptr_eq(
+            &world.region.global.scoreboard,
+            world.global.scoreboard()
+        ));
         allocations as f64 / 100.0
     };
     let execute = per_tick("execute if score #a x matches 1 run return 1");
@@ -1518,8 +1527,8 @@ fn the_commands_that_still_allocate_are_pinned() {
 /// 见 [`the_commands_that_still_allocate_are_pinned`]。
 ///
 /// See [`the_commands_that_still_allocate_are_pinned`].
-const EXECUTE_ALLOCATIONS: f64 = 4.0;
-const SCOREBOARD_ALLOCATIONS: f64 = 53.0;
+const EXECUTE_ALLOCATIONS: f64 = 0.0;
+const SCOREBOARD_ALLOCATIONS: f64 = 0.0;
 
 /// 官方 `ContextChain.tryFlatten`：最深一层没有 `executes` 的命令解析不了
 /// （`command.unknown.command`）。`execute if function <名字>` 没有 `run` 就是这样：敲出来是解析
@@ -3623,4 +3632,27 @@ fn place_template_resolves_world_pack_and_filtered_builtin_sources_on_reload() {
     reload(&mut world);
     world.run(&place);
     assert_eq!(world.count("commands.place.template.success"), 3);
+}
+
+#[test]
+fn snapshot_publication_reuses_only_matching_settings() {
+    let mut world = harness(&[], &[]);
+    for dim in [
+        mc_bamboo_core::DimId::Nether,
+        mc_bamboo_core::DimId::Overworld,
+    ] {
+        world.region.dim = dim;
+        for seed in [1, 2] {
+            world.global.world_gen.seed = seed;
+            world.global.world_gen.flat.layers.push((1, 2));
+            world.global.world_gen.flat.structure_overrides = Some(vec![format!("test:{seed}")]);
+            let expected = world.global.world_gen.for_dimension(dim);
+            world.global.publish(&mut world.region);
+            assert_eq!(world.region.global.world_gen, expected);
+            let ((), count) =
+                crate::alloc_count::allocations(|| world.global.publish(&mut world.region));
+            assert_eq!(count, 0);
+            assert_eq!(world.region.global.world_gen, expected);
+        }
+    }
 }

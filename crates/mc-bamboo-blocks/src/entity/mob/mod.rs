@@ -841,7 +841,24 @@ impl MobType {
     }
 
     /// 成年和幼年的（宽，高，眼高）。
+    #[inline]
     pub fn dimensions(self, baby: bool) -> (f32, f32, f32) {
+        // ALL 按查找顺序列举，和枚举值顺序不同。只缓存种类的基础尺寸，姿态和大小仍由实体处理。
+        // ALL is in lookup order, not discriminant order. Pose and size overrides stay on the entity.
+        static BASE: [[(f32, f32, f32); 2]; MobType::ALL.len()] = {
+            let mut table = [[(0.0, 0.0, 0.0); 2]; MobType::ALL.len()];
+            let mut i = 0;
+            while i < MobType::ALL.len() {
+                let kind = MobType::ALL[i];
+                table[kind as usize] = [kind.base_dimensions(false), kind.base_dimensions(true)];
+                i += 1;
+            }
+            table
+        };
+        BASE[self as usize][usize::from(baby)]
+    }
+
+    const fn base_dimensions(self, baby: bool) -> (f32, f32, f32) {
         match (self, baby) {
             // 三种骷髅的 `EntityType` 都是 `sized(0.6F, 1.99F).eyeHeight(1.74F)`。
             // All three skeletons are `sized(0.6F, 1.99F).eyeHeight(1.74F)`.
@@ -5917,6 +5934,30 @@ impl Mob {
     }
 }
 
+/// [`MobPublic`] 最近一次生成或刷新后，是不是持有工作站的活村民（[`MobPublic::holds_job_site`]），
+/// 并且之前不是（新生成的一律算之前不是），或者工作站、职业变了。实体表把这份公开数据
+/// 放进表里时读它，决定换不换工作站戳。只是这一次刷新的结论：不参与相等比较，调试输出不带值。
+///
+/// Whether a [`MobPublic`] was, after it was last built or refreshed, a live villager
+/// holding a job site ([`MobPublic::holds_job_site`]) that was not one before (a fresh
+/// one never was) or whose job site or profession changed. The entity table reads it
+/// when the data enters the table to decide on renewing the job-site stamp. It is the
+/// verdict of that one refresh only: ignored by equality and blank in debug output.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct JobHolderChanged(pub(crate) bool);
+
+impl PartialEq for JobHolderChanged {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for JobHolderChanged {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JobHolderChanged")
+    }
+}
+
 /// 别的实体和追踪同步能读到的生物数据。
 #[derive(Debug, Clone, PartialEq)]
 pub struct MobPublic {
@@ -6363,6 +6404,11 @@ pub struct MobPublic {
     pub(crate) attributes_gen: attributes::CacheGen,
     pub(crate) effects_gen: attributes::CacheGen,
     pub(crate) equipment_gen: attributes::CacheGen,
+    /// 最近一次 [`Self::of`] 或 [`Self::refresh_from`] 的结论，见 [`JobHolderChanged`]。
+    ///
+    /// The verdict of the latest [`Self::of`] or [`Self::refresh_from`], see
+    /// [`JobHolderChanged`].
+    pub(crate) job_holder_changed: JobHolderChanged,
 }
 
 /// 会开门的生物（村民、猪灵、猪灵蛮兵、铜傀儡）当前路径的上一个 / 下一个节点，
@@ -6404,7 +6450,7 @@ fn last_damage_player(mob: &Mob) -> Option<(EntityUid, i64)> {
 
 impl MobPublic {
     pub fn of(mob: &Mob, in_water: bool, passengers: &[EntityUid]) -> Self {
-        Self {
+        let mut public = Self {
             in_block_state: Default::default(),
             fall_flying: mob.fall_flying,
             look_wanted: Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z),
@@ -6593,7 +6639,10 @@ impl MobPublic {
             attributes_gen: attributes::CacheGen(mob.attributes.generation()),
             effects_gen: attributes::CacheGen(mob.effects.generation()),
             equipment_gen: attributes::CacheGen(mob.equipment.generation()),
-        }
+            job_holder_changed: JobHolderChanged(false),
+        };
+        public.job_holder_changed.0 = public.holds_job_site();
+        public
     }
 
     /// 原地刷新公开数据：标量直接赋值，带堆的字段复用已有缓冲，
@@ -6602,7 +6651,14 @@ impl MobPublic {
     /// Refresh public data in place: assign scalars directly, reuse heap buffers
     /// on owned fields, and skip attributes, status effects and equipment when
     /// their generation counters have not changed.
+    ///
+    /// 顺带记下 [`Self::job_holder_changed`]，实体表据此换工作站戳。
+    ///
+    /// Also records [`Self::job_holder_changed`], on which the entity table renews its
+    /// job-site stamp.
     pub fn refresh_from(&mut self, mob: &Mob, in_water: bool, passengers: &[EntityUid]) {
+        let held_job_site = self.holds_job_site();
+        let mut job_changed = false;
         self.look_wanted = Vec3::new(mob.look.wanted_x, mob.look.wanted_y, mob.look.wanted_z);
         self.eye_height = mob.eye_height;
         self.allay_dancing = mob.allay.dancing;
@@ -6717,7 +6773,7 @@ impl MobPublic {
         self.shift_key_down = mob.shift_key_down;
         if mob.mob_type == MobType::Villager {
             if let Some(existing) = self.villager.as_deref_mut() {
-                existing.refresh_from(mob);
+                job_changed = existing.refresh_from(mob);
             } else {
                 self.villager = Some(Box::new(villager::VillagerPublic::of(mob)));
             }
@@ -6831,6 +6887,7 @@ impl MobPublic {
         self.hoglin_immune_to_zombification = mob.hoglin.immune_to_zombification;
         self.blaze_flags = mob.blaze.flags();
         self.ghast_charging = mob.ghast.charging;
+        self.job_holder_changed.0 = self.holds_job_site() && (job_changed || !held_job_site);
     }
 
     pub fn dimensions(&self) -> (f32, f32) {
@@ -6900,6 +6957,19 @@ impl MobPublic {
 
     pub fn is_alive(&self) -> bool {
         self.health > 0.0
+    }
+
+    /// 活着、记着工作站的村民：`PoiCompetitorScan` 只可能把这样的实体当成竞争者。
+    ///
+    /// A live villager remembering a job site, the only kind of entity that
+    /// `PoiCompetitorScan` can count as a competitor.
+    pub fn holds_job_site(&self) -> bool {
+        self.mob_type == MobType::Villager
+            && self.is_alive()
+            && self
+                .villager
+                .as_deref()
+                .is_some_and(|villager| villager.job_site.is_some())
     }
 
     /// `LivingEntity.getArmorCoverPercentage()`：头、胸、腿、脚四个人形盔甲槽里非空的比例。
@@ -7283,6 +7353,20 @@ mod tests {
             );
         }
         assert_eq!(seen.len(), MobType::ALL.len());
+    }
+
+    #[test]
+    fn dimension_table_matches_each_kind_and_age_bit_for_bit() {
+        let bits = |(w, h, eye): (f32, f32, f32)| [w.to_bits(), h.to_bits(), eye.to_bits()];
+        for kind in MobType::ALL {
+            for baby in [false, true] {
+                assert_eq!(
+                    bits(kind.dimensions(baby)),
+                    bits(kind.base_dimensions(baby)),
+                    "{kind:?} baby={baby}"
+                );
+            }
+        }
     }
 
     /// 守卫者 / 远古守卫者的注册事实：新增种类时别把名字、ID、掉落表和经验填错。

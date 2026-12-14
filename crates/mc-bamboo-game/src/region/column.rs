@@ -927,7 +927,7 @@ impl Region {
         // 四张按位置的表：按 x 带扫，抽出的条目按区块分给各自的盒子。
         self.profiler.start_sub(SubPhase::ReclaimTables);
         let tables_scope = scope("reclaim.position_tables");
-        take_positions(&mut self.containers, chunks, |pos, mut entry| {
+        for (pos, mut entry) in self.containers.take_chunks(chunks) {
             let recheck_in = entry.recheck_at.take().map(|at| self.tick.remaining(at));
             let packed = PackedContainer { recheck_in, entry };
             parts
@@ -935,7 +935,7 @@ impl Region {
                 .unwrap()
                 .containers
                 .insert(pos, packed);
-        });
+        }
         take_positions(&mut self.block_items, chunks, |pos, patch| {
             parts
                 .get_mut(&pos.chunk())

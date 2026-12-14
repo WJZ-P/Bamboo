@@ -7,6 +7,10 @@
 //! （`ContainerOpenersCounter`）和方块事件的排队；事件本身、潜影盒的盖子和动画都在
 //! `mc-bamboo-blocks` 的方块事件队列和方块实体里。菜单和点击在 [`crate::menu`]。
 
+mod table;
+
+pub(crate) use table::Containers;
+
 use std::collections::BTreeSet;
 
 use mc_bamboo_blocks::{
@@ -226,7 +230,7 @@ pub(crate) fn kind_at(region: &Region, pos: BlockPos) -> Option<ContainerKind> {
 
 /// 取条目，没有就建一个空的。方块换成另一种容器时重建。
 pub(crate) fn entry_in(
-    containers: &mut crate::pos_map::PosMap<ContainerEntry>,
+    containers: &mut Containers,
     pos: BlockPos,
     kind: ContainerKind,
 ) -> &mut ContainerEntry {
@@ -758,6 +762,9 @@ fn queue_block_event(region: &mut Region, pos: BlockPos, param_a: i32, param_b: 
 ///
 /// 方块事件和潜影盒动画已经交给 `mc-bamboo-blocks` 的方块事件队列和方块实体 ticker。
 pub(crate) fn tick(region: &mut Region) {
+    if !region.containers.has_candidates() {
+        return;
+    }
     if region.global.ticking.runs_normally {
         run_rechecks(region);
     }
@@ -769,9 +776,9 @@ fn run_rechecks(region: &mut Region) {
     let now = region.tick;
     let due: Vec<BlockPos> = region
         .containers
-        .iter()
+        .candidates()
         .filter(|(_, entry)| entry.recheck_at.is_some_and(|at| now.reached(at)))
-        .map(|(pos, _)| *pos)
+        .map(|(pos, _)| pos)
         .collect();
     for pos in due {
         recheck_openers(region, pos);
@@ -886,19 +893,15 @@ fn has_container_open(
 
 /// 丢掉没人用的空条目。被菜单引用着的、还有东西的都留着。盖子动画在方块实体里，不归这里。
 fn forget_unused(region: &mut Region) {
+    if !region.containers.has_candidates() {
+        return;
+    }
     let targeted: BTreeSet<BlockPos> = region
         .menus
         .values()
         .flat_map(|menu| menu.target.positions())
         .collect();
-    region.containers.retain(|pos, entry| {
-        // 还没解包的战利品表是方块实体数据，空槽也要留着。
-        // A pending loot table is block-entity data, so keep it even with empty slots.
-        let idle = entry.open_count <= 0
-            && entry.loot_table.is_none()
-            && entry.slots.iter().all(ItemStack::is_empty);
-        targeted.contains(pos) || !(entry.dead || idle)
-    });
+    region.containers.forget_unused(&targeted);
 }
 
 /// 方块被破坏。方块实体已经按 `dropContents` 掉过物品，这里清掉打开着的菜单留下的记录。

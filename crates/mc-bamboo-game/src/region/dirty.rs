@@ -62,6 +62,13 @@ pub(crate) struct Dirty {
     /// Chunks whose entities changed (moved in or out, ticked, spawned,
     /// removed), waiting for the next entity-save round.
     entities: BTreeSet<ChunkPos>,
+    /// 最近一次记进 [`Self::entities`] 的区块，还在集合里。实体按 uid 逐个取出放回，
+    /// 相邻的多半在同一个区块，同一个区块连着记时不用再查一次有序集合。
+    ///
+    /// The chunk most recently marked in [`Self::entities`], still in the set.
+    /// Entities are taken and put back one by one in uid order and neighbours
+    /// mostly share a chunk, so marking the same chunk again skips the set.
+    last_entity_mark: Option<ChunkPos>,
     /// 正在进行的这一轮实体存盘还没编到的区块。
     /// Chunks of the running entity-save round not encoded yet.
     entity_round: BTreeSet<ChunkPos>,
@@ -107,10 +114,12 @@ impl Dirty {
             moved
         };
         let entities = split(&mut self.entities);
+        self.last_entity_mark = None;
         let entity_round = split(&mut self.entity_round);
         Self {
             pending: moved,
             entities,
+            last_entity_mark: None,
             entity_round,
             entity_round_pace: self.entity_round_pace,
             #[cfg(test)]
@@ -153,7 +162,10 @@ impl Dirty {
     /// Note that a chunk's entities changed: its entity file waits for the
     /// next entity-save round and the chunk itself does not become dirty.
     pub(crate) fn mark_entities(&mut self, pos: ChunkPos) {
-        self.entities.insert(pos);
+        if self.last_entity_mark != Some(pos) {
+            self.entities.insert(pos);
+            self.last_entity_mark = Some(pos);
+        }
     }
 
     /// 测试用：实体改过、等下一轮的区块。
@@ -174,6 +186,7 @@ impl Dirty {
     /// writes the whole chunk). Returns whether it still owed an entity save.
     pub(crate) fn forget_entities(&mut self, pos: ChunkPos) -> bool {
         let marked = self.entities.remove(&pos);
+        self.last_entity_mark = None;
         self.entity_round.remove(&pos) || marked
     }
 
@@ -197,6 +210,7 @@ impl Dirty {
             EntitySaves::Paced { start_round } => {
                 if start_round {
                     self.entity_round.append(&mut self.entities);
+                    self.last_entity_mark = None;
                     self.entity_round_pace = ENTITY_SAVES_PER_TICK
                         .max(self.entity_round.len().div_ceil(ENTITY_ROUND_TICKS));
                 }
@@ -204,6 +218,7 @@ impl Dirty {
             }
             EntitySaves::All => {
                 self.entity_round.append(&mut self.entities);
+                self.last_entity_mark = None;
                 usize::MAX
             }
         };
@@ -411,5 +426,28 @@ mod tests {
         dirty.absorb(other);
         assert_eq!(dirty.entities.len(), 4);
         assert_eq!(dirty.entity_round.len(), 2);
+    }
+
+    /// 区块离开实体标记集合（卸载、并进本轮、拆岛）以后，同一个区块再记一次照样记上。
+    ///
+    /// Once a chunk leaves the entity marks (unload, joining the round, an
+    /// island split), marking the same chunk again marks it.
+    #[test]
+    fn marking_a_chunk_again_after_it_left_the_marks_marks_it() {
+        let mut dirty = Dirty::default();
+        dirty.mark_entities(chunk(3));
+        assert!(dirty.forget_entities(chunk(3)));
+        dirty.mark_entities(chunk(3));
+        assert!(dirty.entity_marks().contains(&chunk(3)), "卸载");
+        assert_eq!(dirty.take_entity_saves(EntitySaves::All), [chunk(3)]);
+        dirty.mark_entities(chunk(3));
+        assert!(dirty.entity_marks().contains(&chunk(3)), "全部存盘");
+        let _ = dirty.take_entity_saves(EntitySaves::Paced { start_round: true });
+        dirty.mark_entities(chunk(3));
+        assert!(dirty.entity_marks().contains(&chunk(3)), "新一轮");
+        let moved = dirty.split_off(&[chunk(3)].into_iter().collect());
+        assert!(moved.entity_marks().contains(&chunk(3)));
+        dirty.mark_entities(chunk(3));
+        assert!(dirty.entity_marks().contains(&chunk(3)), "拆岛");
     }
 }

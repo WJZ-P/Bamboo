@@ -742,6 +742,49 @@ pub(crate) fn tick_painting(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     }
 }
 
+/// 两次支撑检查之间只推进时钟和同步状态。保留整行，避免复制框内物品和自定义名。
+/// Between support checks only advance clocks and sync state, keeping the framed item and name in place.
+pub(crate) fn tick_frame_between_checks(world: &mut World, row: usize, uid: EntityUid) -> bool {
+    let min_y = world.min_y();
+    let mut advanced = false;
+    world
+        .entities_mut()
+        .entities_table_mut()
+        .with_throttle_row_mut(row, &mut |public, state| {
+            let (KindPublic::ItemFrame(view), super::KindState::ItemFrame(frame)) =
+                (&mut public.kind, &mut state.kind)
+            else {
+                return;
+            };
+            if public.uid != uid
+                || !public.passengers.is_empty()
+                || public.position.y < f64::from(min_y - 64)
+                || frame.ticks_since_last_check >= CHECK_INTERVAL
+            {
+                return;
+            }
+            public.sync_position = false;
+            public.known_speed = if state.tick_count == 0 {
+                Vec3::default()
+            } else {
+                public.position.subtract(state.last_known_position)
+            };
+            state.last_known_position = public.position;
+            state.old_position = public.position;
+            state.tick_count = state.tick_count.wrapping_add(1);
+            if public.boarding_cooldown > 0 {
+                public.boarding_cooldown -= 1;
+            }
+            frame.ticks_since_last_check += 1;
+            if state.tick_count > 1 {
+                frame.needs_sync = false;
+            }
+            view.needs_sync = frame.needs_sync;
+            advanced = true;
+        });
+    advanced
+}
+
 /// 物品展示框的 `BlockAttachedEntity.tick`。
 pub(crate) fn tick_item_frame(me: &mut Entity, ctx: &mut dyn EntityCtx) {
     if me.position.y < f64::from(ctx.blocks().min_y() - 64) {
@@ -1721,6 +1764,45 @@ mod tests {
             testing::kinds(&sink),
             [mc_bamboo_data::registries::entity_type::ITEM_FRAME; 2]
         );
+    }
+
+    #[test]
+    fn frame_between_checks_matches_full_ticks_and_checks_support_on_101() {
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::default();
+        let mut world = World::new(&mut level, &mut ticks);
+        let mut frame = Entity::item_frame(BlockPos::new(0, 64, 1), Direction::South, true);
+        frame.boarding_cooldown = 3;
+        frame.sync_position = true;
+        if let EntityKind::ItemFrame(f) = &mut frame.kind {
+            f.needs_sync = true;
+            f.item = ItemStack::new(items::APPLE, 1);
+        }
+        let uid = world.spawn_entity(frame);
+        let mut expected = world.entity(uid).unwrap();
+        for tick in 1..=100 {
+            expected.tick(&mut crate::entity::ctx::PreciseCtx::new(&mut world, uid));
+            world.tick_entities();
+            assert_eq!(world.entity(uid).as_ref(), Some(&expected), "tick {tick}");
+            let public = world
+                .entities_mut()
+                .entities_table()
+                .public_at(uid)
+                .unwrap();
+            let KindPublic::ItemFrame(view) = &public.kind else {
+                unreachable!()
+            };
+            assert_eq!(view.needs_sync, tick == 1);
+        }
+        world.tick_entities();
+        assert!(world.entity(uid).is_none());
+        let low = world.spawn_entity(Entity::item_frame(
+            BlockPos::new(0, world.min_y() - 65, 0),
+            Direction::South,
+            false,
+        ));
+        world.tick_entities();
+        assert!(world.entity(low).is_none());
     }
 
     #[test]

@@ -117,7 +117,7 @@ pub const fn is_piglin(kind: MobType) -> bool {
 ///
 /// Adult `EntityTypes.PIGLIN` / `PIGLIN_BRUTE` (0.6 by 1.95, eyes at 1.79); a baby piglin
 /// is `Piglin.BABY_DIMENSIONS = scalable(0.49, 0.98).withEyeHeight(0.78)`.
-pub fn dimensions(baby: bool) -> (f32, f32, f32) {
+pub const fn dimensions(baby: bool) -> (f32, f32, f32) {
     if baby {
         (0.49, 0.98, 0.78)
     } else {

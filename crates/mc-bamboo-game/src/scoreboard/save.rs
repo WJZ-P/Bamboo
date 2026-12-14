@@ -64,7 +64,7 @@ impl Scoreboard {
             root.push(("Objectives".to_owned(), Tag::List(objectives)));
         }
         let mut scores = Vec::new();
-        for (owner, entries) in &self.scores {
+        for (owner, entries) in self.scores.iter() {
             for (objective, score) in entries {
                 scores.push(score_tag(owner, objective, score));
             }
@@ -103,7 +103,7 @@ impl Scoreboard {
         for entry in list(tag, "Objectives") {
             match read_objective(entry) {
                 Some(objective) if !board.objective_exists(&objective.name) => {
-                    board.objectives.push(objective);
+                    std::sync::Arc::make_mut(&mut board.objectives).push(objective);
                 }
                 Some(objective) => warn!(name = %objective.name, "duplicate saved objective"),
                 None => warn!("skipping an unreadable saved objective"),
@@ -125,8 +125,7 @@ impl Scoreboard {
             }
             board
                 .scores
-                .entry(owner.to_owned())
-                .or_default()
+                .get_or_insert(owner)
                 .insert(objective.to_owned(), read_score(entry));
         }
         if let Some(Tag::Compound(slots)) = get(tag, "DisplaySlots") {
@@ -140,10 +139,11 @@ impl Scoreboard {
                 // 官方 `setDisplayObjective(slot, getObjective(name))`：名字不存在时清空这一格。
                 // Vanilla `setDisplayObjective(slot, getObjective(name))`: an unknown name
                 // clears the slot.
-                board.display[index] = board.objective_exists(objective).then(|| objective.clone());
+                let shown = board.objective_exists(objective).then(|| objective.clone());
+                std::sync::Arc::make_mut(&mut board.display)[index] = shown;
             }
         }
-        board.tracked = board.display.iter().flatten().cloned().collect();
+        board.tracked = std::sync::Arc::new(board.display.iter().flatten().cloned().collect());
         for entry in list(tag, "Teams") {
             let Some((team, players)) = read_team(entry) else {
                 warn!("skipping an unreadable saved team");
@@ -157,7 +157,7 @@ impl Scoreboard {
                 warn!(name, "duplicate saved team");
                 continue;
             }
-            board.teams.push(team);
+            std::sync::Arc::make_mut(&mut board.teams).push(team);
             for player in players {
                 board.join_loaded(&player, &name);
             }
@@ -169,12 +169,14 @@ impl Scoreboard {
     ///
     /// `addPlayerToTeam` while loading: leave the previous team first.
     fn join_loaded(&mut self, player: &str, team: &str) {
-        if let Some(previous) = self.membership.insert(player.to_owned(), team.to_owned())
-            && let Some(old) = self.teams.iter_mut().find(|t| t.name == previous)
+        let teams = std::sync::Arc::make_mut(&mut self.teams);
+        if let Some(previous) = std::sync::Arc::make_mut(&mut self.membership)
+            .insert(player.to_owned(), team.to_owned())
+            && let Some(old) = teams.iter_mut().find(|t| t.name == previous)
         {
             old.members.retain(|member| member != player);
         }
-        if let Some(team) = self.teams.iter_mut().find(|t| t.name == team)
+        if let Some(team) = teams.iter_mut().find(|t| t.name == team)
             && !team.members.iter().any(|member| member == player)
         {
             team.members.push(player.to_owned());
@@ -496,10 +498,13 @@ pub(crate) fn sample() -> Scoreboard {
         true,
         Component::text("HP").color(mc_bamboo_protocol::text::Color::Red),
     );
-    if let Some(objective) = board.objectives.iter_mut().find(|o| o.name == "kills") {
+    if let Some(objective) = std::sync::Arc::make_mut(&mut board.objectives)
+        .iter_mut()
+        .find(|o| o.name == "kills")
+    {
         objective.format = Some(NumberFormat::Fixed(Component::text("x")));
     }
-    board.scores.entry("Kitten".to_owned()).or_default().insert(
+    board.scores.get_or_insert("Kitten").insert(
         "kills".to_owned(),
         Score {
             value: 7,
@@ -508,7 +513,7 @@ pub(crate) fn sample() -> Scoreboard {
             format: None,
         },
     );
-    board.scores.entry("Mochi".to_owned()).or_default().insert(
+    board.scores.get_or_insert("Mochi").insert(
         "kills".to_owned(),
         Score {
             value: 0,
@@ -517,16 +522,16 @@ pub(crate) fn sample() -> Scoreboard {
             format: Some(NumberFormat::Blank),
         },
     );
-    board.display[1] = Some("kills".to_owned());
-    board.tracked.insert("kills".to_owned());
+    std::sync::Arc::make_mut(&mut board.display)[1] = Some("kills".to_owned());
+    std::sync::Arc::make_mut(&mut board.tracked).insert("kills".to_owned());
     let mut red = Team::new("red");
     red.color = Some(12);
     red.friendly_fire = false;
     red.collision = 3;
     red.prefix = Component::text("[R] ");
-    board.teams.push(red);
+    std::sync::Arc::make_mut(&mut board.teams).push(red);
     board.join_loaded("Kitten", "red");
-    board.teams.push(Team::new("plain"));
+    std::sync::Arc::make_mut(&mut board.teams).push(Team::new("plain"));
     board
 }
 
@@ -593,7 +598,10 @@ mod tests {
 
         let restored = Scoreboard::from_saved_tag(&tag);
         assert_eq!(restored.objectives, board.objectives);
-        assert_eq!(restored.scores, board.scores);
+        assert_eq!(
+            restored.scores.iter().collect::<Vec<_>>(),
+            board.scores.iter().collect::<Vec<_>>()
+        );
         assert_eq!(restored.display, board.display);
         assert_eq!(restored.tracked, board.tracked);
         assert_eq!(restored.teams, board.teams);

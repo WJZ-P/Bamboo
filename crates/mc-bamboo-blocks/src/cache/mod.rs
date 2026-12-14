@@ -28,6 +28,7 @@ use crate::{
 };
 
 pub mod guard;
+pub(crate) mod hopper;
 
 pub use guard::{GuardRead, ReadMethod};
 

@@ -86,9 +86,9 @@ fn broadcast(
                 return;
             }
             let frames = encode_frames(&packet);
-            for viewer in region.entity_tracking.viewers(uid) {
-                region.links.send_frames(viewer, &frames);
-            }
+            region
+                .links
+                .send_frames_to_each(region.entity_tracking.viewers(uid), &frames);
         }
     }
 }

@@ -127,9 +127,9 @@ pub const SPAWNED_TYPE: i32 = entity_type::SILVERFISH;
 ///
 /// Dimensions shared by silverfish and endermites: 0.4×0.3 from `EntityTypes`,
 /// with the eye height exported by the generator.
-pub fn dimensions(kind: MobType) -> (f32, f32, f32) {
+pub const fn dimensions(kind: MobType) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[kind.entity_type() as usize];
-    let eye = if kind == MobType::Silverfish {
+    let eye = if matches!(kind, MobType::Silverfish) {
         entity_types::SILVERFISH_EYE_HEIGHT
     } else {
         entity_types::ENDERMITE_EYE_HEIGHT

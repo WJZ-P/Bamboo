@@ -150,7 +150,7 @@ impl EquineState {
 /// 成年和幼年的（宽，高，眼高）：马的幼崽缩到 0.7，驴、骡、羊驼缩到 0.5。
 ///
 /// Adult and baby (width, height, eye height): foals scale by 0.7, other kinds by 0.5.
-pub(super) fn dimensions(kind: MobType, baby: bool) -> (f32, f32, f32) {
+pub(super) const fn dimensions(kind: MobType, baby: bool) -> (f32, f32, f32) {
     let facts = &entity_types::FACTS[kind.entity_type() as usize];
     let eye = match kind {
         MobType::Horse => entity_types::HORSE_EYE_HEIGHT,
@@ -172,7 +172,7 @@ pub(super) fn dimensions(kind: MobType, baby: bool) -> (f32, f32, f32) {
         0.5
     };
     if baby && matches!(kind, MobType::SkeletonHorse | MobType::ZombieHorse) {
-        let (width, height, eye_height) = if kind == MobType::SkeletonHorse {
+        let (width, height, eye_height) = if matches!(kind, MobType::SkeletonHorse) {
             (
                 entity_types::SKELETON_HORSE_BABY_WIDTH,
                 entity_types::SKELETON_HORSE_BABY_HEIGHT,

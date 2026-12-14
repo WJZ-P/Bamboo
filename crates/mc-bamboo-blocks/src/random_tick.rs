@@ -72,31 +72,49 @@ fn tick_chunk_in(world: &mut World, chunk: ChunkPos, speed: i32) {
     let origin = BlockPos::new(chunk.x << 4, 0, chunk.z << 4);
     roll_precipitation(world, origin, speed);
     if speed > 0 {
+        // 官方逐段问 `isRandomlyTicking`。这里一次问出整个区块的答案：绝大多数区块段
+        // 没有会随机刻的方块，逐段问就是每个区块每刻白查二十来次。
+        let mut ticking = world.randomly_ticking_sections(chunk);
+        if ticking == 0 {
+            return;
+        }
         let first = world.min_y() >> 4;
         let last = world.max_y() >> 4;
-        tick_sections(
-            first,
-            last,
-            world.randomly_ticking_sections(chunk),
-            |section_y| {
-                let section_origin = BlockPos::new(origin.x, section_y << 4, origin.z);
-                tick_section(world, section_origin, speed);
-                world.randomly_ticking_sections(chunk)
-            },
-        );
-    }
-}
-
-// 低段的随机刻会改动高段。每次取新掩码，只跳过已经走过的段。
-// A tick can change higher sections. Refresh the mask and skip only visited heights.
-fn tick_sections(first: i32, last: i32, mut mask: u32, mut tick: impl FnMut(i32) -> u32) {
-    while mask != 0 {
-        let index = mask.trailing_zeros();
-        let section_y = first + index as i32;
-        if section_y > last {
-            break;
+        while ticking != 0 {
+            // 连续落在不刻的格子上时只借一次区块。命中就交还借用，余下的格子逐次
+            // 读取，不能把方块或流体可能改写的状态提前取好。
+            // Borrow the chunk across misses only. Release it on a hit and read
+            // remaining picks individually so block and fluid writes are visible.
+            let mut hit = None;
+            world.with_block_reader(&mut |read| {
+                let random = world.level().random();
+                while ticking != 0 {
+                    let section_y = first + ticking.trailing_zeros() as i32;
+                    if section_y > last {
+                        return;
+                    }
+                    let base = BlockPos::new(origin.x, section_y << 4, origin.z);
+                    for remaining in (0..speed).rev() {
+                        let pos = random.block_random_pos(base, SECTION_Y_MASK);
+                        let state = read(pos);
+                        if state.is_randomly_ticking() || state.is_fluid_randomly_ticking() {
+                            hit = Some((pos, state, base, remaining));
+                            return;
+                        }
+                    }
+                    ticking &= ticking - 1;
+                }
+            });
+            let Some((pos, state, base, remaining)) = hit else {
+                break;
+            };
+            tick_state(world, pos, state);
+            tick_section(world, base, remaining);
+            let index = ticking.trailing_zeros();
+            // 方块往上长或烧时要读新掩码，只保留还没走到的段。
+            // Growth or fire can reach higher sections. Keep only the unvisited bits.
+            ticking = world.randomly_ticking_sections(chunk) & ((u32::MAX << index) << 1);
         }
-        mask = tick(section_y) & u32::MAX.checked_shl(index + 1).unwrap_or(0);
     }
 }
 
@@ -391,6 +409,10 @@ fn tick_section(world: &mut World, origin: BlockPos, speed: i32) {
 /// 选中的一格：方块的 `randomTick`，再是开始时那个状态的流体的 `randomTick`。
 fn tick_one(world: &mut World, pos: BlockPos) {
     let state = world.block_state(pos);
+    tick_state(world, pos, state);
+}
+
+fn tick_state(world: &mut World, pos: BlockPos, state: BlockState) {
     if state.is_randomly_ticking() {
         state.random_tick(world, pos);
     }
@@ -406,19 +428,71 @@ pub fn random_tick(level: &mut dyn Level, ticks: &mut BlockTicks, pos: BlockPos)
     finish(world, InteractionResult::Pass)
 }
 
+#[cfg(test)]
 #[test]
-fn random_sections_follow_live_masks_from_bottom_to_top() {
-    let mut seen = Vec::new();
-    tick_sections(-4, 27, 0b1010, |y| {
-        seen.push(y);
-        match y {
-            -3 => 0b0111,
-            _ => 0b10111 | (1 << 31),
+fn sparse_sections_consume_the_same_draws_as_an_upward_scan() {
+    use crate::testing::TestLevel;
+
+    let chunk = ChunkPos::new(0, 0);
+    let origin = BlockPos::new(0, 0, 0);
+    let run = |scan: bool| {
+        let mut level = TestLevel::new();
+        for y in [-64, 16, 304] {
+            level.set(BlockPos::new(3, y, 6), BlockState(blocks::GRASS_BLOCK));
         }
-    });
-    assert_eq!(seen, [-3, -2, 0, 27]);
-    tick_sections(-4, 19, 1 << 24, |_| panic!("above build height"));
-    tick_sections(-4, 19, 0, |_| panic!("no ticking sections"));
+        let mut ticks = BlockTicks::new();
+        let mut world = World::new(&mut level, &mut ticks);
+        for speed in [0, 1, 3, 32, 128] {
+            if scan {
+                roll_precipitation(&mut world, origin, speed);
+                for sy in (world.min_y() >> 4)..=(world.max_y() >> 4) {
+                    if world.level().is_randomly_ticking_section(chunk, sy) {
+                        tick_section(&mut world, BlockPos::new(0, sy << 4, 0), speed);
+                    }
+                }
+            } else {
+                tick_chunk_in(&mut world, chunk, speed);
+            }
+        }
+        (
+            world.random().seed(),
+            std::array::from_fn::<_, 8, _>(|_| world.block_random_pos(origin, SECTION_Y_MASK)),
+        )
+    };
+    assert_eq!(run(false), run(true));
+}
+
+#[cfg(test)]
+#[test]
+fn growth_activates_the_next_section_before_drawing_again() {
+    use crate::{random::LevelRandom, state::AGE_15, testing::TestLevel};
+
+    let origin = BlockPos::new(0, 0, 0);
+    let (seed, pos, draws) = (0..1024)
+        .find_map(|seed| {
+            let draws = LevelRandom::new(seed);
+            if (0..3).any(|_| draws.source().next_int(PRECIPITATION_CHANCE) == 0) {
+                return None;
+            }
+            let pos = draws.block_random_pos(origin, SECTION_Y_MASK);
+            (pos.y == 15).then_some((seed, pos, draws))
+        })
+        .unwrap();
+    let mut level = TestLevel::new();
+    level.random = LevelRandom::new(seed);
+    level.set(pos, BlockState(blocks::SUGAR_CANE).with(AGE_15, 15));
+    let mut ticks = BlockTicks::new();
+    tick_chunk(&mut level, &mut ticks, pos.chunk(), 3);
+    assert!(level.get(pos.above()).is(blocks::SUGAR_CANE));
+    // 原段还剩两格，新长出来的那段要抽三格。
+    // Two picks remain in the original section and three in the newly active one.
+    for _ in 0..5 {
+        draws.block_random_pos(origin, SECTION_Y_MASK);
+    }
+    assert_eq!(
+        level.random.block_random_pos(origin, SECTION_Y_MASK),
+        draws.block_random_pos(origin, SECTION_Y_MASK)
+    );
 }
 
 #[cfg(test)]

@@ -45,6 +45,12 @@ pub trait BlockView {
     }
 
     fn block_state(&self, pos: BlockPos) -> BlockState;
+
+    /// 用与逐格查询等价的读函数调用一次 `run`，只在这次只读扫描内复用区块。
+    /// Call `run` once with an equivalent block reader scoped to this read-only scan.
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        run(&|pos| self.block_state(pos));
+    }
     /// 玩家作为推挤候选时的 onClimbable。
     /// Player climbing state for push selection.
     fn player_on_climbable(&self, player: &PlayerView) -> bool {
@@ -106,6 +112,22 @@ pub trait BlockView {
     fn fluid_state(&self, pos: BlockPos) -> FluidState;
     fn block_collisions(&self, box_: Aabb, context: CollisionContext)
     -> Vec<(BlockPos, Vec<Aabb>)>;
+    /// 按原扫描顺序把方块碰撞盒追加到已有的碰撞体后面。
+    /// Append block boxes in scan order after any existing colliders.
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.with_block_reader(&mut |block_at| {
+            crate::world::visit_block_collisions(
+                bounds,
+                context,
+                crate::world::CollisionBlocks {
+                    block_at,
+                    piston_at: |pos| self.moving_piston_shape(pos),
+                    shulker_at: |pos| self.shulker_box_shape(pos),
+                },
+                |_, shapes| out.extend_from_slice(shapes),
+            );
+        });
+    }
     fn find_supporting_block(
         &self,
         position: Vec3,
@@ -923,6 +945,10 @@ impl BlockView for World<'_> {
         World::block_state(self, pos)
     }
 
+    fn with_block_reader(&self, run: &mut dyn FnMut(crate::level::BlockReader<'_>)) {
+        World::with_block_reader(self, run);
+    }
+
     fn best_own_or_neighbour_signal(&self, pos: BlockPos) -> i32 {
         World::best_own_or_neighbour_signal(self, pos)
     }
@@ -945,6 +971,12 @@ impl BlockView for World<'_> {
         context: CollisionContext,
     ) -> Vec<(BlockPos, Vec<Aabb>)> {
         World::block_collisions(self, box_, context)
+    }
+
+    fn append_block_colliders(&self, bounds: Aabb, context: CollisionContext, out: &mut Vec<Aabb>) {
+        self.visit_collisions(bounds, context, &mut |_, shapes| {
+            out.extend_from_slice(&shapes)
+        });
     }
 
     fn find_supporting_block(
@@ -1385,6 +1417,17 @@ pub trait EntityCtx {
 
     /// 当前维度已登记的编号。 / Runtime ID claimed in this dimension.
     fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid>;
+
+    /// [`Self::with_other`] 读的那张实体表的工作站戳
+    /// （[`EntityStore::job_site_stamp`](super::EntityStore::job_site_stamp)）。
+    /// 不是直接读实体表的上下文返回 `None`，调用方就不缓存。
+    ///
+    /// The job-site stamp of the entity table behind [`Self::with_other`]
+    /// ([`EntityStore::job_site_stamp`](super::EntityStore::job_site_stamp)). A context
+    /// that does not read the table directly returns `None` and callers cache nothing.
+    fn job_site_stamp(&self) -> Option<u64> {
+        None
+    }
 
     /// 从本岛玩家或实体读取持久身份。 / Read the UUID of a local player or entity.
     fn uuid_of(&self, uid: EntityUid) -> Option<[u8; 16]> {
@@ -4904,6 +4947,10 @@ impl EntityCtx for PreciseCtx<'_, '_> {
 
     fn registered_uid(&self, uuid: &[u8; 16]) -> Option<EntityUid> {
         self.world.level().entities_table().registered_uid(uuid)
+    }
+
+    fn job_site_stamp(&self) -> Option<u64> {
+        Some(self.world.level().entities_table().job_site_stamp())
     }
 
     fn entity_uids(&self) -> Vec<EntityUid> {
