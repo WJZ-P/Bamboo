@@ -463,6 +463,15 @@ pub fn join_is_not_empty(first: &[Aabb], second: &[Aabb], op: BooleanOp) -> bool
     if first.is_empty() || second.is_empty() {
         return op.apply(!first.is_empty(), !second.is_empty());
     }
+    // 求交时外包盒分开（或只贴着）就不会有共同的点：下面逐格取的中点要同时落进两边的盒子，
+    // 而 [`contains`] 不含上界。和逐格算的答案相同，只是省了三次排序和分配。
+    // For an intersection, bounds that are apart (or only touching) share no point:
+    // the cell midpoints below would have to fall inside boxes of both shapes, and
+    // [`contains`] excludes the upper bound. Same answer as the cell walk, minus three
+    // sorts and allocations.
+    if matches!(op, BooleanOp::And) && bounds_apart(first, second) {
+        return false;
+    }
     let xs = merged_coordinates(first, second, Axis::X);
     let ys = merged_coordinates(first, second, Axis::Y);
     let zs = merged_coordinates(first, second, Axis::Z);
@@ -507,6 +516,25 @@ pub fn join_boxes(first: &[Aabb], second: &[Aabb], op: BooleanOp) -> Vec<Aabb> {
         }
     }
     out
+}
+
+/// 两组盒子的外包盒在某一轴上分开或贴着。坐标里有 NaN 时比较为假，回到逐格计算。
+///
+/// The bounds of two box lists are apart or touching on some axis. A NaN compares
+/// false and falls back to the cell walk.
+fn bounds_apart(first: &[Aabb], second: &[Aabb]) -> bool {
+    let extent = |shape: &[Aabb], axis: Axis| {
+        shape
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), bounds| {
+                (low.min(bounds.min(axis)), high.max(bounds.max(axis)))
+            })
+    };
+    [Axis::X, Axis::Y, Axis::Z].into_iter().any(|axis| {
+        let (first_min, first_max) = extent(first, axis);
+        let (second_min, second_max) = extent(second, axis);
+        first_max <= second_min || second_max <= first_min
+    })
 }
 
 fn middle(pair: &[f64]) -> f64 {
@@ -818,6 +846,63 @@ mod tests {
         assert!(!join_is_not_empty(&[], FULL_BLOCK, BooleanOp::OnlyFirst));
         assert!(join_is_not_empty(&[], FULL_BLOCK, BooleanOp::OnlySecond));
         assert!(!join_is_not_empty(&[], &[], BooleanOp::And));
+    }
+
+    /// 外包盒先判的快速否定和逐格计算的答案一致：随机的一到两个盒子，坐标取在
+    /// 四分之一格上，分开、贴着、重叠都会出现。
+    /// The bounds shortcut agrees with the cell walk on random one- or two-box
+    /// shapes whose coordinates sit on quarter blocks, so apart, touching and
+    /// overlapping all occur.
+    #[test]
+    fn intersection_shortcut_matches_the_cell_walk() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |span: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % span) as f64 / 4.0
+        };
+        let mut boxes = |count: usize| -> Vec<Aabb> {
+            (0..count)
+                .map(|_| {
+                    let (x, y, z) = (next(12), next(12), next(12));
+                    Aabb::new(
+                        x,
+                        y,
+                        z,
+                        x + 0.25 + next(8),
+                        y + 0.25 + next(8),
+                        z + 0.25 + next(8),
+                    )
+                })
+                .collect()
+        };
+        let (mut apart, mut hits) = (0, 0);
+        for round in 0..4000 {
+            let first = boxes(1 + round % 2);
+            let second = boxes(1 + round / 2 % 2);
+            let walked = {
+                let xs = merged_coordinates(&first, &second, Axis::X);
+                let ys = merged_coordinates(&first, &second, Axis::Y);
+                let zs = merged_coordinates(&first, &second, Axis::Z);
+                xs.windows(2).any(|x| {
+                    ys.windows(2).any(|y| {
+                        zs.windows(2).any(|z| {
+                            let point = Vec3::new(middle(x), middle(y), middle(z));
+                            contains(&first, point) && contains(&second, point)
+                        })
+                    })
+                })
+            };
+            assert_eq!(
+                join_is_not_empty(&first, &second, BooleanOp::And),
+                walked,
+                "{first:?} {second:?}"
+            );
+            apart += usize::from(bounds_apart(&first, &second));
+            hits += usize::from(walked);
+        }
+        assert!(apart > 500 && hits > 500, "apart {apart} hits {hits}");
     }
 
     #[test]

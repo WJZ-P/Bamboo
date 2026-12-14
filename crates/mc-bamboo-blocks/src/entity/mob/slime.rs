@@ -806,8 +806,12 @@ pub fn is_slime_chunk(chunk_x: i32, chunk_z: i32, world_seed: i64) -> bool {
 /// phase chance and the light, then slime chunks below y 40 with a one-in-ten roll. Draw
 /// order and short-circuits follow vanilla.
 pub(super) fn check_spawn_rules(world: &World, pos: BlockPos) -> bool {
+    thread_local! {
+        static SURFACE: super::spawn::BiomeTagMemo = const { std::cell::Cell::new(None) };
+    }
     let random = world.random();
-    let surface_biome = super::spawn::biome_tag_contains(SURFACE_SLIME_BIOMES, world.biome_id(pos));
+    let surface_biome =
+        super::spawn::memo_biome_tag_contains(&SURFACE, SURFACE_SLIME_BIOMES, world.biome_id(pos));
     if surface_biome && pos.y > 50 && pos.y < 70 {
         let chance = crate::sky::surface_slime_spawn_chance_in(
             world.dimension(),

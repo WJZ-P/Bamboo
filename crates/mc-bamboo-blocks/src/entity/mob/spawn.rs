@@ -1375,12 +1375,49 @@ pub(super) fn biome_tag_contains(name: &str, biome: i32) -> bool {
     mc_bamboo_data::in_tag("minecraft:worldgen/biome", name, biome)
 }
 
+/// 一条线程记住的群系标签位置：（标签集的 id，组下标和标签下标）。
+///
+/// One thread's memo of a biome tag: (tag set id, group and tag index).
+pub(super) type BiomeTagMemo = std::cell::Cell<Option<(u64, Option<(usize, usize)>)>>;
+
+/// 同 [`biome_tag_contains`]，但标签的下标按当前标签集的 id 记在 `memo` 里：同一份标签集
+/// 只按名字查一次，之后是一次位测试。换了标签集（数据包重载、换世界）id 就变，重查。
+/// 标签内容只看标签集，结果和每次按名字查相同。
+///
+/// [`biome_tag_contains`] with the tag's indexes kept in `memo` under the current tag
+/// set's id: one lookup by name per set, then a bit test. Another set (a data pack
+/// reload, another world) has another id and is looked up again. The answer depends on
+/// the set only, so it equals a lookup by name every time.
+pub(super) fn memo_biome_tag_contains(
+    memo: &'static std::thread::LocalKey<BiomeTagMemo>,
+    name: &str,
+    biome: i32,
+) -> bool {
+    let tags = mc_bamboo_data::active_tags();
+    let index = memo.with(|memo| match memo.get() {
+        Some((id, index)) if id == tags.id => index,
+        _ => {
+            let index = tags.index_of("minecraft:worldgen/biome", name);
+            memo.set(Some((tags.id, index)));
+            index
+        }
+    });
+    match (index, usize::try_from(biome)) {
+        (Some((group, tag)), Ok(biome)) => tags.contains(group, tag, biome),
+        _ => false,
+    }
+}
+
 #[test]
 fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
     use mc_bamboo_data::{TagSet, WorldData, registries::biome, tag_set::built_in_table};
 
     const GROUP: &str = "minecraft:worldgen/biome";
     const NAME: &str = "minecraft:reduce_water_ambient_spawns";
+    thread_local! {
+        static MEMO: BiomeTagMemo = const { std::cell::Cell::new(None) };
+        static MISSING: BiomeTagMemo = const { std::cell::Cell::new(None) };
+    }
     let check = || {
         let tags = mc_bamboo_data::active_tags();
         for tag in &tags.group(GROUP).unwrap().tags {
@@ -1393,7 +1430,22 @@ fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
                 );
             }
         }
+        // 记住下标的查法在每份标签集上都和按名字查相同，换回原来那份也跟着换回。
+        // The memoised lookup agrees with the lookup by name on every set, including
+        // after switching back to the earlier one.
+        for id in (-1..=biome::NAMES.len() as i32).chain([i32::MAX]) {
+            assert_eq!(
+                memo_biome_tag_contains(&MEMO, NAME, id),
+                biome_tag_contains(NAME, id),
+                "{NAME} {id}"
+            );
+        }
         assert!(!biome_tag_contains("test:missing", biome::PLAINS));
+        assert!(!memo_biome_tag_contains(
+            &MISSING,
+            "test:missing",
+            biome::PLAINS
+        ));
     };
     let _built_in = WorldData::built_in().bind();
     check();
@@ -1426,6 +1478,7 @@ fn spawn_tags_follow_the_bound_world_and_match_its_id_lists() {
         check();
     }
     assert_eq!(biome_tag_contains(NAME, biome::PLAINS), original);
+    check();
 }
 
 #[cfg(test)]
