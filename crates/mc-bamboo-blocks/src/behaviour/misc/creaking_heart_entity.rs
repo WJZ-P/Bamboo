@@ -409,7 +409,7 @@ impl CreakingHeartEntity {
     /// then `remove(DISCARDED)` at once.
     fn tear_down_now(&mut self, world: &mut World, id: i32) {
         if let Some(mut entity) = world.level_mut().take_entity(id) {
-            entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
+            entity.with_mob(mob_creaking::tear_down_effects);
             entity.discard();
             world.depart_taken_entity(&entity);
             return;
@@ -417,7 +417,7 @@ impl CreakingHeartEntity {
         // 丢弃当场离表：离场事件、骑乘关系、槽位都在表里一并处理。
         // The discard takes the row out at once, with its departing events and links.
         world.with_entity_mut(id, &mut |entity| {
-            entity.with_mob(|me, mob| mob_creaking::tear_down_effects(me, mob));
+            entity.with_mob(mob_creaking::tear_down_effects);
             entity.discard();
         });
     }
