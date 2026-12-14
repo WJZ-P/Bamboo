@@ -482,7 +482,7 @@ impl LevelLight {
 
     /// `getDataLayerData`：一个光照段存的数据，没存时是 `None`。没有天空光的维度天空光一律是 `None`。
     pub fn section(&self, layer: LightLayer, section: SectionPos) -> Option<&DataLayer> {
-        self.visible.storage(layer)?.layer(section)
+        self.visible.storage(layer)?.layer_quietly(section)
     }
 
     /// 这个区块柱的光照写过，可能和模板不同。

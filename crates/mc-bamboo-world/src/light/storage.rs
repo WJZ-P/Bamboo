@@ -10,6 +10,7 @@
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     mem,
+    sync::atomic::{AtomicU32, Ordering},
 };
 
 use mc_bamboo_core::{BlockPos, ChunkPos, LightLayer};
@@ -263,21 +264,131 @@ impl LightColumn {
     }
 }
 
+/// 没有这一项的下标。
+const NONE: u32 = u32::MAX;
+
+/// 四个水平邻居相对自己的区块偏移：西（x−1）、东（x+1）、北（z−1）、南（z+1）。
+/// 第 `side` 项的对面是 `side ^ 1`。
+const SIDES: [(i32, i32); 4] = [(-1, 0), (1, 0), (0, -1), (0, 1)];
+
+/// `to` 是 `from` 的哪一个水平邻居，不相邻时没有。
+#[inline]
+fn side_of(from: ChunkPos, to: ChunkPos) -> Option<usize> {
+    match (to.x.wrapping_sub(from.x), to.z.wrapping_sub(from.z)) {
+        (-1, 0) => Some(0),
+        (1, 0) => Some(1),
+        (0, -1) => Some(2),
+        (0, 1) => Some(3),
+        _ => None,
+    }
+}
+
+/// 一个登记过的位置：自己的一份光照柱（没有时读模板）、版本号、在不在已加载集合里，
+/// 还有四个水平邻居的下标。三样都空了就整项收回。
+///
+/// One registered position: its own light column (the template without
+/// one), its revision, whether it is loaded, and the indices of its four
+/// horizontal neighbours. The entry is released once all three are empty.
+#[derive(Debug, Clone)]
+struct Entry {
+    pos: ChunkPos,
+    column: Option<Box<LightColumn>>,
+    /// 最后一次被写时拿到的版本号，见 [`LightStorage::revision`]。0 = 从没写过。
+    revision: u64,
+    /// 在已加载集合里。无限模式下恒为假，不看它。
+    loaded: bool,
+    /// 按 [`SIDES`] 排的四个邻居位置的下标，那个位置没登记时是 [`NONE`]。
+    neighbors: [u32; 4],
+}
+
+impl Entry {
+    /// 收回以后留在原处的空项：坐标不会被查到，也不连着任何邻居。
+    const VACANT: Self = Self {
+        pos: ChunkPos::new(i32::MIN, i32::MIN),
+        column: None,
+        revision: 0,
+        loaded: false,
+        neighbors: [NONE; 4],
+    };
+
+    fn is_empty(&self) -> bool {
+        self.column.is_none() && self.revision == 0 && !self.loaded
+    }
+}
+
+/// 上一次查到的项的下标。光照传播一格格往外走，下一次查的多半是同一柱或者它的邻居柱，
+/// 先看这一项和它的四个邻居，不用每次都查哈希表。
+///
+/// 只读的查询也要更新它，所以是原子量（只用 `Relaxed`，和普通读写一样快）。给别人读的
+/// 那一份会被好几条线程同时读，那边的查询不碰它（见 [`LightStorage::find_quietly`]），
+/// 免得几条线程来回抢同一条缓存行。它只是提示：查到以后总要核对坐标。
+///
+/// The index of the entry found last. Propagation walks outward cell by
+/// cell, so the next lookup is usually the same column or a neighbour of it;
+/// checking that entry and its four links skips the hash table. Read-only
+/// queries update it too, hence an atomic (`Relaxed` only, as cheap as a
+/// plain access). The published copy is read by several threads at once;
+/// its queries leave the hint alone (see [`LightStorage::find_quietly`]) so
+/// threads do not fight over one cache line. It is only a hint: a hit is
+/// always checked against the position.
+#[derive(Debug)]
+struct Hint(AtomicU32);
+
+impl Hint {
+    const fn new() -> Self {
+        Self(AtomicU32::new(NONE))
+    }
+
+    #[inline]
+    fn get(&self) -> u32 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn set(&self, index: u32) {
+        self.0.store(index, Ordering::Relaxed);
+    }
+}
+
+impl Clone for Hint {
+    fn clone(&self) -> Self {
+        Self(AtomicU32::new(self.get()))
+    }
+}
+
 /// 一层光照的全部区块段。
+///
+/// 登记过的位置排在一个数组里（[`Entry`]），坐标到下标只有一张表；每一项记着四个水平邻居的
+/// 下标，所以传播走到隔壁柱时按偏移直接取，不查表。没登记的位置：无限模式下读模板，
+/// 已加载模式下没有柱（读成全空）。别的岛的柱不在这份存储里，和没加载一样。
+///
+/// All light sections of one layer. Registered positions live in one array
+/// ([`Entry`]) with a single position-to-index table; each entry records its
+/// four horizontal neighbours' indices, so propagation stepping into the next
+/// column follows the link instead of the table. An unregistered position
+/// reads the template in infinite mode and nothing (all empty) in loaded mode.
+/// Another island's columns are not in this storage, exactly like unloaded ones.
 #[derive(Debug, Clone)]
 pub(crate) struct LightStorage {
     layer: LightLayer,
     /// 没有自己一份的区块柱都是这个样子。
     template: LightColumn,
-    /// 和区块表一样用便宜的哈希：光照每读写一格都查一次，拆合时每搬一个区块柱查两次。
-    /// 柱放在堆上（一柱约 450 字节，岛拆合每搬一柱只搬一个指针）。
+    /// 登记过的位置。柱放在堆上（一柱约 450 字节，岛拆合每搬一柱只搬一个指针）。
+    /// 收回的项留成空项，下标记进 `free` 以后再用，别的项的下标永远不变。
     ///
-    /// The same cheap hash as the chunk table (looked up on every light read
-    /// and write, twice per column moved by an island split or merge); columns
-    /// are boxed (about 450 bytes each, so a move copies one pointer).
-    columns: HashMap<ChunkPos, Box<LightColumn>, ChunkHasherBuilder>,
-    /// 每个区块柱最后一次被写时拿到的版本号，见 [`revision`](Self::revision)。
-    revisions: HashMap<ChunkPos, u64, ChunkHasherBuilder>,
+    /// Registered positions. Columns are boxed (about 450 bytes each, so a
+    /// move copies one pointer). A released entry stays as a vacant slot whose
+    /// index goes to `free` for reuse, so other entries never change index.
+    entries: Vec<Entry>,
+    /// `entries` 里空着可以再用的下标。
+    free: Vec<u32>,
+    /// 坐标到 `entries` 下标。和区块表一样用便宜的哈希。
+    index: HashMap<ChunkPos, u32, ChunkHasherBuilder>,
+    /// 上一次查到的下标，见 [`Hint`]。
+    hint: Hint,
+    /// `true` = 无限超平坦（每个位置都算加载，没登记的读模板）。`false` = 已加载模式，
+    /// 只有 [`Entry::loaded`] 的位置有柱：别的位置段状态全 0、没有数据层、也不接受任何写入。
+    infinite: bool,
     /// `currentLowestY`：存过光照的最低区块段，只降不升。
     lowest_section: i32,
     /// `toRemove`：这一轮结束时要丢掉的段。
@@ -296,9 +407,6 @@ pub(crate) struct LightStorage {
     has_inconsistencies: bool,
     /// 发出去的最后一个版本号。
     last_revision: u64,
-    /// `None` = 无限超平坦（每个位置都存在）。`Some` = 已加载模式，
-    /// 集合外的位置没有柱：段状态全 0、没有数据层、也不接受任何写入。
-    loaded: Option<HashSet<ChunkPos, ChunkHasherBuilder>>,
     /// 世界高度（官方 `LayerLightSectionStorage` 拿 `LevelHeightAccessor`）。段号换算不用它：
     /// 柱里的数组按共用的段号框排；矮的维度不会往框里自己的范围外写，写入的地方都断言了。
     height: LevelHeight,
@@ -326,6 +434,12 @@ fn local(pos: BlockPos) -> (usize, usize, usize) {
     )
 }
 
+/// 没加载的位置读到的柱。
+fn empty_column() -> &'static LightColumn {
+    static EMPTY: std::sync::OnceLock<LightColumn> = std::sync::OnceLock::new();
+    EMPTY.get_or_init(LightColumn::empty)
+}
+
 impl LightStorage {
     /// `template` 是所有没写过的区块柱的样子，`lowest_section` 是它们存过的最低段，
     /// `height` 是世界高度，它的光照段必须都在段号框里（三个原版维度都在）。
@@ -344,8 +458,11 @@ impl LightStorage {
         Self {
             layer,
             template,
-            columns: HashMap::default(),
-            revisions: HashMap::default(),
+            entries: Vec::new(),
+            free: Vec::new(),
+            index: HashMap::default(),
+            hint: Hint::new(),
+            infinite: true,
             lowest_section,
             to_remove: BTreeSet::new(),
             affected: BTreeSet::new(),
@@ -353,7 +470,6 @@ impl LightStorage {
             changed: Vec::new(),
             has_inconsistencies: false,
             last_revision: 0,
-            loaded: None,
             height,
         }
     }
@@ -369,35 +485,141 @@ impl LightStorage {
         (min..min + self.height.light_section_count() as i32).contains(&section_y)
     }
 
+    /// 这个位置登记在哪一项，先看上一次查到的那一项和它的四个邻居，都不是才查表。
+    /// 引擎自己那一份用：传播时一格格查，几乎总落在上一次的柱或者它隔壁。
+    ///
+    /// The entry of this position: the last entry found and its four links
+    /// first, the table only when neither matches. For the engine's own copy,
+    /// whose lookups during propagation almost always land in the previous
+    /// column or next to it.
+    #[inline(always)]
+    fn find(&self, pos: ChunkPos) -> Option<usize> {
+        let hint = self.hint.get();
+        if let Some(entry) = self.entries.get(hint as usize) {
+            if entry.pos == pos {
+                return Some(hint as usize);
+            }
+            // 提示总指着活着的项，它的邻居链接是全的：隔壁没链接就是没登记。
+            // The hint always names a live entry with complete links: no link
+            // next door means nothing is registered there.
+            if let Some(side) = side_of(entry.pos, pos) {
+                let next = entry.neighbors[side];
+                if next == NONE {
+                    return None;
+                }
+                self.hint.set(next);
+                return Some(next as usize);
+            }
+        }
+        let found = self.index.get(&pos).copied()?;
+        self.hint.set(found);
+        Some(found as usize)
+    }
+
+    /// 同 [`find`](Self::find)，但只查表、不碰提示。给别人读的那一份会被好几条线程
+    /// 同时读，从那边来的查询走这里。
+    ///
+    /// Like [`find`](Self::find) through the table only, leaving the hint
+    /// alone; queries on the published copy, read by several threads at once,
+    /// come here.
+    #[inline]
+    fn find_quietly(&self, pos: ChunkPos) -> Option<usize> {
+        self.index.get(&pos).map(|&index| index as usize)
+    }
+
+    /// 这个位置的项，没登记过就新登记一项并和四个邻居互相连上。
+    fn entry_or_insert(&mut self, pos: ChunkPos) -> usize {
+        if let Some(index) = self.find(pos) {
+            return index;
+        }
+        let index = match self.free.pop() {
+            Some(index) => index as usize,
+            None => {
+                self.entries.push(Entry::VACANT);
+                self.entries.len() - 1
+            }
+        };
+        let id = u32::try_from(index).expect("光照柱的项数放得进 u32");
+        assert!(id != NONE, "光照柱的项数放得进 u32");
+        let mut neighbors = [NONE; 4];
+        for (side, (dx, dz)) in SIDES.into_iter().enumerate() {
+            let next = ChunkPos::new(pos.x.wrapping_add(dx), pos.z.wrapping_add(dz));
+            if let Some(&other) = self.index.get(&next) {
+                neighbors[side] = other;
+                self.entries[other as usize].neighbors[side ^ 1] = id;
+            }
+        }
+        self.entries[index] = Entry {
+            pos,
+            column: None,
+            revision: 0,
+            loaded: false,
+            neighbors,
+        };
+        self.index.insert(pos, id);
+        self.hint.set(id);
+        index
+    }
+
+    /// 收回一项：从表里去掉，四个邻居断开指向它的链接，下标留着以后再用。
+    fn release(&mut self, index: usize) {
+        let entry = mem::replace(&mut self.entries[index], Entry::VACANT);
+        self.index.remove(&entry.pos);
+        for (side, next) in entry.neighbors.into_iter().enumerate() {
+            if next != NONE {
+                self.entries[next as usize].neighbors[side ^ 1] = NONE;
+            }
+        }
+        if self.hint.get() as usize == index {
+            self.hint.set(NONE);
+        }
+        self.free.push(index as u32);
+    }
+
     /// 切到已加载模式：只有 `loaded` 里的坐标有柱。
     /// 无限模式传 `None`。已加载模式之外的位置读成 `EMPTY_COLUMN`。
     pub(crate) fn set_loaded(&mut self, loaded: Option<HashSet<ChunkPos, ChunkHasherBuilder>>) {
-        self.loaded = loaded;
+        for entry in &mut self.entries {
+            entry.loaded = false;
+        }
+        self.infinite = loaded.is_none();
+        for pos in loaded.into_iter().flatten() {
+            let index = self.entry_or_insert(pos);
+            self.entries[index].loaded = true;
+        }
+        let empty: Vec<usize> = self
+            .index
+            .values()
+            .map(|&index| index as usize)
+            .filter(|&index| self.entries[index].is_empty())
+            .collect();
+        for index in empty {
+            self.release(index);
+        }
     }
 
     /// 增量登记一个已加载位置，避免每次加载都克隆整张集合。
     pub(crate) fn add_loaded(&mut self, pos: ChunkPos) {
-        if let Some(set) = self.loaded.as_mut() {
-            set.insert(pos);
+        if !self.infinite {
+            let index = self.entry_or_insert(pos);
+            self.entries[index].loaded = true;
         }
     }
 
     /// 增量注销一个已加载位置，并把它的光照柱真的删掉。
     pub(crate) fn remove_loaded(&mut self, pos: ChunkPos) {
-        if let Some(set) = self.loaded.as_mut() {
-            set.remove(&pos);
+        if let Some(index) = self.find(pos) {
+            self.release(index);
         }
-        self.columns.remove(&pos);
-        self.revisions.remove(&pos);
     }
 
     /// 这个位置在这层光照里有没有柱。无限模式恒为真（没写过的柱读模板）。
     /// 已加载模式下集合外恒为假，集合内按有没有存过自己的一份算。
     pub(crate) fn has_column(&self, pos: ChunkPos) -> bool {
-        match &self.loaded {
-            None => true,
-            Some(set) => set.contains(&pos),
-        }
+        self.infinite
+            || self
+                .find_quietly(pos)
+                .is_some_and(|index| self.entries[index].loaded)
     }
 
     pub(crate) fn layer_kind(&self) -> LightLayer {
@@ -405,33 +627,59 @@ impl LightStorage {
     }
 
     fn is_loaded(&self, pos: ChunkPos) -> bool {
-        self.loaded.as_ref().is_none_or(|set| set.contains(&pos))
+        self.infinite
+            || self
+                .find(pos)
+                .is_some_and(|index| self.entries[index].loaded)
     }
 
-    fn column(&self, pos: ChunkPos) -> &LightColumn {
-        if !self.is_loaded(pos) {
-            static EMPTY: std::sync::OnceLock<LightColumn> = std::sync::OnceLock::new();
-            return EMPTY.get_or_init(LightColumn::empty);
+    /// 按查到的项给出这个位置读到的柱：没加载的是空柱，加载了而没有自己一份的是模板。
+    #[inline(always)]
+    fn column_of(&self, found: Option<usize>) -> &LightColumn {
+        match found {
+            Some(index) => {
+                let entry = &self.entries[index];
+                if self.infinite || entry.loaded {
+                    entry.column.as_deref().unwrap_or(&self.template)
+                } else {
+                    empty_column()
+                }
+            }
+            None if self.infinite => &self.template,
+            None => empty_column(),
         }
-        self.columns
-            .get(&pos)
-            .map_or(&self.template, |column| column)
+    }
+
+    #[inline(always)]
+    fn column(&self, pos: ChunkPos) -> &LightColumn {
+        self.column_of(self.find(pos))
+    }
+
+    /// 同 [`column`](Self::column)，不碰提示（见 [`find_quietly`](Self::find_quietly)）。
+    fn column_quietly(&self, pos: ChunkPos) -> &LightColumn {
+        self.column_of(self.find_quietly(pos))
+    }
+
+    /// 这个位置自己的一份柱，没有的话先从模板复制。
+    fn own_column(&mut self, index: usize) -> &mut LightColumn {
+        let template = &self.template;
+        self.entries[index]
+            .column
+            .get_or_insert_with(|| Box::new(template.clone()))
     }
 
     /// 要写这个区块柱了，没有自己一份的话先从模板复制。所有写都经过这里，每次换一个新的版本号。
     /// 已加载模式下没加载的位置不能通过这里建柱（调用方先问 `is_loaded`）。
     fn column_mut(&mut self, pos: ChunkPos) -> &mut LightColumn {
         debug_assert!(self.is_loaded(pos), "没加载的位置不该写入光照柱");
-        self.assign_revision(pos);
-        let template = &self.template;
-        self.columns
-            .entry(pos)
-            .or_insert_with(|| Box::new(template.clone()))
+        let index = self.assign_revision(pos);
+        self.own_column(index)
     }
 
     /// 这个区块柱写过，内容可能和模板不同。
     pub(crate) fn is_materialized(&self, pos: ChunkPos) -> bool {
-        self.columns.contains_key(&pos)
+        self.find_quietly(pos)
+            .is_some_and(|index| self.entries[index].column.is_some())
     }
 
     /// 这个区块柱的版本号。每写一次都换成没用过的新值，没写过的柱是 0，
@@ -440,14 +688,15 @@ impl LightStorage {
     /// 不看受影响的段：一轮结束时丢掉的段不算受影响，区块包里却少了它们。
     /// 别人读的那一份只在 [`publish`](Self::publish) 时被写，所以它的版本号跟着发布走。
     pub(crate) fn revision(&self, pos: ChunkPos) -> u64 {
-        self.revisions.get(&pos).copied().unwrap_or_default()
+        self.find_quietly(pos)
+            .map_or(0, |index| self.entries[index].revision)
     }
 
     /// 复制一个区块柱的光照，算模板的时候用。复制出来的不带“变过”的记号。
     pub(crate) fn column_at(&self, pos: ChunkPos) -> LightColumn {
         LightColumn {
             changed: 0,
-            ..self.column(pos).clone()
+            ..self.column_quietly(pos).clone()
         }
     }
 
@@ -458,21 +707,29 @@ impl LightStorage {
 
     /// 这一柱的 26 个段状态，给测试核对登记/注销用。
     pub(crate) fn states_at(&self, pos: ChunkPos) -> [u8; LIGHT_SECTION_COUNT] {
-        self.column(pos).states
+        self.column_quietly(pos).states
     }
 
     /// 每个有柱的位置，状态非 0 的段都存着数据层（测试用）。
     #[cfg(test)]
     pub(crate) fn debug_states_have_layers(&self) -> bool {
-        self.columns.iter().all(|(_, column)| {
-            (0..LIGHT_SECTION_COUNT)
-                .all(|slot| column.states[slot] == 0 || column.layers[slot].is_some())
-        })
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.column.as_deref())
+            .all(|column| {
+                (0..LIGHT_SECTION_COUNT)
+                    .all(|slot| column.states[slot] == 0 || column.layers[slot].is_some())
+            })
     }
 
     /// `getDataLayer`：这一段存的光照，没存时是 `None`。
     pub(crate) fn layer(&self, section: SectionPos) -> Option<&DataLayer> {
         self.column(section.chunk()).layer(section.y)
+    }
+
+    /// 同 [`layer`](Self::layer)，给别人读的那一份用，不碰提示。
+    pub(crate) fn layer_quietly(&self, section: SectionPos) -> Option<&DataLayer> {
+        self.column_quietly(section.chunk()).layer(section.y)
     }
 
     /// `storingLightForSection`。
@@ -533,12 +790,11 @@ impl LightStorage {
             "段 {} 在世界的光照段外",
             section.y
         );
-        self.assign_revision(section.chunk());
+        let index = self.assign_revision(section.chunk());
         let template = &self.template;
-        let column = self
-            .columns
-            .entry(section.chunk())
-            .or_insert_with(|| Box::new(template.clone()));
+        let column = self.entries[index]
+            .column
+            .get_or_insert_with(|| Box::new(template.clone()));
         if column.changed & (1 << slot) == 0 {
             column.changed |= 1 << slot;
             self.changed.push(section);
@@ -551,8 +807,8 @@ impl LightStorage {
         for section in mem::take(&mut self.changed) {
             let slot = slot(section.y).expect("记下的段都在光照的高度范围里");
             let column = self
-                .columns
-                .get_mut(&section.chunk())
+                .find(section.chunk())
+                .and_then(|index| self.entries[index].column.as_deref_mut())
                 .expect("记下的段所在的区块柱已经有了自己的一份");
             column.changed &= !(1 << slot);
             visible.column_mut(section.chunk()).layers[slot] = column.layers[slot].clone();
@@ -623,11 +879,8 @@ impl LightStorage {
         if !(0..LIGHT_SECTION_COUNT).any(|slot| missing(current, slot)) {
             if current.states != states {
                 // 只有计数变了：存着的光照数据一段没动，区块包不变，不换版本号。
-                let template = &self.template;
-                self.columns
-                    .entry(pos)
-                    .or_insert_with(|| Box::new(template.clone()))
-                    .states = states;
+                let index = self.entry_or_insert(pos);
+                self.own_column(index).states = states;
             }
             return;
         }
@@ -817,10 +1070,10 @@ impl LightStorage {
     /// 只在光照全部算完时调用：这时一轮一清的登记簿都是空的，柱里也没有没发布的段。
     pub(crate) fn take_column(&mut self, pos: ChunkPos) -> LightColumn {
         debug_assert!(self.is_settled(pos), "只在光照全部算完时搬走区块柱");
-        let mut column = self
-            .columns
-            .remove(&pos)
-            .map_or_else(|| self.template.clone(), |column| *column);
+        let own = self
+            .find(pos)
+            .and_then(|index| self.entries[index].column.take());
+        let mut column = own.map_or_else(|| self.template.clone(), |column| *column);
         column.changed = 0;
         self.assign_revision(pos);
         column
@@ -829,7 +1082,8 @@ impl LightStorage {
     /// 放进一个区块柱，换上这个存储里从没用过的版本号。引擎和给别人读的那份各放一份。
     pub(crate) fn insert_column(&mut self, pos: ChunkPos, column: &LightColumn) {
         debug_assert!(column.changed == 0, "放进来的柱没有没发布的段");
-        self.columns.insert(pos, Box::new(column.clone()));
+        let index = self.entry_or_insert(pos);
+        self.entries[index].column = Some(Box::new(column.clone()));
         self.lowest_section = self.lowest_section.min(column.lowest_stored_section());
         self.assign_revision(pos);
     }
@@ -848,12 +1102,15 @@ impl LightStorage {
     /// both sides; it only decreases and a merge takes the minimum.
     pub(crate) fn split_off(&mut self, chunks: &BTreeSet<ChunkPos>) -> Self {
         // 先按要搬的个数留好位置，免得一边搬一边扩表重排。
-        let capacity = chunks.len().min(self.columns.len());
+        let capacity = chunks.len().min(self.index.len());
         let mut out = Self {
             layer: self.layer,
             template: self.template.clone(),
-            columns: HashMap::with_capacity_and_hasher(capacity, Default::default()),
-            revisions: HashMap::with_capacity_and_hasher(capacity, Default::default()),
+            entries: Vec::with_capacity(capacity),
+            free: Vec::new(),
+            index: HashMap::with_capacity_and_hasher(capacity, Default::default()),
+            hint: Hint::new(),
+            infinite: self.infinite,
             lowest_section: self.lowest_section,
             to_remove: BTreeSet::new(),
             affected: BTreeSet::new(),
@@ -861,23 +1118,23 @@ impl LightStorage {
             changed: Vec::new(),
             has_inconsistencies: self.has_inconsistencies,
             last_revision: self.last_revision,
-            loaded: self.loaded.as_ref().map(|set| {
-                HashSet::with_capacity_and_hasher(chunks.len().min(set.len()), Default::default())
-            }),
             height: self.height,
         };
         for &pos in chunks {
-            if let Some(column) = self.columns.remove(&pos) {
-                out.columns.insert(pos, column);
+            let Some(index) = self.find_quietly(pos) else {
+                continue;
+            };
+            let entry = &mut self.entries[index];
+            let (column, revision, loaded) = (entry.column.take(), entry.revision, entry.loaded);
+            self.release(index);
+            if column.is_none() && revision == 0 && !loaded {
+                continue;
             }
-            if let Some(revision) = self.revisions.remove(&pos) {
-                out.revisions.insert(pos, revision);
-            }
-            if let (Some(from), Some(to)) = (self.loaded.as_mut(), out.loaded.as_mut())
-                && from.remove(&pos)
-            {
-                to.insert(pos);
-            }
+            let moved = out.entry_or_insert(pos);
+            let target = &mut out.entries[moved];
+            target.column = column;
+            target.revision = revision;
+            target.loaded = loaded;
         }
         // 一轮一清的登记簿在光照算完时都是空的；保险起见也按区块分开。
         let inside = |section: &SectionPos| chunks.contains(&section.chunk());
@@ -899,10 +1156,30 @@ impl LightStorage {
     pub(crate) fn absorb(&mut self, other: Self) {
         debug_assert_eq!(self.layer, other.layer);
         debug_assert_eq!(self.height, other.height, "不同维度的光照不能合并");
-        self.columns.extend(other.columns);
-        self.revisions.extend(other.revisions);
-        if let (Some(into), Some(from)) = (self.loaded.as_mut(), other.loaded) {
-            into.extend(from);
+        let Self {
+            mut entries,
+            index,
+            infinite: other_infinite,
+            ..
+        } = other;
+        for (pos, from) in index {
+            let entry = mem::replace(&mut entries[from as usize], Entry::VACANT);
+            if entry.is_empty() {
+                continue;
+            }
+            let into = self.entry_or_insert(pos);
+            let target = &mut self.entries[into];
+            if entry.column.is_some() {
+                target.column = entry.column;
+            }
+            if entry.revision != 0 {
+                target.revision = entry.revision;
+            }
+            // 已加载登记只在两边都是已加载模式时并过来。
+            // Loaded marks merge only when both sides are in loaded mode.
+            if !self.infinite && !other_infinite && entry.loaded {
+                target.loaded = true;
+            }
         }
         self.lowest_section = self.lowest_section.min(other.lowest_section);
         self.last_revision = self.last_revision.max(other.last_revision);
@@ -924,10 +1201,12 @@ impl LightStorage {
             && !self.has_inconsistencies
     }
 
-    /// 给这个区块柱记下一个从没用过的版本号。
-    fn assign_revision(&mut self, pos: ChunkPos) {
+    /// 给这个区块柱记下一个从没用过的版本号，返回它的项。
+    fn assign_revision(&mut self, pos: ChunkPos) -> usize {
+        let index = self.entry_or_insert(pos);
         self.last_revision += 1;
-        self.revisions.insert(pos, self.last_revision);
+        self.entries[index].revision = self.last_revision;
+        index
     }
 
     /// `hasLightDataAtOrBelow`。
@@ -945,7 +1224,7 @@ impl LightStorage {
     pub(crate) fn light_value(&self, pos: BlockPos) -> u8 {
         let section = SectionPos::of(pos);
         let (x, y, z) = local(pos);
-        self.column(section.chunk())
+        self.column_quietly(section.chunk())
             .light_value(self.layer, section.y, x, y, z)
     }
 }
@@ -1208,5 +1487,171 @@ mod tests {
         }
         storage.set_stored_level(BlockPos::new(5, -60, 5), 1);
         assert_eq!(storage.take_affected(), BTreeSet::from([ORIGIN]));
+    }
+
+    /// 每一项的四个邻居链接都和坐标表一致，提示指着活着的项（或者空）。
+    fn links_match_table(storage: &LightStorage) {
+        for (&pos, &index) in &storage.index {
+            let entry = &storage.entries[index as usize];
+            assert_eq!(entry.pos, pos, "表里的下标指着别的位置");
+            for (side, (dx, dz)) in SIDES.into_iter().enumerate() {
+                let next = ChunkPos::new(pos.x + dx, pos.z + dz);
+                let expected = storage.index.get(&next).copied().unwrap_or(NONE);
+                assert_eq!(
+                    entry.neighbors[side], expected,
+                    "{pos:?} 的第 {side} 个邻居"
+                );
+            }
+        }
+        for &free in &storage.free {
+            let entry = &storage.entries[free as usize];
+            assert!(
+                entry.is_empty() && entry.neighbors == [NONE; 4],
+                "收回的项还连着"
+            );
+        }
+        let hint = storage.hint.get();
+        assert!(
+            hint == NONE || storage.index.get(&storage.entries[hint as usize].pos) == Some(&hint),
+            "提示指着收回的项"
+        );
+    }
+
+    /// 按提示和邻居链接查到的柱，和只查表查到的是同一份；`has_column` 和登记的一致。
+    /// 走的顺序里有隔壁、隔一格和跳回去，三种查法都走到。
+    fn reads_match_table(storage: &LightStorage, loaded: &HashSet<ChunkPos>) {
+        let mut walk: Vec<ChunkPos> = Vec::new();
+        for x in -5..=5 {
+            for z in -5..=5 {
+                walk.push(ChunkPos::new(x, z));
+            }
+        }
+        let backwards: Vec<ChunkPos> = walk.iter().rev().copied().collect();
+        let skipping: Vec<ChunkPos> = walk.iter().step_by(3).copied().collect();
+        for pos in walk.into_iter().chain(backwards).chain(skipping) {
+            assert!(
+                std::ptr::eq(storage.column(pos), storage.column_quietly(pos)),
+                "{pos:?} 按链接和按表读到的柱不同"
+            );
+            assert_eq!(storage.is_loaded(pos), loaded.contains(&pos), "{pos:?}");
+            assert_eq!(storage.has_column(pos), loaded.contains(&pos), "{pos:?}");
+            if !loaded.contains(&pos) {
+                assert!(
+                    std::ptr::eq(storage.column(pos), empty_column()),
+                    "{pos:?} 没加载却读到了柱"
+                );
+            }
+        }
+    }
+
+    /// 区块柱按数组下标存、邻居按链接走：登记、注销、写、搬走放回、拆岛合岛以后，
+    /// 链接和坐标表处处一致，按链接读和按表读一样，没加载的位置读成空柱。引擎那份和
+    /// 给别人读的那份一起改，每次写完都像一轮光照算完那样收尾、发布。
+    #[test]
+    fn neighbour_links_follow_every_change_of_the_registered_columns() {
+        let mut storage = sky();
+        let mut visible = sky();
+        storage.set_loaded(Some(HashSet::default()));
+        visible.set_loaded(Some(HashSet::default()));
+        let mut loaded = HashSet::new();
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound) as i32
+        };
+        for step in 0..3000 {
+            let pos = ChunkPos::new(next(9) - 4, next(9) - 4);
+            match next(8) {
+                0..=2 => {
+                    storage.add_loaded(pos);
+                    visible.add_loaded(pos);
+                    loaded.insert(pos);
+                }
+                3 => {
+                    storage.remove_loaded(pos);
+                    visible.remove_loaded(pos);
+                    loaded.remove(&pos);
+                }
+                4 | 5 if loaded.contains(&pos) => {
+                    // 一段有了方块又空掉（邻居计数加一再减一），再开关这一列的光照：
+                    // 段和柱的两种写法都走到，每次写完像一轮算完那样收尾、发布。
+                    // A section gains blocks and empties again (neighbour counts up
+                    // and back down), then the column's light is toggled: both the
+                    // section and the column write paths, each settled and published.
+                    let section = SectionPos::new(pos.x, next(4) - 2, pos.z);
+                    for empty in [false, true] {
+                        storage.update_section_status(section, empty);
+                        storage.mark_new_inconsistencies();
+                        storage.take_affected();
+                        storage.publish(&mut visible);
+                    }
+                    storage.set_light_enabled(pos, next(2) == 0);
+                }
+                6 => {
+                    // 拆出几柱再并回来：两边的链接各自完整，并回来以后和原来一样读。
+                    let chunks: BTreeSet<ChunkPos> = (0..4)
+                        .map(|_| ChunkPos::new(next(9) - 4, next(9) - 4))
+                        .collect();
+                    let part = storage.split_off(&chunks);
+                    let shown = visible.split_off(&chunks);
+                    let moved: HashSet<ChunkPos> = loaded
+                        .iter()
+                        .filter(|pos| chunks.contains(pos))
+                        .copied()
+                        .collect();
+                    let kept: HashSet<ChunkPos> = loaded.difference(&moved).copied().collect();
+                    for (side, expected) in [(&part, &moved), (&shown, &moved), (&storage, &kept)] {
+                        links_match_table(side);
+                        reads_match_table(side, expected);
+                    }
+                    storage.absorb(part);
+                    visible.absorb(shown);
+                }
+                7 if loaded.contains(&pos) => {
+                    let column = storage.take_column(pos);
+                    links_match_table(&storage);
+                    storage.insert_column(pos, &column);
+                }
+                _ => {}
+            }
+            for side in [&storage, &visible] {
+                links_match_table(side);
+                reads_match_table(side, &loaded);
+            }
+            if step % 500 == 499 {
+                // 换一整张已加载集合：没加载又没写过的项收回，剩下的照样连着。
+                loaded.retain(|pos| (pos.x + pos.z) % 2 == 0);
+                storage.set_loaded(Some(loaded.iter().copied().collect()));
+                visible.set_loaded(Some(loaded.iter().copied().collect()));
+                for side in [&storage, &visible] {
+                    links_match_table(side);
+                    reads_match_table(side, &loaded);
+                }
+            }
+        }
+    }
+
+    /// 无限模式下没登记的位置读模板；登记过、写过的读自己那一份，邻居照样按链接走。
+    #[test]
+    fn infinite_mode_reads_the_template_between_written_columns() {
+        let mut storage = sky();
+        for x in [-1, 0, 2] {
+            storage.update_section_status(SectionPos::new(x, -4, 0), false);
+        }
+        links_match_table(&storage);
+        for x in -3..=3 {
+            let pos = ChunkPos::new(x, 0);
+            assert!(std::ptr::eq(
+                storage.column(pos),
+                storage.column_quietly(pos)
+            ));
+            let written = [-2, -1, 0, 1, 2, 3].contains(&x);
+            assert_eq!(storage.is_materialized(pos), written, "{x}");
+            if !written {
+                assert!(std::ptr::eq(storage.column(pos), &storage.template));
+            }
+        }
     }
 }
