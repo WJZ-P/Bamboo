@@ -13,6 +13,7 @@ use mc_bamboo_core::{BlockPos, Vec3};
 use mc_bamboo_data::{blocks, items};
 use mc_bamboo_protocol::{
     item::ItemStack,
+    merchant::{ItemCost, MerchantOffer},
     packet::play::{EquipmentSlot, GameMode},
 };
 use std::{
@@ -22,7 +23,7 @@ use std::{
 
 static GROUP: AtomicU64 = AtomicU64::new(2);
 static EVENTS: [AtomicU64; KINDS.len()] = [const { AtomicU64::new(0) }; KINDS.len()];
-const KINDS: [u16; 17] = [
+const KINDS: [u16; 21] = [
     abi::ENTITY_POTION_EFFECT,
     abi::ENTITY_KNOCKBACK,
     abi::ENTITY_DROP_ITEM,
@@ -40,6 +41,10 @@ const KINDS: [u16; 17] = [
     abi::ENTITY_TOGGLE_SWIM,
     abi::ENTITY_TAME,
     abi::ENTITY_TOGGLE_GLIDE,
+    abi::PIGLIN_BARTER,
+    abi::VILLAGER_CAREER_CHANGE,
+    abi::VILLAGER_ACQUIRE_TRADE,
+    abi::VILLAGER_REPLENISH_TRADE,
 ];
 static STATS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
 struct Listen;
@@ -51,6 +56,7 @@ impl Plugin for Listen {
             6 => 7..9,
             7 => 9..12,
             8 => 12..17,
+            9 => 17..21,
             _ => 0..0,
         };
         if !group.is_empty() {
@@ -178,6 +184,96 @@ pub(super) fn harvest(at: Vec3) -> [Entity; 3] {
     [bottle, rocket, slime]
 }
 
+pub(super) fn barterer(at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(MobType::Piglin, at);
+    e.with_mob(|_, m| {
+        m.persistence_required = true;
+        m.piglin.immune_to_zombification = true;
+        m.equipment
+            .set(EquipmentSlot::OffHand, ItemStack::new(items::GOLD_INGOT, 1));
+    });
+    e
+}
+
+fn librarian(at: Vec3) -> Entity {
+    let mut e = Entity::by_mob_type(MobType::Villager, at);
+    e.with_mob(|_, m| {
+        m.persistence_required = true;
+        m.villager.set_profession(
+            mc_bamboo_data::villager::profession_id("minecraft:librarian").unwrap(),
+        );
+    });
+    e
+}
+
+// 没有工作站的一级图书管理员，下一刻就会失业。
+// A novice librarian without a workstation loses the job on its next tick.
+pub(super) fn apprentice(at: Vec3) -> Entity {
+    librarian(at)
+}
+
+pub(super) fn offer(uses: i32) -> MerchantOffer {
+    MerchantOffer {
+        base_cost_a: ItemCost::new(items::EMERALD, 1),
+        cost_b: None,
+        result: ItemStack::new(items::APPLE, 1),
+        uses,
+        max_uses: 12,
+        reward_exp: true,
+        special_price_diff: 0,
+        demand: 0,
+        price_multiplier: 0.0,
+        xp: 1,
+    }
+}
+
+// 四面围住的隔间，南侧脚边是一座已被占用的讲台。
+// A walled cell whose south side holds a claimed lectern.
+pub(super) fn stall(r: &mut crate::region::Region, cell: BlockPos) {
+    for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        for dy in 0..2 {
+            r.chunks.set_block(cell.offset(dx, dy, dz), blocks::STONE);
+        }
+    }
+    let site = cell.offset(0, 0, 1);
+    r.chunks.set_block(site, blocks::LECTERN);
+    r.poi
+        .add(site, mc_bamboo_data::poi::poi_type_id("librarian").unwrap());
+    assert!(r.poi.take(|_| true, |_, p| p == site, site, 1).is_some());
+}
+
+pub(super) fn clerk(cell: BlockPos, offers: Option<Vec<MerchantOffer>>) -> Entity {
+    use mc_bamboo_blocks::entity::mob::brain::memory::{MemoryType, MemoryValue};
+    let mut e = librarian(Vec3::new(
+        f64::from(cell.x) + 0.5,
+        f64::from(cell.y),
+        f64::from(cell.z) + 0.5,
+    ));
+    e.with_mob(|_, m| {
+        m.villager.xp = 1;
+        m.villager.offers = offers;
+        m.brain.as_mut().unwrap().memories.set(
+            MemoryType::JobSite,
+            MemoryValue::GlobalPos(mc_bamboo_protocol::components::value::GlobalPos {
+                dimension: mc_bamboo_core::DimId::Overworld.key().into(),
+                pos: cell.offset(0, 0, 1),
+            }),
+        );
+    });
+    e
+}
+
+// 村民的工作时段。 / Villager work hours.
+pub(super) fn work_hours(h: &mut Harness) {
+    h.world
+        .master
+        .global
+        .clock_named_mut("minecraft:overworld")
+        .unwrap()
+        .set_total_ticks(3000);
+    h.world.publish_global();
+}
+
 fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
     let r = h.player_region(client);
     let p = r.players[&client.id].position();
@@ -205,6 +301,28 @@ fn wave(h: &mut Harness, client: &Client, t: usize, scene: &str) {
         r.entities.with_mut(father, |e: &mut Entity| {
             e.kind.mob_mut().unwrap().pending_breed = Some(mother)
         });
+    }
+    if scene == "trade" && t.is_multiple_of(5) {
+        // 一只拿着金锭的猪灵、一名没有工作站的图书管理员，再轮流换掉一间隔间里的村民。
+        // A piglin holding gold, a librarian without a workstation and one stall clerk replaced in turn.
+        let at = p.add(Vec3::new(6., 0., 18.));
+        r.entities.spawn(barterer(at));
+        r.entities.spawn(apprentice(at.add(Vec3::new(2., 0., 0.))));
+        let slot = (t / 5 % 8) as i32;
+        let cell = BlockPos::containing(at).offset(3 * (slot % 4), 0, 4 + 4 * (slot / 4));
+        if t < 40 {
+            stall(r, cell);
+        }
+        let old = r
+            .entities
+            .iter()
+            .find(|e| e.kind.mob().is_some() && BlockPos::containing(e.position) == cell)
+            .map(|e| e.id);
+        if let Some(uid) = old {
+            r.entities.remove(uid);
+        }
+        let offers = (slot < 4).then(|| vec![offer(3), offer(0)]);
+        r.entities.spawn(clerk(cell, offers));
     }
     // 仅补入刷怪塔落地前的最后一段。 / Start tower victims on the final drop.
     for j in 0..4 {
@@ -299,9 +417,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
     let islands = if scene == "four" { 4 } else { 1 };
     let mix = matches!(
         scene,
-        "combat" | "survival" | "blast" | "drops" | "harvest" | "pets"
+        "combat" | "survival" | "blast" | "drops" | "harvest" | "pets" | "trade"
     );
-    assert!((1..=8).contains(&mode));
+    assert!((1..=9).contains(&mode));
     let island_threads = crate::island::recommended_island_threads();
     let entity_threads = crate::world::recommended_entity_threads();
     assert!(island_threads > 0 && entity_threads > 1);
@@ -331,13 +449,17 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
         GROUP.store(u64::from(mode), Relaxed);
         super::install_fixture(&mut h, bamboo_plugin_v1);
     }
-    h.world
-        .master
-        .global
-        .clock_named_mut("minecraft:overworld")
-        .unwrap()
-        .set_total_ticks(18000);
-    h.world.publish_global();
+    if scene == "trade" {
+        work_hours(&mut h);
+    } else {
+        h.world
+            .master
+            .global
+            .clock_named_mut("minecraft:overworld")
+            .unwrap()
+            .set_total_ticks(18000);
+        h.world.publish_global();
+    }
     let clients: Vec<_> = (0..islands)
         .map(|i| {
             let c = h.join_and_settle(&format!("Bench{i}"));
@@ -348,7 +470,9 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
             c
         })
         .collect();
-    for _ in 0..20 {
+    // 讲台的工作冷却从零刻算起，交易场景先空转过这一段。
+    // The workstation cooldown counts from tick zero, so the trade scene idles past it first.
+    for _ in 0..if scene == "trade" { 320 } else { 20 } {
         h.tick();
     }
     let ids: std::collections::BTreeSet<_> = clients
@@ -490,6 +614,7 @@ fn sample(scene: &str, mode: u8, warm: usize, ticks: usize, export: bool) -> Sna
                 6 => 7..9,
                 7 if scene == "harvest" => 9..12,
                 8 if scene == "pets" => 12..15,
+                9 if scene == "trade" => 17..21,
                 _ => 0..0,
             };
             for i in required {
@@ -570,6 +695,7 @@ fn ordered_damage_world_exports() {
     match group {
         7 => scenes.push("harvest"),
         8 => scenes.push("pets"),
+        9 => scenes.push("trade"),
         _ => {}
     }
     for scene in scenes {

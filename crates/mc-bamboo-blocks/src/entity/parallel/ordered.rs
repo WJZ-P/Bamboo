@@ -8,6 +8,7 @@ use crate::entity::{
     mob::{DamageSource, effects::EffectInstance},
 };
 use mc_bamboo_core::{BlockPos, Direction, Hand, Vec3};
+use mc_bamboo_protocol::merchant::MerchantOffer;
 use parking_lot::{Condvar, Mutex};
 use std::{
     cell::RefCell,
@@ -29,6 +30,9 @@ enum Decision {
     Tame(Option<EntityUid>, [u8; 16]),
     Unleash(Option<EntityUid>, UnleashReason),
     Swim(bool),
+    Career(i32, i32),
+    // 补货很少发生，报价整份复制。 / Restocks are rare, so the offer is copied whole.
+    Replenish(Box<MerchantOffer>),
     Prime(f32, bool),
     Combust(CombustCause, Option<EntityUid>, i32),
     Apply(Option<EffectInstance>, EffectInstance),
@@ -55,6 +59,8 @@ impl Decision {
             EntityEvent::Tame(player, owner) => Self::Tame(player, owner),
             EntityEvent::Unleash(holder, reason) => Self::Unleash(holder, reason),
             EntityEvent::Swim(enabled) => Self::Swim(enabled),
+            EntityEvent::Career(previous, proposed) => Self::Career(previous, proposed),
+            EntityEvent::Replenish(offer) => Self::Replenish(Box::new(offer.clone())),
             EntityEvent::ExplosionPrime(power, fire) => Self::Prime(power, fire),
             EntityEvent::Combust(cause, source, ticks) => Self::Combust(cause, source, ticks),
             EntityEvent::Potion(change) => match change {
@@ -79,6 +85,8 @@ impl Decision {
             Self::Tame(player, owner) => EntityEvent::Tame(*player, *owner),
             Self::Unleash(holder, reason) => EntityEvent::Unleash(*holder, *reason),
             Self::Swim(enabled) => EntityEvent::Swim(*enabled),
+            Self::Career(previous, proposed) => EntityEvent::Career(*previous, *proposed),
+            Self::Replenish(offer) => EntityEvent::Replenish(offer),
             Self::Prime(power, fire) => EntityEvent::ExplosionPrime(*power, *fire),
             Self::Combust(cause, source, ticks) => EntityEvent::Combust(*cause, *source, *ticks),
             Self::Apply(old, new) => EntityEvent::Potion(PotionChange::Apply(old.as_ref(), new)),

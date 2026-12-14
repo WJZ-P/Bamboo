@@ -409,7 +409,9 @@ pub const ORDERED_COMPUTE: u64 = HURT
     | SPLIT
     | TAME
     | UNLEASH
-    | SWIM;
+    | SWIM
+    | CAREER
+    | REPLENISH;
 
 pub(crate) const DAMAGE_EVENTS: u64 =
     SPAWN | HURT | DEATH | TARGET | RESURRECT | COMBUST | POTION | KNOCKBACK | DROP_ITEM | REST;

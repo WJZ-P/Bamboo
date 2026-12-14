@@ -896,3 +896,226 @@ mod taming {
         );
     }
 }
+
+mod trade {
+    use super::{super::super::damage_bench as bench, *};
+    use mc_bamboo_blocks::entity::EntityKind;
+    use mc_bamboo_core::BlockPos;
+
+    listener!(
+        PIGLIN_BARTER,
+        VILLAGER_CAREER_CHANGE,
+        VILLAGER_ACQUIRE_TRADE,
+        VILLAGER_REPLENISH_TRADE
+    );
+
+    pub(super) fn inspect(_: Api, e: &Event<'_>) -> (abi::EntitySubject, i32, bool) {
+        match e.data {
+            EventData::PiglinBarter(x) => (x.subject, x.stacks, true),
+            EventData::VillagerCareerChange(x) => (x.subject, x.previous * 100 + x.proposed, true),
+            EventData::VillagerAcquireTrade(x) => {
+                assert!(x.uses == 0 && x.max_uses > 0 && x.count > 0);
+                (x.subject, x.result, true)
+            }
+            EventData::VillagerReplenishTrade(x) => {
+                assert_eq!(
+                    (x.cost, x.result, x.count, x.max_uses),
+                    (items::EMERALD, items::APPLE, 1, 12)
+                );
+                (x.subject, x.uses, true)
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        run(h, workers, mode, trace, true);
+    }
+
+    pub(super) fn run(
+        h: &mut Harness,
+        workers: usize,
+        mode: Mode,
+        trace: &Mutex<Vec<Record>>,
+        compute: bool,
+    ) {
+        bench::work_hours(h);
+        let r = h.region();
+        r.start_clock(crate::global::GameTime(1000));
+        let librarian = mc_bamboo_data::villager::profession_id("minecraft:librarian").unwrap();
+        let none = mc_bamboo_data::villager::profession_id("minecraft:none").unwrap();
+        let barterers = (0..8)
+            .map(|i| {
+                r.entities
+                    .spawn(bench::barterer(Vec3::new(1.5 + f64::from(i), -60., 1.5)))
+            })
+            .collect::<Vec<_>>();
+        let apprentices = (0..8)
+            .map(|i| {
+                r.entities
+                    .spawn(bench::apprentice(Vec3::new(1.5 + f64::from(i), -60., 3.5)))
+            })
+            .collect::<Vec<_>>();
+        let cell = |i: i32| BlockPos::new(2 + 3 * (i % 4), -60, 7 + 4 * (i / 4));
+        let mut clerk = |i, offers| {
+            bench::stall(r, cell(i));
+            r.entities.spawn(bench::clerk(cell(i), offers))
+        };
+        let stocked = (0..4)
+            .map(|i| clerk(i, Some(vec![bench::offer(3), bench::offer(0)])))
+            .collect::<Vec<_>>();
+        let fresh = (4..8).map(|i| clerk(i, None)).collect::<Vec<_>>();
+        let veto = mode == Mode::Veto;
+        let tick = |r: &mut crate::region::Region| {
+            r.advance_tick();
+            r.block_ticks.set_time(r.tick.game_time());
+            assert_eq!(run_entity_ticks_with_mode(workers, r, None).1, workers == 0);
+        };
+        tick(r);
+        for &uid in &barterers {
+            let e = r.entities.get(uid).unwrap();
+            assert!(
+                e.kind
+                    .mob()
+                    .unwrap()
+                    .equipment
+                    .get(EquipmentSlot::OffHand)
+                    .is_empty()
+            );
+        }
+        let thrown = r
+            .entities
+            .iter()
+            .filter(|e| matches!(e.kind, EntityKind::Item(_)))
+            .count();
+        for &uid in &apprentices {
+            let e = r.entities.get(uid).unwrap();
+            let kept = veto && compute;
+            assert_eq!(
+                e.kind.mob().unwrap().villager.profession,
+                if kept { librarian } else { none },
+                "{uid}"
+            );
+        }
+        let of = |kind| {
+            trace
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.0 == kind)
+                .map(|e| (e.1 as i32 - 1, e.2))
+                .collect::<Vec<_>>()
+        };
+        if matches!(mode, Mode::Check | Mode::Veto) {
+            let bartered = of(abi::PIGLIN_BARTER);
+            assert_eq!(bartered.iter().map(|e| e.0).collect::<Vec<_>>(), barterers);
+            let stacks = bartered.iter().map(|e| e.1).sum::<i32>();
+            assert!(stacks >= 8);
+            assert_eq!(thrown as i32, if veto { 0 } else { stacks });
+            let expected = if compute {
+                apprentices
+                    .iter()
+                    .map(|&uid| (uid, librarian * 100 + none))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            assert_eq!(of(abi::VILLAGER_CAREER_CHANGE), expected);
+        } else {
+            assert!(thrown >= 8);
+        }
+        let mut ticks = 0;
+        loop {
+            let done = stocked.iter().chain(&fresh).all(|&uid| {
+                let e = r.entities.get(uid).unwrap();
+                let v = &e.kind.mob().unwrap().villager;
+                v.offers.is_some() && (v.restocks_today == 1 || fresh.contains(&uid))
+            });
+            if done {
+                break;
+            }
+            ticks += 1;
+            assert!(ticks < 400, "the workstation roll never came up");
+            tick(r);
+        }
+        for &uid in &stocked {
+            let e = r.entities.get(uid).unwrap();
+            let v = &e.kind.mob().unwrap().villager;
+            assert_eq!(v.profession, librarian);
+            let offers = v.offers.as_ref().unwrap();
+            let kept = veto && compute;
+            assert_eq!(
+                (offers[0].uses, offers[1].uses),
+                (if kept { 3 } else { 0 }, 0)
+            );
+            assert_eq!((offers[0].demand, offers[1].demand), (-6, -12));
+        }
+        let acquired = of(abi::VILLAGER_ACQUIRE_TRADE);
+        let replenished = of(abi::VILLAGER_REPLENISH_TRADE);
+        for &uid in &fresh {
+            let e = r.entities.get(uid).unwrap();
+            let offers = e.kind.mob().unwrap().villager.offers.as_ref().unwrap();
+            if !matches!(mode, Mode::Check | Mode::Veto) {
+                assert!(!offers.is_empty());
+                continue;
+            }
+            let asked = acquired.iter().filter(|e| e.0 == uid).count();
+            assert!(asked > 0, "{uid}");
+            assert_eq!(offers.len(), if veto { 0 } else { asked });
+        }
+        if !matches!(mode, Mode::Check | Mode::Veto) {
+            return;
+        }
+        assert_eq!(acquired.iter().filter(|e| !fresh.contains(&e.0)).count(), 0);
+        let mut expected = if compute {
+            stocked.iter().map(|&uid| (uid, 3)).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let mut seen = replenished;
+        seen.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(seen, expected);
+    }
+}
+
+// 没有监听时，并行驱动也要把提交期生成的交易表写回发出命令的村民。
+// Without listeners the parallel driver still stores offers generated at commit on the emitter.
+#[test]
+fn parallel_clerks_keep_offers_generated_at_commit() {
+    use super::super::damage_bench as bench;
+    let mut h = Harness::new_with_island_threads(2, false, 0);
+    h.ensure_loaded(&[ChunkPos::new(0, 0)]);
+    bench::work_hours(&mut h);
+    let r = h.region();
+    r.start_clock(crate::global::GameTime(1000));
+    r.entities.set_entity_seeds(1234);
+    let cell = mc_bamboo_core::BlockPos::new(4, -60, 4);
+    bench::stall(r, cell);
+    let clerk = r.entities.spawn(bench::clerk(cell, None));
+    let precise_noop = std::env::var("BAMBOO_TEST_PLUGIN").as_deref() == Ok("noop-precise");
+    let mut ticks = 0;
+    let stored = loop {
+        r.advance_tick();
+        r.block_ticks.set_time(r.tick.game_time());
+        assert_eq!(run_entity_ticks_with_mode(4, r, None).1, precise_noop);
+        let e = r.entities.get(clerk).unwrap();
+        if let Some(offers) = &e.kind.mob().unwrap().villager.offers {
+            break offers.len();
+        }
+        ticks += 1;
+        assert!(ticks < 400, "the workstation roll never came up");
+    };
+    assert!(stored > 0);
+    h.shut_down();
+}
+
+// 只登记提交期事件时沿用普通计算器。 / Commit-only listeners keep the plain compute path.
+mod trade_commit {
+    use super::{trade::inspect, *};
+    listener!(PIGLIN_BARTER, VILLAGER_ACQUIRE_TRADE);
+
+    fn scene(h: &mut Harness, workers: usize, mode: Mode, trace: &Mutex<Vec<Record>>) {
+        trade::run(h, workers, mode, trace, false);
+    }
+}

@@ -197,7 +197,11 @@ pub const ORDERED_EXTENDED_EVENTS: u128 = (1 << (ENTITY_UNLEASH - 128))
     | (1 << (ENTITY_TOGGLE_SWIM - 128))
     | (1 << (EXP_BOTTLE - 128))
     | (1 << (FIREWORK_EXPLODE - 128))
-    | (1 << (SLIME_SPLIT - 128));
+    | (1 << (SLIME_SPLIT - 128))
+    | (1 << (PIGLIN_BARTER - 128))
+    | (1 << (VILLAGER_CAREER_CHANGE - 128))
+    | (1 << (VILLAGER_ACQUIRE_TRADE - 128))
+    | (1 << (VILLAGER_REPLENISH_TRADE - 128));
 
 /// 要求实体在岛线程按精确顺序执行的监听位。 / Events requiring precise island-thread entity ticks.
 pub const PRECISE_ENTITY_EVENTS: u128 = (1 << TARGET_CHANGE)
@@ -218,8 +222,4 @@ pub const PRECISE_EXTENDED_EVENTS: u128 = (1 << (POTION_SPLASH - 128))
     | (1 << (PIG_ZAP - 128))
     | (1 << (STRIDER_TEMPERATURE_CHANGE - 128))
     | (1 << (BAT_TOGGLE_SLEEP - 128))
-    | (1 << (PIGLIN_BARTER - 128))
-    | (1 << (VILLAGER_CAREER_CHANGE - 128))
-    | (1 << (VILLAGER_ACQUIRE_TRADE - 128))
-    | (1 << (VILLAGER_REPLENISH_TRADE - 128))
     | (1 << (ENTITY_SPELL_CAST - 128));
