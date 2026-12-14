@@ -817,6 +817,9 @@ pub fn game_pipeline(
     })
 }
 
+mod packed_center;
+use packed_center::PackedCenter;
+
 /// 一次 `applyBiomeDecoration` 里需要复用的紧凑结果：给 3×3 九宫格各格的
 /// 写增量。中心那格是中心自己的地物写（[`center_writes`]，相对干净 CARVERS 地形
 /// 变了的格子），8 个邻居格是溢出去的写。
@@ -826,6 +829,9 @@ pub fn game_pipeline(
 /// ([`center_writes`], cells changed against clean CARVERS terrain); the other
 /// eight hold the overflow into the neighbors.
 struct FeatureRun {
+    // 中心写在压缩成功时只存一份，邻柱溢出和放不下的中心仍用原坐标。
+    // Packed centers replace the middle vector. Spills and unrepresentable centers stay verbatim.
+    center: Option<PackedCenter>,
     deltas: [Vec<BlockDelta>; 9],
     /// 这次运行写下的方块实体，按目标格（3×3 下标）分开。
     /// Block entities this run wrote, split by target cell (3×3 index).
@@ -846,6 +852,15 @@ struct FeatureRun {
     /// The nether's / end's other entity entries, split by target cell with
     /// call order preserved.
     entity_tags: [Vec<Tag>; 9],
+}
+
+impl FeatureRun {
+    fn center_writes(&self) -> Vec<BlockDelta> {
+        match &self.center {
+            Some(packed) => packed.iter().collect(),
+            None => self.deltas[CENTER].clone(),
+        }
+    }
 }
 
 pub(crate) type FeatureCacheKey = (
@@ -935,7 +950,7 @@ fn feature_run_heap_bytes(run: &FeatureRun) -> usize {
         .iter()
         .map(|list| list.capacity() * (size_of::<GeneratedBlockEntity>() + 256))
         .sum();
-    deltas + marks + block_entities
+    deltas + marks + block_entities + run.center.as_ref().map_or(0, PackedCenter::bytes)
 }
 
 pub(crate) fn feature_cache_key(config: &WorldGenConfig, cx: i32, cz: i32) -> FeatureCacheKey {
@@ -1194,8 +1209,12 @@ impl LightFeatureRuns {
     ///
     /// For one view cell, borrow writes from the intersection, indexed by
     /// the source slot relative to that cell.
-    pub(crate) fn sources(&self, dest: usize) -> [&[BlockDelta]; 9] {
-        std::array::from_fn(|slot| {
+    pub(crate) fn sources<'a>(
+        &'a self,
+        dest: usize,
+        scratch: &'a mut Vec<BlockDelta>,
+    ) -> [&'a [BlockDelta]; 9] {
+        let mut groups = std::array::from_fn(|slot| {
             let x = dest as i32 % 3 + slot as i32 % 3 - 1;
             let z = dest as i32 / 3 + slot as i32 / 3 - 1;
             if (0..3).contains(&x) && (0..3).contains(&z) {
@@ -1203,7 +1222,13 @@ impl LightFeatureRuns {
             } else {
                 &[]
             }
-        })
+        });
+        if let Some(center) = &self.0[dest].center {
+            scratch.clear();
+            scratch.extend(center.iter());
+            groups[CENTER] = scratch.as_slice();
+        }
+        groups
     }
 }
 
@@ -1310,7 +1335,8 @@ fn compute_feature_run(
     };
     FEATURE_BLOCKS.set(result.blocks);
     let mut deltas = result.deltas;
-    deltas[CENTER] = own;
+    let center = PackedCenter::pack(cx, cz, terrain.level_height().min_y(), &own);
+    deltas[CENTER] = if center.is_some() { Vec::new() } else { own };
     let marks = split_new_marks(cx, cz, &result.post_processing, input_marks);
     let mut block_entities: [Vec<GeneratedBlockEntity>; 9] = std::array::from_fn(|_| Vec::new());
     let mut entities: [Vec<mc_bamboo_worldgen::feature::GeneratedEntity>; 9] =
@@ -1367,6 +1393,7 @@ fn compute_feature_run(
         }
     }
     Ok(Arc::new(FeatureRun {
+        center,
         deltas,
         block_entities,
         marks,
@@ -1436,7 +1463,7 @@ pub fn feature_writes_into(
     let own = cached_feature_run(config, cx, cz)?;
     let mut out = vec![FeatureWrites {
         slot: CENTER as u8,
-        deltas: own.deltas[CENTER].clone(),
+        deltas: own.center_writes(),
         marks: own.marks[CENTER].clone(),
         block_entities: own.block_entities[CENTER].clone(),
         entities: own.entities[CENTER].clone(),
@@ -2173,8 +2200,8 @@ mod tests {
         let terrain = cached_generate_chunk_with_structures(&config, cx, cz).unwrap();
         let own = center_writes(cx, cz, &terrain, &fresh);
         assert!(!own.is_empty(), "the test center must write into itself");
-        assert_eq!(first.deltas[CENTER], own);
-        assert_eq!(again.deltas[CENTER], own);
+        assert_eq!(first.center_writes(), own);
+        assert_eq!(again.center_writes(), own);
         assert!(
             (0..9).any(|index| index != CENTER && !fresh.deltas[index].is_empty()),
             "the test center must spill into some neighbor"
@@ -2209,6 +2236,7 @@ mod tests {
         let again = cached_feature_run(&config, cx, cz).unwrap();
         assert!(!Arc::ptr_eq(&first, &again), "recomputed after the release");
         assert_eq!(first.deltas, again.deltas);
+        assert_eq!(first.center_writes(), again.center_writes());
         assert_eq!(first.marks, again.marks);
     }
 
@@ -2219,6 +2247,7 @@ mod tests {
     fn a_zero_limit_keeps_neither_entry_nor_placeholder() {
         let key = feature_cache_key(&normal(0x0fea_0000), 3, -4);
         let run = Arc::new(FeatureRun {
+            center: None,
             deltas: Default::default(),
             marks: Default::default(),
             block_entities: Default::default(),

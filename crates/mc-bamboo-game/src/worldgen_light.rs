@@ -120,13 +120,17 @@ fn post_features_view(
     terrain: &[Arc<GeneratedChunk>; 9],
 ) -> Result<Vec<(ChunkPos, LightChunk)>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
+    let mut scratch = Vec::new();
     view_positions(cx, cz)
         .zip(terrain)
         .enumerate()
         .map(|(slot, (pos, cell))| {
             let base = light_base::get(config, pos.x, pos.z, cell)?;
             let _scope = mc_bamboo_core::scope_profile::scope("light.stack_writes");
-            Ok((pos, base.with_writes(light_write_order(runs.sources(slot)))))
+            Ok((
+                pos,
+                base.with_writes(light_write_order(runs.sources(slot, &mut scratch))),
+            ))
         })
         .collect()
 }
@@ -144,6 +148,7 @@ fn post_features_layers(
     terrain: &[Arc<GeneratedChunk>; 9],
 ) -> Result<Vec<Vec<Vec<u32>>>, String> {
     let runs = LightFeatureRuns::load(config, cx, cz)?;
+    let mut scratch = Vec::new();
     Ok(terrain
         .iter()
         .enumerate()
@@ -151,7 +156,7 @@ fn post_features_layers(
             crate::worldgen_features::fold_light_blocks(
                 &cell.blocks,
                 cell.level_height().min_y(),
-                runs.sources(slot),
+                runs.sources(slot, &mut scratch),
             )
         })
         .collect())
