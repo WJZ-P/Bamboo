@@ -2865,7 +2865,6 @@ pub enum Command {
     /// Offers the parallel driver could not generate in place: generated at commit and
     /// stored only if the merchant still has none.
     GenerateMerchantOffers {
-        merchant: EntityUid,
         request: crate::entity::mob::villager::MerchantOffersRequest,
     },
     /// `GiveGiftToHero.throwGift`：落地时按礼物战利品表抽，逐件 `BehaviorUtils.throwItem`
@@ -4439,8 +4438,8 @@ pub fn apply(command: Command, me: &mut Entity, world: &mut World) {
                 position, stack, delta, thrower,
             ));
         }
-        Command::GenerateMerchantOffers { merchant, request } => {
-            super::mob::villager::apply_generated_offers(world, merchant, &request);
+        Command::GenerateMerchantOffers { request } => {
+            super::mob::villager::apply_generated_offers(world, me, &request);
         }
         Command::VillagerGift {
             thrower,
