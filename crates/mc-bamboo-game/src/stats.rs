@@ -93,10 +93,9 @@ impl StatKind {
         }
     }
 
-    /// 注册名对应的条目 ID。只在读存档时用，不在热路径上。
+    /// 注册名对应的条目 ID。在读存档和按名查询统计时用。
     ///
-    /// The entry id of a registered name. Used only while reading a save, never on a
-    /// hot path.
+    /// The entry id of a registered name. Used for saves and named statistic queries.
     fn entry_by_name(self, name: &str) -> Option<i32> {
         match self {
             Self::Mined => mc_bamboo_data::block_by_name(name)
@@ -218,6 +217,12 @@ pub(crate) struct StatsCounter {
 }
 
 impl StatsCounter {
+    /// 玩家谓词和存档共用注册名解析。 / Player predicates use the same keys as saved statistics.
+    pub(crate) fn by_name(&self, kind: &str, entry: &str) -> Option<i32> {
+        let kind = StatKind::by_name(kind)?;
+        Some(self.get(Stat::new(kind, kind.entry_by_name(entry)?)))
+    }
+
     fn slot(stat: Stat) -> Option<usize> {
         let index = usize::try_from(stat.id).ok()?;
         (index < stat.kind.registry_len()).then_some(index)

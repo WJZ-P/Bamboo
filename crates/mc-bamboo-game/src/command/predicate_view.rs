@@ -853,21 +853,7 @@ impl LevelView for CommandLevel<'_> {
             .players
             .values()
             .find(|candidate| candidate.name == player)?;
-        match stat_type {
-            "minecraft:used" => {
-                let id = mc_bamboo_data::items::ITEMS
-                    .iter()
-                    .position(|item| item.name == stat)?;
-                Some(player.item_use_stats.item_used(id as i32))
-            }
-            "minecraft:custom" => {
-                let id = mc_bamboo_data::registries::custom_stat::NAMES
-                    .iter()
-                    .position(|&name| name == stat)? as i32;
-                Some(player.item_use_stats.custom(id))
-            }
-            _ => None,
-        }
+        player.item_use_stats.counter.by_name(stat_type, stat)
     }
 
     fn player_has_recipe(&self, player: &str, recipe: &str) -> Option<bool> {

@@ -68,7 +68,8 @@ pub(super) fn entity_loot_drops(
         Some(request.variant),
     );
     let view =
-        crate::block_drops::ChunkLevel::new(&level.chunks, level.loot_global, level.dimension);
+        crate::block_drops::ChunkLevel::new(&level.chunks, level.loot_global, level.dimension)
+            .with_players(&level.players);
     let params = mc_bamboo_loot::EntityLootParams {
         entity,
         origin: loot_position(request.origin),

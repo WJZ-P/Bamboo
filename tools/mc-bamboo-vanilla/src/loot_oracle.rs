@@ -447,6 +447,8 @@ impl Report {
         );
         if scenario.player {
             entity = EntityView::new(registries::entity_type::PLAYER);
+            entity.player = Some(Box::default());
+            entity.scoreboard_name = Some("LootOracle".into());
             entity.components.insert(
                 "minecraft:profile".to_owned(),
                 serde_json::json!({"id":[0,0,0,42],"name":"LootOracle"}),

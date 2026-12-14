@@ -41,7 +41,8 @@ pub(crate) fn drop_broken_block(
         .players
         .get(&player)
         .map(|player| crate::interaction::level::player_loot_view(region, player));
-    let view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let view =
+        ChunkLevel::new(&region.chunks, &region.global, region.facts).with_players(&region.players);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -257,9 +258,14 @@ fn pop_loot_stack(world: &mut World, pos: BlockPos, stack: LootStack) {
     world.pop_resource(pos, loot_stacks::loot_stack(&stack));
 }
 
-/// 战利品条件读取的世界视图。
-/// World view for loot conditions.
+/// 战利品条件可查询的玩家表。
+/// Player table available to loot conditions.
+pub(crate) type LootPlayers =
+    std::collections::BTreeMap<crate::inbound::PlayerId, crate::player::Player>;
+
+/// 掉落时可读的区块和世界数据。 / Chunk and world data available to drops.
 pub(crate) struct ChunkLevel<'a> {
+    pub(crate) players: Option<&'a LootPlayers>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -271,6 +277,11 @@ pub(crate) struct ChunkLevel<'a> {
 }
 
 impl<'a> ChunkLevel<'a> {
+    pub(crate) fn with_players(mut self, players: &'a LootPlayers) -> Self {
+        self.players = Some(players);
+        self
+    }
+
     pub(crate) fn new(
         chunks: &'a ChunkStore,
         global: &'a crate::global::GlobalView,
@@ -280,6 +291,7 @@ impl<'a> ChunkLevel<'a> {
             chunks,
             weather: global.block_weather,
             global: Some(global),
+            players: None,
             explorer: None,
             dimension: dimension.key,
         }
@@ -303,6 +315,14 @@ impl LevelView for ChunkLevel<'_> {
             return Some(lines.to_vec());
         };
         Some(text::resolve(self.global?, source, lines))
+    }
+
+    fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
+        let player = self
+            .players?
+            .values()
+            .find(|candidate| candidate.name == player)?;
+        player.item_use_stats.counter.by_name(stat_type, stat)
     }
 
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
@@ -429,7 +449,8 @@ mod tests {
         region.global.clock.total_ticks = 18000;
         region.global.end_clock.total_ticks = 17;
         region.global.sky_darken = 11;
-        let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+            .with_players(&region.players);
         let origin = Some((0, 80, 0));
         assert_eq!(
             drops.environment_attribute("gameplay/sky_light_level", None),

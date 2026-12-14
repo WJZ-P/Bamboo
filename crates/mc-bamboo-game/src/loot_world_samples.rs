@@ -63,9 +63,22 @@ pub fn with_packs<T>(
         Tag::Compound(vec![("Counter".to_owned(), Tag::Long(4_294_967_301))]),
     );
     global.publish(&mut region);
+    let mut player = crate::player::Player::new(
+        crate::inbound::PlayerId(1 << 24),
+        uuid::Uuid::from_u128(42),
+        "LootOracle".to_owned(),
+        mc_bamboo_protocol::packet::play::GameMode::Survival,
+        Default::default(),
+        mc_bamboo_core::Vec3::new(0.0, 0.0, 0.0),
+    );
+    player.item_use_stats.counter = crate::stats::StatsCounter::parse(
+        r#"{"stats":{"minecraft:mined":{"minecraft:stone":7},"minecraft:killed":{"minecraft:pig":3}}}"#,
+    );
+    region.insert_player(player);
     let recipes = region.global.data.recipe_source();
     Ok(evaluate(
-        &ChunkLevel::new(&region.chunks, &region.global, region.facts),
+        &ChunkLevel::new(&region.chunks, &region.global, region.facts)
+            .with_players(&region.players),
         &recipes,
     ))
 }
