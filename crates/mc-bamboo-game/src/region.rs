@@ -1131,6 +1131,7 @@ impl Region {
             remote_poi_releases: &mut self.remote_poi_releases,
             changes: &mut self.block_changes,
             block_items: &mut self.block_items,
+            lecterns: &self.lecterns,
             break_tool: mc_bamboo_protocol::item::ItemStack::empty(),
             players: crate::interaction::level::PlayerTable::new(
                 &mut self.players,

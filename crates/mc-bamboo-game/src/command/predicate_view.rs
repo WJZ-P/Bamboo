@@ -656,7 +656,7 @@ impl<'a> CommandLevel<'a> {
             &self.region.global,
             self.region.facts,
         )
-        .with_players(&self.source.players);
+        .with_entities(&self.region.players, &self.region.entities);
         view.cells = Some(self.region);
         view
     }
@@ -811,6 +811,14 @@ impl LevelView for CommandLevel<'_> {
     /// `clockManager().getInstance(clock).totalTicks()`，`time_check` 用。
     ///
     /// `clockManager().getInstance(clock).totalTicks()` for `time_check`.
+    fn environment_expected(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::datapack::world_registries::timeline::appearance::expected(name, value)
+    }
+
     fn environment_attribute(
         &self,
         name: &str,
@@ -857,7 +865,8 @@ impl LevelView for CommandLevel<'_> {
     }
 
     fn player_stat(&self, player: &str, stat_type: &str, stat: &str) -> Option<i32> {
-        self.chunks().player_stat(player, stat_type, stat)
+        // 统计跟来源玩家走，来源可以在别的岛。 / Statistics follow the source, possibly on another island.
+        crate::stats::player_value(&self.source.players, player, stat_type, stat)
     }
 
     fn player_has_recipe(&self, player: &str, recipe: &str) -> Option<bool> {

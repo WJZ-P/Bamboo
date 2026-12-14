@@ -49,6 +49,7 @@ use tracing::warn;
 #[derive(Debug)]
 pub(crate) struct WorldData {
     pub(crate) tables: WorldTables,
+    pub(crate) appearance: timeline::appearance::Tables,
     pub(crate) dimensions: generation::Dimensions,
     providers: Option<std::collections::BTreeMap<String, providers::Provider>>,
     pub(crate) frames: Arc<NetworkRegistries>,
@@ -543,6 +544,7 @@ fn read(resource: &Resource) -> Result<Value, String> {
 /// 一张接入表的解码结果。
 /// The decoded content of one wired table.
 struct Decoded<T> {
+    appearance: timeline::appearance::Layer,
     entries: Vec<Entry>,
     values: Vec<(String, T)>,
 }
@@ -554,11 +556,25 @@ fn decode_table<T>(
     decode: impl Fn(&Value) -> Result<(T, Tag), String>,
 ) -> Decoded<T> {
     let mut decoded = Decoded {
+        appearance: Default::default(),
         entries: Vec::with_capacity(files.len()),
         values: Vec::with_capacity(files.len()),
     };
     for (key, resource) in files {
-        match read(resource).and_then(|value| decode(&value)) {
+        match read(resource).and_then(|value| {
+            let result = decode(&value)?;
+            if !resource.is_builtin()
+                && matches!(
+                    registry,
+                    biomes::REGISTRY | dimension_type::REGISTRY | "minecraft:timeline"
+                )
+            {
+                decoded
+                    .appearance
+                    .insert(key.clone(), timeline::appearance::extract(&value));
+            }
+            Ok(result)
+        }) {
             Ok((value, tag)) => {
                 let mut nbt = Vec::new();
                 tag.write_network(&mut nbt);
@@ -688,6 +704,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     let mut generation = generation::Tables::default();
     let mut dimensions = generation::Dimensions::default();
     let test_references = TestReferences::new(&resources);
+    let mut appearance = timeline::appearance::Tables::default();
     let biome_files = effective(&resources, biomes::REGISTRY);
     let biome_keys: Vec<_> = biome_files.iter().map(|(key, _)| key.as_str()).collect();
     for table in CORE_TABLES {
@@ -871,6 +888,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 if let Err(error) = generation.bind_biomes(decoded.values, changes, tags) {
                     errors.push(format!("{}: {error}", table.name));
                 }
+                appearance.biomes = decoded.appearance;
                 changed.push((table.name, decoded.entries));
             }
             dimension_type::REGISTRY => {
@@ -887,6 +905,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                 tables
                     .keyed
                     .push(KeyedTable::new(table.name, keys, KeyedData::Keys));
+                appearance.dimensions = decoded.appearance;
                 changed.push((table.name, decoded.entries));
             }
             "minecraft:dimension" | "minecraft:worldgen/world_preset" => {
@@ -1024,6 +1043,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
                     );
                 }
                 tables.timelines = Some(timelines);
+                appearance.tracks = decoded.appearance;
                 changed.push((table.name, decoded.entries));
             }
             "minecraft:trade_set" => {
@@ -1070,6 +1090,7 @@ pub(crate) fn load(resources: &ResourceManager) -> io::Result<Loaded> {
     };
     Ok(Loaded {
         world: Some(WorldData {
+            appearance,
             tables,
             dimensions,
             providers,

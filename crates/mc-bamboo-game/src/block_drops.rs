@@ -42,9 +42,9 @@ pub(crate) fn drop_broken_block(
         .players
         .get(&player)
         .map(|player| crate::interaction::level::player_loot_view(region, player));
-    let mut view = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let mut view = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
     view.cells = Some(region);
-    view.players = Some(&region.players);
     let params = BlockDropParams {
         state,
         pos: (pos.x, pos.y, pos.z),
@@ -294,11 +294,16 @@ impl BlockAccess for Region {
     }
 }
 
-/// 战利品条件读取的世界视图。
-/// World view for loot conditions.
+/// 战利品条件可查询的玩家表。
+/// Player table available to loot conditions.
+pub(crate) type LootPlayers =
+    std::collections::BTreeMap<crate::inbound::PlayerId, crate::player::Player>;
+
+/// 掉落时可读的区块和世界数据。 / Chunk and world data available to drops.
 pub(crate) struct ChunkLevel<'a> {
-    pub(crate) players: Option<&'a BTreeMap<PlayerId, crate::player::Player>>,
+    pub(crate) players: Option<&'a LootPlayers>,
     pub(crate) cells: Option<&'a dyn BlockAccess>,
+    pub(crate) entities: Option<&'a mc_bamboo_blocks::entity::Entities>,
     pub(crate) chunks: &'a ChunkStore,
     pub(crate) weather: mc_bamboo_blocks::BlockWeather,
     pub(crate) global: Option<&'a crate::global::GlobalView>,
@@ -310,16 +315,6 @@ pub(crate) struct ChunkLevel<'a> {
 }
 
 impl<'a> ChunkLevel<'a> {
-    /// 只借掉落来源的玩家表，表里的谓词真要统计时再查。
-    /// Borrow the player table and look up counters only if a condition needs them.
-    pub(crate) fn with_players(
-        mut self,
-        players: &'a BTreeMap<PlayerId, crate::player::Player>,
-    ) -> Self {
-        self.players = Some(players);
-        self
-    }
-
     pub(crate) fn compost_layers<'r>(
         &self,
         attempt: mc_bamboo_blocks::level::CompostAttempt<'_>,
@@ -378,6 +373,18 @@ impl<'a> ChunkLevel<'a> {
         )
     }
 
+    /// 借岛上的玩家表和实体表：统计、动态文本和选择器从这里查。
+    /// Borrow the island's player and entity tables for statistics, dynamic text and selectors.
+    pub(crate) fn with_entities(
+        mut self,
+        players: &'a LootPlayers,
+        entities: &'a mc_bamboo_blocks::entity::Entities,
+    ) -> Self {
+        self.players = Some(players);
+        self.entities = Some(entities);
+        self
+    }
+
     pub(crate) fn new(
         chunks: &'a ChunkStore,
         global: &'a crate::global::GlobalView,
@@ -386,6 +393,7 @@ impl<'a> ChunkLevel<'a> {
         Self {
             players: None,
             cells: None,
+            entities: None,
             chunks,
             weather: global.block_weather,
             global: Some(global),
@@ -433,7 +441,7 @@ impl LevelView for ChunkLevel<'_> {
         let Some(source) = source else {
             return Some(lines.to_vec());
         };
-        Some(text::resolve(self.global?, source, lines))
+        Some(text::resolve(self, self.global?, source, lines))
     }
 
     fn command_storage(&self, name: &str) -> Option<mc_bamboo_nbt::Tag> {
@@ -524,6 +532,14 @@ impl LevelView for ChunkLevel<'_> {
         Some(self.global?.time.0)
     }
 
+    fn environment_expected(
+        &self,
+        name: &str,
+        value: &serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        crate::datapack::world_registries::timeline::appearance::expected(name, value)
+    }
+
     fn environment_attribute(
         &self,
         name: &str,
@@ -555,7 +571,8 @@ mod tests {
         region.global.clock.total_ticks = 18000;
         region.global.end_clock.total_ticks = 17;
         region.global.sky_darken = 11;
-        let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts);
+        let drops = ChunkLevel::new(&region.chunks, &region.global, region.facts)
+            .with_entities(&region.players, &region.entities);
         let origin = Some((0, 80, 0));
         assert_eq!(
             drops.environment_attribute("gameplay/sky_light_level", None),

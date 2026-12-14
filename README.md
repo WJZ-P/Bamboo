@@ -2094,8 +2094,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   红石缓存默认关，打开后按确定性工作量门槛只在划算的触发点生效。
 - 命令已经接上：`/gamemode`、`/gamerule`、`/tp`（`/teleport`）、`/time`、`/give`、`/clear`、`/setblock`、`/fill`、`/say`、`/msg`（`/tell`、`/w`）、`/me`、`/list`、`/kick`、`/help`、`/trigger`、`/scoreboard`、`/team`、`/bossbar`、`/tellraw`、`/title`、`/playsound`、`/particle`（这七个要等级 2）；世界设置类还接上了 `/difficulty`、`/defaultgamemode`、`/seed`、`/setworldspawn`、`/spawnpoint`、`/clone`、`/stopsound`、`/stopwatch`、`/random`、`/enchant`、`/loot`、`/weather`；服务器管理类还接上了 `/op`、`/deop`、`/ban`、`/ban-ip`、`/banlist`、`/pardon`、`/pardon-ip`、`/whitelist`、`/stop`、`/setidletimeout`、`/transfer`、`/version`（权限见下一段）。另有一批小命令 `/tag`、`/attribute`、`/recipe`、`/spreadplayers`、`/spectate`、`/rotate`、`/swing`、`/teammsg`（`/tm`）、`/forceload`，见下面「小命令」一段。
   世界生成命令需要等级 2。`/locate structure|biome|poi` 支持注册名和标签，返回到目标的距离，点击坐标可把传送命令填入聊天框。`/place feature|jigsaw|structure|template` 在实时世界中放置地物、拼图、结构或模板，模板可指定旋转、镜像、完整度、种子和 `strict`。`/fillbiome <from> <to> <biome> [replace <filter>]` 以 4×4×4 的格为单位替换群系，返回改变的格数，并把变更发给追踪区块的玩家、写入存档。`max_block_modifications` 限制两端向下对齐后的方块包围盒体积。
-  进程内官方对拍覆盖 432 题。结构和噪声群系定位使用三个种子和起点，另有平坦世界的群系与兴趣点定位场景。各场景比较返回值、坐标、失败反馈及坐标组件的点击与悬停动作。放置覆盖四个分支，比较受影响的方块和方块实体，包含跨区块沉船、带地物的村庄拼图和固定种子的模板变换。群系填充逐格比较群系与返回值，覆盖跨区块替换、过滤未命中和超上限。
-  兴趣点定位只查当前已加载的兴趣点存储。结构定位对尚未加载且无存档缓存的起点按种子重算。结构标签读取本世界数据代，模板使用内置数据。内联地物支持 `minecraft:simple_block` 的常量状态、命名提供器、加权状态和随机方块列表，具名地物和结构的放置范围取决于生成器已移植的类型。运行时放置对快照外区块的写入要求该区块已经加载，部分邻居更新和计划刻仍沿用生成期路径。
+  进程内官方对拍覆盖 463 题。结构和噪声群系定位使用三个种子和起点，另有平坦世界的群系与兴趣点定位场景。各场景比较返回值、坐标、失败反馈及坐标组件的点击与悬停动作。放置覆盖四个分支，比较受影响的方块和方块实体，包含跨区块沉船、带地物的村庄拼图和固定种子的模板变换。群系填充逐格比较群系与返回值，覆盖跨区块替换、过滤未命中和超上限。
+  兴趣点定位先查本岛已加载的列，其余的列按 256 格球形范围只读存档里的兴趣点区域文件，不生成地形，也不把读到的列装进岛；其他岛尚未落盘的改动看不到。结构定位对尚未加载且无存档缓存的起点按种子重算。结构标签读取本世界数据代。模板按世界 `generated` 目录、数据包（含过滤规则）和内置数据的顺序查找，测试目录未接。内联地物支持 `simple_block`、`ore`、`scattered_ore`、`bamboo`、`block_pile`、`block_blob`、`disk`、`delta_feature`、`netherrack_replace_blobs`、`lake`、`spring_feature`、`iceberg`、`spike`、`underwater_magma`、`end_gateway`、两种巨型蘑菇、九种无配置类型（`no_op`、`freeze_top_layer`、`monster_room`、`vines`、`blue_ice`、`chorus_plant`、`end_island`、`end_platform`、`void_start_platform`）和六种组合类型（`sequence`、`overlay` 与四种选择器），数值范围按官方 codec 检查，状态提供器可用常量、命名、加权、旋转、按规则和随机方块列表。组合类型里的内联子地物不能带放置修饰符，嵌套有深度上限，`volume_match` 谓词不接受；树、晶洞、化石、方块柱、植被斑块等其余类型只接受和本维度已注册配置完全相同的定义。具名地物和结构的放置范围取决于生成器已移植的类型。运行时放置对快照外区块的写入要求该区块已经加载，部分邻居更新和计划刻仍沿用生成期路径。
   语法、权限和提示按官方 Brigadier。启动时从服务器目录读 `ops.json`（命令行版的工作目录或 `--server-dir` 指定的目录，桌面版是 APP 数据目录的 `server/`），名单里的人用上面的等级，其他人是 0；等级 0 但在名单里仍算管理员（免刷屏、能看到管理员广播）。`/op`、`/deop` 可以在运行中改这份名单。
   26.3 的游戏规则由生成器导出，权威副本在世界线程的全局状态里，全世界共用。`/gamerule` 要等级 2。改完立刻给方块逻辑用的那份快照，并按官方 `GameRuleMap.CODEC` 写进 `data/minecraft/game_rules.dat`，启动时读回。默认特性集下 `max_minecart_speed` 不启用，命令和客户端界面里都没有它。`send_command_feedback` 和 `log_admin_commands` 管命令成功消息和管理员日志。`/fill` 的上限读 `max_block_modifications`（默认 32768）。`block_drops` 会挡住 `Block.popResource` / `popResourceFromFace` 生成物品实体（位置和速度的随机数照取），`entity_drops` 会挡住下落方块 `spawnAtLocation`，`tnt_explodes` 会挡住 TNT 点燃，掉落按战利品表生成物品实体。`respawn_radius`（缺省 10）按官方 `PlayerSpawnFinder.findSpawn` 用：新玩家进服和无床 / 锚重生都在世界出生点周围散布、找能站的列；冒险模式直接走 `fixupSpawnHeight`，超平坦世界也散布。`/spawnpoint` 设的强制个人点在两格都能重生时直接落在 `pos + (0.5, 0.1, 0.5)`，否则回退到世界出生点并发 `NO_RESPAWN_BLOCK_AVAILABLE`。世界出生点由 `/setworldspawn` 改；老玩家进服照官方 `SavedPosition` 用存档里的位置。主世界里对充能的重生锚空手右键会照 `RespawnAnchorBlock.explode` 真的爆炸：强度 5、带火、伤害类型 `bad_respawn_point`、`BLOCK` 交互（`block_explosion_drop_decay`），近水时按 `RespawnAnchorBlock$1` 把被移除那格的爆炸抗性换成水的抗性，放火逐格按 1/3 概率取 `level.random`。`player_event_use_on_anchor_dry` 和 `player_event_use_on_anchor_water` 各观察 351 格，每刻比方块状态、世界随机源、冲量和玩家着火计时。干地炸掉 31 格玻璃并点燃 36 格，近水时 33 格玻璃全部保留，没有点火。在下界可以设置锚重生点；死亡后会寻找安全落点并扣一格充能，跨维度重生也走此路径。`/weather` 只写天气状态和回成功提示。世界每 tick 按官方 `ServerLevel.advanceWeatherCycle` 倒计时、自然开始/结束下雨和打雷（`advance_weather` 规则为假时冻结）、每刻把雨和雷暴强度渐变 0.01，并在强度变化、`isRaining()` 翻转时广播 `RAIN_LEVEL_CHANGE` / `THUNDER_LEVEL_CHANGE` / `START_RAINING` / `STOP_RAINING`；进服时按 `PlayerList.sendLevelInfo` 补发当前的渐变强度。战利品表的 `weather_check` 条件也读这份天气。夜里或雷暴天右键完整的床会按官方 `ServerPlayer.startSleepInBed` 检查天色、距离、遮挡和
   附近怪物，成功后置 `occupied`、设重生点、换成睡姿并发位置 / 元数据包；失败发对应的快捷栏提示。
@@ -2323,15 +2323,18 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   `score`、`storage`、`environment_attribute` 和 `environment_attribute_check` 接受世界视图的数据；`storage` 按 NBT 路径只取唯一的数值标签。`slots` 支持实体装备槽和分组，其余可由世界视图提供；战利品表标签和命名物品修饰器也由世界视图提供。官方导出的 1447 张表不使用这些数据源，71 处 `copy_components` 都读方块实体。
   世界侧 `LevelView` 从当前数据代取战利品表标签、命名修饰器、槽位来源、计分板和命令存储。
   命令、掉落、钓鱼共用天气、昼夜、月相、群系和村民作息等属性，位置属性缺少坐标时用缺省值。
-  槽位来源可按范围、标签、筛选和上限读取已捕获的实体槽位、方块实体内容和嵌套容器。未传入独立容器参数时，省略来源的范围为空。
-  `set_name` 和 `set_lore` 在玩家命令上下文中使用命令文本解析。分借掉落和离表实体可读 `@s`、
-  分数、来源 NBT 和命令存储，无法遍历其他实体或递归解析 NBT 指向的动态文本。
+  槽位来源可按范围、标签、筛选和上限读取已捕获的实体槽位、方块实体内容和嵌套容器。省略来源的范围读调用方传入的独立容器，命令的槽位来源参数会传；上限和筛选按从内到外的顺序作用，空槽也占上限。`/loot` 的箱子目标和官方一样不传，范围为空。
+  `set_name` 和 `set_lore` 在玩家命令上下文中使用命令文本解析。分借掉落和离表实体可用选择器读本岛的
+  其他实体，也可读分数、来源 NBT 和命令存储，NBT 指向的动态文本按官方的解析次数上限继续解析。其他岛的实体看不到，
+  选择器里的 `predicate` 和 `advancements` 条件在这条路径上未接。
   收纳袋的 `set_contents` / `modify_contents` 按插入顺序合并同类物品并截断超出容量的部分。
   `copy_custom_data` 可写入带下标、通配及复合筛选的列表路径，方块实体来源按需捕获破坏前的类型、坐标和存档数据。
   `fill_player_head` 按需读取玩家 UUID、名字和皮肤属性。`copy_components` 的工具来源、追加属性和容器等
   读改写函数会读取输入物品的补丁和原型组件。`copy_name` 从没有名字的可命名对象复制时会清除旧名字，缺少来源时保留。
-  **已知限制**包括床规则、刷怪表等复合环境属性和部分视听属性。分借方块逻辑时没有讲台书表。
-  组件 JSON 不保留全部 SNBT 数值和数组类型。药水标签可用性取决于已导出的注册表标签。
+  环境属性包含床规则（含提示文本和两个缺省为假的标志）和刷怪表（官方按对象身份比较，独立解码的值总不相等），
+  视听属性按维度、群系、时间线和天气逐层叠加，缺坐标时取缺省值。`pack-loot` 另有一遍雷雨场景，比较天空光照等级、光照系数、星星亮度和蜜蜂归巢。颜色属性是未量化的浮点向量，经过时间线或天气混合后和十六进制写法的期望值两边都不会相等。游戏测试环境用 `timeline_attributes` 追加的时间线层只作用于玩法属性，不作用于条件里查的视听属性。
+  分借掉落时讲台的方块实体数据带书和页码。自定义数据另存带类型的复合标签，连续合并、存储复制和直接写入都保留
+  SNBT 的数值宽度和三种数组类型；其余组件仍按 JSON 表示。药水标签可用性取决于已导出的注册表标签。
   条件 `entity_scores` 照官方 `EntityHasScoreCondition`：没有实体、目标不存在或实体在目标下没有分数都判假。
   实体谓词补上了 `effects`（`MobEffectsPredicate`，非生物判假）、`nbt`（`NbtUtils.compareNbt` 的部分匹配）、
   `team`、`type_specific/lightning`（不是闪电判假）和 `type_specific/player`（不是玩家判假；等级、饥饿、
@@ -2358,7 +2361,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   掉落表有玩家来源时也能读取该玩家的实时统计。
   掉落和钓鱼读取本维度的天空光、局部亮度、世界时钟和已交付的结构件。`location_check.structures` 可用直接键和结构标签。
   死亡生物和钓鱼浮漂按实体自身的 UUID 查队伍和分数，支持通用 NBT、脚下方块、移动和入水条件。
-  尚缺视线目标的嵌套关系，以及实体已离开查询范围时的攻击者详细数据。
+  视线目标可以继续嵌套载具、乘客、攻击目标和视线，按谓词引用的方向捕获，最多四层。
+  尚缺实体已离开查询范围时的攻击者详细数据。
   求值顺序按官方 `PREDICATE_TYPE_ORDER`（实体类型最先，载具 / 乘客 / 目标 / 闪电 / 玩家靠后，NBT 最后），
   同档内按解码顺序求值。数据包使用 JSON 键序，内联 SNBT 使用 `CompoundTag` 的哈希桶顺序。
   `execute-oracle` 里 66 条 `if predicate` 整命令（实体类型、效果、NBT、队伍、闪电、玩家、`entity_scores`、
@@ -2659,7 +2663,8 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   - 玩家、漏斗和农民堆肥都按物品堆的 `compostable` 组件和本代整数提供器求值。农民的交互实体只带类型、位置和
     生物标记，并行计算时用实体自己的随机源。
 - 符号链接一律不跟随（官方有 `allowed_symlinks.txt` 白名单）；
-  `filter` 支持前后环视、编号和命名反向引用。复杂表达式有回溯上限，超限会记警告并按不匹配处理；两边方言不同的占有量词和部分字符类仍不支持。
+  `filter` 支持前后环视、编号和命名反向引用。占有量词按原子重复求值，带占有量词的组每一轮单独定下来。字符类、转义和内嵌标志先按官方 `Pattern` 的语法读一遍再改写：嵌套并集和交集、连字符在集合转义或方括号旁边的字面含义、`\Q…\E`、八进制 / 控制符 / `\e` 转义、`\Z` `\G` `\R` `\X` `\b{g}`、`\<` 这类非字母转义的字面含义，POSIX、`java*`、`In…` / `blk=` 命名属性，以及 `d` `u` `U` `c` 标志（资源键只有 ASCII，这四个标志不起作用）。官方拒绝的写法（`a*?+`、`(?P<n>…)`、`\u{…}` 等）这里也拒绝。复杂表达式有回溯上限，超限会记警告并按不匹配处理。
+  仍有差异：官方接受、这里当成坏表达式的有 `[&&a]` / `[a&&]` 这类缺操作数的交集、交集右边方括号后接其他元素再接 `&&`、指向不存在的组的反向引用、`\N{…}`、叠写的次数量词（`a{2}{3}`）和基本拉丁以外的区块名；`(?m)^` 在空串上、少数「组内有占有量词、组外是普通次数量词」的回溯细节和官方不同。
 - 26.3 在主线程调用重载时等待完成，同一刻的后续命令可使用新数据。这里 `/reload` 和 `/datapack enable|disable`
   先提交加载请求。连续启停按上一次请求的选中顺序处理，但函数、标签和配方仍读旧数据，直到后续刻首能借齐各岛，
   主控一次发布新数据、迁移进度并重发同步包。加载失败时保留原数据。

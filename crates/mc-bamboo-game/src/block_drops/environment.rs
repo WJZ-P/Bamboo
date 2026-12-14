@@ -1,10 +1,10 @@
 //! 掉落和命令共用同一份维度、天气和时间线快照。
 //! Drops and commands share the dimension, weather and timeline snapshot.
 
-use mc_bamboo_blocks::sky;
+use mc_bamboo_blocks::{sky, timeline};
 use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::{
-    dimension::DimensionFacts,
+    dimension::{BedRule, DimensionFacts},
     timeline::{Attribute, MOON_PHASES, Value},
 };
 use serde_json::Value as Json;
@@ -43,7 +43,23 @@ impl ChunkLevel<'_> {
                 ));
             }
             "gameplay/fast_lava" => return Some(Json::Bool(attrs.fast_lava)),
-            "visual/sun_angle" => return Some(Json::from(layers.sun_angle_in(facts, ticks))),
+            name if name != "visual/moon_phase"
+                && (name.starts_with("visual/") || name.starts_with("audio/")) =>
+            {
+                use crate::datapack::world_registries::timeline::appearance;
+                let biome = origin.map(|(x, y, z)| {
+                    crate::biome_lookup::LevelBiomes::new(self.chunks, &global.world_gen)
+                        .noise_biome_at(BlockPos::new(x, y, z)) as i32
+                });
+                return appearance::attribute(
+                    global.data.world.as_ref().map(|world| &world.appearance),
+                    facts,
+                    biome,
+                    name,
+                    ticks,
+                    weather(),
+                );
+            }
             _ => {}
         }
         let Some((x, y, z)) = origin else {
@@ -56,6 +72,32 @@ impl ChunkLevel<'_> {
             _ => Json::Bool(base),
         };
         Some(match name {
+            "gameplay/bed_rule" | "gameplay/straw_bed_rule" => {
+                let straw = name == "gameplay/straw_bed_rule";
+                timeline::bed_frame(
+                    facts,
+                    straw,
+                    || ticks,
+                    |frame| {
+                        let message = frame
+                            .message
+                            .as_deref()
+                            .and_then(crate::sleep::bed_message)
+                            .map(|message| mc_bamboo_loot::inline_to_json(message.tag(), None));
+                        bed_value(frame.rule, message)
+                    },
+                )
+                .unwrap_or_else(|| {
+                    bed_value(
+                        if straw {
+                            attrs.straw_bed_rule
+                        } else {
+                            attrs.bed_rule
+                        },
+                        None,
+                    )
+                })
+            }
             "gameplay/can_start_raid" => Json::Bool(attrs.can_start_raid),
             "gameplay/water_evaporates" => {
                 boolean(Attribute::WaterEvaporates, attrs.water_evaporates)
@@ -144,8 +186,34 @@ impl ChunkLevel<'_> {
     }
 }
 
+fn bed_value(rule: BedRule, message: Option<Json>) -> Json {
+    let mut value = serde_json::json!({
+        "can_sleep":rule.can_sleep.name(),
+        "can_set_spawn":rule.can_set_spawn.name(),
+        "destroy_on_use":rule.destroy_on_use,
+        "destroy_on_leave":rule.destroy_on_leave,
+    });
+    if let Some(message) = message.or_else(|| {
+        rule.error_message
+            .map(|key| serde_json::json!({"translate":key}))
+    }) {
+        value["error_message"] = message;
+    }
+    value
+}
+
 fn positional_default(name: &str) -> Option<Json> {
     Some(match name {
+        "gameplay/bed_rule" | "gameplay/straw_bed_rule" => {
+            let straw = name == "gameplay/straw_bed_rule";
+            serde_json::json!({
+                "can_sleep":"when_dark",
+                "can_set_spawn":if straw {"never"} else {"always"},
+                "destroy_on_use":false,
+                "destroy_on_leave":straw,
+                "error_message":{"translate":"block.minecraft.bed.no_sleep"}
+            })
+        }
         "gameplay/can_start_raid"
         | "gameplay/piglins_zombify"
         | "gameplay/can_pillager_patrol_spawn" => Json::Bool(true),

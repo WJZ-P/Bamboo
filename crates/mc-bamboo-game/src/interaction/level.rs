@@ -60,6 +60,7 @@ pub(crate) struct RegionLevel<'a> {
     pub(crate) changes: &'a mut BlockChanges,
     /// 方块实体从物品带来的组件，换了方块就丢，见 [`crate::block_items`]。
     pub(crate) block_items: &'a mut crate::pos_map::PosMap<ComponentPatch>,
+    pub(crate) lecterns: &'a crate::lectern::Tables,
     /// 这次挖方块的主手物品，`playerWillDestroy` 读它（饰纹陶罐看精准采集）。
     /// 只在 [`RegionLevel::set_break_tool`] 里由挖矿路径设置，其余路径是空手。
     /// 掉落和 `spawnAfterBreak` 不读它：那一份工具由调用方直接传进去。
@@ -926,7 +927,8 @@ impl Level for RegionLevel<'_> {
             return Vec::new();
         };
         let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         params.this_entity = Some(mc_bamboo_loot::EntityView::new(mob_type.entity_type()));
@@ -1035,7 +1037,8 @@ impl Level for RegionLevel<'_> {
         );
         let seed = self.world_seed.wrapping_add(low.pack());
         let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         let Ok(stacks) = table.get_random_items_with_seed(
@@ -1092,7 +1095,8 @@ impl Level for RegionLevel<'_> {
             return None;
         };
         let level =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let mut params = mc_bamboo_loot::LootParams::new(0.0);
         params.level = Some(&level);
         // `TrialSpawner.ejectReward`：`LootTable.getRandomItems(params)` 不带显式随机源，
@@ -1143,7 +1147,7 @@ impl Level for RegionLevel<'_> {
             ));
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         params.level = Some(&view);
         params.tool = Some(game_stack_to_loot(key));
         params.this_entity = Some(
@@ -1189,7 +1193,8 @@ impl Level for RegionLevel<'_> {
             .and_then(|uid| self.players.get(&PlayerId(uid)))
             .map(|p| self.player_loot_view(p));
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(mc_bamboo_loot::Position::new(
@@ -1234,7 +1239,7 @@ impl Level for RegionLevel<'_> {
         });
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(mc_bamboo_loot::Position::new(
@@ -2485,7 +2490,7 @@ impl Level for RegionLevel<'_> {
         }
         crate::container_loot::unpack(
             crate::container_loot::Unpack {
-                players: &self.players,
+                entities: self.entities,
                 player: None,
                 luck: 0.0,
                 explorer: None,
@@ -2494,6 +2499,7 @@ impl Level for RegionLevel<'_> {
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
+                players: &self.players,
                 dimension: self.dimension,
             },
             pos,
@@ -2503,12 +2509,12 @@ impl Level for RegionLevel<'_> {
     fn unpack_entity_container_loot_table(&mut self, entity: i32) {
         crate::container_loot::unpack_entity_container_with(
             crate::container_loot::EntityContainerUnpack {
-                players: &self.players,
                 entities: &mut *self.entities,
                 chunks: &self.chunks,
                 sequences: self.loot_sequences,
                 random: self.random,
                 global: self.loot_global,
+                players: &self.players,
                 dimension: self.dimension,
             },
             entity,
@@ -2601,7 +2607,7 @@ impl Level for RegionLevel<'_> {
     fn compost_layers(&self, attempt: mc_bamboo_blocks::level::CompostAttempt<'_>) -> Option<i32> {
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         view.compost_layers(
             attempt,
             || std::borrow::Cow::Borrowed(self.random.source()),
@@ -2634,7 +2640,8 @@ impl Level for RegionLevel<'_> {
         let fuel_patch = fuel.patch();
         let component = defaults::resolve(fuel.item, &fuel_patch, kind)?;
         let mut view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let mut params = LootParams::new(0.0).with_origin(Position::new(
             f64::from(pos.x) + 0.5,
             f64::from(pos.y) + 0.5,
@@ -2669,7 +2676,8 @@ impl Level for RegionLevel<'_> {
             return Vec::new();
         };
         let view =
-            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension);
+            crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::LootParams {
             level: Some(&view),
             origin: Some(loot_position(mc_bamboo_blocks::world::block_center_public(
@@ -2839,7 +2847,7 @@ impl Level for RegionLevel<'_> {
         victim.is_captain = loot.captain;
         let view =
             crate::block_drops::ChunkLevel::new(&self.chunks, self.loot_global, self.dimension)
-                .with_players(&self.players);
+                .with_entities(&self.players, self.entities);
         let params = mc_bamboo_loot::EntityDeathParams {
             entity: victim,
             origin: loot_position(origin),
@@ -3298,6 +3306,7 @@ impl RegionLevel<'_> {
             self.loot_global,
             player,
             player.inventory_cursor.carried(),
+            0,
         )
     }
 }
@@ -3310,7 +3319,7 @@ pub(crate) fn player_loot_view(
         || player.inventory_cursor.carried(),
         crate::menu::Menu::carried,
     );
-    describe_player(&region.into(), &region.global, player, carried)
+    describe_player(&region.into(), &region.global, player, carried, 0)
 }
 
 /// 死亡和收竿时实体已从实体表中取出，直接借本次结算的实体。
@@ -3391,6 +3400,7 @@ fn describe_player(
     global: &crate::global::GlobalView,
     player: &Player,
     carried: &ItemStack,
+    depth: usize,
 ) -> mc_bamboo_loot::EntityView {
     use crate::command::{predicate_view, select::Target, slots};
     let inputs = global.data.loot.entity_inputs;
@@ -3408,30 +3418,22 @@ fn describe_player(
             .map(|(&slot, stack)| (slot, game_stack_to_loot(stack)))
             .collect();
     }
-    if inputs.looking_at
-        && let Some(info) = &mut view.player
-    {
-        let target = scene.target(player.id).and_then(|target| match target {
-            Target::Player(id) => {
-                let other = scene.players.get(&id)?;
-                let mut seen = predicate_view::player_entity_view(other);
-                predicate_view::player_world_fields(
-                    scene.chunks,
-                    scene.block_entities,
-                    other,
-                    &mut seen,
-                );
-                seen.team = global.scoreboard.team_of(&other.name).map(str::to_owned);
-                Some(seen)
-            }
-            Target::World(uid) => {
-                let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
-                let mut seen = predicate_view::row_base(row);
-                describe_row(&mut seen, row, scene.chunks, global);
-                Some(seen)
-            }
-        });
-        info.looking_at = Some(target.map(Box::new));
+    if let Some(edges) = inputs.relations.get(depth) {
+        if edges.looking_at
+            && let Some(info) = &mut view.player
+        {
+            info.looking_at = Some(
+                scene
+                    .target(player.id)
+                    .and_then(|target| related_view(scene, global, target, depth + 1))
+                    .map(Box::new),
+            );
+        }
+        if edges.vehicle
+            && let Some(uid) = player.riding.vehicle
+        {
+            view.vehicle = related_view(scene, global, Target::World(uid), depth + 1).map(Box::new);
+        }
     }
     view
 }
@@ -3455,6 +3457,63 @@ pub(crate) fn enchant_spawn_gear(
         );
         (stack.added, stack.removed) = patch.to_opaque();
     }
+}
+
+/// 视线目标、载具、乘客和攻击目标按谓词引用的方向逐层展开。
+/// Expand sight targets, vehicles, passengers and attack targets in the directions predicates use.
+fn related_view(
+    scene: &crate::command::looking_at::Scene<'_>,
+    global: &crate::global::GlobalView,
+    target: crate::command::select::Target,
+    depth: usize,
+) -> Option<mc_bamboo_loot::EntityView> {
+    use crate::command::{predicate_view, select::Target};
+    use mc_bamboo_blocks::entity::{FIRST_ENTITY_ID, KindState};
+
+    let uid = match target {
+        Target::Player(id) => {
+            let player = scene.players.get(&id)?;
+            return Some(describe_player(
+                scene,
+                global,
+                player,
+                player.inventory_cursor.carried(),
+                depth,
+            ));
+        }
+        Target::World(uid) => uid,
+    };
+    let row = scene.entities.row_at(scene.entities.row_of(uid)?)?;
+    let mut view = predicate_view::row_base(row);
+    describe_row(&mut view, row, scene.chunks, global);
+    if let Some(edges) = global.data.loot.entity_inputs.relations.get(depth) {
+        let child = |uid| {
+            let target = if uid < FIRST_ENTITY_ID {
+                Target::Player(PlayerId(uid))
+            } else {
+                Target::World(uid)
+            };
+            related_view(scene, global, target, depth + 1)
+        };
+        if edges.vehicle {
+            view.vehicle = row.public.vehicle.and_then(child).map(Box::new);
+        }
+        if edges.passenger {
+            view.passengers = row
+                .public
+                .passengers
+                .iter()
+                .copied()
+                .filter_map(child)
+                .collect();
+        }
+        if edges.targeted_entity
+            && let KindState::Mob(mob) = &row.state.kind
+        {
+            view.targeted_entity = mob.target.and_then(child).map(Box::new);
+        }
+    }
+    Some(view)
 }
 
 /// 游戏里的物品堆变成战利品视角。组件不在这里编码：原样带着网络字节走，谓词真的要读

@@ -7,6 +7,7 @@
 //! 游戏里的真实物品堆（工具、装备、槽位）换成这里的物品堆时，组件不编码，原样带着
 //! 网络字节走，见 [`OpaqueComponents`]。
 
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::components::{
     ComponentPatch, ComponentValue, PatchEntry,
     archive::{components, read},
@@ -26,6 +27,7 @@ use crate::names;
 pub type Components = BTreeMap<String, Value>;
 
 /// 战利品函数会读写的那几个组件名，集中放在这里避免拼错。
+pub(crate) const CUSTOM_DATA: &str = "minecraft:custom_data";
 pub const ENCHANTMENTS: &str = "minecraft:enchantments";
 pub const STORED_ENCHANTMENTS: &str = "minecraft:stored_enchantments";
 pub const DAMAGE: &str = "minecraft:damage";
@@ -57,8 +59,11 @@ pub trait EnchantmentLevels {
 /// every slot's components to JSON costs 4825 ns per 41-slot inventory and decoding the
 /// typed patch 1530 ns, while copying the bytes costs 784 ns, so the bytes are copied and
 /// a single component is decoded when a predicate actually asks for it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OpaqueComponents {
+    // 写过自定义数据时保留带类型的原文，后续函数不必从 JSON 猜数值和数组类型。
+    // Keep the typed form across edits so later functions need not infer numbers or arrays from JSON.
+    custom_snbt: Option<Box<str>>,
     added: Vec<(i32, Vec<u8>)>,
     removed: Vec<i32>,
 }
@@ -94,7 +99,12 @@ impl OpaqueComponents {
             let Ok(value) = ComponentValue::read(&mut cursor, *kind) else {
                 continue;
             };
-            if let Ok(encoded) = components::encode_value(&value, 0) {
+            if let ComponentValue::CustomData(entries) = value {
+                out.insert(
+                    name.into_owned(),
+                    Value::String(Tag::Compound(entries).to_snbt()),
+                );
+            } else if let Ok(encoded) = components::encode_value(&value, 0) {
                 out.insert(name.into_owned(), dyn_to_json(&encoded));
             }
         }
@@ -147,6 +157,7 @@ impl LootStack {
             out.opaque = Some(Arc::new(OpaqueComponents {
                 added: stack.added.clone(),
                 removed: stack.removed.clone(),
+                custom_snbt: None,
             }));
         }
         out
@@ -165,6 +176,9 @@ impl LootStack {
             let name = read::id_name(WireRegistry::DATA_COMPONENT_TYPE, *kind)
                 .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
             match entry {
+                PatchEntry::Set(ComponentValue::CustomData(entries)) => {
+                    out.set_custom_data(&Tag::Compound(entries.clone()));
+                }
                 PatchEntry::Set(value) => {
                     let encoded = components::encode_value(value, 0)
                         .map_err(|error| crate::LootError::Invalid(error.to_string()))?;
@@ -251,6 +265,9 @@ impl LootStack {
         if self.components.contains_key(&format!("!{name}")) {
             return None;
         }
+        if let Some(value) = self.typed_custom_data(&name) {
+            return crate::item_parts::decode(kind, &value).map(Cow::Owned);
+        }
         match self.components.get(&*name) {
             Some(Value::Null) => None,
             Some(value) => crate::item_parts::decode(kind, value).map(Cow::Owned),
@@ -265,10 +282,18 @@ impl LootStack {
     ///
     /// Read the effective value for updates, keeping the output a patch.
     pub(crate) fn effective(&self, name: &str) -> Option<Cow<'_, Value>> {
+        if let Some(value) = self.typed_custom_data(name) {
+            return Some(Cow::Owned(value));
+        }
         if let Some(value) = self.component(name) {
             return (!value.is_null()).then_some(Cow::Borrowed(value));
         }
         let value = self.resolve_component(crate::item_parts::component_kind(name)?)?;
+        if let ComponentValue::CustomData(entries) = value.as_ref() {
+            return Some(Cow::Owned(Value::String(
+                Tag::Compound(entries.clone()).to_snbt(),
+            )));
+        }
         let encoded = components::encode_value(&value, 0).ok()?;
         Some(Cow::Owned(dyn_to_json(&encoded)))
     }
@@ -304,14 +329,53 @@ impl LootStack {
                     } else {
                         out.remove(&name[1..]);
                     }
-                    out.insert(name.clone(), value.clone());
+                    out.insert(
+                        name.clone(),
+                        self.typed_custom_data(name)
+                            .unwrap_or_else(|| value.clone()),
+                    );
                 }
                 Cow::Owned(out)
             }
         }
     }
 
+    fn typed_custom_data(&self, name: &str) -> Option<Value> {
+        if name != CUSTOM_DATA {
+            return None;
+        }
+        let text = self.opaque.as_ref()?.custom_snbt.as_deref()?;
+        Some(Value::String(text.to_owned()))
+    }
+
+    fn forget_custom_data(&mut self, name: &str) {
+        if matches!(name, CUSTOM_DATA | "!minecraft:custom_data")
+            && let Some(opaque) = &mut self.opaque
+            && opaque.custom_snbt.is_some()
+        {
+            Arc::make_mut(opaque).custom_snbt = None;
+            if opaque.added.is_empty() && opaque.removed.is_empty() {
+                self.opaque = None;
+            }
+        }
+    }
+
+    pub(crate) fn set_custom_data(&mut self, tag: &Tag) {
+        let json = crate::tag_to_json(tag);
+        self.set_component(CUSTOM_DATA, json);
+        let opaque = self.opaque.get_or_insert_with(Arc::default);
+        Arc::make_mut(opaque).custom_snbt = Some(tag.to_snbt().into_boxed_str());
+    }
+
     pub fn set_component(&mut self, name: &str, value: Value) {
+        self.forget_custom_data(name);
+        if name == CUSTOM_DATA
+            && let Some(text) = value.as_str()
+            && let Ok(tag @ Tag::Compound(_)) = mc_bamboo_nbt::parse_snbt(text)
+        {
+            self.set_custom_data(&tag);
+            return;
+        }
         if self
             .components
             .first_key_value()
@@ -322,7 +386,28 @@ impl LootStack {
         self.components.insert(name.to_owned(), value);
     }
 
+    pub(crate) fn set_contents(&mut self, name: &str, value: Value) {
+        // 清空时若得到的就是物品原型，原来的覆盖和移除项都要消失。
+        // Empty contents equal to the prototype cancel both overrides and removals.
+        if value.as_array().is_some_and(Vec::is_empty)
+            && let Some(kind) = crate::item_parts::component_kind(name)
+            && let Some(default) = defaults::default_in_world(self.item, kind)
+            && crate::item_parts::decode(kind, &value).as_ref() == Some(default.as_ref())
+        {
+            self.components.remove(name);
+            self.components.remove(&format!("!{name}"));
+            if let Some(opaque) = self.opaque.as_mut() {
+                let opaque = Arc::make_mut(opaque);
+                opaque.added.retain(|(id, _)| *id != kind);
+                opaque.removed.retain(|id| *id != kind);
+            }
+        } else {
+            self.set_component(name, value);
+        }
+    }
+
     pub(crate) fn clear_component(&mut self, name: &str) {
+        self.forget_custom_data(name);
         self.components.remove(name);
         if let Some(kind) = crate::item_parts::component_kind(name)
             && (defaults::default_in_world(self.item, kind).is_some()
@@ -333,6 +418,7 @@ impl LootStack {
     }
 
     pub fn remove_component(&mut self, name: &str) {
+        self.forget_custom_data(name);
         self.components.remove(name);
     }
 

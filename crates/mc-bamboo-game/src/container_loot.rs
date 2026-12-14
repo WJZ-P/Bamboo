@@ -80,7 +80,7 @@ impl ContainerLoot {
 ///
 /// The fields block logic passes through `Level::unpack_loot_table`.
 pub(crate) struct Unpack<'a> {
-    pub players: &'a std::collections::BTreeMap<PlayerId, crate::player::Player>,
+    pub entities: &'a Entities,
     pub chunks: &'a ChunkStore,
     pub explorer: Option<&'a crate::exploration_map::ResolveMap<'a>>,
     pub player: Option<EntityView>,
@@ -89,6 +89,7 @@ pub(crate) struct Unpack<'a> {
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
     pub global: &'a crate::global::GlobalView,
+    pub players: &'a crate::block_drops::LootPlayers,
     /// 所在维度的事实表。
     pub dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
 }
@@ -98,11 +99,11 @@ pub(crate) struct Unpack<'a> {
 /// The fields block logic passes through `Level::unpack_entity_container_loot_table`.
 pub(crate) struct EntityContainerUnpack<'a> {
     pub entities: &'a mut Entities,
-    pub players: &'a std::collections::BTreeMap<PlayerId, crate::player::Player>,
     pub chunks: &'a ChunkStore,
     pub sequences: &'a RandomSequences,
     pub random: &'a LevelRandom,
     pub global: &'a crate::global::GlobalView,
+    pub players: &'a crate::block_drops::LootPlayers,
     /// 所在维度的事实表。
     pub dimension: &'static mc_bamboo_data::dimension::DimensionFacts,
 }
@@ -141,8 +142,8 @@ pub(crate) fn unpack(state: Unpack<'_>, pos: BlockPos) -> bool {
         return false;
     };
     let seed = std::mem::replace(&mut entry.loot_table_seed, 0);
-    let mut view =
-        ChunkLevel::new(state.chunks, state.global, state.dimension).with_players(state.players);
+    let mut view = ChunkLevel::new(state.chunks, state.global, state.dimension)
+        .with_entities(state.players, state.entities);
     view.explorer = state.explorer;
     let params = ChestParams {
         pos: (pos.x, pos.y, pos.z),
@@ -192,11 +193,11 @@ pub(crate) fn unpack_entity_container(
     unpack_entity_container_with(
         EntityContainerUnpack {
             entities: &mut region.entities,
-            players: &region.players,
             chunks: &region.chunks,
             sequences: &region.loot_sequences,
             random: &region.random,
             global: &region.global,
+            players: &region.players,
             dimension: region.facts,
         },
         entity,
@@ -242,8 +243,8 @@ pub(crate) fn unpack_entity_container_with(
             _ => None,
         })
         .flatten()?;
-    let view =
-        ChunkLevel::new(state.chunks, state.global, state.dimension).with_players(state.players);
+    let view = ChunkLevel::new(state.chunks, state.global, state.dimension)
+        .with_entities(state.players, state.entities);
     let params = ChestParams {
         pos: (
             mc_bamboo_core::mth::floor(position.x),
@@ -339,15 +340,16 @@ pub(crate) fn unpack_at_for_player(
     }
     let (player, luck) = opener_context(region, player);
     let state = Unpack {
+        entities: &region.entities,
         player,
         luck,
         explorer,
-        players: &region.players,
         chunks: &region.chunks,
         containers: &mut region.containers,
         sequences: &region.loot_sequences,
         random: &region.random,
         global: &region.global,
+        players: &region.players,
         dimension: region.facts,
     };
     if unpack(state, pos) {

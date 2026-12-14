@@ -277,12 +277,29 @@ impl<T> Cache<T> {
     }
 }
 
+/// 每层实际需要跟随的实体关系，深度上限同命令谓词。
+/// Relations referenced at each depth, with the same depth limit as command predicates.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct EntityRelations {
+    /// 玩家的视线。 / Player sight ray.
+    pub looking_at: bool,
+    /// 当前载具。 / Current mount.
+    pub vehicle: bool,
+    /// 乘客名单。 / Passenger list.
+    pub passenger: bool,
+    /// 生物当前的目标。 / Current mob target.
+    pub targeted_entity: bool,
+}
+
 /// 按包内的引用预判哪些昂贵的实体查询可能用到。只在构造数据代时遍历覆盖层。
 /// Discover costly entity queries once when building the data generation from pack overrides.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EntityInputs {
     /// 背包和装备槽。 / Inventory and equipment slots.
     pub slots: bool,
+    /// 按层预判，只沿数据包谓词用到的方向查询。
+    /// Traverse only the directions referenced by predicates at each depth.
+    pub relations: [EntityRelations; 4],
     /// 玩家的视线射线。 / Player sight ray.
     pub looking_at: bool,
     /// 按名字查询的队伍和分数。 / Named teams and scores.
@@ -298,7 +315,7 @@ pub struct EntityInputs {
 }
 
 impl EntityInputs {
-    fn include(&mut self, value: &Value) {
+    fn include(&mut self, value: &Value, depth: usize) {
         match value {
             Value::Object(fields) => {
                 if let Some(kind) = fields.get("type").and_then(Value::as_str) {
@@ -325,7 +342,8 @@ impl EntityInputs {
                     }
                 }
                 for (key, child) in fields {
-                    match key.strip_prefix("minecraft:").unwrap_or(key) {
+                    let key = key.strip_prefix("minecraft:").unwrap_or(key);
+                    match key {
                         "slots" => self.slots = true,
                         "looking_at" => self.looking_at = true,
                         "team" | "scores" | "score" => self.scoreboard = true,
@@ -335,12 +353,26 @@ impl EntityInputs {
                         }
                         _ => {}
                     }
-                    self.include(child);
+                    let mut next = depth;
+                    if let Some(relations) = self.relations.get_mut(depth) {
+                        let relation = match key {
+                            "vehicle" => Some(&mut relations.vehicle),
+                            "passenger" => Some(&mut relations.passenger),
+                            "targeted_entity" => Some(&mut relations.targeted_entity),
+                            "looking_at" => Some(&mut relations.looking_at),
+                            _ => None,
+                        };
+                        if let Some(needed) = relation {
+                            *needed = true;
+                            next += 1;
+                        }
+                    }
+                    self.include(child, next);
                 }
             }
             Value::Array(entries) => {
                 for entry in entries {
-                    self.include(entry);
+                    self.include(entry, depth);
                 }
             }
             _ => {}
@@ -352,7 +384,7 @@ impl EntityInputs {
         for layer in &layers.layers {
             for raw in layer.entries.values().flatten() {
                 if let Ok(value) = serde_json::from_str(raw) {
-                    inputs.include(&value);
+                    inputs.include(&value, 0);
                 }
             }
         }

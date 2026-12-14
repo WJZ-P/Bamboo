@@ -55,6 +55,8 @@ use self::{
 /// Everything one load produces. It never changes once built; swapping generations is
 /// swapping this `Arc`.
 pub(crate) struct DataGeneration {
+    /// 命令读未加载区块的存档位置。 / Save directory for commands reading unloaded columns.
+    pub(crate) world_root: Option<PathBuf>,
     #[cfg(any(test, feature = "oracle-samples"))]
     pub(crate) server_tags: reloadable_tags::ReloadableTags,
     /// 每换一代加一。
@@ -147,6 +149,7 @@ impl DataGeneration {
 impl Default for DataGeneration {
     fn default() -> Self {
         Self {
+            world_root: None,
             #[cfg(any(test, feature = "oracle-samples"))]
             server_tags: Default::default(),
             id: 0,
@@ -454,6 +457,9 @@ fn load(
         loot.scope(|| tag_snapshot.with_parser(|| FunctionLibrary::load(&resources, permission)))?;
     Ok((
         DataGeneration {
+            world_root: generated
+                .and_then(std::path::Path::parent)
+                .map(std::path::Path::to_owned),
             #[cfg(any(test, feature = "oracle-samples"))]
             server_tags,
             id,

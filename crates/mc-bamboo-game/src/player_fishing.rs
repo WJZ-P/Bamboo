@@ -496,7 +496,8 @@ fn evaluate_fishing_loot(
     tests::observe_fishing_luck(luck);
     let hook_pos = hook.position;
     let origin = Position::new(hook_pos.x, hook_pos.y, hook_pos.z);
-    let view = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts);
+    let view = crate::block_drops::ChunkLevel::new(&region.chunks, &region.global, region.facts)
+        .with_entities(&region.players, &region.entities);
     let mut hook_view = EntityView::new(entity_type::FISHING_BOBBER);
     hook_view.is_fishing_hook = true;
     hook_view.in_open_water = open_water;

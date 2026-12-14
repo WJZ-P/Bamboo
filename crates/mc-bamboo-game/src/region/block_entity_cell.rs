@@ -139,7 +139,7 @@ pub(crate) fn read_during_tick(
         container: level.containers.get(&pos),
         item: level.block_items.get(&pos),
         command: level.command_blocks.get(&pos),
-        book: None,
+        book: level.lecterns.books.get(&pos),
         chunk: level.chunks.chunk(pos.chunk()),
         redstone: level
             .redstone
@@ -188,7 +188,7 @@ pub(crate) fn read_for_drops(
         container: level.containers.get(&pos),
         item: level.block_items.get(&pos),
         command: level.command_blocks.get(&pos),
-        book: None,
+        book: level.lecterns.books.get(&pos),
         chunk: level.chunks.chunk(pos.chunk()),
         redstone: level
             .redstone

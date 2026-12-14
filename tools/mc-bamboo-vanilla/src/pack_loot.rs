@@ -23,6 +23,18 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
         ("pack.mcmeta", meta),
         ("data/test/recipe/first.json", &recipe),
         (
+            "data/minecraft/tags/timeline/in_overworld.json",
+            br#"{"values":["test:appearance"]}"#,
+        ),
+        (
+            "data/test/timeline/appearance.json",
+            br##"{"clock":"minecraft:overworld","period_ticks":100,"tracks":{
+                "minecraft:visual/water_fog_end_distance":{"modifier":"add","keyframes":[{"ticks":25,"value":-20},{"ticks":75,"value":-60}]},
+                "minecraft:audio/music_volume":{"modifier":"multiply","keyframes":[{"ticks":0,"value":0.25}]},
+                "minecraft:visual/ambient_light_color":{"keyframes":[{"ticks":0,"value":"#336699"}]}
+            }}"##,
+        ),
+        (
             "data/test/tags/item/input.json",
             br#"{"values":["minecraft:stick"]}"#,
         ),
@@ -34,8 +46,16 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             br#"{"type":"minecraft:random_chance","chance":0.0}"#,
         ),
         (
+            "data/test/predicate/sight.json",
+            br#"{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:type_specific/player":{"looking_at":{"targeted_entity":{"entity_type":"minecraft:pig"},"vehicle":{"passenger":{"targeted_entity":{"entity_type":"minecraft:pig"}}}}}}}"#,
+        ),
+        (
             "data/test/predicate/always.json",
             br#"{"type":"minecraft:inverted","term":"test:never"}"#,
+        ),
+        (
+            "data/test/item_modifier/book.json",
+            br#"{"type":"minecraft:copy_custom_data","source":"block_entity","ops":[{"source":"Book.id","target":"title","op":"replace"},{"source":"Page","target":"page","op":"replace"},{"source":"id","target":"kind","op":"replace"}]}"#,
         ),
         (
             "data/test/item_modifier/three.json",
@@ -50,6 +70,10 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             br#"{"type":"minecraft:sequence","functions":[{"type":"minecraft:set_count","count":9,"condition":"test:always"},{"type":"minecraft:set_count","count":2,"condition":"test:never"}]}"#,
         ),
         ("data/test/context_int_provider/count.json", b"6"),
+        (
+            "data/test/slot_source/tail.json",
+            br#"{"type":"minecraft:slot_range","slots":"container.2"}"#,
+        ),
         (
             "data/test/context_int_provider/by_block.json",
             br#"{"type":"minecraft:conditional","condition":"minecraft:block/fast_cooking","on_true":7,"on_false":"test:count"}"#,
@@ -91,19 +115,35 @@ fn compare(java: &str, root: &Path) -> Result<(), String> {
             enabled: vec!["vanilla".into(), selected.into()],
             disabled: vec![disabled.into()],
         };
-        println!("{selected}");
-        let command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
-        mc_bamboo_game::loot_world_samples::with_packs(root, &config, |world, recipes| {
-            super::loot_oracle::pack_functions(
-                command,
+        // 第二遍下着雷雨，只比较受天气层影响的属性。
+        // The second pass runs in a thunderstorm and compares the attributes its layers touch.
+        for (cases, weather) in [("functions.json", None), ("weather.json", Some((1.0, 0.5)))] {
+            println!(
+                "{selected}{}",
+                if weather.is_some() { " (storm)" } else { "" }
+            );
+            let mut command = super::official_program(java, super::LOOT_ORACLE_SOURCE)?;
+            if weather.is_some() {
+                command.arg("--weather");
+            }
+            mc_bamboo_game::loot_world_samples::with_packs(
                 root,
-                selected,
-                &fixture.join("functions.json"),
-                world,
-                recipes,
+                &config,
+                weather,
+                |world, recipes, views| {
+                    super::loot_oracle::pack_functions(
+                        command,
+                        root,
+                        selected,
+                        &fixture.join(cases),
+                        world,
+                        recipes,
+                        views,
+                    )
+                },
             )
-        })
-        .map_err(|error| error.to_string())??;
+            .map_err(|error| error.to_string())??;
+        }
     }
     Ok(())
 }
