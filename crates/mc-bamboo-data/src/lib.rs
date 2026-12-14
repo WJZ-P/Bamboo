@@ -1070,9 +1070,23 @@ pub fn damage_type_id(name: &str) -> Option<i32> {
 ///
 /// Whether this attribute id is synced to the client.
 pub fn is_client_syncable_attribute(id: i32) -> bool {
-    registries::attribute::name_of(id)
-        .is_some_and(|name| CLIENT_SYNCABLE_ATTRIBUTES.binary_search(&name).is_ok())
+    (0..registries::attribute::TOTAL as i32).contains(&id)
+        && *CLIENT_SYNCABLE_ATTRIBUTE_MASK >> id & 1 != 0
 }
+
+const _: () = assert!(registries::attribute::TOTAL <= u64::BITS);
+
+/// [`CLIENT_SYNCABLE_ATTRIBUTES`] 按注册表 ID 展开成位图，追踪同步每刻逐属性查询。
+///
+/// [`CLIENT_SYNCABLE_ATTRIBUTES`] as a bitmap by registry id; entity tracking
+/// asks once per attribute every tick.
+static CLIENT_SYNCABLE_ATTRIBUTE_MASK: LazyLock<u64> = LazyLock::new(|| {
+    registries::attribute::NAMES
+        .iter()
+        .enumerate()
+        .filter(|(_, name)| CLIENT_SYNCABLE_ATTRIBUTES.binary_search(name).is_ok())
+        .fold(0, |mask, (id, _)| mask | 1 << id)
+});
 
 /// 每个状态所属方块的注册表 ID，编译期从 [`blocks::BLOCKS`] 的连续区间展开，
 /// 让热路径上的 [`block_id_of_state`] 变成一次下标访问。
@@ -1490,6 +1504,19 @@ mod tests {
                 "{name} 不是属性"
             );
         }
+        // 位图和逐名字查表的答案一致，越界编号一律不同步。
+        // The bitmap answers like the per-name lookup; ids out of range never sync.
+        let total = registries::attribute::TOTAL as i32;
+        let mut syncable = 0;
+        for id in -70..total + 70 {
+            let by_name = registries::attribute::name_of(id)
+                .is_some_and(|name| CLIENT_SYNCABLE_ATTRIBUTES.binary_search(&name).is_ok());
+            assert_eq!(is_client_syncable_attribute(id), by_name, "attribute {id}");
+            syncable += usize::from(by_name);
+        }
+        assert_eq!(syncable, CLIENT_SYNCABLE_ATTRIBUTES.len());
+        assert!(!is_client_syncable_attribute(i32::MIN));
+        assert!(!is_client_syncable_attribute(i32::MAX));
         // 官方不同步攻击伤害、击退和跟随距离。
         // Vanilla does not sync attack damage, knockback or follow range.
         assert!(!is_client_syncable_attribute(
