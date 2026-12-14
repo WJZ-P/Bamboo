@@ -278,6 +278,13 @@ pub(crate) struct Player {
     pub(crate) carried_save: crate::player_save::CarriedSave,
     /// 监守者警告随玩家计时并存档。 / Live warning state saved with the player.
     pub(crate) warden_spawn_tracker: mc_bamboo_blocks::behaviour::misc::warden::WardenSpawnTracker,
+    /// 借在别的维度那一份里执行的 `/give` 留下、还没生成的掉落，回到自己的岛后在拾取阶段补上
+    /// （`drops::spawn_pending_given_drops`）。不存档。
+    ///
+    /// `/give` drops made while the player was lent into another dimension's share, not
+    /// spawned yet; the pickup phase on the player's own island spawns them
+    /// (`drops::spawn_pending_given_drops`). Not saved.
+    pub(crate) pending_given_drops: Vec<crate::drops::GivenDrop>,
     /// `Entity.tags`：`/tag` 和选择器 `tag=` 用，按官方 `HashSet` 的遍历顺序存，随存档走。
     ///
     /// `Entity.tags`: used by `/tag` and the `tag=` selector, kept in official `HashSet`
@@ -518,6 +525,7 @@ impl Player {
             saved_ender_pearls: Vec::new(),
             carried_save: crate::player_save::CarriedSave::default(),
             warden_spawn_tracker: Default::default(),
+            pending_given_drops: Vec::new(),
             tags: Vec::new(),
             camera: None,
             recipe_book: crate::recipe_book::RecipeBook::default(),

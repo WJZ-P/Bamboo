@@ -71,6 +71,10 @@ mod fillbiome;
 pub(crate) mod forceload;
 pub(crate) mod function;
 mod gamerule;
+#[cfg(feature = "oracle-samples")]
+mod give_clear_replay;
+#[cfg(feature = "oracle-samples")]
+pub use give_clear_replay::replay_give_clear;
 mod item;
 pub(crate) use item::stack_display_name;
 mod items;

@@ -3,8 +3,11 @@
 //! `/give` and `/clear`. Inventory changes go through the existing `inventory` helpers.
 
 use mc_bamboo_command::{ItemPredicateInput, ParsedCommand};
+use mc_bamboo_core::DimId;
+use mc_bamboo_data::sounds;
 use mc_bamboo_protocol::{
     item::ItemStack,
+    packet::play::{GameMode, Sound},
     text::{Component, TranslateArg},
 };
 
@@ -14,6 +17,7 @@ use crate::{
         feedback::{self, CommandFail, fail, fail_with},
         select,
     },
+    drops,
     global_port::GlobalPort,
     inbound::PlayerId,
     inventory,
@@ -48,25 +52,24 @@ pub(crate) fn give(
     }
     let mut names = Vec::new();
     for target in &targets {
-        let creative = region.players.get(target).is_some_and(|player| {
-            player.game_mode == mc_bamboo_protocol::packet::play::GameMode::Creative
-        });
-        let Some(player) = region.players.get_mut(target) else {
+        let Some(name) = region.players.get(target).map(|player| player.name.clone()) else {
             continue;
         };
+        // 掉落物和声音落在玩家真正所在的维度：合池时别的维度的玩家借在当前那一份里。
+        // Drops and sounds belong to the player's real dimension: a pooled command lends
+        // other dimensions' players into the current share.
+        let dim = region
+            .dim_of(select::Target::Player(*target))
+            .unwrap_or_else(|| region.current());
         let mut remaining = count;
         while remaining > 0 {
             let size = remaining.min(stack_limit);
             remaining -= size;
-            // 创造模式装不下就按官方清掉。`Inventory.add` 不生成物品实体，也不碰 `level.random`。
-            //
-            // Creative leftovers are discarded as vanilla does. `Inventory.add` spawns no
-            // item entity and does not touch `level.random`.
             let mut stack = template.clone();
             stack.count = size;
-            let _ = player.inventory.add(stack, creative);
+            give_stack(region, *target, dim, stack, &template);
         }
-        names.push(player.name.clone());
+        names.push(name);
     }
     for target in &targets {
         send_slots(region, *target);
@@ -95,6 +98,115 @@ pub(crate) fn give(
     // Official `giveItem` tracks each player once and returns the player count.
     feedback::set_count(targets.len());
     Ok(())
+}
+
+/// `ServerLevel.playSound` 对音量 0.2 的变程音效用的广播半径。
+///
+/// The broadcast radius `ServerLevel.playSound` uses for a variable-range sound at volume 0.2.
+const PICKUP_SOUND_RANGE: f64 = 16.0;
+
+/// 官方 `GiveCommand.giveItem` 每一堆的处理。`Inventory.add` 没放进去或只放进一部分时，剩下的那份
+/// 按 `createItemStackToDrop(stack, false, false)` 丢在玩家眼前，再 `setNoPickUpDelay`、
+/// `setTarget(玩家)`：只有这名玩家能马上捡起。整份都放进去时丢一个数量 1 的假物品
+/// （`makeFakeItem`：永远捡不起来，年龄 5999，下一刻到寿），再从玩家随机源取音高，在玩家脚下
+/// 放捡起声。创造模式放不下时 `Inventory.add` 把这份清掉并返回成功，所以走假物品这一支。
+///
+/// 掉落物生成在玩家真正所在维度的那一份里；那个维度没借进来（主控合池执行只碰玩家的命令时，
+/// 别的维度的玩家借在发起人那一份里）就记在玩家身上，回到自己的岛后补生成。
+///
+/// One stack of official `GiveCommand.giveItem`. When `Inventory.add` takes none or only part
+/// of it, the rest is dropped in front of the player by `createItemStackToDrop(stack, false,
+/// false)`, then `setNoPickUpDelay` and `setTarget(player)`: only this player can pick it up at
+/// once. When the whole stack fits, a fake item of count 1 is dropped (`makeFakeItem`: never
+/// picked up, age 5999, gone next tick) and the pickup sound plays at the player's feet with a
+/// pitch from the player's random source. In creative `Inventory.add` clears what does not fit
+/// and reports success, so that takes the fake-item branch.
+///
+/// The drop goes into the share of the player's real dimension; when that dimension is not
+/// lent in (the master runs player-only commands pooled, with players of other dimensions
+/// lent into the sender's share) it is kept on the player and spawns back on their own island.
+fn give_stack(
+    world: &mut CommandWorld<'_>,
+    id: PlayerId,
+    dim: DimId,
+    stack: ItemStack,
+    template: &ItemStack,
+) {
+    let Some(player) = world.players.get_mut(&id) else {
+        return;
+    };
+    let creative = player.game_mode == GameMode::Creative;
+    let (left, added) = player.inventory.receive_with_add_result(stack, creative);
+    let fake = added && left.is_empty();
+    let drop = drops::GivenDrop {
+        toss: drops::toss(player),
+        stack: if fake { template.clone() } else { left },
+        fake,
+    };
+    let owner = *player.uuid.as_bytes();
+    // 只认借来的那一份：命令换维度时临时建的空兜底不是玩家的岛，生成在那里就丢了。
+    // Only a lent share counts: a blank stand-in made when the command switched dimensions
+    // is not the player's island, and a drop spawned there would be lost.
+    let lent = world.has(dim);
+    match world.region_mut(dim) {
+        Some(region) if lent => drop.spawn(region, owner),
+        _ => {
+            if let Some(player) = world.players.get_mut(&id) {
+                player.pending_given_drops.push(drop);
+            }
+        }
+    }
+    if !fake {
+        return;
+    }
+    let Some(player) = world.players.get_mut(&id) else {
+        return;
+    };
+    let position = player.position();
+    let roll = player.random.next_float() - player.random.next_float();
+    let pitch = (roll * 0.7 + 1.0) * 2.0;
+    let seed = match world.region_mut(dim) {
+        Some(region) if lent => region.sound_seed_generator.source().next_long(),
+        _ => world.sound_seed_generator.source().next_long(),
+    };
+    let sound = Sound {
+        sound: i32::from(sounds::sound_event("minecraft:entity.item.pickup")),
+        inline: None,
+        source: sounds::PLAYERS,
+        x: position.x,
+        y: position.y,
+        z: position.z,
+        volume: 0.2,
+        pitch,
+        seed,
+    };
+    send_pickup_sound(world, dim, &sound);
+}
+
+/// `ServerLevel.playSound(null, …)` 的广播：同一维度 16 格以内的玩家都听得到，包括被给的人。
+/// 合池时当前那一份里借着别的维度的玩家，按他们真正所在的维度筛掉。
+///
+/// The broadcast of `ServerLevel.playSound(null, …)`: every player of the same dimension within
+/// 16 blocks hears it, the receiver included. While pooled the current share holds players of
+/// other dimensions; they are filtered out by their real dimension.
+fn send_pickup_sound(world: &mut CommandWorld<'_>, dim: DimId, sound: &Sound) {
+    let origin = mc_bamboo_core::Vec3::new(sound.x, sound.y, sound.z);
+    let listeners: Vec<PlayerId> = {
+        let view: &CommandWorld<'_> = world;
+        view.player_grid
+            .near(sound.x, sound.z, PICKUP_SOUND_RANGE)
+            .filter(|listener| {
+                view.players.get(listener).is_some_and(|player| {
+                    player.position().distance_to_sqr(origin)
+                        < PICKUP_SOUND_RANGE * PICKUP_SOUND_RANGE
+                })
+            })
+            .filter(|&listener| view.dim_of(select::Target::Player(listener)) == Some(dim))
+            .collect()
+    };
+    for listener in listeners {
+        world.links.send(listener, sound);
+    }
 }
 
 pub(crate) fn clear(
