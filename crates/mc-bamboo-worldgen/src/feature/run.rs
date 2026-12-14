@@ -269,10 +269,9 @@ pub(crate) fn features_with_blocks(
             // 由 place_placed 汇总，任一未移植分支都让本区块标 unsupported。
             // Composition features recurse into more placement chains inside Feature.place;
             // place_placed reports whether the whole tree is ported.
-            let outcome = composition::place_placed(
+            let outcome = composition::place_entry(
                 ctx.registry,
-                &placed.feature,
-                &placed.placement,
+                placed,
                 &mut world,
                 &mut env,
                 &random,
