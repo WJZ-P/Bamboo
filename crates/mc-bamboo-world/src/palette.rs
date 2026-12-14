@@ -528,86 +528,75 @@ impl PalettedContainer {
     /// [`from_blocks_disk_counted`](Self::from_blocks_disk_counted) 读回来的容器读出的值、调色板内容完全相同，
     /// 但省掉逐格 `set` 的扩容重打包和磁盘形式的往返。
     ///
-    /// `counts` 给 [`Section::from_disk`](crate::chunk::Section::from_disk) 用：扫描时
-    /// 顺手数出每种状态出现的次数，不必再扫一遍打包数据。三项分别是非空气、会随机刻、
-    /// 含流体的方块数，顺序和调色板一致；全局 ID 形式时为空。
+    /// 生成期光照只需统计每个下标出现的次数，段构造时按状态一次算齐各项计数。
+    /// 每行 16 格，同值时只查一次表。全局形式没有局部下标，交给段逐格计数。
     ///
-    /// Build a block container straight from 4096 states in container index
-    /// order (y, z, x). The palette is in first-appearance order, so reads and
-    /// palette contents equal a `packed_for_disk` + `from_blocks_disk_counted` round
-    /// trip, without per-cell `set` repacking or the disk round trip. `counts`
-    /// lets the section skip its second scan: non-air / random-ticking / fluid
-    /// cell counts per palette entry (empty for the global-id form).
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn blocks_from_values(
-        values: &[u32; BLOCKS_PER_SECTION],
-    ) -> (Self, Vec<(u16, u16, u16)>) {
+    /// Build a light section in first-appearance order. Count occurrences of
+    /// each palette index, looking up a uniform row only once. The section
+    /// classifies each state once, or scans the cells for global IDs.
+    pub(crate) fn blocks_from_values(values: &[u32; BLOCKS_PER_SECTION]) -> (Self, Vec<u16>) {
         let rules = &BLOCK_RULES;
-        let mut palette: Vec<u32> = Vec::new();
-        let mut counts: Vec<(u16, u16, u16)> = Vec::new();
-        // 每个调色板项一格贡献的三种计数：状态事实只按「不同状态」查一次。
-        // Per-palette-entry contribution; state facts are queried once per distinct state.
-        let mut unit: Vec<(u16, u16, u16)> = Vec::new();
-        let mut stored = [0u32; BLOCKS_PER_SECTION];
+        let mut palette = Vec::new();
+        let mut counts = Vec::new();
         let mut last = None;
-        for (slot, &value) in stored.iter_mut().zip(values) {
+        let mut record = |value, count| {
             let position = match last {
-                Some((state, position)) if state == value => position,
+                Some((state, position)) if value == state => position,
                 _ => {
-                    let position = palette
-                        .iter()
-                        .position(|&entry| entry == value)
-                        .unwrap_or_else(|| {
-                            let found = mc_bamboo_data::state_facts(value);
-                            unit.push((
-                                u16::from(found & mc_bamboo_data::facts::AIR == 0),
-                                u16::from(
-                                    found
-                                        & (mc_bamboo_data::facts::RANDOMLY_TICKING
-                                            | mc_bamboo_data::facts::FLUID_RANDOMLY_TICKING)
-                                        != 0,
-                                ),
-                                u16::from(
-                                    mc_bamboo_data::state_fluid(value).fluid
-                                        != mc_bamboo_data::registries::fluid::EMPTY,
-                                ),
-                            ));
-                            palette.push(value);
-                            counts.push((0, 0, 0));
-                            palette.len() - 1
-                        }) as u32;
-                    last = Some((value, position));
-                    position
+                    let index = pack_value(&mut palette, value) as u16;
+                    if index as usize == counts.len() {
+                        counts.push(0);
+                    }
+                    last = Some((value, index));
+                    index
                 }
             };
-            let (non_air, tickers, fluids) = unit[position as usize];
-            let entry = &mut counts[position as usize];
-            entry.0 += non_air;
-            entry.1 += tickers;
-            entry.2 += fluids;
-            *slot = position;
+            counts[position as usize] += count;
+            position
+        };
+        let mut stored = [0u16; BLOCKS_PER_SECTION];
+        for (slots, row) in stored
+            .as_chunks_mut::<16>()
+            .0
+            .iter_mut()
+            .zip(values.as_chunks::<16>().0)
+        {
+            if *row == [row[0]; 16] {
+                slots.fill(record(row[0], 16));
+            } else {
+                for (slot, &value) in slots.iter_mut().zip(row) {
+                    *slot = record(value, 1);
+                }
+            }
         }
         let bits = rules.bits_for_palette(palette.len());
         if bits == 0 {
             return (Self::filled(rules, palette[0]), counts);
         }
-        if rules.is_global(bits) {
-            return (
-                Self {
-                    rules,
-                    bits,
-                    palette: Vec::new(),
-                    data: pack_values(values.iter().copied(), bits),
-                },
-                Vec::new(),
-            );
-        }
+        let data = if rules.is_global(bits) {
+            palette = Vec::new();
+            counts = Vec::new();
+            pack_values(values.iter().copied(), bits)
+        } else if bits == 4 {
+            stored
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .rev()
+                        .fold(0u64, |word, &index| (word << 4) | u64::from(index))
+                })
+                .collect()
+        } else {
+            pack_values(stored.into_iter().map(u32::from), bits)
+        };
         (
             Self {
                 rules,
                 bits,
                 palette,
-                data: pack_values(stored.into_iter(), bits),
+                data,
             },
             counts,
         )
@@ -876,6 +865,33 @@ impl PalettedContainer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_rows_match_cell_writes_and_index_counts() {
+        for width in [1, 2, 16, 17, 256, 257] {
+            let values = std::array::from_fn(|i| {
+                if i % 32 < 16 {
+                    (i / 32) % width
+                } else {
+                    i % width
+                }
+            })
+            .map(|i| i as u32);
+            let mut expected = PalettedContainer::blocks(values[0]);
+            for (index, &state) in values.iter().enumerate() {
+                expected.set(index, state);
+            }
+            let (actual, counts) = PalettedContainer::blocks_from_values(&values);
+            assert_eq!(actual.bits, expected.bits);
+            assert_eq!(actual.palette, expected.palette);
+            assert_eq!(actual.data, expected.data);
+            if actual.bits == 0 {
+                assert_eq!(counts, [4096]);
+            } else {
+                assert_eq!(counts, expected.index_counts());
+            }
+        }
+    }
 
     #[test]
     fn counts_bits_like_the_game() {
