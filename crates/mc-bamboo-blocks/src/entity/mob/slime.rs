@@ -243,9 +243,12 @@ pub(crate) fn resize(
     me.dimensions = (width, height);
     mob.eye_height = eye;
     let splash = changed.then(|| resized_in_water(me, mob)).flatten();
+    // 四处都是 `getAttribute(...).setBaseValue(...)`，懒创建的实例写进存档、可同步的随配对发出。
+    // All four are `getAttribute(...).setBaseValue(...)`: the lazily created instances are
+    // saved, and the syncable ones go out with the pairing.
     mob.attributes
-        .set_base(attribute::MAX_HEALTH, f64::from(actual * actual));
-    mob.attributes.set_base(
+        .set_instance_base(attribute::MAX_HEALTH, f64::from(actual * actual));
+    mob.attributes.set_instance_base(
         attribute::MOVEMENT_SPEED,
         f64::from(0.2_f32 + 0.1_f32 * actual as f32),
     );
@@ -253,12 +256,13 @@ pub(crate) fn resize(
         mob.health = mob.attributes.value(attribute::MAX_HEALTH) as f32;
     }
     mob.attributes
-        .set_base(attribute::ATTACK_DAMAGE, f64::from(actual));
-    // `MagmaCube.setSize`：护甲是大小乘 3。
-    // `MagmaCube.setSize`: armour is three times the size.
+        .set_instance_base(attribute::ATTACK_DAMAGE, f64::from(actual));
+    // `MagmaCube.setSize`：护甲是传进来、夹取之前的大小乘 3（`iload_1`），负数的大小护甲为 0。
+    // `MagmaCube.setSize`: armour is three times the size passed in, before the clamp
+    // (`iload_1`), so a negative size has no armour.
     if mob.mob_type == MobType::MagmaCube {
         mob.attributes
-            .set_base(attribute::ARMOR, f64::from(actual * 3));
+            .set_instance_base(attribute::ARMOR, f64::from(size.wrapping_mul(3)));
     }
     splash
 }
@@ -970,6 +974,51 @@ mod tests {
             assert_eq!((mob.cube.size, mob.health), (1, 1.0));
             assert!(!can_deal_damage(mob));
         });
+    }
+
+    /// `setSize` 的四项都是 `getAttribute(...).setBaseValue(...)`：实例建好，存档里写出来。
+    /// 岩浆怪的护甲按夹取之前的大小乘 3，负数的大小护甲基础值是负的、取值夹成 0。
+    ///
+    /// The four `setSize` writes are `getAttribute(...).setBaseValue(...)`, so the instances
+    /// exist and are saved. A magma cube's armour is three times the size before the clamp:
+    /// a negative size gives a negative base that clamps to 0.
+    #[test]
+    fn set_size_instantiates_what_it_sets() {
+        let mut entity = Entity::by_mob_type(MobType::MagmaCube, Vec3::default());
+        entity.with_mob(|me, mob| {
+            let ids = [
+                attribute::MAX_HEALTH,
+                attribute::MOVEMENT_SPEED,
+                attribute::ATTACK_DAMAGE,
+                attribute::ARMOR,
+            ];
+            assert!(
+                ids.iter()
+                    .all(|&id| !mob.attributes.get(id).unwrap().instantiated)
+            );
+            set_size(me, mob, -3, false);
+            assert!(
+                ids.iter()
+                    .all(|&id| mob.attributes.get(id).unwrap().instantiated)
+            );
+            assert_eq!(mob.cube.size, 1);
+            assert_eq!(mob.attributes.base(attribute::ARMOR), -9.0);
+            assert_eq!(mob.attributes.value(attribute::ARMOR), 0.0);
+            set_size(me, mob, 200, false);
+            assert_eq!(mob.cube.size, 127);
+            assert_eq!(mob.attributes.base(attribute::ARMOR), 600.0);
+            assert_eq!(mob.attributes.base(attribute::MAX_HEALTH), 16129.0);
+        });
+        let saved = crate::entity::mob::nbt::write_mob(&entity.split()).expect("write magma cube");
+        let mc_bamboo_nbt::Tag::Compound(fields) = saved else {
+            panic!("a mob saves a compound");
+        };
+        let Some((_, mc_bamboo_nbt::Tag::List(attributes))) =
+            fields.iter().find(|(key, _)| key == "attributes")
+        else {
+            panic!("no attributes list");
+        };
+        assert_eq!(attributes.len(), 4);
     }
 
     /// `/data` 改水里史莱姆的大小：大小真的变了才在水里取 `nextInt(20)`，掷中 0 时照

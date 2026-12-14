@@ -523,6 +523,10 @@ struct Report {
     cases: u32,
     steps: usize,
     mismatches: Vec<String>,
+    /// 全部差异条数；`mismatches` 只留前 12 条原文。
+    ///
+    /// Every mismatch counted; `mismatches` keeps only the first 12 messages.
+    mismatch_total: usize,
     ended: bool,
     /// 改坏自检要改坏的那一处；`None` 是正常对拍。
     ///
@@ -728,6 +732,7 @@ pub fn run(mut command: Command, break_name: Option<&str>) -> Result<(), String>
         cases: 0,
         steps: 0,
         mismatches: Vec::new(),
+        mismatch_total: 0,
         ended: false,
         break_name: break_name.map(str::to_owned),
         boat_only: false,
@@ -2082,6 +2087,7 @@ impl Report {
     }
 
     fn mismatch(&mut self, message: String) {
+        self.mismatch_total += 1;
         if self.mismatches.len() < 12 {
             self.mismatches.push(message);
         }
@@ -2102,14 +2108,14 @@ impl Report {
             }
             println!(
                 "entity oracle self-test ({name}): detector works ({} mismatches)",
-                self.mismatches.len()
+                self.mismatch_total
             );
             return Ok(());
         }
         if !self.mismatches.is_empty() {
             return Err(format!(
                 "entity oracle: {} mismatches\n{}",
-                self.mismatches.len(),
+                self.mismatch_total,
                 self.mismatches.join("\n")
             ));
         }

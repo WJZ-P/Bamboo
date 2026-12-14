@@ -8807,12 +8807,21 @@ fn farm_variant(mob: &mc_bamboo_blocks::entity::mob::Mob) -> String {
             mob.spellcaster.current_spell.id(),
         ),
         MobType::Ravager => format!(
-            "ravager:{}:{}:{}:{}:{}",
+            "ravager:{}:{}:{}:{}:{}:{}",
             mob.raider.wave,
             mc_bamboo_blocks::entity::mob::raider::is_captain(mob),
             mob.ravager.attack_tick,
             mob.ravager.stunned_tick,
-            mob.ravager.roar_tick
+            mob.ravager.roar_tick,
+            // 移速实例：建了就是基础值的位，没建是 `-`。
+            // The speed instance: the base bits once created, `-` before.
+            mob.attributes
+                .get(mc_bamboo_data::registries::attribute::MOVEMENT_SPEED)
+                .filter(|speed| speed.instantiated)
+                .map_or_else(
+                    || "-".to_owned(),
+                    |speed| format!("{:x}", speed.base.to_bits())
+                )
         ),
         MobType::Vindicator => format!(
             "raider:{}:{}",

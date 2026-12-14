@@ -112,8 +112,11 @@ pub(crate) fn set_size(me: &mut Entity, mob: &mut Mob, size: i32) {
     let (width, height, eye) = dimensions(size);
     me.dimensions = (width, height);
     mob.eye_height = eye;
+    // `updatePhantomSizeInfo` 是 `getAttribute(ATTACK_DAMAGE).setBaseValue`：实例写进存档。
+    // `updatePhantomSizeInfo` calls `getAttribute(ATTACK_DAMAGE).setBaseValue`, so the
+    // instance is saved.
     mob.attributes
-        .set_base(attribute::ATTACK_DAMAGE, f64::from(6 + size));
+        .set_instance_base(attribute::ATTACK_DAMAGE, f64::from(6 + size));
 }
 
 /// `Phantom.registerGoals` 的 `goalSelector`：1 攻击策略，2 俯冲，3 绕锚点盘旋。
@@ -676,9 +679,27 @@ mod tests {
     #[test]
     fn a_resized_phantom_grows_and_hits_harder() {
         let mut entity = Entity::by_mob_type(MobType::Phantom, Vec3::new(0.5, 80.0, 0.5));
+        entity.with_mob(|me, mob| set_size(me, mob, 0));
+        let mob = entity.kind.mob().expect("a mob");
+        // 大小没变：`onSyncedDataUpdated` 不跑，攻击力实例也不建。
+        // Unchanged size: no `onSyncedDataUpdated`, so no attack damage instance.
+        assert!(
+            !mob.attributes
+                .get(attribute::ATTACK_DAMAGE)
+                .unwrap()
+                .instantiated
+        );
         entity.with_mob(|me, mob| set_size(me, mob, 2));
         let mob = entity.kind.mob().expect("a mob");
         assert_eq!(mob.attributes.base(attribute::ATTACK_DAMAGE), 8.0);
+        // `getAttribute(ATTACK_DAMAGE).setBaseValue` 建了实例，存档写这一条。
+        // `getAttribute(ATTACK_DAMAGE).setBaseValue` created the instance the save writes.
+        assert!(
+            mob.attributes
+                .get(attribute::ATTACK_DAMAGE)
+                .unwrap()
+                .instantiated
+        );
         let (width, height, _) = dimensions(2);
         assert_eq!(entity.dimensions, (width, height));
         assert!(width > 0.9 && height > 0.5);

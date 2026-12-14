@@ -58,10 +58,15 @@ pub(super) fn malus() -> super::path::Malus {
 pub(super) fn attributes() -> Attributes {
     let mut table = Attributes::skeleton();
     table.set_base(attribute::MAX_HEALTH, 100.0);
-    table.set_base(attribute::MOVEMENT_SPEED, f64::from(0.3_f32));
+    // `createAttributes` 的 `ldc2_w 0.3d`：双精度的 0.3，不是 `0.3F` 换算。`aiStep` 每刻从它
+    // 往 0.3 / 0.35 插值，存档和 `update_attributes` 都带这个双精度值。
+    // `createAttributes` loads `ldc2_w 0.3d`: the double 0.3, not a widened `0.3F`. `aiStep`
+    // lerps from it toward 0.3 / 0.35 every tick, and the save and `update_attributes`
+    // carry the double.
+    table.set_base(attribute::MOVEMENT_SPEED, 0.3);
     table.set_base(attribute::KNOCKBACK_RESISTANCE, 0.75);
     table.set_base(attribute::ATTACK_DAMAGE, 12.0);
-    table.set_base(attribute::ATTACK_KNOCKBACK, f64::from(1.5_f32));
+    table.set_base(attribute::ATTACK_KNOCKBACK, 1.5);
     table.set_base(attribute::FOLLOW_RANGE, 32.0);
     table.set_base(attribute::STEP_HEIGHT, 1.0);
     table
@@ -190,13 +195,19 @@ pub(super) fn ai_step(me: &mut Entity, mob: &mut Mob, ctx: &mut dyn EntityCtx) {
     if !living::is_alive(me, mob) {
         return;
     }
+    // `getAttribute(MOVEMENT_SPEED).setBaseValue(...)`：每刻都建好实例，值变了就随
+    // `sendDirtyEntityData` 发一条 `update_attributes`，存档也写这一条。
+    // `getAttribute(MOVEMENT_SPEED).setBaseValue(...)`: the instance exists from the first
+    // tick, every change goes out in `sendDirtyEntityData` as an `update_attributes`, and
+    // the save writes it.
     if is_immobile(me, mob) {
-        mob.attributes.set_base(attribute::MOVEMENT_SPEED, 0.0);
+        mob.attributes
+            .set_instance_base(attribute::MOVEMENT_SPEED, 0.0);
     } else {
         let target = if mob.target.is_some() { 0.35 } else { 0.3 };
         let current = mob.attributes.base(attribute::MOVEMENT_SPEED);
         mob.attributes
-            .set_base(attribute::MOVEMENT_SPEED, mth::lerp(0.1, current, target));
+            .set_instance_base(attribute::MOVEMENT_SPEED, mth::lerp(0.1, current, target));
     }
     // `horizontalCollision && mobGriefing`：扫自己包围盒 inflate(0.2) 里的树叶，
     // 逐格破坏；一片都没破而且站在地上时跳一下。
@@ -414,10 +425,10 @@ mod tests {
     fn attributes_follow_vanilla() {
         let table = attributes();
         assert_eq!(table.value(attribute::MAX_HEALTH), 100.0);
-        assert_eq!(table.value(attribute::MOVEMENT_SPEED) as f32, 0.3);
+        assert_eq!(table.value(attribute::MOVEMENT_SPEED), 0.3);
         assert_eq!(table.value(attribute::KNOCKBACK_RESISTANCE), 0.75);
         assert_eq!(table.value(attribute::ATTACK_DAMAGE), 12.0);
-        assert_eq!(table.value(attribute::ATTACK_KNOCKBACK) as f32, 1.5);
+        assert_eq!(table.value(attribute::ATTACK_KNOCKBACK), 1.5);
         assert_eq!(table.value(attribute::FOLLOW_RANGE), 32.0);
         assert_eq!(table.value(attribute::STEP_HEIGHT), 1.0);
     }
@@ -431,6 +442,39 @@ mod tests {
             crate::entity::mob::path::Malus::monster().get(mc_bamboo_data::PathType::Leaves),
             -1.0
         );
+    }
+
+    /// `aiStep` 的 `getAttribute(MOVEMENT_SPEED).setBaseValue`：第一刻就建好移速实例；没有目标时
+    /// 从双精度的 0.3 往 0.3 插值，值不动；有目标后往 0.35 走，每刻一变；眩晕时是 0。
+    ///
+    /// `aiStep`'s `getAttribute(MOVEMENT_SPEED).setBaseValue` creates the speed instance on
+    /// the first tick; with no target the lerp from the double 0.3 toward 0.3 stays put, with
+    /// a target it moves toward 0.35 every tick, and a stun sets 0.
+    #[test]
+    fn ai_step_instantiates_the_speed() {
+        use crate::{BlockTicks, World, entity::ctx::PreciseCtx, testing::TestLevel};
+        let mut level = TestLevel::new();
+        let mut ticks = BlockTicks::new();
+        let mut me = Entity::by_mob_type(super::super::MobType::Ravager, Vec3::new(0.5, 64.0, 0.5));
+        let mut mob = Mob::new(super::super::MobType::Ravager);
+        let speed = |mob: &Mob| {
+            let entry = mob.attributes.get(attribute::MOVEMENT_SPEED).unwrap();
+            (entry.instantiated, entry.base)
+        };
+        assert_eq!(speed(&mob), (false, 0.3));
+        let mut step = |me: &mut Entity, mob: &mut Mob| {
+            let mut world = World::new(&mut level, &mut ticks);
+            let mut ctx = PreciseCtx::new(&mut world, me.id);
+            ai_step(me, mob, &mut ctx);
+        };
+        step(&mut me, &mut mob);
+        assert_eq!(speed(&mob), (true, 0.3));
+        mob.target = Some(9);
+        step(&mut me, &mut mob);
+        assert_eq!(speed(&mob), (true, mth::lerp(0.1, 0.3, 0.35)));
+        mob.ravager.stunned_tick = 5;
+        step(&mut me, &mut mob);
+        assert_eq!(speed(&mob), (true, 0.0));
     }
 
     #[test]

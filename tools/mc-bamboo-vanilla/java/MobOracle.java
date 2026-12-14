@@ -4111,9 +4111,21 @@ public final class MobOracle {
 
         static String state(Mob mob) throws Exception {
             if (mob instanceof net.minecraft.world.entity.monster.Ravager ravager) {
+                // 最后一段是移速实例：`aiStep` 每刻 `getAttribute(MOVEMENT_SPEED).setBaseValue`，
+                // 懒创建的实例要写进存档、随 `sendDirtyEntityData` 同步。直接看 `AttributeMap`
+                // 里的表，不经 `getAttribute` 以免自己把它建出来；没有就写 `-`。
+                // The last field is the speed instance: `aiStep` calls
+                // `getAttribute(MOVEMENT_SPEED).setBaseValue` every tick, and the lazily created
+                // instance is saved and synced by `sendDirtyEntityData`. Read the map itself so
+                // this check never creates it; `-` when absent.
+                Object speed = ((java.util.Map<?, ?>) get(
+                        net.minecraft.world.entity.ai.attributes.AttributeMap.class, ravager.getAttributes(),
+                        "attributes")).get(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED);
                 return "ravager:" + ravager.getWave() + ':' + ravager.isCaptain()
                         + ':' + ravager.getAttackTick() + ':' + ravager.getStunnedTick()
-                        + ':' + ravager.getRoarTick();
+                        + ':' + ravager.getRoarTick() + ':'
+                        + (speed == null ? "-" : Long.toHexString(Double.doubleToRawLongBits(
+                                ((net.minecraft.world.entity.ai.attributes.AttributeInstance) speed).getBaseValue())));
             }
             if (mob instanceof net.minecraft.world.entity.raid.Raider raider) {
                 return "raider:" + raider.getWave() + ':' + raider.isCaptain();
