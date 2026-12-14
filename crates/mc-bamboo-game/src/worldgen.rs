@@ -18,8 +18,8 @@ use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -591,7 +591,7 @@ struct TerrainShard {
     /// Cold tier: entries evicted from the hot tier by the byte limit are kept
     /// here compacted (~20 KiB each, see `worldgen_compact`) and decoded back
     /// into the hot tier when looked up again. A key is never in both tiers.
-    cold: HashMap<TerrainCacheKey, (u64, CompactTerrain)>,
+    cold: HashMap<TerrainCacheKey, ColdTerrain>,
     // 区分同一个键反复进出冷层的不同实例。
     // Distinguish repeated insertions of the same key into the cold tier.
     cold_order: std::collections::VecDeque<(TerrainCacheKey, u64)>,
@@ -645,9 +645,9 @@ impl TerrainShard {
 
     /// 把一条条目从冷层拿走，位图留着。
     /// Take an entry out of the cold tier; its bitmap stays.
-    fn remove_cold(&mut self, key: &TerrainCacheKey) -> Option<CompactTerrain> {
-        let (_, removed) = self.cold.remove(key)?;
-        let bytes = removed.heap_bytes();
+    fn remove_cold(&mut self, key: &TerrainCacheKey) -> Option<ColdTerrain> {
+        let removed = self.cold.remove(key)?;
+        let bytes = removed.compact.heap_bytes();
         self.cold_bytes = self.cold_bytes.saturating_sub(bytes);
         TOTAL_BYTES.fetch_sub(bytes, Ordering::Relaxed);
         Some(removed)
@@ -695,7 +695,13 @@ impl TerrainShard {
     /// oldest cold entries past the cold budget. If the key was looked up again
     /// meanwhile (back in the hot tier or being computed) the hot copy wins and
     /// this one is not stored.
-    fn insert_cold(&mut self, key: TerrainCacheKey, compact: CompactTerrain, cold_limit: usize) {
+    fn insert_cold(
+        &mut self,
+        key: TerrainCacheKey,
+        version: u64,
+        compact: CompactTerrain,
+        cold_limit: usize,
+    ) {
         if self.entries.contains_key(&key) || self.inflight.contains_key(&key) {
             return;
         }
@@ -708,7 +714,14 @@ impl TerrainShard {
         let stamp = self.next_cold_stamp;
         self.next_cold_stamp = stamp.wrapping_add(1);
         self.cold_order.push_back((key.clone(), stamp));
-        self.cold.insert(key, (stamp, compact));
+        self.cold.insert(
+            key,
+            ColdTerrain {
+                stamp,
+                version,
+                compact,
+            },
+        );
         self.cold_bytes += bytes;
         let total = TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
         PEAK_BYTES.fetch_max(total, Ordering::Relaxed);
@@ -718,7 +731,11 @@ impl TerrainShard {
             };
             // 跳过已升温的旧实例，即使同一个键后来又进了冷层。
             // Skip promoted records even when the same key has since gone cold again.
-            if self.cold.get(&oldest).is_some_and(|entry| entry.0 == stamp) {
+            if self
+                .cold
+                .get(&oldest)
+                .is_some_and(|entry| entry.stamp == stamp)
+            {
                 self.remove_cold(&oldest);
                 self.consumers_done.remove(&oldest);
             }
@@ -740,7 +757,7 @@ impl TerrainShard {
         if self.cold_order.len() > 2 * self.cold.len() + 64 {
             let cold = &self.cold;
             self.cold_order
-                .retain(|(key, stamp)| cold.get(key).is_some_and(|entry| entry.0 == *stamp));
+                .retain(|(key, stamp)| cold.get(key).is_some_and(|entry| entry.stamp == *stamp));
         }
     }
 }
@@ -750,10 +767,171 @@ impl TerrainShard {
 /// from the cold tier (none if it has never been cold).
 type HotTerrain = (Arc<GeneratedChunk>, Option<CompactTerrain>);
 
+/// 冷层的一条：压缩的地形、它进冷层时的序号（跳过 `cold_order` 里的旧记录用）、
+/// 压缩前那份的版本号（解码回来沿用，见 [`terrain_version`]）。
+/// One cold entry: the compacted terrain, its insertion stamp (to skip stale
+/// `cold_order` records) and the version of the terrain it was compacted from
+/// (kept when it is decoded again, see [`terrain_version`]).
+struct ColdTerrain {
+    stamp: u64,
+    version: u64,
+    compact: CompactTerrain,
+}
+
 /// 从缓存删掉的一条（热层那份、冷层那份），在放开分片锁以后才释放。
 /// An entry removed from the cache (hot copy, cold copy), freed only after the
 /// shard lock is released.
-type RemovedTerrain = (Option<HotTerrain>, Option<CompactTerrain>);
+type RemovedTerrain = (Option<HotTerrain>, Option<ColdTerrain>);
+
+/// 地形缓存每算出一份新地形领一个版本号；从冷层解码回来的沿用压缩前那份的。
+/// Every terrain the cache computes takes a new version; one decoded from the
+/// cold tier keeps the version of the terrain it was compacted from.
+static NEXT_TERRAIN_VERSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_terrain_version() -> u64 {
+    NEXT_TERRAIN_VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// 地形缓存交出去的每份地形是哪个版本，按 `Arc` 地址分片存。条目里的 `Weak` 让这块
+/// 内存在条目还在时不会被别的 `Arc` 重用，所以拿着一个活的 `Arc` 查到的就是它自己的；
+/// 已经没人用的条目在表长到上次清理后两倍时清掉。
+///
+/// The version of every terrain the cache hands out, sharded by `Arc` address.
+/// The `Weak` in an entry keeps that memory from being reused by another `Arc`
+/// while the entry exists, so a lookup with a live `Arc` finds its own entry;
+/// entries nobody uses any more are pruned once a shard doubles in size.
+#[derive(Default)]
+struct VersionShard {
+    versions: HashMap<usize, (Weak<GeneratedChunk>, u64)>,
+    prune_at: usize,
+}
+
+const VERSION_SHARDS: usize = 16;
+
+fn version_shard(address: usize) -> &'static Mutex<VersionShard> {
+    static SHARDS: OnceLock<Vec<Mutex<VersionShard>>> = OnceLock::new();
+    let shards = SHARDS.get_or_init(|| {
+        (0..VERSION_SHARDS)
+            .map(|_| Mutex::new(VersionShard::default()))
+            .collect()
+    });
+    let mixed = (address as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    &shards[(mixed >> 60) as usize % VERSION_SHARDS]
+}
+
+/// 记下这份刚由地形缓存算出（或解码）的地形的版本号。
+/// Record the version of a terrain the cache has just computed (or decoded).
+fn register_terrain_version(chunk: &Arc<GeneratedChunk>, version: u64) {
+    let address = Arc::as_ptr(chunk) as usize;
+    let Ok(mut shard) = version_shard(address).lock() else {
+        return;
+    };
+    if shard.versions.len() >= shard.prune_at {
+        shard
+            .versions
+            .retain(|_, (weak, _)| weak.strong_count() > 0);
+        shard.prune_at = (shard.versions.len() * 2).max(64);
+    }
+    shard
+        .versions
+        .insert(address, (Arc::downgrade(chunk), version));
+}
+
+/// 这份地形是地形缓存交出的哪个版本。同一个版本号的地形逐格相同（解码回来的也是）；
+/// 不是缓存交出的（读盘来的、绕开缓存现算的）是 `None`。
+///
+/// Which version of the terrain cache's output this terrain is. Terrain of one
+/// version is identical cell for cell (decoded copies too); terrain the cache
+/// did not hand out (loaded from disk, generated around the cache) is `None`.
+pub(crate) fn terrain_version(chunk: &Arc<GeneratedChunk>) -> Option<u64> {
+    let address = Arc::as_ptr(chunk) as usize;
+    let shard = version_shard(address).lock().ok()?;
+    shard.versions.get(&address).map(|&(_, version)| version)
+}
+
+/// 地形缓存里一格现在的样子。
+/// What the terrain cache holds for a cell right now.
+pub(crate) enum CachedTerrain {
+    /// 热层里的那份。
+    /// The hot copy.
+    Hot(Arc<GeneratedChunk>),
+    /// 冷层里压缩着的那份的版本号。
+    /// The version of the compacted copy in the cold tier.
+    Cold(u64),
+}
+
+/// 看一眼地形缓存里 `(x, z)` 有什么（`beardified` 同 [`cached_beardified_chunk`] 的键）：
+/// 不解码、不现算。正在算的和没有的都是 `None`。热层那份照常算一次命中；冷层那份
+/// 不算，调用方不解码它就没有查过地形。
+///
+/// Look at what the terrain cache holds for `(x, z)` (`beardified` keys as in
+/// [`cached_beardified_chunk`]) without decoding or generating anything. A cell
+/// being computed or absent is `None`. A hot copy counts as a hit as usual; a
+/// cold one does not, since a caller that does not decode it never looked the
+/// terrain up.
+pub(crate) fn peek_cached_terrain(
+    config: &WorldGenConfig,
+    x: i32,
+    z: i32,
+    beardified: bool,
+) -> Option<CachedTerrain> {
+    crate::worldgen_cache::touch();
+    let key = terrain_cache_key(config, x, z, beardified);
+    let mut shard = terrain_shards()[shard_index(&key)].lock().ok()?;
+    if let Some(chunk) = shard.entries.get(&key) {
+        let chunk = Arc::clone(chunk);
+        shard.hits += 1;
+        LOOKUP_HITS.fetch_add(1, Ordering::Relaxed);
+        return Some(CachedTerrain::Hot(chunk));
+    }
+    shard
+        .cold
+        .get(&key)
+        .map(|cold| CachedTerrain::Cold(cold.version))
+}
+
+/// 测试专用：把 `(x, z)` 不带 Beardifier 的那条从热层压进冷层；交回它现在是否在冷层。
+/// Test-only: demote the entry of `(x, z)` without a Beardifier from the hot tier
+/// to the cold tier; returns whether it is cold now.
+#[cfg(test)]
+pub(crate) fn demote_terrain_for_test(config: &WorldGenConfig, x: i32, z: i32) -> bool {
+    let key = terrain_cache_key(config, x, z, false);
+    let shard = &terrain_shards()[shard_index(&key)];
+    let hot = shard.lock().unwrap().remove_hot(&key);
+    if let Some(hot) = hot {
+        demote_unlocked(shard, vec![(key.clone(), hot)], shard_byte_limits().1);
+    }
+    terrain_is_cold_for_test(config, x, z)
+}
+
+/// 测试专用：`(x, z)` 不带 Beardifier 的那条现在在冷层（没被解码回热层）。
+/// Test-only: whether the entry of `(x, z)` without a Beardifier is cold now.
+#[cfg(test)]
+pub(crate) fn terrain_is_cold_for_test(config: &WorldGenConfig, x: i32, z: i32) -> bool {
+    let key = terrain_cache_key(config, x, z, false);
+    let shard = terrain_shards()[shard_index(&key)].lock().unwrap();
+    shard.cold.contains_key(&key) && !shard.entries.contains_key(&key)
+}
+
+/// 测试专用：复制一份地形，登记成和原来同一个版本，就像从冷层解码出来的那份。
+/// Test-only: copy a terrain registered as the same version, like a copy decoded
+/// from the cold tier.
+#[cfg(test)]
+pub(crate) fn same_version_copy(chunk: &Arc<GeneratedChunk>) -> Arc<GeneratedChunk> {
+    let copy = Arc::new((**chunk).clone());
+    register_terrain_version(&copy, terrain_version(chunk).expect("a cached terrain"));
+    copy
+}
+
+/// 测试专用：复制一份地形，登记成新的版本，就像整条删掉以后重算出来的那份。
+/// Test-only: copy a terrain registered as a new version, like terrain recomputed
+/// after its entry was dropped.
+#[cfg(test)]
+pub(crate) fn new_version_copy(chunk: &Arc<GeneratedChunk>) -> Arc<GeneratedChunk> {
+    let copy = Arc::new((**chunk).clone());
+    register_terrain_version(&copy, next_terrain_version());
+    copy
+}
 
 /// 在分片锁外压缩 [`TerrainShard::trim_hot`] 拿走的条目，再短暂拿锁放进冷层；
 /// 冷层预算为 0 时只是在锁外释放它们。压缩放在锁外，别的线程（包括记依赖位的
@@ -773,16 +951,20 @@ fn demote_unlocked(
     if cold_limit == 0 || evicted.is_empty() {
         return;
     }
-    let compacted: Vec<(TerrainCacheKey, CompactTerrain)> = evicted
+    let compacted: Vec<(TerrainCacheKey, u64, CompactTerrain)> = evicted
         .into_iter()
         .map(|(key, (chunk, kept))| {
             let compact = kept.unwrap_or_else(|| CompactTerrain::encode(&chunk));
-            (key, compact)
+            // 热层的每份都登记过；万一没有，领个新版本号，只是解码回来的不和别的共享。
+            // Every hot entry is registered; failing that, a new version only means
+            // the decoded copy shares nothing with others.
+            let version = terrain_version(&chunk).unwrap_or_else(next_terrain_version);
+            (key, version, compact)
         })
         .collect();
     if let Ok(mut shard) = shard.lock() {
-        for (key, compact) in compacted {
-            shard.insert_cold(key, compact, cold_limit);
+        for (key, version, compact) in compacted {
+            shard.insert_cold(key, version, compact, cold_limit);
         }
     }
 }
@@ -1304,9 +1486,11 @@ fn cached_terrain(
         // A copy taken from the cold tier decodes to the original terrain, no
         // regeneration needed. If another thread ran this closure first it has
         // no compacted copy and simply generates the same result.
-        if let Some(compact) = &thawed {
+        if let Some(cold) = &thawed {
             let _scope = mc_bamboo_core::scope_profile::scope("terrain.thaw");
-            return Ok(Arc::new(compact.decode()));
+            let chunk = Arc::new(cold.compact.decode());
+            register_terrain_version(&chunk, cold.version);
+            return Ok(chunk);
         }
         #[cfg(test)]
         if test_switches_apply(config.seed) {
@@ -1321,7 +1505,9 @@ fn cached_terrain(
             return Err("test-only terrain generation error".to_owned());
         }
         let _scope = mc_bamboo_core::scope_profile::scope("terrain.compute_other");
-        generate_chunk_with_beardifier(config, x, z, beardifier).map(Arc::new)
+        let chunk = Arc::new(generate_chunk_with_beardifier(config, x, z, beardifier)?);
+        register_terrain_version(&chunk, next_terrain_version());
+        Ok(chunk)
     });
     drop(wait_scope);
     cleanup.armed = false;
@@ -1391,9 +1577,9 @@ fn cached_terrain(
             // came out of this very copy, so keep it and the next eviction need
             // not compact again.
             let mut bytes = bytes;
-            if let Some(compact) = thawed.take() {
-                bytes += compact.heap_bytes();
-                shard.thawed.insert(key.clone(), compact);
+            if let Some(cold) = thawed.take() {
+                bytes += cold.compact.heap_bytes();
+                shard.thawed.insert(key.clone(), cold.compact);
             }
             shard.bytes += bytes;
             let total = TOTAL_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
@@ -2477,6 +2663,7 @@ mod tests {
         let cfg = normal(0x5eed_7777);
         let (x, z) = (909, -909);
         let first = cached_generate_chunk(&cfg, x, z).unwrap();
+        let version = terrain_version(&first).expect("cached terrain has a version");
         let computations = TEST_COMPUTATIONS.load(Ordering::Relaxed);
         let key = terrain_cache_key(&cfg, x, z, false);
         let shard_lock = &terrain_shards()[shard_index(&key)];
@@ -2493,6 +2680,12 @@ mod tests {
             shard.cold_hits
         };
         let again = cached_generate_chunk(&cfg, x, z).unwrap();
+        assert!(!Arc::ptr_eq(&first, &again));
+        assert_eq!(
+            terrain_version(&again),
+            Some(version),
+            "a thaw keeps the version"
+        );
         assert_eq!(first.blocks, again.blocks);
         assert_eq!(first.biomes, again.biomes);
         assert_eq!(first.heightmaps, again.heightmaps);
@@ -2531,6 +2724,7 @@ mod tests {
         );
         assert!(shard_lock.lock().unwrap().cold.contains_key(&key));
         let third = cached_generate_chunk(&cfg, x, z).unwrap();
+        assert_eq!(terrain_version(&third), Some(version));
         assert_eq!(first.blocks, third.blocks);
         assert_eq!(first.biomes, third.biomes);
         assert_eq!(first.heightmaps, third.heightmaps);
@@ -2540,6 +2734,31 @@ mod tests {
             computations,
             "a second thaw must not regenerate"
         );
+    }
+
+    /// 整条删掉以后重算出来的是新版本，旧快照还是旧版本；不是缓存交出的地形没有版本号。
+    /// Terrain recomputed after its entry was dropped takes a new version while
+    /// the old snapshot keeps its own; terrain the cache did not hand out has none.
+    #[test]
+    fn a_recomputed_entry_takes_a_new_version() {
+        let _test_guard = TEST_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = normal(0x5eed_7777);
+        let (x, z) = (911, -911);
+        let first = cached_generate_chunk(&cfg, x, z).unwrap();
+        let version = terrain_version(&first).expect("cached terrain has a version");
+        let key = terrain_cache_key(&cfg, x, z, false);
+        let removed = terrain_shards()[shard_index(&key)]
+            .lock()
+            .unwrap()
+            .remove_entry(&key);
+        assert!(removed.is_some());
+        drop(removed);
+        let again = cached_generate_chunk(&cfg, x, z).unwrap();
+        assert_ne!(terrain_version(&again), Some(version));
+        assert!(terrain_version(&again).is_some());
+        assert_eq!(terrain_version(&first), Some(version));
+        let outside = Arc::new((*first).clone());
+        assert_eq!(terrain_version(&outside), None);
     }
 
     /// 锁外压缩期间这个键又被查过（回到热层或正在算），冷层就不收那份，
@@ -2554,16 +2773,16 @@ mod tests {
         let chunk = Arc::new(generate_chunk(&cfg, 0, 0).unwrap());
         let mut shard = TerrainShard::default();
         shard.entries.insert(key.clone(), Arc::clone(&chunk));
-        shard.insert_cold(key.clone(), CompactTerrain::encode(&chunk), usize::MAX);
+        shard.insert_cold(key.clone(), 1, CompactTerrain::encode(&chunk), usize::MAX);
         assert!(shard.cold.is_empty() && shard.cold_bytes == 0);
         shard.entries.clear();
         shard
             .inflight
             .insert(key.clone(), Arc::new(OnceLock::new()));
-        shard.insert_cold(key.clone(), CompactTerrain::encode(&chunk), usize::MAX);
+        shard.insert_cold(key.clone(), 1, CompactTerrain::encode(&chunk), usize::MAX);
         assert!(shard.cold.is_empty() && shard.cold_bytes == 0);
         shard.inflight.clear();
-        shard.insert_cold(key.clone(), CompactTerrain::encode(&chunk), usize::MAX);
+        shard.insert_cold(key.clone(), 1, CompactTerrain::encode(&chunk), usize::MAX);
         assert!(shard.cold.contains_key(&key) && shard.cold_bytes > 0);
         // 把全局字节计数还回去，别的测试看的峰值不受影响。
         // Give the global byte count back so other tests' peaks are unaffected.
@@ -2576,9 +2795,14 @@ mod tests {
         let key = terrain_cache_key(&cfg, 0, 0, false);
         let chunk = generate_chunk(&cfg, 0, 0).unwrap();
         let mut shard = TerrainShard::default();
-        shard
-            .cold
-            .insert(key.clone(), (70, CompactTerrain::encode(&chunk)));
+        shard.cold.insert(
+            key.clone(),
+            ColdTerrain {
+                stamp: 70,
+                version: 1,
+                compact: CompactTerrain::encode(&chunk),
+            },
+        );
         shard
             .cold_order
             .extend((0..=70).map(|stamp| (key.clone(), stamp)));
