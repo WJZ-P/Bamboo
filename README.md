@@ -342,6 +342,13 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   浮点数先 `Mth.floor`，short / byte 取低位（不饱和），长整数直接转 float；不是数值标签按缺省，
   不会让整份文件读失败。`Air` 照 `Entity.load` 按 int 读，写的时候才截成 short。
   `mc-bamboo-vanilla player-data` 有 19 个换掉单个键的坏数值用例，和官方读出的字段逐个比。
+- 玩家文件里用 codec 读的字段（`UUID`、`Pos`、`Motion`、`Rotation`、`Dimension`、`playerGameType`、
+  `previousPlayerGameType`、`abilities` 各项、`LastDeathLocation`、`sleeping_pos`、`entered_nether_pos`、
+  `respawn` 等）照官方 `TagValueInput.read` 取部分结果：列表长了取前几个，读不出来只让那一项缺省，
+  整份文件照样读进来，不会当成新玩家。进服时位置读不出来从世界出生点找落点，朝向和维度读不出来用
+  世界出生点的，游戏模式读不出来用服务端默认值（官方 `PrepareSpawnTask` 的 `SavedPosition` 和
+  `ServerPlayer.readPlayerMode`）。`player-data` 另有 55 个换掉（48）或删掉（7）单个键的坏 codec 用例，
+  比整份字段和进服用的三项读没读出来。
 - 火把抖动表、容器开合状态与计数、方块实体的 `dead` / `recheck_at` 等瞬时状态不存；
   世界随机源 / 随机序列、计分板 / 队伍 / Boss 栏也不存档（沿用原有限制）。
 

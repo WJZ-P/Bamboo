@@ -1287,7 +1287,7 @@ impl Region {
         // delivers the candidate chunk.
         let (position, pending_finder) = if let Some(exit) = bed_exit {
             (exit, None)
-        } else if let Some(data) = restored {
+        } else if let Some(data) = restored.filter(|data| !data.unread.position) {
             // 预加载按方块选区块，入场时仍用存档的完整坐标。
             // Only chunk selection uses a block position. Joining uses the exact saved coordinates.
             let [x, y, z] = data.position;

@@ -979,6 +979,73 @@ fn old_player_spawn_packet_uses_world_spawn_and_position_uses_save() {
     assert_ne!(center, ChunkPos::containing(1000.0, -1000.0));
 }
 
+/// 玩家文件里用 codec 读的几项读坏：官方 `TagValueInput.read` 只让那一项缺省，整份文件照样
+/// 读进来。`PrepareSpawnTask.start` 读不出位置就从世界出生点找落点（和新玩家落在同一处），
+/// 读不出朝向就用世界出生点的，`readPlayerMode` 读不出来用服务端默认游戏模式；经验这些别的
+/// 字段照读，不当成新玩家。
+///
+/// Malformed codec fields in a player file: vanilla `TagValueInput.read` defaults only those
+/// fields and still loads the file. `PrepareSpawnTask.start` finds a landing from the world
+/// spawn when the position does not read (where a new player lands), takes the world spawn's
+/// angles when the rotation does not read, and `readPlayerMode` falls back on the server
+/// default game mode; experience and the other fields still read, not a new player.
+#[test]
+fn malformed_codec_fields_in_a_player_file_default_only_those_fields() {
+    use mc_bamboo_nbt::Tag;
+    use mc_bamboo_protocol::packet::play::GameMode;
+    use mc_bamboo_storage::player_data::PlayerData;
+
+    let world_spawn = crate::world_state::RespawnData::of(
+        mc_bamboo_core::DimId::Overworld,
+        BlockPos::new(8, -60, 8),
+        90.0,
+        30.0,
+    );
+    let join = |data: Option<Vec<u8>>| {
+        let mut server = Harness::new(8);
+        server.set_spawn(world_spawn);
+        server.world.master.global.state_mut().default_game_mode = GameMode::Adventure;
+        let client = server.join_uuid_with_data("Broken", Uuid::from_u128(0xbad), data);
+        for _ in 0..3 {
+            server.tick();
+        }
+        let player = &server.region().players[&client.id];
+        (
+            player.position(),
+            [player.yaw, player.pitch],
+            player.game_mode,
+            player.experience.level,
+        )
+    };
+    let saved = PlayerData {
+        position: [101.3, -59.75, 202.8],
+        rotation: [45.0, 20.0],
+        game_type: 1,
+        xp_level: 7,
+        ..PlayerData::default()
+    };
+    let Tag::Compound(mut root) = saved.encode() else {
+        panic!("player data encodes to a compound");
+    };
+    root.retain(|(key, _)| !matches!(key.as_str(), "Pos" | "Rotation" | "playerGameType"));
+    root.push(("Pos".to_owned(), Tag::String("101,-60,202".to_owned())));
+    root.push(("Rotation".to_owned(), Tag::Compound(Vec::new())));
+    root.push(("playerGameType".to_owned(), Tag::String("1".to_owned())));
+    let bytes =
+        mc_bamboo_nbt::write_compressed("", &Tag::Compound(root), mc_bamboo_nbt::Compression::Gzip)
+            .unwrap();
+    let (fresh_position, ..) = join(None);
+    let (position, rotation, game_mode, level) = join(Some(bytes));
+    assert_eq!(position, fresh_position, "lands where a new player lands");
+    assert_eq!(rotation, [90.0, 30.0], "the world spawn's angles");
+    assert_eq!(
+        game_mode,
+        GameMode::Adventure,
+        "the server default game mode"
+    );
+    assert_eq!(level, 7, "the rest of the file still reads");
+}
+
 /// 创造模式飞着下线：`Player.readAdditionalSaveData` 的 `abilities.loadSaveData` 读回
 /// `flying`，之后 `GameType.updatePlayerAbilities`（创造模式不碰 `flying`）照游戏模式重设
 /// 其余几项，所以重进时能力包是 0x0f（无敌、在飞、能飞、瞬间建造），服务端也在飞；生存模式
