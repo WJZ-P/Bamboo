@@ -636,9 +636,13 @@ mod tests {
             wild: [1; 3],
             wild_babies: 1,
             fox_items: 1,
+            stored: 1,
             ..Coverage::default()
         };
         assert!(coverage.check().is_ok());
+        coverage.stored = 0;
+        assert!(coverage.check().is_err());
+        coverage.stored = 1;
         for i in 0..coverage.farms.len() {
             coverage.farms[i] = 0;
             assert!(coverage.check().is_err());
