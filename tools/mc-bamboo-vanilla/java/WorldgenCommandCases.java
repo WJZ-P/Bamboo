@@ -101,6 +101,37 @@ final class WorldgenCommandCases {
                 "place feature {type:'minecraft:simple_block',to_place:'minecraft:soil_beneath_tree'} 1 -60 1",
                 "place feature {type:'minecraft:simple_block',to_place:{type:'minecraft:weighted',entries:[{weight:1,data:'minecraft:stone'},{weight:3,data:'minecraft:dirt'}]}} 2 -60 2",
                 "place feature {type:'minecraft:simple_block',to_place:{type:'minecraft:random_block',blocks:['minecraft:stone','minecraft:dirt']}} 3 -60 3",
+                "place feature {type:'minecraft:end_island'} 0 -46 0",
+                "place feature {type:'minecraft:end_platform'} 7 -52 8",
+                "place feature {type:'minecraft:chorus_plant'} 7 -60 8",
+                "place feature {type:'minecraft:freeze_top_layer'} 2 -60 8",
+                "place feature {type:'minecraft:blue_ice'} 4 -60 4",
+                "place feature {type:'minecraft:monster_room'} 3 -60 3",
+                "place feature {type:'minecraft:vines'} 2 -60 2",
+                "place feature {type:'minecraft:void_start_platform'} 7 -60 8",
+                "place feature {type:'minecraft:no_op'} 0 -60 0",
+                "place feature {type:'minecraft:bamboo',probability:0.25f} 4 -60 4",
+                "place feature {type:'minecraft:block_pile',state_provider:{type:'minecraft:rotated',state:{id:'minecraft:hay_block'}}} 7 -60 10",
+                "place feature {type:'minecraft:block_blob',state:'minecraft:andesite',can_place_on:{type:'minecraft:matching_blocks',blocks:['minecraft:grass_block']}} 5 -60 1",
+                "place feature {type:'minecraft:ore',size:12,discard_chance_on_air_exposure:0.0f,targets:[{state:'minecraft:diamond_ore',target:{predicate_type:'minecraft:block_match',block:'minecraft:dirt'}}]} 2 -61 2",
+                "place feature {type:'minecraft:scattered_ore',size:21,discard_chance_on_air_exposure:0.0f,targets:[{state:'minecraft:iron_ore',target:{predicate_type:'minecraft:block_match',block:'minecraft:dirt'}}]} 6 -61 6",
+                "place feature {type:'minecraft:underwater_magma',floor_search_range:8,placement_radius_around_floor:2,placement_probability_per_valid_position:0.8f} 1 -60 2",
+                "place feature {type:'minecraft:huge_brown_mushroom',cap_provider:{id:'minecraft:brown_mushroom_block'},stem_provider:{id:'minecraft:mushroom_stem'},can_place_on:{type:'minecraft:true'},foliage_radius:2} 4 -60 2",
+                "place feature {type:'minecraft:huge_red_mushroom',cap_provider:{id:'minecraft:red_mushroom_block'},stem_provider:{id:'minecraft:mushroom_stem'},can_place_on:{type:'minecraft:true'}} 5 -60 3",
+                "place feature {type:'minecraft:iceberg',state:'minecraft:packed_ice'} 8 -60 8",
+                "place feature {type:'minecraft:spike',state:'minecraft:packed_ice',can_place_on:{type:'minecraft:matching_blocks',blocks:['minecraft:grass_block']},can_replace:{type:'minecraft:true'}} 5 -60 5",
+                "place feature {type:'minecraft:end_gateway',exact:true,exit:[100,50,0]} 6 -55 6",
+                "place feature {type:'minecraft:disk',radius:{type:'minecraft:uniform',min_inclusive:1,max_inclusive:3},half_height:1,target:{type:'minecraft:matching_blocks',blocks:['minecraft:dirt']},state_provider:{id:'minecraft:sandstone'}} 4 -62 4",
+                "place feature {type:'minecraft:delta_feature',contents:'minecraft:stone',rim:'minecraft:andesite',size:3,rim_size:1} 5 -61 6",
+                "place feature {type:'minecraft:netherrack_replace_blobs',target:'minecraft:dirt',state:'minecraft:granite',radius:2} 3 -61 4",
+                "place feature {type:'minecraft:lake',barrier:{id:'minecraft:stone'},fluid:{id:'minecraft:water'},can_place_feature:{type:'minecraft:true'},can_replace_with_air_or_fluid:{type:'minecraft:true'},can_replace_with_barrier:{type:'minecraft:true'}} 2 -60 2",
+                "place feature {type:'minecraft:spring_feature',state:{id:'minecraft:water'},requires_block_below:true,rock_count:5,hole_count:0,valid_blocks:['minecraft:dirt','minecraft:grass_block']} 2 -62 2",
+                "place feature {type:'minecraft:sequence',features:[{feature:{type:'minecraft:simple_block',to_place:{id:'minecraft:clay'}},placement:[]},{feature:{type:'minecraft:no_op'},placement:[]}]} 3 -60 4",
+                "place feature {type:'minecraft:overlay',features:[{feature:{type:'minecraft:no_op'},placement:[]},{feature:{type:'minecraft:simple_block',to_place:{id:'minecraft:obsidian'}},placement:[]}]} 3 -60 4",
+                "place feature {type:'minecraft:random_boolean_selector',feature_true:{feature:{type:'minecraft:no_op'},placement:[]},feature_false:{feature:{type:'minecraft:end_island'},placement:[]}} 8 -39 8",
+                "place feature {type:'minecraft:random_selector',features:[{chance:0.5f,feature:{feature:{type:'minecraft:no_op'},placement:[]}}],default:{feature:{type:'minecraft:end_island'},placement:[]}} 0 -45 0",
+                "place feature {type:'minecraft:weighted_random_selector',features:[{weight:1,data:{feature:{type:'minecraft:no_op'},placement:[]}},{weight:3,data:{feature:{type:'minecraft:end_island'},placement:[]}}]} 8 -44 8",
+                "place feature {type:'minecraft:simple_random_selector',features:[{feature:{type:'minecraft:no_op'},placement:[]},{feature:{type:'minecraft:end_island'},placement:[]}]} 8 -45 8",
                 "place template village/plains/houses/plains_small_house_1 2 -60 3 none none 1 417 strict",
                 "place template village/plains/houses/plains_small_house_1 -1 -59 4 clockwise_90 front_back 0.72 1234 strict",
                 "place template village/plains/houses/plains_small_house_1 1 -60 3 180 left_right 0.83 -222",
@@ -281,7 +312,12 @@ final class WorldgenCommandCases {
                 result[0] = value;
                 success[0] = ok;
             });
+            // 矿脉经 BulkSectionAccess 直接读写区块段，不走假世界的方块表。
+            // Ore veins read and write chunk sections through BulkSectionAccess, bypassing the fixture block map.
+            boolean sections = flat && line.contains("type:'minecraft:ore'");
+            if (sections) level.sections(false);
             official.commands.performCommand(official.commands.getDispatcher().parse(line, source), line);
+            if (sections) level.sections(true);
             JsonObject row = new JsonObject();
             row.addProperty("seed", seed);
             row.addProperty("flat", flat);
@@ -417,6 +453,32 @@ final class WorldgenCommandCases {
         @Override
         public BlockState getBlockState(BlockPos pos) {
             return blocks.getOrDefault(pos.asLong(), initial(pos));
+        }
+
+        /// 放置前把初始地形写进原点周围九个区块的区块段，放置后把区块段里的改动收回方块表。
+        ///
+        /// Seed the nine chunks around the origin with the initial terrain, then collect section writes into the block map.
+        void sections(boolean collect) {
+            var pos = new BlockPos.MutableBlockPos();
+            for (int cz = -1; cz <= 1; cz++) {
+                for (int cx = -1; cx <= 1; cx++) {
+                    var chunk = getChunk(cx, cz);
+                    for (int y = getMinY(); y <= getMaxY(); y++) {
+                        var section = chunk.getSection(chunk.getSectionIndex(y));
+                        for (int z = 0; z < 16; z++) {
+                            for (int x = 0; x < 16; x++) {
+                                pos.set(cx * 16 + x, y, cz * 16 + z);
+                                var state = section.getBlockState(x, y & 15, z);
+                                if (!collect) {
+                                    section.setBlockState(x, y & 15, z, getBlockState(pos));
+                                } else if (state != initial(pos)) {
+                                    blocks.put(pos.asLong(), state);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         @Override

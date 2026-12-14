@@ -2,6 +2,8 @@
 //!
 //! Place a registered or inline feature.
 
+mod inline;
+
 use mc_bamboo_command::{ArgumentType, ParsedCommand, Value};
 use mc_bamboo_core::{BlockPos, ChunkPos};
 use mc_bamboo_worldgen::{
@@ -41,17 +43,27 @@ fn place_feature(
         .get("feature")
         .ok_or_else(|| fail("command.failed"))?;
     let name = feature.as_str();
-    let definition = match feature {
+    let mut definition = match feature {
         Value::String(id) => serde_json::Value::String(id.clone()),
-        Value::Nbt(raw) => {
-            let json = mc_bamboo_loot::tag_to_json(raw);
-            if !valid_inline_feature(&json) {
-                return Err(fail("commands.place.feature.failed"));
-            }
-            json
-        }
+        Value::Nbt(raw) => mc_bamboo_loot::tag_to_json(raw),
         _ => return Err(fail("command.failed")),
     };
+    if name.is_none() && !inline::prepare(&mut definition) {
+        // 其余复杂配置只允许本维度已注册的完整定义。
+        // Other complex configurations must exactly match an existing definition in this dimension.
+        let config = region.global.world_gen.for_dimension(region.dim);
+        let registered = worldgen::with_generator(&config, |generator| {
+            let registry = generator.feature_registry();
+            Ok(registry.names().enumerate().any(|(id, _)| {
+                registry
+                    .feature(id)
+                    .is_some_and(|entry| entry.config == definition)
+            }))
+        });
+        if !matches!(registered, Ok(true)) {
+            return Err(fail("commands.place.feature.failed"));
+        }
+    }
     let pos = position(region, id, parsed, "pos")?;
     let center = pos.chunk();
     check_loaded(
@@ -129,40 +141,6 @@ fn place_feature(
     Ok(())
 }
 
-fn valid_inline_feature(feature: &serde_json::Value) -> bool {
-    use mc_bamboo_worldgen::feature::state::parse_state;
-    if feature["type"] != "minecraft:simple_block" {
-        return false;
-    }
-    let provider = &feature["to_place"];
-    // 字符串引用在放置时由本维度生成器查表。内联权重总和必须能传给 nextInt。
-    // String holders resolve through the dimension generator. Inline weights must fit nextInt.
-    if provider.is_string() {
-        return true;
-    }
-    match provider["type"].as_str() {
-        Some("minecraft:simple") => parse_state(&provider["state"]).is_ok(),
-        Some("minecraft:weighted") => provider["entries"].as_array().is_some_and(|entries| {
-            entries
-                .iter()
-                .try_fold(0_i32, |total, entry| {
-                    parse_state(&entry["data"]).ok()?;
-                    let weight = i32::try_from(entry["weight"].as_u64()?).ok()?;
-                    total.checked_add(weight)
-                })
-                .is_some_and(|total| total > 0)
-        }),
-        Some("minecraft:random_block") => provider["blocks"].as_array().is_some_and(|blocks| {
-            !blocks.is_empty()
-                && blocks
-                    .iter()
-                    .all(|block| block.is_string() && parse_state(block).is_ok())
-        }),
-        None if provider.get("id").is_some() => parse_state(provider).is_ok(),
-        _ => false,
-    }
-}
-
 /// `new WorldGenerationContext(generator, level)`：噪声世界取噪声设置的高度范围（下界、末地的
 /// 噪声只到 128 格，比区块矮），超平坦取主世界的区块高度。主世界的噪声设置就是 −64..320。
 ///
@@ -187,29 +165,6 @@ pub(super) fn generation_context(
             min_y: generator.settings().min_y,
             height: generator.settings().height,
             sea_level,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn inline_providers_check_weight_totals_before_placement() {
-        for (weights, expected) in [
-            (vec![1, 2], true),
-            (vec![-1, 2], false),
-            (vec![0], false),
-            (vec![i32::MAX, 1], false),
-        ] {
-            let entries = weights
-                .iter()
-                .map(|&weight| json!({"weight":weight,"data":"minecraft:dirt"}))
-                .collect::<Vec<_>>();
-            let feature = json!({"type":"minecraft:simple_block","to_place":{"type":"minecraft:weighted","entries":entries}});
-            assert_eq!(valid_inline_feature(&feature), expected);
         }
     }
 }
