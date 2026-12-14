@@ -1580,7 +1580,14 @@ struct TakenSlot {
     type_index: usize,
     uuid: [u8; 16],
     mob_public: Option<Box<super::mob::MobPublic>>,
+    /// 所在段有方块实体关注时，取出那一刻的碰撞箱和物品堆。
+    /// The box and stack at checkout when a block entity watches its sections.
+    watch: Option<WatchFacts>,
 }
+
+/// 一行的公开数据里方块实体休眠关心的部分：碰撞箱和物品堆。
+/// The parts of a row that sleeping block entities watch: its box and item stack.
+type WatchFacts = (Aabb, Option<ItemStack>);
 
 /// 带着玩家乘客离表的载具，离表那一刻的样子。官方 `Entity.setRemoved` 当场让乘客
 /// `stopRiding`，`ServerPlayer.removeVehicle` 给每名玩家发载具身上效果的
@@ -1943,7 +1950,10 @@ pub struct EntityStore {
     // the hints or rewrite them on every checkout and return.
     row_hints: Vec<u32>,
     /// tick 期间被拿出去的行记着原来的槽位和可复用公开缓冲，`put` 放回同一个槽位。
-    taken: BTreeMap<EntityUid, TakenSlot>,
+    /// 每个实体每刻进出一次，用保留容量的哈希表。要按 uid 顺序时先排序。
+    /// Every entity enters and leaves once per tick, so the table keeps its
+    /// capacity. Sort by uid where the order matters.
+    taken: HashMap<EntityUid, TakenSlot, SectionHasherBuilder>,
     track_score_removals: bool,
     /// 待交回主控的珍珠事件。 / Pearl events awaiting hand-back.
     pub pearl_events: Vec<super::thrown_egg::PearlEvent>,
@@ -1985,8 +1995,6 @@ pub struct EntityStore {
     persistent_data: EntityPersistentData,
     /// 睡着的方块实体关注的 16³ 段。空表时实体写入完全不额外做事。
     watched_sections: HashSet<(i32, i32, i32)>,
-    /// 精确驱动 tick 期间被拿出去、所在段有人关注的行，记着旧位置和物品堆。
-    taken_snapshots: BTreeMap<EntityUid, (Aabb, Option<ItemStack>)>,
     /// 位置或堆变了的实体的新包围盒，交给方块实体表精确判定。
     wake_events: Vec<Aabb>,
     /// 刚进世界的实体的公开数据，供同步层按官方 `ChunkMap.addEntity` 的时机建
@@ -2069,7 +2077,6 @@ impl Clone for EntityStore {
             preserved: self.preserved.clone(),
             persistent_data: self.persistent_data.clone(),
             watched_sections: self.watched_sections.clone(),
-            taken_snapshots: self.taken_snapshots.clone(),
             wake_events: self.wake_events.clone(),
             spawn_snapshots: self.spawn_snapshots.clone(),
             departed_mob_events: self.departed_mob_events.clone(),
@@ -2222,7 +2229,7 @@ impl EntityStore {
             boxes: Vec::new(),
             index: BTreeMap::new(),
             row_hints: Vec::new(),
-            taken: BTreeMap::new(),
+            taken: HashMap::default(),
             track_score_removals: false,
             pearl_events: Vec::new(),
             destroyed_holders: Vec::new(),
@@ -2240,7 +2247,6 @@ impl EntityStore {
             preserved: Vec::new(),
             persistent_data: EntityPersistentData::new(),
             watched_sections: HashSet::new(),
-            taken_snapshots: BTreeMap::new(),
             wake_events: Vec::new(),
             spawn_snapshots: Vec::new(),
             departed_mob_events: BTreeMap::new(),
@@ -3690,10 +3696,10 @@ impl EntityStore {
     pub fn depart_taken(&mut self, entity: &Entity) {
         let uid = entity.id;
         self.persistent_data.remove(&uid);
-        if let Some((bounds, _)) = self.taken_snapshots.remove(&uid) {
-            self.note_entity_change(bounds);
-        }
-        if let Some(slot) = self.taken.remove(&uid) {
+        if let Some(mut slot) = self.taken.remove(&uid) {
+            if let Some((bounds, _)) = slot.watch.take() {
+                self.note_entity_change(bounds);
+            }
             self.release_taken(uid, slot);
         }
         if let Some(log) = &mut self.departure_log {
@@ -3890,7 +3896,7 @@ impl EntityStore {
     /// tick 期间取出一行。取出的行不在表里，别的实体读不到它，和现在的 `take` 一致；
     /// 生物的 `Box<MobPublic>` 留在 `taken` 里，等 `put` 时原地刷新复用。
     pub fn take(&mut self, uid: EntityUid) -> Option<Entity> {
-        let (row, entry) = self.take_tick_row(uid)?;
+        let (row, entry, watch) = self.take_tick_row(uid)?;
         let chunk = entry.public.chunk_position();
         let type_index = entry.public.kind.type_index();
         let (entity, mob_public) = entry.into_entity_reusing();
@@ -3902,6 +3908,7 @@ impl EntityStore {
                 type_index,
                 uuid: entity.uuid,
                 mob_public,
+                watch,
             },
         );
         Some(entity)
@@ -3910,7 +3917,7 @@ impl EntityStore {
     /// 转换命令已持有完整原实体，只摘下表中留给它的槽。保留 UUID 和骑乘关系供串行落地。
     /// The conversion owns the computed entity. Reserve its old slot and links until serial commit.
     pub(crate) fn take_computed_conversion(&mut self, uid: EntityUid) -> Option<ChunkPos> {
-        let (row, entry) = self.take_tick_row(uid)?;
+        let (row, entry, watch) = self.take_tick_row(uid)?;
         let chunk = entry.public.chunk_position();
         let type_index = entry.public.kind.type_index();
         let mob_public = match entry.public.kind {
@@ -3925,12 +3932,13 @@ impl EntityStore {
                 type_index,
                 uuid: entry.public.uuid,
                 mob_public,
+                watch,
             },
         );
         Some(chunk)
     }
 
-    fn take_tick_row(&mut self, uid: EntityUid) -> Option<(usize, EntityRow)> {
+    fn take_tick_row(&mut self, uid: EntityUid) -> Option<(usize, EntityRow, Option<WatchFacts>)> {
         let row = self
             .hinted_row(uid)
             .or_else(|| self.index.get(&uid).copied())?;
@@ -3939,12 +3947,9 @@ impl EntityStore {
         // 借出时留着段登记，范围查询到访问前还要核实槽位。归还时才比较覆盖的段。
         // Keep the section keys while checked out. Queries check the slot before
         // visiting and the return path compares the old and new section ranges.
-        if !self.watched_sections.is_empty() {
-            // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
-            self.taken_snapshots
-                .insert(uid, Self::watch_facts(&entry.public));
-        }
-        Some((row, entry))
+        // 只记旧状态；站住的实体不该在每刻 tick 里把自己的漏斗吵醒。
+        let watch = (!self.watched_sections.is_empty()).then(|| Self::watch_facts(&entry.public));
+        Some((row, entry, watch))
     }
 
     /// 为精确驱动正在 tick 的攻击者保留玩家死亡通知。
@@ -3971,7 +3976,7 @@ impl EntityStore {
                 false
             });
         }
-        let (row, mob_public, previous) = match self.taken.remove(&uid) {
+        let (row, mob_public, previous, watch) = match self.taken.remove(&uid) {
             Some(slot) => {
                 // 取出期间（对拍夹具的整行修改）换了身份时，登记表跟着换。
                 // A changed identity while taken (an oracle fixture's whole-row edit)
@@ -3981,16 +3986,17 @@ impl EntityStore {
                     slot.row,
                     slot.mob_public,
                     Some((slot.chunk, slot.type_index)),
+                    slot.watch,
                 )
             }
             None => {
                 let row = self.allocate_slot();
                 self.remember_row(uid, row);
-                (row, None, None)
+                (row, None, None, None)
             }
         };
         let split = entity.split_reusing(mob_public);
-        if let Some(before) = self.taken_snapshots.remove(&uid) {
+        if let Some(before) = watch {
             let after = Self::watch_facts(&split.public);
             if before != after {
                 self.note_entity_change(after.0);
@@ -4309,7 +4315,7 @@ impl EntityStore {
     }
 
     /// 一行的公开数据里，方块实体休眠关心的部分：位置和物品堆。
-    fn watch_facts(public: &EntityPublic) -> (Aabb, Option<ItemStack>) {
+    fn watch_facts(public: &EntityPublic) -> WatchFacts {
         let stack = match &public.kind {
             KindPublic::Item { stack, .. } => Some(stack.clone()),
             _ => None,
@@ -4381,11 +4387,17 @@ impl EntityStore {
     /// reused. Fresh entities entered the table when they spawned; nothing to merge.
     pub fn end_tick(&mut self) {
         self.ticking = false;
-        // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照在这里统一丢掉。
-        self.taken_snapshots.clear();
-        for (uid, slot) in std::mem::take(&mut self.taken) {
-            self.persistent_data.remove(&uid);
-            self.release_taken(uid, slot);
+        // 这一拍被 `discard` 的实体不会 `put` 回来，旧位置快照随借出记录一起丢掉。
+        // 槽位按 uid 升序交还，和有序表时一样。
+        // Rows discarded this tick never come back. Drop their checkout records,
+        // old boxes included, releasing the slots in ascending uid order as before.
+        if !self.taken.is_empty() {
+            let mut left: Vec<(EntityUid, TakenSlot)> = self.taken.drain().collect();
+            left.sort_unstable_by_key(|&(uid, _)| uid);
+            for (uid, slot) in left {
+                self.persistent_data.remove(&uid);
+                self.release_taken(uid, slot);
+            }
         }
         debug_assert!(self.sub_index_matches(), "实体子索引和主表不一致");
     }
@@ -5540,6 +5552,119 @@ mod tests {
         );
         assert!(store.public_at(discarded).is_none(), "丢弃的实体不在表里");
         assert_eq!(store.public_at(kept).map(|public| public.uid), Some(kept));
+    }
+
+    /// 这一刻被丢弃的行在刻末按 uid 升序交还槽位，和取出的先后无关；之后生成的实体从
+    /// 最后交还的槽位开始复用。
+    ///
+    /// Rows discarded during a tick release their slots in ascending uid order at the
+    /// end of the tick, whatever order they were checked out in. Later spawns reuse
+    /// the slot released last first.
+    #[test]
+    fn discarded_rows_release_their_slots_in_uid_order() {
+        let mut store = EntityStore::new();
+        let item = |index: i32| {
+            Entity::ground_item(
+                Vec3::new(f64::from(index) + 0.5, 64.0, 0.5),
+                ItemStack::new(1, 1),
+            )
+        };
+        let uids: Vec<EntityUid> = (0..48).map(|index| store.spawn(item(index))).collect();
+        let rows: Vec<usize> = uids.iter().map(|&uid| store.row_of(uid).unwrap()).collect();
+        store.begin_tick();
+        // 打乱取出的先后，其中三个放回。
+        // Check out in a scrambled order and return three of them.
+        let mut returned = Vec::new();
+        for step in 0..48 {
+            let index = (step * 29 + 7) % 48;
+            let entity = store.take(uids[index]).unwrap();
+            if index % 16 == 5 {
+                returned.push(index);
+                store.put(entity);
+            }
+        }
+        store.end_tick();
+        assert_eq!(store.len(), returned.len());
+        let expected: Vec<usize> = (0..48)
+            .rev()
+            .filter(|index| !returned.contains(index))
+            .map(|index| rows[index])
+            .collect();
+        let reused: Vec<usize> = expected
+            .iter()
+            .map(|_| {
+                let uid = store.spawn(item(100));
+                store.row_of(uid).unwrap()
+            })
+            .collect();
+        assert_eq!(reused, expected);
+    }
+
+    /// 有方块实体关注的段里，取出再放回的实体只在碰撞箱或物品堆变了时报一次位置事件，
+    /// 报的是新碰撞箱；取出后离场的报取出时的旧碰撞箱。没人关注时什么都不报。
+    ///
+    /// In a watched section a checked-out entity reports one wake event on return only
+    /// when its box or stack changed, with the new box. One that departs while checked
+    /// out reports the box it had at checkout. Nothing is reported with no watcher.
+    #[test]
+    fn checked_out_rows_wake_watchers_only_when_they_change() {
+        let mut store = EntityStore::new();
+        let still = store.spawn(Entity::ground_item(
+            Vec3::new(0.5, 64.0, 0.5),
+            ItemStack::new(1, 4),
+        ));
+        let mover = store.spawn(Entity::ground_item(
+            Vec3::new(2.5, 64.0, 0.5),
+            ItemStack::new(1, 4),
+        ));
+        let shrinking = store.spawn(Entity::ground_item(
+            Vec3::new(4.5, 64.0, 0.5),
+            ItemStack::new(1, 4),
+        ));
+        let leaving = store.spawn(Entity::ground_item(
+            Vec3::new(6.5, 64.0, 0.5),
+            ItemStack::new(1, 4),
+        ));
+        let cycle = |store: &mut EntityStore| {
+            store.begin_tick();
+            let entity = store.take(still).unwrap();
+            store.put(entity);
+            let unchanged = store.take_wake_events();
+            let mut entity = store.take(mover).unwrap();
+            entity.position.x += 0.25;
+            let moved_box = entity.bounding_box();
+            store.put(entity);
+            let moved = store.take_wake_events();
+            let mut entity = store.take(shrinking).unwrap();
+            let EntityKind::Item(item) = &mut entity.kind else {
+                unreachable!()
+            };
+            item.stack.count -= 1;
+            let shrunk_box = entity.bounding_box();
+            store.put(entity);
+            let shrunk = store.take_wake_events();
+            store.end_tick();
+            (unchanged, (moved, moved_box), (shrunk, shrunk_box))
+        };
+        let (unchanged, (moved, _), (shrunk, _)) = cycle(&mut store);
+        assert!(unchanged.is_empty() && moved.is_empty() && shrunk.is_empty());
+
+        store.set_watched_sections(HashSet::from([(0, 4, 0)]));
+        let (unchanged, (moved, moved_box), (shrunk, shrunk_box)) = cycle(&mut store);
+        assert!(unchanged.is_empty(), "没变的实体不吵醒方块实体");
+        assert_eq!(moved, [moved_box]);
+        assert_eq!(shrunk, [shrunk_box]);
+
+        store.begin_tick();
+        let mut entity = store.take(leaving).unwrap();
+        let old_box = entity.bounding_box();
+        entity.position.x += 0.25;
+        entity.discard();
+        store.depart_taken(&entity);
+        assert_eq!(store.take_wake_events(), [old_box]);
+        store.end_tick();
+        assert!(store.take_wake_events().is_empty());
+        assert!(store.sub_index_matches());
     }
 
     /// 一刻中途生成的实体当场入表：按位置、按 uid、按 UUID 都找得到，也改得到，和官方
