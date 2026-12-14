@@ -120,11 +120,15 @@ impl SculkShriekerEntity {
             };
             self.warning_level = level;
         }
-        self.shriek(world);
+        self.shriek(world, player);
     }
 
-    /// `shriek`：置 `SHRIEKING`、90 刻后复位，发 3007 事件和 `shriek` 游戏事件。
-    fn shriek(&mut self, world: &mut World<'_>) {
+    /// `shriek`：置 `SHRIEKING`、90 刻后复位，发 3007 事件和以这名玩家为源
+    /// （`GameEvent.Context.of(player)`）的 `shriek` 游戏事件。
+    ///
+    /// `shriek`: set `SHRIEKING`, reset it 90 ticks later, and send the 3007 level event and a
+    /// `shriek` game event sourced by the player (`GameEvent.Context.of(player)`).
+    fn shriek(&mut self, world: &mut World<'_>, player: crate::entity::EntityUid) {
         let state = world.block_state(self.pos);
         world.set_block(self.pos, state.with(SHRIEKING, true), 2);
         world.schedule_tick(self.pos, state.block(), SHRIEKING_TICKS);
@@ -137,14 +141,24 @@ impl SculkShriekerEntity {
         world.game_event(
             GameEvent::Shriek,
             center,
-            crate::game_event::dispatch::EventContext::default(),
+            crate::game_event::dispatch::EventContext {
+                source_player: Some(player),
+                source_entity: Some(player),
+                ..Default::default()
+            },
         );
     }
 
-    /// `tryRespond`：计划刻里 `warning_level > 0` 时按 `SpawnUtil.trySpawnMob` 取点召唤
-    /// 监守者，没召唤成才播按等级的回复音，最后给附近玩家上黑暗。
+    /// `tryRespond`：计划刻里仍能响应（`canRespond`）且 `warning_level > 0` 时按
+    /// `SpawnUtil.trySpawnMob` 取点召唤监守者，没召唤成才播按等级的回复音，最后给附近玩家
+    /// 上黑暗（没有源实体）。
+    ///
+    /// `tryRespond`: in the scheduled tick, while it can still respond (`canRespond`) and
+    /// `warning_level > 0`, summon a warden at a `SpawnUtil.trySpawnMob` spot, play the reply
+    /// sound for the level only when that fails, then give nearby players darkness (with no
+    /// source entity).
     pub(crate) fn try_respond(&mut self, world: &mut World<'_>) {
-        if self.warning_level <= 0 {
+        if !self.can_respond(world) || self.warning_level <= 0 {
             return;
         }
         if crate::entity::mob::warden_spawn::try_summon_warden(world, self.pos, self.warning_level)
@@ -157,7 +171,7 @@ impl SculkShriekerEntity {
             f64::from(self.pos.y) + 0.5,
             f64::from(self.pos.z) + 0.5,
         );
-        world.darkness_around(center, DARKNESS_RADIUS, DARKNESS_TICKS);
+        world.darkness_around(center, DARKNESS_RADIUS, DARKNESS_TICKS, None);
     }
 
     /// `canRespond`：`can_summon` 且非和平且 `spawn_wardens` 游戏规则开。
@@ -342,6 +356,27 @@ impl VibrationUser for Adapter<'_> {
     fn send_particles(&mut self, _from: Vec3, _to: Vec3, _travel: i32) -> usize {
         0
     }
+}
+
+/// `SculkShriekerBlock.stepOn`：踩上来的实体经 `tryGetPlayer` 找到一名玩家时，
+/// 对这名玩家 `tryShriek`。潜行不看，游戏模式也不看；已在尖叫、冷却没过就什么也不做。
+/// 调用方负责 `onGround`、`isAffectedByBlocks`（旁观者没有物理）和 `tryGetPlayer`。
+///
+/// `SculkShriekerBlock.stepOn`: when `tryGetPlayer` finds a player for the entity standing on
+/// it, `tryShriek` for that player. Sneaking and the game mode do not matter; an ongoing
+/// shriek or a running cooldown makes it a no-op. Callers check `onGround`,
+/// `isAffectedByBlocks` (spectators have no physics) and `tryGetPlayer`.
+pub fn step_on(world: &mut World<'_>, pos: BlockPos, player: crate::entity::EntityUid) {
+    if !world.block_state(pos).is(blocks::SCULK_SHRIEKER) {
+        return;
+    }
+    let Some((id, mut entity)) = world.level_mut().take_block_entity_at(pos) else {
+        return;
+    };
+    if let Some(shrieker) = entity.as_any_mut().downcast_mut::<SculkShriekerEntity>() {
+        shrieker.try_shriek(world, Some(player));
+    }
+    world.level_mut().put_block_entity(pos, id, entity);
 }
 
 /// 这一格是会发游戏事件的尖啸体方块（缓存守卫用）。

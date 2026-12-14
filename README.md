@@ -2394,7 +2394,14 @@ info）**：判死、慢岛、panic 的线索本来就在 WARN / ERROR 级并且
   频率表、羊毛遮挡）已接进世界；幽匿感测体和校频幽匿感测体是真的振动监听者，能激活、给红石强度和比较器
   频率、冷却、共鸣，逐刻对拍覆盖激活 / 羊毛遮挡 / 冷却 / 校频过滤，加了两只感测体到发声点距离不同的
   投递顺序场景。幽匿尖啸体听感测体激活发出的 `sculk_sensor_tendrils_clicking`（源是玩家才响应），能警告
-  玩家、置 `shrieking` 状态并给附近玩家黑暗；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
+  玩家、置 `shrieking` 状态并给附近玩家黑暗。站在尖啸体上也会触发（`SculkShriekerBlock.stepOn`，潜行和
+  游戏模式都不看，旁观者没有物理不触发）：玩家自己，生物看控制它的玩家，船看第一位乘客，射弹看主人，
+  掉落物看扔出者；尖叫发出的 `shriek` 游戏事件以这名玩家为源。黑暗照
+  `MobEffectUtil.addEffectToPlayersAround`：只给生存 / 冒险、和源不同队、离中心严格小于半径的玩家，
+  不显示粒子和图标，已有黑暗剩不到 200 刻才续；复位那一刻 `tryRespond` 会再看一次 `canRespond`
+  （尖叫途中改成和平就不召唤也不给黑暗）。`mob-oracle --only sculk_shrieker_step_on` 11 个 230 刻
+  逐刻场景（普通 / 潜行 / 创造 / 旁观 / 腾空 / 玩家放置 / 和平 / 冷却中 / 已警告两次 / 已在尖叫 /
+  尖叫途中改和平），比尖叫状态、两边的警告等级、冷却、黑暗、3007 世界事件和事件源；`WardenSpawnTracker` 的警告等级累积、200 刻冷却和 12000 刻
   衰减已实现。玩家文件的 `warden_spawn_tracker` 能双向编解码（坏值照官方 `TagValueInput.read` 取部分结果），运行中的警告等级随玩家存档、重生保留；追踪器在世界的实体阶段推进，早于方块实体阶段的尖啸警告，和官方 `ServerPlayer.tick` 同位，警告那一刻结束时存下的是 0 刻 / 200 刻冷却。警告到 4 级时按 `SpawnUtil.trySpawnMob` 的 20 次取点（±5 水平、+6 抬升、
   `ON_TOP_OF_COLLIDER` 找脚下完整顶面）召唤监守者；`checkSpawnRules` / `checkSpawnObstruction`
   （含 `noCollision` 生成盒）和生成后的环境音也照官方；没召唤成才播按等级的回复音。

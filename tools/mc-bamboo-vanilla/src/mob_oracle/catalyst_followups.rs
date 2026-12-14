@@ -33,6 +33,20 @@ pub(super) struct SculkSensorStepOnCase {
     frames: Vec<[i32; 3]>,
 }
 
+/// `SculkShriekerBlock.stepOn` 的一题：每刻 `[尖叫中, 方块实体警告等级, 追踪器警告等级, 冷却,
+/// 距上次警告的刻数, 黑暗]`，和每刻的世界事件、游戏事件源。
+///
+/// One `SculkShriekerBlock.stepOn` scene: per tick `[shrieking, block entity warning level,
+/// tracker warning level, cooldown, ticks since the last warning, darkness]`, plus each tick's
+/// level events and game event sources.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SculkShriekerStepOnCase {
+    name: String,
+    frames: Vec<[i32; 6]>,
+    events: Vec<String>,
+}
+
 fn empty_mob_level() -> MobLevel {
     MobLevel {
         raid: None,
@@ -371,5 +385,42 @@ impl Report {
         }
         self.steps += 1;
         println!("{name}: frames={frames:?}");
+    }
+
+    /// `SculkShriekerBlock.stepOn` 对拍：玩家站在尖啸体上逐刻比尖叫、警告、冷却和黑暗，
+    /// 再比世界事件和游戏事件源。
+    ///
+    /// Replay `SculkShriekerBlock.stepOn`: a player standing on a shrieker, compared tick by
+    /// tick on shrieking, warnings, cooldown and darkness, then on level events and game event
+    /// sources.
+    pub(super) fn replay_sculk_shrieker_step_on(&mut self, case: &SculkShriekerStepOnCase) {
+        self.cases += 1;
+        let name = case.name.as_str();
+        let sample = mc_bamboo_game::boat_facts::replay_sculk_shrieker_step_on(
+            name,
+            case.frames.len() as i32,
+        );
+        if let Some(tick) = (0..case.frames.len().max(sample.frames.len()))
+            .find(|&i| case.frames.get(i) != sample.frames.get(i))
+        {
+            self.mismatch(format!(
+                "{name} tick {}: official {:?}, bamboo {:?}",
+                tick + 1,
+                case.frames.get(tick),
+                sample.frames.get(tick)
+            ));
+        }
+        if sample.events != case.events {
+            self.mismatch(format!(
+                "{name} events: official {:?}, bamboo {:?}",
+                case.events, sample.events
+            ));
+        }
+        self.steps += case.frames.len();
+        println!(
+            "{name}: {} ticks, events={:?}",
+            sample.frames.len(),
+            sample.events
+        );
     }
 }

@@ -1111,6 +1111,177 @@ pub fn replay_sculk_sensor_step_on_player() -> Vec<[i32; 3]> {
     frames
 }
 
+/// 玩家站在尖啸体上的逐刻样本：每刻 `[尖叫中, 方块实体警告等级, 追踪器警告等级, 冷却,
+/// 距上次警告的刻数, 黑暗]`，和每刻的 3007 世界事件、游戏事件的源（`刻:事件 源`）。
+///
+/// Per-tick sample of a player standing on a sculk shrieker: `[shrieking, block entity warning
+/// level, tracker warning level, cooldown, ticks since the last warning, darkness]` each tick,
+/// plus each tick's 3007 level events and game event sources (`tick:event source`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SculkShriekerStepSample {
+    pub frames: Vec<[i32; 6]>,
+    pub events: Vec<String>,
+}
+
+/// `SculkShriekerBlock.stepOn` 的玩家场景，和 `MobOracle.playSculkShriekerStepOn` 同名同序：
+/// 每刻先跑计划刻，再推进追踪器（实体阶段的 `ServerPlayer.tick`），最后跑玩家的环境刻
+/// （连接阶段 `aiStep` 里的 `applyEffectsFromBlocks`）。
+///
+/// The player scenes of `SculkShriekerBlock.stepOn`, named and ordered as in
+/// `MobOracle.playSculkShriekerStepOn`: each tick runs the scheduled ticks, then advances the
+/// tracker (the entity phase `ServerPlayer.tick`), then the player's environment tick (the
+/// `applyEffectsFromBlocks` in the connection phase `aiStep`).
+pub fn replay_sculk_shrieker_step_on(name: &str, ticks: i32) -> SculkShriekerStepSample {
+    use mc_bamboo_blocks::{
+        BlockState,
+        behaviour::misc::sculk_shrieker::{SculkShriekerEntity, create_block_entity},
+        state::{CAN_SUMMON, SHRIEKING},
+    };
+
+    let shrieker = BlockPos::new(4, 64, 4);
+    let mut region = Region::new(2, 20, false);
+    region.global.difficulty = if name.ends_with("_peaceful") {
+        crate::world_state::Difficulty::Peaceful
+    } else {
+        crate::world_state::Difficulty::Normal
+    };
+    for x in 0..=10 {
+        for z in 0..=10 {
+            region
+                .chunks
+                .set_block(BlockPos::new(x, 63, z), blocks::STONE);
+        }
+    }
+    let state = BlockState(blocks::SCULK_SHRIEKER)
+        .default_state()
+        .with(CAN_SUMMON, !name.ends_with("_player_placed"))
+        .with(SHRIEKING, name.ends_with("_shrieking"));
+    region.chunks.set_block(shrieker, state.0);
+    region.block_ticks.set_time(1000);
+    {
+        let (mut level, ticks) = region.block_level();
+        let mut world = mc_bamboo_blocks::World::new(&mut level, ticks);
+        world.set_block_entity(create_block_entity(shrieker));
+        if name.ends_with("_shrieking") {
+            // 已经在尖叫，复位的计划刻排在第 30 刻。
+            // Already shrieking, with the reset scheduled for tick 30.
+            world.schedule_tick(shrieker, state.block(), 30);
+        }
+    }
+    let id = PlayerId(1);
+    let mut player = Player::new(
+        id,
+        Uuid::from_u128((1_u128 << 64) | 4),
+        "ShriekStep".to_owned(),
+        GameMode::Survival,
+        ClientInformation::default(),
+        Vec3::new(4.5, 64.5, 4.5),
+    );
+    player.on_ground = !name.ends_with("_airborne");
+    player.sync.shift_key_down = name.ends_with("_sneaking_player");
+    if name.ends_with("_creative_player") {
+        player.game_mode = GameMode::Creative;
+    } else if name.ends_with("_spectator") {
+        player.game_mode = GameMode::Spectator;
+        player.motion.no_physics = true;
+    }
+    if name.ends_with("_cooldown") {
+        player.warden_spawn_tracker.warning_level = 1;
+        player.warden_spawn_tracker.cooldown_ticks = 60;
+    } else if name.ends_with("_warned_player") {
+        player.warden_spawn_tracker.warning_level = 2;
+        player.warden_spawn_tracker.ticks_since_last_warning = 500;
+    }
+    region.insert_player(player);
+    let capture = Capture::default();
+    region.links.add(id, Box::new(capture.clone()));
+    region.links.flush();
+    capture.take();
+    region.game_event_listeners.observed = Some(Vec::new());
+
+    let mut frames = Vec::with_capacity(ticks.max(0) as usize);
+    let mut events = Vec::new();
+    for tick in 1..=ticks {
+        let now = 1000 + i64::from(tick);
+        if name.ends_with("_peaceful_later") && tick == 50 {
+            // 尖叫途中改成和平：复位那一刻 `tryRespond` 要再看一次 `canRespond`。
+            // Peaceful mid-shriek: `tryRespond` checks `canRespond` again at the reset.
+            region.global.difficulty = crate::world_state::Difficulty::Peaceful;
+        }
+        region.block_ticks.set_time(now);
+        let outcome = {
+            let (mut level, ticks) = region.block_level();
+            mc_bamboo_blocks::run_due_ticks(&mut level, ticks, now)
+        };
+        crate::interaction::send_effects(&mut region, None, &outcome.effects);
+        crate::player_hurt::tick_warden_trackers(&mut region);
+        crate::player_environment::tick_environment_players(&mut region, &[id]);
+        region.links.flush();
+
+        let shrieking =
+            i32::from(BlockState(region.chunks.block(shrieker).unwrap_or(0)).get(SHRIEKING));
+        let block_level = {
+            let (mut level, ticks) = region.block_level();
+            let world = mc_bamboo_blocks::World::new(&mut level, ticks);
+            world
+                .block_entity::<SculkShriekerEntity>(shrieker)
+                .and_then(|entity| {
+                    entity.additional().into_iter().find_map(|(key, value)| {
+                        match (key.as_str(), value) {
+                            ("warning_level", Tag::Int(level)) => Some(level),
+                            _ => None,
+                        }
+                    })
+                })
+                .unwrap_or(-1)
+        };
+        let player = &region.players[&id];
+        let tracker = player.warden_spawn_tracker;
+        let darkness = i32::from(
+            player
+                .effects
+                .has(mc_bamboo_data::registries::mob_effect::DARKNESS),
+        );
+        frames.push([
+            shrieking,
+            block_level,
+            tracker.warning_level,
+            tracker.cooldown_ticks,
+            tracker.ticks_since_last_warning,
+            darkness,
+        ]);
+
+        let bytes = capture.take();
+        let mut rest = bytes.as_slice();
+        while let Ok(Some(bounds)) = find_frame(rest, MAX_FRAME_LEN) {
+            let end = bounds.header_len + bounds.payload_len;
+            let payload = &rest[bounds.header_len..end];
+            if let Ok((packet_id, consumed)) = decode_varint(payload)
+                && packet_id == mc_bamboo_data::packets::play::clientbound::LEVEL_EVENT
+                && let Some(kind) = payload.get(consumed..consumed + 4)
+            {
+                let kind = i32::from_be_bytes([kind[0], kind[1], kind[2], kind[3]]);
+                events.push(format!("{tick}:level {kind}"));
+            }
+            rest = &rest[end..];
+        }
+        for (event, _, context) in region
+            .game_event_listeners
+            .observed
+            .replace(Vec::new())
+            .unwrap_or_default()
+        {
+            let who = match context.source_entity.or(context.source_player) {
+                None => "none",
+                Some(uid) if uid == id.0 => "player",
+                Some(_) => "other",
+            };
+            events.push(format!("{tick}:{} {who}", event.full_name()));
+        }
+    }
+    SculkShriekerStepSample { frames, events }
+}
+
 /// 箱船 / 运输矿车 / 漏斗矿车开关菜单的样本：菜单开没开、这期间发的游戏事件（事件、来源
 /// 是不是玩家、位置）。
 ///

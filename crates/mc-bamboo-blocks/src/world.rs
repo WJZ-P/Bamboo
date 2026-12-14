@@ -1293,13 +1293,42 @@ impl<'a> World<'a> {
         self.level.warn_warden(pos, target)
     }
 
-    /// `Warden.applyDarknessAround`：给半径内的玩家上黑暗效果。
-    pub fn darkness_around(&mut self, center: Vec3, radius: i32, ticks: i32) {
+    /// `Warden.applyDarknessAround`：`MobEffectUtil.addEffectToPlayersAround` 给玩家上
+    /// 不显示粒子和图标的黑暗（`MobEffectInstance(DARKNESS, ticks, 0, false, false)`）。
+    /// 只挑生存 / 冒险模式、和源实体不同队（`source_team`，尖啸体没有源）、离中心严格小于
+    /// `radius` 的玩家；已经有黑暗的，要剩余刻数不超过 199（显示门槛 200 减一）才续。
+    ///
+    /// `Warden.applyDarknessAround`: `MobEffectUtil.addEffectToPlayersAround` gives players
+    /// darkness without particles or icon (`MobEffectInstance(DARKNESS, ticks, 0, false,
+    /// false)`). Only survival or adventure players not allied with the source
+    /// (`source_team`; a shrieker has no source) and strictly closer than `radius` qualify; one
+    /// who already has darkness is refreshed only with at most 199 ticks left (the display
+    /// threshold 200 minus one).
+    pub fn darkness_around(
+        &mut self,
+        center: Vec3,
+        radius: i32,
+        ticks: i32,
+        source_team: Option<u32>,
+    ) {
+        /// `Warden.applyDarknessAround` 给 `addEffectToPlayersAround` 的显示门槛。
+        const DISPLAY_THRESHOLD: i32 = 200;
         let targets: Vec<crate::entity::EntityUid> = {
             let mut ids = Vec::new();
             let radius = f64::from(radius);
             self.level.for_each_player(&mut |player| {
-                if player.position.distance_to_sqr(center) <= radius * radius {
+                let survival = player.game_mode == 0 || player.game_mode == 2;
+                let allied = source_team.is_some() && player.team == source_team;
+                // `endsWithin(displayThreshold - 1)`：不是无限、剩余刻数不超过 199。
+                // `endsWithin(displayThreshold - 1)`: not infinite and at most 199 ticks left.
+                let refresh = player.effects.darkness.is_none_or(|left| {
+                    left != crate::entity::mob::effects::INFINITE && left < DISPLAY_THRESHOLD
+                });
+                if survival
+                    && !allied
+                    && center.distance_to_sqr(player.position) < radius * radius
+                    && refresh
+                {
                     ids.push(player.uid);
                 }
             });
@@ -1308,10 +1337,14 @@ impl<'a> World<'a> {
         for target in targets {
             self.give_player_effect(
                 target,
-                crate::entity::mob::effects::EffectInstance::new(
-                    mc_bamboo_data::registries::mob_effect::DARKNESS,
-                    ticks,
-                ),
+                crate::entity::mob::effects::EffectInstance {
+                    visible: false,
+                    show_icon: false,
+                    ..crate::entity::mob::effects::EffectInstance::new(
+                        mc_bamboo_data::registries::mob_effect::DARKNESS,
+                        ticks,
+                    )
+                },
             );
         }
     }

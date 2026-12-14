@@ -438,6 +438,9 @@ public final class MobOracle {
             if (only == null || "sculk_sensor_step_on".startsWith(only) || only.startsWith("sculk_sensor_step_on")) {
                 cases += playSculkSensorStepOn(official, out, only);
             }
+            if (only == null || "sculk_shrieker_step_on".startsWith(only) || only.startsWith("sculk_shrieker_step_on")) {
+                cases += playSculkShriekerStepOn(official, out, only);
+            }
             if (only == null || "vehicle_combat".startsWith(only) || only.startsWith("vehicle_combat")) {
                 cases += playVehicleCombat(official, out, only);
             }
@@ -33061,6 +33064,178 @@ public final class MobOracle {
             out.write("{\"type\":\"sculkSensorStepOn\",\"name\":" + jsonString(name)
                     + ",\"frames\":" + frames + "}\n");
             written++;
+        }
+        out.flush();
+        return written;
+    }
+
+    /**
+     * `SculkShriekerBlock.stepOn`：玩家站在尖啸体上，每刻 `applyEffectsFromBlocks` 都对它
+     * `tryShriek`。逐刻比尖叫状态、方块实体和玩家追踪器的警告等级、冷却、距上次警告的刻数和黑暗，
+     * 再比每刻的 3007 世界事件和游戏事件的源。每刻的顺序照官方：计划刻、实体阶段的
+     * `WardenSpawnTracker.tick`、连接阶段的 `applyEffectsFromBlocks`。
+     *
+     * `SculkShriekerBlock.stepOn`: a player standing on a shrieker makes every
+     * `applyEffectsFromBlocks` call `tryShriek`. Compares, tick by tick, the shrieking state, the
+     * block entity's and the tracker's warning level, the cooldown, the ticks since the last
+     * warning and darkness, then each tick's 3007 level events and game event sources. Each tick
+     * runs in vanilla order: scheduled ticks, the entity phase `WardenSpawnTracker.tick`, then
+     * the connection phase `applyEffectsFromBlocks`.
+     */
+    private static int playSculkShriekerStepOn(Official official, Writer out, String only) throws Exception {
+        String[] names = {
+                "sculk_shrieker_step_on_player",
+                "sculk_shrieker_step_on_sneaking_player",
+                "sculk_shrieker_step_on_creative_player",
+                "sculk_shrieker_step_on_spectator",
+                "sculk_shrieker_step_on_airborne",
+                "sculk_shrieker_step_on_player_placed",
+                "sculk_shrieker_step_on_peaceful",
+                "sculk_shrieker_step_on_cooldown",
+                "sculk_shrieker_step_on_warned_player",
+                "sculk_shrieker_step_on_shrieking",
+                "sculk_shrieker_step_on_peaceful_later",
+        };
+        int ticks = 230;
+        int written = 0;
+        for (String name : names) {
+            if (only != null && !name.startsWith(only)) continue;
+            BlockPos shriekerPos = new BlockPos(4, 64, 4);
+            FakeLevel world = FakeLevel.create(official);
+            try {
+                ((TickingLevelData) world.levelData).difficulty =
+                        name.endsWith("_peaceful") ? Difficulty.PEACEFUL : Difficulty.NORMAL;
+                world.gameTime = 1000L;
+                world.enableGameEvents();
+                world.gameEventSourceLog = new ArrayList<>();
+                world.levelEvents = new ArrayList<>();
+                for (int x = 0; x <= 10; x++) {
+                    for (int z = 0; z <= 10; z++) {
+                        world.blocks.put(BlockPos.asLong(x, 63, z), Blocks.STONE.defaultBlockState());
+                    }
+                }
+                BlockState shriekerState = Blocks.SCULK_SHRIEKER.defaultBlockState()
+                        .setValue(net.minecraft.world.level.block.SculkShriekerBlock.CAN_SUMMON,
+                                !name.endsWith("_player_placed"))
+                        .setValue(net.minecraft.world.level.block.SculkShriekerBlock.SHRIEKING,
+                                name.endsWith("_shrieking"));
+                world.blocks.put(shriekerPos.asLong(), shriekerState);
+                var shrieker = new net.minecraft.world.level.block.entity.SculkShriekerBlockEntity(
+                        shriekerPos, shriekerState);
+                shrieker.setLevel(world);
+                world.putBlockEntity(shrieker);
+                world.registerGameEventListener(shriekerPos, shrieker.getListener());
+                net.minecraft.core.SectionPos sec = net.minecraft.core.SectionPos.of(shriekerPos);
+                world.getBlockTicks().addContainer(
+                        new net.minecraft.world.level.ChunkPos(sec.x(), sec.z()),
+                        new net.minecraft.world.ticks.LevelChunkTicks<>());
+                if (name.endsWith("_shrieking")) {
+                    // 已经在尖叫，复位的计划刻排在第 30 刻。
+                    // Already shrieking, with the reset scheduled for tick 30.
+                    world.scheduleTick(shriekerPos, Blocks.SCULK_SHRIEKER, 30);
+                }
+
+                ServerPlayer player = new ServerPlayer(official.server, world,
+                        new GameProfile(new UUID(1L, 4L), "ShriekStep"), ClientInformation.createDefault());
+                player.setId(FIRST_ID + 1024);
+                player.setPos(4.5, 64.5, 4.5);
+                player.setOnGround(!name.endsWith("_airborne"));
+                player.setShiftKeyDown(name.endsWith("_sneaking_player"));
+                if (name.endsWith("_creative_player")) {
+                    put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
+                            "gameModeForPlayer", GameType.CREATIVE);
+                } else if (name.endsWith("_spectator")) {
+                    // `Player.tick` 里 `noPhysics = isSpectator()`。
+                    // `Player.tick` sets `noPhysics = isSpectator()`.
+                    put(net.minecraft.server.level.ServerPlayerGameMode.class, player.gameMode,
+                            "gameModeForPlayer", GameType.SPECTATOR);
+                    player.noPhysics = true;
+                }
+                var tracker = player.getWardenSpawnTracker();
+                if (name.endsWith("_cooldown")) {
+                    put(net.minecraft.world.entity.monster.warden.WardenSpawnTracker.class, tracker,
+                            "warningLevel", 1);
+                    put(net.minecraft.world.entity.monster.warden.WardenSpawnTracker.class, tracker,
+                            "cooldownTicks", 60);
+                } else if (name.endsWith("_warned_player")) {
+                    put(net.minecraft.world.entity.monster.warden.WardenSpawnTracker.class, tracker,
+                            "warningLevel", 2);
+                    put(net.minecraft.world.entity.monster.warden.WardenSpawnTracker.class, tracker,
+                            "ticksSinceLastWarning", 500);
+                }
+                // 黑暗效果会走连接发包，挂一个记录用的假连接。
+                // Darkness sends packets through the connection; attach a recording one.
+                ServerGamePacketListenerImpl connection = allocate(RecordingListener.class);
+                put(ServerGamePacketListenerImpl.class, connection, "player", player);
+                put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                        connection, "server", official.server);
+                put(net.minecraft.server.network.ServerCommonPacketListenerImpl.class,
+                        connection, "connection", new Connection(PacketFlow.CLIENTBOUND));
+                ((RecordingListener) connection).bytes = new Bytes(official.registries);
+                put(ServerPlayer.class, player, "connection", connection);
+                world.playersList().add(player);
+                world.tracked.add(player);
+
+                world.gameEventSourceLog.clear();
+                world.levelEvents.clear();
+                StringBuilder frames = new StringBuilder("[");
+                StringBuilder events = new StringBuilder("[");
+                boolean firstEvent = true;
+                for (int tick = 1; tick <= ticks; tick++) {
+                    world.gameTime = 1000L + tick;
+                    if (name.endsWith("_peaceful_later") && tick == 50) {
+                        // 尖叫途中改成和平：复位那一刻 `tryRespond` 要再看一次 `canRespond`。
+                        // Peaceful mid-shriek: `tryRespond` checks `canRespond` again at the reset.
+                        ((TickingLevelData) world.levelData).difficulty = Difficulty.PEACEFUL;
+                    }
+                    world.getBlockTicks().tick(world.gameTime, Integer.MAX_VALUE, (p, block) -> {
+                        BlockState st = world.getBlockState(p);
+                        if (st.is(block)) {
+                            st.tick(world, p, world.getRandom());
+                        }
+                    });
+                    tracker.tick();
+                    player.applyEffectsFromBlocks(player.position(), player.position());
+
+                    int shrieking = world.getBlockState(shriekerPos)
+                            .getValue(net.minecraft.world.level.block.SculkShriekerBlock.SHRIEKING) ? 1 : 0;
+                    int beLevel = (int) get(net.minecraft.world.level.block.entity.SculkShriekerBlockEntity.class,
+                            shrieker, "warningLevel");
+                    int level = tracker.getWarningLevel();
+                    int cooldown = (int) get(net.minecraft.world.entity.monster.warden.WardenSpawnTracker.class,
+                            tracker, "cooldownTicks");
+                    int since = (int) get(net.minecraft.world.entity.monster.warden.WardenSpawnTracker.class,
+                            tracker, "ticksSinceLastWarning");
+                    int darkness = player.hasEffect(net.minecraft.world.effect.MobEffects.DARKNESS) ? 1 : 0;
+                    if (tick > 1) frames.append(',');
+                    frames.append('[').append(shrieking).append(',').append(beLevel).append(',')
+                            .append(level).append(',').append(cooldown).append(',').append(since)
+                            .append(',').append(darkness).append(']');
+                    for (int[] event : world.levelEvents) {
+                        if (!firstEvent) events.append(',');
+                        firstEvent = false;
+                        events.append(jsonString(tick + ":level " + event[0]));
+                    }
+                    world.levelEvents.clear();
+                    for (String entry : world.gameEventSourceLog) {
+                        String head = entry.substring(0, entry.indexOf('@'));
+                        String event = head.substring(0, head.indexOf('|'));
+                        int source = Integer.parseInt(head.substring(head.indexOf('|') + 1));
+                        String who = source == -1 ? "none" : source == player.getId() ? "player" : "other";
+                        if (!firstEvent) events.append(',');
+                        firstEvent = false;
+                        events.append(jsonString(tick + ":" + event + " " + who));
+                    }
+                    world.gameEventSourceLog.clear();
+                }
+                frames.append(']');
+                events.append(']');
+                out.write("{\"type\":\"sculkShriekerStepOn\",\"name\":" + jsonString(name)
+                        + ",\"frames\":" + frames + ",\"events\":" + events + "}\n");
+                written++;
+            } finally {
+                world.closeRealPoi();
+            }
         }
         out.flush();
         return written;
