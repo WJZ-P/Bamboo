@@ -893,6 +893,17 @@ public final class MobOracle {
                     cases++;
                 }
             }
+            if (behaviorGroup(only, "bee_decor")) {
+                for (var key : List.of(net.minecraft.data.worldgen.features.TreeFeatures.SUPER_BIRCH_BEES,
+                        net.minecraft.data.worldgen.features.TreeFeatures.FANCY_OAK_BEES)) {
+                    for (int seed = 0; seed < 8; seed++) {
+                        String name = "bee_decor_" + key.identifier().getPath() + "_" + seed;
+                        if (!selected(out, only, name)) continue;
+                        playBeeDecor(official, out, name, key, seed);
+                        cases++;
+                    }
+                }
+            }
             if (behaviorGroup(only, "bee_full")) {
                 for (String name : List.of(
                         "bee_full_hive_cycle",
@@ -17764,6 +17775,51 @@ public final class MobOracle {
             // `Bee.<init>`：`Mth.nextInt(r, 20, 60)`。
             put(net.minecraft.world.entity.animal.bee.Bee.class, bee,
                     "remainingCooldownBeforeLocatingNewFlower", Mth.nextInt(r, 20, 60));
+        }
+
+        private static void playBeeDecor(Official official, Writer out, String name,
+                ResourceKey<net.minecraft.world.level.levelgen.feature.Feature> key, long seed) throws Exception {
+            FakeLevel level = FakeLevel.create(official);
+            level.beeDecor = true;
+            for (int cx = 0; cx <= 1; cx++) {
+                level.blockTicks.addContainer(new ChunkPos(cx, 0), new net.minecraft.world.ticks.LevelChunkTicks<>());
+            }
+            BlockPos origin = new BlockPos(15, 64, 8);
+            level.blocks.put(origin.below().asLong(), Blocks.DIRT.defaultBlockState());
+            level.getRandom().setSeed(seed);
+            var tree = official.registries.lookupOrThrow(Registries.FEATURE).getOrThrow(key).value();
+            if (!tree.place(level, allocate(NaturalSpawnGenerator.class), level.getRandom(), origin)) {
+                throw new AssertionError(name + " tree placement");
+            }
+            var result = new JsonObject();
+            result.addProperty("type", "beeDecor");
+            result.addProperty("name", name);
+            result.addProperty("feature", key.identifier().toString());
+            result.addProperty("seed", seed);
+            result.addProperty("endSeed", levelSeed(level));
+            for (var entry : level.blocks.long2ObjectEntrySet()) {
+                if (!entry.getValue().is(Blocks.BEE_NEST)) continue;
+                if (result.has("nest")) throw new AssertionError(name + " duplicate nest");
+                BlockPos pos = BlockPos.of(entry.getLongKey());
+                var hive = level.blockEntities.get(entry.getLongKey());
+                if (hive == null) throw new AssertionError(name + " missing nest data");
+                var output = net.minecraft.world.level.storage.TagValueOutput.createWithContext(
+                        net.minecraft.util.ProblemReporter.DISCARDING, official.registries);
+                hive.saveCustomOnly(output);
+                var tag = output.buildResult();
+                int count = tag.getListOrEmpty("bees").size();
+                if (count < 2 || count > 3) throw new AssertionError(name + " " + tag);
+                var nest = new JsonObject();
+                nest.addProperty("x", pos.getX());
+                nest.addProperty("y", pos.getY());
+                nest.addProperty("z", pos.getZ());
+                nest.addProperty("state", Block.getId(entry.getValue()));
+                nest.addProperty("nbt", tag.toString());
+                result.add("nest", nest);
+            }
+            if (!result.has("nest") && key == net.minecraft.data.worldgen.features.TreeFeatures.SUPER_BIRCH_BEES)
+                throw new AssertionError(name + " no nest");
+            out.write(result + "\n");
         }
 
         /** 真实 POI、真实方块实体、真目标链（不开 NoAi）的蜜蜂全量逐刻对拍。 */
@@ -48544,6 +48600,7 @@ public final class MobOracle {
         private RandomSource entitySeeds;
         /** 僵尸场景注入的天色 / 天气 / 环境属性。 */
         int injectedSkyDarken;
+        boolean beeDecor;
         boolean injectedRaining;
         /** 刷怪笼对拍：注入方块光（-1 表示用缺省的 0），让光照规则挡住生成。 */
         /// Spawner parity: injected block light (-1 means the default 0), to let the
@@ -48981,6 +49038,9 @@ public final class MobOracle {
                         blockEntities.remove(pos.asLong());
                     }
                 }
+            }
+            if (beeDecor && state.is(Blocks.BEE_NEST) && !old.is(Blocks.BEE_NEST)) {
+                putBlockEntity(new net.minecraft.world.level.block.entity.BeehiveBlockEntity(pos.immutable(), state));
             }
             updateRealPoi(pos, old, state);
             chunkCache.clear();

@@ -79,7 +79,9 @@ const IGNORED_BEE_TAGS: &[&str] = &[
     "UUID",
 ];
 
-/// 官方 `Occupant`：`entity_data` 是抹掉了 `id` 和 25 个无关键的实体 NBT。
+/// `Occupant` 的 `entity_data` 保留类型 `id`，去掉进巢时忽略的键。
+///
+/// The stored typed entity data keeps the type id and omits the ignored fields.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Occupant {
     pub entity_data: Tag,
@@ -88,10 +90,12 @@ pub struct Occupant {
 }
 
 impl Occupant {
-    /// `Occupant.create(ticks)`：生成期的蜂巢每只蜂一条空实体数据。
+    /// `Occupant.create(ticks)` 用空数据和蜜蜂类型，编码时仍写出类型。
+    ///
+    /// Generated bees have no custom fields, but their serialized data includes the type.
     pub fn generated(ticks_in_hive: i32) -> Self {
         Self {
-            entity_data: Tag::Compound(Vec::new()),
+            entity_data: Tag::Compound(vec![("id".into(), Tag::String("minecraft:bee".into()))]),
             ticks_in_hive,
             min_ticks_in_hive: MIN_TICKS_NECTARLESS,
         }
@@ -143,9 +147,12 @@ impl Occupant {
         Some(entity)
     }
 
-    fn to_tag(&self) -> Tag {
+    /// 活蜂巢和区块生成共用的住户存档。
+    ///
+    /// Encode an occupant for both live nests and chunk generation.
+    pub fn into_tag(self) -> Tag {
         Tag::Compound(vec![
-            ("entity_data".to_owned(), self.entity_data.clone()),
+            ("entity_data".to_owned(), self.entity_data),
             ("ticks_in_hive".to_owned(), Tag::Int(self.ticks_in_hive)),
             (
                 "min_ticks_in_hive".to_owned(),
@@ -170,9 +177,7 @@ impl Occupant {
 
 fn strip_ignored(data: &mut Tag) {
     if let Tag::Compound(entries) = data {
-        entries.retain(|(key, _)| {
-            !matches!(key.as_str(), "id") && !IGNORED_BEE_TAGS.contains(&key.as_str())
-        });
+        entries.retain(|(key, _)| !IGNORED_BEE_TAGS.contains(&key.as_str()));
     }
 }
 
@@ -467,7 +472,7 @@ impl BeehiveEntity {
     pub fn additional(&self) -> Vec<(String, Tag)> {
         let mut out = vec![(
             "bees".to_owned(),
-            Tag::List(self.bees.iter().map(Occupant::to_tag).collect()),
+            Tag::List(self.bees.iter().cloned().map(Occupant::into_tag).collect()),
         )];
         if let Some(flower) = self.flower_pos {
             out.push((
