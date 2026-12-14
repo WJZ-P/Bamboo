@@ -2643,6 +2643,18 @@ impl Level for Recording<'_> {
         self.level.process_crafted_map(stack);
     }
 
+    fn default_adventure_mode(&self) -> bool {
+        let value = self.level.default_adventure_mode();
+        self.fact(None, 47, value);
+        value
+    }
+
+    fn projectile_matches_nbt(&self, pos: BlockPos, expected: &[(String, Tag)]) -> bool {
+        let value = self.level.projectile_matches_nbt(pos, expected);
+        self.fact(Some(pos), 48, value);
+        value
+    }
+
     fn block_game_rules(&self) -> BlockGameRules {
         let value = self.level.block_game_rules();
         self.read(

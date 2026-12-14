@@ -19,6 +19,22 @@ use crate::{
     world::World,
 };
 
+/// 只有箭族构造时把弹药的隐式组件应用给投射物。没有覆盖时无需解码物品。
+/// Only arrows apply implicit ammo components at construction. Skip decoding unmodified stacks.
+pub(super) fn break_predicate(
+    stack: &mc_bamboo_protocol::item::ItemStack,
+) -> Option<Box<mc_bamboo_protocol::components::ComponentValue>> {
+    use mc_bamboo_data::registries::data_component_type::CAN_BREAK;
+    use mc_bamboo_protocol::components::PatchEntry;
+    if !stack.added.iter().any(|(kind, _)| *kind == CAN_BREAK) {
+        return None;
+    }
+    match stack.patch().remove(CAN_BREAK)? {
+        PatchEntry::Set(value) => Some(Box::new(value)),
+        PatchEntry::Removed => None,
+    }
+}
+
 /// `Projectile.tick` 第一刻的 `gameEvent(PROJECTILE_SHOOT, getOwner())`：来源是主人（可能
 /// 没有），在投射物此刻的位置；主人是玩家时带上潜行和旁观。
 ///
@@ -207,6 +223,17 @@ pub(crate) fn hit_block_as_of(
     let projectile = ProjectileHit {
         entity: me.id,
         entity_type: me.kind.entity_type(),
+        pickup: None,
+        can_break: match &me.kind {
+            EntityKind::Egg(shot) => shot.can_break.as_deref(),
+            EntityKind::SmallFireball(shot) => shot.can_break.as_deref(),
+            EntityKind::LargeFireball(shot) => shot.core.can_break.as_deref(),
+            EntityKind::FireworkRocket(shot) => shot.can_break.as_deref(),
+            EntityKind::WindCharge(shot) => shot.can_break.as_deref(),
+            EntityKind::WitherSkull(shot) => shot.can_break.as_deref(),
+            EntityKind::DragonFireball(shot) => shot.can_break.as_deref(),
+            _ => None,
+        },
         on_fire: me.remaining_fire_ticks > 0 && !matches!(me.kind, EntityKind::ShulkerBullet(_)),
         owner,
         owner_living: owner_is_living(world, owner),

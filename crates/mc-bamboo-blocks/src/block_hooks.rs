@@ -4263,6 +4263,8 @@ pub(crate) mod tests {
             let mut world = World::new(&mut level, &mut ticks);
             let hit = ProjectileHit {
                 entity: 8,
+                can_break: None,
+                pickup: None,
                 entity_type: mc_bamboo_data::registries::entity_type::ARROW,
                 on_fire: false,
                 owner: None,

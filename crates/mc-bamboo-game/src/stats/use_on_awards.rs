@@ -1,12 +1,12 @@
 //! 方块自己的右键（`useItemOn` / `useWithoutItem`）成功时记的统计：唱片机放唱片、
-//! 花盆插花、蛋糕插蜡烛和吃蛋糕、敲钟、营火放食物。
+//! 花盆插花、蛋糕插蜡烛和吃蛋糕、敲钟、营火放食物和采蜜。
 //!
 //! 这些方块的行为都在 `mc-bamboo-blocks` 里按官方建模，结果只留下方块状态的变化和
 //! [`Outcome`]。这里比较点击前后的方块状态，认出官方记统计的那一支，不改行为。
 //!
 //! Stats awarded by a block's own right click (`useItemOn` / `useWithoutItem`):
 //! inserting a record, potting a flower, adding a candle to a cake, eating cake,
-//! ringing a bell and placing food on a campfire.
+//! ringing a bell, placing food on a campfire and harvesting honey.
 //!
 //! The behaviour of these blocks is modelled after official in `mc-bamboo-blocks` and only
 //! leaves the block-state change and the [`Outcome`]. This compares the clicked block before

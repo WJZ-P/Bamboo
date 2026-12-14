@@ -90,6 +90,8 @@ pub struct ShulkerBullet {
     pub known_speed: Vec3,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     /// `Entity.needsSync`：选了新方向就置真，到下一刻开头清掉。
     ///
     /// `Entity.needsSync`: set when a new heading is picked, cleared next tick.

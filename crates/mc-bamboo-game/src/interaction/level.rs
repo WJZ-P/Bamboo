@@ -181,7 +181,7 @@ pub(crate) struct PlayerSide<'a> {
     ///
     /// Totem random teleports queue on the region
     /// ([`crate::region::Region::pending_totem_teleports`]).
-    pub(crate) totem_teleports: &'a mut Vec<(PlayerId, f32, bool)>,
+    pub(crate) totem_teleports: &'a mut Vec<crate::player_totem::PendingTeleport>,
     /// 活塞正在推的那名玩家的 `applyEffectsFromBlocks`，推完由 `finish_contacts` 收尾。
     ///
     /// The `applyEffectsFromBlocks` of the player a piston is pushing, closed by
@@ -1537,6 +1537,15 @@ impl Level for RegionLevel<'_> {
             kinds::CUSTOM_NAME,
             mc_bamboo_protocol::components::PatchEntry::Set(ComponentValue::CustomName(component)),
         );
+    }
+
+    fn default_adventure_mode(&self) -> bool {
+        self.loot_global.default_game_mode == mc_bamboo_protocol::packet::play::GameMode::Adventure
+    }
+
+    fn projectile_matches_nbt(&self, pos: BlockPos, expected: &[(String, Tag)]) -> bool {
+        let actual = crate::region::block_entity_cell::projectile_pot(self, pos);
+        super::adventure::matches_nbt(expected, actual.as_ref())
     }
 
     fn block_game_rules(&self) -> BlockGameRules {
@@ -3472,6 +3481,49 @@ mod tests {
 
     use crate::region::Region;
     use mc_bamboo_core::Vec3;
+
+    #[test]
+    fn adventure_projectile_reads_the_live_decorated_pot_before_it_cracks() {
+        use crate::container::{ContainerKind, entry_at};
+        use mc_bamboo_blocks::Level;
+        use mc_bamboo_core::BlockPos;
+        use mc_bamboo_nbt::Tag;
+        let mut region = Region::new(2, 20, false);
+        let pos = BlockPos::new(3, 64, 0);
+        region
+            .chunks
+            .set_block(pos, mc_bamboo_data::blocks::DECORATED_POT);
+        let expected = [(
+            "item".into(),
+            Tag::Compound(vec![("id".into(), Tag::String("minecraft:emerald".into()))]),
+        )];
+        assert!(
+            !region
+                .block_level()
+                .0
+                .projectile_matches_nbt(pos, &expected)
+        );
+        entry_at(&mut region, pos, ContainerKind::DecoratedPot).slots[0] =
+            ItemStack::new(items::EMERALD, 5);
+        assert!(
+            region
+                .block_level()
+                .0
+                .projectile_matches_nbt(pos, &expected)
+        );
+        assert!(
+            !region
+                .block_level()
+                .0
+                .projectile_matches_nbt(pos.above(), &[])
+        );
+        region.global.default_game_mode = mc_bamboo_protocol::packet::play::GameMode::Adventure;
+        let (mut level, _) = region.block_level();
+        let recording = mc_bamboo_blocks::recording::Recording::new(&mut level);
+        assert!(recording.default_adventure_mode());
+        assert!(recording.projectile_matches_nbt(pos, &expected));
+        assert!(!recording.projectile_matches_nbt(pos.above(), &[]));
+    }
 
     #[test]
     fn indirect_skeleton_death_uses_the_causing_players_current_looting() {

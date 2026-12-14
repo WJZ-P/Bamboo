@@ -2719,6 +2719,7 @@ fn use_held_item(
         if region.hook_mask & crate::plugin::USE_CHECKS != 0 {
             return crate::plugin::placing(region, id, &actor, packet.hand, Some(&hit), &held);
         }
+        let may_use = actor.may_build || adventure::can_place_on(region, packet.pos, &held);
         let (mut level, ticks) = region.block_level();
         mc_bamboo_blocks::use_item_on_checked_with_stack(
             &mut level,
@@ -2727,7 +2728,7 @@ fn use_held_item(
             packet.hand,
             &hit,
             Some(&held),
-            |state| actor.may_build || adventure::can_place_on(&held, state),
+            |_| may_use,
         )
     });
     // `BlockItem.useOn` 放不下时的 `Item.use`：能吃的方块物品在这次右键里开始吃
@@ -2777,8 +2778,8 @@ fn use_held_item(
     // a `filled_map` toggles the banner marker.
     if outcome.result == InteractionResult::Pass
         && crate::map::is_map_item(held.item)
-        && let Some(clicked_state) = region.chunks.block(packet.pos)
-        && (actor.may_build || adventure::can_place_on(&held, BlockState(clicked_state)))
+        && region.chunks.block(packet.pos).is_some()
+        && (actor.may_build || adventure::can_place_on(region, packet.pos, &held))
         && !region
             .players
             .get(&id)

@@ -197,6 +197,27 @@ pub(crate) fn read_for_drops(
     read_parts(&cell, pos, name).ok()
 }
 
+/// 只有饰纹陶罐既能被投射物击碎，又有方块实体。它不使用红石记忆和讲台书。
+/// Only decorated pots both break on impact and have a block entity. They need no redstone memory or lectern book.
+pub(crate) fn projectile_pot(
+    level: &crate::interaction::level::RegionLevel<'_>,
+    pos: BlockPos,
+) -> Option<Tag> {
+    if !BlockState(level.chunks.block(pos)?).is(mc_bamboo_data::blocks::DECORATED_POT) {
+        return None;
+    }
+    let cell = RegionCell {
+        live: level.block_entities.find_dyn(pos),
+        container: level.containers.get(&pos),
+        item: level.block_items.get(&pos),
+        command: None,
+        book: None,
+        chunk: level.chunks.chunk(pos.chunk()),
+        redstone: ChunkRedstone::default(),
+    };
+    read_parts(&cell, pos, "minecraft:decorated_pot").ok()
+}
+
 /// 从尚未交付的柱或活区块读出同一份带元数据的标签。
 ///
 /// Read identical full metadata from a pending column or a live region.

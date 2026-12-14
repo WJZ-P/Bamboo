@@ -4,28 +4,42 @@
 //! 谓词的匹配在 [`mc_bamboo_blocks::predicate`] 里，和 `can_break` 共用一套代码。
 
 use mc_bamboo_blocks::{BlockState, predicate};
+use mc_bamboo_core::BlockPos;
 use mc_bamboo_data::registries::data_component_type as kinds;
+use mc_bamboo_nbt::Tag;
 use mc_bamboo_protocol::{
     components::{ComponentPatch, ComponentValue, defaults},
     item::ItemStack,
 };
 
-/// 手持物品在冒险模式下能不能挖这一格，官方 `ItemStack.canBreakBlockInAdventureMode`。
-///
-/// `can_break` 不存在、读不出来或者一条谓词都不匹配时都是 `false`。
-pub(crate) fn can_break(held: &ItemStack, state: BlockState) -> bool {
-    predicates_match(held, kinds::CAN_BREAK, state)
+use crate::region::{Region, block_entity_cell};
+
+/// 冒险模式下主手能否破坏这一格。
+/// Whether the main hand may break this cell in adventure mode.
+pub(crate) fn can_break(region: &Region, pos: BlockPos, held: &ItemStack) -> bool {
+    allows(region, pos, held, kinds::CAN_BREAK)
 }
 
-/// 手持物品在冒险模式下能不能用在这一格上，官方 `ItemStack.canPlaceOnBlockInAdventureMode`。
-///
-/// `can_place_on` 不存在、读不出来或者一条谓词都不匹配时都是 `false`。
-pub(crate) fn can_place_on(held: &ItemStack, state: BlockState) -> bool {
-    predicates_match(held, kinds::CAN_PLACE_ON, state)
+/// 冒险模式下能否对点中的方块使用手持物品。
+/// Whether the held stack may be used on the clicked cell in adventure mode.
+pub(crate) fn can_place_on(region: &Region, pos: BlockPos, held: &ItemStack) -> bool {
+    allows(region, pos, held, kinds::CAN_PLACE_ON)
 }
 
-/// 官方 `AdventureModePredicate.test`：有一条谓词匹配就算匹配。
-fn predicates_match(held: &ItemStack, kind: i32, state: BlockState) -> bool {
+fn allows(region: &Region, pos: BlockPos, held: &ItemStack, kind: i32) -> bool {
+    region.chunks.block(pos).is_some_and(|state| {
+        predicates_match(held, kind, BlockState(state), || {
+            block_entity_cell::read(region, pos).ok()
+        })
+    })
+}
+
+fn predicates_match(
+    held: &ItemStack,
+    kind: i32,
+    state: BlockState,
+    read: impl FnOnce() -> Option<Tag>,
+) -> bool {
     if held.is_empty() {
         return false;
     }
@@ -37,10 +51,32 @@ fn predicates_match(held: &ItemStack, kind: i32, state: BlockState) -> bool {
     };
     match value {
         ComponentValue::CanBreak(predicates) | ComponentValue::CanPlaceOn(predicates) => {
-            predicate::any_matches(predicates, state)
+            let data = std::cell::LazyCell::new(read);
+            predicates.iter().any(|predicate| {
+                predicate::matches_state(predicate, state)
+                    && predicate
+                        .nbt
+                        .as_ref()
+                        .is_none_or(|expected| matches_nbt(expected, data.as_ref()))
+            })
         }
         _ => false,
     }
+}
+
+/// `NbtPredicate.matches` 的根复合标签，要求实际方块实体存在。
+/// The root compound in `NbtPredicate.matches` requires an actual block entity.
+pub(crate) fn matches_nbt(expected: &[(String, Tag)], data: Option<&Tag>) -> bool {
+    let Some(Tag::Compound(actual)) = data else {
+        return false;
+    };
+    actual.len() >= expected.len()
+        && expected.iter().all(|(name, value)| {
+            actual
+                .iter()
+                .find(|(key, _)| key == name)
+                .is_some_and(|(_, found)| mc_bamboo_loot::compare_nbt(value, found))
+        })
 }
 
 #[cfg(test)]
@@ -59,6 +95,14 @@ mod tests {
         },
         item::ItemStack,
     };
+
+    fn can_break(held: &ItemStack, state: BlockState) -> bool {
+        predicates_match(held, kinds::CAN_BREAK, state, || None)
+    }
+
+    fn can_place_on(held: &ItemStack, state: BlockState) -> bool {
+        predicates_match(held, kinds::CAN_PLACE_ON, state, || None)
+    }
 
     fn predicate(
         blocks: Option<HolderSet>,
@@ -291,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn nbt_predicates_never_match_because_block_entities_cannot_be_read() {
+    fn nbt_predicates_require_a_block_entity() {
         let stack = stack(vec![predicate(None, None, Some(Vec::new()))]);
         assert!(!can_break(&stack, stone()));
     }

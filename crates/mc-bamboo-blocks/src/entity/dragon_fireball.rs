@@ -47,6 +47,8 @@ pub struct DragonFireball {
     pub pitch: f32,
     pub left_owner: bool,
     pub has_been_shot: bool,
+    /// 投射物独立保存的破坏谓词。 / The projectile's own saved break predicate.
+    pub can_break: Option<Box<mc_bamboo_protocol::components::ComponentValue>>,
     pub needs_sync: bool,
     pub sync_velocity: bool,
     /// `Entity.invulnerable`（存档 `Invulnerable`）：`AbstractHurtingProjectile.hurtServer`

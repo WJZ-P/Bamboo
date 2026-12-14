@@ -494,6 +494,8 @@ pub(crate) fn placing(
 ) -> mc_bamboo_blocks::Outcome {
     let mask = r.hook_mask;
     let dim = r.dim;
+    let may_use = actor.may_build
+        || hit.is_some_and(|hit| crate::interaction::adventure::can_place_on(r, hit.pos, stack));
     with_block_dispatch(r, |world, listener| {
         let item = stack.item;
         let bucket = mc_bamboo_blocks::fluid::bucket::Bucket::of(item);
@@ -555,7 +557,7 @@ pub(crate) fn placing(
                     hand,
                     hit,
                     stack,
-                    |s| actor.may_build || crate::interaction::adventure::can_place_on(stack, s),
+                    |_| may_use,
                     |w, write| match write {
                         mc_bamboo_blocks::interact::ItemOnWrite::Place(pos, state) => {
                             may_place(listener, w, pos, state)

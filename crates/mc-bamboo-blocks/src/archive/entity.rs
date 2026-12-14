@@ -234,6 +234,27 @@ fn write_fields(row: &EntityRow, predicate: bool) -> Result<Tag> {
         decor::write_custom_data(base, &mut out);
     }
 
+    use crate::entity::KindState;
+    let predicate = match &state.kind {
+        KindState::Arrow(shot) => shot.can_break.as_deref(),
+        KindState::LlamaSpit(shot) => shot.can_break.as_deref(),
+        KindState::Egg(shot) => shot.can_break.as_deref(),
+        KindState::SplashPotion(shot) => shot.can_break.as_deref(),
+        KindState::SmallFireball(shot) => shot.can_break.as_deref(),
+        KindState::LargeFireball(shot) => shot.core.can_break.as_deref(),
+        KindState::FireworkRocket(shot) => shot.can_break.as_deref(),
+        KindState::WindCharge(shot) => shot.can_break.as_deref(),
+        KindState::WitherSkull(shot) => shot.can_break.as_deref(),
+        KindState::DragonFireball(shot) => shot.can_break.as_deref(),
+        KindState::ShulkerBullet(shot) => shot.can_break.as_deref(),
+        _ => None,
+    };
+    if let Some(predicate) = predicate
+        && let Ok(encoded) =
+            mc_bamboo_protocol::components::archive::components::encode_value(predicate, 0)
+    {
+        put(&mut out, "can_break", encoded.to_tag());
+    }
     match &public.kind {
         crate::entity::KindPublic::FallingBlock { state: block, .. } => {
             let crate::entity::KindState::FallingBlock(saved) = &state.kind else {
@@ -1130,6 +1151,7 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
                         lifetime: tag::int_or(tag, "LifeTime", 0),
                         left_owner: tag::bool_or(tag, "LeftOwner", false),
                         has_been_shot: tag::bool_or(tag, "HasBeenShot", false),
+                        can_break: None,
                         pitch: rotation[1],
                         needs_sync: false,
                         sync_velocity: false,
@@ -1327,6 +1349,31 @@ pub fn read_entity(tag: &Tag, uid: i32) -> Result<Option<EntityRow>> {
         EntityKind::WitherSkull(skull) => skull.invulnerable = invulnerable,
         EntityKind::DragonFireball(fireball) => fireball.invulnerable = invulnerable,
         _ => {}
+    }
+    if let Some(data) = tag::field(tag, "can_break") {
+        let target = match &mut entity.kind {
+            EntityKind::Arrow(shot) => Some(&mut shot.can_break),
+            EntityKind::LlamaSpit(shot) => Some(&mut shot.can_break),
+            EntityKind::Egg(shot) => Some(&mut shot.can_break),
+            EntityKind::SplashPotion(shot) => Some(&mut shot.can_break),
+            EntityKind::SmallFireball(shot) => Some(&mut shot.can_break),
+            EntityKind::LargeFireball(shot) => Some(&mut shot.core.can_break),
+            EntityKind::FireworkRocket(shot) => Some(&mut shot.can_break),
+            EntityKind::WindCharge(shot) => Some(&mut shot.can_break),
+            EntityKind::WitherSkull(shot) => Some(&mut shot.can_break),
+            EntityKind::DragonFireball(shot) => Some(&mut shot.can_break),
+            EntityKind::ShulkerBullet(shot) => Some(&mut shot.can_break),
+            _ => None,
+        };
+        if let Some(target) = target {
+            *target = mc_bamboo_protocol::components::archive::components::decode_value(
+                mc_bamboo_data::registries::data_component_type::CAN_BREAK,
+                data,
+                0,
+            )
+            .ok()
+            .map(Box::new);
+        }
     }
     if let Some(uuid) = arrow::uuid_from(tag, "UUID") {
         entity.set_uuid(uuid);

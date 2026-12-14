@@ -339,7 +339,7 @@ pub(crate) struct HurtParts<'a> {
     /// Random teleports of a custom `death_protection` queue here (the region's
     /// `pending_totem_teleports`); borrows without the region queue (pushes, knockback) are
     /// `None`, and nothing is saved from death there.
-    pub totem_teleports: Option<&'a mut Vec<(PlayerId, f32, bool)>>,
+    pub totem_teleports: Option<&'a mut Vec<crate::player_totem::PendingTeleport>>,
     /// 本岛是否有监听者或观测器；为假时不分配也不填 [`Self::game_events`]。
     ///
     /// Whether any game-event listener or observer is active; avoids allocations and
