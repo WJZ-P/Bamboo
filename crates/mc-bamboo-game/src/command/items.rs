@@ -125,20 +125,19 @@ pub(crate) fn clear(
     let mut count = 0i32;
     let mut only_nonzero: Option<PlayerId> = None;
     let mut nonzero = 0i32;
+    let matches = |stack: &ItemStack| matches_item(predicate.as_ref(), stack);
     for target in &targets {
-        let removed = {
-            let Some(player) = region.players.get_mut(target) else {
-                continue;
-            };
-            inventory::clear_or_count(
-                &mut player.inventory,
-                &|stack| matches_item(predicate.as_ref(), stack),
-                counting,
-                max_count,
-            )
+        let Some(removed) = clear_player(region, *target, &matches, counting, max_count) else {
+            continue;
         };
         if !counting {
+            // 官方 `containerMenu.broadcastChanges()`，再 `inventoryMenu.slotsChanged(inventory)`
+            // 按清过的 2×2 合成格重算结果格。
+            // Vanilla `containerMenu.broadcastChanges()`, then
+            // `inventoryMenu.slotsChanged(inventory)` recomputes the result from the cleared
+            // 2×2 grid.
             send_slots(region, *target);
+            crate::menu::station::refresh_inventory_craft(region, *target);
         }
         total += removed;
         count += 1;
@@ -157,6 +156,52 @@ pub(crate) fn clear(
     // Official `clearInventory` returns the total items cleared (counted when `maxCount` is 0).
     feedback::set_result(total);
     Ok(())
+}
+
+/// 官方 `Inventory.clearOrCountMatchingItems(predicate, countingOnly, max, craftSlots)`：背包、
+/// 2×2 合成格，最后是当前菜单的光标（`containerMenu.getCarried()`：开着别的菜单时是那个菜单的，
+/// 否则是物品栏菜单的，游戏模式不论）。没在数数、光标清空了就 `setCarried(EMPTY)`。没有这名
+/// 玩家时返回 `None`。
+///
+/// Official `Inventory.clearOrCountMatchingItems(predicate, countingOnly, max, craftSlots)`:
+/// the inventory, the 2×2 craft grid, then the current menu's cursor
+/// (`containerMenu.getCarried()`: the open menu's when another menu is open, otherwise the
+/// inventory menu's, whatever the game mode). When not counting and the cursor ends up
+/// empty it is `setCarried(EMPTY)`. `None` when the player is missing.
+fn clear_player(
+    region: &mut Region,
+    target: PlayerId,
+    matches: &dyn Fn(&ItemStack) -> bool,
+    counting: bool,
+    max_count: i32,
+) -> Option<i32> {
+    let Region {
+        players,
+        links,
+        menus,
+        ..
+    } = region;
+    let player = players.get_mut(&target)?;
+    let mut removed =
+        inventory::clear_or_count(&mut player.inventory, matches, counting, max_count);
+    let mut carried = match menus.get(&target) {
+        Some(menu) => menu.carried(),
+        None => player.inventory_cursor.carried(),
+    }
+    .clone();
+    let taken = inventory::clear_slot(&mut carried, matches, max_count - removed, counting);
+    removed += taken;
+    if !counting && taken != 0 {
+        // 官方原地 `shrink`，随后的 `broadcastChanges` 把新光标发出去：开着的菜单由它自己的
+        // 同步发，物品栏菜单的当场发。
+        // Vanilla shrinks in place and the following `broadcastChanges` sends the new cursor:
+        // an open menu sends it from its own sync, the inventory menu's goes out at once.
+        match menus.get_mut(&target) {
+            Some(menu) => menu.set_carried(carried),
+            None => crate::menu::station::set_inventory_carried(player, links, carried),
+        }
+    }
+    Some(removed)
 }
 
 fn matches_item(predicate: Option<&ItemPredicateInput>, stack: &ItemStack) -> bool {
@@ -235,5 +280,49 @@ fn send_slots(region: &mut Region, id: PlayerId) {
     let Region { players, links, .. } = region;
     if let Some(player) = players.get_mut(&id) {
         inventory::send_all_slots(player, links);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mc_bamboo_core::BlockPos;
+    use mc_bamboo_data::{blocks, items};
+    use mc_bamboo_protocol::item::ItemStack;
+
+    use crate::{
+        command::test_support::Scene,
+        container::{self, ContainerKind},
+    };
+
+    /// 开着箱子时 `/clear` 清的是箱子菜单的光标（官方 `containerMenu.getCarried()`），箱子里的
+    /// 东西不动（官方只清背包、2×2 合成格和光标）。
+    ///
+    /// With a chest open `/clear` takes the chest menu's cursor (vanilla
+    /// `containerMenu.getCarried()`) and leaves the chest's contents alone (vanilla clears only
+    /// the inventory, the 2×2 craft grid and the cursor).
+    #[test]
+    fn clear_takes_the_open_menu_cursor_and_leaves_the_container() {
+        let mut scene = Scene::new(&[("Kitten", 2)]);
+        let id = scene.id(0);
+        let pos = BlockPos::new(9, mc_bamboo_world::flat::surface_y(), 9);
+        scene.region.chunks.set_block(pos, blocks::CHEST);
+        container::entry_at(&mut scene.region, pos, ContainerKind::Chest).slots[0] =
+            ItemStack::new(items::STONE, 7);
+        assert!(crate::menu::open_block(&mut scene.region, id, pos));
+        scene
+            .region
+            .menus
+            .get_mut(&id)
+            .expect("箱子开着")
+            .set_carried(ItemStack::new(items::STONE, 5));
+        let (_, result) = scene.run("clear @s stone 0");
+        assert_eq!(result, Some(5), "数数时算上箱子菜单的光标");
+        let (_, result) = scene.run("clear @s stone");
+        assert_eq!(result, Some(5));
+        assert!(scene.region.menus[&id].carried().is_empty());
+        assert_eq!(
+            container::entry_at(&mut scene.region, pos, ContainerKind::Chest).slots[0].count,
+            7
+        );
     }
 }

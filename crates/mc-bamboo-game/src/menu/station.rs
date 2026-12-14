@@ -3980,22 +3980,38 @@ pub(crate) fn set_crafting_input(
     slot: usize,
     stack: ItemStack,
 ) -> bool {
-    let limited = limited_for(region, id);
     let Some(player) = region.players.get_mut(&id) else {
         return false;
     };
     player.inventory.slots[slot] = stack;
+    refresh_inventory_craft(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return false;
+    };
+    mark_inventory_slot(player, slot);
+    if !region.menus.contains_key(&id) {
+        crate::inventory::send_slot(player, &mut region.links, slot);
+    }
+    true
+}
+
+/// 官方 `InventoryMenu.slotsChanged`：按 2×2 合成格当前的内容重算结果格，马上发给玩家
+/// （`slotChangedCraftingGrid` 直接发包，不等 `broadcastChanges`）。
+///
+/// Official `InventoryMenu.slotsChanged`: recompute the result slot from the current 2×2
+/// grid and send it to the player at once (`slotChangedCraftingGrid` sends the packet itself
+/// instead of waiting for `broadcastChanges`).
+pub(crate) fn refresh_inventory_craft(region: &mut Region, id: PlayerId) {
+    let limited = limited_for(region, id);
+    let Some(player) = region.players.get_mut(&id) else {
+        return;
+    };
     let mut station = Station::from_player(player);
     station.set_limited(limited.as_ref());
     station.refresh_craft();
     player.inventory_cursor.recipe_used = station.recipe_used.take();
     player.inventory.slots[0] = std::mem::take(&mut station.slots[0]);
     crate::inventory::send_slot(player, &mut region.links, 0);
-    mark_inventory_slot(player, slot);
-    if !region.menus.contains_key(&id) {
-        crate::inventory::send_slot(player, &mut region.links, slot);
-    }
-    true
 }
 
 pub(super) fn refuse_drag(region: &mut Region, id: PlayerId, container: i32) -> bool {
