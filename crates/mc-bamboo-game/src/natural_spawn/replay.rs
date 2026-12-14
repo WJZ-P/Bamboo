@@ -252,6 +252,30 @@ pub fn replay_dimension_spawns(
     Ok(samples)
 }
 
+/// 在竹林里分别检查熊猫的放置和自然生成规则。
+/// Check panda placement and natural spawn rules in a bamboo jungle.
+pub fn replay_panda_spawn_checks(grass: bool, water: bool) -> [bool; 2] {
+    let mut region = region(DimId::Overworld, 42);
+    load_column(
+        &mut region,
+        ChunkPos::new(0, 0),
+        biome::BAMBOO_JUNGLE as u32,
+        None,
+    );
+    let pos = BlockPos::new(8, 64, 8);
+    let floor = if grass {
+        blocks::GRASS_BLOCK
+    } else {
+        blocks::AIR
+    };
+    region.chunks.set_block(pos.below(), floor);
+    region
+        .chunks
+        .set_block(pos, if water { blocks::WATER } else { blocks::AIR });
+    let (mut level, ticks) = region.block_level();
+    natural::sample_spawn_checks(&World::new(&mut level, ticks), MobType::Panda, pos, 63)
+}
+
 /// 经方块行为分派重放传送门随机刻。
 ///
 /// Replay a portal random tick through block behaviour dispatch.

@@ -683,6 +683,21 @@ pub fn sample(entry: &MobSpawnerDef, random: &dyn crate::random::RandomSource) -
     }
 }
 
+/// 分开重放登记的放置类型和生成规则，避免后者掩盖前者的差异。
+/// Replay placement and spawn rules separately so a rule rejection cannot mask placement.
+#[cfg(feature = "oracle-samples")]
+pub fn sample_spawn_checks(
+    world: &World,
+    kind: MobType,
+    pos: BlockPos,
+    sea_level: i32,
+) -> [bool; 2] {
+    [
+        spawn_placement_ok(world, kind, pos),
+        check_spawn_rules(world, kind, pos, sea_level),
+    ]
+}
+
 /// 非自然刷怪的调用方没有本刻刷怪快照。
 /// Callers outside natural spawning have no spawn snapshot for this tick.
 pub(super) fn spawn_placement_ok(world: &World, kind: MobType, pos: BlockPos) -> bool {
@@ -705,9 +720,9 @@ fn spawn_placement_at(world: &World, kind: MobType, pos: BlockPos, within_border
     if kind == MobType::Strider {
         return super::strider::in_lava_position_ok(within_border, world.fluid_state(pos));
     }
-    // 狐狸和幻翼注册的是 `NO_RESTRICTIONS`，位置恒可用。
-    // Foxes and phantoms are registered with `NO_RESTRICTIONS`, which accepts every position.
-    matches!(kind, MobType::Fox | MobType::Phantom)
+    // 狐狸、熊猫和幻翼登记为 `NO_RESTRICTIONS`，生成规则和碰撞仍在后面检查。
+    // Foxes, pandas and phantoms use `NO_RESTRICTIONS`. Spawn rules and collision still follow.
+    matches!(kind, MobType::Fox | MobType::Panda | MobType::Phantom)
         || on_ground_position_ok_for(
             world,
             kind.entity_type(),
@@ -2182,6 +2197,26 @@ mod tests {
             &cow,
             BlockPos::new(0, 63, 0)
         ));
+    }
+
+    #[test]
+    fn panda_placement_keeps_the_separate_animal_rules() {
+        let pos = BlockPos::new(8, 64, 8);
+        for (floor, light, accepted) in [
+            (blocks::AIR, 15, false),
+            (blocks::GRASS_BLOCK, 8, false),
+            (blocks::GRASS_BLOCK, 9, true),
+        ] {
+            let mut level = TestLevel::new();
+            level.set(pos.below(), BlockState(floor));
+            level.set(pos, BlockState(blocks::WATER));
+            level.light = Some((light, 0));
+            let mut ticks = BlockTicks::new();
+            let world = World::new(&mut level, &mut ticks);
+            assert!(spawn_placement_at(&world, MobType::Panda, pos, true));
+            assert!(!spawn_placement_at(&world, MobType::Cow, pos, true));
+            assert_eq!(check_spawn_rules(&world, MobType::Panda, pos, 63), accepted);
+        }
     }
 
     #[test]

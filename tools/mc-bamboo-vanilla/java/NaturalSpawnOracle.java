@@ -58,6 +58,11 @@ import net.minecraft.util.RandomSource;
 import net.minecraft.util.Util;
 import net.minecraft.util.random.WeightedList;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.SpawnPlacements;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.level.TicketStorage;
 import net.minecraft.world.level.ChunkPos;
@@ -133,6 +138,7 @@ public final class NaturalSpawnOracle {
                 out.write('\n');
             }
             writeStructureOverrideCases(out, registries);
+            writePandaCases(out, biomes);
             writePositionCases(out);
             writeDarkCases(out, registries);
             MobOracle.writeDimensionSpawnCases(resources, out);
@@ -359,6 +365,57 @@ public final class NaturalSpawnOracle {
         @Override
         public ServerLevel getLevel() {
             return this;
+        }
+    }
+
+    // 放置类型和生成规则分别比，悬空时后者会拒绝。
+    // Check placement separately from the rules, which reject an unsupported panda.
+    private static void writePandaCases(Writer out, Registry<Biome> biomes) throws Exception {
+        Biome jungle = biomes.getValue(Identifier.withDefaultNamespace("bamboo_jungle"));
+        var spawns = jungle.getAttributes()
+                .applyModifier(EnvironmentAttributes.NATURAL_MOB_SPAWNS, MobSpawnSettings.EMPTY)
+                .getMobsToSpawn(MobCategory.CREATURE);
+        var panda = spawns.unwrap().stream().map(entry -> entry.value().type())
+                .filter(type -> type == EntityTypes.PANDA).findFirst().orElseThrow();
+        Field singleton = Unsafe.class.getDeclaredField("theUnsafe");
+        singleton.setAccessible(true);
+        Unsafe unsafe = (Unsafe) singleton.get(null);
+        PandaLevel level = (PandaLevel) unsafe.allocateInstance(PandaLevel.class);
+        BlockPos pos = new BlockPos(8, 64, 8);
+        for (boolean grass : new boolean[]{true, false}) {
+            for (boolean water : new boolean[]{false, true}) {
+                level.grass = grass;
+                level.water = water;
+                JsonObject row = new JsonObject();
+                row.addProperty("type", "bamboo_jungle_panda");
+                row.addProperty("grass", grass);
+                row.addProperty("water", water);
+                row.addProperty("placement", SpawnPlacements.isSpawnPositionOk(panda, level, pos));
+                row.addProperty("rules", SpawnPlacements.checkSpawnRules(panda, level,
+                        EntitySpawnReason.NATURAL, pos, RandomSource.create(42L)));
+                out.write(row + "\n");
+            }
+        }
+    }
+
+    private static final class PandaLevel extends ServerLevel {
+        boolean grass;
+        boolean water;
+
+        private PandaLevel() {
+            super(null, null, null, null, null, null, false, 0L, null, false);
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            if (pos.getY() == 63 && grass) return Blocks.GRASS_BLOCK.defaultBlockState();
+            if (pos.getY() == 64 && water) return Blocks.WATER.defaultBlockState();
+            return Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public int getRawBrightness(BlockPos pos, int darken) {
+            return 15 - darken;
         }
     }
 

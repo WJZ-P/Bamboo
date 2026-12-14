@@ -90,6 +90,7 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
     let mut dimension_spawns = dimension_spawn::Coverage::default();
     let mut ocean_nautilus = 0;
     let mut coverage = BiomeCoverage::default();
+    let mut panda_scenes = std::collections::BTreeSet::new();
     let mut order = SpawnOrder::default();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let value: Value =
@@ -125,6 +126,19 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
             }
         }
         let mismatch = match kind {
+            "bamboo_jungle_panda" => {
+                let grass = value["grass"].as_bool().ok_or("missing panda floor")?;
+                let water = value["water"].as_bool().ok_or("missing panda fluid")?;
+                panda_scenes.insert((grass, water));
+                let [mut placement, rules] =
+                    mc_bamboo_game::replay_panda_spawn_checks(grass, water);
+                if options.break_self_test && !grass && !water {
+                    placement = false;
+                }
+                (value["placement"] != placement || value["rules"] != rules).then(|| format!(
+                    "bamboo_jungle panda grass={grass} water={water} placement/rules: official {}/{}, game {placement}/{rules}",
+                    value["placement"], value["rules"]))
+            }
             "spawn_order" => order.check(&value, options.break_self_test)?,
             "biome_table" => coverage.check(&value, options.break_self_test)?,
             "pick" => replay_pick(
@@ -161,6 +175,12 @@ pub fn run(mut command: Command, args: &[&str]) -> Result<(), String> {
         ));
     }
     println!("natural-spawn: {ocean_nautilus} ocean nautilus tables covered");
+    if panda_scenes.len() != 4 {
+        return Err(format!(
+            "expected 4 panda scenes, got {}",
+            panda_scenes.len()
+        ));
+    }
     if order.step != 18 {
         return Err(format!(
             "expected 18 spawn order frames, got {}",
